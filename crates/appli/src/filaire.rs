@@ -49,6 +49,8 @@ struct Etat {
     arrivees: VecDeque<CleTuile>,
     attente: Vec<CleTuile>,
     echecs: HashMap<CleTuile, Instant>,
+    /// Vrai si le dernier chargement a échoué.
+    en_panne: bool,
     arret: bool,
 }
 
@@ -75,7 +77,20 @@ impl Etat {
         None
     }
 
+    /// Plus proche tuile déjà chargée, à un zoom inférieur, qui recouvre `cle`.
+    fn remplacante(&self, cle: CleTuile) -> Option<Arc<Vec<CoucheMvt>>> {
+        (1..=cle.z).find_map(|ecart| {
+            let parente = CleTuile {
+                z: cle.z - ecart,
+                x: cle.x >> ecart,
+                y: cle.y >> ecart,
+            };
+            self.tuiles.get(&parente)?.clone()
+        })
+    }
+
     fn ranger(&mut self, cle: CleTuile, resultat: Result<Vec<CoucheMvt>, String>) {
+        self.en_panne = resultat.is_err();
         match resultat {
             Ok(couches) => {
                 self.tuiles.insert(cle, Some(Arc::new(couches)));
@@ -181,6 +196,20 @@ fn tuiles_visibles(projector: &Projector, zone: Rect, z: u8) -> Vec<CleTuile> {
     tuiles
 }
 
+/// Emprise d'une tuile à l'écran.
+fn rect_tuile(projector: &Projector, cle: CleTuile) -> Rect {
+    let n = f64::from(1u32 << cle.z);
+    let coin = |x: u32, y: u32| {
+        let lat = (std::f64::consts::PI * (1.0 - 2.0 * f64::from(y) / n))
+            .sinh()
+            .atan()
+            .to_degrees();
+        let lon = f64::from(x) / n * 360.0 - 180.0;
+        projeter(projector, LonLat { lon, lat })
+    };
+    Rect::from_two_pos(coin(cle.x, cle.y), coin(cle.x + 1, cle.y + 1))
+}
+
 /// Ligne à l'écran, éclaircie ; `None` si elle ne touche pas `zone` ou s'il n'en reste pas deux sommets.
 fn ligne_a_l_ecran(projector: &Projector, sommets: &[LonLat], zone: Rect) -> Option<Vec<Pos2>> {
     let mut points: Vec<Pos2> = Vec::with_capacity(sommets.len());
@@ -221,6 +250,11 @@ impl Filaire {
             .any(Option::is_none)
     }
 
+    /// Vrai si le serveur Panoramax n'a pas fourni la dernière tuile demandée.
+    pub fn en_panne(&self) -> bool {
+        verrouiller(&self.partage.etat).en_panne
+    }
+
     /// Vide la mémoire (après le vidage du cache).
     pub fn reinitialiser(&self) {
         let mut etat = verrouiller(&self.partage.etat);
@@ -229,17 +263,24 @@ impl Filaire {
         etat.echecs.clear();
     }
 
-    /// Dessine ce qui est visible dans `zone` au zoom `zoom` de la carte.
+    /// Dessine ce qui est visible dans `zone` au zoom `zoom` de la carte. Une tuile qui manque est remplacée par la partie
+    /// correspondante d'une tuile moins détaillée déjà chargée.
     pub fn dessiner(&self, peintre: &Painter, projector: &Projector, zone: Rect, zoom: f64) {
         if zoom < ZOOM_MIN_LIGNES {
             return;
         }
         let z = (zoom.floor() as u8).min(ZOOM_DONNEES_MAX);
-        let paquets: Vec<Arc<Vec<CoucheMvt>>> = {
+        let paquets: Vec<(Painter, Arc<Vec<CoucheMvt>>)> = {
             let mut etat = verrouiller(&self.partage.etat);
             let prets = tuiles_visibles(projector, zone, z)
                 .into_iter()
-                .filter_map(|cle| etat.consulter(cle))
+                .filter_map(|cle| match etat.consulter(cle) {
+                    Some(couches) => Some((peintre.clone(), couches)),
+                    None => {
+                        let cadre = rect_tuile(projector, cle).intersect(peintre.clip_rect());
+                        Some((peintre.with_clip_rect(cadre), etat.remplacante(cle)?))
+                    }
+                })
                 .collect();
             drop(etat);
             self.partage.reveil.notify_all();
@@ -247,7 +288,10 @@ impl Filaire {
         };
         let zone_utile = zone.expand(20.0);
         let trait_sequence = Stroke::new(largeur_trait(zoom), ORANGE);
-        for couche in paquets.iter().flat_map(|couches| couches.iter()) {
+        for (peintre, couche) in paquets
+            .iter()
+            .flat_map(|(peintre, couches)| couches.iter().map(move |couche| (peintre, couche)))
+        {
             for entite in &couche.entites {
                 match (couche.nom.as_str(), &entite.geometrie) {
                     ("sequences", GeometrieMvt::Lignes(lignes)) => {
@@ -312,6 +356,19 @@ mod tests {
             .insert(cle(2), Instant::now() - DELAI_NOUVEL_ESSAI);
         assert!(etat.consulter(cle(2)).is_none());
         assert_eq!(etat.attente, vec![cle(2)], "redemandée après le délai");
+    }
+
+    #[test]
+    fn une_tuile_en_echec_est_remplacee_par_sa_parente_chargee() {
+        let mut etat = Etat::default();
+        let parente = CleTuile { z: 13, x: 1, y: 0 };
+        etat.ranger(parente, Ok(vec![]));
+        assert!(!etat.en_panne);
+        etat.consulter(cle(5));
+        etat.ranger(cle(5), Err("panne".to_owned()));
+        assert!(etat.en_panne);
+        assert!(etat.remplacante(cle(5)).is_some(), "5 >> 2 = 1");
+        assert!(etat.remplacante(cle(9)).is_none(), "9 >> 2 = 2");
     }
 
     #[test]

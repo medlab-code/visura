@@ -262,7 +262,8 @@ fn distance_m(a: LonLat, b: LonLat) -> f64 {
     dx.hypot(dy) * METRES_PAR_DEGRE
 }
 
-/// Réponse d'une adresse : `None` pour « pas de contenu » ou « introuvable » (tuile vide).
+/// Réponse d'une adresse : `None` pour « pas de contenu » ou « introuvable » (tuile vide). Un serveur trop lent n'est pas
+/// relancé : l'attente serait doublée pour rien.
 fn obtenir(client: &ClientWeb, url: &str) -> Result<Option<Vec<u8>>, String> {
     let mut derniere_erreur = String::new();
     for essai in 0..=REPRISES {
@@ -282,6 +283,12 @@ fn obtenir(client: &ClientWeb, url: &str) -> Result<Option<Vec<u8>>, String> {
             }
             Ok(reponse) => {
                 return Err(format!("Panoramax a répondu HTTP {}", reponse.status()));
+            }
+            Err(erreur) if erreur.is_timeout() => {
+                return Err(
+                    "Le serveur Panoramax ne répond pas pour le moment : réessayez plus tard."
+                        .to_owned(),
+                );
             }
             Err(erreur) => derniere_erreur = format!("Panoramax est injoignable : {erreur}"),
         }

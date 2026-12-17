@@ -344,6 +344,11 @@ impl Carte {
         self.cache.as_deref()
     }
 
+    /// Vrai si le serveur Panoramax ne fournit plus le filaire.
+    pub fn filaire_en_panne(&self) -> bool {
+        self.filaire.en_panne()
+    }
+
     /// Recrée les sources de tuiles et vide le filaire, après le vidage du cache disque.
     pub fn reinitialiser_tuiles(&mut self, contexte: &Context) {
         self.plan_ign = sources_plan_ign(self.cache.clone(), contexte);

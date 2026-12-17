@@ -294,6 +294,13 @@ impl Visura {
         } else if self.photo.is_none() {
             theme::statut(ui, "Cliquez sur une ligne orange");
         }
+        if self.carte.filaire_en_panne() {
+            ui.colored_label(theme::COULEUR_VIGILANCE, "⚠ Panoramax ne répond pas")
+                .on_hover_text(
+                    "Les lignes orange peuvent être incomplètes et les photos ne pas s'ouvrir. \
+                     Nouvel essai automatique toutes les dix secondes.",
+                );
+        }
         if let Some(avertissement) = &self.carte.avertissement_cache {
             ui.colored_label(theme::COULEUR_VIGILANCE, "⚠ Cache disque inactif")
                 .on_hover_text(avertissement);
