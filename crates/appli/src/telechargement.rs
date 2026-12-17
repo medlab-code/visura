@@ -156,7 +156,7 @@ impl Partage {
 
 /// Décode un JPEG en RGBA. L'orientation EXIF est appliquée aux photos entières (l'original HD peut être pivoté) ;
 /// les tuiles sont déjà dans le bon sens.
-fn decoder(octets: &[u8], contenu: Contenu) -> Result<Image, String> {
+pub fn decoder(octets: &[u8], contenu: Contenu) -> Result<Image, String> {
     let mut decodeur =
         JpegDecoder::new(Cursor::new(octets)).map_err(|e| format!("JPEG illisible : {e}"))?;
     let (largeur, hauteur) = decodeur.dimensions();

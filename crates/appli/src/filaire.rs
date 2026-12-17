@@ -4,16 +4,17 @@
 //! Filaire Panoramax sur la carte : séquences (lignes, dès le zoom 6) et photos (points, dès le zoom 15), tirées des
 //! tuiles vectorielles de l'API. Seules les tuiles visibles sont chargées, par quelques fils, en mémoire bornée.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Color32, Context, Painter, Pos2, Rect, Shape, Stroke};
+use eframe::egui::{Color32, Context, Painter, Pos2, Rect, Shape, Stroke, vec2};
 use geo::geodesie::LonLat;
 use services::ClientWeb;
-use services::mvt::{CoucheMvt, GeometrieMvt};
 use services::panoramax::tuile_filaire;
-use walkers::{Projector, lon_lat};
+use walkers::Projector;
+
+use crate::trace_filaire::{PointMercator, TraceTuile, en_mercator};
 
 const FILS: usize = 4;
 /// Tuiles gardées en mémoire, et tuiles demandées en attente au plus.
@@ -28,8 +29,10 @@ const ZOOM_DONNEES_MAX: u8 = 15;
 const ZOOM_MIN_POINTS: f64 = 15.0;
 /// Attente avant de redemander une tuile qui a échoué.
 const DELAI_NOUVEL_ESSAI: Duration = Duration::from_secs(10);
-/// Écart minimal, en points d'écran, entre deux sommets d'une ligne dessinée.
-const PAS_DECIMATION: f32 = 1.5;
+/// Côté, en points d'écran, d'une tuile affichée à son propre zoom.
+const COTE_TUILE: f64 = 256.0;
+/// Deux photos plus proches que cela, en points d'écran, ne donnent qu'un point.
+const ECART_POINTS: f32 = 2.0;
 /// Orange du site `web-measures` (#ff6f00), à 45 % d'opacité.
 const ORANGE: Color32 = Color32::from_rgba_premultiplied(115, 50, 0, 115);
 const BLANC_TRANSPARENT: Color32 = Color32::from_rgba_premultiplied(115, 115, 115, 115);
@@ -45,7 +48,7 @@ struct CleTuile {
 #[derive(Default)]
 struct Etat {
     /// `None` : demandée, pas encore arrivée.
-    tuiles: HashMap<CleTuile, Option<Arc<Vec<CoucheMvt>>>>,
+    tuiles: HashMap<CleTuile, Option<Arc<TraceTuile>>>,
     arrivees: VecDeque<CleTuile>,
     attente: Vec<CleTuile>,
     echecs: HashMap<CleTuile, Instant>,
@@ -56,7 +59,7 @@ struct Etat {
 
 impl Etat {
     /// Tuile arrivée, ou `None` en la mettant en attente de chargement.
-    fn consulter(&mut self, cle: CleTuile) -> Option<Arc<Vec<CoucheMvt>>> {
+    fn consulter(&mut self, cle: CleTuile) -> Option<Arc<TraceTuile>> {
         if let Some(entree) = self.tuiles.get(&cle) {
             return entree.clone();
         }
@@ -78,7 +81,7 @@ impl Etat {
     }
 
     /// Plus proche tuile déjà chargée, à un zoom inférieur, qui recouvre `cle`.
-    fn remplacante(&self, cle: CleTuile) -> Option<Arc<Vec<CoucheMvt>>> {
+    fn remplacante(&self, cle: CleTuile) -> Option<Arc<TraceTuile>> {
         (1..=cle.z).find_map(|ecart| {
             let parente = CleTuile {
                 z: cle.z - ecart,
@@ -89,11 +92,11 @@ impl Etat {
         })
     }
 
-    fn ranger(&mut self, cle: CleTuile, resultat: Result<Vec<CoucheMvt>, String>) {
+    fn ranger(&mut self, cle: CleTuile, resultat: Result<TraceTuile, String>) {
         self.en_panne = resultat.is_err();
         match resultat {
-            Ok(couches) => {
-                self.tuiles.insert(cle, Some(Arc::new(couches)));
+            Ok(trace) => {
+                self.tuiles.insert(cle, Some(Arc::new(trace)));
                 self.arrivees.push_back(cle);
                 while self.arrivees.len() > TUILES_MAX {
                     if let Some(ancienne) = self.arrivees.pop_front() {
@@ -139,7 +142,9 @@ impl Partage {
                         .unwrap_or_else(PoisonError::into_inner);
                 }
             };
-            let resultat = tuile_filaire(&self.client, cle.z, cle.x, cle.y);
+            // Tracé préparé ici, une seule fois : le fil de l'interface n'a plus qu'à le placer à l'écran.
+            let resultat = tuile_filaire(&self.client, cle.z, cle.x, cle.y)
+                .map(|couches| TraceTuile::preparer(&couches, pas_de_simplification(cle.z)));
             verrouiller(&self.etat).ranger(cle, resultat);
             self.contexte.request_repaint();
         }
@@ -157,8 +162,38 @@ impl Drop for Filaire {
     }
 }
 
-fn projeter(projector: &Projector, p: LonLat) -> Pos2 {
-    projector.project(lon_lat(p.lon, p.lat)).to_pos2()
+/// Pas de simplification du tracé d'une tuile, en coordonnées Mercator : 1,5 point d'écran au zoom de la tuile. Les tuiles du zoom de données maximal, agrandies au-delà, gardent tous leurs sommets.
+fn pas_de_simplification(z: u8) -> Option<f64> {
+    (z < ZOOM_DONNEES_MAX).then(|| 1.5 / (COTE_TUILE * f64::from(1u32 << z)))
+}
+
+/// Passage des coordonnées Mercator à l'écran : une échelle et un décalage, au lieu d'une projection par sommet.
+struct Cadrage {
+    centre_ecran: Pos2,
+    centre: PointMercator,
+    echelle: f64,
+}
+
+impl Cadrage {
+    fn new(projector: &Projector, zone: Rect, zoom: f64) -> Self {
+        let centre = projector.unproject(zone.center().to_vec2());
+        Self {
+            centre_ecran: zone.center(),
+            centre: en_mercator(LonLat {
+                lon: centre.x(),
+                lat: centre.y(),
+            }),
+            echelle: COTE_TUILE * zoom.exp2(),
+        }
+    }
+
+    fn placer(&self, p: PointMercator) -> Pos2 {
+        self.centre_ecran
+            + vec2(
+                ((p.x - self.centre.x) * self.echelle) as f32,
+                ((p.y - self.centre.y) * self.echelle) as f32,
+            )
+    }
 }
 
 /// Largeur du trait d'une séquence : 0,6 au zoom 6, 1,5 au zoom 12, 3 au zoom 17 (comme sur `web-measures`).
@@ -197,34 +232,15 @@ fn tuiles_visibles(projector: &Projector, zone: Rect, z: u8) -> Vec<CleTuile> {
 }
 
 /// Emprise d'une tuile à l'écran.
-fn rect_tuile(projector: &Projector, cle: CleTuile) -> Rect {
+fn rect_tuile(cadrage: &Cadrage, cle: CleTuile) -> Rect {
     let n = f64::from(1u32 << cle.z);
     let coin = |x: u32, y: u32| {
-        let lat = (std::f64::consts::PI * (1.0 - 2.0 * f64::from(y) / n))
-            .sinh()
-            .atan()
-            .to_degrees();
-        let lon = f64::from(x) / n * 360.0 - 180.0;
-        projeter(projector, LonLat { lon, lat })
+        cadrage.placer(PointMercator {
+            x: f64::from(x) / n,
+            y: f64::from(y) / n,
+        })
     };
-    Rect::from_two_pos(coin(cle.x, cle.y), coin(cle.x + 1, cle.y + 1))
-}
-
-/// Ligne à l'écran, éclaircie ; `None` si elle ne touche pas `zone` ou s'il n'en reste pas deux sommets.
-fn ligne_a_l_ecran(projector: &Projector, sommets: &[LonLat], zone: Rect) -> Option<Vec<Pos2>> {
-    let mut points: Vec<Pos2> = Vec::with_capacity(sommets.len());
-    let dernier = sommets.len().checked_sub(1)?;
-    for (indice, &sommet) in sommets.iter().enumerate() {
-        let position = projeter(projector, sommet);
-        let assez_loin = points
-            .last()
-            .is_none_or(|precedent| precedent.distance(position) >= PAS_DECIMATION);
-        if assez_loin || indice == dernier {
-            points.push(position);
-        }
-    }
-    let boite = Rect::from_points(&points);
-    (points.len() >= 2 && boite.intersects(zone)).then_some(points)
+    Rect::from_min_max(coin(cle.x, cle.y), coin(cle.x + 1, cle.y + 1))
 }
 
 impl Filaire {
@@ -270,14 +286,15 @@ impl Filaire {
             return;
         }
         let z = (zoom.floor() as u8).min(ZOOM_DONNEES_MAX);
-        let paquets: Vec<(Painter, Arc<Vec<CoucheMvt>>)> = {
+        let cadrage = Cadrage::new(projector, zone, zoom);
+        let traces: Vec<(Painter, Arc<TraceTuile>)> = {
             let mut etat = verrouiller(&self.partage.etat);
             let prets = tuiles_visibles(projector, zone, z)
                 .into_iter()
                 .filter_map(|cle| match etat.consulter(cle) {
-                    Some(couches) => Some((peintre.clone(), couches)),
+                    Some(trace) => Some((peintre.clone(), trace)),
                     None => {
-                        let cadre = rect_tuile(projector, cle).intersect(peintre.clip_rect());
+                        let cadre = rect_tuile(&cadrage, cle).intersect(peintre.clip_rect());
                         Some((peintre.with_clip_rect(cadre), etat.remplacante(cle)?))
                     }
                 })
@@ -286,37 +303,56 @@ impl Filaire {
             self.partage.reveil.notify_all();
             prets
         };
-        let zone_utile = zone.expand(20.0);
         let trait_sequence = Stroke::new(largeur_trait(zoom), ORANGE);
-        for (peintre, couche) in paquets
+        for (peintre, trace) in &traces {
+            dessiner_lignes(peintre, &cadrage, trace, trait_sequence);
+        }
+        if zoom >= ZOOM_MIN_POINTS {
+            let zone_utile = zone.expand(RAYON_POINT);
+            dessiner_photos(peintre, &cadrage, &traces, zone_utile);
+        }
+    }
+}
+
+/// Lignes d'une tuile qui touchent le cadre de `peintre`.
+fn dessiner_lignes(peintre: &Painter, cadrage: &Cadrage, trace: &TraceTuile, trait_ligne: Stroke) {
+    let cadre = peintre.clip_rect().expand(trait_ligne.width);
+    peintre.extend(
+        trace
+            .lignes
             .iter()
-            .flat_map(|(peintre, couches)| couches.iter().map(move |couche| (peintre, couche)))
-        {
-            for entite in &couche.entites {
-                match (couche.nom.as_str(), &entite.geometrie) {
-                    ("sequences", GeometrieMvt::Lignes(lignes)) => {
-                        for ligne in lignes {
-                            if let Some(points) = ligne_a_l_ecran(projector, ligne, zone_utile) {
-                                peintre.add(Shape::line(points, trait_sequence));
-                            }
-                        }
-                    }
-                    ("pictures", GeometrieMvt::Points(points)) if zoom >= ZOOM_MIN_POINTS => {
-                        for &point in points {
-                            let centre = projeter(projector, point);
-                            if zone_utile.contains(centre) {
-                                peintre.circle(
-                                    centre,
-                                    RAYON_POINT,
-                                    ORANGE,
-                                    Stroke::new(0.7, BLANC_TRANSPARENT),
-                                );
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            .filter(|ligne| {
+                Rect::from_min_max(cadrage.placer(ligne.min), cadrage.placer(ligne.max))
+                    .intersects(cadre)
+            })
+            .map(|ligne| {
+                let points = ligne.sommets.iter().map(|&p| cadrage.placer(p)).collect();
+                Shape::line(points, trait_ligne)
+            }),
+    );
+}
+
+/// Points des photos ; ceux qui se superposent à l'écran ne sont dessinés qu'une fois.
+fn dessiner_photos(
+    peintre: &Painter,
+    cadrage: &Cadrage,
+    traces: &[(Painter, Arc<TraceTuile>)],
+    zone: Rect,
+) {
+    let mut occupees = HashSet::new();
+    for &photo in traces.iter().flat_map(|(_, trace)| &trace.photos) {
+        let centre = cadrage.placer(photo);
+        let case = (
+            (centre.x / ECART_POINTS) as i32,
+            (centre.y / ECART_POINTS) as i32,
+        );
+        if zone.contains(centre) && occupees.insert(case) {
+            peintre.circle(
+                centre,
+                RAYON_POINT,
+                ORANGE,
+                Stroke::new(0.7, BLANC_TRANSPARENT),
+            );
         }
     }
 }
@@ -336,7 +372,7 @@ mod tests {
         assert!(etat.consulter(cle(1)).is_none());
         assert_eq!(etat.attente, vec![cle(1)]);
         etat.attente.clear();
-        etat.ranger(cle(1), Ok(vec![]));
+        etat.ranger(cle(1), Ok(TraceTuile::default()));
         assert!(etat.consulter(cle(1)).is_some());
         assert!(etat.attente.is_empty());
     }
@@ -362,7 +398,7 @@ mod tests {
     fn une_tuile_en_echec_est_remplacee_par_sa_parente_chargee() {
         let mut etat = Etat::default();
         let parente = CleTuile { z: 13, x: 1, y: 0 };
-        etat.ranger(parente, Ok(vec![]));
+        etat.ranger(parente, Ok(TraceTuile::default()));
         assert!(!etat.en_panne);
         etat.consulter(cle(5));
         etat.ranger(cle(5), Err("panne".to_owned()));
@@ -372,10 +408,35 @@ mod tests {
     }
 
     #[test]
+    fn le_cadrage_place_les_points_comme_la_carte() {
+        let mut memoire = walkers::MapMemory::default();
+        let zone = Rect::from_min_size(Pos2::new(30.0, 40.0), vec2(900.0, 700.0));
+        for zoom in [8.0, 11.3, 15.0, 18.7] {
+            memoire.set_zoom(zoom).expect("zoom valide");
+            let projector = Projector::new(
+                zone,
+                &walkers::MercatorProjection,
+                &memoire,
+                walkers::lon_lat(5.04, 47.32),
+            );
+            let cadrage = Cadrage::new(&projector, zone, zoom);
+            for decalage in [-300.0, 0.0, 250.0] {
+                let attendu = zone.center() + vec2(decalage, -decalage);
+                let position = projector.unproject(attendu.to_vec2());
+                let obtenu = cadrage.placer(en_mercator(LonLat {
+                    lon: position.x(),
+                    lat: position.y(),
+                }));
+                assert!(obtenu.distance(attendu) < 0.1, "zoom {zoom} : {obtenu:?}");
+            }
+        }
+    }
+
+    #[test]
     fn la_memoire_est_bornee() {
         let mut etat = Etat::default();
         for x in 0..(TUILES_MAX + 10) as u32 {
-            etat.ranger(cle(x), Ok(vec![]));
+            etat.ranger(cle(x), Ok(TraceTuile::default()));
         }
         assert_eq!(etat.tuiles.len(), TUILES_MAX);
         assert!(

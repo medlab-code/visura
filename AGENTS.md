@@ -25,7 +25,14 @@ Application de bureau en Rust (egui) de mesure sur les photos Panoramax, en Côt
 
 ## Contrôles
 
-En fin de lot : `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --quiet`.
+Du plus rapide au plus long, par lots (enchaîner toutes les éditions avant de vérifier) :
+
+- Pendant la mise au point (si doute) : `cargo test <nom>` ciblé uniquement.
+- En fin de lot (une passe) : `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (couvre `cargo check`)
+  et `cargo test --quiet`.
+- Un seul essai lourd à la fois (téléchargements, interface).
+- Fabrication Windows et intégration continue : à la main, quand une version est opérationnelle, pas à chaque
+  changement sur `dev`.
 
 Après un changement de version : relancer `assets/composer-accueil.py` (voir `assets/LISEZMOI.md`), sinon la compilation
 échoue.

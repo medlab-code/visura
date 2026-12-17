@@ -44,6 +44,8 @@ pub struct PhotoOuverte {
     table: Option<TableCouches>,
     grille: Option<Grille>,
     limite_texture: u32,
+    /// Image SD chargée avant l'ouverture, pas encore affichée.
+    sd_prete: Option<Image>,
     sd_recue: bool,
     hd_entiere_recue: bool,
     /// Vrai tant que des images HD restent à charger pour la vue courante.
@@ -58,6 +60,12 @@ pub struct PhotoOuverte {
 }
 
 impl PhotoOuverte {
+    /// Donne l'image SD déjà chargée : elle s'affiche dès l'image suivante.
+    pub fn avec_sd(mut self, sd: Option<Image>) -> Self {
+        self.sd_prete = sd;
+        self
+    }
+
     /// Ouvre une photo. `generation` est propre à cette ouverture ; `regard` est celui de la photo précédente.
     pub fn ouvrir(
         fiche: Photo,
@@ -89,6 +97,7 @@ impl PhotoOuverte {
             table,
             grille,
             limite_texture,
+            sd_prete: None,
             sd_recue: false,
             hd_entiere_recue: false,
             hd_manquante: false,
@@ -200,6 +209,14 @@ impl PhotoOuverte {
     /// de la zone d'affichage).
     pub fn avancer(&mut self, telechargeur: &Telechargeur, rapport: f64) {
         self.rapport = rapport;
+        if let Some(image) = self.sd_prete.take() {
+            let resultat = Resultat {
+                generation: self.generation,
+                contenu: Contenu::Sd,
+                image: Ok(image),
+            };
+            self.recevoir(resultat, rapport);
+        }
         for resultat in telechargeur.relever() {
             if resultat.generation == self.generation {
                 self.recevoir(resultat, rapport);

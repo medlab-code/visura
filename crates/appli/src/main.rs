@@ -15,7 +15,9 @@ mod rendu_photo;
 mod table_couches;
 mod telechargement;
 mod territoire;
+mod trace_filaire;
 mod visionneuse;
+mod voisines;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,7 +30,7 @@ use geo::geodesie::LonLat;
 use interface::requeteur::{self, ActionRequeteur, RequeteurGeo};
 use interface::tache::Tache;
 use interface::theme;
-use services::panoramax::{Photo, photo_la_plus_proche, photo_par_id};
+use services::panoramax::{Photo, photo_la_plus_proche};
 use services::{Application, ClientWeb};
 
 use carte::{ActionCarte, Carte, Fond, Marqueur};
@@ -37,6 +39,7 @@ use rendu_photo::RenduPhoto;
 use telechargement::Telechargeur;
 use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
 use visionneuse::ActionVisionneuse;
+use voisines::{ChargementPhoto, PhotoPrete, Voisine, Voisines};
 
 /// Identité de Visura pour les services web : dossier du cache disque et agent HTTP.
 const APPLICATION: Application = Application {
@@ -64,7 +67,9 @@ struct Visura {
     /// Photo cherchée par un clic sur la carte.
     recherche: Option<Tache<Result<Option<Photo>, String>>>,
     /// Photo voisine demandée par son identifiant.
-    ouverture: Option<Tache<Result<Photo, String>>>,
+    ouverture: Option<ChargementPhoto>,
+    /// Photos précédente et suivante, préparées à l'avance.
+    voisines: Voisines,
     /// Dernier refus ou dernière erreur, affiché au-dessus de la photo.
     message: Option<String>,
     /// Écran d'accueil affiché tant que l'utilisateur n'a pas cliqué sur « J'ai compris ».
@@ -102,6 +107,7 @@ impl Visura {
             limite_texture,
             recherche: None,
             ouverture: None,
+            voisines: Voisines::default(),
             message: None,
             accueil_ouvert: true,
             a_propos: false,
@@ -121,11 +127,29 @@ impl Visura {
         self.message = None;
     }
 
-    fn ouvrir_par_id(&mut self, contexte: &Context, id: String) {
-        let client = Arc::clone(&self.client);
-        self.ouverture = Some(Tache::lancer(contexte, move || photo_par_id(&client, &id)));
+    /// Ouvre la photo `id`, tout de suite si elle a été préparée.
+    fn ouvrir_par_id(&mut self, contexte: &Context, id: &str) {
         self.recherche = None;
+        self.ouverture = None;
         self.message = None;
+        match self.voisines.prendre(id) {
+            Some(Voisine::Prete(photo)) => self.ouvrir_photo(*photo),
+            Some(Voisine::EnCours(chargement)) => self.ouverture = Some(chargement),
+            None => self.ouverture = Some(voisines::charger(contexte, &self.client, id)),
+        }
+    }
+
+    /// Prépare les photos voisines une fois que la photo courante est affichée.
+    fn preparer_voisines(&mut self, contexte: &Context) {
+        if let Some(photo) = self.photo.as_ref().filter(|photo| !photo.en_chargement()) {
+            let ids: Vec<&str> = [&photo.fiche.suivante, &photo.fiche.precedente]
+                .into_iter()
+                .flatten()
+                .map(|voisine| voisine.id.as_str())
+                .collect();
+            self.voisines
+                .preparer(&ids, |id| voisines::charger(contexte, &self.client, id));
+        }
     }
 
     /// Relève les résultats des recherches de photo.
@@ -135,7 +159,7 @@ impl Visura {
         {
             self.recherche = None;
             match resultat {
-                Ok(Some(fiche)) => self.ouvrir_fiche(fiche),
+                Ok(Some(fiche)) => self.ouvrir_photo(PhotoPrete { fiche, sd: None }),
                 Ok(None) => {
                     self.message = Some(
                         "Aucune photo à cet endroit : cliquez sur une ligne orange.".to_owned(),
@@ -149,14 +173,14 @@ impl Visura {
         {
             self.ouverture = None;
             match resultat {
-                Ok(fiche) => self.ouvrir_fiche(fiche),
+                Ok(photo) => self.ouvrir_photo(photo),
                 Err(erreur) => self.message = Some(erreur),
             }
         }
     }
 
     /// Affiche la photo, sauf hors de la Côte-d'Or : l'ancienne reste alors à l'écran. La direction regardée est gardée.
-    fn ouvrir_fiche(&mut self, fiche: Photo) {
+    fn ouvrir_photo(&mut self, PhotoPrete { fiche, sd }: PhotoPrete) {
         if !self.territoire.contient(fiche.position) {
             self.message = Some(MESSAGE_HORS_TERRITOIRE.to_owned());
             return;
@@ -164,12 +188,9 @@ impl Visura {
         self.generation += 1;
         let regard = self.photo.as_ref().map(PhotoOuverte::regard);
         self.carte.garder_visible(fiche.position);
-        self.photo = Some(PhotoOuverte::ouvrir(
-            fiche,
-            self.generation,
-            self.limite_texture,
-            regard,
-        ));
+        self.photo = Some(
+            PhotoOuverte::ouvrir(fiche, self.generation, self.limite_texture, regard).avec_sd(sd),
+        );
         self.message = None;
     }
 
@@ -385,8 +406,9 @@ impl eframe::App for Visura {
             self.chercher_photo(&contexte, position, rayon_m);
         }
         if let Some(ActionVisionneuse::Aller(id)) = action_photo {
-            self.ouvrir_par_id(&contexte, id);
+            self.ouvrir_par_id(&contexte, &id);
         }
+        self.preparer_voisines(&contexte);
         a_propos::fenetre(&contexte, &mut self.a_propos);
         accueil::afficher(&contexte, &mut self.accueil_ouvert);
     }

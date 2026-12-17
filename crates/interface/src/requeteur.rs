@@ -4,6 +4,7 @@
 //! Requêteur géographique flottant (en haut à droite de la carte) :
 //! recherche de lieux par autocomplétion IGN et localisation Route + PR + distance en Côte-d'Or.
 
+use std::collections::HashMap;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,7 @@ use services::requeteur::{
 
 use crate::theme;
 
-const DELAI_FRAPPE: Duration = Duration::from_millis(250);
+const DELAI_FRAPPE: Duration = Duration::from_millis(120);
 const LONGUEUR_MIN_LIEU: usize = 3;
 const MAX_ROUTES_AFFICHEES: usize = 10;
 const MAX_PRS_AFFICHES: usize = 12;
@@ -41,7 +42,7 @@ pub enum ActionRequeteur {
     EffacerRepere,
 }
 
-type RxLieu = mpsc::Receiver<(u64, Result<Vec<SuggestionLieu>, String>)>;
+type RxLieu = mpsc::Receiver<(u64, String, Result<Vec<SuggestionLieu>, String>)>;
 type RxContour = mpsc::Receiver<(u64, Result<Option<Vec<Vec<LonLat>>>, String>)>;
 type RxPrs = mpsc::Receiver<(String, Result<Vec<PrRoute>, String>)>;
 
@@ -51,6 +52,8 @@ pub struct RequeteurGeo {
     champ_lieu: String,
     suggestions: Vec<SuggestionLieu>,
     suggestions_ouvertes: bool,
+    /// Réponses déjà reçues, par texte cherché : effacer une lettre ou refaire une recherche n'attend plus le réseau.
+    lieux_connus: HashMap<String, Vec<SuggestionLieu>>,
     ticket_lieu: u64,
     en_attente_lieu: Option<Instant>,
     rx_lieu: Option<RxLieu>,
@@ -93,6 +96,7 @@ impl RequeteurGeo {
             champ_lieu: String::new(),
             suggestions: Vec::new(),
             suggestions_ouvertes: false,
+            lieux_connus: HashMap::new(),
             ticket_lieu: 0,
             en_attente_lieu: None,
             rx_lieu: None,
@@ -128,7 +132,8 @@ impl RequeteurGeo {
                     let ctx_bg = ctx.clone();
                     let client = Arc::clone(&self.client);
                     std::thread::spawn(move || {
-                        let _ = tx.send((ticket, rechercher_lieux(&client, &texte)));
+                        let reponse = rechercher_lieux(&client, &texte);
+                        let _ = tx.send((ticket, texte, reponse));
                         ctx_bg.request_repaint();
                     });
                 }
@@ -138,9 +143,12 @@ impl RequeteurGeo {
         }
 
         if let Some(rx) = &self.rx_lieu
-            && let Ok((ticket, res)) = rx.try_recv()
+            && let Ok((ticket, texte, res)) = rx.try_recv()
         {
             self.rx_lieu = None;
+            if let Ok(liste) = &res {
+                self.lieux_connus.insert(texte, liste.clone());
+            }
             if ticket == self.ticket_lieu {
                 match res {
                     Ok(liste) => {
@@ -361,10 +369,14 @@ impl RequeteurGeo {
                 self.suggestions_ouvertes = false;
                 self.ticket_lieu += 1;
                 self.rx_lieu = None;
-                self.en_attente_lieu = (self.champ_lieu.trim().chars().count()
-                    >= LONGUEUR_MIN_LIEU)
-                    .then(|| Instant::now() + DELAI_FRAPPE);
-                if self.en_attente_lieu.is_some() {
+                self.en_attente_lieu = None;
+                let texte = self.champ_lieu.trim();
+                if let Some(connus) = self.lieux_connus.get(texte) {
+                    self.suggestions.clone_from(connus);
+                    self.suggestions_ouvertes = !connus.is_empty();
+                    self.message_erreur = None;
+                } else if texte.chars().count() >= LONGUEUR_MIN_LIEU {
+                    self.en_attente_lieu = Some(Instant::now() + DELAI_FRAPPE);
                     ui.ctx().request_repaint_after(DELAI_FRAPPE);
                 }
             }
