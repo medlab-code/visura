@@ -6,7 +6,7 @@
 Usage : tools/cas-reference.py [chemin de web-measures/py]   (défaut : ../web-measures/py par rapport au dépôt)
 
 Écrit un fichier JSON compact par module dans crates/coeur/tests/references/ (repere, sol, points, triangulation,
-geoide, puis pour le deuxième lot inclinaison, sol_vehicule, relief, verticales, calage, precision) ; les essais de
+geoide, puis pour le deuxième lot inclinaison, sol_vehicule, relief, verticales, calage, precision, hauteur, visee) ; les essais de
 crates/coeur/tests/ les rejouent. Chaque module du deuxième lot a son propre générateur aléatoire (graine propre) :
 les cas des premiers modules ne bougent pas. Bibliothèque standard seule. Chaque cas donne son entrée et
 soit sa sortie, soit le message d'erreur du Python. Les entrées sont arrondies avant le calcul (fichiers plus petits) :
@@ -32,7 +32,7 @@ sys.path.insert(0, str(PY))
 
 import geoid  # noqa: E402
 import web_tilt  # noqa: E402
-from core import calibration, geometry, ground, metadata, precision, relief, triangulation  # noqa: E402
+from core import calibration, geometry, ground, host, measures, metadata, precision, relief, session, tools, triangulation  # noqa: E402
 
 SORTIE = DEPOT / "crates" / "coeur" / "tests" / "references"
 GRILLE = PY.parent / "donnees" / "fr_ign_RAF20.tif"
@@ -1325,6 +1325,250 @@ def cas_precision(rng):
     return {"verifier_hauteurs": hauteurs, "scenes": scenes, "textes": textes}
 
 
+# ---------------------------------------------------------------- hauteur
+
+class CalageFactice:
+    """Calage réduit à l'incertitude de l'inclinaison (`Measure._tilt_sigma`)."""
+
+    def __init__(self, sigma):
+        self.sigma = sigma
+
+    def tilt(self, pic, hand=False):
+        return {"sigma": self.sigma}
+
+    def camera(self, q):
+        return None
+
+
+MESSAGES_HAUTEUR = {"Le sommet est sous le pied": "sous_le_pied", "Sommet trop près de la verticale": "sommet_trop_haut",
+                    "Mesure trop imprécise": "trop_imprecise", "Visée parallèle au plan": "parallele",
+                    "Le point visé est derrière": "derriere", "Point à plus de": "trop_loin",
+                    "Point trop proche de la caméra": "trop_proche"}
+
+
+def hauteur_comme_python(photo, pied, sommet, point, incertitude, sigma, comme_la_session=False):
+    """Hauteur comme dans la session : `Measure(tool, "height", "vertical")`, pied posé par `anchor`, sommet, puis `anchor`
+    sur le point triangulé. Les directions sont celles de la sortie : déjà redressées. Retourne (sortie, erreur).
+
+    `Measure.anchor` recale le pied par `relocate`, qui calcule la mesure avec l'incertitude de position de la carte
+    (MAP_ERROR, 0,5 m par point) et la refuse si elle dépasse 1,5 fois la valeur, AVANT de poser l'incertitude de la
+    triangulation. Cette incertitude provisoire n'a pas de sens pour un point triangulé : sans `comme_la_session`, ce refus
+    intermédiaire est écarté (seule compte l'incertitude finale)."""
+    initial = measures.MAX_RELATIVE_UNCERTAINTY
+    if not comme_la_session:
+        measures.MAX_RELATIVE_UNCERTAINTY = math.inf
+    try:
+        outil = measures.MeasureTool(None)
+        outil.calibration = CalageFactice(sigma)
+        clic = lambda d: {"pic": "0", "lon": photo[0], "lat": photo[1], "yaw": d[0], "elev": d[1], "sequence": "s"}
+        ref = {"lon": point[0], "lat": point[1], "uncertainty": incertitude, "name": "A"}
+        lon, lat, _, _ = session.Session._foot_anchor(clic(pied), ref)
+        m = measures.Measure(outil, "height", "vertical")
+        m.add_click(clic(pied), anchor=(lon, lat))
+        m.add_click(clic(sommet))
+        if not m.error:
+            m.anchor(lon, lat, incertitude, "A")
+        measures.MAX_RELATIVE_UNCERTAINTY = initial
+        if not m.error and m.reference:
+            m.compute()
+    finally:
+        measures.MAX_RELATIVE_UNCERTAINTY = initial
+    distance = math.hypot(*triangulation.local(lon, lat, photo[0], photo[1]))
+    if m.error:
+        return None, next(v for k, v in MESSAGES_HAUTEUR.items() if m.error.startswith(k)), distance
+    r = m.result
+    return {"valeur": r["value"], "incertitude": r["uncertainty"], "distance": r["ranges"][0]}, None, distance
+
+
+def cas_hauteur(rng):
+    genres = ["normale", "normale", "loin", "petite", "haute", "de_cote", "sous", "zenith", "limite", "proche",
+              "inconnue", "tres_incertaine", "normale", "limite", "tres_incertaine", "tres_incertaine"]
+    cas_liste, compteur, ecarts_session = [], Counter(), 0
+    for i in range(420):
+        genre = genres[i % len(genres)]
+        lon, lat = position(rng)
+        cap = arrondi(rng.uniform(0, 360), 4)
+        distance = rng.uniform(2, 80)
+        h = rng.uniform(0.1, 12)
+        ecart = rng.choice([0.0, rng.uniform(0, 3), rng.uniform(0, 3)]) * rng.choice([-1, 1])
+        sigma = arrondi(rng.choice([0.15, 0.3, 0.6, 1.0, 2.0, rng.uniform(0.15, 2)]), 3)
+        incertitude = arrondi(math.exp(rng.uniform(math.log(0.02), math.log(30))), 3)
+        decalage = rng.choice([0.0, rng.uniform(-3, 3)])
+        if genre == "loin":
+            distance = rng.uniform(60, 80)
+        elif genre == "petite":
+            h = rng.uniform(0.1, 0.5)
+        elif genre == "haute":
+            distance, h = rng.uniform(2, 6), rng.uniform(6, 12)
+        elif genre == "de_cote":
+            ecart = rng.uniform(20, 89.9) * rng.choice([-1, 1])
+            distance = rng.uniform(2, 15)
+        elif genre == "sous":
+            h = -rng.uniform(0.05, 1.0)
+        elif genre == "limite":  # portée sur le plan juste sous 100 m : les variantes déplacées la dépassent
+            distance = rng.uniform(55, 80)
+            ecart = math.degrees(math.acos(distance / rng.uniform(92, 99.99))) * rng.choice([-1, 1])
+            incertitude = arrondi(rng.choice([0.05, 0.3, 1.0, 5.0]), 3)
+        elif genre == "proche":
+            distance = rng.uniform(0.2, 0.45)
+        elif genre == "inconnue":
+            incertitude = None
+        elif genre == "tres_incertaine":
+            sigma = arrondi(rng.choice([0.15, 0.6, rng.uniform(0.15, 2.0)]), 3)
+            incertitude = arrondi(rng.uniform(3, 30), 3)
+            h = rng.uniform(0.1, 0.5)
+            ecart = rng.uniform(0, 40) * rng.choice([-1, 1])
+            distance = rng.uniform(10, 50)
+        # Point triangulé : sur la visée du pied, à `distance`, décalé de côté de `decalage` m
+        a = math.radians(cap)
+        x, y = distance * math.sin(a) + decalage * math.cos(a), distance * math.cos(a) - decalage * math.sin(a)
+        if genre == "proche":  # point derrière la photo ou à moins de 0,5 m de profondeur
+            x, y = rng.uniform(0.2, 0.4) * rng.choice([-1, 1]), rng.uniform(-0.4, 0.4)
+        point = tuple(arrondi(v) for v in triangulation.geographic(x, y, lon, lat))
+        px, py = triangulation.local(point[0], point[1], lon, lat)
+        profondeur = px * math.sin(a) + py * math.cos(a)
+        d = math.hypot(px, py) if profondeur < 0.5 else profondeur  # distance du pied, comme `_foot_anchor`
+        hc = rng.uniform(1.5, 2.5)
+        reach = d / math.cos(math.radians(ecart))
+        e_pied = math.degrees(math.atan2(-hc, d)) + rng.gauss(0, 0.05)
+        e_sommet = math.degrees(math.atan2(h - hc, reach if reach > 0 else d)) + rng.gauss(0, 0.05)
+        if genre == "zenith":
+            e_sommet = rng.choice([80.001, 80.5, rng.uniform(80, 89.9)])
+        pied = (cap, arrondi(e_pied, 5))
+        sommet = (arrondi(cap + ecart, 5), arrondi(e_sommet, 5))
+        entree = {"photo": {"lon": lon, "lat": lat}, "pied": {"cap": pied[0], "elevation": pied[1]},
+                  "sommet": {"cap": sommet[0], "elevation": sommet[1]}, "point": {"lon": point[0], "lat": point[1]},
+                  "incertitude_point": incertitude, "sigma_inclinaison": sigma}
+        args = ((lon, lat), pied, sommet, point, incertitude, sigma)
+        sortie, erreur, distance_python = hauteur_comme_python(*args)
+        de_la_session, erreur_session, _ = hauteur_comme_python(*args, comme_la_session=True)
+        if (erreur_session, de_la_session is None) != (erreur, sortie is None) or (
+                sortie and abs(de_la_session["valeur"] - sortie["valeur"]) > 1e-9):
+            ecarts_session += 1
+            compteur["refus intermédiaire de la session (écarté)"] += 1
+        c = {"entree": entree, "distance_du_pied": distance_python}
+        if erreur:
+            c["erreur"] = erreur
+        else:
+            c["sortie"] = sortie
+        cas_liste.append(c)
+        compteur["refus : " + erreur if erreur else "mesure"] += 1
+        if sortie:
+            compteur["incertitude calculée" if sortie["incertitude"] is not None else "incertitude non calculable"] += 1
+    verifier_branches("hauteur", compteur, ["mesure", "incertitude calculée", "incertitude non calculable", "refus : sous_le_pied",
+                                            "refus : sommet_trop_haut", "refus : trop_imprecise", "refus : derriere",
+                                            "refus : trop_loin"])
+    verticale = []
+    for _ in range(80):
+        elevation, d, h = arrondi(rng.uniform(-91, 91), 4), arrondi(rng.uniform(1, 80), 3), arrondi(rng.uniform(-3, 12), 3)
+        z0 = d * math.tan(math.radians(max(-89.0, min(89.0, elevation))))  # Session._vertical_line
+        e = arrondi(rng.uniform(-91, 91), 4)
+        verticale.append({"entree": {"pied": {"cap": arrondi(rng.uniform(0, 360), 4), "elevation": elevation}, "distance": d, "h": h,
+                                      "elevation": e},
+                          "sortie": {"direction": math.degrees(math.atan2(z0 + h, d)),
+                                     "hauteur": d * math.tan(math.radians(max(-89.0, min(89.0, e)))) - z0}})
+    print(f"hauteur : {ecarts_session} cas où la session refuse à cause de l'incertitude provisoire de `relocate`")
+    return {"mesurer": cas_liste, "verticale": verticale}
+
+
+# ---------------------------------------------------------------- visée
+
+class CalageDeVisee:
+    """Calage réduit à l'inclinaison d'une photo (`correct`, `tilt`) : sans position recalée ni erreur de cap (non portées)."""
+
+    def __init__(self, inclinaison):
+        self.inclinaison = inclinaison  # None ou {"verticale": (x, y, z), "sigma": s}
+
+    def correct(self, pic, sequence, yaw, elev, lon, lat, hand=False):
+        if self.inclinaison is None:
+            return yaw % 360, elev
+        return calibration.untilt(tuple(self.inclinaison["verticale"]), yaw, elev)
+
+    def position(self, sequence, lon, lat):
+        return None
+
+    def tilt(self, pic, hand=False):
+        return None if self.inclinaison is None else {"up": tuple(self.inclinaison["verticale"]), "sigma": self.inclinaison["sigma"]}
+
+    def heading_error(self, sequence, lon, lat):
+        return None
+
+
+TERRAINS_DE_VISEE = {"lidar": (True, "LiDAR HD"), "rge": (True, "RGE ALTI"), "absent": (False, None), "inconnu": (None, None)}
+
+
+def cas_visee(rng):
+    grille = geoid.Grid(GRILLE.read_bytes())
+    cas_liste, compteur = [], Counter()
+    for i in range(240):
+        lon, lat = position(rng) if i % 12 else (arrondi(rng.uniform(-6, 10), 5), arrondi(rng.uniform(40, 52), 5))
+        sequence = None if i % 9 == 0 else f"seq{i % 4}"
+        precision_exif = rng.choice([None, 0.02, 0.1, 0.5, 3.0, 8.0, -1.0, 0.0])
+        precision_api = rng.choice([None, None, 4.0, 5.0, 0.0])
+        cap_arrondi = arrondi(rng.uniform(0, 360), 0)
+        cap_exif = rng.choice([None, "x", f"{round((cap_arrondi + rng.uniform(-0.4, 0.4)) * 100)}/100", f"{round((cap_arrondi + 3) * 100)}/100",
+                               f"{cap_arrondi}", "5/0"])
+        altitude = rng.choice([None, None, arrondi(rng.uniform(280, 600), 2), arrondi(rng.uniform(-30, 5), 2)])
+        exif = {}
+        if precision_exif is not None:
+            exif["Exif.GPSInfo.GPSHPositioningError"] = f"{round(precision_exif * 1000)}/1000"
+        if cap_exif is not None:
+            exif["Exif.GPSInfo.GPSImgDirection"] = cap_exif
+        if altitude is not None:
+            exif["Exif.GPSInfo.GPSAltitude"] = f"{round(abs(altitude) * 100)}/100"
+            exif["Exif.GPSInfo.GPSAltitudeRef"] = 1 if altitude < 0 else rng.choice([0, "0"])
+            if altitude < 0:
+                exif["Exif.GPSInfo.GPSAltitudeRef"] = rng.choice([1, "1"])
+        proprietes = {"view:azimuth": cap_arrondi, "exif": exif}
+        if precision_api is not None:
+            proprietes["quality:horizontal_accuracy"] = precision_api
+        item = {"id": f"photo{i}", "collection": sequence, "geometry": {"coordinates": [lon, lat]}, "properties": proprietes}
+        genre = rng.choice(["aucune", "lidar", "lidar", "rge", "absent", "inconnu", "non_verifiee"])
+        hauteur = rng.choice([None, arrondi(rng.uniform(1.5, 2.6), 3)])
+        dispersion = rng.choice([None, 0.0, arrondi(rng.uniform(0.01, 0.2), 3)])
+        verification = None
+        if genre != "aucune":
+            if genre == "non_verifiee":
+                precision_verifiee, terrain = None, "lidar"
+            else:
+                precision_verifiee, terrain = rng.choice([0.1, 0.05, 0.19]), (genre if genre != "lidar" else "lidar")
+            verification = {"precision": precision_verifiee, "terrain": terrain, "hauteur_camera": hauteur, "dispersion": dispersion}
+        incline = rng.random() < 0.6
+        inclinaison = None
+        if incline:
+            inclinaison = {"verticale": unitaire((rng.gauss(0, 2), rng.gauss(0, 2)), arrondi(rng.uniform(0, 360), 3)),
+                           "sigma": arrondi(rng.choice([0.15, 0.4, 1.0, rng.uniform(0.1, 2.0)]), 3)}
+        cap_brut, elevation_brute = arrondi(rng.uniform(-30, 400), 4), arrondi(rng.uniform(-60, 60), 4)
+        qualite = None
+        if verification:
+            lidar, nom = TERRAINS_DE_VISEE[verification["terrain"]]
+            qualite = precision.result(verification["precision"] is not None, verification["precision"], lidar,
+                                       "essai", count=3, spread=dispersion, height=hauteur, terrain=nom)
+        with mock.patch.object(host, "ngf_altitude", lambda lo, la, e: geoid.ngf_altitude(grille, lo, la, e)):
+            visee = tools.photo_sighting(item, cap_brut, elevation_brute, CalageDeVisee(inclinaison), qualite)
+        entree = {"photo": {"id": item["id"], "sequence": sequence, "lon": lon, "lat": lat,
+                            "precision_declaree": metadata.item_accuracy(item),
+                            "cap_precis": metadata.precise_heading(item) is not None,
+                            "altitude_ellipsoidale": metadata.item_altitude(item)},
+                  "cap_brut": cap_brut, "elevation_brute": elevation_brute, "inclinaison": inclinaison, "verification": verification}
+        sortie = {"cap": visee["heading"], "precision_gps": visee["accuracy"], "cap_precis": visee["precise"],
+                  "sequence": visee["sequence"], "inclinaison": visee["elev"], "altitude": visee["alt"],
+                  "erreur_inclinaison": visee["elev_error"], "altitude_sol": visee["ground"],
+                  "dispersion_sol": visee["ground_spread"]}
+        cas_liste.append({"entree": entree, "sortie": sortie})
+        compteur["cap précis" if sortie["cap_precis"] else "cap non précis"] += 1
+        compteur["altitude" if sortie["altitude"] is not None else "sans altitude"] += 1
+        compteur["sol" if sortie["altitude_sol"] is not None else "sans sol"] += 1
+        compteur["précision vérifiée" if verification and verification["precision"] else "précision déclarée ou inconnue"] += 1
+        compteur["incliné" if incline else "non incliné"] += 1
+        compteur["dispersion" if sortie["dispersion_sol"] is not None else "sans dispersion"] += 1
+        compteur["précision inconnue" if sortie["precision_gps"] is None else "précision connue"] += 1
+    verifier_branches("visée", compteur, ["cap précis", "cap non précis", "altitude", "sans altitude", "sol", "sans sol",
+                                          "précision vérifiée", "précision déclarée ou inconnue", "incliné", "non incliné",
+                                          "dispersion", "sans dispersion", "précision inconnue", "précision connue"])
+    return {"viser": cas_liste}
+
+
 def main():
     rng = random.Random(20261217)
     ecrire("repere", cas_repere(rng))
@@ -1339,6 +1583,8 @@ def main():
     ecrire("verticales", cas_verticales(random.Random(20261221)))
     ecrire("calage", cas_calage(random.Random(20261222)))
     ecrire("precision", cas_precision(random.Random(20261223)))
+    ecrire("hauteur", cas_hauteur(random.Random(20261224)))
+    ecrire("visee", cas_visee(random.Random(20261225)))
 
 
 if __name__ == "__main__":

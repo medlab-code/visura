@@ -3,13 +3,21 @@
 
 //! Visionneuse de photo : gestes, flèches vers les photos voisines, touches, bandeau d'informations.
 
+use std::f64::consts::FRAC_PI_2;
+
+use coeur::hauteur::Direction;
+use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{
-    Align2, Color32, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Shape, Stroke, Ui, vec2,
+    Align2, Button, Color32, CursorIcon, FontId, Id, Key, Modifiers, Pos2, Rect, Sense, Shape,
+    Stroke, Ui, vec2,
 };
 use eframe::egui_wgpu::Callback;
 use interface::theme;
 use services::panoramax::{Voisine, date_lisible};
 
+use crate::dessin_hauteur::{self, Cadre};
+use crate::mesure_hauteur::SessionHauteur;
+use crate::panneau_hauteur;
 use crate::photo::{PhotoOuverte, lacet_vers};
 use crate::rendu_photo::RappelPhoto;
 use crate::telechargement::Telechargeur;
@@ -36,8 +44,13 @@ pub fn afficher(
     ui: &mut Ui,
     photo: &mut PhotoOuverte,
     telechargeur: &Telechargeur,
+    hauteur: &mut SessionHauteur,
 ) -> Option<ActionVisionneuse> {
-    let mut action = barre_navigation(ui, photo);
+    orienter_a_l_arrivee(photo, hauteur);
+    let mut action = barre_navigation(ui, photo, hauteur);
+    let a_ouvrir =
+        panneau_hauteur::afficher(ui, &mut hauteur.mesures, &mut hauteur.preparations, photo);
+    action = action.or(a_ouvrir.map(ActionVisionneuse::Aller));
     let taille = vec2(
         ui.available_width(),
         (ui.available_height() - HAUTEUR_BANDEAU).max(80.0),
@@ -45,16 +58,143 @@ pub fn afficher(
     let (zone, reponse) = ui.allocate_exact_size(taille, Sense::click_and_drag());
     let rapport = f64::from(zone.width() / zone.height());
     photo.avancer(telechargeur, rapport);
-    gerer_gestes(ui, photo, zone, &reponse, rapport);
+    let (cadre, trace) = cadre_et_trace(photo, zone, rapport, hauteur);
+    let curseurs = dessin_hauteur::saisir(
+        ui,
+        trace.as_ref(),
+        reponse.contains_pointer(),
+        &mut hauteur.mesures,
+        hauteur.preparations.calage(),
+    );
+    gerer_gestes(ui, photo, zone, &reponse, rapport, curseurs);
+    viser_au_clic(ui, photo, &reponse, cadre, curseurs, hauteur);
+    // Les gestes ont pu changer la vue ou la mesure : le dessin suit dans la même image.
+    hauteur.mesures.actualiser(&hauteur.preparations);
+    let (cadre, trace) = cadre_et_trace(photo, zone, rapport, hauteur);
     dessiner_photo(ui, photo, zone, rapport);
-    action = action.or(fleches_voisines(ui, photo, zone, rapport));
-    action = action.or(touches(ui, photo));
+    if let Some(cadre) = cadre {
+        dessiner_mesures(ui, photo, &cadre, trace.as_ref(), hauteur);
+    }
+    if !hauteur.mesures.active() {
+        action = action.or(fleches_voisines(ui, photo, zone, rapport));
+    }
+    action = action.or(touches(ui, photo, hauteur));
     bandeau(ui, photo);
     action
 }
 
+/// Passage entre la photo et l'écran pour la vue actuelle, et trace de la mesure courante sur la photo.
+fn cadre_et_trace(
+    photo: &PhotoOuverte,
+    zone: Rect,
+    rapport: f64,
+    hauteur: &SessionHauteur,
+) -> (Option<Cadre>, Option<dessin_hauteur::Trace>) {
+    let cadre = Cadre::de_la_photo(photo, zone, rapport);
+    let trace = cadre.and_then(|cadre| {
+        dessin_hauteur::trace_de_la_mesure_courante(
+            &cadre,
+            &hauteur.mesures,
+            &hauteur.preparations,
+            &photo.fiche.id,
+            dessin_hauteur::largeur_hd(photo.fiche.dimensions.map(|d| d.0)),
+        )
+    });
+    (cadre, trace)
+}
+
+/// La mesure de hauteur demande une photo à 360° qui a son cap.
+fn peut_mesurer(photo: &PhotoOuverte) -> bool {
+    photo.est_a_360() && photo.fiche.cap_de_mesure().is_some()
+}
+
+/// À l'arrivée sur une photo pendant une mesure, tourne la vue vers l'objet (le champ est gardé).
+fn orienter_a_l_arrivee(photo: &mut PhotoOuverte, hauteur: &mut SessionHauteur) {
+    let (Some(direction), Some(cap)) = (
+        hauteur.regard_a_l_arrivee(&photo.fiche),
+        photo.fiche.cap_de_mesure(),
+    ) else {
+        return;
+    };
+    photo.vue = Vue {
+        lacet: normaliser_angle((direction.cap - cap).to_radians()),
+        tangage: direction
+            .elevation
+            .to_radians()
+            .clamp(-FRAC_PI_2, FRAC_PI_2),
+        champ_vertical: photo.vue.champ_vertical,
+    };
+}
+
+/// Un clic simple pendant la mesure vise le pied à l'endroit cliqué.
+fn viser_au_clic(
+    ui: &Ui,
+    photo: &PhotoOuverte,
+    reponse: &eframe::egui::Response,
+    cadre: Option<Cadre>,
+    curseurs: bool,
+    hauteur: &mut SessionHauteur,
+) {
+    if !hauteur.mesures.active() || curseurs || !reponse.clicked() {
+        return;
+    }
+    if let (Some(cadre), Some(point)) = (cadre, reponse.interact_pointer_pos()) {
+        let direction: Direction = cadre.depuis_ecran(point);
+        hauteur.mesures.poser_visee(&photo.fiche, direction);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Dessins de la mesure sur la photo : droite et curseurs, pointillés et croix de la mesure courante, mesures faites.
+fn dessiner_mesures(
+    ui: &Ui,
+    photo: &PhotoOuverte,
+    cadre: &Cadre,
+    trace: Option<&dessin_hauteur::Trace>,
+    hauteur: &SessionHauteur,
+) {
+    let peintre = ui.painter_at(cadre.zone);
+    let calage = hauteur.preparations.calage();
+    let courante = hauteur
+        .mesures
+        .indice_courante()
+        .filter(|_| hauteur.mesures.active());
+    for (indice, mesure) in hauteur.mesures.liste().iter().enumerate() {
+        if Some(indice) == courante {
+            continue;
+        }
+        if let (Some(verticale), Some(Ok(h))) = (
+            mesure.calcul.verticale(&photo.fiche.id),
+            &mesure.calcul.hauteur,
+        ) {
+            dessin_hauteur::dessiner_fixe(&peintre, cadre, calage, verticale, h.valeur);
+        }
+    }
+    if !hauteur.mesures.active() {
+        return;
+    }
+    let traces = hauteur
+        .mesures
+        .traces_dans(&hauteur.preparations, &photo.fiche);
+    dessin_hauteur::dessiner_traces(&peintre, cadre, &traces);
+    if let Some(visee) = hauteur
+        .mesures
+        .courante()
+        .and_then(|m| m.visee(&photo.fiche.id))
+    {
+        dessin_hauteur::dessiner_croix(&peintre, cadre, visee.direction);
+    }
+    if let Some(trace) = trace {
+        dessin_hauteur::dessiner_droite(&peintre, ui.ctx(), trace);
+    }
+}
+
 /// Boutons « Précédente » et « Suivante », grisés sans voisine.
-fn barre_navigation(ui: &mut Ui, photo: &PhotoOuverte) -> Option<ActionVisionneuse> {
+fn barre_navigation(
+    ui: &mut Ui,
+    photo: &PhotoOuverte,
+    hauteur: &mut SessionHauteur,
+) -> Option<ActionVisionneuse> {
     let mut action = None;
     ui.horizontal(|ui| {
         for (voisine, texte, aide) in [
@@ -79,11 +219,31 @@ fn barre_navigation(ui: &mut Ui, photo: &PhotoOuverte) -> Option<ActionVisionneu
                 action = Some(ActionVisionneuse::Aller(voisine.id.clone()));
             }
         }
+        bouton_hauteur(ui, peut_mesurer(photo), hauteur);
         if photo.hd_en_cours() {
             theme::statut(ui, "Haute définition en cours…");
         }
     });
     action
+}
+
+/// Bouton « Hauteur » : active ou arrête la mesure ; grisé sans photo à 360° munie de son cap.
+pub fn bouton_hauteur(ui: &mut Ui, possible: bool, hauteur: &mut SessionHauteur) {
+    let active = hauteur.mesures.active();
+    let bouton = Button::selectable(active && possible, "↕ Hauteur");
+    let reponse = ui
+        .add_enabled(possible, bouton)
+        .on_hover_text(if active {
+            "Arrêter la mesure de hauteur (les mesures faites restent affichées)"
+        } else {
+            "Mesurer la hauteur d'un objet : cliquez à son pied depuis deux photos"
+        })
+        .on_disabled_hover_text(
+            "La mesure de hauteur demande une photo à 360° qui a son cap : ouvrez-en une",
+        );
+    if reponse.clicked() {
+        hauteur.mesures.definir_active(!active);
+    }
 }
 
 /// Glisser pour tourner, molette pour zoomer vers le curseur.
@@ -93,8 +253,9 @@ fn gerer_gestes(
     zone: Rect,
     reponse: &eframe::egui::Response,
     rapport: f64,
+    curseurs: bool,
 ) {
-    if photo.en_chargement() || photo.erreur.is_some() {
+    if photo.en_chargement() || photo.erreur.is_some() || curseurs {
         return;
     }
     if reponse.hovered() || reponse.dragged() {
@@ -235,10 +396,18 @@ fn dessiner_fleche(ui: &Ui, centre: Pos2, survolee: bool) {
     ));
 }
 
-/// Flèches gauche et droite du clavier, sauf pendant une saisie de texte.
-fn touches(ui: &Ui, photo: &PhotoOuverte) -> Option<ActionVisionneuse> {
+/// Flèches gauche et droite du clavier, et Ctrl+Z pour défaire un geste de la mesure, sauf pendant une saisie de
+/// texte.
+fn touches(
+    ui: &Ui,
+    photo: &PhotoOuverte,
+    hauteur: &mut SessionHauteur,
+) -> Option<ActionVisionneuse> {
     if ui.ctx().egui_wants_keyboard_input() {
         return None;
+    }
+    if hauteur.mesures.visible() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
+        hauteur.mesures.annuler();
     }
     let voisine = if ui.input(|i| i.key_pressed(Key::ArrowLeft)) {
         photo.fiche.precedente.as_ref()
@@ -379,7 +548,7 @@ mod tests {
         let mut action = None;
         let mut sortie = contexte.run_ui(entree, |ui| {
             CentralPanel::default().show(ui, |ui| {
-                action = afficher(ui, photo, &telechargeur);
+                action = afficher(ui, photo, &telechargeur, &mut SessionHauteur::default());
             });
         });
         sortie.textures_delta.clear();
@@ -428,5 +597,113 @@ mod tests {
         // Sans voisine dans la direction demandée : rien.
         photo.fiche.suivante = None;
         assert!(une_image(&mut photo, touche(Key::ArrowRight)).is_none());
+    }
+
+    /// Images successives sur un même contexte, avec une photo qui a son image.
+    struct Banc {
+        contexte: Context,
+        photo: PhotoOuverte,
+        hauteur: SessionHauteur,
+        temps: f64,
+    }
+
+    impl Banc {
+        fn nouveau() -> Self {
+            let mut hauteur = SessionHauteur::default();
+            hauteur.mesures.definir_active(true);
+            Self {
+                contexte: Context::default(),
+                photo: crate::photo::essais::photo_prete_pour_essai(Some(10.0)),
+                hauteur,
+                temps: 0.0,
+            }
+        }
+
+        fn image(&mut self, evenements: Vec<eframe::egui::Event>) {
+            self.temps += 0.05;
+            let telechargeur = telechargeur(&self.contexte);
+            let entree = RawInput {
+                events: evenements,
+                time: Some(self.temps),
+                screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 600.0))),
+                ..RawInput::default()
+            };
+            let (photo, hauteur) = (&mut self.photo, &mut self.hauteur);
+            let mut sortie = self.contexte.run_ui(entree, |ui| {
+                CentralPanel::default().show(ui, |ui| {
+                    afficher(ui, photo, &telechargeur, hauteur);
+                });
+            });
+            sortie.textures_delta.clear();
+        }
+    }
+
+    fn pointeur(p: Pos2, bouton: Option<bool>) -> Vec<eframe::egui::Event> {
+        use eframe::egui::{Event, Modifiers, PointerButton};
+        let mut evenements = vec![Event::PointerMoved(p)];
+        if let Some(appuye) = bouton {
+            evenements.push(Event::PointerButton {
+                pos: p,
+                button: PointerButton::Primary,
+                pressed: appuye,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        evenements
+    }
+
+    #[test]
+    fn un_clic_simple_pose_une_visee() {
+        let mut banc = Banc::nouveau();
+        let centre = pos2(400.0, 300.0);
+        banc.image(Vec::new());
+        banc.image(pointeur(centre, Some(true)));
+        banc.image(pointeur(centre, Some(false)));
+        let courante = banc.hauteur.mesures.courante().expect("une mesure");
+        assert_eq!(courante.saisie.visees.len(), 1);
+    }
+
+    #[test]
+    fn un_glisser_tourne_la_vue_sans_poser_de_visee() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        let avant = banc.photo.vue.lacet;
+        banc.image(pointeur(pos2(400.0, 300.0), Some(true)));
+        banc.image(pointeur(pos2(340.0, 300.0), None));
+        banc.image(pointeur(pos2(300.0, 300.0), None));
+        banc.image(pointeur(pos2(300.0, 300.0), Some(false)));
+        assert_ne!(banc.photo.vue.lacet, avant, "la vue a tourné");
+        assert!(banc.hauteur.mesures.courante().is_none(), "aucune visée");
+    }
+
+    #[test]
+    fn sans_mesure_active_un_clic_ne_vise_pas() {
+        let mut banc = Banc::nouveau();
+        banc.hauteur.mesures.definir_active(false);
+        banc.image(Vec::new());
+        banc.image(pointeur(pos2(400.0, 300.0), Some(true)));
+        banc.image(pointeur(pos2(400.0, 300.0), Some(false)));
+        assert!(banc.hauteur.mesures.courante().is_none());
+    }
+
+    #[test]
+    fn les_fleches_dans_l_image_sont_masquees_pendant_la_mesure() {
+        // Pendant la mesure, un clic sur l'emplacement d'une flèche vise au lieu de changer de photo.
+        let mut banc = Banc::nouveau();
+        banc.photo.fiche.suivante = Some(Voisine {
+            id: "apres".to_owned(),
+            position: LonLat {
+                lon: banc.photo.fiche.position.lon,
+                lat: banc.photo.fiche.position.lat + 0.0001,
+            },
+        });
+        banc.image(Vec::new());
+        let zone_y = 300.0;
+        banc.image(pointeur(pos2(400.0, zone_y), Some(true)));
+        banc.image(pointeur(pos2(400.0, zone_y), Some(false)));
+        assert_eq!(
+            banc.hauteur.mesures.courante().unwrap().saisie.visees.len(),
+            1
+        );
     }
 }

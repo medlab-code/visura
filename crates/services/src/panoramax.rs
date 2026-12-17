@@ -75,6 +75,15 @@ pub struct Photo {
     pub appareil: Option<String>,
     /// Précision horizontale du GPS, en mètres.
     pub precision_horizontale: Option<f64>,
+    /// Cap au centième de degré (EXIF `GPSImgDirection`), seulement s'il concorde avec `view:azimuth`, que l'API arrondit
+    /// au degré (`metadata.precise_heading` du Python). `None` : cap non précis.
+    pub cap_precis: Option<f64>,
+    /// Précision horizontale déclarée par l'appareil (EXIF `GPSHPositioningError`, m, positive).
+    pub precision_declaree: Option<f64>,
+    /// Position corrigée par un GPS différentiel (EXIF `GPSDifferential` = 1) : DGPS ou RTK, précision à vérifier.
+    pub correction_differentielle: bool,
+    /// Altitude GPS ellipsoïdale de la caméra (m, EXIF `GPSAltitude`, négative si `GPSAltitudeRef` vaut 1).
+    pub altitude_ellipsoidale: Option<f64>,
     pub licence: Option<String>,
     pub projection: Projection,
     /// Dimensions de l'image HD (largeur, hauteur), si l'API les donne.
@@ -84,6 +93,13 @@ pub struct Photo {
     pub grille: Option<GrilleTuiles>,
     pub precedente: Option<Voisine>,
     pub suivante: Option<Voisine>,
+}
+
+impl Photo {
+    /// Cap à utiliser pour une mesure : le cap précis, sinon celui de l'API.
+    pub fn cap_de_mesure(&self) -> Option<f64> {
+        self.cap_precis.or(self.cap)
+    }
 }
 
 fn texte(valeur: &Value, chemin: &[&str]) -> Option<String> {
@@ -110,6 +126,77 @@ fn nombre(valeur: &Value, chemin: &[&str]) -> Option<f64> {
 fn entier_positif(valeur: &Value, chemin: &[&str]) -> Option<u32> {
     let n = nombre(valeur, chemin)?;
     (n >= 1.0 && n <= f64::from(u32::MAX) && n.fract() == 0.0).then_some(n as u32)
+}
+
+/// Balise EXIF de la fiche (`properties.exif`), si elle est présente et non nulle.
+fn balise_exif<'a>(proprietes: &'a Value, nom: &str) -> Option<&'a Value> {
+    proprietes.get("exif")?.get(nom).filter(|v| !v.is_null())
+}
+
+/// Nombre d'un texte « a/b » ou « a » (`float(num) / float(den or 1)` du Python) ; `None` si le texte n'est pas un
+/// nombre, si le dénominateur est nul ou si le résultat n'est pas fini.
+fn rationnel(texte: &str) -> Option<f64> {
+    let (numerateur, denominateur) = texte.split_once('/').unwrap_or((texte, ""));
+    let denominateur = match denominateur {
+        "" => 1.0,
+        d => d.trim().parse::<f64>().ok()?,
+    };
+    let valeur = numerateur.trim().parse::<f64>().ok()? / denominateur;
+    valeur.is_finite().then_some(valeur)
+}
+
+/// Valeur numérique d'une balise EXIF : rationnel « a/b » (texte) ou nombre (`metadata._exif_number`).
+fn nombre_exif(proprietes: &Value, nom: &str) -> Option<f64> {
+    match balise_exif(proprietes, nom)? {
+        Value::String(t) => rationnel(t),
+        Value::Number(n) => rationnel(&n.to_string()),
+        _ => None,
+    }
+}
+
+/// Cap arrondi de l'API (`metadata.item_heading`) : `view:azimuth`, sinon `heading`, nombre ou texte numérique.
+fn cap_arrondi(proprietes: &Value) -> Option<f64> {
+    ["view:azimuth", "heading"]
+        .iter()
+        .find_map(|cle| match proprietes.get(cle)? {
+            Value::Number(n) => n.as_f64(),
+            Value::String(t) => t.trim().parse().ok(),
+            _ => None,
+        })
+}
+
+/// Cap au centième de degré de l'EXIF (`GPSImgDirection`), retenu s'il concorde à moins de 1° avec le cap arrondi de
+/// l'API : même mesure, non arrondie (`metadata.precise_heading`). Une valeur nulle ou vide est ignorée, comme dans le
+/// Python.
+fn cap_exif_precis(proprietes: &Value) -> Option<f64> {
+    let arrondi = cap_arrondi(proprietes)?;
+    let brut = balise_exif(proprietes, "Exif.GPSInfo.GPSImgDirection")?;
+    let vide = match brut {
+        Value::Bool(b) => !b,
+        Value::Number(n) => n.as_f64() == Some(0.0),
+        Value::String(t) => t.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
+        Value::Null => true,
+    };
+    if vide {
+        return None;
+    }
+    let valeur = nombre_exif(proprietes, "Exif.GPSInfo.GPSImgDirection")?;
+    let ecart = (valeur - arrondi + 540.0).rem_euclid(360.0) - 180.0;
+    (ecart.abs() < 1.0).then(|| valeur.rem_euclid(360.0))
+}
+
+/// Altitude ellipsoïdale de la caméra, négative si `GPSAltitudeRef` vaut 1 (`metadata.item_altitude`).
+fn altitude_exif(proprietes: &Value) -> Option<f64> {
+    let altitude = nombre_exif(proprietes, "Exif.GPSInfo.GPSAltitude")?;
+    let sous_le_niveau_de_la_mer =
+        nombre_exif(proprietes, "Exif.GPSInfo.GPSAltitudeRef") == Some(1.0);
+    Some(if sous_le_niveau_de_la_mer {
+        -altitude
+    } else {
+        altitude
+    })
 }
 
 fn position(geometrie: &Value) -> Option<LonLat> {
@@ -211,6 +298,12 @@ pub fn parser_photo(fiche: &Value) -> Result<Photo, String> {
         producteur: producteur(fiche),
         appareil: appareil(proprietes),
         precision_horizontale: nombre(proprietes, &["quality:horizontal_accuracy"]),
+        cap_precis: cap_exif_precis(proprietes),
+        precision_declaree: nombre_exif(proprietes, "Exif.GPSInfo.GPSHPositioningError")
+            .filter(|&p| p > 0.0),
+        correction_differentielle: nombre_exif(proprietes, "Exif.GPSInfo.GPSDifferential")
+            == Some(1.0),
+        altitude_ellipsoidale: altitude_exif(proprietes),
         licence: texte(proprietes, &["license"]),
         projection,
         dimensions: dimensions(proprietes, grille.as_ref()),
@@ -301,22 +394,54 @@ fn json(client: &ClientWeb, url: &str) -> Result<String, String> {
     String::from_utf8(octets).map_err(|_| "réponse Panoramax illisible".to_owned())
 }
 
+/// Adresse de recherche des photos d'un carré de `rayon_m` mètres de demi-côté autour de `centre`, éventuellement d'une
+/// seule séquence (mêmes paramètres que `metadata.search_url` du Python : `bbox`, `limit`, `collections`).
+fn url_recherche(centre: LonLat, rayon_m: f64, sequence: Option<&str>, limite: usize) -> String {
+    let dlat = rayon_m / METRES_PAR_DEGRE;
+    let dlon = dlat / centre.lat.to_radians().cos().max(0.01);
+    let mut url = format!(
+        "{URL_API}/search?bbox={:.7},{:.7},{:.7},{:.7}&limit={limite}",
+        centre.lon - dlon,
+        centre.lat - dlat,
+        centre.lon + dlon,
+        centre.lat + dlat,
+    );
+    if let Some(sequence) = sequence {
+        url.push_str(&format!("&collections={sequence}"));
+    }
+    url
+}
+
+/// Un identifiant (UUID) ne porte que des chiffres hexadécimaux et des tirets : rien qui puisse changer une adresse.
+fn identifiant_valide(id: &str) -> bool {
+    id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+}
+
+/// Photos d'un carré de `rayon_m` mètres de demi-côté autour de `centre`, au plus `limite`, éventuellement d'une seule
+/// séquence (UUID entier).
+pub fn photos_autour(
+    client: &ClientWeb,
+    centre: LonLat,
+    rayon_m: f64,
+    sequence: Option<&str>,
+    limite: usize,
+) -> Result<Vec<Photo>, String> {
+    if let Some(sequence) = sequence
+        && !identifiant_valide(sequence)
+    {
+        return Err(format!("identifiant de séquence invalide : {sequence}"));
+    }
+    let url = url_recherche(centre, rayon_m, sequence, limite);
+    parser_recherche(&json(client, &url)?)
+}
+
 /// Photo la plus proche de `position` dans un carré de `rayon_m` mètres de demi-côté ; `None` s'il n'y en a pas.
 pub fn photo_la_plus_proche(
     client: &ClientWeb,
     position: LonLat,
     rayon_m: f64,
 ) -> Result<Option<Photo>, String> {
-    let dlat = rayon_m / METRES_PAR_DEGRE;
-    let dlon = dlat / position.lat.to_radians().cos().max(0.01);
-    let url = format!(
-        "{URL_API}/search?bbox={:.7},{:.7},{:.7},{:.7}&limit={PHOTOS_PAR_RECHERCHE}",
-        position.lon - dlon,
-        position.lat - dlat,
-        position.lon + dlon,
-        position.lat + dlat,
-    );
-    let photos = parser_recherche(&json(client, &url)?)?;
+    let photos = photos_autour(client, position, rayon_m, None, PHOTOS_PAR_RECHERCHE)?;
     Ok(photos.into_iter().min_by(|a, b| {
         distance_m(position, a.position).total_cmp(&distance_m(position, b.position))
     }))
@@ -324,7 +449,7 @@ pub fn photo_la_plus_proche(
 
 /// Photo d'identifiant `id` (UUID entier) ; erreur si elle n'existe pas.
 pub fn photo_par_id(client: &ClientWeb, id: &str) -> Result<Photo, String> {
-    if !id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+    if !identifiant_valide(id) {
         return Err(format!("identifiant de photo invalide : {id}"));
     }
     let url = format!("{URL_API}/search?ids={id}");
@@ -538,6 +663,141 @@ mod tests {
             None,
         );
         assert!(photo_par_id(&client, "a&b=c").is_err());
+    }
+
+    fn proprietes_exif(exif: &str, azimut: &str) -> Value {
+        valeur(&format!(
+            r#"{{"id": "a", "geometry": {{"coordinates": [5, 47]}}, "assets": {{"sd": {{"href": "u"}}}},
+                "properties": {{{azimut} "exif": {exif}}}}}"#
+        ))
+    }
+
+    #[test]
+    fn exif_lu_comme_le_python() {
+        let fiche = proprietes_exif(
+            r#"{"Exif.GPSInfo.GPSImgDirection": "27634/100", "Exif.GPSInfo.GPSHPositioningError": "20/1000",
+                "Exif.GPSInfo.GPSDifferential": 1, "Exif.GPSInfo.GPSAltitude": "35025/100",
+                "Exif.GPSInfo.GPSAltitudeRef": "0"}"#,
+            r#""view:azimuth": 276,"#,
+        );
+        let photo = parser_photo(&fiche).unwrap();
+        assert_eq!(photo.cap_precis, Some(276.34));
+        assert_eq!(photo.cap_de_mesure(), Some(276.34));
+        assert_eq!(photo.precision_declaree, Some(0.02));
+        assert!(photo.correction_differentielle);
+        assert_eq!(photo.altitude_ellipsoidale, Some(350.25));
+    }
+
+    #[test]
+    fn altitude_sous_le_niveau_de_la_mer_et_nombres_json() {
+        let fiche = proprietes_exif(
+            r#"{"Exif.GPSInfo.GPSAltitude": 12.5, "Exif.GPSInfo.GPSAltitudeRef": 1,
+                "Exif.GPSInfo.GPSDifferential": "0/1", "Exif.GPSInfo.GPSHPositioningError": 0}"#,
+            "",
+        );
+        let photo = parser_photo(&fiche).unwrap();
+        assert_eq!(photo.altitude_ellipsoidale, Some(-12.5));
+        assert!(!photo.correction_differentielle);
+        assert_eq!(photo.precision_declaree, None);
+    }
+
+    /// Le cap EXIF n'est retenu que s'il concorde avec celui de l'API à moins de 1° (en tournant autour du nord) ; le
+    /// cap de mesure retombe alors sur celui de l'API.
+    #[test]
+    fn cap_precis_seulement_s_il_concorde() {
+        let cap_exif = |exif: &str, azimut: &str| {
+            let exif = format!(r#"{{"Exif.GPSInfo.GPSImgDirection": {exif}}}"#);
+            parser_photo(&proprietes_exif(&exif, azimut)).unwrap()
+        };
+        let photo = cap_exif(r#""35990/100""#, r#""view:azimuth": 0,"#);
+        assert!((photo.cap_precis.unwrap() - 359.9).abs() < 1e-9); // 359,9 et 0 : 0,1° d'écart autour du nord
+        let photo = cap_exif(r#""27800/100""#, r#""view:azimuth": 276,"#);
+        assert_eq!(
+            (photo.cap_precis, photo.cap_de_mesure()),
+            (None, Some(276.0))
+        );
+        // Cap de l'API en texte ou sous la clé `heading`, valeur EXIF en nombre
+        let photo = cap_exif("90.4", r#""heading": "90","#);
+        assert_eq!(photo.cap_precis, Some(90.4));
+        // Valeur nulle, dénominateur nul, texte, absence de cap de l'API : pas de cap précis
+        for (exif, azimut) in [
+            ("0", r#""view:azimuth": 0,"#),
+            (r#""""#, r#""view:azimuth": 0,"#),
+            (r#""9000/0""#, r#""view:azimuth": 90,"#),
+            (r#""nord""#, r#""view:azimuth": 90,"#),
+            (r#""9000/100""#, ""),
+        ] {
+            assert_eq!(cap_exif(exif, azimut).cap_precis, None, "{exif} {azimut}");
+        }
+    }
+
+    #[test]
+    fn exif_absent_ou_inattendu() {
+        let photo = parser_photo(&valeur(PHOTO_CLASSIQUE)).unwrap();
+        assert_eq!(
+            (
+                photo.cap_precis,
+                photo.precision_declaree,
+                photo.altitude_ellipsoidale
+            ),
+            (None, None, None)
+        );
+        assert!(!photo.correction_differentielle);
+        assert_eq!(photo.cap_de_mesure(), Some(347.5));
+        let fiche = proprietes_exif(
+            r#"{"Exif.GPSInfo.GPSAltitude": [1], "Exif.GPSInfo.GPSHPositioningError": "abc/2",
+                "Exif.GPSInfo.GPSDifferential": null}"#,
+            "",
+        );
+        let photo = parser_photo(&fiche).unwrap();
+        assert_eq!(
+            (photo.altitude_ellipsoidale, photo.precision_declaree),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn adresse_de_recherche() {
+        let centre = LonLat {
+            lon: 5.0,
+            lat: 47.0,
+        };
+        let url = url_recherche(centre, 25.0, None, 20);
+        assert!(url.starts_with("https://api.panoramax.xyz/api/search?bbox=4.99"));
+        assert!(url.ends_with("&limit=20"), "{url}");
+        let sequence = "3b1c8eb3-bc89-41c2-a83a-a0f21adb7641";
+        let url = url_recherche(centre, 25.0, Some(sequence), 100);
+        assert!(
+            url.ends_with(&format!("&limit=100&collections={sequence}")),
+            "{url}"
+        );
+        // Carré de 25 m de demi-côté : 0,000224° de latitude
+        let bbox: Vec<f64> = url["https://api.panoramax.xyz/api/search?bbox=".len()..]
+            .split('&')
+            .next()
+            .unwrap()
+            .split(',')
+            .map(|n| n.parse().unwrap())
+            .collect();
+        assert!((bbox[3] - bbox[1] - 2.0 * 25.0 / METRES_PAR_DEGRE).abs() < 1e-7);
+        assert!(bbox[2] - bbox[0] > bbox[3] - bbox[1]); // une longitude vaut moins de mètres qu'une latitude
+    }
+
+    #[test]
+    fn sequence_invalide_refusee_sans_requete() {
+        let client = ClientWeb::new(
+            crate::Application {
+                dossier_cache: "test",
+                agent: "test",
+            },
+            None,
+        );
+        let centre = LonLat {
+            lon: 5.0,
+            lat: 47.0,
+        };
+        let erreur = photos_autour(&client, centre, 25.0, Some("a&b=c"), 20).unwrap_err();
+        assert!(erreur.contains("séquence"), "{erreur}");
     }
 
     #[test]

@@ -579,6 +579,62 @@ pub fn trianguler(
     resultat_en_plan(visees, origine, angle)
 }
 
+/// Distance (m) sous laquelle une altitude du sol déjà lue vaut encore pour un point (`GROUND_REUSE` du Python).
+pub const REUTILISATION_SOL: f64 = 1.0;
+/// Lectures successives du sol au plus pour un même jeu de visées (`GROUND_ASKS` du Python).
+pub const LECTURES_SOL_MAX: usize = 3;
+
+/// Altitude du sol lue en un point (MNT LiDAR HD ou RGE ALTI).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SolAuPoint {
+    pub position: LonLat,
+    pub sol: AltitudeSol,
+}
+
+impl SolAuPoint {
+    /// Distance (m) entre le lieu de la lecture et `point`.
+    fn distance_a(&self, point: LonLat) -> f64 {
+        let local = vers_local(point, self.position);
+        local.est.hypot(local.nord)
+    }
+}
+
+/// [`trianguler`] d'un point au sol, avec l'altitude du sol lue en `sol_lu` si elle l'a été à moins de
+/// [`REUTILISATION_SOL`] du point trouvé avec le sol tiré des photos, ou de celui qu'elle donne : une altitude lue
+/// ailleurs, avant un changement des visées, ne sert pas. Le second cas fait converger les relectures : sans lui, un
+/// sol qui déplace le point de plus d'un mètre, relu à sa nouvelle position, resservait une fois sur deux (le point
+/// allait et venait). Porté de `solve_on_ground` (`py/core/tools.py`).
+pub fn trianguler_avec_sol_lu(
+    visees: &[Visee],
+    au_sol: bool,
+    sol_lu: Option<&SolAuPoint>,
+) -> Result<Triangulation, ErreurTriangulation> {
+    let avec_sol_des_photos = trianguler(visees, au_sol, None)?;
+    let Some(lu) = sol_lu.filter(|_| au_sol && avec_sol_des_photos.methode == Methode::Espace)
+    else {
+        return Ok(avec_sol_des_photos);
+    };
+    let avec_sol_lu = trianguler(visees, au_sol, Some(lu.sol))?;
+    let proche = |t: &Triangulation| lu.distance_a(t.position) < REUTILISATION_SOL;
+    if proche(&avec_sol_des_photos) || proche(&avec_sol_lu) {
+        Ok(avec_sol_lu)
+    } else {
+        Ok(avec_sol_des_photos)
+    }
+}
+
+/// Où lire l'altitude du sol pour affiner `triangulation` (point au sol), sinon `None` : le point doit être calculé
+/// en 3D, et aucun sol lu à moins de [`REUTILISATION_SOL`] de lui (`Triangulator._ask_ground`). L'appelant limite à
+/// [`LECTURES_SOL_MAX`] lectures de suite et écarte les photos prises sur un pont.
+pub fn sol_a_lire(triangulation: &Triangulation, sol_lu: Option<&SolAuPoint>) -> Option<LonLat> {
+    if triangulation.methode != Methode::Espace {
+        return None;
+    }
+    let deja_lu =
+        sol_lu.is_some_and(|lu| lu.distance_a(triangulation.position) < REUTILISATION_SOL);
+    (!deja_lu).then_some(triangulation.position)
+}
+
 /// Plus grand angle de croisement entre deux visées.
 fn angle_maximal(visees: &[Visee]) -> f64 {
     let mut angles = Vec::new();
@@ -1035,6 +1091,61 @@ mod tests {
                 assert!((r.distances[0] - 3.0_f64.hypot(13.0)).abs() < 0.1);
                 assert!(r.rms < 0.01);
             }
+        }
+
+        #[test]
+        fn sol_lu_garde_seulement_pres_du_point() {
+            let cible = cible_au_sol();
+            let bosse = [cible[0], cible[1], cible[2] + 0.3];
+            let v = visees(bosse, &[0.0, 5.0]);
+            let sol_de_la_bosse = AltitudeSol::lidar(bosse[2]);
+            let lu_a = |est: f64, nord: f64| SolAuPoint {
+                position: point(est, nord),
+                sol: sol_de_la_bosse,
+            };
+            let des_photos = trianguler(&v, true, None).unwrap();
+            // Lu au point visé : servi, le point se rapproche de la cible
+            let r = trianguler_avec_sol_lu(&v, true, Some(&lu_a(3.0, 13.0))).unwrap();
+            assert_eq!(r.origine_sol, Some(OrigineSol::LueAuPoint));
+            assert!(distance(r.position, point(3.0, 13.0)) < 0.02);
+            // Lu à 50 m de là : ignoré, même résultat que sans lecture
+            let loin = trianguler_avec_sol_lu(&v, true, Some(&lu_a(3.0, 63.0))).unwrap();
+            assert_eq!(loin, des_photos);
+            // Point non visé au sol : lecture ignorée
+            let pas_au_sol = trianguler_avec_sol_lu(&v, false, Some(&lu_a(3.0, 13.0))).unwrap();
+            assert_eq!(pas_au_sol, trianguler(&v, false, None).unwrap());
+            // Lu au point trouvé avec le sol des photos : servi aussi
+            let a = des_photos.position;
+            let lecture_proche_des_photos = SolAuPoint {
+                position: a,
+                sol: sol_de_la_bosse,
+            };
+            let r = trianguler_avec_sol_lu(&v, true, Some(&lecture_proche_des_photos)).unwrap();
+            assert_eq!(r.origine_sol, Some(OrigineSol::LueAuPoint));
+        }
+
+        #[test]
+        fn lecture_du_sol_demandee_selon_le_point() {
+            let v = visees(cible_au_sol(), &[0.0, 5.0]);
+            let r = trianguler(&v, true, None).unwrap();
+            let lu = |position| SolAuPoint {
+                position,
+                sol: AltitudeSol::lidar(300.0),
+            };
+            assert_eq!(sol_a_lire(&r, None), Some(r.position));
+            assert_eq!(
+                sol_a_lire(&r, Some(&lu(point(3.0, 63.0)))),
+                Some(r.position)
+            );
+            assert_eq!(sol_a_lire(&r, Some(&lu(point(3.0, 13.5)))), None);
+            // Point en plan : rien à lire
+            let en_plan = trianguler(&visees(cible_au_sol(), &[0.0, 5.0]), true, None)
+                .map(|t| Triangulation {
+                    methode: Methode::Plan,
+                    ..t
+                })
+                .unwrap();
+            assert_eq!(sol_a_lire(&en_plan, None), None);
         }
 
         #[test]

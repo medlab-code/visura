@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use eframe::egui::epaint::{Mesh, PathShape, Vertex};
 use eframe::egui::{
-    Align2, Color32, Context, Painter, PointerButton, Pos2, Rect, Shape, Stroke, TextStyle, Ui,
-    Vec2,
+    Align2, Color32, Context, FontId, Painter, PointerButton, Pos2, Rect, Shape, Stroke, TextStyle,
+    Ui, Vec2,
 };
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use geo::territoire::{EMPRISE_COTE_DOR, EMPRISE_COTE_DOR_50KM};
@@ -77,6 +77,42 @@ pub struct Marqueur {
     pub cap: f64,
     /// Champ horizontal de la vue, en radians.
     pub champ_horizontal: f64,
+}
+
+/// Dessin supplémentaire de la carte, fourni par l'appelant (la carte ne connaît rien des mesures).
+#[derive(Clone, Debug, PartialEq)]
+pub enum DessinCarte {
+    /// Trait bleu fin entre deux positions.
+    Trait { de: LonLat, vers: LonLat },
+    /// Point rouge avec son texte.
+    Point { position: LonLat, texte: String },
+}
+
+/// Rouge des points de mesure.
+const ROUGE_MESURE: Color32 = Color32::from_rgb(0xff, 0x1f, 0x3d);
+
+fn dessiner_supplement(peintre: &Painter, projector: &Projector, dessin: &DessinCarte) {
+    match dessin {
+        DessinCarte::Trait { de, vers } => {
+            let points = [projeter(projector, *de), projeter(projector, *vers)];
+            peintre.line_segment(points, Stroke::new(1.0, COULEUR_ACCENT));
+        }
+        DessinCarte::Point { position, texte } => {
+            let centre = projeter(projector, *position);
+            peintre.circle_filled(centre, 5.0, ROUGE_MESURE);
+            peintre.circle_stroke(centre, 5.0, Stroke::new(1.5, Color32::WHITE));
+            let police = FontId::proportional(13.0);
+            let place = centre + Vec2::new(9.0, 0.0);
+            peintre.text(
+                place + Vec2::new(1.0, 1.0),
+                Align2::LEFT_CENTER,
+                texte,
+                police.clone(),
+                Color32::WHITE,
+            );
+            peintre.text(place, Align2::LEFT_CENTER, texte, police, Color32::BLACK);
+        }
+    }
 }
 
 pub struct Carte {
@@ -363,6 +399,7 @@ impl Carte {
         fond: Fond,
         territoire: &Territoire,
         marqueur: Option<Marqueur>,
+        dessins: &[DessinCarte],
     ) -> Option<ActionCarte> {
         self.ajuster_vue_ouverture(ui.available_size());
         let zoom = self.memoire.zoom();
@@ -410,6 +447,9 @@ impl Carte {
                 let centre = projeter(projector, repere);
                 peintre.circle_filled(centre, 6.0, Color32::from_rgb(0x39, 0x49, 0xab));
                 peintre.circle_stroke(centre, 6.0, Stroke::new(2.0, Color32::WHITE));
+            }
+            for dessin in dessins {
+                dessiner_supplement(peintre, projector, dessin);
             }
             if let Some(marqueur) = marqueur {
                 dessiner_marqueur(peintre, projector, marqueur);

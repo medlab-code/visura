@@ -9,8 +9,13 @@
 mod a_propos;
 mod accueil;
 mod carte;
+mod dessin_hauteur;
 mod filaire;
+mod lectures;
+mod mesure_hauteur;
+mod panneau_hauteur;
 mod photo;
+mod preparation;
 mod rendu_photo;
 mod table_couches;
 mod telechargement;
@@ -34,6 +39,7 @@ use services::panoramax::{Photo, photo_la_plus_proche};
 use services::{Application, ClientWeb};
 
 use carte::{ActionCarte, Carte, Fond, Marqueur};
+use mesure_hauteur::SessionHauteur;
 use photo::PhotoOuverte;
 use rendu_photo::RenduPhoto;
 use telechargement::Telechargeur;
@@ -60,6 +66,8 @@ struct Visura {
     telechargeur: Telechargeur,
     requeteur: RequeteurGeo,
     photo: Option<PhotoOuverte>,
+    /// Mesures de hauteur et leurs lectures.
+    hauteur: SessionHauteur,
     /// Numéro de la dernière photo ouverte : sépare les téléchargements d'une photo de ceux de la précédente.
     generation: u64,
     /// Plus grande dimension de texture de la carte graphique.
@@ -103,6 +111,7 @@ impl Visura {
             telechargeur: Telechargeur::new(Arc::clone(&client), contexte.clone()),
             requeteur: RequeteurGeo::new(Arc::clone(&client)),
             photo: None,
+            hauteur: SessionHauteur::default(),
             generation: 0,
             limite_texture,
             recherche: None,
@@ -334,8 +343,9 @@ impl Visura {
             theme::alerte(ui, theme::COULEUR_DANGER, message);
         }
         match &mut self.photo {
-            Some(photo) => visionneuse::afficher(ui, photo, &self.telechargeur),
+            Some(photo) => visionneuse::afficher(ui, photo, &self.telechargeur, &mut self.hauteur),
             None => {
+                ui.horizontal(|ui| visionneuse::bouton_hauteur(ui, false, &mut self.hauteur));
                 ui.centered_and_justified(|ui| {
                     ui.add(
                         Label::new(RichText::new("Cliquez sur une ligne orange de la carte pour afficher une photo Panoramax.").color(Color32::GRAY))
@@ -354,19 +364,28 @@ impl eframe::App for Visura {
         self.territoire.avancer(&contexte);
         self.relever_photos();
         self.relever_vidage_cache(&contexte);
+        self.hauteur.avancer(
+            &contexte,
+            &self.client,
+            self.photo.as_ref().map(|p| &p.fiche),
+        );
 
         let largeur_carte = (ui.available_width() * PART_CARTE).max(LARGEUR_MIN_CARTE);
         let mut action_carte = None;
         let marqueur = self.marqueur();
+        let dessins = self
+            .hauteur
+            .mesures
+            .dessins_carte(self.hauteur.preparations.calage());
         Panel::left("carte")
             .resizable(true)
             .default_size(largeur_carte)
             .min_size(LARGEUR_MIN_CARTE)
             .frame(Frame::NONE)
             .show(ui, |ui| {
-                action_carte = self
-                    .carte
-                    .afficher(ui, self.fond, &self.territoire, marqueur);
+                action_carte =
+                    self.carte
+                        .afficher(ui, self.fond, &self.territoire, marqueur, &dessins);
             });
 
         let mut action_photo = None;

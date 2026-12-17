@@ -87,13 +87,32 @@ Triangulation, sol, géoïde RAF20, calage, précision, puis hauteur avec annula
 
 Fait (17/12/2026) : premier lot du cœur, avec cas de référence produits par le Python (`tools/cas-reference.py`) et
 rejoués par `cargo test` : repère local, sol, points 3D, triangulation en plan et en 3D, géoïde
-RAF20. Reste : l'enchaînement des lectures du calage et de la précision dans `appli`, puis la hauteur dans l'interface
-(clics, annulation, résultats).
+RAF20.
 
 Fait (17/12/2026) : deuxième lot du cœur, mêmes cas de référence rejoués : `inclinaison`, `sol_vehicule`, `relief`,
 `decodage` et `verticales` (repris de `mesures-core`, essais lourds sur photos HD en `--ignored`), `calage`
 (inclinaison retenue pour une photo) et `precision` (vérification de la position GPS, décidée étape par étape pour que
 `appli` n'ait qu'à lire entre deux).
+
+Fait (17/12/2026) : mesure de hauteur, essayée et validée par l'auteur sous Linux. Cœur : `hauteur` et `visee`, mêmes
+cas de référence. Application : `lectures` et `preparation` (tâches de fond), `mesure_hauteur` (gestes, annulation,
+résultats), `dessin_hauteur` et `panneau_hauteur`.
+
+Reste, dans l'ordre :
+
+1. loupe pendant le réglage d'un curseur ;
+2. redressement de l'image à la main (droite verte) ;
+3. plusieurs sommets sur le même pied (bas et haut d'un panneau) ;
+4. incertitude : mesurer sur de vraies séquences l'erreur GPS entre photos voisines. Le calcul du site, gardé pour
+   l'instant, la suppose indépendante d'une photo à l'autre et paraît annoncer trop large. Décision de l'auteur ensuite.
+
+Gestes de la hauteur, décidés avec l'auteur (17/12/2026) :
+
+- Pas de bouton « Valider » : tout est gardé aussitôt, Ctrl+Z défait le dernier geste, et une visée s'ajoute depuis une
+  autre photo à tout moment.
+- Curseur du pied comme sur le site : il règle le départ de la hauteur sur une photo, sans changer ni la visée, ni le
+  point triangulé, ni la distance.
+- Flèches dans l'image masquées pendant la mesure : elles sont sur la chaussée, là où l'on vise.
 
 Découpage du calage et de la précision (17/12/2026) :
 
@@ -101,8 +120,9 @@ Découpage du calage et de la précision (17/12/2026) :
   `inclinaison` (rotations, composantes), `sol_vehicule` (pente et dévers LiDAR HD sous le véhicule, modèle de la
   séquence), `relief` (diagnostic du sol devant la caméra), `decodage` et `verticales` (repris de `mesures-core`),
   `calage` (inclinaison retenue pour une photo), `precision` (vérification de la position GPS).
-- **Application** : `appli` enchaîne les lectures dans une tâche de fond (`interface::tache`), une étape après l'autre,
-  à la place des rappels du Python. Quitter la photo abandonne la tâche.
+- **Application** : `appli` lit dans des tâches de fond (`interface::tache`), à la place des rappels du Python : image,
+  sol et position en parallèle, seulement quand la mesure est active. Quitter la photo n'abandonne pas les lectures :
+  une visée déjà faite en a besoin.
 - **Inclinaison retenue**, dans l'ordre : verticales de la photo, LiDAR HD si la séquence a montré que la caméra penche
   avec le véhicule (jamais sur un pont), verticales à seuil élargi, sinon rien (±2°).
 - **Pas porté** : calage du cap et de la position par repères, calage de la hauteur de caméra par une longueur connue.

@@ -6,6 +6,7 @@
 pub mod calage;
 pub mod decodage;
 pub mod geoide;
+pub mod hauteur;
 pub mod inclinaison;
 pub mod points;
 pub mod precision;
@@ -16,4 +17,5 @@ pub mod sol_vehicule;
 mod somme;
 pub mod triangulation;
 pub mod verticales;
+pub mod visee;
 pub mod vue;

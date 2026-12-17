@@ -369,6 +369,10 @@ pub mod essais {
             producteur: None,
             appareil: None,
             precision_horizontale: None,
+            cap_precis: None,
+            precision_declaree: None,
+            correction_differentielle: false,
+            altitude_ellipsoidale: None,
             licence: None,
             projection,
             dimensions: None,
@@ -392,6 +396,14 @@ pub mod essais {
             }),
             dimensions: Some((5760, 2880)),
             ..fiche(Projection::Equirectangulaire, cap)
+        }
+    }
+
+    /// Photo à 360° dont l'image SD est arrivée : elle réagit aux gestes.
+    pub fn photo_prete_pour_essai(cap: Option<f64>) -> PhotoOuverte {
+        PhotoOuverte {
+            sd_recue: true,
+            ..photo_pour_essai(cap)
         }
     }
 
