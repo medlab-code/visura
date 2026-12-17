@@ -19,6 +19,8 @@ geo = { path = "../geo" }
 services = { path = "../services" }
 interface = { path = "../interface" }
 eframe = "=0.38.0"
+# Déjà compilé par walkers : sert ici à afficher les SVG de l'écran d'accueil et du bandeau.
+egui_extras = { version = "=0.38.0", features = ["svg"] }
 walkers = "=0.68.0"
 # Décodage JPEG seul (déjà compilé par egui_extras, même version).
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
@@ -26,5 +28,5 @@ image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 bytemuck = { version = "=1.25.2", features = ["derive"] }
 
 [build-dependencies]
-# Métadonnées et manifeste Windows 10/11 intégrés dans visura.exe.
+# Icône, métadonnées et manifeste Windows 10/11 intégrés dans visura.exe.
 winresource = "=0.1.34"

@@ -199,6 +199,7 @@ dependencies = [
  "bytemuck",
  "coeur",
  "eframe",
+ "egui_extras",
  "geo",
  "image",
  "interface",

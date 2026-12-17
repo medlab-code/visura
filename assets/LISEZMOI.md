@@ -1,0 +1,27 @@
+<!--
+SPDX-FileCopyrightText: 2026 Cédric COCHART
+SPDX-License-Identifier: GPL-2.0-or-later
+-->
+
+# Images de Visura
+
+## Icône
+
+- `icone.svg` : source retenue le 17/12/2026 (proposition « 6 Bord visé ») : réticule de la loupe de web-measures
+  (tige rouge du bord, droite de mesure, point de visée) dans une couronne graduée aux couleurs de Trajecta.
+- `icone-petite.svg` : version simplifiée pour 32 pixels et moins (barre des tâches, barre de titre).
+- `icone-256.png` (fenêtre) et `icone.ico` (`visura.exe`) : à régénérer après toute modification des SVG, depuis ce
+  dossier, par `./generer-icones.sh` (ImageMagick et librsvg).
+
+## Écran d'accueil et bandeau
+
+Même style que Trajecta : nom en Outfit gras, « i » et « a » en dégradé partagé, ligne de cote derrière le nom, règle
+graduée entre deux repères rouges. Texte converti en tracés : aucune police nécessaire à l'affichage.
+
+- `accueil.svg` : nom, règle, icône et numéro de version ; `bandeau.svg` : nom et règle (fenêtre « À propos »).
+- `planche-*-jour.svg`, `planche-*-nuit.svg` : les mêmes sur fond blanc et sur fond foncé.
+- `composer-accueil.py` produit ces six fichiers. **À relancer à chaque changement de version** (numéro lu dans
+  `Cargo.toml`), sinon la compilation d'`appli` échoue (`crates/appli/build.rs`) :
+  `~/.cache/trajecta-logo-venv/bin/python -I composer-accueil.py`
+  (Python avec `uharfbuzz` et `fonttools` ; polices OFL : Outfit, de Google Fonts, dans
+  `~/.local/share/fonts/trajecta-essais/`, et Inter Medium du paquet Fedora `rsms-inter-fonts`).

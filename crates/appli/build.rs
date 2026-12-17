@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Sous Windows, intègre les métadonnées et le manifeste Windows 10/11 dans `visura.exe` (pas d'icône pour l'instant).
+//! Vérifie que l'écran d'accueil affiche la version de `Cargo.toml` : à chaque montée en version, la compilation
+//! échoue tant que `assets/composer-accueil.py` n'a pas été relancé.
+//! Sous Windows, intègre également l'icône (`assets/icone.ico`), les métadonnées et le manifeste Windows 10/11.
+
+const ACCUEIL: &str = "../../assets/planche-accueil-nuit.svg";
+const ICONE_WINDOWS: &str = "../../assets/icone.ico";
 
 const MANIFESTE_WINDOWS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
@@ -30,9 +35,19 @@ const MANIFESTE_WINDOWS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalo
 "#;
 
 fn main() {
+    println!("cargo::rerun-if-changed={ACCUEIL}");
+    let version = std::env::var("CARGO_PKG_VERSION").expect("version fournie par Cargo");
+    let svg = std::fs::read_to_string(ACCUEIL).expect("écran d'accueil lisible");
+    assert!(
+        svg.contains(&format!("data-version=\"{version}\"")),
+        "L'écran d'accueil n'affiche pas la version {version} de Cargo.toml : relancer assets/composer-accueil.py."
+    );
+
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo::rerun-if-changed={ICONE_WINDOWS}");
         let mut res = winresource::WindowsResource::new();
-        res.set("ProductName", "Visura")
+        res.set_icon(ICONE_WINDOWS)
+            .set("ProductName", "Visura")
             .set(
                 "FileDescription",
                 "Visura — Photos Panoramax de la Côte-d'Or sur la carte de l'IGN",

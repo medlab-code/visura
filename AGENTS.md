@@ -27,6 +27,9 @@ Application de bureau en Rust (egui) de mesure sur les photos Panoramax, en Côt
 
 En fin de lot : `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --quiet`.
 
+Après un changement de version : relancer `assets/composer-accueil.py` (voir `assets/LISEZMOI.md`), sinon la compilation
+échoue.
+
 ## Git
 
 Branche de travail `dev`, publication sur `main` ; dépôt privé `medlab-code/visura`. Committer seulement à la demande

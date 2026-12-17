@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod a_propos;
+mod accueil;
 mod carte;
 mod filaire;
 mod photo;
@@ -66,6 +67,8 @@ struct Visura {
     ouverture: Option<Tache<Result<Photo, String>>>,
     /// Dernier refus ou dernière erreur, affiché au-dessus de la photo.
     message: Option<String>,
+    /// Écran d'accueil affiché tant que l'utilisateur n'a pas cliqué sur « J'ai compris ».
+    accueil_ouvert: bool,
     a_propos: bool,
     vidage_cache: Option<Tache<Result<(), String>>>,
     message_cache: Option<(String, Instant)>,
@@ -75,6 +78,7 @@ impl Visura {
     fn new(creation: &eframe::CreationContext<'_>) -> Self {
         let contexte = &creation.egui_ctx;
         theme::appliquer(contexte);
+        egui_extras::install_image_loaders(contexte);
         let rendu = creation
             .wgpu_render_state
             .as_ref()
@@ -99,6 +103,7 @@ impl Visura {
             recherche: None,
             ouverture: None,
             message: None,
+            accueil_ouvert: true,
             a_propos: false,
             vidage_cache: None,
             message_cache: None,
@@ -376,6 +381,7 @@ impl eframe::App for Visura {
             self.ouvrir_par_id(&contexte, id);
         }
         a_propos::fenetre(&contexte, &mut self.a_propos);
+        accueil::afficher(&contexte, &mut self.accueil_ouvert);
     }
 }
 
@@ -395,10 +401,13 @@ fn options_fenetre() -> eframe::NativeOptions {
             );
         wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
     }
+    let icone = eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icone-256.png"))
+        .expect("l'icône intégrée au programme est un PNG valide");
     eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Visura")
             .with_app_id("visura")
+            .with_icon(icone)
             .with_maximized(true),
         wgpu_options,
         ..Default::default()

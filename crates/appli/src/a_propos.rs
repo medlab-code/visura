@@ -6,7 +6,8 @@
 use std::ops::RangeInclusive;
 
 use eframe::egui::{
-    Align, Context, Frame, Grid, Id, Label, Layout, Margin, Modal, RichText, ScrollArea, Ui,
+    Align, Context, Frame, Grid, Id, Image, Label, Layout, Margin, Modal, RichText, ScrollArea, Ui,
+    include_image,
 };
 use interface::theme;
 
@@ -18,11 +19,12 @@ const BUT: &str = "Affiche les photos Panoramax de la Côte-d'Or sur la carte de
     et en suit les séquences.";
 
 const LARGEUR: f32 = 420.0;
+const LARGEUR_BANDEAU: f32 = 360.0;
 const MARGE: i8 = 24;
 /// Hauteur de la liste des bibliothèques, réduite si la fenêtre de l'application est basse.
 const HAUTEUR_BIBLIOTHEQUES: RangeInclusive<f32> = 60.0..=240.0;
 /// Hauteur du reste de la fenêtre, marges comprises.
-const HAUTEUR_HORS_LISTE: f32 = 460.0;
+const HAUTEUR_HORS_LISTE: f32 = 530.0;
 /// Espace entre deux blocs de la fenêtre.
 const ESPACE: f32 = 14.0;
 
@@ -53,8 +55,7 @@ pub fn fenetre(contexte: &Context, ouverte: &mut bool) {
 
 fn afficher_presentation(ui: &mut Ui) {
     ui.spacing_mut().item_spacing.y = 0.0;
-    ui.label(RichText::new("Visura").text_style(theme::style_valeur_moyenne()));
-    ui.add_space(2.0);
+    ui.add(Image::new(include_image!("../../../assets/bandeau.svg")).max_width(LARGEUR_BANDEAU));
     theme::note(ui, &format!("Version {}", env!("CARGO_PKG_VERSION")));
     ui.add_space(ESPACE);
     ui.add(Label::new(BUT).wrap());
