@@ -74,7 +74,6 @@ pub fn clic(v: &Value) -> Clic {
         position: lon_lat(v),
         cap: nombre(&v["cap"]),
         elevation: nombre(&v["elevation"]),
-        photo: v["photo"].as_str().map(str::to_string),
         profil: if v["profil"].is_null() {
             None
         } else {
@@ -97,6 +96,18 @@ impl Ecarts {
         );
         let plus_grand = self.0.entry(grandeur).or_insert(0.0);
         *plus_grand = plus_grand.max(ecart);
+    }
+
+    /// Comme `comparer` pour un cap en degrés : l'écart se mesure sur le cercle (359,999999° est proche de 0°).
+    pub fn comparer_cap(
+        &mut self,
+        grandeur: &'static str,
+        obtenu: f64,
+        attendu: f64,
+        tolerance: f64,
+    ) {
+        let ecart = (obtenu - attendu).rem_euclid(360.0);
+        self.comparer(grandeur, ecart.min(360.0 - ecart), 0.0, tolerance);
     }
 
     /// Comme `comparer`, pour une grandeur absente (`None` / `null`) ou présente.

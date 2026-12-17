@@ -86,8 +86,33 @@ Triangulation, sol, géoïde RAF20, calage, précision, puis hauteur avec annula
 *Contrôle* : mêmes résultats que Python.
 
 Fait (17/12/2026) : premier lot du cœur, avec cas de référence produits par le Python (`tools/cas-reference.py`) et
-rejoués par `cargo test` : repère local, sol et mesure de hauteur, points 3D, triangulation en plan et en 3D, géoïde
-RAF20. Reste : calage, précision, puis la hauteur dans l'interface (clics, annulation, résultats).
+rejoués par `cargo test` : repère local, sol, points 3D, triangulation en plan et en 3D, géoïde
+RAF20. Reste : l'enchaînement des lectures du calage et de la précision dans `appli`, puis la hauteur dans l'interface
+(clics, annulation, résultats).
+
+Fait (17/12/2026) : deuxième lot du cœur, mêmes cas de référence rejoués : `inclinaison`, `sol_vehicule`, `relief`,
+`decodage` et `verticales` (repris de `mesures-core`, essais lourds sur photos HD en `--ignored`), `calage`
+(inclinaison retenue pour une photo) et `precision` (vérification de la position GPS, décidée étape par étape pour que
+`appli` n'ait qu'à lire entre deux).
+
+Découpage du calage et de la précision (17/12/2026) :
+
+- **Cœur, sans réseau** : le calcul reçoit des altitudes et des fiches déjà lues, une donnée absente vaut `None`.
+  `inclinaison` (rotations, composantes), `sol_vehicule` (pente et dévers LiDAR HD sous le véhicule, modèle de la
+  séquence), `relief` (diagnostic du sol devant la caméra), `decodage` et `verticales` (repris de `mesures-core`),
+  `calage` (inclinaison retenue pour une photo), `precision` (vérification de la position GPS).
+- **Application** : `appli` enchaîne les lectures dans une tâche de fond (`interface::tache`), une étape après l'autre,
+  à la place des rappels du Python. Quitter la photo abandonne la tâche.
+- **Inclinaison retenue**, dans l'ordre : verticales de la photo, LiDAR HD si la séquence a montré que la caméra penche
+  avec le véhicule (jamais sur un pont), verticales à seuil élargi, sinon rien (±2°).
+- **Pas porté** : calage du cap et de la position par repères, calage de la hauteur de caméra par une longueur connue.
+  Ils n'ont plus d'entrée dans la page de `web-measures` (`docs/MESURES.md`, § 6.2 et 6.3).
+- **Écarts voulus avec le Python** : « mode dégradé » aussi quand le sol vient du RGE ALTI ; plus de conseil de calage
+  sur deux objets verticaux, retiré du site le 10/12/2026.
+- **Plus tard** : profils de campagne du Département (tangage, roulis et monture par défaut), tangage lu sur les
+  raccords et confiance de l'inclinaison, avec la vue du dessus (étape 4) ; ponts trouvés par la BD TOPO (étape 5).
+  D'ici là, une photo de rase campagne sans verticales reste non calée dans Visura, alors que `web-measures` lui donne
+  l'inclinaison de la route, et « Sur un pont » se coche à la main.
 
 ### 3. Enregistrement — à faire
 

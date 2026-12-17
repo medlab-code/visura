@@ -3,10 +3,17 @@
 
 //! Calculs de Visura, sans entrées-sorties.
 
+pub mod calage;
+pub mod decodage;
 pub mod geoide;
+pub mod inclinaison;
 pub mod points;
+pub mod precision;
+pub mod relief;
 pub mod repere;
 pub mod sol;
+pub mod sol_vehicule;
 mod somme;
 pub mod triangulation;
+pub mod verticales;
 pub mod vue;

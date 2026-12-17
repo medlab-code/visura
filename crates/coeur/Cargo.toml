@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [package]
 name = "coeur"
-description = "Calculs de Visura, sans entrées-sorties : vue perspective sur une photo, repère local, sol, points 3D, triangulation, géoïde"
+description = "Calculs de Visura, sans entrées-sorties : vue perspective sur une photo, repère local, sol, points 3D, triangulation, géoïde, calage de l'inclinaison, précision de la position GPS"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,8 @@ publish.workspace = true
 [dependencies]
 geo = { path = "../geo" }
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+# Décodage JPEG à l'échelle DCT (1/2, 1/4, 1/8), sans rayon (pas de threads, compilable pour wasm32).
+jpeg-decoder = { version = "=0.3.2", default-features = false }
 
 [dev-dependencies]
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }

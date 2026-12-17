@@ -246,7 +246,6 @@ mod tests {
             position,
             cap,
             elevation,
-            photo: None,
             profil: None,
         }
     }
