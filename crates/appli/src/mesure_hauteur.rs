@@ -1155,7 +1155,7 @@ impl Mesureur<'_> {
             pied,
             sommet,
             self.triangulation.position,
-            self.triangulation.incertitude,
+            self.triangulation.incertitude_relative,
             sigma,
             verticale.axe,
         ))
@@ -1330,6 +1330,38 @@ mod tests {
             "{}",
             valeur(&mesures)
         );
+    }
+
+    /// Objet de 4 m à 5 m de la rue, vu de deux photos GoPro de la même séquence (GPS à 4 m, comme Panoramax l'annonce)
+    /// placées à `nords` m de lui le long de la rue ; sommet posé depuis la seconde, la plus proche.
+    fn hauteur_avec_un_gps_ordinaire(nords: [f64; 2]) -> Result<Hauteur, ErreurHauteur> {
+        let pied = (5.0, 0.0);
+        let preparations = Preparations::default();
+        let mut mesures = Mesures::default();
+        for (id, nord) in ["a", "b"].into_iter().zip(nords) {
+            let fiche = Photo {
+                sequence: Some("gopro".to_owned()),
+                precision_horizontale: Some(4.0),
+                ..photo(id, 0.0, nord)
+            };
+            mesures.poser_visee(&fiche, viser_point(&fiche, pied, 0.0));
+        }
+        mesures.actualiser(&preparations);
+        assert!(mesures.poser_sommet(preparations.calage(), "b", 0, 4.0));
+        mesures.actualiser(&preparations);
+        mesures.courante().unwrap().calcul.sommets[0]
+            .hauteur
+            .clone()
+    }
+
+    #[test]
+    fn le_decalage_gps_commun_a_la_sequence_ne_compte_pas_dans_une_hauteur() {
+        for (nords, incertitude_max) in [([-14.0, -6.0], 1.5), ([-14.0, 6.0], 0.7)] {
+            let hauteur = hauteur_avec_un_gps_ordinaire(nords).expect("hauteur acceptée");
+            assert!((hauteur.valeur - 4.0).abs() < TOLERANCE);
+            let u = hauteur.incertitude.unwrap();
+            assert!(u < incertitude_max, "{nords:?} : ±{u} m");
+        }
     }
 
     #[test]
@@ -2046,7 +2078,7 @@ mod tests {
             direction(1),
             direction(0),
             t.position,
-            t.incertitude,
+            t.incertitude_relative,
             sigma,
             0.0,
         )

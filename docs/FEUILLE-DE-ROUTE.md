@@ -117,10 +117,29 @@ erreur de distance au pied, donc on mesure le haut en prenant le bas pour pied (
 annoncerait trop large). Photos différentes : les erreurs d'inclinaison sont indépendantes, donc somme quadratique des
 deux incertitudes, et refus au-delà de la limite relative des mesures de hauteur. Essayée par l'auteur sous Linux.
 
-Reste :
+Étudié (17/12/2026) : incertitude de position, sur les fiches Panoramax seules (aucun objet de référence). Écart en
+travers entre deux parcours de la même rue, l'un par imajbox, part de la conduite retirée (imajbox contre imajbox) :
 
-1. incertitude : mesurer sur de vraies séquences l'erreur GPS entre photos voisines. Le calcul du site, gardé pour
-   l'instant, la suppose indépendante d'une photo à l'autre et paraît annoncer trop large. Décision de l'auteur ensuite.
+- GoPro Max (21 à 24 séquences selon la longueur, 4 m annoncés) : décalage d'une séquence entière de 1,7 m, mais
+  variation de 0,28 m seulement entre photos à 10 m l'une de l'autre, 0,44 m à 20 m, 0,60 m à 40 m ;
+- imajbox : 2 cm au plus par photo à ±10 m (régularité de la trajectoire, 7 séquences).
+
+L'erreur d'une séquence est donc surtout commune à ses photos. Or `hauteur::mesurer` reçoit l'incertitude de la position
+absolue du point, qui compte toute la précision GPS annoncée, alors que la hauteur ne dépend que de la position du point
+par rapport à la photo. Simulation (objet de 4 m, cinq jeux de deux ou trois photos, calcul en plan) : le « ± » dû à la
+distance est 8 à 12 fois trop large pour une GoPro Max et 11 à 25 fois pour une imajbox non vérifiée (2 m annoncés) ; il
+est à peu près juste pour une imajbox vérifiée (0,9 à 1,7 fois). Limites : erreur mesurée en travers seulement, surtout
+à Nantes ; erreur de cap supposée (1° ou 0,5°), non mesurée.
+
+Fait (17/12/2026), décision de l'auteur : `Triangulation` a deux incertitudes. `incertitude` (position sur la carte) est
+inchangée ; `incertitude_relative` (par rapport aux photos) sert aux hauteurs et à leurs écarts, dont les valeurs ne
+changent pas. Pour des photos d'une même séquence, elle compte une erreur propre à chaque photo (0,05 m pour un GPS de
+relevé, 0,50 m sinon, jamais plus que la précision annoncée), l'erreur de cap de chaque visée, puis une seconde fois
+l'erreur de cap comme commune à toutes (fixation de la caméra), et en 3D l'inclinaison commune. Séquences différentes :
+précision annoncée, comme avant. GPS de relevé : corrigé (RTK ou différentiel) sans précision propre dans l'EXIF, et non
+refusé par la vérification de position ; ce critère écarte la Ladybug de Lyon (0,2 à 0,3 m mesurés).
+
+Reste : contrôle du « ± » sur des objets de hauteur connue, vus de plusieurs paires de photos. L'auteur n'en a pas encore.
 
 Gestes de la hauteur, décidés avec l'auteur (17/12/2026) :
 

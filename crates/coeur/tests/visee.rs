@@ -23,6 +23,7 @@ fn photo(v: &Value) -> PhotoVisee {
         sequence: v["sequence"].as_str().map(str::to_string),
         position: lon_lat(v),
         precision_declaree: option_nombre(&v["precision_declaree"]),
+        gps_de_releve: false,
         cap_precis: v["cap_precis"].as_bool().expect("booléen"),
         altitude_ellipsoidale: option_nombre(&v["altitude_ellipsoidale"]),
     }

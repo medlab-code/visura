@@ -414,6 +414,7 @@ pub fn photo_visee(photo: &Photo) -> PhotoVisee {
         precision_declaree: photo
             .precision_declaree
             .or(photo.precision_horizontale.filter(|&p| p > 0.0)),
+        gps_de_releve: photo.correction_differentielle && photo.precision_declaree.is_none(),
         cap_precis: photo.cap_precis.is_some(),
         altitude_ellipsoidale: photo.altitude_ellipsoidale,
     }
@@ -803,6 +804,16 @@ mod tests {
             ..p.clone()
         };
         assert_eq!(photo_visee(&declaree).precision_declaree, Some(0.05));
+        // GPS de relevé : corrigé, sans précision propre dans l'EXIF.
+        assert!(!v.gps_de_releve);
+        let corrigee = |photo: &Photo| {
+            photo_visee(&Photo {
+                correction_differentielle: true,
+                ..photo.clone()
+            })
+        };
+        assert!(corrigee(&p).gps_de_releve);
+        assert!(!corrigee(&declaree).gps_de_releve);
         let nulle = Photo {
             precision_horizontale: Some(0.0),
             cap_precis: None,

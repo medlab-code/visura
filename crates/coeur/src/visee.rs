@@ -28,6 +28,8 @@ pub struct PhotoVisee {
     pub position: LonLat,
     /// Précision annoncée de la position (m) : EXIF, sinon Panoramax.
     pub precision_declaree: Option<f64>,
+    /// GPS corrigé (RTK ou différentiel) sans précision propre dans l'EXIF : matériel de relevé (imajbox).
+    pub gps_de_releve: bool,
     /// Le cap de la photo est connu au centième de degré (EXIF `GPSImgDirection`).
     pub cap_precis: bool,
     /// Altitude GPS ellipsoïdale de la caméra (m, EXIF).
@@ -47,7 +49,10 @@ pub fn viser(
     precision: Option<&Resultat>,
 ) -> Visee {
     let (cap, elevation) = calage.redresser(&photo.id, cap_brut, elevation_brute);
+    let terrain_connu = |r: &Resultat| matches!(r.terrain, Terrain::Connu(_));
     let verifiee = precision.filter(|r| r.precise());
+    // Altitude incohérente avec le sol : le GPS saute ou dérive, il ne vaut plus mieux qu'un GPS ordinaire
+    let refusee = precision.is_some_and(|r| !r.precise() && terrain_connu(r));
     let precision_gps = verifiee
         .and_then(|r| r.precision)
         .or(photo.precision_declaree);
@@ -58,7 +63,6 @@ pub fn viser(
             photo.altitude_ellipsoidale?,
         )
     });
-    let terrain_connu = |r: &Resultat| matches!(r.terrain, Terrain::Connu(_));
     let (altitude_sol, dispersion_sol) = match (verifiee, altitude) {
         (Some(r), Some(altitude)) if terrain_connu(r) => match r.hauteur_camera {
             Some(hauteur) => (Some(altitude - hauteur), r.dispersion),
@@ -68,6 +72,7 @@ pub fn viser(
     };
     Visee {
         precision_gps,
+        gps_de_releve: photo.gps_de_releve && !refusee,
         cap_precis: photo.cap_precis,
         sequence: photo.sequence.clone(),
         inclinaison: Some(elevation),
@@ -152,6 +157,7 @@ mod tests {
             sequence: Some("s".into()),
             position: lieu(0.0, 0.0),
             precision_declaree: Some(3.0),
+            gps_de_releve: true,
             cap_precis: true,
             altitude_ellipsoidale: None,
         }
@@ -232,6 +238,26 @@ mod tests {
         assert!(v.cap_precis);
         assert_eq!(v.altitude, None);
         assert_eq!(v.erreur_inclinaison, None);
+    }
+
+    #[test]
+    fn une_position_refusee_n_est_plus_un_gps_de_releve() {
+        let viser = |precision: Option<&Resultat>| {
+            viser(&photo_visee(), 10.0, 0.0, &Calage::default(), precision).gps_de_releve
+        };
+        assert!(viser(None));
+        assert!(viser(Some(&verifiee())));
+        let refusee = Resultat {
+            precision: None,
+            ..verifiee()
+        };
+        assert!(!viser(Some(&refusee)));
+        // Sans terrain pour la vérifier, la position n'est pas refusée.
+        let sans_terrain = Resultat {
+            terrain: Terrain::Absent,
+            ..refusee
+        };
+        assert!(viser(Some(&sans_terrain)));
     }
 
     #[test]

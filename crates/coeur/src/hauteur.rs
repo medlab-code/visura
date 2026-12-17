@@ -279,7 +279,8 @@ fn incertitude(
 /// Hauteur d'un objet vu de `photo`.
 ///
 /// - `pied`, `sommet` : directions redressées du pied et du sommet, visées depuis la photo ;
-/// - `point` : point triangulé au pied de l'objet, d'incertitude `incertitude_point` (m) si elle est connue ;
+/// - `point` : point triangulé au pied de l'objet, d'incertitude `incertitude_point` (m) si elle est connue. Ici la photo
+///   est fixe : c'est l'incertitude par rapport aux photos qu'il faut (`Triangulation::incertitude_relative`) ;
 /// - `sigma_inclinaison` : incertitude (degrés) de l'inclinaison de la photo (2° sans calage) ;
 /// - `axe` : inclinaison de la droite de mesure (degrés, 0 = verticale, positif vers la droite vue de la photo).
 ///

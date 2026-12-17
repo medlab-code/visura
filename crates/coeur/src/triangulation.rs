@@ -45,6 +45,11 @@ pub const DISTANCE_MAX: f64 = 500.0;
 pub const PRECISION_GPS_SUPPOSEE: f64 = 3.0;
 /// Au-delà, la position des photos limite nettement la précision du point (m).
 pub const PRECISION_GPS_ALERTE: f64 = 5.0;
+/// Erreur de position propre à chaque photo d'une séquence (m), une fois retiré le décalage commun à la séquence : GPS
+/// ordinaire, puis matériel de relevé. Valeurs prudentes tirées de l'étude du 17/12/2026 (`docs/FEUILLE-DE-ROUTE.md`) :
+/// par photo, 0,2 m à 10 m d'écart et 0,3 m à 20 m pour des GoPro Max, 2 cm pour des imajbox.
+pub const ERREUR_PROPRE: f64 = 0.50;
+pub const ERREUR_PROPRE_RELEVE: f64 = 0.05;
 /// Les poids dépendent des distances, donc du point : quelques passes suffisent.
 pub const ITERATIONS: usize = 4;
 // Visées en 3D (voir `trianguler_3d`)
@@ -115,6 +120,8 @@ pub struct Visee {
     pub cap: f64,
     /// Précision de la position GPS (m), `None` si inconnue.
     pub precision_gps: Option<f64>,
+    /// GPS corrigé d'un matériel de relevé (imajbox) : erreur propre à chaque photo de [`ERREUR_PROPRE_RELEVE`].
+    pub gps_de_releve: bool,
     /// Cap au centième de degré (matériel de relevé).
     pub cap_precis: bool,
     /// Erreur de visée issue du recalage du cap (degrés), s'il y en a un.
@@ -140,6 +147,7 @@ impl Visee {
             position,
             cap,
             precision_gps: None,
+            gps_de_releve: false,
             cap_precis: false,
             erreur_cap: None,
             sequence: None,
@@ -203,8 +211,11 @@ pub struct Triangulation {
     pub angle: f64,
     /// Écart moyen des visées au point (m).
     pub rms: f64,
-    /// Rayon d'incertitude (m), ou `None` si elle n'est pas calculable (infinie en Python).
+    /// Rayon d'incertitude (m) de la position sur la carte, ou `None` si elle n'est pas calculable (infinie en Python).
     pub incertitude: Option<f64>,
+    /// Rayon d'incertitude (m) de la position par rapport aux photos, celle qui compte pour une distance ou une hauteur :
+    /// le décalage GPS commun à une séquence n'y entre pas (voir [`incertitude_relative`]). Propre à Visura.
+    pub incertitude_relative: Option<f64>,
     /// Covariance horizontale `[c11, c12, c22]` ; `None` en plan quand elle n'est pas définie.
     pub covariance: Option<[f64; 3]>,
     /// Précision GPS la moins bonne (m).
@@ -286,6 +297,16 @@ pub fn erreur_de_cap(visee: &Visee) -> f64 {
     }
 }
 
+/// Erreur de position (m) propre à la photo dans sa séquence, jamais plus que la précision GPS elle-même.
+fn erreur_propre(visee: &Visee) -> f64 {
+    let propre = if visee.gps_de_releve {
+        ERREUR_PROPRE_RELEVE
+    } else {
+        ERREUR_PROPRE
+    };
+    propre.min(precision_gps(visee))
+}
+
 /// Précision GPS d'une visée, supposée si la photo ne l'indique pas.
 fn precision_gps(visee: &Visee) -> f64 {
     visee.precision_gps.unwrap_or(PRECISION_GPS_SUPPOSEE)
@@ -362,6 +383,44 @@ fn demi_grand_axe(c11: f64, c12: f64, c22: f64) -> f64 {
 fn meme_sequence(visees: &[Visee]) -> bool {
     let premiere = visees[0].sequence.as_deref();
     premiere.is_some() && visees.iter().all(|v| v.sequence.as_deref() == premiere)
+}
+
+/// Rayon d'incertitude (m) du point par rapport aux photos d'une même séquence, sans l'inclinaison.
+///
+/// Le point est `X = C · Σ wᵢ lᵢ (lᵢ · Pᵢ)` (`C` : covariance, `lᵢ` : direction en travers de la visée, `wᵢ` : poids tiré de
+/// la précision GPS annoncée). Deux erreurs indépendantes le déplacent :
+/// - celles de chaque photo, en travers de sa visée : cap et position propre ([`erreur_propre`]) au lieu de la précision
+///   annoncée, ce qui réduit `C` de `C · R · C`, où `R` cumule la variance retirée à chaque visée ;
+/// - l'erreur de cap commune à la séquence (fixation de la caméra) : toutes les visées glissent en travers du même côté.
+///
+/// `distances` : du point à chaque photo (m) ; `covariance` : `[c11, c12, c22]` du point, poids annoncés.
+fn incertitude_relative(visees: &[Visee], distances: &[f64], covariance: [f64; 3]) -> f64 {
+    let [c11, c12, c22] = covariance;
+    let (mut r11, mut r12, mut r22) = (0.0, 0.0, 0.0);
+    let (mut g1, mut g2) = (0.0, 0.0);
+    for (v, &distance) in visees.iter().zip(distances) {
+        let (est, nord) = (v.cap.to_radians().cos(), -v.cap.to_radians().sin());
+        let erreur_cap = erreur_de_cap(v);
+        let poids = 1.0 / ecart_lateral(distance, precision_gps(v), erreur_cap).powi(2);
+        let propre = ecart_lateral(distance, erreur_propre(v), erreur_cap).powi(2);
+        let retrait = poids * (1.0 - poids * propre);
+        r11 += retrait * est * est;
+        r12 += retrait * est * nord;
+        r22 += retrait * nord * nord;
+        let glissement = poids * distance * erreur_cap.to_radians().tan();
+        g1 += glissement * est;
+        g2 += glissement * nord;
+    }
+    // C · R · C
+    let (m11, m12) = (c11 * r11 + c12 * r12, c11 * r12 + c12 * r22);
+    let (m21, m22) = (c12 * r11 + c22 * r12, c12 * r12 + c22 * r22);
+    let propre = demi_grand_axe(
+        c11 - (m11 * c11 + m12 * c12),
+        c12 - (m11 * c12 + m12 * c22),
+        c22 - (m21 * c12 + m22 * c22),
+    );
+    let cap_commun = (c11 * g1 + c12 * g2).hypot(c12 * g1 + c22 * g2);
+    propre.hypot(cap_commun)
 }
 
 /// Altitude du sol au point (x, y) tirée des photos, et son erreur (m) : sol sous les photos prolongé le long de leur
@@ -732,10 +791,12 @@ fn resultat_en_plan(
     // Photos d'une même séquence : leur décalage de position GPS et leur erreur de cap (fixation de la caméra) sont
     // presque les mêmes ; ils déplacent le point d'un bloc et ne se compensent pas entre visées. L'incertitude ne
     // descend pas sous cette part commune.
+    let mut relative = finie(incertitude);
     if meme_sequence(visees) {
         let commune =
             moyenne(&precisions).hypot(moyenne(&distances) * moyenne(&erreurs).to_radians().tan());
         incertitude = plus_grand(incertitude, commune);
+        relative = covariance.and_then(|c| finie(incertitude_relative(visees, &distances, c)));
     }
 
     let carres: Vec<f64> = residus.iter().map(|r| r * r).collect();
@@ -749,6 +810,7 @@ fn resultat_en_plan(
         angle,
         rms: (somme(carres.iter().copied()) / carres.len() as f64).sqrt(),
         incertitude: finie(incertitude),
+        incertitude_relative: relative,
         covariance,
         gps: maximum(&precisions),
         gps_suppose,
@@ -821,10 +883,13 @@ fn resultat_3d(
     } = solution;
     controler_distances(distances)?;
     let precisions: Vec<f64> = visees.iter().map(precision_gps).collect();
-    let mut incertitude = demi_grand_axe(covariance[0][0], covariance[0][1], covariance[1][1]);
+    let horizontale = [covariance[0][0], covariance[0][1], covariance[1][1]];
+    let mut incertitude = demi_grand_axe(horizontale[0], horizontale[1], horizontale[2]);
+    let mut relative = incertitude;
     if meme_sequence(visees) {
         // Part commune aux photos d'une séquence (voir `resultat_en_plan`)
         incertitude = plus_grand(incertitude, moyenne(&precisions));
+        relative = incertitude_relative(visees, distances, horizontale);
     }
     let mut residus = Vec::new();
     let mut ecarts = Vec::new();
@@ -855,7 +920,8 @@ fn resultat_3d(
         angle,
         rms: (somme(carres.iter().copied()) / carres.len() as f64).sqrt(),
         incertitude: commune.and_then(|c| finie(incertitude.hypot(c))),
-        covariance: Some([covariance[0][0], covariance[0][1], covariance[1][1]]),
+        incertitude_relative: commune.and_then(|c| finie(relative.hypot(c))),
+        covariance: Some(horizontale),
         gps: maximum(&precisions),
         gps_suppose: visees.iter().any(|v| v.precision_gps.is_none()),
         inclinaison_commune: commune,
@@ -930,6 +996,106 @@ mod tests {
         let r = trianguler(&visees, false, None).unwrap();
         assert!(r.gps_suppose);
         assert_eq!(r.gps, 4.0);
+    }
+
+    /// Visées d'une même séquence vers `cible`, avec une précision GPS annoncée.
+    fn visees_d_une_sequence(cible: LonLat, photos: &[LonLat], precision: f64) -> Vec<Visee> {
+        photos
+            .iter()
+            .map(|&p| Visee {
+                precision_gps: Some(precision),
+                sequence: Some("s".to_owned()),
+                ..visee_vers(p, cible)
+            })
+            .collect()
+    }
+
+    /// Incertitude par rapport aux photos obtenue en déplaçant une à une les photos et les caps : somme des covariances
+    /// des erreurs propres, puis glissement de tous les caps ensemble.
+    fn relative_par_deplacements(visees: &[Visee]) -> f64 {
+        let reference = trianguler(visees, false, None).unwrap().position;
+        let deplacement = |v: &[Visee]| {
+            let p = vers_local(trianguler(v, false, None).unwrap().position, reference);
+            (p.est, p.nord)
+        };
+        let (mut c11, mut c12, mut c22) = (0.0, 0.0, 0.0);
+        for i in 0..visees.len() {
+            let propre = erreur_propre(&visees[i]);
+            for (est, nord, cap) in [
+                (propre, 0.0, 0.0),
+                (0.0, propre, 0.0),
+                (0.0, 0.0, erreur_de_cap(&visees[i])),
+            ] {
+                let mut v = visees.to_vec();
+                v[i].position = vers_geographique(PointLocal { est, nord }, v[i].position);
+                v[i].cap += cap;
+                let (x, y) = deplacement(&v);
+                c11 += x * x;
+                c12 += x * y;
+                c22 += y * y;
+            }
+        }
+        let mut tournees = visees.to_vec();
+        for v in &mut tournees {
+            v.cap += erreur_de_cap(v);
+        }
+        let (x, y) = deplacement(&tournees);
+        demi_grand_axe(c11, c12, c22).hypot(x.hypot(y))
+    }
+
+    #[test]
+    fn l_incertitude_relative_est_celle_des_erreurs_propres_et_du_cap_commun() {
+        let cible = point(5.0, 0.0);
+        for (nords, precision) in [
+            (vec![-14.0, 6.0], 4.0),
+            (vec![-14.0, -6.0], 4.0),
+            (vec![-14.0, -6.0, 2.0], 4.0),
+            (vec![-14.0, 6.0], 0.02),
+        ] {
+            let photos: Vec<LonLat> = nords.iter().map(|&n| point(0.0, n)).collect();
+            let visees = visees_d_une_sequence(cible, &photos, precision);
+            let calculee = trianguler(&visees, false, None)
+                .unwrap()
+                .incertitude_relative
+                .unwrap();
+            let attendue = relative_par_deplacements(&visees);
+            assert!(
+                (calculee / attendue - 1.0).abs() < 0.06,
+                "{nords:?}, {precision} m : {calculee} au lieu de {attendue}"
+            );
+        }
+    }
+
+    #[test]
+    fn le_decalage_commun_d_une_sequence_ne_compte_que_sur_la_carte() {
+        let cible = point(5.0, 0.0);
+        let photos = [point(0.0, -14.0), point(0.0, 6.0)];
+        let visees = visees_d_une_sequence(cible, &photos, 4.0);
+        let ordinaire = trianguler(&visees, false, None).unwrap();
+        assert!(ordinaire.incertitude.unwrap() >= 4.0);
+        assert!(ordinaire.incertitude_relative.unwrap() < 1.0);
+        // Un GPS de relevé fait mieux, sans toucher à la position ni à son incertitude sur la carte.
+        let releve: Vec<Visee> = visees
+            .into_iter()
+            .map(|v| Visee {
+                gps_de_releve: true,
+                ..v
+            })
+            .collect();
+        let releve = trianguler(&releve, false, None).unwrap();
+        assert_eq!(releve.position, ordinaire.position);
+        assert_eq!(releve.incertitude, ordinaire.incertitude);
+        assert!(releve.incertitude_relative < ordinaire.incertitude_relative);
+    }
+
+    #[test]
+    fn des_sequences_differentes_gardent_toute_la_precision_gps() {
+        let photos = [point(0.0, -14.0), point(0.0, 6.0)];
+        let mut visees = visees_d_une_sequence(point(5.0, 0.0), &photos, 4.0);
+        visees[1].sequence = Some("autre".to_owned());
+        let r = trianguler(&visees, false, None).unwrap();
+        assert!(r.incertitude_relative.unwrap() > 4.0);
+        assert_eq!(r.incertitude_relative, r.incertitude);
     }
 
     #[test]
@@ -1091,6 +1257,22 @@ mod tests {
                 assert!((r.distances[0] - 3.0_f64.hypot(13.0)).abs() < 0.1);
                 assert!(r.rms < 0.01);
             }
+        }
+
+        #[test]
+        fn l_incertitude_relative_garde_l_inclinaison_commune_sans_le_decalage_gps() {
+            let mut v = visees(cible_au_sol(), &[0.0, 5.0]);
+            for visee in &mut v {
+                visee.precision_gps = Some(4.0);
+            }
+            let r = trianguler(&v, true, None).unwrap();
+            assert_eq!(r.methode, Methode::Espace);
+            let relative = r.incertitude_relative.unwrap();
+            assert!(
+                r.incertitude.unwrap() >= 4.0 && relative < 2.0,
+                "{relative}"
+            );
+            assert!(relative > r.inclinaison_commune.unwrap());
         }
 
         #[test]
