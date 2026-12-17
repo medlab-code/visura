@@ -1,0 +1,414 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Visura : carte IGN avec le filaire Panoramax à gauche, photo (360° ou classique) à droite.
+
+// Sous Windows, pas de fenêtre de console en version optimisée.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod a_propos;
+mod carte;
+mod filaire;
+mod photo;
+mod rendu_photo;
+mod table_couches;
+mod telechargement;
+mod territoire;
+mod visionneuse;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    Area, Button, CentralPanel, Color32, Context, Frame, Id, Label, Order, Panel, RichText, Ui,
+    Vec2,
+};
+use geo::geodesie::LonLat;
+use interface::requeteur::{self, ActionRequeteur, RequeteurGeo};
+use interface::tache::Tache;
+use interface::theme;
+use services::panoramax::{Photo, photo_la_plus_proche, photo_par_id};
+use services::{Application, ClientWeb};
+
+use carte::{ActionCarte, Carte, Fond, Marqueur};
+use photo::PhotoOuverte;
+use rendu_photo::RenduPhoto;
+use telechargement::Telechargeur;
+use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
+use visionneuse::ActionVisionneuse;
+
+/// Identité de Visura pour les services web : dossier du cache disque et agent HTTP.
+const APPLICATION: Application = Application {
+    dossier_cache: "visura",
+    agent: concat!("Visura/", env!("CARGO_PKG_VERSION")),
+};
+
+/// Part de la largeur de la fenêtre donnée à la carte à l'ouverture.
+const PART_CARTE: f32 = 0.4;
+const LARGEUR_MIN_CARTE: f32 = 280.0;
+const DUREE_MESSAGE_CACHE: Duration = Duration::from_secs(4);
+
+struct Visura {
+    client: Arc<ClientWeb>,
+    carte: Carte,
+    fond: Fond,
+    territoire: Territoire,
+    telechargeur: Telechargeur,
+    requeteur: RequeteurGeo,
+    photo: Option<PhotoOuverte>,
+    /// Numéro de la dernière photo ouverte : sépare les téléchargements d'une photo de ceux de la précédente.
+    generation: u64,
+    /// Plus grande dimension de texture de la carte graphique.
+    limite_texture: u32,
+    /// Photo cherchée par un clic sur la carte.
+    recherche: Option<Tache<Result<Option<Photo>, String>>>,
+    /// Photo voisine demandée par son identifiant.
+    ouverture: Option<Tache<Result<Photo, String>>>,
+    /// Dernier refus ou dernière erreur, affiché au-dessus de la photo.
+    message: Option<String>,
+    a_propos: bool,
+    vidage_cache: Option<Tache<Result<(), String>>>,
+    message_cache: Option<(String, Instant)>,
+}
+
+impl Visura {
+    fn new(creation: &eframe::CreationContext<'_>) -> Self {
+        let contexte = &creation.egui_ctx;
+        theme::appliquer(contexte);
+        let rendu = creation
+            .wgpu_render_state
+            .as_ref()
+            .expect("eframe est compilé avec le rendu wgpu");
+        let limite_texture = rendu.device.limits().max_texture_dimension_2d;
+        rendu
+            .renderer
+            .write()
+            .callback_resources
+            .insert(RenduPhoto::new(&rendu.device, rendu.target_format));
+        let (client, _) = ClientWeb::avec_cache_defaut(APPLICATION);
+        let client = Arc::new(client);
+        Self {
+            carte: Carte::new(contexte, Arc::clone(&client)),
+            fond: Fond::PlanIgn,
+            territoire: Territoire::new(Arc::clone(&client)),
+            telechargeur: Telechargeur::new(Arc::clone(&client), contexte.clone()),
+            requeteur: RequeteurGeo::new(Arc::clone(&client)),
+            photo: None,
+            generation: 0,
+            limite_texture,
+            recherche: None,
+            ouverture: None,
+            message: None,
+            a_propos: false,
+            vidage_cache: None,
+            message_cache: None,
+            client,
+        }
+    }
+
+    fn chercher_photo(&mut self, contexte: &Context, position: LonLat, rayon_m: f64) {
+        let client = Arc::clone(&self.client);
+        self.recherche = Some(Tache::lancer(contexte, move || {
+            photo_la_plus_proche(&client, position, rayon_m)
+        }));
+        // La dernière demande l'emporte : le résultat de l'autre est ignoré.
+        self.ouverture = None;
+        self.message = None;
+    }
+
+    fn ouvrir_par_id(&mut self, contexte: &Context, id: String) {
+        let client = Arc::clone(&self.client);
+        self.ouverture = Some(Tache::lancer(contexte, move || photo_par_id(&client, &id)));
+        self.recherche = None;
+        self.message = None;
+    }
+
+    /// Relève les résultats des recherches de photo.
+    fn relever_photos(&mut self) {
+        if let Some(tache) = &mut self.recherche
+            && let Some(resultat) = tache.relever()
+        {
+            self.recherche = None;
+            match resultat {
+                Ok(Some(fiche)) => self.ouvrir_fiche(fiche),
+                Ok(None) => {
+                    self.message = Some(
+                        "Aucune photo à cet endroit : cliquez sur une ligne orange.".to_owned(),
+                    );
+                }
+                Err(erreur) => self.message = Some(erreur),
+            }
+        }
+        if let Some(tache) = &mut self.ouverture
+            && let Some(resultat) = tache.relever()
+        {
+            self.ouverture = None;
+            match resultat {
+                Ok(fiche) => self.ouvrir_fiche(fiche),
+                Err(erreur) => self.message = Some(erreur),
+            }
+        }
+    }
+
+    /// Affiche la photo, sauf hors de la Côte-d'Or : l'ancienne reste alors à l'écran. La direction regardée est gardée.
+    fn ouvrir_fiche(&mut self, fiche: Photo) {
+        if !self.territoire.contient(fiche.position) {
+            self.message = Some(MESSAGE_HORS_TERRITOIRE.to_owned());
+            return;
+        }
+        self.generation += 1;
+        let regard = self.photo.as_ref().map(PhotoOuverte::regard);
+        self.carte.garder_visible(fiche.position);
+        self.photo = Some(PhotoOuverte::ouvrir(
+            fiche,
+            self.generation,
+            self.limite_texture,
+            regard,
+        ));
+        self.message = None;
+    }
+
+    fn lancer_vidage_cache(&mut self, contexte: &Context) {
+        let mut dossiers = Vec::new();
+        dossiers.extend(
+            self.carte
+                .dossier_cache_tuiles()
+                .map(std::path::Path::to_path_buf),
+        );
+        dossiers.extend(self.client.cache().map(std::path::Path::to_path_buf));
+        self.message_cache = None;
+        self.vidage_cache = Some(Tache::lancer(contexte, move || {
+            dossiers
+                .iter()
+                .try_for_each(|dossier| services::cache::vider_dossier(dossier))
+        }));
+    }
+
+    fn relever_vidage_cache(&mut self, contexte: &Context) {
+        if let Some(tache) = &mut self.vidage_cache
+            && let Some(resultat) = tache.relever()
+        {
+            self.vidage_cache = None;
+            let texte = match resultat {
+                Ok(()) => {
+                    self.carte.reinitialiser_tuiles(contexte);
+                    "Cache vidé".to_owned()
+                }
+                Err(erreur) => erreur,
+            };
+            self.message_cache = Some((texte, Instant::now()));
+        }
+        if let Some((_, quand)) = &self.message_cache {
+            let ecoule = quand.elapsed();
+            if ecoule >= DUREE_MESSAGE_CACHE {
+                self.message_cache = None;
+            } else {
+                contexte.request_repaint_after(DUREE_MESSAGE_CACHE - ecoule);
+            }
+        }
+    }
+
+    /// Marqueur de la photo affichée sur la carte, avec le cône de la vue.
+    fn marqueur(&self) -> Option<Marqueur> {
+        let photo = self.photo.as_ref()?;
+        Some(Marqueur {
+            position: photo.fiche.position,
+            cap: photo.cap_regarde(),
+            champ_horizontal: photo.champ_horizontal(),
+        })
+    }
+
+    /// Barre d'outils en haut à gauche de la carte : fonds, menu et état.
+    fn barre_flottante(&mut self, ui: &Ui, zone_carte: eframe::egui::Rect) -> eframe::egui::Rect {
+        let marge = requeteur::MARGE_CARTE;
+        let cadre = Frame::window(ui.style());
+        let largeur_contenu =
+            (zone_carte.width() - 2.0 * marge - cadre.total_margin().sum().x).max(0.0);
+        Area::new(Id::unique("barre_flottante"))
+            .order(Order::Middle)
+            .fixed_pos(zone_carte.min + Vec2::splat(marge))
+            .show(ui.ctx(), |ui| {
+                cadre.show(ui, |ui| {
+                    ui.set_max_width(largeur_contenu);
+                    ui.horizontal_wrapped(|ui| {
+                        self.selecteur_fond(ui);
+                        self.menu(ui);
+                        self.etat(ui);
+                    });
+                });
+            })
+            .response
+            .rect
+    }
+
+    fn selecteur_fond(&mut self, ui: &mut Ui) {
+        for fond in [Fond::PlanIgn, Fond::Orthophotos] {
+            if ui
+                .add(Button::selectable(self.fond == fond, fond.nom()))
+                .clicked()
+            {
+                self.fond = fond;
+            }
+        }
+    }
+
+    /// Menu « hamburger » : thème, vidage du cache et fenêtre « À propos ».
+    fn menu(&mut self, ui: &mut Ui) {
+        use eframe::egui::containers::menu::MenuButton;
+        // Bouton sans texte : les trois barres sont dessinées par-dessus.
+        let bouton = Button::new("").min_size(eframe::egui::vec2(34.0, 0.0));
+        let (reponse, _) = MenuButton::from_button(bouton).ui(ui, |ui| {
+            theme::choix_jour_nuit(ui);
+            ui.separator();
+            let libre = self.vidage_cache.is_none();
+            if ui
+                .add_enabled(libre, Button::new("Vider le cache"))
+                .on_hover_text("Supprimer les tuiles et données IGN mises en cache")
+                .clicked()
+            {
+                self.lancer_vidage_cache(ui.ctx());
+                ui.close();
+            }
+            if ui.button("À propos").clicked() {
+                self.a_propos = true;
+                ui.close();
+            }
+        });
+        theme::icone_menu(ui, reponse.rect);
+        reponse.on_hover_text("Menu");
+    }
+
+    /// Consigne, recherche en cours, vidage du cache et avertissement du cache.
+    fn etat(&self, ui: &mut Ui) {
+        if self.recherche.is_some() || self.ouverture.is_some() {
+            theme::statut(ui, "Recherche de la photo…");
+        } else if self.vidage_cache.is_some() {
+            theme::statut(ui, "Vidage du cache…");
+        } else if let Some((texte, _)) = &self.message_cache {
+            theme::statut(ui, texte);
+        } else if self.photo.is_none() {
+            theme::statut(ui, "Cliquez sur une ligne orange");
+        }
+        if let Some(avertissement) = &self.carte.avertissement_cache {
+            ui.colored_label(theme::COULEUR_VIGILANCE, "⚠ Cache disque inactif")
+                .on_hover_text(avertissement);
+        }
+    }
+
+    /// Panneau de droite : message éventuel, puis photo ou consigne.
+    fn panneau_photo(&mut self, ui: &mut Ui) -> Option<ActionVisionneuse> {
+        if let Some(message) = &self.message {
+            theme::alerte(ui, theme::COULEUR_DANGER, message);
+        }
+        match &mut self.photo {
+            Some(photo) => visionneuse::afficher(ui, photo, &self.telechargeur),
+            None => {
+                ui.centered_and_justified(|ui| {
+                    ui.add(
+                        Label::new(RichText::new("Cliquez sur une ligne orange de la carte pour afficher une photo Panoramax.").color(Color32::GRAY))
+                            .wrap(),
+                    );
+                });
+                None
+            }
+        }
+    }
+}
+
+impl eframe::App for Visura {
+    fn ui(&mut self, ui: &mut Ui, _cadre: &mut eframe::Frame) {
+        let contexte = ui.ctx().clone();
+        self.territoire.avancer(&contexte);
+        self.relever_photos();
+        self.relever_vidage_cache(&contexte);
+
+        let largeur_carte = (ui.available_width() * PART_CARTE).max(LARGEUR_MIN_CARTE);
+        let mut action_carte = None;
+        let marqueur = self.marqueur();
+        Panel::left("carte")
+            .resizable(true)
+            .default_size(largeur_carte)
+            .min_size(LARGEUR_MIN_CARTE)
+            .frame(Frame::NONE)
+            .show(ui, |ui| {
+                action_carte = self
+                    .carte
+                    .afficher(ui, self.fond, &self.territoire, marqueur);
+            });
+
+        let mut action_photo = None;
+        CentralPanel::default().show(ui, |ui| {
+            action_photo = self.panneau_photo(ui);
+        });
+
+        let zone_carte = self
+            .carte
+            .derniere_zone()
+            .unwrap_or_else(|| contexte.content_rect());
+        let barre = self.barre_flottante(ui, zone_carte);
+        for action in self.requeteur.afficher(&contexte, zone_carte, barre) {
+            match action {
+                ActionRequeteur::Centrer {
+                    position,
+                    zoom,
+                    marquer,
+                    effacer_contour,
+                } => {
+                    self.carte.centrer_sur(position, zoom);
+                    let point = marquer.then_some(position);
+                    if effacer_contour {
+                        self.carte.definir_repere_recherche(point, None);
+                    } else {
+                        self.carte.definir_point_recherche(point);
+                    }
+                }
+                ActionRequeteur::ContourCommune(anneaux) => {
+                    self.carte.definir_repere_recherche(None, Some(anneaux));
+                }
+                ActionRequeteur::EffacerRepere => self.carte.definir_repere_recherche(None, None),
+            }
+        }
+
+        if let Some(ActionCarte::Cliquer { position, rayon_m }) = action_carte {
+            self.chercher_photo(&contexte, position, rayon_m);
+        }
+        if let Some(ActionVisionneuse::Aller(id)) = action_photo {
+            self.ouvrir_par_id(&contexte, id);
+        }
+        a_propos::fenetre(&contexte, &mut self.a_propos);
+    }
+}
+
+/// Options de la fenêtre. Sous Windows, DX12 puis GL : le rendu Vulkan de certains pilotes est instable.
+fn options_fenetre() -> eframe::NativeOptions {
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration {
+        surface: eframe::egui_wgpu::SurfaceConfig::HIGH_THROUGHPUT,
+        ..Default::default()
+    };
+    #[cfg(target_os = "windows")]
+    {
+        let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+        setup.instance_descriptor.backends = eframe::egui_wgpu::wgpu::Backends::from_env()
+            .unwrap_or(
+                eframe::egui_wgpu::wgpu::Backends::DX12 | eframe::egui_wgpu::wgpu::Backends::GL,
+            );
+        wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
+    }
+    eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title("Visura")
+            .with_app_id("visura")
+            .with_maximized(true),
+        wgpu_options,
+        ..Default::default()
+    }
+}
+
+fn main() -> eframe::Result {
+    eframe::run_native(
+        "Visura",
+        options_fenetre(),
+        Box::new(|creation| Ok(Box::new(Visura::new(creation)))),
+    )
+}

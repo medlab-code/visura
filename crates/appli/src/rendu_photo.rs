@@ -1,0 +1,982 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Affichage de la photo par la carte graphique (`photo.wgsl`) : texture de base (SD, ou HD entière) et, pour les
+//! photos à 360°, tuiles HD dans un tableau de textures. Affichage seulement : aucune mesure ne s'appuie dessus.
+//!
+//! Limites de la voie GL (`downlevel_webgl2_defaults`) respectées : uniformes de 16 Ko, tableau de 256 couches au
+//! plus, pas de storage buffer.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use bytemuck::{Pod, Zeroable};
+use coeur::vue::Vue;
+use eframe::egui_wgpu::wgpu;
+use eframe::egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
+
+use crate::table_couches::ENTREES_MAX;
+
+/// Couches du tableau de tuiles HD au plus.
+pub const COUCHES_MAX: usize = 48;
+const FORMAT_TEXTURE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// Image décodée, en RGBA 8 bits par canal (valeurs brutes : egui travaille en espace gamma).
+pub struct Image {
+    pub largeur: u32,
+    pub hauteur: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Découpage de la photo en tuiles HD.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grille {
+    pub largeur_tuile: u32,
+    pub hauteur_tuile: u32,
+    pub colonnes: u32,
+    pub lignes: u32,
+}
+
+/// Changement à appliquer aux textures, dans l'ordre d'arrivée.
+pub enum Envoi {
+    /// Nouvelle photo : vide la base et les tuiles ; `couches` couches de tuiles si la photo a une grille.
+    NouvellePhoto {
+        grille: Option<Grille>,
+        couches: usize,
+    },
+    /// Image de base (SD, puis HD entière si elle arrive).
+    Base(Arc<Image>),
+    /// Tuile HD, dans une couche du tableau.
+    Tuile { couche: usize, image: Arc<Image> },
+}
+
+/// Envois en attente, partagés entre l'interface et la carte graphique.
+pub type FileEnvois = Arc<Mutex<Vec<Envoi>>>;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ProjectionImage {
+    Equirectangulaire,
+    /// Photo plane vue d'après son champ horizontal, en radians.
+    Plane {
+        champ_horizontal: f64,
+    },
+}
+
+/// Ce qui change à chaque image.
+#[derive(Clone, Copy)]
+pub struct Parametres {
+    pub vue: Vue,
+    /// Largeur / hauteur de la zone d'affichage.
+    pub rapport: f64,
+    /// Taille de la zone d'affichage en pixels.
+    pub taille_pixels: [f32; 2],
+    pub projection: ProjectionImage,
+    /// Couleur hors de l'image (photos planes).
+    pub fond: [f32; 3],
+}
+
+/// Contenu de l'uniforme de `photo.wgsl` ; chaque champ est un `vec4` (voir le shader).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Uniforme {
+    vue: [f32; 4],
+    taille: [f32; 4],
+    image: [f32; 4],
+    grille: [f32; 4],
+    fond: [f32; 4],
+    table: [[i32; 4]; ENTREES_MAX / 4],
+}
+
+// Limite des uniformes de la voie GL.
+const _: () = assert!(size_of::<Uniforme>() <= 16 * 1024);
+
+impl Uniforme {
+    fn new(parametres: &Parametres, grille: Option<Grille>, table: &[i32; ENTREES_MAX]) -> Self {
+        let (projection, demi_largeur) = match parametres.projection {
+            ProjectionImage::Equirectangulaire => (0.0, 0.0),
+            ProjectionImage::Plane { champ_horizontal } => (1.0, (champ_horizontal / 2.0).tan()),
+        };
+        let [largeur, hauteur] = parametres.taille_pixels;
+        let g = grille.unwrap_or(Grille {
+            largeur_tuile: 1,
+            hauteur_tuile: 1,
+            colonnes: 1,
+            lignes: 1,
+        });
+        let mut groupes = [[0; 4]; ENTREES_MAX / 4];
+        for (indice, couche) in table.iter().enumerate() {
+            groupes[indice / 4][indice % 4] = *couche;
+        }
+        Self {
+            vue: [
+                parametres.vue.lacet as f32,
+                parametres.vue.tangage as f32,
+                (parametres.vue.champ_vertical / 2.0).tan() as f32,
+                parametres.rapport as f32,
+            ],
+            taille: [
+                largeur,
+                hauteur,
+                2.0 / largeur.max(1.0),
+                2.0 / hauteur.max(1.0),
+            ],
+            image: [
+                projection,
+                demi_largeur as f32,
+                0.0, // rapport de l'image : rempli par `RenduPhoto`, qui connaît la texture de base
+                f32::from(u8::from(grille.is_some())),
+            ],
+            grille: [
+                g.colonnes as f32,
+                g.lignes as f32,
+                g.largeur_tuile as f32,
+                g.hauteur_tuile as f32,
+            ],
+            fond: [
+                parametres.fond[0],
+                parametres.fond[1],
+                parametres.fond[2],
+                1.0,
+            ],
+            table: groupes,
+        }
+    }
+}
+
+/// Ressources graphiques de la visionneuse, rangées dans les ressources des rappels d'egui.
+pub struct RenduPhoto {
+    pipeline: wgpu::RenderPipeline,
+    disposition: wgpu::BindGroupLayout,
+    echantillonneur: wgpu::Sampler,
+    uniforme: wgpu::Buffer,
+    base: wgpu::Texture,
+    tuiles: wgpu::Texture,
+    grille: Option<Grille>,
+    groupe: wgpu::BindGroup,
+    /// Plus grande dimension de texture que la carte graphique accepte.
+    limite_texture: u32,
+}
+
+fn entree_texture(
+    binding: u32,
+    dimension: wgpu::TextureViewDimension,
+) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            multisampled: false,
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: dimension,
+        },
+        count: None,
+    }
+}
+
+/// Texture RGBA de `largeur` × `hauteur` et `couches` couches (au moins 1).
+fn creer_texture(device: &wgpu::Device, largeur: u32, hauteur: u32, couches: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("photo"),
+        size: wgpu::Extent3d {
+            width: largeur,
+            height: hauteur,
+            depth_or_array_layers: couches,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT_TEXTURE,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn ecrire_texture(queue: &wgpu::Queue, texture: &wgpu::Texture, couche: u32, image: &Image) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: couche,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        &image.rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * image.largeur),
+            rows_per_image: Some(image.hauteur),
+        },
+        wgpu::Extent3d {
+            width: image.largeur,
+            height: image.hauteur,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+impl RenduPhoto {
+    /// Prépare le rendu vers une cible au format `format`.
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("photo"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("photo.wgsl").into()),
+        });
+        let disposition = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("photo"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                entree_texture(2, wgpu::TextureViewDimension::D2),
+                entree_texture(3, wgpu::TextureViewDimension::D2Array),
+            ],
+        });
+        let agencement = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("photo"),
+            bind_group_layouts: &[Some(&disposition)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("photo"),
+            layout: Some(&agencement),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        // Répétée en x (couture à ±180°), bornée en y (pôles).
+        let echantillonneur = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("photo"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let uniforme = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("photo"),
+            size: size_of::<Uniforme>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let base = creer_texture(device, 1, 1, 1);
+        let tuiles = creer_texture(device, 1, 1, 1);
+        let groupe = Self::groupe(
+            device,
+            &disposition,
+            &uniforme,
+            &echantillonneur,
+            &base,
+            &tuiles,
+        );
+        Self {
+            pipeline,
+            disposition,
+            echantillonneur,
+            uniforme,
+            base,
+            tuiles,
+            grille: None,
+            groupe,
+            limite_texture: device.limits().max_texture_dimension_2d,
+        }
+    }
+
+    fn groupe(
+        device: &wgpu::Device,
+        disposition: &wgpu::BindGroupLayout,
+        uniforme: &wgpu::Buffer,
+        echantillonneur: &wgpu::Sampler,
+        base: &wgpu::Texture,
+        tuiles: &wgpu::Texture,
+    ) -> wgpu::BindGroup {
+        let vue_base = base.create_view(&wgpu::TextureViewDescriptor::default());
+        let vue_tuiles = tuiles.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("photo"),
+            layout: disposition,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniforme.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(echantillonneur),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&vue_base),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&vue_tuiles),
+                },
+            ],
+        })
+    }
+
+    fn reconstruire_groupe(&mut self, device: &wgpu::Device) {
+        self.groupe = Self::groupe(
+            device,
+            &self.disposition,
+            &self.uniforme,
+            &self.echantillonneur,
+            &self.base,
+            &self.tuiles,
+        );
+    }
+
+    fn appliquer(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, envoi: Envoi) {
+        match envoi {
+            Envoi::NouvellePhoto { grille, couches } => {
+                self.base = creer_texture(device, 1, 1, 1);
+                self.grille = grille.filter(|g| {
+                    g.largeur_tuile.max(g.hauteur_tuile) <= self.limite_texture
+                        && g.colonnes * g.lignes <= ENTREES_MAX as u32
+                        && (1..=COUCHES_MAX).contains(&couches)
+                });
+                self.tuiles = match self.grille {
+                    Some(g) => {
+                        creer_texture(device, g.largeur_tuile, g.hauteur_tuile, couches as u32)
+                    }
+                    None => creer_texture(device, 1, 1, 1),
+                };
+            }
+            Envoi::Base(image) => {
+                if !dimensions_valides(&image, self.limite_texture) {
+                    return;
+                }
+                self.base = creer_texture(device, image.largeur, image.hauteur, 1);
+                ecrire_texture(queue, &self.base, 0, &image);
+            }
+            Envoi::Tuile { couche, image } => {
+                let Some(grille) = self.grille else { return };
+                // Une tuile de bord peut être plus petite que la grille ; plus grande, elle déborderait.
+                if !dimensions_valides(&image, self.limite_texture)
+                    || image.largeur > grille.largeur_tuile
+                    || image.hauteur > grille.hauteur_tuile
+                    || couche as u32 >= self.tuiles.depth_or_array_layers()
+                {
+                    return;
+                }
+                ecrire_texture(queue, &self.tuiles, couche as u32, &image);
+                return;
+            }
+        }
+        self.reconstruire_groupe(device);
+    }
+
+    /// Applique les envois en attente et écrit les paramètres de cette image.
+    pub fn mettre_a_jour(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        envois: Vec<Envoi>,
+        parametres: &Parametres,
+        table: &[i32; ENTREES_MAX],
+    ) {
+        for envoi in envois {
+            self.appliquer(device, queue, envoi);
+        }
+        let mut uniforme = Uniforme::new(parametres, self.grille, table);
+        uniforme.image[2] = self.base.width() as f32 / self.base.height() as f32;
+        queue.write_buffer(&self.uniforme, 0, bytemuck::bytes_of(&uniforme));
+    }
+
+    /// Dessine la photo sur toute la zone du rendu en cours.
+    pub fn dessiner(&self, passe: &mut wgpu::RenderPass<'_>) {
+        passe.set_pipeline(&self.pipeline);
+        passe.set_bind_group(0, &self.groupe, &[]);
+        passe.draw(0..3, 0..1);
+    }
+}
+
+/// Image non vide, dont les pixels correspondent aux dimensions, et que la carte graphique accepte.
+fn dimensions_valides(image: &Image, limite: u32) -> bool {
+    image.largeur > 0
+        && image.hauteur > 0
+        && image.largeur.max(image.hauteur) <= limite
+        && image.rgba.len() == 4 * image.largeur as usize * image.hauteur as usize
+}
+
+/// Rappel d'egui : photo à dessiner dans le rectangle de la visionneuse.
+pub struct RappelPhoto {
+    pub parametres: Parametres,
+    pub table: [i32; ENTREES_MAX],
+    pub envois: FileEnvois,
+}
+
+impl CallbackTrait for RappelPhoto {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _ecran: &ScreenDescriptor,
+        _encodeur: &mut wgpu::CommandEncoder,
+        ressources: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        if let Some(rendu) = ressources.get_mut::<RenduPhoto>() {
+            let envois =
+                std::mem::take(&mut *self.envois.lock().unwrap_or_else(PoisonError::into_inner));
+            rendu.mettre_a_jour(device, queue, envois, &self.parametres, &self.table);
+        }
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        _info: eframe::egui::PaintCallbackInfo,
+        passe: &mut wgpu::RenderPass<'static>,
+        ressources: &CallbackResources,
+    ) {
+        if let Some(rendu) = ressources.get::<RenduPhoto>() {
+            rendu.dessiner(passe);
+        }
+    }
+}
+
+/// Rendu hors écran, pour les essais : un périphérique graphique, et une image lue sur la carte graphique.
+#[cfg(test)]
+pub mod hors_ecran {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::thread::{self, Thread};
+
+    use super::*;
+
+    struct Reveil(Thread);
+
+    impl Wake for Reveil {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    /// Attend la fin d'un calcul asynchrone de wgpu, sans exécuteur externe.
+    fn bloquer<T>(futur: impl Future<Output = T>) -> T {
+        let reveil = Waker::from(Arc::new(Reveil(thread::current())));
+        let mut contexte = Context::from_waker(&reveil);
+        let mut futur = pin!(futur);
+        loop {
+            match futur.as_mut().poll(&mut contexte) {
+                Poll::Ready(valeur) => return valeur,
+                Poll::Pending => thread::park(),
+            }
+        }
+    }
+
+    /// Périphérique graphique d'essai avec les limites les plus basses de la voie GL, ou `None` sans adaptateur
+    /// (intégration continue).
+    pub fn peripherique() -> Option<(wgpu::Device, wgpu::Queue)> {
+        peripherique_avec(wgpu::Limits::downlevel_webgl2_defaults())
+    }
+
+    /// Périphérique graphique d'essai avec ces limites, ou `None` sans adaptateur.
+    pub fn peripherique_avec(limites: wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adaptateur =
+            bloquer(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        bloquer(adaptateur.request_device(&wgpu::DeviceDescriptor {
+            label: Some("essai"),
+            required_limits: limites,
+            ..Default::default()
+        }))
+        .ok()
+    }
+
+    /// Image de `largeur` × `hauteur` pixels dont chaque pixel vient de `couleur(x, y)`.
+    pub fn image(largeur: u32, hauteur: u32, couleur: impl Fn(u32, u32) -> [u8; 3]) -> Arc<Image> {
+        let mut rgba = Vec::with_capacity(4 * (largeur * hauteur) as usize);
+        for y in 0..hauteur {
+            for x in 0..largeur {
+                let [r, g, b] = couleur(x, y);
+                rgba.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        Arc::new(Image {
+            largeur,
+            hauteur,
+            rgba,
+        })
+    }
+
+    /// Rend `largeur` × `hauteur` pixels (largeur multiple de 64, pour l'alignement des lignes copiées) et rend
+    /// les pixels RGBA, ligne par ligne depuis le haut.
+    pub fn rendre(
+        (device, queue): &(wgpu::Device, wgpu::Queue),
+        rendu: &mut RenduPhoto,
+        envois: Vec<Envoi>,
+        parametres: &Parametres,
+        table: &[i32; ENTREES_MAX],
+    ) -> Vec<[u8; 4]> {
+        let [largeur, hauteur] = parametres.taille_pixels.map(|n| n as u32);
+        assert_eq!(largeur % 64, 0);
+        rendu.mettre_a_jour(device, queue, envois, parametres, table);
+        let cible = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cible"),
+            size: wgpu::Extent3d {
+                width: largeur,
+                height: hauteur,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT_TEXTURE,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let lecture = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("lecture"),
+            size: u64::from(4 * largeur * hauteur),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encodeur =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let vue = cible.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut passe = encodeur.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("photo"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &vue,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            rendu.dessiner(&mut passe);
+        }
+        encodeur.copy_texture_to_buffer(
+            cible.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &lecture,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * largeur),
+                    rows_per_image: Some(hauteur),
+                },
+            },
+            wgpu::Extent3d {
+                width: largeur,
+                height: hauteur,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encodeur.finish()]);
+        lecture
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |resultat| {
+                resultat.expect("lecture de l'image rendue");
+            });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("fin du rendu");
+        let octets = lecture.slice(..).get_mapped_range().expect("image lisible");
+        octets.as_chunks::<4>().0.to_vec()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::TAU;
+
+    use super::hors_ecran::{image, peripherique, rendre};
+    use super::*;
+
+    const LARGEUR: u32 = 128;
+    const HAUTEUR: u32 = 64;
+    const RAPPORT: f64 = 2.0;
+    const BANDES: [[u8; 3]; 8] = [
+        [255, 0, 0],
+        [0, 255, 0],
+        [0, 0, 255],
+        [255, 255, 0],
+        [255, 0, 255],
+        [0, 255, 255],
+        [255, 128, 0],
+        [128, 0, 255],
+    ];
+    const SANS_TABLE: [i32; ENTREES_MAX] = [-1; ENTREES_MAX];
+
+    fn degres(angle: f64) -> f64 {
+        angle.to_radians()
+    }
+
+    fn parametres(vue: Vue, projection: ProjectionImage) -> Parametres {
+        Parametres {
+            vue,
+            rapport: RAPPORT,
+            taille_pixels: [LARGEUR as f32, HAUTEUR as f32],
+            projection,
+            fond: [0.2, 0.2, 0.2],
+        }
+    }
+
+    fn vue(lacet: f64, tangage: f64, champ: f64) -> Vue {
+        Vue {
+            lacet: degres(lacet),
+            tangage: degres(tangage),
+            champ_vertical: degres(champ),
+        }
+    }
+
+    /// Périphérique d'essai ; sans adaptateur graphique (intégration continue), l'essai s'arrête en le disant.
+    fn peripherique_ou_arret() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let peripherique = peripherique();
+        if peripherique.is_none() {
+            println!("aucun adaptateur graphique : essai de rendu non exécuté");
+        }
+        peripherique
+    }
+
+    fn pixel(pixels: &[[u8; 4]], x: u32, y: u32) -> [u8; 3] {
+        let p = pixels[(y * LARGEUR + x) as usize];
+        assert_eq!(p[3], 255, "pixel opaque");
+        [p[0], p[1], p[2]]
+    }
+
+    fn proche(a: [u8; 3], b: [u8; 3], tolerance: u8) -> bool {
+        a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= tolerance)
+    }
+
+    /// Photo à 360° en huit bandes verticales de 45° : la bande k couvre les lacets de -180° + 45°·k à +45°·(k+1).
+    fn bandes() -> Arc<Image> {
+        image(1024, 512, |x, _| BANDES[(x / 128) as usize])
+    }
+
+    #[test]
+    fn la_taille_de_l_uniforme_tient_dans_la_voie_gl() {
+        assert_eq!(size_of::<Uniforme>() % 16, 0);
+        assert!(size_of::<Uniforme>() <= 16 * 1024);
+    }
+
+    #[test]
+    fn bandes_de_couleur_vues_de_droite_a_gauche_comme_dans_coeur() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let mut rendu = RenduPhoto::new(&peripherique.0, FORMAT_TEXTURE);
+        let envois = vec![
+            Envoi::NouvellePhoto {
+                grille: None,
+                couches: 0,
+            },
+            Envoi::Base(bandes()),
+        ];
+        let vue = vue(22.5, 0.0, 60.0);
+        let pixels = rendre(
+            &peripherique,
+            &mut rendu,
+            envois,
+            &parametres(vue, ProjectionImage::Equirectangulaire),
+            &SANS_TABLE,
+        );
+        // Centre : bande 4 (0° à 45°) ; à gauche, la 3 (-45° à 0°) ; à droite, la 5 (45° à 90°).
+        assert_eq!(pixel(&pixels, 64, 32), BANDES[4]);
+        assert_eq!(pixel(&pixels, 4, 32), BANDES[3]);
+        assert_eq!(pixel(&pixels, 123, 32), BANDES[5]);
+        // Chaque pixel a la couleur de la bande que coeur::vue donne à sa direction (hors des 1,5° de part et
+        // d'autre d'une jonction de bandes, où l'interpolation mélange deux couleurs).
+        let mut verifies = 0;
+        for y in 0..HAUTEUR {
+            for x in 0..LARGEUR {
+                let nx = 2.0 * (f64::from(x) + 0.5) / f64::from(LARGEUR) - 1.0;
+                let ny = 1.0 - 2.0 * (f64::from(y) + 0.5) / f64::from(HAUTEUR);
+                let (lacet, _) = vue.direction(nx, ny, RAPPORT);
+                let bande = (lacet.to_degrees() + 180.0) / 45.0;
+                if (bande - bande.round()).abs() * 45.0 < 1.5 {
+                    continue;
+                }
+                assert_eq!(
+                    pixel(&pixels, x, y),
+                    BANDES[bande.floor() as usize],
+                    "pixel ({x}, {y})"
+                );
+                verifies += 1;
+            }
+        }
+        assert!(verifies > 7000, "{verifies} pixels vérifiés");
+    }
+
+    #[test]
+    fn la_couture_a_180_degres_se_voit_de_chaque_cote() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let mut rendu = RenduPhoto::new(&peripherique.0, FORMAT_TEXTURE);
+        let envois = vec![
+            Envoi::NouvellePhoto {
+                grille: None,
+                couches: 0,
+            },
+            Envoi::Base(bandes()),
+        ];
+        let pixels = rendre(
+            &peripherique,
+            &mut rendu,
+            envois,
+            &parametres(vue(180.0, 0.0, 60.0), ProjectionImage::Equirectangulaire),
+            &SANS_TABLE,
+        );
+        // À gauche de l'arrière : lacets de 135° à 180° (dernière bande) ; à droite : de -180° à -135° (première).
+        assert_eq!(pixel(&pixels, 50, 32), BANDES[7]);
+        assert_eq!(pixel(&pixels, 78, 32), BANDES[0]);
+    }
+
+    #[test]
+    fn pas_de_saut_de_couleur_a_la_couture() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let mut rendu = RenduPhoto::new(&peripherique.0, FORMAT_TEXTURE);
+        // Photo continue qui boucle sur elle-même : 4 périodes sur le tour.
+        let onde = |u: f64| 128.0 + 127.0 * (TAU * 4.0 * u).sin();
+        let source = image(1024, 512, |x, _| {
+            let u = (f64::from(x) + 0.5) / 1024.0;
+            [onde(u) as u8, onde(u + 0.25) as u8, 128]
+        });
+        let envois = vec![
+            Envoi::NouvellePhoto {
+                grille: None,
+                couches: 0,
+            },
+            Envoi::Base(source),
+        ];
+        let pixels = rendre(
+            &peripherique,
+            &mut rendu,
+            envois,
+            &parametres(vue(180.0, 0.0, 60.0), ProjectionImage::Equirectangulaire),
+            &SANS_TABLE,
+        );
+        // Sur une ligne, deux pixels voisins diffèrent peu, couture comprise (au centre de l'écran).
+        for x in 1..LARGEUR {
+            let (a, b) = (pixel(&pixels, x - 1, 32), pixel(&pixels, x, 32));
+            assert!(
+                proche(a, b, 12),
+                "saut entre les pixels {} et {x} : {a:?} {b:?}",
+                x - 1
+            );
+        }
+    }
+
+    /// Photo à 360° grise de 128 × 64, en tuiles de 16 × 16 (8 colonnes, 4 lignes).
+    fn grille_et_fond_gris() -> Vec<Envoi> {
+        vec![
+            Envoi::NouvellePhoto {
+                grille: Some(Grille {
+                    largeur_tuile: 16,
+                    hauteur_tuile: 16,
+                    colonnes: 8,
+                    lignes: 4,
+                }),
+                couches: 2,
+            },
+            Envoi::Base(image(128, 64, |_, _| [100, 100, 100])),
+        ]
+    }
+
+    fn table_avec_tuile_rouge() -> [i32; ENTREES_MAX] {
+        let mut table = SANS_TABLE;
+        table[2 * 8 + 4] = 1; // colonne 4, ligne 2 : lacets 0° à 45°, tangages 0° à -45°
+        table
+    }
+
+    #[test]
+    fn une_tuile_hd_remplace_la_base_la_ou_elle_est() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let mut rendu = RenduPhoto::new(&peripherique.0, FORMAT_TEXTURE);
+        let mut envois = grille_et_fond_gris();
+        // Sans tuile chargée : la base partout.
+        let vue_dans_la_tuile = vue(22.5, -22.5, 20.0);
+        let avant = rendre(
+            &peripherique,
+            &mut rendu,
+            std::mem::take(&mut envois),
+            &parametres(vue_dans_la_tuile, ProjectionImage::Equirectangulaire),
+            &SANS_TABLE,
+        );
+        assert!(avant.iter().all(|p| p[..3] == [100, 100, 100]));
+        // Tuile rouge chargée dans la couche 1 : elle couvre tout l'écran.
+        let rouge = image(16, 16, |_, _| [255, 0, 0]);
+        let apres = rendre(
+            &peripherique,
+            &mut rendu,
+            vec![Envoi::Tuile {
+                couche: 1,
+                image: rouge,
+            }],
+            &parametres(vue_dans_la_tuile, ProjectionImage::Equirectangulaire),
+            &table_avec_tuile_rouge(),
+        );
+        assert!(apres.iter().all(|p| p[..3] == [255, 0, 0]));
+        // À cheval sur le bord gauche de la tuile (lacet 0°) : base à gauche, tuile à droite, sans trait entre les deux.
+        let a_cheval = rendre(
+            &peripherique,
+            &mut rendu,
+            Vec::new(),
+            &parametres(vue(0.0, -22.5, 20.0), ProjectionImage::Equirectangulaire),
+            &table_avec_tuile_rouge(),
+        );
+        assert_eq!(pixel(&a_cheval, 10, 32), [100, 100, 100]);
+        assert_eq!(pixel(&a_cheval, 118, 32), [255, 0, 0]);
+        // Hors de la tuile : la base.
+        let ailleurs = rendre(
+            &peripherique,
+            &mut rendu,
+            Vec::new(),
+            &parametres(vue(-22.5, -22.5, 20.0), ProjectionImage::Equirectangulaire),
+            &table_avec_tuile_rouge(),
+        );
+        assert!(ailleurs.iter().all(|p| p[..3] == [100, 100, 100]));
+    }
+
+    #[test]
+    fn une_tuile_trop_grande_ou_sans_pixels_est_refusee() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let mut rendu = RenduPhoto::new(&peripherique.0, FORMAT_TEXTURE);
+        let envois = vec![
+            grille_et_fond_gris().remove(0),
+            Envoi::Base(image(128, 64, |_, _| [100, 100, 100])),
+            // Plus grande que la grille, puis vide de pixels : ni l'une ni l'autre ne doit partir sur la carte.
+            Envoi::Tuile {
+                couche: 1,
+                image: image(32, 32, |_, _| [255, 0, 0]),
+            },
+            Envoi::Tuile {
+                couche: 1,
+                image: Arc::new(Image {
+                    largeur: 16,
+                    hauteur: 16,
+                    rgba: vec![0; 10],
+                }),
+            },
+        ];
+        let pixels = rendre(
+            &peripherique,
+            &mut rendu,
+            envois,
+            &parametres(vue(22.5, -22.5, 20.0), ProjectionImage::Equirectangulaire),
+            &table_avec_tuile_rouge(),
+        );
+        // La couche reste vide (noire) : la grande tuile n'y a rien écrit.
+        assert_eq!(pixel(&pixels, 64, 32), [0, 0, 0]);
+    }
+
+    #[test]
+    fn photo_plane_entiere_sur_fond_neutre() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let mut rendu = RenduPhoto::new(&peripherique.0, FORMAT_TEXTURE);
+        let quadrants = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]];
+        let source = image(64, 48, |x, y| {
+            quadrants[usize::from(x >= 32) + 2 * usize::from(y >= 24)]
+        });
+        let champ = degres(60.0);
+        let vue = Vue::cadrer_plan(champ, 64.0 / 48.0, RAPPORT);
+        let pixels = rendre(
+            &peripherique,
+            &mut rendu,
+            vec![
+                Envoi::NouvellePhoto {
+                    grille: None,
+                    couches: 0,
+                },
+                Envoi::Base(source),
+            ],
+            &parametres(
+                vue,
+                ProjectionImage::Plane {
+                    champ_horizontal: champ,
+                },
+            ),
+            &SANS_TABLE,
+        );
+        // L'image 4:3 occupe la hauteur de l'écran 2:1, centrée : environ de x = 21 à 107.
+        assert_eq!(pixel(&pixels, 30, 10), quadrants[0]);
+        assert_eq!(pixel(&pixels, 100, 10), quadrants[1]);
+        assert_eq!(pixel(&pixels, 30, 54), quadrants[2]);
+        assert_eq!(pixel(&pixels, 100, 54), quadrants[3]);
+        assert!(
+            proche(pixel(&pixels, 5, 32), [51, 51, 51], 1),
+            "fond à gauche"
+        );
+        assert!(
+            proche(pixel(&pixels, 122, 32), [51, 51, 51], 1),
+            "fond à droite"
+        );
+        // Zoom arrière au-delà de l'image : derrière la caméra aussi, c'est le fond.
+        let derriere = rendre(
+            &peripherique,
+            &mut rendu,
+            Vec::new(),
+            &parametres(
+                vue_a_l_arriere(),
+                ProjectionImage::Plane {
+                    champ_horizontal: champ,
+                },
+            ),
+            &SANS_TABLE,
+        );
+        assert!(
+            derriere
+                .iter()
+                .all(|p| proche([p[0], p[1], p[2]], [51, 51, 51], 1))
+        );
+    }
+
+    fn vue_a_l_arriere() -> Vue {
+        vue(180.0, 0.0, 60.0)
+    }
+}

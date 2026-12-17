@@ -1,0 +1,117 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Tâche de fond : un fil, un canal et un rafraîchissement de l'interface à la fin du calcul.
+
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+use eframe::egui::Context;
+
+/// Calcul lancé sur un fil à part. L'abandonner (la remplacer ou la jeter) ignore son résultat : le fil va au bout de
+/// son calcul, mais personne ne l'attend.
+pub struct Tache<T> {
+    reception: Receiver<T>,
+    terminee: bool,
+}
+
+impl<T: Send + 'static> Tache<T> {
+    /// Lance `calcul` ; l'interface est redessinée quand il a fini.
+    pub fn lancer(contexte: &Context, calcul: impl FnOnce() -> T + Send + 'static) -> Self {
+        let (envoi, reception) = mpsc::channel();
+        let contexte = contexte.clone();
+        std::thread::spawn(move || {
+            // Sans récepteur (tâche abandonnée), l'envoi échoue : c'est voulu.
+            let _ = envoi.send(calcul());
+            contexte.request_repaint();
+        });
+        Self {
+            reception,
+            terminee: false,
+        }
+    }
+
+    /// Résultat, une seule fois, quand le calcul a fini.
+    pub fn relever(&mut self) -> Option<T> {
+        match self.reception.try_recv() {
+            Ok(resultat) => {
+                self.terminee = true;
+                Some(resultat)
+            }
+            Err(TryRecvError::Empty) => None,
+            // Le fil a paniqué avant d'envoyer : plus rien à attendre.
+            Err(TryRecvError::Disconnected) => {
+                self.terminee = true;
+                None
+            }
+        }
+    }
+
+    /// Vrai tant que le résultat n'a pas été relevé.
+    pub fn en_cours(&self) -> bool {
+        !self.terminee
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    fn attendre<T: Send + 'static>(tache: &mut Tache<T>) -> Option<T> {
+        let limite = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < limite {
+            if let Some(resultat) = tache.relever() {
+                return Some(resultat);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        None
+    }
+
+    #[test]
+    fn le_resultat_est_releve_une_seule_fois() {
+        let mut tache = Tache::lancer(&Context::default(), || 6 * 7);
+        assert_eq!(attendre(&mut tache), Some(42));
+        assert!(!tache.en_cours());
+        assert_eq!(tache.relever(), None);
+    }
+
+    #[test]
+    fn en_cours_tant_que_rien_n_est_releve() {
+        let (feu_vert, attente) = mpsc::channel::<()>();
+        let mut tache = Tache::lancer(&Context::default(), move || {
+            attente.recv().expect("signal");
+            "fini"
+        });
+        assert!(tache.en_cours());
+        assert_eq!(tache.relever(), None);
+        feu_vert.send(()).expect("fil vivant");
+        assert_eq!(attendre(&mut tache), Some("fini"));
+    }
+
+    #[test]
+    fn remplacer_une_tache_ignore_l_ancienne() {
+        let (feu_vert, attente) = mpsc::channel::<()>();
+        let mut courante = Tache::lancer(&Context::default(), move || {
+            let _ = attente.recv();
+            "ancienne"
+        });
+        assert!(courante.en_cours());
+        courante = Tache::lancer(&Context::default(), || "nouvelle");
+        // L'ancienne est lâchée : son résultat n'arrive jamais ici, même une fois son calcul fini.
+        let _ = feu_vert.send(());
+        assert_eq!(attendre(&mut courante), Some("nouvelle"));
+    }
+
+    #[test]
+    fn un_calcul_qui_panique_ne_bloque_pas_l_attente() {
+        let mut tache: Tache<u8> = Tache::lancer(&Context::default(), || panic!("essai"));
+        let limite = Instant::now() + Duration::from_secs(5);
+        while tache.en_cours() && Instant::now() < limite {
+            let _ = tache.relever();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!tache.en_cours());
+    }
+}

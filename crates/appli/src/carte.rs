@@ -1,0 +1,518 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Carte à tuiles de la Géoplateforme de l'IGN (Plan IGN, orthophoto), masque hors du département, filaire Panoramax,
+//! repère de recherche et marqueur de la photo affichée avec le cône de sa vue.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eframe::egui::epaint::{Mesh, PathShape, Vertex};
+use eframe::egui::{
+    Align2, Color32, Context, Painter, PointerButton, Pos2, Rect, Shape, Stroke, TextStyle, Ui,
+    Vec2,
+};
+use geo::geodesie::{EmpriseWgs84, LonLat};
+use geo::territoire::{EMPRISE_COTE_DOR, EMPRISE_COTE_DOR_50KM};
+use interface::theme::COULEUR_ACCENT;
+use interface::tuiles::{Couche, SourceIgn};
+use services::ClientWeb;
+use services::cache::dossier_cache;
+use walkers::{Map, MapMemory, Projector, Style, StyledSources, lon_lat};
+
+use crate::APPLICATION;
+use crate::filaire::Filaire;
+use crate::territoire::{Contour, Territoire};
+
+/// Position de départ : centre de la Côte-d'Or (21).
+const LATITUDE_DEPART: f64 = 47.4655;
+const LONGITUDE_DEPART: f64 = 4.7918;
+/// Marge autour du département à l'ouverture, en points d'écran.
+const MARGE_OUVERTURE: f32 = 16.0;
+/// Côté d'une tuile : largeur du monde au zoom 0, en points d'écran.
+const COTE_TUILE: f64 = 256.0;
+const CIRCONFERENCE_TERRE_M: f64 = 40_075_016.686;
+/// Un clic cherche une photo à ce nombre de points d'écran au plus (rayon tiré, converti en mètres)...
+const RAYON_CLIC_PX: f64 = 15.0;
+/// ... et à ces distances au plus, en mètres, quel que soit le zoom.
+const RAYON_CLIC_MIN_M: f64 = 3.0;
+const RAYON_CLIC_MAX_M: f64 = 150.0;
+/// Rayon du cône de vue sur la carte, en points d'écran.
+const RAYON_CONE: f32 = 46.0;
+const SEGMENTS_CONE: usize = 16;
+/// Distance au bord de la carte en deçà de laquelle une photo est recentrée.
+const MARGE_RECENTRAGE: f32 = 40.0;
+const PAS_DECIMATION_PX: f32 = 1.5;
+const MARGE_INCRUSTATION: f32 = 8.0;
+const MARGE_TEXTE_INCRUSTATION: f32 = 3.0;
+
+/// Interaction détectée sur la carte.
+#[derive(Clone, Copy, Debug)]
+pub enum ActionCarte {
+    /// Clic : cherche la photo la plus proche, à `rayon_m` mètres au plus.
+    Cliquer { position: LonLat, rayon_m: f64 },
+}
+
+/// Fond de carte au choix de l'utilisateur.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Fond {
+    PlanIgn,
+    Orthophotos,
+}
+
+impl Fond {
+    pub fn nom(self) -> &'static str {
+        match self {
+            Fond::PlanIgn => "Plan IGN",
+            Fond::Orthophotos => "Orthophoto",
+        }
+    }
+}
+
+/// Photo affichée, telle que la carte la montre.
+#[derive(Clone, Copy)]
+pub struct Marqueur {
+    pub position: LonLat,
+    /// Cap du centre de la vue, en radians depuis le nord vers l'est.
+    pub cap: f64,
+    /// Champ horizontal de la vue, en radians.
+    pub champ_horizontal: f64,
+}
+
+pub struct Carte {
+    plan_ign: StyledSources,
+    orthophotos: StyledSources,
+    cache: Option<PathBuf>,
+    memoire: MapMemory,
+    filaire: Filaire,
+    /// Dernier zoom calculé pour l'ouverture.
+    zoom_ouverture: Option<f64>,
+    /// Vrai tant que la vue d'ouverture s'adapte à la taille de la carte.
+    vue_ouverture: bool,
+    repere_recherche: Option<LonLat>,
+    contour_recherche: Option<Vec<Vec<LonLat>>>,
+    derniere_zone: Option<Rect>,
+    /// Position à ramener dans la carte si elle en sort.
+    a_garder_visible: Option<LonLat>,
+    /// Raison pour laquelle le cache disque n'est pas utilisé, s'il y en a une.
+    pub avertissement_cache: Option<String>,
+}
+
+fn tuiles(couche: Couche, cache: Option<PathBuf>, contexte: &Context) -> StyledSources {
+    StyledSources::new(Style, contexte.clone()).with_tiled_source(
+        "",
+        SourceIgn::new(couche, cache, APPLICATION.agent, contexte.clone()),
+    )
+}
+
+fn sources_plan_ign(cache: Option<PathBuf>, contexte: &Context) -> StyledSources {
+    tuiles(
+        Couche {
+            nom: "GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2",
+            mime: "image/png",
+            extension: "png",
+            zoom_min: 0,
+            // Au-delà du zoom 17, le Plan IGN masque les voies : on agrandit z17.
+            zoom_max: 17,
+            surimpression: false,
+            emprise: Some(EMPRISE_COTE_DOR_50KM),
+        },
+        cache,
+        contexte,
+    )
+}
+
+fn sources_orthophotos(cache: Option<PathBuf>, contexte: &Context) -> StyledSources {
+    tuiles(
+        Couche {
+            nom: "ORTHOIMAGERY.ORTHOPHOTOS",
+            mime: "image/jpeg",
+            extension: "jpg",
+            zoom_min: 0,
+            zoom_max: 19,
+            surimpression: false,
+            emprise: Some(EMPRISE_COTE_DOR_50KM),
+        },
+        cache,
+        contexte,
+    )
+}
+
+/// Largeur et hauteur d'une emprise au zoom 0 (projection Web Mercator), en points d'écran.
+fn taille_au_zoom_0(emprise: EmpriseWgs84) -> (f64, f64) {
+    let y = |lat: f64| lat.to_radians().tan().asinh() / std::f64::consts::TAU;
+    (
+        COTE_TUILE * (emprise.lon_max - emprise.lon_min) / 360.0,
+        COTE_TUILE * (y(emprise.lat_max) - y(emprise.lat_min)),
+    )
+}
+
+/// Zoom d'ouverture pour une carte de `taille` : le département entier, aussi grand que possible, sans bande vide
+/// hors de l'emprise des fonds (50 km autour du département).
+fn zoom_ouverture(taille: Vec2) -> f64 {
+    let (departement_l, departement_h) = taille_au_zoom_0(EMPRISE_COTE_DOR);
+    let (fonds_l, fonds_h) = taille_au_zoom_0(EMPRISE_COTE_DOR_50KM);
+    let utile = (taille - Vec2::splat(2.0 * MARGE_OUVERTURE)).max(Vec2::splat(1.0));
+    let departement_entier =
+        (f64::from(utile.x) / departement_l).min(f64::from(utile.y) / departement_h);
+    let sans_bande = (f64::from(taille.x) / fonds_l).max(f64::from(taille.y) / fonds_h);
+    departement_entier.max(sans_bande).log2()
+}
+
+/// Mètres représentés par un point d'écran, à la latitude donnée, au zoom donné.
+fn metres_par_point(latitude: f64, zoom: f64) -> f64 {
+    CIRCONFERENCE_TERRE_M * latitude.to_radians().cos() / (COTE_TUILE * 2.0_f64.powf(zoom))
+}
+
+/// Rayon de recherche d'un clic, en mètres : environ [`RAYON_CLIC_PX`] points d'écran, borné.
+fn rayon_de_clic(latitude: f64, zoom: f64) -> f64 {
+    (RAYON_CLIC_PX * metres_par_point(latitude, zoom)).clamp(RAYON_CLIC_MIN_M, RAYON_CLIC_MAX_M)
+}
+
+fn projeter(projector: &Projector, p: LonLat) -> Pos2 {
+    projector.project(lon_lat(p.lon, p.lat)).to_pos2()
+}
+
+/// Contour du cône de vue : le centre, puis l'arc de cercle de cap − demi-champ à cap + demi-champ (`cap` depuis le
+/// nord vers l'est, le nord étant en haut de l'écran).
+fn contour_du_cone(centre: Pos2, cap: f64, champ_horizontal: f64) -> Vec<Pos2> {
+    let mut points = vec![centre];
+    for i in 0..=SEGMENTS_CONE {
+        let angle =
+            cap - champ_horizontal / 2.0 + champ_horizontal * i as f64 / SEGMENTS_CONE as f64;
+        points.push(centre + RAYON_CONE * Vec2::new(angle.sin() as f32, -angle.cos() as f32));
+    }
+    points
+}
+
+fn dessiner_marqueur(peintre: &Painter, projector: &Projector, marqueur: Marqueur) {
+    let centre = projeter(projector, marqueur.position);
+    let contour = contour_du_cone(centre, marqueur.cap, marqueur.champ_horizontal);
+    let [r, g, b, _] = COULEUR_ACCENT.to_array();
+    peintre.add(Shape::convex_polygon(
+        contour,
+        Color32::from_rgba_unmultiplied(r, g, b, 90),
+        Stroke::new(1.5, COULEUR_ACCENT),
+    ));
+    peintre.circle_filled(centre, 6.0, COULEUR_ACCENT);
+    peintre.circle_stroke(centre, 6.0, Stroke::new(2.0, Color32::WHITE));
+}
+
+/// Anneau à l'écran, sans les sommets à moins de [`PAS_DECIMATION_PX`] du précédent.
+fn anneau_a_l_ecran(projector: &Projector, anneau: &[LonLat]) -> Vec<Pos2> {
+    let mut points: Vec<Pos2> = Vec::with_capacity(anneau.len());
+    for &sommet in anneau {
+        let position = projeter(projector, sommet);
+        if points
+            .last()
+            .is_none_or(|precedent| precedent.distance(position) >= PAS_DECIMATION_PX)
+        {
+            points.push(position);
+        }
+    }
+    points
+}
+
+/// Trace chaque anneau avec les deux traits donnés (le premier dessous : liseré).
+fn tracer_anneaux(
+    peintre: &Painter,
+    projector: &Projector,
+    anneaux: &[Vec<LonLat>],
+    traits: [Stroke; 2],
+) {
+    for anneau in anneaux {
+        let points = anneau_a_l_ecran(projector, anneau);
+        for trait_ in traits {
+            peintre.add(Shape::Path(PathShape::closed_line(points.clone(), trait_)));
+        }
+    }
+}
+
+/// Voile sur tout ce qui est hors de la Côte-d'Or, et son contour.
+fn dessiner_masque(peintre: &Painter, projector: &Projector, contour: &Contour) {
+    let voile = Color32::from_rgba_unmultiplied(0x1f, 0x1f, 0x1f, 200);
+    let maillage = Mesh {
+        vertices: contour
+            .masque
+            .sommets
+            .iter()
+            .map(|&sommet| Vertex {
+                pos: projeter(projector, sommet),
+                uv: Pos2::ZERO,
+                color: voile,
+            })
+            .collect(),
+        indices: contour.masque.indices.clone(),
+        ..Mesh::default()
+    };
+    peintre.add(Shape::mesh(maillage));
+    tracer_anneaux(
+        peintre,
+        projector,
+        &contour.anneaux,
+        [
+            Stroke::new(5.0, Color32::from_rgba_unmultiplied(255, 255, 255, 153)),
+            Stroke::new(3.0, Color32::from_rgba_unmultiplied(0x00, 0x82, 0xc5, 217)),
+        ],
+    );
+}
+
+fn afficher_attribution(ui: &Ui, zone: Rect, texte: &str) {
+    let peintre = ui.painter();
+    let texte = peintre.layout_no_wrap(
+        texte.to_owned(),
+        TextStyle::Small.resolve(ui.style()),
+        Color32::BLACK,
+    );
+    let rectangle = Align2::RIGHT_BOTTOM
+        .anchor_size(
+            zone.right_bottom() - Vec2::splat(MARGE_INCRUSTATION + MARGE_TEXTE_INCRUSTATION),
+            texte.size(),
+        )
+        .expand(MARGE_TEXTE_INCRUSTATION);
+    peintre.rect_filled(rectangle, 2.0, Color32::from_white_alpha(200));
+    peintre.galley(
+        rectangle.shrink(MARGE_TEXTE_INCRUSTATION).min,
+        texte,
+        Color32::BLACK,
+    );
+}
+
+impl Carte {
+    pub fn new(contexte: &Context, client: Arc<ClientWeb>) -> Self {
+        let (cache, avertissement_cache) = match dossier_cache(APPLICATION, "tuiles") {
+            Ok(dossier) => (Some(dossier), None),
+            Err(raison) => (None, Some(format!("Cache disque désactivé : {raison}."))),
+        };
+        Self {
+            plan_ign: sources_plan_ign(cache.clone(), contexte),
+            orthophotos: sources_orthophotos(cache.clone(), contexte),
+            cache,
+            memoire: MapMemory::default(),
+            filaire: Filaire::new(client, contexte.clone()),
+            zoom_ouverture: None,
+            vue_ouverture: true,
+            repere_recherche: None,
+            contour_recherche: None,
+            derniere_zone: None,
+            a_garder_visible: None,
+            avertissement_cache,
+        }
+    }
+
+    /// Cadre le département tant que l'utilisateur n'a ni déplacé la carte ni zoomé (la fenêtre prend sa taille
+    /// définitive après les premières images).
+    fn ajuster_vue_ouverture(&mut self, taille: Vec2) {
+        let intacte = self.memoire.detached().is_none()
+            && self
+                .zoom_ouverture
+                .is_none_or(|zoom| zoom == self.memoire.zoom());
+        self.vue_ouverture &= intacte;
+        if self.vue_ouverture && self.memoire.set_zoom(zoom_ouverture(taille)).is_ok() {
+            self.zoom_ouverture = Some(self.memoire.zoom());
+        }
+    }
+
+    pub fn centrer_sur(&mut self, position: LonLat, zoom: f64) {
+        self.memoire.center_at(lon_lat(position.lon, position.lat));
+        let _ = self.memoire.set_zoom(zoom);
+    }
+
+    /// Ramène `position` dans la carte à la prochaine image si elle en sort.
+    pub fn garder_visible(&mut self, position: LonLat) {
+        self.a_garder_visible = Some(position);
+    }
+
+    pub fn definir_repere_recherche(
+        &mut self,
+        point: Option<LonLat>,
+        contour: Option<Vec<Vec<LonLat>>>,
+    ) {
+        self.repere_recherche = point;
+        self.contour_recherche = contour;
+    }
+
+    pub fn definir_point_recherche(&mut self, point: Option<LonLat>) {
+        self.repere_recherche = point;
+    }
+
+    pub fn derniere_zone(&self) -> Option<Rect> {
+        self.derniere_zone
+    }
+
+    pub fn dossier_cache_tuiles(&self) -> Option<&std::path::Path> {
+        self.cache.as_deref()
+    }
+
+    /// Recrée les sources de tuiles et vide le filaire, après le vidage du cache disque.
+    pub fn reinitialiser_tuiles(&mut self, contexte: &Context) {
+        self.plan_ign = sources_plan_ign(self.cache.clone(), contexte);
+        self.orthophotos = sources_orthophotos(self.cache.clone(), contexte);
+        self.filaire.reinitialiser();
+    }
+
+    /// Affiche la carte sur le fond choisi ; retourne le clic éventuel.
+    pub fn afficher(
+        &mut self,
+        ui: &mut Ui,
+        fond: Fond,
+        territoire: &Territoire,
+        marqueur: Option<Marqueur>,
+    ) -> Option<ActionCarte> {
+        self.ajuster_vue_ouverture(ui.available_size());
+        let zoom = self.memoire.zoom();
+        let sources = match fond {
+            Fond::PlanIgn => &mut self.plan_ign,
+            Fond::Orthophotos => &mut self.orthophotos,
+        };
+        let attribution = sources
+            .attributions()
+            .first()
+            .map_or("", |a| a.text)
+            .to_owned();
+        let depart = lon_lat(LONGITUDE_DEPART, LATITUDE_DEPART);
+        // Molette seule pour zoomer ; le double clic ne zoome pas, il chercherait deux fois la photo.
+        let carte = Map::new(None, &mut self.memoire, depart)
+            .zoom_with_ctrl(false)
+            .double_click_to_zoom(false)
+            .double_click_to_zoom_out(false)
+            .with_layer(sources, 1.0);
+        let garder = self.a_garder_visible.take();
+        let (filaire, repere, contour_recherche) = (
+            &self.filaire,
+            self.repere_recherche,
+            &self.contour_recherche,
+        );
+        let mut recentrer = None;
+        let reponse = carte.show(ui, |ui, reponse, projector, _| {
+            let peintre = ui.painter();
+            filaire.dessiner(peintre, projector, reponse.rect, zoom);
+            if let Some(contour) = territoire.contour() {
+                dessiner_masque(peintre, projector, contour);
+            }
+            if let Some(anneaux) = contour_recherche {
+                tracer_anneaux(
+                    peintre,
+                    projector,
+                    anneaux,
+                    [
+                        Stroke::new(4.0, Color32::from_rgba_unmultiplied(255, 255, 255, 204)),
+                        Stroke::new(2.0, Color32::from_rgb(0x39, 0x49, 0xab)),
+                    ],
+                );
+            }
+            if let Some(repere) = repere {
+                let centre = projeter(projector, repere);
+                peintre.circle_filled(centre, 6.0, Color32::from_rgb(0x39, 0x49, 0xab));
+                peintre.circle_stroke(centre, 6.0, Stroke::new(2.0, Color32::WHITE));
+            }
+            if let Some(marqueur) = marqueur {
+                dessiner_marqueur(peintre, projector, marqueur);
+            }
+            if let Some(position) = garder
+                && !reponse
+                    .rect
+                    .shrink(MARGE_RECENTRAGE)
+                    .contains(projeter(projector, position))
+            {
+                recentrer = Some(position);
+            }
+            if !reponse.clicked_by(PointerButton::Primary) {
+                return None;
+            }
+            let pointeur = reponse.interact_pointer_pos()?;
+            let position = projector.unproject(pointeur.to_vec2());
+            Some(ActionCarte::Cliquer {
+                position: LonLat {
+                    lon: position.x(),
+                    lat: position.y(),
+                },
+                rayon_m: rayon_de_clic(position.y(), zoom),
+            })
+        });
+        if let Some(position) = recentrer {
+            self.memoire.center_at(lon_lat(position.lon, position.lat));
+        }
+        afficher_attribution(
+            ui,
+            reponse.response.rect,
+            &format!("{attribution} · Panoramax"),
+        );
+        let en_cours = self.plan_ign.stats().in_progress + self.orthophotos.stats().in_progress > 0
+            || self.filaire.en_cours();
+        if en_cours {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        self.derniere_zone = Some(reponse.response.rect);
+        reponse.inner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proches(a: f64, b: f64, tolerance: f64) -> bool {
+        (a - b).abs() < tolerance
+    }
+
+    #[test]
+    fn metres_par_point_a_l_equateur_au_zoom_0() {
+        assert!(proches(metres_par_point(0.0, 0.0), 156_543.03, 0.01));
+        assert!(proches(metres_par_point(0.0, 1.0), 78_271.52, 0.01));
+        // À 47° de latitude, les mètres rétrécissent comme le cosinus.
+        assert!(proches(
+            metres_par_point(47.0, 10.0),
+            metres_par_point(0.0, 10.0) * 47.0_f64.to_radians().cos(),
+            1e-9
+        ));
+    }
+
+    #[test]
+    fn rayon_de_clic_borne_au_zoom_extreme() {
+        // Zoom 22 : 15 points valent moins de 0,5 m, relevés au minimum.
+        assert_eq!(rayon_de_clic(47.0, 22.0), RAYON_CLIC_MIN_M);
+        // Zoom 6 : des kilomètres, ramenés au maximum.
+        assert_eq!(rayon_de_clic(47.0, 6.0), RAYON_CLIC_MAX_M);
+        // Zoom 15 : environ 15 × 3,7 m = 56 m.
+        assert!(proches(
+            rayon_de_clic(47.0, 15.0),
+            15.0 * metres_par_point(47.0, 15.0),
+            1e-9
+        ));
+    }
+
+    #[test]
+    fn cone_vers_le_nord_puis_vers_l_est() {
+        let centre = Pos2::new(100.0, 100.0);
+        let nord = contour_du_cone(centre, 0.0, 1.0);
+        assert_eq!(nord[0], centre);
+        let milieu = nord[1 + SEGMENTS_CONE / 2];
+        assert!(proches(f64::from(milieu.x), 100.0, 1e-3));
+        assert!(proches(
+            f64::from(milieu.y),
+            f64::from(100.0 - RAYON_CONE),
+            1e-3
+        ));
+        let est = contour_du_cone(centre, std::f64::consts::FRAC_PI_2, 1.0);
+        let milieu = est[1 + SEGMENTS_CONE / 2];
+        assert!(proches(
+            f64::from(milieu.x),
+            f64::from(100.0 + RAYON_CONE),
+            1e-3
+        ));
+        assert!(proches(f64::from(milieu.y), 100.0, 1e-3));
+        // Ouverture : les deux bords sont à ± le demi-champ du milieu.
+        let bord = nord[1] - centre;
+        assert!(proches(f64::from(bord.x.atan2(-bord.y)), -0.5, 1e-5));
+    }
+
+    #[test]
+    fn ouverture_montre_le_departement_entier() {
+        let zoom = zoom_ouverture(Vec2::new(800.0, 900.0));
+        let (largeur, hauteur) = taille_au_zoom_0(EMPRISE_COTE_DOR);
+        let echelle = 2.0_f64.powf(zoom);
+        assert!(largeur * echelle <= 800.0 && hauteur * echelle <= 900.0);
+    }
+}

@@ -1,0 +1,315 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Téléchargement et décodage des images d'une photo (SD, HD entière, tuiles HD) sur quelques fils. Rien n'est
+//! écrit sur disque. Chaque demande remplace la file : ce qui ne concerne plus la photo ou la vue courante est
+//! abandonné avant de partir (un téléchargement déjà commencé va à son terme, son résultat est ignoré).
+
+use std::collections::{HashSet, VecDeque};
+use std::io::Cursor;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+
+use eframe::egui::Context;
+use image::ImageDecoder;
+use image::codecs::jpeg::JpegDecoder;
+use services::ClientWeb;
+use services::panoramax::octets;
+
+use crate::rendu_photo::Image;
+
+const FILS: usize = 4;
+/// Pixels au plus d'une image décodée (8192 × 8192, la plus grande HD entière affichée) : au-delà, on ne décode pas.
+const PIXELS_MAX: u64 = 8192 * 8192;
+
+/// Ce que contient un téléchargement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Contenu {
+    Sd,
+    HdEntiere,
+    /// Tuile HD (colonne, ligne).
+    Tuile(u32, u32),
+}
+
+pub struct Demande {
+    pub contenu: Contenu,
+    pub url: String,
+}
+
+pub struct Resultat {
+    /// Photo à laquelle appartient le résultat (voir [`Telechargeur::demander`]).
+    pub generation: u64,
+    pub contenu: Contenu,
+    pub image: Result<Image, String>,
+}
+
+#[derive(Default)]
+struct Etat {
+    generation: u64,
+    file: VecDeque<Demande>,
+    /// Téléchargements commencés : (génération, contenu).
+    en_vol: HashSet<(u64, Contenu)>,
+    arret: bool,
+}
+
+struct Partage {
+    etat: Mutex<Etat>,
+    reveil: Condvar,
+    client: Arc<ClientWeb>,
+    contexte: Context,
+    envoi: Mutex<Sender<Resultat>>,
+}
+
+fn verrouiller<T>(verrou: &Mutex<T>) -> MutexGuard<'_, T> {
+    verrou.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub struct Telechargeur {
+    partage: Arc<Partage>,
+    reception: Receiver<Resultat>,
+}
+
+impl Telechargeur {
+    pub fn new(client: Arc<ClientWeb>, contexte: Context) -> Self {
+        let (envoi, reception) = channel();
+        let partage = Arc::new(Partage {
+            etat: Mutex::new(Etat::default()),
+            reveil: Condvar::new(),
+            client,
+            contexte,
+            envoi: Mutex::new(envoi),
+        });
+        for _ in 0..FILS {
+            let partage = Arc::clone(&partage);
+            std::thread::spawn(move || partage.boucle());
+        }
+        Self { partage, reception }
+    }
+
+    /// Remplace la file par `demandes`, de la plus urgente à la moins urgente. Un changement de `generation` (une
+    /// nouvelle photo) écarte aussi les téléchargements en cours : leurs résultats ne seront pas rendus. Ce qui est
+    /// déjà en cours dans la même génération n'est pas redemandé.
+    pub fn demander(&self, generation: u64, demandes: Vec<Demande>) {
+        let mut etat = verrouiller(&self.partage.etat);
+        etat.generation = generation;
+        let en_vol = etat.en_vol.clone();
+        etat.file = demandes
+            .into_iter()
+            .filter(|d| !en_vol.contains(&(generation, d.contenu)))
+            .collect();
+        drop(etat);
+        self.partage.reveil.notify_all();
+    }
+
+    /// Résultats arrivés depuis le dernier appel.
+    pub fn relever(&self) -> Vec<Resultat> {
+        self.reception.try_iter().collect()
+    }
+}
+
+impl Drop for Telechargeur {
+    fn drop(&mut self) {
+        verrouiller(&self.partage.etat).arret = true;
+        self.partage.reveil.notify_all();
+    }
+}
+
+impl Partage {
+    fn boucle(&self) {
+        loop {
+            let (generation, demande) = {
+                let mut etat = verrouiller(&self.etat);
+                loop {
+                    if etat.arret {
+                        return;
+                    }
+                    if let Some(demande) = etat.file.pop_front() {
+                        let generation = etat.generation;
+                        etat.en_vol.insert((generation, demande.contenu));
+                        break (generation, demande);
+                    }
+                    etat = self
+                        .reveil
+                        .wait(etat)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            };
+            let image = octets(&self.client, &demande.url)
+                .and_then(|octets| decoder(&octets, demande.contenu));
+            let encore_utile = {
+                let mut etat = verrouiller(&self.etat);
+                etat.en_vol.remove(&(generation, demande.contenu));
+                etat.generation == generation
+            };
+            if encore_utile {
+                let resultat = Resultat {
+                    generation,
+                    contenu: demande.contenu,
+                    image,
+                };
+                let _ = verrouiller(&self.envoi).send(resultat);
+                self.contexte.request_repaint();
+            }
+        }
+    }
+}
+
+/// Décode un JPEG en RGBA. L'orientation EXIF est appliquée aux photos entières (l'original HD peut être pivoté) ;
+/// les tuiles sont déjà dans le bon sens.
+fn decoder(octets: &[u8], contenu: Contenu) -> Result<Image, String> {
+    let mut decodeur =
+        JpegDecoder::new(Cursor::new(octets)).map_err(|e| format!("JPEG illisible : {e}"))?;
+    let (largeur, hauteur) = decodeur.dimensions();
+    if u64::from(largeur) * u64::from(hauteur) > PIXELS_MAX {
+        return Err(format!("image trop grande ({largeur} × {hauteur})"));
+    }
+    let orientation = decodeur
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut image =
+        image::DynamicImage::from_decoder(decodeur).map_err(|e| format!("JPEG illisible : {e}"))?;
+    if !matches!(contenu, Contenu::Tuile(..)) {
+        image.apply_orientation(orientation);
+    }
+    let rgba = image.into_rgba8();
+    Ok(Image {
+        largeur: rgba.width(),
+        hauteur: rgba.height(),
+        rgba: rgba.into_raw(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// JPEG de `largeur` × `hauteur` pixels, de couleur unie.
+    fn jpeg(largeur: u32, hauteur: u32) -> Vec<u8> {
+        let mut octets = Vec::new();
+        let image = image::RgbImage::from_pixel(largeur, hauteur, image::Rgb([200, 30, 30]));
+        image::codecs::jpeg::JpegEncoder::new(&mut octets)
+            .encode_image(&image)
+            .expect("encodage");
+        octets
+    }
+
+    #[test]
+    fn un_jpeg_est_decode_avec_ses_dimensions() {
+        let image = decoder(&jpeg(40, 24), Contenu::Sd).expect("JPEG valide");
+        assert_eq!((image.largeur, image.hauteur), (40, 24));
+        assert_eq!(image.rgba.len(), 4 * 40 * 24);
+        assert_eq!(image.rgba[3], 255);
+        assert!(image.rgba[0] > 180 && image.rgba[1] < 60);
+    }
+
+    #[test]
+    fn des_octets_qui_ne_sont_pas_un_jpeg_donnent_une_erreur() {
+        assert!(decoder(b"<html>erreur</html>", Contenu::Sd).is_err());
+        assert!(decoder(&[], Contenu::Tuile(0, 0)).is_err());
+    }
+
+    fn telechargeur() -> Telechargeur {
+        let client = Arc::new(ClientWeb::new(
+            services::Application {
+                dossier_cache: "essai",
+                agent: "essai",
+            },
+            None,
+        ));
+        Telechargeur::new(client, Context::default())
+    }
+
+    /// Adresse locale où personne n'écoute : la connexion est refusée aussitôt.
+    fn adresse_morte(nom: &str) -> String {
+        format!("http://127.0.0.1:9/{nom}.jpg")
+    }
+
+    fn attendre_resultats(telechargeur: &Telechargeur, nombre: usize) -> Vec<Resultat> {
+        let limite = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut resultats = Vec::new();
+        while resultats.len() < nombre && std::time::Instant::now() < limite {
+            resultats.extend(telechargeur.relever());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        resultats
+    }
+
+    #[test]
+    fn une_panne_reseau_revient_en_erreur_de_la_bonne_photo() {
+        let telechargeur = telechargeur();
+        telechargeur.demander(
+            7,
+            vec![
+                Demande {
+                    contenu: Contenu::Sd,
+                    url: adresse_morte("sd"),
+                },
+                Demande {
+                    contenu: Contenu::Tuile(2, 1),
+                    url: adresse_morte("tuile"),
+                },
+            ],
+        );
+        let resultats = attendre_resultats(&telechargeur, 2);
+        assert_eq!(resultats.len(), 2);
+        assert!(
+            resultats
+                .iter()
+                .all(|r| r.generation == 7 && r.image.is_err())
+        );
+        let message = resultats
+            .iter()
+            .find(|r| r.contenu == Contenu::Sd)
+            .and_then(|r| r.image.as_ref().err())
+            .expect("erreur de la SD");
+        assert!(message.contains("injoignable"), "{message}");
+    }
+
+    #[test]
+    fn le_resultat_d_une_photo_abandonnee_est_ecarte() {
+        let telechargeur = telechargeur();
+        telechargeur.demander(
+            1,
+            vec![Demande {
+                contenu: Contenu::Sd,
+                url: adresse_morte("ancienne"),
+            }],
+        );
+        // Changement de photo aussitôt : la demande en cours ne rendra rien, la nouvelle rendra son résultat.
+        telechargeur.demander(
+            2,
+            vec![Demande {
+                contenu: Contenu::Sd,
+                url: adresse_morte("nouvelle"),
+            }],
+        );
+        let resultats = attendre_resultats(&telechargeur, 1);
+        assert!(
+            resultats.iter().all(|r| r.generation == 2),
+            "génération 1 écartée"
+        );
+        // Laisse à l'ancienne le temps de finir (reprises comprises) pour vérifier qu'elle ne rend rien.
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        assert!(telechargeur.relever().iter().all(|r| r.generation == 2));
+    }
+
+    #[test]
+    fn une_nouvelle_demande_remplace_la_file() {
+        let telechargeur = telechargeur();
+        // Plus de demandes que de fils : les dernières attendent dans la file, puis sont abandonnées.
+        let nombreuses = (0..20)
+            .map(|i| Demande {
+                contenu: Contenu::Tuile(i, 0),
+                url: adresse_morte(&format!("t{i}")),
+            })
+            .collect();
+        telechargeur.demander(1, nombreuses);
+        telechargeur.demander(1, Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let rendus = telechargeur.relever().len();
+        assert!(
+            rendus <= FILS,
+            "{rendus} résultats : seules les demandes déjà parties vont à leur terme"
+        );
+    }
+}

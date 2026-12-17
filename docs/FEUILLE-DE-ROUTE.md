@@ -66,7 +66,7 @@ fichiers d'interface.
 
 Chaque étape donne une application utilisable ou un résultat vérifiable.
 
-### 0. Socle — en cours
+### 0. Socle — fait (17/12/2026)
 
 Créer le dépôt, y extraire de Trajecta `geo`, `services` et `interface`, puis brancher Trajecta dessus.
 *Contrôle* : autant de tests réussis qu'avant, comportement de Trajecta inchangé.
@@ -74,7 +74,7 @@ Créer le dépôt, y extraire de Trajecta `geo`, `services` et `interface`, puis
 `bdtopo` reste dans Trajecta pour l'instant : son filtre ne garde que les routes gérées par le Département. Ce qui
 est commun en sortira quand Visura en aura besoin (étape 5).
 
-### 1. Carte et photo — à faire
+### 1. Carte et photo — en cours
 
 Carte IGN, photos Panoramax, visionneuse 360°, navigation dans la séquence. Étape la plus risquée, donc la première.
 *Contrôle* : essai sous Linux et Windows, et sur un portable modeste (type Core i3, carte graphique intégrée).

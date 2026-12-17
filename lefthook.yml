@@ -8,3 +8,7 @@ pre-commit:
     - name: cargo clippy
       glob: "*.rs"
       run: cargo clippy --all-targets -- -D warnings
+    # Liste des bibliothèques de la fenêtre « À propos » à jour avec Cargo.lock.
+    - name: licences
+      glob: "Cargo.lock"
+      run: tools/licences.sh && git diff --exit-code crates/appli/licences.tsv

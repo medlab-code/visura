@@ -29,3 +29,6 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: cargo build --release
+      - name: Liste des licences à jour (tools/licences.sh)
+        if: runner.os == 'Linux'
+        run: tools/licences.sh && git diff --exit-code crates/appli/licences.tsv

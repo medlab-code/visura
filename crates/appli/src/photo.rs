@@ -1,0 +1,789 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Photo affichée : sa fiche, la vue, et le chargement de ses images (SD d'abord, puis HD entière ou tuiles HD).
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use coeur::vue::{Vue, normaliser_angle};
+use services::panoramax::{Photo, Projection};
+
+use crate::rendu_photo::{
+    COUCHES_MAX, Envoi, FileEnvois, Grille, Image, Parametres, ProjectionImage,
+};
+use crate::table_couches::{ENTREES_MAX, TableCouches};
+use crate::telechargement::{Contenu, Demande, Resultat, Telechargeur};
+
+/// Champ horizontal supposé d'une photo classique dont le champ est inconnu. Affichage seulement : aucune mesure ne
+/// doit s'y fier.
+const CHAMP_PLAN_DEFAUT_DEG: f64 = 70.0;
+/// Champ vertical d'ouverture d'une photo à 360°.
+const CHAMP_OUVERTURE_DEG: f64 = 70.0;
+/// Plus grande dimension d'une image HD entière affichée.
+const DIMENSION_HD_MAX: u32 = 8192;
+/// Rapport largeur/hauteur de la zone d'affichage avant sa première image.
+const RAPPORT_PAR_DEFAUT: f64 = 1.5;
+/// Couleur hors de l'image d'une photo classique.
+const FOND_NEUTRE: [f32; 3] = [0.12, 0.12, 0.12];
+
+/// Direction regardée en repère absolu : à garder d'une photo à la suivante.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Regard {
+    /// Cap en radians depuis le nord vers l'est.
+    pub cap: f64,
+    pub tangage: f64,
+    pub champ_vertical: f64,
+}
+
+pub struct PhotoOuverte {
+    pub fiche: Photo,
+    pub vue: Vue,
+    generation: u64,
+    envois: FileEnvois,
+    table: Option<TableCouches>,
+    grille: Option<Grille>,
+    limite_texture: u32,
+    sd_recue: bool,
+    hd_entiere_recue: bool,
+    /// Vrai tant que des images HD restent à charger pour la vue courante.
+    hd_manquante: bool,
+    /// Largeur / hauteur de la zone d'affichage à la dernière image.
+    rapport: f64,
+    /// Rapport largeur/hauteur de l'image SD (photos classiques), connu à son arrivée.
+    rapport_image: Option<f64>,
+    echecs: HashSet<Contenu>,
+    /// Raison pour laquelle la photo ne peut pas être affichée.
+    pub erreur: Option<String>,
+}
+
+impl PhotoOuverte {
+    /// Ouvre une photo. `generation` est propre à cette ouverture ; `regard` est celui de la photo précédente.
+    pub fn ouvrir(
+        fiche: Photo,
+        generation: u64,
+        limite_texture: u32,
+        regard: Option<Regard>,
+    ) -> Self {
+        let grille = grille_utilisable(&fiche, limite_texture);
+        let couches = grille.map_or(0, |g| ((g.colonnes * g.lignes) as usize).min(COUCHES_MAX));
+        let table = grille.map(|g| TableCouches::new(g.colonnes, g.lignes, couches));
+        let envois = vec![Envoi::NouvellePhoto { grille, couches }];
+        let vue = match (fiche.projection, regard) {
+            (Projection::Equirectangulaire, Some(regard)) => Vue {
+                lacet: normaliser_angle(regard.cap - fiche.cap.unwrap_or(0.0).to_radians()),
+                tangage: regard.tangage,
+                champ_vertical: regard.champ_vertical,
+            },
+            _ => Vue {
+                lacet: 0.0,
+                tangage: 0.0,
+                champ_vertical: CHAMP_OUVERTURE_DEG.to_radians(),
+            },
+        };
+        Self {
+            fiche,
+            vue,
+            generation,
+            envois: Arc::new(Mutex::new(envois)),
+            table,
+            grille,
+            limite_texture,
+            sd_recue: false,
+            hd_entiere_recue: false,
+            hd_manquante: false,
+            rapport: RAPPORT_PAR_DEFAUT,
+            rapport_image: None,
+            echecs: HashSet::new(),
+            erreur: None,
+        }
+    }
+
+    pub fn envois(&self) -> FileEnvois {
+        Arc::clone(&self.envois)
+    }
+
+    /// Direction regardée, en repère absolu.
+    pub fn regard(&self) -> Regard {
+        Regard {
+            cap: self.cap_regarde(),
+            tangage: self.vue.tangage,
+            champ_vertical: self.vue.champ_vertical,
+        }
+    }
+
+    /// Cap du centre de la vue, en radians depuis le nord. Sans cap dans la fiche, la photo est supposée vers le nord.
+    pub fn cap_regarde(&self) -> f64 {
+        self.cap_photo() + self.vue.lacet
+    }
+
+    /// Cap du centre de la photo, en radians (0 si la fiche n'en donne pas).
+    pub fn cap_photo(&self) -> f64 {
+        self.fiche.cap.unwrap_or(0.0).to_radians()
+    }
+
+    /// Champ horizontal de la vue, en radians.
+    pub fn champ_horizontal(&self) -> f64 {
+        self.vue.champ_horizontal(self.rapport)
+    }
+
+    /// Vrai tant que l'image SD n'est pas là et qu'elle n'a pas échoué.
+    pub fn en_chargement(&self) -> bool {
+        !self.sd_recue && self.erreur.is_none()
+    }
+
+    /// Vrai tant que la haute définition est attendue.
+    pub fn hd_en_cours(&self) -> bool {
+        self.hd_manquante
+    }
+
+    fn champ_plan(&self) -> f64 {
+        match self.fiche.projection {
+            Projection::Plane {
+                champ_horizontal: Some(champ),
+            } => champ.to_radians(),
+            _ => CHAMP_PLAN_DEFAUT_DEG.to_radians(),
+        }
+    }
+
+    /// Projection de l'image pour le shader.
+    pub fn projection(&self) -> ProjectionImage {
+        match self.fiche.projection {
+            Projection::Equirectangulaire => ProjectionImage::Equirectangulaire,
+            Projection::Plane { .. } => ProjectionImage::Plane {
+                champ_horizontal: self.champ_plan(),
+            },
+        }
+    }
+
+    pub fn est_a_360(&self) -> bool {
+        self.fiche.projection == Projection::Equirectangulaire
+    }
+
+    pub fn parametres(&self, rapport: f64, taille_pixels: [f32; 2]) -> Parametres {
+        Parametres {
+            vue: self.vue,
+            rapport,
+            taille_pixels,
+            projection: self.projection(),
+            fond: FOND_NEUTRE,
+        }
+    }
+
+    /// Table des tuiles pour le shader.
+    pub fn table(&self) -> [i32; ENTREES_MAX] {
+        self.table
+            .as_ref()
+            .map_or([-1; ENTREES_MAX], TableCouches::uniforme)
+    }
+
+    /// Vrai si l'image HD entière peut s'afficher : photo sans tuiles utilisables, dimensions connues et acceptées
+    /// par la carte graphique.
+    fn hd_entiere_possible(&self) -> bool {
+        let limite = DIMENSION_HD_MAX.min(self.limite_texture);
+        self.table.is_none()
+            && self.fiche.url_hd.is_some()
+            && self
+                .fiche
+                .dimensions
+                .is_some_and(|(largeur, hauteur)| largeur.max(hauteur) <= limite)
+    }
+
+    fn envoyer(&self, envoi: Envoi) {
+        self.envois
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(envoi);
+    }
+
+    /// Prend les images arrivées, puis demande celles qui manquent pour la vue courante (`rapport` : largeur/hauteur
+    /// de la zone d'affichage).
+    pub fn avancer(&mut self, telechargeur: &Telechargeur, rapport: f64) {
+        self.rapport = rapport;
+        for resultat in telechargeur.relever() {
+            if resultat.generation == self.generation {
+                self.recevoir(resultat, rapport);
+            }
+        }
+        if self.erreur.is_some() {
+            telechargeur.demander(self.generation, Vec::new());
+            return;
+        }
+        let demandes = self.demandes(rapport);
+        self.hd_manquante = self.sd_recue && !demandes.is_empty();
+        telechargeur.demander(self.generation, demandes);
+    }
+
+    fn recevoir(&mut self, resultat: Resultat, rapport_ecran: f64) {
+        let image = match resultat.image {
+            Ok(image) if image_valide(&image) => Arc::new(image),
+            Ok(_) => {
+                self.echec(resultat.contenu, "image vide".to_owned());
+                return;
+            }
+            Err(raison) => {
+                self.echec(resultat.contenu, raison);
+                return;
+            }
+        };
+        match resultat.contenu {
+            Contenu::Sd => {
+                self.sd_recue = true;
+                self.rapport_image = Some(f64::from(image.largeur) / f64::from(image.hauteur));
+                if !self.hd_entiere_recue {
+                    self.envoyer(Envoi::Base(Arc::clone(&image)));
+                }
+                if let (Some(rapport_image), false) = (self.rapport_image, self.est_a_360()) {
+                    // Photo classique : on l'ouvre avec l'image entière visible.
+                    self.vue = Vue::cadrer_plan(self.champ_plan(), rapport_image, rapport_ecran);
+                }
+            }
+            Contenu::HdEntiere => {
+                self.hd_entiere_recue = true;
+                self.envoyer(Envoi::Base(image));
+            }
+            Contenu::Tuile(colonne, ligne) => {
+                let (Some(table), Some(grille)) = (&mut self.table, self.grille) else {
+                    return;
+                };
+                if image.largeur > grille.largeur_tuile || image.hauteur > grille.hauteur_tuile {
+                    self.echecs.insert(resultat.contenu);
+                    return;
+                }
+                let couche = table.attribuer((colonne, ligne));
+                self.envoyer(Envoi::Tuile { couche, image });
+            }
+        }
+    }
+
+    fn echec(&mut self, contenu: Contenu, raison: String) {
+        if contenu == Contenu::Sd {
+            self.erreur = Some(format!("Cette photo ne peut pas être chargée : {raison}."));
+        } else {
+            // La haute définition manque : la SD reste affichée.
+            self.echecs.insert(contenu);
+        }
+    }
+
+    /// Images à télécharger, de la plus urgente à la moins urgente.
+    fn demandes(&mut self, rapport: f64) -> Vec<Demande> {
+        if !self.sd_recue {
+            return vec![Demande {
+                contenu: Contenu::Sd,
+                url: self.fiche.url_sd.clone(),
+            }];
+        }
+        let mut demandes = Vec::new();
+        if let (Some(table), Some(grille)) = (&mut self.table, &self.fiche.grille) {
+            let mut visibles = self
+                .vue
+                .tuiles_visibles(rapport, grille.colonnes, grille.lignes);
+            visibles.truncate(table.capacite());
+            table.marquer_visibles(&visibles);
+            demandes.extend(
+                visibles
+                    .into_iter()
+                    .filter(|&(c, l)| {
+                        !table.contient((c, l)) && !self.echecs.contains(&Contenu::Tuile(c, l))
+                    })
+                    .map(|(c, l)| Demande {
+                        contenu: Contenu::Tuile(c, l),
+                        url: grille.url(c, l),
+                    }),
+            );
+        } else if self.hd_entiere_possible()
+            && !self.hd_entiere_recue
+            && !self.echecs.contains(&Contenu::HdEntiere)
+            && let Some(url) = &self.fiche.url_hd
+        {
+            demandes.push(Demande {
+                contenu: Contenu::HdEntiere,
+                url: url.clone(),
+            });
+        }
+        demandes
+    }
+}
+
+fn image_valide(image: &Image) -> bool {
+    image.largeur > 0
+        && image.hauteur > 0
+        && image.rgba.len() == 4 * image.largeur as usize * image.hauteur as usize
+}
+
+/// Grille de tuiles que la carte graphique et le shader acceptent ; sinon la photo reste en SD (ou en HD entière).
+fn grille_utilisable(fiche: &Photo, limite_texture: u32) -> Option<Grille> {
+    let g = fiche.grille.as_ref()?;
+    let utilisable = fiche.projection == Projection::Equirectangulaire
+        && g.colonnes * g.lignes <= ENTREES_MAX as u32
+        && g.largeur_tuile.max(g.hauteur_tuile) <= limite_texture;
+    utilisable.then_some(Grille {
+        largeur_tuile: g.largeur_tuile,
+        hauteur_tuile: g.hauteur_tuile,
+        colonnes: g.colonnes,
+        lignes: g.lignes,
+    })
+}
+
+/// Cap de `vers` vu depuis la photo, en radians, ramené dans ]-π, π] (0 devant la photo, positif à droite).
+pub fn lacet_vers(photo: &Photo, vers: geo::geodesie::LonLat) -> f64 {
+    let cap_photo = photo.cap.unwrap_or(0.0).to_radians();
+    normaliser_angle(coeur::vue::azimut(photo.position, vers) - cap_photo)
+}
+
+/// Fiches de photo pour les essais.
+#[cfg(test)]
+pub mod essais {
+    use geo::geodesie::LonLat;
+    use services::panoramax::{GrilleTuiles, Photo, Projection};
+
+    use super::{PhotoOuverte, Regard};
+
+    pub fn fiche(projection: Projection, cap: Option<f64>) -> Photo {
+        Photo {
+            id: "00000000-0000-0000-0000-000000000001".to_owned(),
+            sequence: None,
+            position: LonLat {
+                lon: 5.04,
+                lat: 47.32,
+            },
+            cap,
+            date: None,
+            producteur: None,
+            appareil: None,
+            precision_horizontale: None,
+            licence: None,
+            projection,
+            dimensions: None,
+            url_sd: "http://127.0.0.1:9/sd.jpg".to_owned(),
+            url_hd: Some("http://127.0.0.1:9/hd.jpg".to_owned()),
+            grille: None,
+            precedente: None,
+            suivante: None,
+        }
+    }
+
+    /// Fiche à 360° découpée en 8 × 4 tuiles de 720 pixels.
+    pub fn fiche_a_360(cap: Option<f64>) -> Photo {
+        Photo {
+            grille: Some(GrilleTuiles {
+                gabarit: "http://127.0.0.1:9/{TileCol}_{TileRow}.jpg".to_owned(),
+                largeur_tuile: 720,
+                hauteur_tuile: 720,
+                colonnes: 8,
+                lignes: 4,
+            }),
+            dimensions: Some((5760, 2880)),
+            ..fiche(Projection::Equirectangulaire, cap)
+        }
+    }
+
+    /// Photo à 360° ouverte, de cap donné, sans réseau.
+    pub fn photo_pour_essai(cap: Option<f64>) -> PhotoOuverte {
+        PhotoOuverte::ouvrir(fiche_a_360(cap), 1, 2048, None::<Regard>)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    use eframe::egui_wgpu::wgpu;
+    use services::panoramax::photo_par_id;
+    use services::{Application, ClientWeb};
+
+    use super::*;
+    use crate::rendu_photo::RenduPhoto;
+    use crate::rendu_photo::hors_ecran::{peripherique_avec, rendre};
+
+    const LARGEUR: u32 = 1280;
+    const HAUTEUR: u32 = 720;
+
+    fn photo_de_test(id: &str) -> (Arc<ClientWeb>, Photo) {
+        let client = Arc::new(ClientWeb::new(
+            Application {
+                dossier_cache: "visura-essai",
+                agent: "Visura-essai",
+            },
+            None,
+        ));
+        let fiche = photo_par_id(&client, id).expect("photo Panoramax");
+        (client, fiche)
+    }
+
+    fn ecrire_ppm(nom: &str, pixels: &[[u8; 4]]) -> PathBuf {
+        let mut octets = format!("P6\n{LARGEUR} {HAUTEUR}\n255\n").into_bytes();
+        octets.extend(pixels.iter().flat_map(|p| [p[0], p[1], p[2]]));
+        let chemin = std::env::temp_dir().join(nom);
+        std::fs::write(&chemin, octets).expect("écriture de l'image");
+        chemin
+    }
+
+    /// Fait avancer le chargement jusqu'à `fini`, au plus 3 minutes.
+    fn attendre(
+        photo: &mut PhotoOuverte,
+        telechargeur: &Telechargeur,
+        fini: impl Fn(&PhotoOuverte) -> bool,
+    ) {
+        let limite = Instant::now() + Duration::from_secs(180);
+        loop {
+            photo.avancer(telechargeur, f64::from(LARGEUR) / f64::from(HAUTEUR));
+            if fini(photo) || photo.erreur.is_some() {
+                return;
+            }
+            assert!(Instant::now() < limite, "chargement trop long");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn rendre_photo(
+        peripherique: &(wgpu::Device, wgpu::Queue),
+        rendu: &mut RenduPhoto,
+        photo: &PhotoOuverte,
+    ) -> Vec<[u8; 4]> {
+        let envois = std::mem::take(&mut *photo.envois().lock().expect("file des envois"));
+        let parametres = photo.parametres(
+            f64::from(LARGEUR) / f64::from(HAUTEUR),
+            [LARGEUR as f32, HAUTEUR as f32],
+        );
+        rendre(peripherique, rendu, envois, &parametres, &photo.table())
+    }
+
+    fn difference_moyenne(a: &[[u8; 4]], b: &[[u8; 4]]) -> f64 {
+        let somme: u64 = a
+            .iter()
+            .zip(b)
+            .flat_map(|(p, q)| (0..3).map(move |i| u64::from(p[i].abs_diff(q[i]))))
+            .sum();
+        somme as f64 / (3 * a.len()) as f64
+    }
+
+    #[test]
+    #[ignore = "réseau : télécharge une photo à 360° de Côte-d'Or (Panoramax) et écrit des images dans le dossier temporaire"]
+    fn photo_360_reelle_avec_tuiles_hd() {
+        let Some(peripherique) = peripherique_avec(wgpu::Limits::downlevel_webgl2_defaults())
+        else {
+            println!("aucun adaptateur graphique : essai non exécuté");
+            return;
+        };
+        let (client, fiche) = photo_de_test("db88d363-469a-4dcf-85f6-7090a1ac9215");
+        assert_eq!(fiche.projection, Projection::Equirectangulaire);
+        let mut rendu = RenduPhoto::new(&peripherique.0, wgpu::TextureFormat::Rgba8Unorm);
+        let limite = peripherique.0.limits().max_texture_dimension_2d;
+        let telechargeur = Telechargeur::new(client, eframe::egui::Context::default());
+        let mut photo = PhotoOuverte::ouvrir(fiche, 1, limite, None);
+        // Vers l'avant, à 60° de champ : d'abord la SD seule, puis avec les tuiles HD.
+        photo.vue.champ_vertical = 60.0_f64.to_radians();
+        attendre(&mut photo, &telechargeur, |p| !p.en_chargement());
+        assert!(photo.erreur.is_none(), "{:?}", photo.erreur);
+        let sd = rendre_photo(&peripherique, &mut rendu, &photo);
+        println!("{}", ecrire_ppm("visura-360-avant-sd.ppm", &sd).display());
+        attendre(&mut photo, &telechargeur, |p| !p.hd_en_cours());
+        let hd = rendre_photo(&peripherique, &mut rendu, &photo);
+        println!("{}", ecrire_ppm("visura-360-avant-hd.ppm", &hd).display());
+        let ecart = difference_moyenne(&sd, &hd);
+        println!("écart moyen SD / HD : {ecart:.2} sur 255");
+        // Mêmes contenus, seule la netteté change : un décalage de tuiles donnerait un écart bien plus grand.
+        assert!(ecart < 12.0, "écart moyen SD / HD : {ecart}");
+        // Vers l'arrière (couture à ±180°) et vers le haut, tangage de 50°.
+        for (nom, lacet, tangage) in [
+            ("arriere", 180.0_f64, 0.0_f64),
+            ("haut", 90.0, 50.0),
+            ("droite", 90.0, 0.0),
+        ] {
+            photo.vue.lacet = lacet.to_radians();
+            photo.vue.tangage = tangage.to_radians();
+            attendre(&mut photo, &telechargeur, |p| !p.hd_en_cours());
+            let pixels = rendre_photo(&peripherique, &mut rendu, &photo);
+            println!(
+                "{}",
+                ecrire_ppm(&format!("visura-360-{nom}-hd.ppm"), &pixels).display()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "réseau : télécharge deux photos classiques de Côte-d'Or (Panoramax) et écrit des images dans le dossier temporaire"]
+    fn photos_classiques_reelles() {
+        let Some(peripherique) = peripherique_avec(wgpu::Limits::default()) else {
+            println!("aucun adaptateur graphique : essai non exécuté");
+            return;
+        };
+        let mut rendu = RenduPhoto::new(&peripherique.0, wgpu::TextureFormat::Rgba8Unorm);
+        let limite = peripherique.0.limits().max_texture_dimension_2d;
+        for (nom, id) in [
+            ("samsung", "6637b725-7437-4441-8aa8-7a4bc2b250a9"),
+            ("gopro", "d7df9c7d-57e6-46c2-af06-c08d580211b2"),
+        ] {
+            let (client, fiche) = photo_de_test(id);
+            assert!(matches!(fiche.projection, Projection::Plane { .. }));
+            let telechargeur = Telechargeur::new(client, eframe::egui::Context::default());
+            let mut photo = PhotoOuverte::ouvrir(fiche, 1, limite, None);
+            attendre(&mut photo, &telechargeur, |p| !p.en_chargement());
+            let sd = rendre_photo(&peripherique, &mut rendu, &photo);
+            println!(
+                "{}",
+                ecrire_ppm(&format!("visura-classique-{nom}-sd.ppm"), &sd).display()
+            );
+            attendre(&mut photo, &telechargeur, |p| !p.hd_en_cours());
+            let hd = rendre_photo(&peripherique, &mut rendu, &photo);
+            println!(
+                "{}",
+                ecrire_ppm(&format!("visura-classique-{nom}-hd.ppm"), &hd).display()
+            );
+            println!(
+                "{nom} : écart moyen SD / HD {:.2}",
+                difference_moyenne(&sd, &hd)
+            );
+        }
+    }
+
+    fn image_unie(largeur: u32, hauteur: u32) -> Image {
+        Image {
+            largeur,
+            hauteur,
+            rgba: vec![128; 4 * (largeur * hauteur) as usize],
+        }
+    }
+
+    fn resultat(contenu: Contenu, image: Image) -> Resultat {
+        Resultat {
+            generation: 1,
+            contenu,
+            image: Ok(image),
+        }
+    }
+
+    fn envois_en_attente(photo: &PhotoOuverte) -> Vec<Envoi> {
+        std::mem::take(&mut *photo.envois().lock().expect("file des envois"))
+    }
+
+    #[test]
+    fn la_photo_suivante_garde_le_cap_regarde() {
+        let mut avant = essais::photo_pour_essai(Some(90.0));
+        avant.vue.lacet = 30.0_f64.to_radians();
+        avant.vue.tangage = 10.0_f64.to_radians();
+        avant.vue.champ_vertical = 50.0_f64.to_radians();
+        assert!((avant.regard().cap - 120.0_f64.to_radians()).abs() < 1e-12);
+        // Nouvelle photo à 360° de cap 100° : on regarde toujours vers 120°, soit 20° à droite de son centre.
+        let apres = PhotoOuverte::ouvrir(
+            essais::fiche_a_360(Some(100.0)),
+            2,
+            2048,
+            Some(avant.regard()),
+        );
+        assert!((apres.vue.lacet - 20.0_f64.to_radians()).abs() < 1e-12);
+        assert!((apres.vue.tangage - 10.0_f64.to_radians()).abs() < 1e-12);
+        assert!((apres.vue.champ_vertical - 50.0_f64.to_radians()).abs() < 1e-12);
+        // Sans cap dans la fiche : supposée vers le nord.
+        let sans_cap =
+            PhotoOuverte::ouvrir(essais::fiche_a_360(None), 3, 2048, Some(avant.regard()));
+        assert!((sans_cap.vue.lacet - 120.0_f64.to_radians()).abs() < 1e-12);
+        // Le cap est ramené dans ]-180°, 180°] : 350° regardé depuis une photo de cap 10° est à -20°.
+        let regard = Regard {
+            cap: 350.0_f64.to_radians(),
+            tangage: 0.0,
+            champ_vertical: 1.0,
+        };
+        let proche = PhotoOuverte::ouvrir(essais::fiche_a_360(Some(10.0)), 4, 2048, Some(regard));
+        assert!((proche.vue.lacet + 20.0_f64.to_radians()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn une_photo_classique_s_ouvre_entiere_et_sans_garder_le_cap() {
+        let regard = Regard {
+            cap: 1.0,
+            tangage: 0.5,
+            champ_vertical: 0.4,
+        };
+        let fiche = essais::fiche(
+            Projection::Plane {
+                champ_horizontal: Some(60.0),
+            },
+            Some(0.0),
+        );
+        let mut photo = PhotoOuverte::ouvrir(fiche, 1, 2048, Some(regard));
+        assert_eq!((photo.vue.lacet, photo.vue.tangage), (0.0, 0.0));
+        assert!(photo.en_chargement());
+        photo.recevoir(resultat(Contenu::Sd, image_unie(40, 30)), 2.0);
+        assert!(!photo.en_chargement());
+        let attendu = Vue::cadrer_plan(60.0_f64.to_radians(), 40.0 / 30.0, 2.0);
+        assert_eq!(photo.vue, attendu);
+        assert!(matches!(
+            envois_en_attente(&photo).as_slice(),
+            [Envoi::NouvellePhoto { grille: None, .. }, Envoi::Base(_)]
+        ));
+    }
+
+    #[test]
+    fn le_champ_d_une_photo_classique_inconnu_vaut_70_degres() {
+        let photo = PhotoOuverte::ouvrir(
+            essais::fiche(
+                Projection::Plane {
+                    champ_horizontal: None,
+                },
+                None,
+            ),
+            1,
+            2048,
+            None,
+        );
+        assert_eq!(
+            photo.projection(),
+            ProjectionImage::Plane {
+                champ_horizontal: 70.0_f64.to_radians()
+            }
+        );
+    }
+
+    #[test]
+    fn les_tuiles_sont_demandees_du_centre_vers_les_bords_et_une_fois() {
+        let mut photo = essais::photo_pour_essai(Some(0.0));
+        // Avant la SD : seulement la SD.
+        let demandes = photo.demandes(1.5);
+        assert_eq!(demandes.len(), 1);
+        assert_eq!(demandes[0].contenu, Contenu::Sd);
+        photo.recevoir(resultat(Contenu::Sd, image_unie(64, 32)), 1.5);
+        let demandes = photo.demandes(1.5);
+        assert!(demandes.len() > 1);
+        let Contenu::Tuile(colonne, ligne) = demandes[0].contenu else {
+            panic!("une tuile d'abord : {:?}", demandes[0].contenu);
+        };
+        // La vue regarde le centre de la photo : jonction des colonnes 3 et 4, des lignes 1 et 2.
+        assert!([3, 4].contains(&colonne) && [1, 2].contains(&ligne));
+        assert_eq!(
+            demandes[0].url,
+            format!("http://127.0.0.1:9/{colonne}_{ligne}.jpg")
+        );
+        // Une fois reçue, la tuile n'est plus demandée ; une tuile en échec non plus.
+        photo.recevoir(
+            resultat(Contenu::Tuile(colonne, ligne), image_unie(720, 720)),
+            1.5,
+        );
+        let autre = photo.demandes(1.5);
+        assert!(
+            !autre
+                .iter()
+                .any(|d| d.contenu == Contenu::Tuile(colonne, ligne))
+        );
+        let Contenu::Tuile(c2, l2) = autre[0].contenu else {
+            panic!("une tuile d'abord");
+        };
+        photo.recevoir(
+            Resultat {
+                generation: 1,
+                contenu: Contenu::Tuile(c2, l2),
+                image: Err("panne".to_owned()),
+            },
+            1.5,
+        );
+        assert!(
+            !photo
+                .demandes(1.5)
+                .iter()
+                .any(|d| d.contenu == Contenu::Tuile(c2, l2))
+        );
+        assert!(
+            photo.erreur.is_none(),
+            "une tuile manquante n'empêche pas d'afficher la photo"
+        );
+    }
+
+    #[test]
+    fn une_tuile_plus_grande_que_la_grille_est_refusee() {
+        let mut photo = essais::photo_pour_essai(Some(0.0));
+        photo.recevoir(resultat(Contenu::Sd, image_unie(64, 32)), 1.5);
+        envois_en_attente(&photo);
+        photo.recevoir(resultat(Contenu::Tuile(3, 1), image_unie(721, 720)), 1.5);
+        assert!(envois_en_attente(&photo).is_empty());
+        assert!(
+            !photo
+                .demandes(1.5)
+                .iter()
+                .any(|d| d.contenu == Contenu::Tuile(3, 1))
+        );
+        // Une tuile de bord plus petite est acceptée.
+        photo.recevoir(resultat(Contenu::Tuile(3, 2), image_unie(720, 100)), 1.5);
+        assert!(matches!(
+            envois_en_attente(&photo).as_slice(),
+            [Envoi::Tuile { .. }]
+        ));
+    }
+
+    #[test]
+    fn la_table_des_tuiles_passe_au_shader() {
+        let mut photo = essais::photo_pour_essai(Some(0.0));
+        photo.recevoir(resultat(Contenu::Sd, image_unie(64, 32)), 1.5);
+        photo.recevoir(resultat(Contenu::Tuile(3, 1), image_unie(720, 720)), 1.5);
+        let table = photo.table();
+        assert_eq!(table[8 + 3], 0);
+        assert_eq!(table.iter().filter(|&&c| c >= 0).count(), 1);
+    }
+
+    #[test]
+    fn une_sd_en_erreur_arrete_le_chargement_avec_un_message() {
+        let mut photo = essais::photo_pour_essai(Some(0.0));
+        photo.recevoir(
+            Resultat {
+                generation: 1,
+                contenu: Contenu::Sd,
+                image: Err("Panoramax est injoignable".to_owned()),
+            },
+            1.5,
+        );
+        assert!(!photo.en_chargement());
+        let message = photo.erreur.expect("message d'erreur");
+        assert!(
+            message.starts_with("Cette photo ne peut pas être chargée")
+                && message.contains("injoignable")
+        );
+    }
+
+    #[test]
+    fn la_hd_entiere_exige_des_dimensions_connues_et_acceptees() {
+        let plane = |dimensions, limite| {
+            let mut fiche = essais::fiche(
+                Projection::Plane {
+                    champ_horizontal: Some(90.0),
+                },
+                None,
+            );
+            fiche.dimensions = dimensions;
+            let mut photo = PhotoOuverte::ouvrir(fiche, 1, limite, None);
+            photo.recevoir(resultat(Contenu::Sd, image_unie(40, 30)), 1.5);
+            photo
+                .demandes(1.5)
+                .iter()
+                .any(|d| d.contenu == Contenu::HdEntiere)
+        };
+        assert!(plane(Some((5184, 3888)), 8192));
+        assert!(
+            !plane(Some((5184, 3888)), 2048),
+            "plus grande que la carte graphique"
+        );
+        assert!(!plane(Some((47600, 23800)), 16384), "au-delà de 8192");
+        assert!(!plane(None, 8192), "dimensions inconnues");
+    }
+
+    #[test]
+    fn une_grille_trop_grande_reste_en_sd() {
+        let mut fiche = essais::fiche_a_360(None);
+        if let Some(grille) = &mut fiche.grille {
+            grille.colonnes = 16;
+            grille.lignes = 9; // 144 tuiles : plus que la table du shader
+        }
+        let mut photo = PhotoOuverte::ouvrir(fiche, 1, 2048, None);
+        photo.recevoir(resultat(Contenu::Sd, image_unie(64, 32)), 1.5);
+        assert!(
+            photo
+                .demandes(1.5)
+                .iter()
+                .all(|d| !matches!(d.contenu, Contenu::Tuile(..)))
+        );
+        assert!(matches!(
+            envois_en_attente(&photo)[0],
+            Envoi::NouvellePhoto { grille: None, .. }
+        ));
+    }
+}

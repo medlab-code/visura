@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Fenêtre « À propos » : version, licence, auteur, sources de données et bibliothèques externes avec leur licence.
+
+use std::ops::RangeInclusive;
+
+use eframe::egui::{
+    Align, Context, Frame, Grid, Id, Label, Layout, Margin, Modal, RichText, ScrollArea, Ui,
+};
+use interface::theme;
+
+/// Bibliothèques intégrées (Linux et Windows) : nom, version, licence ; produite par `tools/licences.sh`.
+const BIBLIOTHEQUES: &str = include_str!("../licences.tsv");
+
+/// À quoi sert le logiciel.
+const BUT: &str = "Affiche les photos Panoramax de la Côte-d'Or sur la carte de l'IGN, en 360° ou en vue classique, \
+    et en suit les séquences.";
+
+const LARGEUR: f32 = 420.0;
+const MARGE: i8 = 24;
+/// Hauteur de la liste des bibliothèques, réduite si la fenêtre de l'application est basse.
+const HAUTEUR_BIBLIOTHEQUES: RangeInclusive<f32> = 60.0..=240.0;
+/// Hauteur du reste de la fenêtre, marges comprises.
+const HAUTEUR_HORS_LISTE: f32 = 460.0;
+/// Espace entre deux blocs de la fenêtre.
+const ESPACE: f32 = 14.0;
+
+/// Affiche la fenêtre tant que `ouverte` est vrai ; le bouton, la touche Échap ou un clic à côté la ferment.
+pub fn fenetre(contexte: &Context, ouverte: &mut bool) {
+    if !*ouverte {
+        return;
+    }
+    let cadre = Frame::window(&contexte.global_style()).inner_margin(Margin::same(MARGE));
+    let fenetre = Modal::new(Id::unique("a_propos"))
+        .frame(cadre)
+        .show(contexte, |ui| {
+            ui.set_width(LARGEUR);
+            ui.vertical_centered(afficher_presentation);
+            ui.add_space(ESPACE);
+            theme::encadre(ui, |ui| {
+                ui.with_layout(Layout::top_down(Align::Min), afficher_mentions);
+            });
+            ui.add_space(8.0);
+            afficher_bibliotheques(ui);
+            ui.add_space(ESPACE);
+            theme::bouton_principal(ui, "Fermer").clicked()
+        });
+    if fenetre.inner || fenetre.should_close() {
+        *ouverte = false;
+    }
+}
+
+fn afficher_presentation(ui: &mut Ui) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.label(RichText::new("Visura").text_style(theme::style_valeur_moyenne()));
+    ui.add_space(2.0);
+    theme::note(ui, &format!("Version {}", env!("CARGO_PKG_VERSION")));
+    ui.add_space(ESPACE);
+    ui.add(Label::new(BUT).wrap());
+}
+
+fn afficher_mentions(ui: &mut Ui) {
+    theme::ligne_info(
+        ui,
+        "Auteur",
+        &format!("© 2026 {}", env!("CARGO_PKG_AUTHORS")),
+    );
+    theme::ligne_info(ui, "Licence", "GNU GPL version 2 ou ultérieure");
+    theme::ligne_info(ui, "Fonds de carte", "© IGN");
+    theme::ligne_info(ui, "Photos", "Panoramax, selon la licence de chaque photo");
+    theme::ligne_info(ui, "Police", "Inter, © The Inter Project Authors");
+    theme::ligne_info(ui, "Licence de la police", "SIL Open Font License 1.1");
+}
+
+fn afficher_bibliotheques(ui: &mut Ui) {
+    let lignes: Vec<Vec<&str>> = BIBLIOTHEQUES
+        .lines()
+        .map(|ligne| ligne.split('\t').collect())
+        .collect();
+    theme::ligne_repliable(
+        ui,
+        "repli_bibliotheques",
+        "Bibliothèques externes",
+        &lignes.len().to_string(),
+        |ui| afficher_liste(ui, &lignes),
+    );
+}
+
+fn afficher_liste(ui: &mut Ui, lignes: &[Vec<&str>]) {
+    let place = ui.ctx().content_rect().height() - HAUTEUR_HORS_LISTE;
+    ScrollArea::vertical()
+        .max_height(place.clamp(*HAUTEUR_BIBLIOTHEQUES.start(), *HAUTEUR_BIBLIOTHEQUES.end()))
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            Grid::new("bibliotheques")
+                .num_columns(3)
+                .spacing([12.0, 4.0])
+                .max_col_width(150.0)
+                .striped(true)
+                .show(ui, |ui| {
+                    for titre in ["Nom", "Version", "Licence"] {
+                        ui.label(RichText::new(titre).small().weak());
+                    }
+                    ui.end_row();
+                    for champs in lignes {
+                        for champ in champs {
+                            ui.add(Label::new(RichText::new(*champ).small()).wrap());
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+}

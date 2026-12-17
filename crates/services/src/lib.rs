@@ -11,6 +11,7 @@ pub mod admin;
 pub mod altimetrie;
 pub mod cache;
 pub mod mvt;
+pub mod panoramax;
 pub mod requeteur;
 
 /// Service WFS de la Géoplateforme de l'IGN.
