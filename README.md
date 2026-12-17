@@ -22,7 +22,7 @@ Icône dans le menu et la barre des tâches (Linux, pour l'utilisateur courant) 
 ## Crates
 
 - `geo` : types et conversions géographiques (points Lambert 93, coordonnées WGS 84, emprises) et territoire de la Côte-d'Or. Aucune dépendance.
-- `coeur` : calculs sans entrées-sorties. Pour l'instant `vue` : vue perspective sur une photo (direction d'un point de l'écran et inverse, rotation, zoom, tuiles visibles d'une photo à 360°).
+- `coeur` : calculs sans entrées-sorties. `vue` : vue perspective sur une photo (direction d'un point de l'écran et inverse, rotation, zoom, tuiles visibles d'une photo à 360°). Mesures, portées de `web-measures` : `repere` (repère métrique local), `sol` (lancer de rayon sur le terrain, hauteur d'un objet), `points` (points 3D sur le sol ou un plan), `triangulation` (intersection de visées, en plan et en 3D), `geoide` (altitude NGF-IGN69 par la grille RAF20 embarquée).
 - `services` : accès aux services web libres (client HTTP, cache disque, altimétrie, limites administratives, tuiles vectorielles, recherche de lieux, photos Panoramax).
 - `interface` : briques d'interface egui (thème, source de tuiles de carte, masque du territoire, tâche de fond, recherche de lieux).
 - `appli` : l'application (binaire `visura`) : carte, filaire, visionneuse (shader `wgpu`).
@@ -37,8 +37,15 @@ cargo clippy --all-targets -- -D warnings
 cargo test --quiet
 cargo test -p appli -- --ignored --nocapture   # essais réseau : photos réelles rendues dans le dossier temporaire
 tools/licences.sh                               # après tout changement de Cargo.lock
+tools/cas-reference.py                          # régénère les cas de référence du cœur (Python de ../web-measures/py)
 ```
+
+Les essais de `crates/coeur/tests/` rejouent les cas de `crates/coeur/tests/references/` (JSON produits par le code
+Python de `web-measures`, tirages à graine fixe) avec une tolérance écrite pour chaque grandeur.
 
 ## Licence
 
 GPL-2.0-or-later, voir `LICENSE`.
+
+Grille du géoïde RAF20 (`crates/coeur/donnees/fr_ign_RAF20.tif`, copie du fichier de PROJ-data) : IGN, Licence Ouverte
+Etalab 2.0, « Dérivé d'un travail de l'IGN France ».

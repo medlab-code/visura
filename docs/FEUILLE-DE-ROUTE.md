@@ -34,8 +34,8 @@ visura                                       trajecta (privé)
   geo        coordonnées, territoire    ──▶    coeur    dynamique, dévers, signalisation
   services   IGN, Panoramax, cache      ──▶    donnees  routes départementales, agglomérations
   interface  thème, tuiles, masque      ──▶    appli
-  coeur      calculs de mesure (à créer)
-  appli      l'application (à créer)
+  coeur      calculs de mesure
+  appli      l'application
 ```
 
 - **Sens des dépendances** : Trajecta dépend de Visura, par une dépendance git à une version fixée, jamais l'inverse.
@@ -78,11 +78,16 @@ est commun en sortira quand Visura en aura besoin (étape 5).
 
 Carte IGN, photos Panoramax, visionneuse 360°, navigation dans la séquence. Étape la plus risquée, donc la première.
 *Contrôle* : essai sous Linux et Windows, et sur un portable modeste (type Core i3, carte graphique intégrée).
+Essais sous Linux et Windows validés par l'auteur le 17/12/2026 ; reste l'essai sur un portable modeste.
 
-### 2. Première mesure complète — à faire
+### 2. Première mesure complète — en cours
 
 Triangulation, sol, géoïde RAF20, calage, précision, puis hauteur avec annulation et résultats.
 *Contrôle* : mêmes résultats que Python.
+
+Fait (17/12/2026) : premier lot du cœur, avec cas de référence produits par le Python (`tools/cas-reference.py`) et
+rejoués par `cargo test` : repère local, sol et mesure de hauteur, points 3D, triangulation en plan et en 3D, géoïde
+RAF20. Reste : calage, précision, puis la hauteur dans l'interface (clics, annulation, résultats).
 
 ### 3. Enregistrement — à faire
 
