@@ -7,6 +7,11 @@
 //! du pied, face à la photo. Avec des directions redressées (inclinaison corrigée), la hauteur vaut
 //! `d · (tan(e_sommet) / cos(cap_sommet − cap_pied) − tan(e_pied))`, où `d` est la distance de la photo au pied.
 //!
+//! La droite de mesure est verticale (axe 0) ou inclinée de `axe` degrés autour du pied, vers la droite vue de la
+//! photo (positif) ou vers la gauche, pour suivre un objet penché. L'objet est supposé dans le plan vertical du pied
+//! face à la photo : une inclinaison vers la photo ou en arrière ne se voit pas. La valeur est alors la longueur entre
+//! le pied et le sommet, projetée sur la droite.
+//!
 //! Porté de `web-measures` : `py/core/measures.py` (classe `Measure`, genre « height », calée par `anchor`),
 //! `Session._foot_anchor` et `Session._vertical_line` (`py/core/session.py`), sans la partie calage de cette dernière.
 
@@ -29,8 +34,9 @@ pub const ELEVATION_SOMMET_MAX: f64 = 80.0;
 /// Profondeur minimale (m) du point triangulé le long de la visée du pied ; en dessous, le point lui-même sert de
 /// pied (`Session._foot_anchor`).
 const PROFONDEUR_MIN: f64 = 0.5;
-/// Élévation maximale (valeur absolue, degrés) de la verticale du pied (`Session._vertical_line`).
-const ELEVATION_VERTICALE_MAX: f64 = 89.0;
+/// Élévation maximale et écart de cap maximal (valeur absolue, degrés) de la droite du pied (`Session._vertical_line`
+/// pour l'élévation).
+const ANGLE_VERTICAL_MAX: f64 = 89.0;
 
 /// Direction redressée (inclinaison corrigée), en degrés.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -127,6 +133,8 @@ struct Scene {
     sommet: Direction,
     position_pied: PointLocal,
     position_sommet: PointLocal,
+    /// Inclinaison de la droite de mesure (degrés).
+    axe: f64,
 }
 
 /// Sommet visé sur le plan vertical du pied, face à la photo : sa position horizontale.
@@ -157,17 +165,29 @@ fn altitude_relative(d: Direction, position: PointLocal) -> f64 {
 }
 
 impl Scene {
-    /// Hauteur du sommet, avec les positions du pied et du sommet de la scène. Le sommet doit aussi se placer sur le
-    /// plan du pied (c'est ce qui échoue quand la visée devient trop rasante ou lointaine).
+    /// Longueur du pied au sommet le long de la droite, avec les positions du pied et du sommet de la scène. Le
+    /// sommet doit aussi se placer sur le plan du pied (c'est ce qui échoue quand la visée devient trop rasante ou
+    /// lointaine).
     fn hauteur(&self) -> Result<f64, ErreurHauteur> {
         sommet_sur_le_plan(self.photo, self.position_pied, self.sommet)
             .map_err(ErreurHauteur::Plan)?;
-        let valeur = altitude_relative(self.sommet, self.position_sommet)
+        let denivele = altitude_relative(self.sommet, self.position_sommet)
             - altitude_relative(self.pied, self.position_pied);
+        let axe = self.axe.to_radians();
+        let valeur = denivele * axe.cos() + self.ecart_lateral() * axe.sin();
         if valeur <= 0.0 {
             return Err(ErreurHauteur::SommetSousLePied);
         }
         Ok(valeur)
+    }
+
+    /// Écart horizontal (m) du sommet au pied, positif vers la droite vue de la photo.
+    fn ecart_lateral(&self) -> f64 {
+        let (est, nord) = (self.position_pied.est, self.position_pied.nord);
+        let norme = est.hypot(nord).max(1e-9);
+        let (droite_est, droite_nord) = (nord / norme, -est / norme);
+        (self.position_sommet.est - est) * droite_est
+            + (self.position_sommet.nord - nord) * droite_nord
     }
 
     /// Même scène, avec les deux positions déplacées de `(est, nord)` mètres.
@@ -260,7 +280,8 @@ fn incertitude(
 ///
 /// - `pied`, `sommet` : directions redressées du pied et du sommet, visées depuis la photo ;
 /// - `point` : point triangulé au pied de l'objet, d'incertitude `incertitude_point` (m) si elle est connue ;
-/// - `sigma_inclinaison` : incertitude (degrés) de l'inclinaison de la photo (2° sans calage).
+/// - `sigma_inclinaison` : incertitude (degrés) de l'inclinaison de la photo (2° sans calage) ;
+/// - `axe` : inclinaison de la droite de mesure (degrés, 0 = verticale, positif vers la droite vue de la photo).
 ///
 /// Les refus sont ceux du Python, dans le même ordre : sommet trop haut, sommet impossible à placer, sommet sous le
 /// pied, mesure trop imprécise.
@@ -271,6 +292,7 @@ pub fn mesurer(
     point: LonLat,
     incertitude_point: Option<f64>,
     sigma_inclinaison: f64,
+    axe: f64,
 ) -> Result<Hauteur, ErreurHauteur> {
     if sommet.elevation > ELEVATION_SOMMET_MAX {
         return Err(ErreurHauteur::SommetTropHaut);
@@ -284,6 +306,7 @@ pub fn mesurer(
         sommet,
         position_pied,
         position_sommet,
+        axe,
     };
     let valeur = scene.hauteur()?;
     let incertitude = incertitude(&scene, valeur, incertitude_point, sigma_inclinaison);
@@ -306,26 +329,54 @@ pub fn mesurer(
 fn altitude_du_pied(pied: Direction, distance: f64) -> f64 {
     let elevation = pied
         .elevation
-        .clamp(-ELEVATION_VERTICALE_MAX, ELEVATION_VERTICALE_MAX);
+        .clamp(-ANGLE_VERTICAL_MAX, ANGLE_VERTICAL_MAX);
     distance * elevation.to_radians().tan()
 }
 
-/// Direction, vue de la photo, du point de la verticale du pied situé `h` mètres au-dessus de lui
-/// (`Session._vertical_line`, `at`). `distance` : distance horizontale de la photo au pied.
-pub fn direction_a_la_hauteur(pied: Direction, distance: f64, h: f64) -> Direction {
+/// Écart de cap (degrés, dans ]−180, 180]) de `direction` au pied.
+fn ecart_de_cap(pied: Direction, direction: Direction) -> f64 {
+    let ecart = (direction.cap - pied.cap).rem_euclid(360.0);
+    if ecart > 180.0 { ecart - 360.0 } else { ecart }
+}
+
+/// Point du plan vertical du pied vu dans `direction` : écart latéral (m, positif vers la droite) et altitude (m)
+/// au-dessus de la caméra, pour un pied à la distance `distance`.
+fn point_du_plan(pied: Direction, distance: f64, ecart_cap: f64, elevation: f64) -> (f64, f64) {
+    let lateral = distance * ecart_cap.to_radians().tan();
+    let elevation = elevation.clamp(-ANGLE_VERTICAL_MAX, ANGLE_VERTICAL_MAX);
+    let altitude = distance.hypot(lateral) * elevation.to_radians().tan();
+    (lateral, altitude - altitude_du_pied(pied, distance))
+}
+
+/// Direction, vue de la photo, du point de la droite situé `h` mètres du pied, le long d'une droite inclinée de
+/// `axe` degrés (`Session._vertical_line`, `at`, pour `axe` = 0). `distance` : distance horizontale de la photo au pied.
+pub fn direction_a_la_hauteur(pied: Direction, distance: f64, axe: f64, h: f64) -> Direction {
+    let axe = axe.to_radians();
+    let lateral = h * axe.sin();
+    let altitude = altitude_du_pied(pied, distance) + h * axe.cos();
+    let mut cap = pied.cap + lateral.atan2(distance).to_degrees();
+    if !(0.0..360.0).contains(&cap) {
+        cap = cap.rem_euclid(360.0);
+    }
     Direction {
-        cap: pied.cap,
-        elevation: (altitude_du_pied(pied, distance) + h)
-            .atan2(distance)
-            .to_degrees(),
+        cap,
+        elevation: altitude.atan2(distance.hypot(lateral)).to_degrees(),
     }
 }
 
-/// Hauteur (m) au-dessus du pied d'une direction d'élévation `elevation` : inverse de [`direction_a_la_hauteur`]
-/// (`Session._vertical_line`, `height_of`).
-pub fn hauteur_de_la_direction(pied: Direction, distance: f64, elevation: f64) -> f64 {
-    let elevation = elevation.clamp(-ELEVATION_VERTICALE_MAX, ELEVATION_VERTICALE_MAX);
-    distance * elevation.to_radians().tan() - altitude_du_pied(pied, distance)
+/// Longueur (m) depuis le pied, le long de la droite inclinée de `axe` degrés, du point du plan du pied vu dans
+/// `direction` : inverse de [`direction_a_la_hauteur`] (`Session._vertical_line`, `height_of`, pour `axe` = 0). Un
+/// écart de cap de 89° ou plus est borné à ±89°.
+pub fn hauteur_de_la_direction(
+    pied: Direction,
+    distance: f64,
+    axe: f64,
+    direction: Direction,
+) -> f64 {
+    let ecart = ecart_de_cap(pied, direction).clamp(-ANGLE_VERTICAL_MAX, ANGLE_VERTICAL_MAX);
+    let (lateral, altitude) = point_du_plan(pied, distance, ecart, direction.elevation);
+    let axe = axe.to_radians();
+    lateral * axe.sin() + altitude * axe.cos()
 }
 
 #[cfg(test)]
@@ -364,7 +415,16 @@ mod tests {
     #[test]
     fn poteau_vu_de_face() {
         let (pied, sommet) = pied_et_sommet(70.0, 12.0, 2.0, 4.0);
-        let h = mesurer(PHOTO, pied, sommet, point_a(70.0, 12.0), Some(0.05), 0.3).unwrap();
+        let h = mesurer(
+            PHOTO,
+            pied,
+            sommet,
+            point_a(70.0, 12.0),
+            Some(0.05),
+            0.3,
+            0.0,
+        )
+        .unwrap();
         assert!((h.valeur - 4.0).abs() < 1e-6, "{h:?}");
         assert!((h.distance - 12.0).abs() < 1e-6);
         assert!(h.incertitude.unwrap() > 0.0);
@@ -379,7 +439,16 @@ mod tests {
         sommet.elevation = (3.0 / (10.0 / ecart.to_radians().cos()))
             .atan()
             .to_degrees();
-        let h = mesurer(PHOTO, pied, sommet, point_a(0.0, 10.0), Some(0.05), 0.3).unwrap();
+        let h = mesurer(
+            PHOTO,
+            pied,
+            sommet,
+            point_a(0.0, 10.0),
+            Some(0.05),
+            0.3,
+            0.0,
+        )
+        .unwrap();
         assert!((h.valeur - 5.0).abs() < 1e-9, "{h:?}");
     }
 
@@ -414,7 +483,7 @@ mod tests {
             ..sommet
         };
         assert_eq!(
-            mesurer(PHOTO, pied, dessous, point, None, 0.3),
+            mesurer(PHOTO, pied, dessous, point, None, 0.3, 0.0),
             Err(ErreurHauteur::SommetSousLePied)
         );
         let zenith = Direction {
@@ -422,7 +491,7 @@ mod tests {
             ..sommet
         };
         assert_eq!(
-            mesurer(PHOTO, pied, zenith, point, None, 0.3),
+            mesurer(PHOTO, pied, zenith, point, None, 0.3, 0.0),
             Err(ErreurHauteur::SommetTropHaut)
         );
         // Sommet visé derrière la photo : derrière le plan
@@ -431,7 +500,7 @@ mod tests {
             ..sommet
         };
         assert_eq!(
-            mesurer(PHOTO, pied, derriere, point, None, 0.3),
+            mesurer(PHOTO, pied, derriere, point, None, 0.3, 0.0),
             Err(ErreurHauteur::Plan(ErreurPoints::DerriereLePlan))
         );
     }
@@ -439,27 +508,112 @@ mod tests {
     #[test]
     fn incertitude_inconnue_sans_celle_du_point() {
         let (pied, sommet) = pied_et_sommet(0.0, 10.0, 2.0, 4.0);
-        let h = mesurer(PHOTO, pied, sommet, point_a(0.0, 10.0), None, 0.3).unwrap();
+        let h = mesurer(PHOTO, pied, sommet, point_a(0.0, 10.0), None, 0.3, 0.0).unwrap();
         assert_eq!(h.incertitude, None);
     }
 
     #[test]
     fn verticale_et_son_inverse() {
         let (pied, _) = pied_et_sommet(30.0, 15.0, 2.0, 4.0);
-        let d = direction_a_la_hauteur(pied, 15.0, 4.0);
+        let d = direction_a_la_hauteur(pied, 15.0, 0.0, 4.0);
         assert_eq!(d.cap, 30.0);
         let (_, sommet) = pied_et_sommet(30.0, 15.0, 2.0, 4.0);
         assert!((d.elevation - sommet.elevation).abs() < 1e-9);
-        assert!((hauteur_de_la_direction(pied, 15.0, d.elevation) - 4.0).abs() < 1e-9);
+        assert!((hauteur_de_la_direction(pied, 15.0, 0.0, d) - 4.0).abs() < 1e-9);
         // Le pied lui-même : hauteur nulle
-        assert!(hauteur_de_la_direction(pied, 15.0, pied.elevation).abs() < 1e-9);
+        assert!(hauteur_de_la_direction(pied, 15.0, 0.0, pied).abs() < 1e-9);
         // Élévations bornées à ±89°
-        let zenith = direction_a_la_hauteur(pied, 1.0, 1e6);
+        let zenith = direction_a_la_hauteur(pied, 1.0, 0.0, 1e6);
         assert!(zenith.elevation <= 90.0);
+        let vers = |elevation| Direction { elevation, ..pied };
         assert_eq!(
-            hauteur_de_la_direction(pied, 15.0, 90.0),
-            hauteur_de_la_direction(pied, 15.0, 89.0)
+            hauteur_de_la_direction(pied, 15.0, 0.0, vers(90.0)),
+            hauteur_de_la_direction(pied, 15.0, 0.0, vers(89.0))
         );
+    }
+
+    /// Aller-retour direction, longueur et inclinaison, pour divers axes, caps et pieds.
+    #[test]
+    fn aller_retour_direction_longueur_a_divers_axes() {
+        for cap in [0.0, 30.0, 350.0] {
+            let (pied, _) = pied_et_sommet(cap, 15.0, 2.0, 4.0);
+            for axe in [-45.0, -10.0, 0.0, 3.2, 25.0, 45.0] {
+                for h in [-2.0, 0.5, 4.0, 12.0] {
+                    let d = direction_a_la_hauteur(pied, 15.0, axe, h);
+                    assert!((0.0..360.0).contains(&d.cap), "{d:?}");
+                    let retour = hauteur_de_la_direction(pied, 15.0, axe, d);
+                    assert!((retour - h).abs() < 1e-9, "axe {axe} h {h} : {retour}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn un_axe_positif_penche_vers_la_droite_vue_de_la_photo() {
+        // Cap 359° : la droite passe de l'autre côté du nord.
+        let (pied, _) = pied_et_sommet(359.0, 10.0, 2.0, 4.0);
+        let droite = direction_a_la_hauteur(pied, 10.0, 20.0, 4.0);
+        let gauche = direction_a_la_hauteur(pied, 10.0, -20.0, 4.0);
+        assert!(ecart_de_cap(pied, droite) > 1.0, "{droite:?}");
+        assert!(ecart_de_cap(pied, gauche) < -1.0, "{gauche:?}");
+    }
+
+    #[test]
+    fn l_ecart_de_cap_est_borne_pour_la_longueur() {
+        let (pied, _) = pied_et_sommet(0.0, 10.0, 2.0, 4.0);
+        let presque = Direction { cap: 95.0, ..pied };
+        let borne = Direction { cap: 89.0, ..pied };
+        assert_eq!(
+            hauteur_de_la_direction(pied, 10.0, 20.0, presque),
+            hauteur_de_la_direction(pied, 10.0, 20.0, borne)
+        );
+    }
+
+    /// Objet de longueur `longueur` penché de `axe`° vers la droite vue de la photo, placé par géométrie directe :
+    /// pied à `distance` m sur le cap `cap`, sommet décalé de `longueur · sin(axe)` vers la droite et de
+    /// `longueur · cos(axe)` vers le haut ; la caméra est à 2 m.
+    fn objet_penche(cap: f64, distance: f64, longueur: f64, axe: f64) -> (Direction, Direction) {
+        let (c, a) = (cap.to_radians(), axe.to_radians());
+        let (droite_est, droite_nord) = (c.cos(), -c.sin());
+        let lateral = longueur * a.sin();
+        let est = distance * c.sin() + lateral * droite_est;
+        let nord = distance * c.cos() + lateral * droite_nord;
+        let pied = Direction {
+            cap,
+            elevation: (-2.0_f64).atan2(distance).to_degrees(),
+        };
+        let sommet = Direction {
+            cap: est.atan2(nord).to_degrees().rem_euclid(360.0),
+            elevation: (longueur * a.cos() - 2.0)
+                .atan2(est.hypot(nord))
+                .to_degrees(),
+        };
+        (pied, sommet)
+    }
+
+    /// Un objet penché de ±10° ou 20° retrouve sa longueur, à 1 cm, quand la droite suit son inclinaison.
+    #[test]
+    fn un_objet_penche_retrouve_sa_longueur() {
+        for cap in [0.0, 70.0, 250.0] {
+            for axe in [-20.0, -10.0, 10.0, 20.0] {
+                let (pied, sommet) = objet_penche(cap, 12.0, 4.0, axe);
+                let point = point_a(cap, 12.0);
+                let h = mesurer(PHOTO, pied, sommet, point, Some(0.05), 0.3, axe).unwrap();
+                assert!((h.valeur - 4.0).abs() < 0.01, "cap {cap} axe {axe} : {h:?}");
+                // Une droite restée verticale mesurerait la hauteur du sommet, plus courte.
+                let verticale = mesurer(PHOTO, pied, sommet, point, Some(0.05), 0.3, 0.0).unwrap();
+                assert!((verticale.valeur - 4.0 * axe.to_radians().cos()).abs() < 0.01);
+            }
+        }
+    }
+
+    #[test]
+    fn un_objet_vertical_est_inchange_par_l_axe_zero() {
+        let (pied, sommet) = pied_et_sommet(70.0, 12.0, 2.0, 4.0);
+        let (p, s) = objet_penche(70.0, 12.0, 4.0, 0.0);
+        assert!((p.elevation - pied.elevation).abs() < 1e-9);
+        assert!((s.elevation - sommet.elevation).abs() < 1e-9);
+        assert!((s.cap - sommet.cap).abs() < 1e-9);
     }
 
     #[test]
@@ -467,7 +621,7 @@ mod tests {
         let (pied, sommet) = pied_et_sommet(0.0, 0.05, 2.0, 2.1);
         let point = point_a(0.0, 0.05);
         assert_eq!(
-            mesurer(PHOTO, pied, sommet, point, None, 0.3),
+            mesurer(PHOTO, pied, sommet, point, None, 0.3, 0.0),
             Err(ErreurHauteur::Plan(ErreurPoints::TropProcheDeLaCamera))
         );
     }

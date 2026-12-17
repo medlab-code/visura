@@ -52,6 +52,10 @@ pub const SOMMET_MAX: f64 = 12.0;
 /// Le pied se règle de −2 à +2 m, et reste au moins à cet écart sous le sommet (m).
 pub const PIED_MAX: f64 = 2.0;
 pub const ECART_PIED_SOMMET: f64 = 0.05;
+/// Inclinaison maximale de la droite de mesure, à droite comme à gauche (degrés).
+pub const AXE_MAX: f64 = 45.0;
+/// En deçà, la droite est tenue pour verticale (degrés) : l'affichage ne distingue plus 0,0° de cette inclinaison.
+const AXE_NEGLIGEABLE: f64 = 0.05;
 /// Hauteur de caméra supposée quand elle n'est pas vérifiée (`DEFAULT_CAMERA_HEIGHT` de `web-measures`, m).
 const HAUTEUR_CAMERA_DEFAUT: f64 = 1.9;
 /// Portée (m) du pied supposé au sol plat, pour orienter la vue seulement.
@@ -75,13 +79,20 @@ const PORTEE_TRAIT_CARTE: f64 = 40.0;
 /// Nombre de gestes gardés pour l'annulation.
 const HISTORIQUE_MAX: usize = 200;
 
+/// La droite de mesure est-elle inclinée (plus que [`AXE_NEGLIGEABLE`]) ?
+pub fn est_inclinee(axe: f64) -> bool {
+    axe.abs() >= AXE_NEGLIGEABLE
+}
+
 /// Visée du pied depuis une photo : la fiche (gardée pour les lectures), la direction brute pointée et, s'il a été
-/// réglé, le pied de mesure (direction brute, sur la même verticale).
+/// réglé, le pied de mesure (direction brute, sur la même droite), et l'inclinaison de la droite de mesure sur cette
+/// photo (degrés, 0 = verticale, positif vers la droite).
 #[derive(Clone, Debug, PartialEq)]
 pub struct VisePhoto {
     pub fiche: Photo,
     pub direction: Direction,
     pub pied: Option<Direction>,
+    pub axe: f64,
 }
 
 impl VisePhoto {
@@ -106,7 +117,7 @@ pub struct Saisie {
     pub sommet: Option<Sommet>,
 }
 
-/// Verticale vraie du pied de mesure vue d'une photo visée.
+/// Droite de mesure du pied vue d'une photo visée : la verticale vraie du pied, ou une droite inclinée autour de lui.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Verticale {
     pub photo: String,
@@ -114,6 +125,8 @@ pub struct Verticale {
     pub pied: Direction,
     /// Distance horizontale de la photo au pied (m), le long du cap du pied de mesure.
     pub distance: f64,
+    /// Inclinaison de la droite autour du pied (degrés, 0 = verticale, positif vers la droite vue de la photo).
+    pub axe: f64,
 }
 
 /// Résultats d'une saisie.
@@ -201,19 +214,25 @@ impl Mesure {
             .map(|v| hauteur_de(calage, v, sommet.direction));
         (hauteur.unwrap_or(SOMMET_ATTENTE), hauteur.is_some())
     }
+
+    /// Inclinaison (degrés) de la droite qui compte pour le résultat : celle de la photo du sommet s'il est posé,
+    /// sinon celle de la photo `affichee`.
+    pub fn axe_qui_compte(&self, affichee: &str) -> f64 {
+        let photo = self.saisie.sommet.as_ref().map_or(affichee, |s| &s.photo);
+        self.visee(photo).map_or(0.0, |v| v.axe)
+    }
 }
 
-/// Direction brute du point de la verticale `v` situé `h` mètres au-dessus du pied de mesure.
+/// Direction brute du point de la droite `v` situé à la longueur `h` (m) du pied de mesure.
 pub fn direction_brute_a(calage: &Calage, v: &Verticale, h: f64) -> Direction {
-    let vraie = direction_a_la_hauteur(v.pied, v.distance, h);
+    let vraie = direction_a_la_hauteur(v.pied, v.distance, v.axe, h);
     let (cap, elevation) = calage.incliner(&v.photo, vraie.cap, vraie.elevation);
     Direction { cap, elevation }
 }
 
-/// Hauteur (m) au-dessus du pied de mesure d'une direction brute de la photo de `v`.
+/// Longueur (m) depuis le pied de mesure, le long de la droite `v`, d'une direction brute de la photo de `v`.
 fn hauteur_de(calage: &Calage, v: &Verticale, brute: Direction) -> f64 {
-    let (_, elevation) = calage.redresser(&v.photo, brute.cap, brute.elevation);
-    hauteur_de_la_direction(v.pied, v.distance, elevation)
+    hauteur_de_la_direction(v.pied, v.distance, v.axe, redresse(calage, &v.photo, brute))
 }
 
 /// Hauteur (m) dont il faut monter sur la verticale `v` pour avancer d'un pixel de l'image HD (largeur `largeur_hd`
@@ -285,7 +304,8 @@ impl Mesures {
     // -- Gestes --------------------------------------------------------------------------------------------------
 
     /// Pose la visée du pied de la photo `fiche`, dans la direction brute `direction`. Une visée par photo : tant que
-    /// le sommet n'est pas posé, une nouvelle visée remplace celle de la photo (et efface son pied de mesure) ;
+    /// le sommet n'est pas posé, une nouvelle visée remplace celle de la photo (et efface son pied de mesure et remet sa
+    /// droite à la verticale) ;
     /// ensuite, elle est sans effet (le pied se règle par son curseur). Vrai si la visée a été posée.
     pub fn poser_visee(&mut self, fiche: &Photo, direction: Direction) -> bool {
         if let Some(mesure) = self.courante()
@@ -306,11 +326,13 @@ impl Mesures {
             Some(visee) => {
                 visee.direction = direction;
                 visee.pied = None;
+                visee.axe = 0.0;
             }
             None => mesure.saisie.visees.push(VisePhoto {
                 fiche: fiche.clone(),
                 direction,
                 pied: None,
+                axe: 0.0,
             }),
         }
         mesure.lectures_sol = 0;
@@ -363,6 +385,55 @@ impl Mesures {
             .find(|v| v.fiche.id == photo)
         {
             visee.pied = Some(pied);
+        }
+        self.a_recalculer = true;
+        true
+    }
+
+    /// Incline à `axe` degrés (bornés à ±[`AXE_MAX`]) la droite de mesure de la photo `photo`, autour du pied de
+    /// mesure. Si le sommet posé appartient à cette photo, il reste à la même longueur sur la nouvelle droite : la
+    /// valeur ne change pas en pivotant. `nouveau_geste` : mémorise l'état pour Ctrl+Z (faux pour la suite d'un même
+    /// glisser, qui se défait d'un coup). Faux si la photo n'a pas de droite.
+    pub fn incliner_droite(
+        &mut self,
+        calage: &Calage,
+        photo: &str,
+        axe: f64,
+        nouveau_geste: bool,
+    ) -> bool {
+        let Some(indice) = self.courante else {
+            return false;
+        };
+        let mesure = &self.mesures[indice];
+        let (Some(verticale), Some(visee)) = (mesure.calcul.verticale(photo), mesure.visee(photo))
+        else {
+            return false;
+        };
+        let axe = axe.clamp(-AXE_MAX, AXE_MAX);
+        // La droite d'avant, telle que le sommet posé l'a lue (la visée porte l'axe le plus récent).
+        let avant = Verticale {
+            axe: visee.axe,
+            ..verticale.clone()
+        };
+        let apres = Verticale {
+            axe,
+            ..avant.clone()
+        };
+        let sommet = mesure
+            .saisie
+            .sommet
+            .as_ref()
+            .filter(|s| s.photo == photo)
+            .map(|s| hauteur_de(calage, &avant, s.direction));
+        if nouveau_geste {
+            self.memoriser();
+        }
+        let saisie = &mut self.mesures[indice].saisie;
+        if let Some(visee) = saisie.visees.iter_mut().find(|v| v.fiche.id == photo) {
+            visee.axe = axe;
+        }
+        if let (Some(sommet), Some(longueur)) = (saisie.sommet.as_mut(), sommet) {
+            sommet.direction = direction_brute_a(calage, &apres, longueur);
         }
         self.a_recalculer = true;
         true
@@ -743,7 +814,7 @@ fn objet_au_sol_plat(mesure: &Mesure, preparations: &Preparations) -> Option<Lon
     ))
 }
 
-/// Triangulation du pied (depuis les visées d'origine), verticales des pieds de mesure et hauteur d'une saisie.
+/// Triangulation du pied (depuis les visées d'origine), droites des pieds de mesure et hauteur d'une saisie.
 fn calculer(saisie: &Saisie, preparations: &Preparations, sol_lu: Option<&SolAuPoint>) -> Calcul {
     let calage = preparations.calage();
     let visees: Vec<_> = saisie
@@ -776,6 +847,7 @@ fn calculer(saisie: &Saisie, preparations: &Preparations, sol_lu: Option<&SolAuP
                 photo: v.fiche.id.clone(),
                 pied,
                 distance: distance_du_pied(v.fiche.position, pied.cap, t.position),
+                axe: v.axe,
             }
         })
         .collect();
@@ -792,6 +864,7 @@ fn calculer(saisie: &Saisie, preparations: &Preparations, sol_lu: Option<&SolAuP
             t.position,
             t.incertitude,
             sigma,
+            verticale.axe,
         ))
     });
     Calcul {
@@ -1295,6 +1368,7 @@ mod tests {
                 direction: viser_objet(&a, altitude),
                 fiche: a.clone(),
                 pied: None,
+                axe: 0.0,
             };
             let distances = distances_de_la_trace(&visee, &preparations);
             (distances[0], distances[TRACE_POINTS - 1])
@@ -1350,5 +1424,196 @@ mod tests {
         // Sans visée, rien à regarder.
         mesures.supprimer(0);
         assert!(mesures.regard_vers_objet(&preparations, &arrivee).is_none());
+    }
+
+    // -- Droite inclinée -------------------------------------------------------------------------------------------
+
+    fn axe_de(mesures: &Mesures, photo: &str) -> f64 {
+        mesures.courante().unwrap().visee(photo).unwrap().axe
+    }
+
+    /// Direction brute, depuis `depuis`, du sommet d'un objet de `longueur` m penché de `axe`° vers la droite vue de
+    /// `depuis` (pied en `PIED`), par géométrie directe : indépendante des fonctions de la droite.
+    fn viser_objet_penche(depuis: &Photo, longueur: f64, axe: f64) -> Direction {
+        let pied = vers_local(lieu(PIED.0, PIED.1), depuis.position);
+        let norme = pied.est.hypot(pied.nord);
+        let (droite_est, droite_nord) = (pied.nord / norme, -pied.est / norme);
+        let lateral = longueur * axe.to_radians().sin();
+        let (est, nord) = (
+            pied.est + lateral * droite_est,
+            pied.nord + lateral * droite_nord,
+        );
+        Direction {
+            cap: est.atan2(nord).to_degrees().rem_euclid(360.0),
+            elevation: (longueur * axe.to_radians().cos() - CAMERA)
+                .atan2(est.hypot(nord))
+                .to_degrees(),
+        }
+    }
+
+    /// Deux photos visées, droite de « a » inclinée de `axe`°, sommet de « a » posé sur un objet de 4 m penché de même.
+    fn mesures_avec_objet_penche(axe: f64) -> (Mesures, Preparations) {
+        let [a, b, _] = photos();
+        let preparations = Preparations::default();
+        let mut mesures = Mesures::default();
+        mesures.poser_visee(&a, viser_objet(&a, 0.0));
+        mesures.poser_visee(&b, viser_objet(&b, 0.0));
+        mesures.actualiser(&preparations);
+        mesures.incliner_droite(preparations.calage(), "a", axe, true);
+        mesures.mesures[0].saisie.sommet = Some(Sommet {
+            photo: "a".to_owned(),
+            direction: viser_objet_penche(&a, HAUTEUR, axe),
+        });
+        mesures.marquer_a_recalculer();
+        mesures.actualiser(&preparations);
+        (mesures, preparations)
+    }
+
+    #[test]
+    fn un_objet_penche_se_mesure_le_long_de_la_droite_inclinee() {
+        for axe in [-10.0, 10.0] {
+            let (mesures, preparations) = mesures_avec_objet_penche(axe);
+            assert!(
+                (valeur(&mesures) - HAUTEUR).abs() < 0.01,
+                "axe {axe} : {}",
+                valeur(&mesures)
+            );
+            let (longueur, pose) = mesures
+                .courante()
+                .unwrap()
+                .hauteur_du_sommet(preparations.calage());
+            assert!(pose && (longueur - HAUTEUR).abs() < 0.01, "{longueur}");
+        }
+    }
+
+    #[test]
+    fn pivoter_garde_la_longueur() {
+        let (mut mesures, preparations, _) = mesures_avec_sommet();
+        let calage = preparations.calage();
+        for axe in [20.0, -30.0, 0.0] {
+            assert!(mesures.incliner_droite(calage, "a", axe, true));
+            mesures.actualiser(&preparations);
+            assert!((valeur(&mesures) - HAUTEUR).abs() < 0.01, "axe {axe}");
+            let (longueur, _) = mesures.courante().unwrap().hauteur_du_sommet(calage);
+            assert!((longueur - HAUTEUR).abs() < 1e-6, "axe {axe} : {longueur}");
+            assert_eq!(axe_de(&mesures, "a"), axe);
+        }
+    }
+
+    #[test]
+    fn l_inclinaison_est_bornee_a_45_degres() {
+        let (mut mesures, preparations, _) = mesures_avec_sommet();
+        mesures.incliner_droite(preparations.calage(), "a", 80.0, true);
+        assert_eq!(axe_de(&mesures, "a"), AXE_MAX);
+        mesures.incliner_droite(preparations.calage(), "a", -80.0, true);
+        assert_eq!(axe_de(&mesures, "a"), -AXE_MAX);
+    }
+
+    #[test]
+    fn un_seul_annuler_defait_tout_un_glisser() {
+        let (mut mesures, preparations, _) = mesures_avec_sommet();
+        let calage = preparations.calage();
+        let avant = mesures.courante().unwrap().saisie.clone();
+        let historique = mesures.historique.len();
+        for (axe, nouveau) in [(4.0, true), (9.0, false), (15.0, false), (21.0, false)] {
+            mesures.incliner_droite(calage, "a", axe, nouveau);
+            mesures.actualiser(&preparations);
+        }
+        assert_eq!(mesures.historique.len(), historique + 1);
+        mesures.annuler();
+        mesures.actualiser(&preparations);
+        assert_eq!(mesures.courante().unwrap().saisie, avant);
+        assert_eq!(axe_de(&mesures, "a"), 0.0);
+    }
+
+    #[test]
+    fn pivoter_ne_change_ni_le_point_ni_les_distances_ni_les_autres_photos() {
+        let (mut mesures, preparations, _) = mesures_avec_sommet();
+        let avant = point_et_distances(&mesures);
+        let visee_b = mesures.courante().unwrap().visee("b").unwrap().clone();
+        mesures.incliner_droite(preparations.calage(), "a", 25.0, true);
+        mesures.actualiser(&preparations);
+        assert_eq!(point_et_distances(&mesures), avant);
+        assert_eq!(mesures.courante().unwrap().visee("b").unwrap(), &visee_b);
+        assert_eq!(
+            mesures
+                .courante()
+                .unwrap()
+                .calcul
+                .verticale("b")
+                .unwrap()
+                .axe,
+            0.0
+        );
+    }
+
+    #[test]
+    fn pivoter_ne_touche_pas_une_autre_mesure_de_la_meme_photo() {
+        let (mut mesures, preparations, [a, b, _]) = mesures_avec_sommet();
+        let premiere = mesures.courante().unwrap().saisie.clone();
+        assert!(mesures.nouvelle_mesure());
+        let autre_pied = (-3.0, 20.0);
+        mesures.poser_visee(&a, viser_point(&a, autre_pied, 0.0));
+        mesures.poser_visee(&b, viser_point(&b, autre_pied, 0.0));
+        mesures.actualiser(&preparations);
+        assert!(mesures.incliner_droite(preparations.calage(), "a", 12.0, true));
+        assert_eq!(mesures.liste()[0].saisie, premiere);
+        assert_eq!(mesures.liste()[1].visee("a").unwrap().axe, 12.0);
+    }
+
+    #[test]
+    fn sans_droite_sur_la_photo_il_n_y_a_rien_a_incliner() {
+        let (mut mesures, preparations, _) = mesures_avec_sommet();
+        let avant = mesures.courante().unwrap().saisie.clone();
+        let historique = mesures.historique.len();
+        assert!(!mesures.incliner_droite(preparations.calage(), "c", 10.0, true));
+        assert_eq!(mesures.courante().unwrap().saisie, avant);
+        assert_eq!(mesures.historique.len(), historique);
+        assert!(!Mesures::default().incliner_droite(preparations.calage(), "a", 10.0, true));
+    }
+
+    /// Un pied remonté de 50 cm sur la droite inclinée raccourcit la longueur de 50 cm, et non la hauteur.
+    #[test]
+    fn regler_le_pied_apres_avoir_incline_raccourcit_la_longueur_le_long_de_la_droite() {
+        let (mut mesures, preparations) = mesures_avec_objet_penche(15.0);
+        mesures.regler_pied(preparations.calage(), "a", 0.5);
+        mesures.actualiser(&preparations);
+        let h = valeur(&mesures);
+        assert!((h - (HAUTEUR - 0.5)).abs() < 0.02, "{h}");
+    }
+
+    #[test]
+    fn une_visee_remplacee_remet_la_droite_a_la_verticale() {
+        let [a, b, _] = photos();
+        let preparations = Preparations::default();
+        let mut mesures = Mesures::default();
+        mesures.poser_visee(&a, viser_objet(&a, 0.0));
+        mesures.poser_visee(&b, viser_objet(&b, 0.0));
+        mesures.actualiser(&preparations);
+        mesures.incliner_droite(preparations.calage(), "a", 20.0, true);
+        mesures.incliner_droite(preparations.calage(), "b", -8.0, true);
+        mesures.poser_visee(&a, viser_objet(&a, 0.1));
+        assert_eq!(axe_de(&mesures, "a"), 0.0);
+        assert_eq!(axe_de(&mesures, "b"), -8.0);
+    }
+
+    #[test]
+    fn l_axe_qui_compte_est_celui_de_la_photo_du_sommet_sinon_de_la_photo_affichee() {
+        let [a, b, _] = photos();
+        let preparations = Preparations::default();
+        let mut mesures = Mesures::default();
+        mesures.poser_visee(&a, viser_objet(&a, 0.0));
+        mesures.poser_visee(&b, viser_objet(&b, 0.0));
+        mesures.actualiser(&preparations);
+        let calage = preparations.calage();
+        mesures.incliner_droite(calage, "a", 7.0, true);
+        mesures.incliner_droite(calage, "b", -3.0, true);
+        // Sans sommet : celui de la photo affichée.
+        let mesure = mesures.courante().unwrap();
+        assert_eq!(mesure.axe_qui_compte("a"), 7.0);
+        assert_eq!(mesure.axe_qui_compte("b"), -3.0);
+        // Sommet posé depuis « a » : celui de « a », quelle que soit la photo affichée.
+        mesures.poser_sommet(calage, "a", HAUTEUR);
+        assert_eq!(mesures.courante().unwrap().axe_qui_compte("b"), 7.0);
     }
 }

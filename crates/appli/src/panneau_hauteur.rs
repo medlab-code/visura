@@ -14,7 +14,7 @@ use eframe::egui::{
 };
 use interface::theme::{self, COULEUR_VIGILANCE, nombre};
 
-use crate::mesure_hauteur::{Mesure, Mesures};
+use crate::mesure_hauteur::{Mesure, Mesures, est_inclinee};
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
 
@@ -30,7 +30,10 @@ pub fn consigne(mesures: &Mesures) -> &'static str {
         (1, _) => "Passez à une autre photo et cliquez au même pied",
         (_, Err(_)) => "Cliquez au même pied depuis une autre photo, plus de côté",
         (_, Ok(_)) if mesure.saisie.sommet.is_none() => "Glissez le curseur rouge jusqu'au sommet",
-        _ => "Réglez le sommet ou le pied par leur curseur, ou commencez une nouvelle mesure",
+        _ => {
+            "Réglez le sommet ou le pied par leur curseur, glissez la droite pour suivre un objet penché, ou \
+             commencez une nouvelle mesure"
+        }
     }
 }
 
@@ -111,7 +114,7 @@ pub fn afficher(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
-            entete(ui, mesures, preparations);
+            entete(ui, mesures, preparations, &photo.fiche.id);
             ui.add(
                 Label::new(
                     RichText::new(etat_de_la_photo(preparations, photo))
@@ -121,6 +124,10 @@ pub fn afficher(
                 .wrap(),
             );
             if let Some(mesure) = mesures.courante() {
+                let axe = mesure.axe_qui_compte(&photo.fiche.id);
+                if est_inclinee(axe) {
+                    ui.add(Label::new(RichText::new(information_inclinaison(axe)).small()).wrap());
+                }
                 for alerte in alertes(mesure) {
                     theme::alerte(ui, COULEUR_VIGILANCE, &alerte);
                 }
@@ -133,8 +140,18 @@ pub fn afficher(
     a_ouvrir
 }
 
-/// Consigne, puis « Nouvelle mesure », « Annuler » et « Sur un pont » sur une ligne.
-fn entete(ui: &mut Ui, mesures: &mut Mesures, preparations: &mut Preparations) {
+/// Ce que veut dire une droite inclinée de `axe` degrés pour la mesure.
+fn information_inclinaison(axe: f64) -> String {
+    format!(
+        "Droite inclinée de {}° : la mesure est la longueur entre les deux curseurs. L'objet est supposé pencher de \
+         côté seulement : vers la photo ou en arrière, cela ne se voit pas.",
+        nombre(axe.abs(), 1)
+    )
+}
+
+/// Consigne, puis « Nouvelle mesure », « Annuler », « Droite verticale » et « Sur un pont » sur une ligne.
+/// `photo` : identifiant de la photo affichée.
+fn entete(ui: &mut Ui, mesures: &mut Mesures, preparations: &mut Preparations, photo: &str) {
     let texte = if mesures.active() {
         consigne(mesures)
     } else {
@@ -158,6 +175,20 @@ fn entete(ui: &mut Ui, mesures: &mut Mesures, preparations: &mut Preparations) {
             .clicked()
         {
             mesures.annuler();
+        }
+        let axe = mesures
+            .courante()
+            .and_then(|m| m.calcul.verticale(photo))
+            .map(|v| v.axe);
+        if ui
+            .add_enabled(axe.is_some_and(est_inclinee), Button::new("Droite verticale"))
+            .on_hover_text("Remet la droite verte à la verticale (double clic sur la droite : de même)")
+            .on_disabled_hover_text(
+                "La droite est déjà verticale : glissez-la entre les curseurs pour suivre un objet penché",
+            )
+            .clicked()
+        {
+            mesures.incliner_droite(preparations.calage(), photo, 0.0, true);
         }
         let mut pont = preparations.sur_un_pont();
         if ui
@@ -237,5 +268,14 @@ mod tests {
             consigne(&mesures),
             "Passez à une autre photo et cliquez au même pied"
         );
+    }
+
+    #[test]
+    fn l_information_dit_l_inclinaison_et_la_limite_de_la_mesure() {
+        let texte = information_inclinaison(-3.2);
+        assert!(texte.starts_with(
+            "Droite inclinée de 3,2° : la mesure est la longueur entre les deux curseurs."
+        ));
+        assert!(texte.ends_with("vers la photo ou en arrière, cela ne se voit pas."));
     }
 }

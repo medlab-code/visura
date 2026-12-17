@@ -60,6 +60,7 @@ fn mesurer_comme_python() {
             point,
             option_nombre(&e["incertitude_point"]),
             nombre(&e["sigma_inclinaison"]),
+            0.0,
         );
         match (resultat, c["erreur"].as_str()) {
             (Ok(h), None) => {
@@ -102,7 +103,7 @@ fn verticale_comme_python() {
         let e = &c["entree"];
         let pied = direction(&e["pied"]);
         let (distance, h) = (nombre(&e["distance"]), nombre(&e["h"]));
-        let d = direction_a_la_hauteur(pied, distance, h);
+        let d = direction_a_la_hauteur(pied, distance, 0.0, h);
         ecarts.comparer(
             "élévation (°)",
             d.elevation,
@@ -111,7 +112,15 @@ fn verticale_comme_python() {
         );
         ecarts.comparer(
             "hauteur de la direction (m)",
-            hauteur_de_la_direction(pied, distance, nombre(&e["elevation"])),
+            hauteur_de_la_direction(
+                pied,
+                distance,
+                0.0,
+                Direction {
+                    elevation: nombre(&e["elevation"]),
+                    ..pied
+                },
+            ),
             nombre(&c["sortie"]["hauteur"]),
             LONGUEUR,
         );

@@ -7,26 +7,33 @@
 //! Ici, de la géométrie d'écran seulement : les directions et les hauteurs viennent de `mesure_hauteur`.
 //! Les curseurs se règlent par les événements du pointeur lus avant la visionneuse (qui ne tourne ni ne vise pendant
 //! le geste) ; le réglage en cours (hauteur « en direct ») est gardé dans la mémoire d'egui jusqu'au relâchement.
+//! La droite se pivote autour du pied de mesure en la saisissant par son corps : chaque image change l'inclinaison de
+//! la mesure (`Mesures::incliner_droite`), et la droite, la valeur et la loupe suivent par le recalcul habituel.
 
 use coeur::calage::Calage;
 use coeur::hauteur::Direction;
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{
-    Align2, Color32, Context, CursorIcon, Event, FontId, Id, MouseWheelUnit, Painter, Pos2, Rect,
-    Shape, Stroke, Ui, Vec2, pos2, vec2,
+    Align2, Color32, Context, CursorIcon, Event, FontId, Id, MouseWheelUnit, Painter,
+    PointerButton, Pos2, Rect, Shape, Stroke, Ui, Vec2, pos2, vec2,
 };
 use interface::theme::{COULEUR_ACCENT, nombre, nombre_signe};
 
 use crate::mesure_hauteur::{
     DROITE_BAS, DROITE_HAUT, DROITE_PAS, ECART_PIED_SOMMET, Mesure, Mesures, PIED_MAX, SOMMET_MAX,
-    SOMMET_MIN, Verticale, direction_brute_a, metres_par_pixel_hd,
+    SOMMET_MIN, Verticale, direction_brute_a, est_inclinee, metres_par_pixel_hd,
 };
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
 
 pub(crate) const VERT: Color32 = Color32::from_rgb(0x39, 0xff, 0x14);
 pub(crate) const ROUGE: Color32 = Color32::from_rgb(0xff, 0x1f, 0x3d);
-const EPAISSEUR_DROITE: f32 = 2.5;
+pub(crate) const EPAISSEUR_DROITE: f32 = 2.5;
+/// Épaisseur de la droite survolée ou en cours de pivot.
+const EPAISSEUR_DROITE_SURVOL: f32 = 4.0;
+/// Degrés dont la droite s'incline par point de glissement horizontal : la même douceur où qu'on la saisisse, car on ne
+/// l'incline que de quelques degrés (100 points pour 1°).
+const DEGRES_PAR_POINT: f64 = 0.01;
 const LONGUEUR_CURSEUR: f32 = 28.0;
 const EPAISSEUR_CURSEUR: f32 = 3.0;
 pub(crate) const EPAISSEUR_CURSEUR_SURVOL: f32 = 5.0;
@@ -112,6 +119,8 @@ pub struct Trace {
     sommet: (f64, bool),
     /// Hauteur (m) dont un cran de molette déplace un curseur.
     metres_par_cran: f64,
+    /// Inclinaison de la droite (degrés).
+    axe: f64,
 }
 
 impl Trace {
@@ -129,6 +138,7 @@ impl Trace {
             points: points_de_la_droite(cadre, calage, verticale),
             sommet: mesure.hauteur_du_sommet(calage),
             metres_par_cran: metres_par_pixel_hd(calage, verticale, largeur_hd),
+            axe: verticale.axe,
         })
     }
 
@@ -143,6 +153,11 @@ impl Trace {
 
     /// Hauteur (m) du point de la droite le plus proche de `point` à l'écran, sur les segments visibles.
     pub fn hauteur_au_pointeur(&self, point: Pos2) -> Option<f64> {
+        self.plus_proche(point).map(|(_, h)| h)
+    }
+
+    /// Distance (points) de `point` à la droite visible, et hauteur (m) de son point le plus proche.
+    fn plus_proche(&self, point: Pos2) -> Option<(f32, f64)> {
         let mut meilleur: Option<(f32, f64)> = None;
         for (i, paire) in self.points.windows(2).enumerate() {
             let (Some(a), Some(b)) = (paire[0], paire[1]) else {
@@ -156,7 +171,19 @@ impl Trace {
                 ));
             }
         }
-        meilleur.map(|(_, h)| h)
+        meilleur
+    }
+
+    /// Hauteur (m) du point de la droite saisi en `point`, à portée de saisie de la droite visible. Les curseurs,
+    /// prioritaires, se testent avant.
+    pub fn corps_a(&self, point: Pos2) -> Option<f64> {
+        let (distance, h) = self.plus_proche(point)?;
+        (distance <= SAISIE_PX).then_some(h)
+    }
+
+    /// Inclinaison (degrés) de la droite.
+    pub fn axe(&self) -> f64 {
+        self.axe
     }
 
     /// Extrémités à l'écran du trait du curseur à la hauteur `h`, perpendiculaire à la droite.
@@ -316,11 +343,28 @@ fn curseur_engage(contexte: &Context, photo: &str, pointeur: Option<Pos2>) -> Op
     engagement_valide(contexte, photo, pointeur).map(|e| e.curseur)
 }
 
-/// Curseur que la loupe montre, et si c'est à la molette (loupe alors immobile) : celui qu'on règle, ou, à la
-/// molette, celui qui l'a reçue il y a moins de `DUREE_LOUPE_MOLETTE` tant que le pointeur ne s'éloigne pas.
-pub fn curseur_a_la_loupe(contexte: &Context, trace: &Trace) -> Option<(Curseur, bool)> {
+/// Ce que la loupe montre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SujetLoupe {
+    /// Un curseur ; `molette` : réglé à la molette, la loupe est alors immobile.
+    Curseur { curseur: Curseur, molette: bool },
+    /// Le point de la droite saisi à la longueur `h` (m) du pied, pendant qu'on la pivote.
+    Droite { h: f64 },
+}
+
+/// Ce que la loupe montre : le pivot de la droite, le curseur qu'on règle, ou, à la molette, celui qui l'a reçue il y a
+/// moins de `DUREE_LOUPE_MOLETTE` tant que le pointeur ne s'éloigne pas.
+pub fn sujet_de_la_loupe(contexte: &Context, trace: &Trace) -> Option<SujetLoupe> {
     if let Some(r) = reglage_en_cours(contexte).filter(|r| r.photo == trace.photo) {
-        return Some((r.curseur, r.molette.is_some()));
+        return Some(SujetLoupe::Curseur {
+            curseur: r.curseur,
+            molette: r.molette.is_some(),
+        });
+    }
+    if let Some(p) =
+        pivot_en_cours(contexte).filter(|p| p.photo == trace.photo && p.x_depart.is_some())
+    {
+        return Some(SujetLoupe::Droite { h: p.h });
     }
     let (pointeur, maintenant) = contexte.input(|i| (i.pointer.latest_pos(), i.time));
     let engagement = engagement_valide(contexte, &trace.photo, pointeur)?;
@@ -329,7 +373,10 @@ pub fn curseur_a_la_loupe(contexte: &Context, trace: &Trace) -> Option<(Curseur,
         return None;
     }
     contexte.request_repaint_after(std::time::Duration::from_secs_f64(reste));
-    Some((engagement.curseur, true))
+    Some(SujetLoupe::Curseur {
+        curseur: engagement.curseur,
+        molette: true,
+    })
 }
 
 fn id_reglage() -> Id {
@@ -342,6 +389,30 @@ fn reglage_en_cours(contexte: &Context) -> Option<Reglage> {
 
 fn garder_reglage(contexte: &Context, reglage: Option<Reglage>) {
     contexte.data_mut(|d| d.insert_temp(id_reglage(), reglage));
+}
+
+/// Pivot de la droite en cours, gardé entre deux images.
+#[derive(Clone, Debug, PartialEq)]
+struct Pivot {
+    photo: String,
+    /// Inclinaison de la droite à l'appui (degrés).
+    axe_depart: f64,
+    /// Abscisse du pointeur au début du glisser ; `None` tant qu'il n'a pas commencé (simple appui).
+    x_depart: Option<f32>,
+    /// Longueur (m) du point saisi : la loupe le montre.
+    h: f64,
+}
+
+fn id_pivot() -> Id {
+    Id::unique("pivot_hauteur")
+}
+
+fn pivot_en_cours(contexte: &Context) -> Option<Pivot> {
+    contexte.data(|d| d.get_temp::<Option<Pivot>>(id_pivot()))?
+}
+
+fn garder_pivot(contexte: &Context, pivot: Option<Pivot>) {
+    contexte.data_mut(|d| d.insert_temp(id_pivot(), pivot));
 }
 
 /// Hauteurs à dessiner : celles du réglage en cours sur cette photo, sinon celles au repos.
@@ -391,6 +462,7 @@ pub fn saisir(
     let mut reglage = reglage_en_cours(contexte);
     let Some(trace) = trace else {
         garder_reglage(contexte, None);
+        garder_pivot(contexte, None);
         return false;
     };
     // Un réglage commencé sur une autre photo est abandonné.
@@ -466,11 +538,75 @@ pub fn saisir(
             contexte.request_repaint_after(std::time::Duration::from_secs_f64(attente));
         }
     }
+    let corps = pointeur
+        .filter(|_| sur_la_photo && survole.is_none() && reglage.is_none())
+        .and_then(|p| trace.corps_a(p));
+    let mut pivot = pivot_en_cours(contexte).filter(|p| p.photo == trace.photo);
+    if reglage.is_none() {
+        occupe |= pivoter_la_droite(ui, trace, calage, mesures, &mut pivot, corps);
+    }
     if survole.is_some() || reglage.is_some() {
         contexte.set_cursor_icon(CursorIcon::Grab);
+    } else if corps.is_some() || pivot.is_some() {
+        contexte.set_cursor_icon(CursorIcon::ResizeHorizontal);
     }
     garder_reglage(contexte, reglage);
+    garder_pivot(contexte, pivot);
     occupe
+}
+
+/// Pivot de la droite par son corps : appui, glisser horizontal démultiplié (`DEGRES_PAR_POINT`), relâchement ; double
+/// clic pour la remettre à la verticale. `corps` : longueur du point de la droite sous le pointeur. Vrai du début à la fin du geste,
+/// image du relâchement comprise : la visionneuse ne tourne ni ne vise alors.
+fn pivoter_la_droite(
+    ui: &Ui,
+    trace: &Trace,
+    calage: &Calage,
+    mesures: &mut Mesures,
+    pivot: &mut Option<Pivot>,
+    corps: Option<f64>,
+) -> bool {
+    let (pointeur, appui, maintenu, glisse, double_clic) = ui.input(|i| {
+        (
+            i.pointer.latest_pos(),
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.pointer.is_decidedly_dragging(),
+            i.pointer.button_double_clicked(PointerButton::Primary),
+        )
+    });
+    if pivot.is_none()
+        && appui
+        && let Some(h) = corps
+    {
+        *pivot = Some(Pivot {
+            photo: trace.photo.clone(),
+            axe_depart: trace.axe,
+            x_depart: None,
+            h,
+        });
+    }
+    let Some(p) = pivot.as_mut() else {
+        return false;
+    };
+    if glisse && let Some(point) = pointeur {
+        let nouveau_geste = p.x_depart.is_none();
+        let glissement = f64::from(point.x - *p.x_depart.get_or_insert(point.x));
+        // Sous le pied, la partie saisie part de l'autre côté : elle suit quand même la main.
+        let sens = if p.h < 0.0 { -1.0 } else { 1.0 };
+        let axe = p.axe_depart + sens * glissement * DEGRES_PAR_POINT;
+        mesures.incliner_droite(calage, &trace.photo, axe, nouveau_geste);
+        ui.ctx().request_repaint();
+    }
+    if !maintenu {
+        let commence = p.x_depart.is_some();
+        *pivot = None;
+        if double_clic && !commence && est_inclinee(trace.axe) {
+            mesures.incliner_droite(calage, &trace.photo, 0.0, true);
+            ui.ctx().request_repaint();
+        }
+    }
+    true
 }
 
 fn nouveau_reglage(trace: &Trace, curseur: Curseur, molette: Option<f64>) -> Reglage {
@@ -516,7 +652,16 @@ pub fn dessiner_droite(painter: &Painter, contexte: &Context, trace: &Trace, mas
     let pointeur = contexte.input(|i| i.pointer.latest_pos());
     let survol = pointeur.and_then(|p| trace.curseur_a(p, hauteurs));
     let reglage = reglage_en_cours(contexte).filter(|r| r.photo == trace.photo);
-    trace_de_la_droite(painter, &trace.points);
+    let pivote = pivot_en_cours(contexte).is_some_and(|p| p.photo == trace.photo);
+    let sur_le_corps = survol.is_none()
+        && reglage.is_none()
+        && pointeur.is_some_and(|p| trace.corps_a(p).is_some());
+    let epaisseur = if pivote || sur_le_corps {
+        EPAISSEUR_DROITE_SURVOL
+    } else {
+        EPAISSEUR_DROITE
+    };
+    trace_de_la_droite(painter, &trace.points, epaisseur);
     for curseur in [Curseur::Pied, Curseur::Sommet] {
         let attenue = curseur == Curseur::Sommet && !trace.sommet_pose() && reglage.is_none();
         let actif =
@@ -529,19 +674,19 @@ pub fn dessiner_droite(painter: &Painter, contexte: &Context, trace: &Trace, mas
     }
 }
 
-fn trace_de_la_droite(painter: &Painter, points: &[Option<Pos2>]) {
+fn trace_de_la_droite(painter: &Painter, points: &[Option<Pos2>], epaisseur: f32) {
     for morceau in morceaux_visibles(points.iter().copied()) {
-        tracer_morceau(painter, morceau);
+        tracer_morceau(painter, morceau, epaisseur);
     }
 }
 
 /// Un morceau de la droite verte, avec son ombre.
-pub(crate) fn tracer_morceau(painter: &Painter, morceau: Vec<Pos2>) {
+pub(crate) fn tracer_morceau(painter: &Painter, morceau: Vec<Pos2>, epaisseur: f32) {
     painter.add(Shape::line(
         morceau.clone(),
-        Stroke::new(EPAISSEUR_DROITE + 2.0, Color32::from_black_alpha(110)),
+        Stroke::new(epaisseur + 2.0, Color32::from_black_alpha(110)),
     ));
-    painter.add(Shape::line(morceau, Stroke::new(EPAISSEUR_DROITE, VERT)));
+    painter.add(Shape::line(morceau, Stroke::new(epaisseur, VERT)));
 }
 
 /// Suites de points consécutifs visibles.
@@ -644,7 +789,7 @@ pub fn dessiner_fixe(
     let points: Vec<Option<Pos2>> = (0..=pas)
         .map(|i| direction((i as f64 * DROITE_PAS).min(hauteur)))
         .collect();
-    trace_de_la_droite(painter, &points);
+    trace_de_la_droite(painter, &points, EPAISSEUR_DROITE);
     for (h, vers) in [(0.0, DROITE_PAS), (hauteur, hauteur - DROITE_PAS)] {
         if let (Some(c), Some(v)) = (direction(h), direction(vers)) {
             let sens = v - c;
@@ -718,9 +863,13 @@ mod tests {
     use coeur::hauteur::Direction;
     use eframe::egui::{Modifiers, MouseWheelSource, PointerButton, RawInput, TouchPhase, pos2};
 
+    use coeur::repere::{PointLocal, vers_geographique, vers_local};
+    use geo::geodesie::LonLat;
+    use services::panoramax::Photo;
+
     use super::*;
     use crate::mesure_hauteur::Mesures;
-    use crate::photo::essais::photo_pour_essai;
+    use crate::photo::essais::{fiche_a_360, photo_pour_essai};
 
     const ZONE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 450.0));
 
@@ -745,7 +894,12 @@ mod tests {
                 elevation: -11.0,
             },
             distance: 10.0,
+            axe: 0.0,
         }
+    }
+
+    fn sujet(curseur: Curseur, molette: bool) -> SujetLoupe {
+        SujetLoupe::Curseur { curseur, molette }
     }
 
     /// Mesures où la photo « a » porte une visée et une verticale (sans passer par la triangulation).
@@ -758,6 +912,7 @@ mod tests {
             points: points_de_la_droite(&cadre, &calage, &v),
             sommet: (sommet.unwrap_or(2.0), sommet.is_some()),
             metres_par_cran: metres_par_pixel_hd(&calage, &v, 5760.0),
+            axe: v.axe,
         };
         (trace, Mesures::default())
     }
@@ -1062,7 +1217,7 @@ mod tests {
         let contexte = Context::default();
         let depart = trace.position_a(3.0).unwrap();
         let arrivee = trace.position_a(5.0).unwrap();
-        assert_eq!(curseur_a_la_loupe(&contexte, &trace), None);
+        assert_eq!(sujet_de_la_loupe(&contexte, &trace), None);
         une_image(
             &contexte,
             &trace,
@@ -1071,8 +1226,8 @@ mod tests {
             0.0,
         );
         assert_eq!(
-            curseur_a_la_loupe(&contexte, &trace),
-            Some((Curseur::Sommet, false))
+            sujet_de_la_loupe(&contexte, &trace),
+            Some(sujet(Curseur::Sommet, false))
         );
         une_image(
             &contexte,
@@ -1082,8 +1237,8 @@ mod tests {
             0.1,
         );
         assert_eq!(
-            curseur_a_la_loupe(&contexte, &trace),
-            Some((Curseur::Sommet, false))
+            sujet_de_la_loupe(&contexte, &trace),
+            Some(sujet(Curseur::Sommet, false))
         );
         une_image(
             &contexte,
@@ -1092,7 +1247,7 @@ mod tests {
             evenement_pointeur(arrivee, Some(false)),
             0.2,
         );
-        assert_eq!(curseur_a_la_loupe(&contexte, &trace), None);
+        assert_eq!(sujet_de_la_loupe(&contexte, &trace), None);
     }
 
     #[test]
@@ -1102,8 +1257,8 @@ mod tests {
         let sur = trace.position_a(3.0).unwrap();
         une_image(&contexte, &trace, &mut mesures, un_cran(sur), 0.0);
         assert_eq!(
-            curseur_a_la_loupe(&contexte, &trace),
-            Some((Curseur::Sommet, true))
+            sujet_de_la_loupe(&contexte, &trace),
+            Some(sujet(Curseur::Sommet, true))
         );
         // Le réglage est enregistré à 300 ms ; la loupe reste, immobile (molette).
         une_image(
@@ -1115,8 +1270,8 @@ mod tests {
         );
         assert!(reglage_en_cours(&contexte).is_none());
         assert_eq!(
-            curseur_a_la_loupe(&contexte, &trace),
-            Some((Curseur::Sommet, true))
+            sujet_de_la_loupe(&contexte, &trace),
+            Some(sujet(Curseur::Sommet, true))
         );
         une_image(
             &contexte,
@@ -1125,7 +1280,7 @@ mod tests {
             evenement_pointeur(sur, None),
             1.4,
         );
-        assert!(curseur_a_la_loupe(&contexte, &trace).is_some());
+        assert!(sujet_de_la_loupe(&contexte, &trace).is_some());
         une_image(
             &contexte,
             &trace,
@@ -1133,10 +1288,10 @@ mod tests {
             evenement_pointeur(sur, None),
             1.6,
         );
-        assert_eq!(curseur_a_la_loupe(&contexte, &trace), None);
+        assert_eq!(sujet_de_la_loupe(&contexte, &trace), None);
         // Un nouveau cran la rouvre ; le pointeur qui s'éloigne la ferme aussitôt.
         une_image(&contexte, &trace, &mut mesures, un_cran(sur), 2.0);
-        assert!(curseur_a_la_loupe(&contexte, &trace).is_some());
+        assert!(sujet_de_la_loupe(&contexte, &trace).is_some());
         une_image(
             &contexte,
             &trace,
@@ -1144,7 +1299,7 @@ mod tests {
             evenement_pointeur(pos2(40.0, 40.0), None),
             2.7,
         );
-        assert_eq!(curseur_a_la_loupe(&contexte, &trace), None);
+        assert_eq!(sujet_de_la_loupe(&contexte, &trace), None);
     }
 
     /// Curseur caché par le panneau ou la carte : ni l'appui ni la molette ne le prennent.
@@ -1166,6 +1321,261 @@ mod tests {
             sortie.textures_delta.clear();
         }
         assert!(reglage_en_cours(&contexte).is_none());
+    }
+
+    // -- Pivot de la droite ----------------------------------------------------------------------------------
+
+    const ORIGINE: LonLat = LonLat {
+        lon: 5.0415,
+        lat: 47.322,
+    };
+    /// Pied de l'objet, en (est, nord) de l'origine ; les photos visent à 2 m de hauteur de caméra.
+    const PIED: (f64, f64) = (0.0, 15.0);
+    /// Longueur (m) du point saisi.
+    const SAISI: f64 = 8.0;
+
+    fn photo(id: &str, est: f64, nord: f64) -> Photo {
+        Photo {
+            id: id.to_owned(),
+            position: vers_geographique(PointLocal { est, nord }, ORIGINE),
+            ..fiche_a_360(Some(0.0))
+        }
+    }
+
+    fn viser_le_pied(depuis: &Photo) -> Direction {
+        let local = vers_local(
+            vers_geographique(
+                PointLocal {
+                    est: PIED.0,
+                    nord: PIED.1,
+                },
+                ORIGINE,
+            ),
+            depuis.position,
+        );
+        Direction {
+            cap: local.est.atan2(local.nord).to_degrees().rem_euclid(360.0),
+            elevation: (-2.0_f64).atan2(local.est.hypot(local.nord)).to_degrees(),
+        }
+    }
+
+    /// Mesure de deux photos visant le même pied, avec droite sur « a » ; sa trace se refait à chaque image.
+    struct Essai {
+        mesures: Mesures,
+        preparations: Preparations,
+    }
+
+    impl Essai {
+        fn nouveau() -> Self {
+            let (a, b) = (photo("a", 0.0, 0.0), photo("b", 10.0, 3.0));
+            let mut essai = Self {
+                mesures: Mesures::default(),
+                preparations: Preparations::default(),
+            };
+            essai.mesures.poser_visee(&a, viser_le_pied(&a));
+            essai.mesures.poser_visee(&b, viser_le_pied(&b));
+            essai.mesures.actualiser(&essai.preparations);
+            essai
+        }
+
+        fn trace(&self) -> Trace {
+            let mesure = self.mesures.courante().expect("mesure");
+            Trace::nouvelle(&cadre(), self.preparations.calage(), mesure, "a", 5760.0)
+                .expect("droite sur la photo « a »")
+        }
+
+        fn axe(&self) -> f64 {
+            self.mesures.courante().unwrap().visee("a").unwrap().axe
+        }
+
+        /// Une image de `saisir` sur la trace actuelle, puis le recalcul qui suit les gestes.
+        fn image(&mut self, contexte: &Context, evenements: Vec<Event>, temps: f64) -> bool {
+            let trace = self.trace();
+            let pris = une_image(contexte, &trace, &mut self.mesures, evenements, temps);
+            self.mesures.actualiser(&self.preparations);
+            pris
+        }
+    }
+
+    /// Glisse la droite saisie à la longueur `h` de `points` vers la droite ; l'appui est à 5 points de la droite.
+    /// Le glisser se mesure depuis la première image où il est reconnu.
+    fn glisser_la_droite(essai: &mut Essai, contexte: &Context, h: f64, points: f32) {
+        let depart = essai.trace().position_a(h).expect("visible") + vec2(5.0, 0.0);
+        let reconnu = depart + vec2(10.0_f32.copysign(points), 0.0);
+        let arrivee = reconnu + vec2(points, 0.0);
+        assert!(essai.image(contexte, evenement_pointeur(depart, Some(true)), 0.0));
+        assert!(essai.image(contexte, evenement_pointeur(reconnu, None), 0.1));
+        assert_eq!(
+            essai.axe(),
+            0.0,
+            "la droite ne saute pas au début du glisser"
+        );
+        assert!(essai.image(contexte, evenement_pointeur(arrivee, None), 0.2));
+    }
+
+    #[test]
+    fn le_glisser_incline_la_droite_doucement_et_se_defait_d_un_coup() {
+        let mut essai = Essai::nouveau();
+        let contexte = Context::default();
+        glisser_la_droite(&mut essai, &contexte, SAISI, 100.0);
+        assert!((essai.axe() - 1.0).abs() < 1e-6, "{}", essai.axe());
+        // La loupe montre le point saisi pendant le pivot, plus après le relâchement.
+        let sujet = sujet_de_la_loupe(&contexte, &essai.trace());
+        assert!(
+            matches!(sujet, Some(SujetLoupe::Droite { h }) if (h - SAISI).abs() < 0.2),
+            "{sujet:?}"
+        );
+        assert!(essai.image(
+            &contexte,
+            evenement_pointeur(pos2(400.0, 200.0), Some(false)),
+            0.3
+        ));
+        assert!(pivot_en_cours(&contexte).is_none());
+        assert_eq!(sujet_de_la_loupe(&contexte, &essai.trace()), None);
+        // Un seul Ctrl+Z défait tout le glisser, et rien d'autre.
+        essai.mesures.annuler();
+        essai.mesures.actualiser(&essai.preparations);
+        assert_eq!(essai.axe(), 0.0);
+        assert_eq!(essai.mesures.courante().unwrap().saisie.visees.len(), 2);
+        // Le geste suivant ne reste pas pris : un appui ailleurs rend le pointeur à la visionneuse.
+        assert!(!essai.image(
+            &contexte,
+            evenement_pointeur(pos2(50.0, 50.0), Some(true)),
+            0.4
+        ));
+    }
+
+    #[test]
+    fn la_douceur_du_glisser_ne_depend_pas_de_l_endroit_saisi() {
+        for (h, points, attendu) in [
+            (0.8, 100.0, 1.0),
+            (4.0, 100.0, 1.0),
+            (SAISI, 100.0, 1.0),
+            (SAISI, -50.0, -0.5),
+            // Sous le pied, la partie saisie suit la main : le haut part de l'autre côté.
+            (-1.0, 100.0, -1.0),
+        ] {
+            let mut essai = Essai::nouveau();
+            glisser_la_droite(&mut essai, &Context::default(), h, points);
+            assert!(
+                (essai.axe() - attendu).abs() < 1e-6,
+                "saisie à {h} m : {}",
+                essai.axe()
+            );
+        }
+    }
+
+    #[test]
+    fn un_clic_simple_sur_la_droite_est_sans_effet_mais_prend_le_pointeur() {
+        let mut essai = Essai::nouveau();
+        let contexte = Context::default();
+        let avant = essai.mesures.courante().unwrap().saisie.clone();
+        let sur = essai.trace().position_a(SAISI).unwrap();
+        assert!(essai.image(&contexte, evenement_pointeur(sur, Some(true)), 0.0));
+        // Le relâchement du clic ne pose pas non plus de visée.
+        assert!(essai.image(&contexte, evenement_pointeur(sur, Some(false)), 0.05));
+        assert_eq!(essai.mesures.courante().unwrap().saisie, avant);
+        essai.mesures.annuler();
+        assert_eq!(essai.mesures.courante().unwrap().saisie.visees.len(), 1);
+    }
+
+    #[test]
+    fn un_double_clic_sur_la_droite_la_remet_a_la_verticale() {
+        let mut essai = Essai::nouveau();
+        let contexte = Context::default();
+        essai
+            .mesures
+            .incliner_droite(essai.preparations.calage(), "a", 12.0, true);
+        essai.mesures.actualiser(&essai.preparations);
+        let sur = essai.trace().position_a(SAISI).unwrap();
+        for (appuye, temps) in [(true, 0.0), (false, 0.05), (true, 0.1), (false, 0.15)] {
+            assert!(essai.image(&contexte, evenement_pointeur(sur, Some(appuye)), temps));
+        }
+        assert_eq!(essai.axe(), 0.0);
+        // Sur une droite déjà verticale, le double clic ne mémorise rien : Ctrl+Z défait la remise à la verticale.
+        let droite = essai.trace().position_a(SAISI).unwrap();
+        for (appuye, temps) in [(true, 1.0), (false, 1.05), (true, 1.1), (false, 1.15)] {
+            essai.image(&contexte, evenement_pointeur(droite, Some(appuye)), temps);
+        }
+        essai.mesures.annuler();
+        essai.mesures.actualiser(&essai.preparations);
+        assert_eq!(essai.axe(), 12.0);
+    }
+
+    #[test]
+    fn le_curseur_est_prioritaire_sur_le_corps_de_la_droite() {
+        let mut essai = Essai::nouveau();
+        let contexte = Context::default();
+        essai
+            .mesures
+            .poser_sommet(essai.preparations.calage(), "a", 3.0);
+        essai.mesures.actualiser(&essai.preparations);
+        let sur_le_curseur = essai.trace().position_a(3.0).unwrap();
+        assert!(essai.image(
+            &contexte,
+            evenement_pointeur(sur_le_curseur, Some(true)),
+            0.0
+        ));
+        assert!(reglage_en_cours(&contexte).is_some());
+        assert!(pivot_en_cours(&contexte).is_none());
+    }
+
+    #[test]
+    fn le_corps_de_la_droite_se_saisit_a_8_px() {
+        let essai = Essai::nouveau();
+        let trace = essai.trace();
+        let haut = trace.position_a(SAISI).unwrap();
+        assert!(trace.corps_a(haut).is_some_and(|h| (h - SAISI).abs() < 0.1));
+        assert!(trace.corps_a(haut + vec2(7.0, 0.0)).is_some());
+        assert!(trace.corps_a(haut + vec2(12.0, 0.0)).is_none());
+    }
+
+    #[test]
+    fn la_droite_ne_se_saisit_pas_hors_de_la_photo_et_la_molette_reste_au_zoom() {
+        let mut essai = Essai::nouveau();
+        let contexte = Context::default();
+        let haut = essai.trace().position_a(SAISI).unwrap();
+        let trace = essai.trace();
+        let entree = RawInput {
+            events: evenement_pointeur(haut, Some(true)),
+            screen_rect: Some(ZONE),
+            ..RawInput::default()
+        };
+        let mut sortie = contexte.run_ui(entree, |ui| {
+            let calage = Calage::default();
+            assert!(!saisir(
+                ui,
+                Some(&trace),
+                false,
+                &mut essai.mesures,
+                &calage
+            ));
+        });
+        sortie.textures_delta.clear();
+        assert!(pivot_en_cours(&contexte).is_none());
+        // La molette sur la droite, hors des curseurs : au zoom de la visionneuse.
+        assert!(!essai.image(&contexte, un_cran(haut), 1.0));
+        assert!(reglage_en_cours(&contexte).is_none());
+    }
+
+    #[test]
+    fn le_pivot_est_abandonne_quand_la_trace_disparait() {
+        let mut essai = Essai::nouveau();
+        let contexte = Context::default();
+        let haut = essai.trace().position_a(SAISI).unwrap();
+        essai.image(&contexte, evenement_pointeur(haut, Some(true)), 0.0);
+        assert!(pivot_en_cours(&contexte).is_some());
+        let mut sortie = contexte.run_ui(RawInput::default(), |ui| {
+            assert!(!saisir(
+                ui,
+                None,
+                true,
+                &mut essai.mesures,
+                &Calage::default()
+            ));
+        });
+        sortie.textures_delta.clear();
+        assert!(pivot_en_cours(&contexte).is_none());
     }
 
     #[test]

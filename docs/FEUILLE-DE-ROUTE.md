@@ -103,11 +103,16 @@ rendu de la photo (`Cible::Loupe`, uniforme à part, disque découpé par le sha
 plafonné à 1,5 pixel physique par pixel natif de la photo HD, placée à côté du curseur (côté gardé pendant le geste,
 immobile à la molette), visible pendant le glisser et, à la molette, jusqu'à 1,5 s après le dernier cran.
 
+Fait (17/12/2026) : droite verte inclinable, à la place du redressement de l'image du site (décision de l'auteur : c'est
+l'écart entre les deux curseurs qui compte, pas la verticalité). La droite pivote autour du pied de mesure, pour une
+photo et une mesure ; le résultat est la longueur entre les deux curseurs le long de la droite. Ni le calage, ni la
+triangulation, ni la distance ne changent. Limite : l'objet est supposé pencher de côté, dans le plan vertical du pied
+face à la photo ; une inclinaison vers la photo ou en arrière ne se voit pas. Essayée par l'auteur sous Linux.
+
 Reste, dans l'ordre :
 
-1. redressement de l'image à la main (droite verte) ;
-2. plusieurs sommets sur le même pied (bas et haut d'un panneau) ;
-3. incertitude : mesurer sur de vraies séquences l'erreur GPS entre photos voisines. Le calcul du site, gardé pour
+1. plusieurs sommets sur le même pied (bas et haut d'un panneau) ;
+2. incertitude : mesurer sur de vraies séquences l'erreur GPS entre photos voisines. Le calcul du site, gardé pour
    l'instant, la suppose indépendante d'une photo à l'autre et paraît annoncer trop large. Décision de l'auteur ensuite.
 
 Gestes de la hauteur, décidés avec l'auteur (17/12/2026) :
@@ -116,6 +121,10 @@ Gestes de la hauteur, décidés avec l'auteur (17/12/2026) :
   autre photo à tout moment.
 - Curseur du pied comme sur le site : il règle le départ de la hauteur sur une photo, sans changer ni la visée, ni le
   point triangulé, ni la distance.
+- Droite verte : on la saisit par son corps (hors curseurs) et on la glisse pour la pivoter autour du pied, de 0,01° par
+  point de déplacement horizontal où qu'on la saisisse (précision voulue par l'auteur) ; la loupe montre le point saisi.
+  Double clic sur la droite ou bouton « Droite verticale » : retour à la verticale. La molette sur la droite zoome
+  toujours.
 - Flèches dans l'image masquées pendant la mesure : elles sont sur la chaussée, là où l'on vise.
 
 Découpage du calage et de la précision (17/12/2026) :

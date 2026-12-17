@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Loupe ronde pendant le réglage d'un curseur de hauteur (glisser ou molette), comme `src/loupe.js` du site.
+//! Loupe ronde pendant le réglage d'un curseur de hauteur (glisser ou molette), comme `src/loupe.js` du site, et
+//! pendant le pivot de la droite (centrée alors sur le point saisi, sans trait de curseur).
 //!
 //! La loupe est un second `Cadre` : une `Vue` centrée sur la direction du curseur, de petit champ, dans un carré de
 //! 180 points dont la carte graphique ne dessine que le disque (`Cible::Loupe`). La droite verte et le trait du
@@ -15,12 +16,14 @@ use coeur::hauteur::Direction;
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{Align2, Color32, Context, FontId, Id, Painter, Pos2, Rect, Stroke, Ui, vec2};
 use eframe::egui_wgpu::Callback;
+use interface::theme::nombre;
 
 use crate::dessin_hauteur::{
-    Cadre, Curseur, EPAISSEUR_CURSEUR_SURVOL, Hauteurs, RAYON_POINT, ROUGE, Trace,
-    curseur_a_la_loupe, hauteurs_affichees, largeur_hd, tracer_morceau, valeur_affichee,
+    Cadre, Curseur, EPAISSEUR_CURSEUR_SURVOL, EPAISSEUR_DROITE, Hauteurs, RAYON_POINT, ROUGE,
+    SujetLoupe, Trace, hauteurs_affichees, largeur_hd, sujet_de_la_loupe, tracer_morceau,
+    valeur_affichee,
 };
-use crate::mesure_hauteur::{Mesures, direction_brute_a};
+use crate::mesure_hauteur::{Mesures, direction_brute_a, est_inclinee};
 use crate::photo::PhotoOuverte;
 use crate::rendu_photo::{Cible, Parametres, RappelPhoto};
 
@@ -60,11 +63,13 @@ fn id_memoire() -> Id {
 /// Loupe à dessiner pendant cette image.
 pub struct Loupe {
     disque: Rect,
-    curseur: Curseur,
+    sujet: SujetLoupe,
+    /// Longueur (m) du point visé, sur la droite.
+    h: f64,
 }
 
 impl Loupe {
-    /// Loupe du curseur en cours de réglage, si la zone est assez grande et que le curseur est à l'écran.
+    /// Loupe du curseur en cours de réglage ou de la droite en pivot, si la zone est assez grande et que le curseur est à l'écran.
     pub fn nouvelle(contexte: &Context, cadre: &Cadre, trace: &Trace) -> Option<Self> {
         let loupe = Self::placee(contexte, cadre, trace);
         if loupe.is_none() {
@@ -74,8 +79,13 @@ impl Loupe {
     }
 
     fn placee(contexte: &Context, cadre: &Cadre, trace: &Trace) -> Option<Self> {
-        let (curseur, molette) = curseur_a_la_loupe(contexte, trace)?;
-        let h = hauteurs_affichees(contexte, trace).de(curseur);
+        let sujet = sujet_de_la_loupe(contexte, trace)?;
+        let (h, molette) = match sujet {
+            SujetLoupe::Curseur { curseur, molette } => {
+                (hauteurs_affichees(contexte, trace).de(curseur), molette)
+            }
+            SujetLoupe::Droite { h } => (h, false),
+        };
         let visee = trace.position_a(h)?;
         let memoire = contexte
             .data(|d| d.get_temp::<Option<Memoire>>(id_memoire()))
@@ -92,7 +102,7 @@ impl Loupe {
                 disque
             }
         };
-        Some(Self { disque, curseur })
+        Some(Self { disque, sujet, h })
     }
 
     /// Zone occupée, légende comprise : l'étiquette de valeur de la visionneuse ne s'y dessine pas.
@@ -111,8 +121,7 @@ impl Loupe {
         calage: &Calage,
     ) {
         let contexte = ui.ctx();
-        let hauteurs = hauteurs_affichees(contexte, trace);
-        let h = hauteurs.de(self.curseur);
+        let h = self.h;
         let Some(vue) = vue_de_la_loupe(contexte, cadre, trace, h, photo, mesures, calage) else {
             return;
         };
@@ -148,13 +157,26 @@ impl Loupe {
         let centre = self.disque.center();
         let rayon = DIAMETRE / 2.0;
         for morceau in morceaux_du_disque(trace_loupe.points(), centre, rayon, VIDE_VISEE) {
-            tracer_morceau(&peintre, morceau);
+            tracer_morceau(&peintre, morceau, EPAISSEUR_DROITE);
         }
-        if let Some(bouts) = trace_loupe.trait_de_longueur(h, LONGUEUR_TRAIT) {
-            trait_avec_vide(&peintre, bouts);
-        }
+        let texte = match self.sujet {
+            SujetLoupe::Curseur { curseur, .. } => {
+                if let Some(bouts) = trace_loupe.trait_de_longueur(h, LONGUEUR_TRAIT) {
+                    trait_avec_vide(&peintre, bouts);
+                }
+                legende(
+                    hauteurs_affichees(contexte, trace),
+                    trace.sommet_pose(),
+                    curseur,
+                )
+            }
+            SujetLoupe::Droite { .. } => {
+                peintre.circle_filled(centre, RAYON_POINT, Color32::WHITE);
+                Some(legende_inclinaison(trace.axe()))
+            }
+        };
         anneau(&peintre, centre, rayon);
-        if let Some(texte) = legende(hauteurs, trace.sommet_pose(), self.curseur) {
+        if let Some(texte) = texte {
             dessiner_legende(&peintre, self.disque, &texte);
         }
     }
@@ -358,6 +380,15 @@ fn legende(hauteurs: Hauteurs, sommet_pose: bool, curseur: Curseur) -> Option<St
     })
 }
 
+/// Texte sous le disque pendant le pivot : « inclinée de 3,2° à droite », « à gauche » ou « verticale ».
+fn legende_inclinaison(axe: f64) -> String {
+    if !est_inclinee(axe) {
+        return "verticale".to_owned();
+    }
+    let cote = if axe > 0.0 { "droite" } else { "gauche" };
+    format!("inclinée de {}° à {cote}", nombre(axe.abs(), 1))
+}
+
 fn dessiner_legende(peintre: &Painter, disque: Rect, texte: &str) {
     let police = FontId::proportional(13.0);
     let largeur = peintre
@@ -550,6 +581,14 @@ mod tests {
         assert_eq!(texte(true, Curseur::Pied), "pied 3,77 m");
         assert_eq!(texte(false, Curseur::Sommet), "sommet 3,77 m");
         assert_eq!(texte(false, Curseur::Pied), "pied +0,12 m");
+    }
+
+    #[test]
+    fn la_legende_du_pivot_dit_l_inclinaison_et_son_cote() {
+        assert_eq!(legende_inclinaison(3.2), "inclinée de 3,2° à droite");
+        assert_eq!(legende_inclinaison(-12.0), "inclinée de 12,0° à gauche");
+        assert_eq!(legende_inclinaison(0.0), "verticale");
+        assert_eq!(legende_inclinaison(-0.01), "verticale");
     }
 
     #[test]
