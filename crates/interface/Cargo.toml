@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Cédric COCHART
+# SPDX-License-Identifier: GPL-2.0-or-later
+[package]
+name = "interface"
+description = "Briques d'interface egui : thème, source de tuiles de carte, masque du territoire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+geo = { path = "../geo" }
+services = { path = "../services" }
+# Couleurs et taille de texte du bureau (KDE : kdeglobals ; Windows : couleur d'accent) pour le style de l'interface.
+native-theme = { version = "=0.8.1", default-features = false, features = ["kde", "windows"] }
+eframe = "=0.38.0"
+fs4 = "=1.1.1"
+walkers = "=0.68.0"
+# Téléchargement des tuiles (mêmes réglages TLS que walkers), sans tokio direct.
+reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "rustls", "system-proxy"] }

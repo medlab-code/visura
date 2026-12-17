@@ -1,0 +1,369 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Contours administratifs (ADMIN EXPRESS de l'IGN, par le service WFS de la Géoplateforme).
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use geo::geodesie::LonLat;
+use serde::Deserialize;
+
+use crate::cache::{AGE_MAXIMAL_CACHE, ecrire_si_place, lire_si_frais};
+use crate::{ClientWeb, URL_WFS};
+
+const COUCHE_DEPARTEMENT: &str = "ADMINEXPRESS-COG-CARTO-PE.LATEST:departement";
+const COUCHE_EPCI: &str = "ADMINEXPRESS-COG-CARTO-PE.LATEST:epci";
+const COUCHE_COMMUNE: &str = "ADMINEXPRESS-COG-CARTO-PE.LATEST:commune";
+const COUCHE_PR: &str = "BDTOPO_V3:point_de_repere";
+const PAUSES_ESSAIS: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(2)];
+
+/// Contours extérieurs de la Côte-d'Or (21) et de Dijon Métropole (SIREN 242100410).
+#[derive(Clone, Debug)]
+pub struct LimitesTerritoire {
+    pub cote_dor: Vec<Vec<LonLat>>,
+    pub dijon_metropole: Vec<Vec<LonLat>>,
+}
+
+/// Point de repère (PR) issu de `BDTOPO_V3:point_de_repere`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PointRepere {
+    pub position: LonLat,
+    pub numero: String,
+    pub route: String,
+}
+
+#[derive(Deserialize)]
+struct CollectionGeoJson {
+    features: Vec<FeatureGeoJson>,
+}
+
+#[derive(Deserialize)]
+struct FeatureGeoJson {
+    geometry: Option<GeometrieGeoJson>,
+    properties: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct GeometrieGeoJson {
+    #[serde(rename = "type")]
+    type_geom: String,
+    coordinates: serde_json::Value,
+}
+
+fn extraire_anneau(valeur: &serde_json::Value) -> Option<Vec<LonLat>> {
+    let tableau = valeur.as_array()?;
+    let mut points = Vec::with_capacity(tableau.len());
+    for coord in tableau {
+        let c = coord.as_array()?;
+        if c.len() < 2 {
+            return None;
+        }
+        let lon = c[0].as_f64()?;
+        let lat = c[1].as_f64()?;
+        if !lon.is_finite() || !lat.is_finite() {
+            return None;
+        }
+        points.push(LonLat { lon, lat });
+    }
+    if points.len() >= 2 && points.first() == points.last() {
+        points.pop();
+    }
+    (points.len() >= 3).then_some(points)
+}
+
+fn extraire_polygone(valeur: &serde_json::Value) -> Option<Vec<LonLat>> {
+    // Premier anneau : contour extérieur du polygone.
+    valeur.as_array()?.first().and_then(extraire_anneau)
+}
+
+/// Parse les anneaux extérieurs des polygones d'une réponse GeoJSON WFS.
+fn parser_anneaux_geojson(json: &str) -> Result<Vec<Vec<LonLat>>, String> {
+    let collection: CollectionGeoJson = serde_json::from_str(json)
+        .map_err(|erreur| format!("réponse ADMIN EXPRESS illisible : {erreur}"))?;
+
+    let mut anneaux = Vec::new();
+    for feature in collection.features {
+        let Some(geom) = feature.geometry else {
+            continue;
+        };
+        match geom.type_geom.as_str() {
+            "Polygon" => {
+                if let Some(anneau) = extraire_polygone(&geom.coordinates) {
+                    anneaux.push(anneau);
+                }
+            }
+            "MultiPolygon" => {
+                if let Some(polygones) = geom.coordinates.as_array() {
+                    for polygone in polygones {
+                        if let Some(anneau) = extraire_polygone(polygone) {
+                            anneaux.push(anneau);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(anneaux)
+}
+
+fn telecharger_wfs_avec_cache(
+    client: &ClientWeb,
+    dossier_cache: &str,
+    cle_cache: &str,
+    url: &str,
+) -> Result<String, String> {
+    if let Some(racine) = client.cache()
+        && let Some(json) = lire_si_frais(racine, dossier_cache, cle_cache, AGE_MAXIMAL_CACHE)
+    {
+        return Ok(json);
+    }
+
+    let mut derniere_erreur = String::new();
+    for essai in 0..=PAUSES_ESSAIS.len() {
+        if let Some(pause) = essai.checked_sub(1).map(|i| PAUSES_ESSAIS[i]) {
+            std::thread::sleep(pause);
+        }
+        match client.http().get(url).send() {
+            Ok(reponse) if reponse.status().is_success() => match reponse.text() {
+                Ok(texte) => {
+                    if let Some(racine) = client.cache() {
+                        ecrire_si_place(racine, dossier_cache, cle_cache, &texte);
+                    }
+                    return Ok(texte);
+                }
+                Err(err) => derniere_erreur = format!("lecture de la réponse WFS : {err}"),
+            },
+            Ok(reponse) => derniere_erreur = format!("statut HTTP {}", reponse.status()),
+            Err(err) => derniere_erreur = format!("requête WFS impossible : {err}"),
+        }
+    }
+
+    Err(format!(
+        "WFS IGN injoignable après {} essais : {derniere_erreur}",
+        PAUSES_ESSAIS.len() + 1
+    ))
+}
+
+fn charger_couche(
+    client: &ClientWeb,
+    cle_cache: &str,
+    couche: &str,
+    cql: &str,
+) -> Result<Vec<Vec<LonLat>>, String> {
+    let url = format!(
+        "{URL_WFS}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature\
+         &TYPENAMES={couche}&OUTPUTFORMAT=application/json\
+         &SRSNAME=EPSG:4326&CQL_FILTER={cql}"
+    );
+    let texte = telecharger_wfs_avec_cache(client, "admin", cle_cache, &url)?;
+    parser_anneaux_geojson(&texte)
+}
+
+/// Charge les contours de la Côte-d'Or (21) et de Dijon Métropole.
+pub fn charger_limites_cote_dor(client: &ClientWeb) -> Result<LimitesTerritoire, String> {
+    let cote_dor = charger_couche(
+        client,
+        "dep_21",
+        COUCHE_DEPARTEMENT,
+        "code_insee%3D%2721%27",
+    )?;
+    let dijon_metropole = charger_couche(
+        client,
+        "epci_242100410",
+        COUCHE_EPCI,
+        "code_siren%3D%27242100410%27",
+    )?;
+    Ok(LimitesTerritoire {
+        cote_dor,
+        dijon_metropole,
+    })
+}
+
+/// Charge les contours des communes de la Côte-d'Or (21).
+pub fn charger_communes_cote_dor(client: &ClientWeb) -> Result<Vec<Vec<LonLat>>, String> {
+    charger_couche(
+        client,
+        "communes_21",
+        COUCHE_COMMUNE,
+        "code_insee_du_departement%3D%2721%27",
+    )
+}
+
+/// Parse une table `code_insee -> nom` issue d'ADMIN EXPRESS.
+fn parser_noms_communes_geojson(json: &str) -> Result<HashMap<String, String>, String> {
+    let collection: CollectionGeoJson = serde_json::from_str(json)
+        .map_err(|erreur| format!("réponse communes illisible : {erreur}"))?;
+    let mut table = HashMap::new();
+    for feature in collection.features {
+        let Some(props) = feature.properties else {
+            continue;
+        };
+        let Some(code) = props.get("code_insee").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let nom = props
+            .get("nom_officiel")
+            .or_else(|| props.get("nom"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if !code.trim().is_empty() && !nom.is_empty() {
+            table.insert(code.trim().to_owned(), nom.to_owned());
+        }
+    }
+    Ok(table)
+}
+
+/// Charge la correspondance `code_insee -> nom` des communes de Côte-d'Or (21), mise en cache.
+pub fn charger_noms_communes_cote_dor(
+    client: &ClientWeb,
+) -> Result<HashMap<String, String>, String> {
+    let url = format!(
+        "{URL_WFS}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature\
+         &TYPENAMES={COUCHE_COMMUNE}&OUTPUTFORMAT=application/json\
+         &PROPERTYNAME=code_insee,nom_officiel\
+         &CQL_FILTER=code_insee_du_departement%3D%2721%27"
+    );
+    let texte = telecharger_wfs_avec_cache(client, "admin", "noms_communes_21", &url)?;
+    parser_noms_communes_geojson(&texte)
+}
+
+/// Parse les points de repère (`BDTOPO_V3:point_de_repere`) d'une réponse GeoJSON WFS.
+fn parser_pr_geojson(json: &str) -> Result<Vec<PointRepere>, String> {
+    let collection: CollectionGeoJson =
+        serde_json::from_str(json).map_err(|erreur| format!("réponse PR illisible : {erreur}"))?;
+
+    let mut resultat = Vec::new();
+    for feature in collection.features {
+        let Some(geom) = feature.geometry else {
+            continue;
+        };
+        if geom.type_geom != "Point" {
+            continue;
+        }
+        let Some(coords) = geom.coordinates.as_array() else {
+            continue;
+        };
+        let (Some(lon), Some(lat)) = (
+            coords.first().and_then(serde_json::Value::as_f64),
+            coords.get(1).and_then(serde_json::Value::as_f64),
+        ) else {
+            continue;
+        };
+        if !lon.is_finite() || !lat.is_finite() {
+            continue;
+        }
+        let props = feature.properties.unwrap_or_default();
+        let numero = props
+            .get("numero")
+            .and_then(|v| match v {
+                serde_json::Value::String(s) => Some(s.trim().to_owned()),
+                serde_json::Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let route = props
+            .get("route")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        if !numero.is_empty() {
+            resultat.push(PointRepere {
+                position: LonLat { lon, lat },
+                numero,
+                route,
+            });
+        }
+    }
+    Ok(resultat)
+}
+
+/// Charge les points de repère (PR) de la BD TOPO dans une emprise WGS 84.
+pub fn charger_pr_emprise(
+    client: &ClientWeb,
+    lat_min: f64,
+    lon_min: f64,
+    lat_max: f64,
+    lon_max: f64,
+) -> Result<Vec<PointRepere>, String> {
+    let cle = format!("pr_{lat_min:.2}_{lon_min:.2}_{lat_max:.2}_{lon_max:.2}");
+    let url = format!(
+        "{URL_WFS}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature\
+         &TYPENAMES={COUCHE_PR}&OUTPUTFORMAT=application/json\
+         &SRSNAME=EPSG:4326&COUNT=1000\
+         &BBOX={lat_min:.4},{lon_min:.4},{lat_max:.4},{lon_max:.4},urn:ogc:def:crs:EPSG::4326"
+    );
+    let texte = telecharger_wfs_avec_cache(client, "pr", &cle, &url)?;
+    parser_pr_geojson(&texte)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_polygones_admin_synthetiques() {
+        let json = r#"{
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {
+                        "type": "MultiPolygon",
+                        "coordinates": [
+                            [[[4.5, 47.0], [5.0, 47.0], [5.0, 47.5], [4.5, 47.5], [4.5, 47.0]]],
+                            [[[4.1, 47.1], [4.2, 47.1], [4.2, 47.2], [4.1, 47.1]]]
+                        ]
+                    }
+                }
+            ]
+        }"#;
+        let anneaux = parser_anneaux_geojson(json).expect("GeoJSON valide");
+        assert_eq!(anneaux.len(), 2);
+        assert_eq!(anneaux[0].len(), 4);
+        assert_eq!(anneaux[1].len(), 3);
+    }
+
+    #[test]
+    fn parse_pr_synthetiques() {
+        let json = r#"{
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": { "type": "Point", "coordinates": [5.04, 47.32] },
+                    "properties": { "route": "D974", "numero": "12" }
+                }
+            ]
+        }"#;
+        let prs = parser_pr_geojson(json).expect("GeoJSON valide");
+        assert_eq!(prs.len(), 1);
+        assert_eq!(prs[0].numero, "12");
+        assert_eq!(prs[0].route, "D974");
+    }
+
+    #[test]
+    fn parse_noms_communes_synthetiques() {
+        let json = r#"{
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": null,
+                    "properties": { "code_insee": "21231", "nom_officiel": "Dijon" }
+                },
+                {
+                    "type": "Feature",
+                    "geometry": null,
+                    "properties": { "code_insee": "21054", "nom_officiel": "Beaune" }
+                }
+            ]
+        }"#;
+        let table = parser_noms_communes_geojson(json).expect("GeoJSON valide");
+        assert_eq!(table.get("21231").map(String::as_str), Some("Dijon"));
+        assert_eq!(table.get("21054").map(String::as_str), Some("Beaune"));
+    }
+}

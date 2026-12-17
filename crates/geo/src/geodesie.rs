@@ -1,0 +1,152 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Conversions géodésiques WGS 84 (RGF93) ↔ Lambert 93 (EPSG:2154).
+//!
+//! Note : le géoïde (altitudes IGN69 par rapport à l'ellipsoïde WGS 84) n'intervient pas dans le
+//! calcul du dévers, qui repose sur des différences d'altitudes locales du MNT LiDAR HD (déjà en
+//! IGN69). Il sera ajouté au jalon 2 pour recaler les photos Panoramax.
+
+use crate::Point2;
+
+/// Coordonnées géographiques en degrés décimaux (WGS 84 / RGF93, EPSG:4326).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LonLat {
+    pub lon: f64,
+    pub lat: f64,
+}
+
+/// Emprise rectangulaire en degrés décimaux (WGS 84, EPSG:4326).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EmpriseWgs84 {
+    pub lon_min: f64,
+    pub lat_min: f64,
+    pub lon_max: f64,
+    pub lat_max: f64,
+}
+
+impl EmpriseWgs84 {
+    pub fn contient(self, p: LonLat) -> bool {
+        p.lon >= self.lon_min
+            && p.lon <= self.lon_max
+            && p.lat >= self.lat_min
+            && p.lat <= self.lat_max
+    }
+
+    pub fn intersecte(self, autre: Self) -> bool {
+        self.lon_min <= autre.lon_max
+            && self.lon_max >= autre.lon_min
+            && self.lat_min <= autre.lat_max
+            && self.lat_max >= autre.lat_min
+    }
+}
+
+/// Constantes officielles de la projection Lambert 93 (RGF93, EPSG:2154), IGN ALG0001–ALG0004.
+const LAMBERT93_N: f64 = 0.725_607_765_053_267;
+const LAMBERT93_C: f64 = 11_754_255.426_096;
+const LAMBERT93_XS: f64 = 700_000.0;
+const LAMBERT93_YS: f64 = 12_655_612.049_876;
+const LAMBERT93_E: f64 = 0.081_819_191_042_815_8;
+const LAMBERT93_LON0_DEG: f64 = 3.0;
+
+/// Projection directe WGS 84 / RGF93 (degrés) → Lambert 93 (mètres), IGN ALG0001–ALG0003.
+pub fn wgs84_vers_lambert93(p: LonLat) -> Point2 {
+    let phi = p.lat.to_radians();
+    let e_sin = LAMBERT93_E * phi.sin();
+    let lat_iso = (std::f64::consts::FRAC_PI_4 + 0.5 * phi).tan().ln()
+        + 0.5 * LAMBERT93_E * ((1.0 - e_sin) / (1.0 + e_sin)).ln();
+    let r = LAMBERT93_C * (-LAMBERT93_N * lat_iso).exp();
+    let gamma = LAMBERT93_N * (p.lon - LAMBERT93_LON0_DEG).to_radians();
+    Point2 {
+        x: LAMBERT93_XS + r * gamma.sin(),
+        y: LAMBERT93_YS - r * gamma.cos(),
+    }
+}
+
+/// Projection inverse Lambert 93 (mètres) → WGS 84 / RGF93 (degrés), IGN ALG0004.
+pub fn lambert93_vers_wgs84(p: Point2) -> LonLat {
+    let dx = p.x - LAMBERT93_XS;
+    let dy = p.y - LAMBERT93_YS;
+    let r = dx.hypot(dy);
+    let lon = LAMBERT93_LON0_DEG + (dx / -dy).atan().to_degrees() / LAMBERT93_N;
+    let lat_iso = -(r / LAMBERT93_C).ln() / LAMBERT93_N;
+
+    let mut lat = 2.0 * lat_iso.exp().atan() - std::f64::consts::FRAC_PI_2;
+    for _ in 0..20 {
+        let e_sin = LAMBERT93_E * lat.sin();
+        let suivante = 2.0
+            * (((1.0 + e_sin) / (1.0 - e_sin)).powf(0.5 * LAMBERT93_E) * lat_iso.exp()).atan()
+            - std::f64::consts::FRAC_PI_2;
+        if (suivante - lat).abs() < 1e-12 {
+            lat = suivante;
+            break;
+        }
+        lat = suivante;
+    }
+
+    LonLat {
+        lon,
+        lat: lat.to_degrees(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origine_lambert93() {
+        let p = wgs84_vers_lambert93(LonLat {
+            lon: 3.0,
+            lat: 46.5,
+        });
+        assert!((p.x - 700_000.0).abs() < 1e-3, "x = {}", p.x);
+        assert!((p.y - 6_600_000.0).abs() < 1e-3, "y = {}", p.y);
+    }
+
+    #[test]
+    fn aller_retour_france_metropolitaine() {
+        let villes = [
+            LonLat {
+                lon: 5.041_48,
+                lat: 47.322_05,
+            }, // Dijon
+            LonLat {
+                lon: 2.352_22,
+                lat: 48.856_61,
+            }, // Paris
+            LonLat {
+                lon: -4.486_08,
+                lat: 48.390_39,
+            }, // Brest
+            LonLat {
+                lon: 7.261_95,
+                lat: 43.710_17,
+            }, // Nice
+            LonLat {
+                lon: 7.752_11,
+                lat: 48.573_41,
+            }, // Strasbourg
+        ];
+
+        for orig in villes {
+            let l93 = wgs84_vers_lambert93(orig);
+            let retour = lambert93_vers_wgs84(l93);
+            assert!(
+                (retour.lon - orig.lon).abs() < 1e-9,
+                "lon: {} vs {}",
+                retour.lon,
+                orig.lon
+            );
+            assert!(
+                (retour.lat - orig.lat).abs() < 1e-9,
+                "lat: {} vs {}",
+                retour.lat,
+                orig.lat
+            );
+            let l93_2 = wgs84_vers_lambert93(retour);
+            assert!((l93_2.x - l93.x).abs() < 1e-6);
+            assert!((l93_2.y - l93.y).abs() < 1e-6);
+        }
+    }
+}

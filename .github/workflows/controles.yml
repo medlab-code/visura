@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 Cédric COCHART
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Contrôles
+
+# Lancée à la main (onglet Actions ou `gh workflow run controles.yml --ref dev`) et à chaque push sur main :
+# pas à chaque petit changement sur dev (décision de l'auteur du 13/12/2026).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  controles:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # Bibliothèques système de eframe (Wayland, X11, xkbcommon) ; le projet n'utilise pas GTK.
+      - name: Paquets système (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev
+      # Installe la toolchain épinglée par rust-toolchain.toml.
+      - name: Toolchain Rust
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --release

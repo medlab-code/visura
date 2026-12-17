@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Cédric COCHART
+# SPDX-License-Identifier: GPL-2.0-or-later
+[package]
+name = "geo"
+description = "Types et conversions géographiques (Lambert 93, WGS 84) et territoire de la Côte-d'Or"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true

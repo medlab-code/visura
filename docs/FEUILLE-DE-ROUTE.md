@@ -1,0 +1,119 @@
+<!-- SPDX-FileCopyrightText: 2026 Cédric COCHART -->
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+
+# Feuille de route
+
+Date : 17/12/2026. Statut de chaque étape : fait, en cours ou à faire.
+
+## Objet
+
+Visura est une application de bureau (Rust, egui) de mesure sur les photos Panoramax : hauteurs, largeurs, longueurs,
+surfaces, profils et hauteurs de chute. Elle porte en natif l'application web `web-measures`
+(`~/claude/web-measures`) et partage des crates avec Trajecta (`~/claude/trajecta`).
+
+Cibles : Linux et Windows.
+
+## Décisions de l'auteur
+
+- **Deux applications distinctes** : Visura pourra être largement diffusée, Trajecta non.
+- **Nom** : Visura. Avant une large diffusion, vérifier la base des marques de l'INPI. Homonymes connus : plusieurs
+  dépôts GitHub, dont une API italienne du cadastre (« visura » y désigne un extrait de registre).
+- **Territoire** : la Côte-d'Or dans un premier temps. En bordure, les données des départements limitrophes restent
+  chargées ; une photo prise hors du territoire est refusée avec un message clair.
+- **Dépôt** : privé au début ; passage en public à décider plus tard.
+- **Site `web-measures`** : gelé (corrections graves seulement) et laissé en ligne. Il sert hors Côte-d'Or, et son code
+  Python est la référence des calculs pendant le portage.
+- **Abandonné** : le fond OpenFreeMap. Les fonds de carte sont ceux de l'IGN.
+- **Reporté** : carte détachée, calage manuel sur l'orthophoto, import GeoPackage (SQLite est en C : compilation sous
+  Windows à vérifier avant).
+
+## Architecture
+
+```
+visura                                       trajecta (privé)
+  geo        coordonnées, territoire    ──▶    coeur    dynamique, dévers, signalisation
+  services   IGN, Panoramax, cache      ──▶    donnees  routes départementales, agglomérations
+  interface  thème, tuiles, masque      ──▶    appli
+  coeur      calculs de mesure (à créer)
+  appli      l'application (à créer)
+```
+
+- **Sens des dépendances** : Trajecta dépend de Visura, par une dépendance git à une version fixée, jamais l'inverse.
+  Trajecta ne reçoit une évolution commune que lorsque cette version change.
+- **Territoire** : un seul module, `geo::territoire`. L'élargissement partira de là ; pas de mécanisme
+  multi-départements avant d'en avoir besoin.
+- **Crates communes** : sans rien de propre à Trajecta (guides, signalisation, filtre des routes gérées par le
+  Département). Visura doit voir toutes les voies.
+- **`coeur`** : sans entrées-sorties ; part de `mesures-core` (`web-measures/rust`), qui contient déjà l'inclinaison
+  automatique, le décodage JPEG et la capture.
+
+## Ce qui change par rapport au web
+
+| Dans `web-measures` | Dans Visura |
+|---|---|
+| `App` hérite de `Session` (environ 3 300 lignes à elles deux) | Un état simple et des fonctions par mesure |
+| Rappels réseau dans les calculs (`py/core/host.py`) | L'interface charge les données, le cœur calcule ; une donnée absente vaut `None` |
+| JSON entre JavaScript et Python | Types Rust partagés |
+| Méthodes `take_*` à interroger | Chaque action renvoie son résultat |
+| Pyodide et trois sortes de Workers | Un seul utilitaire de tâche de fond (fil, canal, rafraîchissement) |
+| localStorage, IndexedDB et Cache API | Un fichier de réglages, un dossier de travail JSON et le cache disque |
+| Visionneuse Panoramax et WebGL | Deux shaders `wgpu` : photo 360° et vue du dessus |
+
+Garde-fous : pas de tokio, pas de système d'extensions, pas de trait sans deux usages réels, pas de calcul dans les
+fichiers d'interface.
+
+## Étapes
+
+Chaque étape donne une application utilisable ou un résultat vérifiable.
+
+### 0. Socle — en cours
+
+Créer le dépôt, y extraire de Trajecta `geo`, `services` et `interface`, puis brancher Trajecta dessus.
+*Contrôle* : autant de tests réussis qu'avant, comportement de Trajecta inchangé.
+
+`bdtopo` reste dans Trajecta pour l'instant : son filtre ne garde que les routes gérées par le Département. Ce qui
+est commun en sortira quand Visura en aura besoin (étape 5).
+
+### 1. Carte et photo — à faire
+
+Carte IGN, photos Panoramax, visionneuse 360°, navigation dans la séquence. Étape la plus risquée, donc la première.
+*Contrôle* : essai sous Linux et Windows, et sur un portable modeste (type Core i3, carte graphique intégrée).
+
+### 2. Première mesure complète — à faire
+
+Triangulation, sol, géoïde RAF20, calage, précision, puis hauteur avec annulation et résultats.
+*Contrôle* : mêmes résultats que Python.
+
+### 3. Enregistrement — à faire
+
+Dossier de travail, reprise des fichiers du site, exports GeoJSON et CSV, capture HD.
+
+### 4. Vue du dessus — à faire
+
+Shader, raccords, masquage du véhicule, longueurs, surfaces et largeur.
+
+### 5. Profils et ponts — à faire
+
+Hauteurs de chute, dévers, bords de route et nuage LiDAR HD (COPC).
+
+### 6. Relevé et fiches — à faire
+
+Relevé d'objets, couches importées, favoris et fiches PDF.
+
+### 7. Livraison — à faire
+
+Guide, version portable Windows et installation Linux. À étudier avant une large diffusion : installateur, signature
+du programme Windows, message « nouvelle version disponible ».
+
+## Équivalence des calculs
+
+Pour les étapes 2, 4 et 5, le code actuel (Python et JavaScript) produit des cas de référence, rejoués par
+`cargo test` avec une tolérance écrite pour chaque grandeur. Une tolérance n'est jamais élargie sans avoir compris
+l'écart. La méthode a déjà servi pour l'inclinaison et la capture (`web-measures/docs/COEUR-RUST.md`).
+
+## Risques
+
+- **Photos HD** : elles peuvent dépasser la taille maximale d'une texture ; garder l'affichage par tuiles.
+- **Vue du dessus** : partie la plus délicate (environ 4 100 lignes de JavaScript entre rendu et vision).
+- **Double maintenance** : un calcul en cours de portage ne doit plus évoluer côté Python.
+- **Intégration continue de Trajecta** : tant que Visura est privé, elle a besoin d'un jeton d'accès pour le lire.
