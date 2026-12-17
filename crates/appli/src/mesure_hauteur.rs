@@ -57,10 +57,15 @@ const HAUTEUR_CAMERA_DEFAUT: f64 = 1.9;
 /// Portée (m) du pied supposé au sol plat, pour orienter la vue seulement.
 const PORTEE_VUE_MIN: f64 = 2.0;
 const PORTEE_VUE_MAX: f64 = 60.0;
-/// Traces d'une visée dans les autres photos : nombre de points, de 1 à 100 m de la caméra, en progression géométrique.
+/// Traces d'une visée dans les autres photos : nombre de points, en progression géométrique, et distances à la caméra (m)
+/// quand celle du pied ne s'estime pas (visée au-dessus de l'horizon).
 const TRACE_POINTS: usize = 40;
 const TRACE_DISTANCE_MIN: f64 = 1.0;
 const TRACE_DISTANCE_MAX: f64 = 100.0;
+/// La trace va de la distance du pied au sol plat divisée par ce facteur à cette distance multipliée par lui : pour une
+/// caméra à 1,9 m, le pied peut être de 0,25 m au-dessus à 0,28 m au-dessous du sol sous la voiture ; au-delà, il est dans
+/// le prolongement du trait.
+const TRACE_MARGE: f64 = 1.15;
 /// Délai d'affichage d'une photo avant de lancer ses lectures : on ne prépare pas les photos qu'on ne fait que traverser.
 const ATTENTE_PREPARATION: Duration = Duration::from_millis(700);
 /// Un échec réseau est relancé par un nouvel appel : redessiner au bout de ce délai.
@@ -549,7 +554,7 @@ impl Mesures {
     // -- Dessin --------------------------------------------------------------------------------------------------
 
     /// Traces, vues de `fiche`, des visées de la mesure courante : directions brutes de `fiche` des points de chaque
-    /// visée de 1 à 100 m de sa caméra. Vide si `fiche` porte déjà une visée de la mesure (une croix suffit).
+    /// visée autour du pied estimé (`distances_de_la_trace`). Vide si `fiche` porte déjà une visée de la mesure (une croix suffit).
     pub fn traces_dans(&self, preparations: &Preparations, fiche: &Photo) -> Vec<Vec<Direction>> {
         let Some(mesure) = self.courante().filter(|m| m.visee(&fiche.id).is_none()) else {
             return Vec::new();
@@ -572,16 +577,13 @@ impl Mesures {
             },
         )
         .altitude;
-        let rapport = (TRACE_DISTANCE_MAX / TRACE_DISTANCE_MIN).ln() / (TRACE_POINTS - 1) as f64;
-        let distances: Vec<f64> = (0..TRACE_POINTS)
-            .map(|i| TRACE_DISTANCE_MIN * (rapport * i as f64).exp())
-            .collect();
         mesure
             .saisie
             .visees
             .iter()
             .map(|v| {
                 let visee = viser_depuis(&v.fiche, v.direction);
+                let distances = distances_de_la_trace(v, preparations);
                 trace_dans_photo(&visee, fiche.position, altitude, &distances)
                     .into_iter()
                     .map(|(cap, elevation)| {
@@ -704,17 +706,33 @@ fn hauteur_camera(preparations: &Preparations, photo: &Photo) -> f64 {
         .unwrap_or(HAUTEUR_CAMERA_DEFAUT)
 }
 
+/// Distance (m) du pied visé, supposé sur un sol plat ; `None` si la visée est au-dessus de l'horizon.
+fn distance_au_sol_plat(visee: &VisePhoto, preparations: &Preparations) -> Option<f64> {
+    let vraie = redresse(preparations.calage(), &visee.fiche.id, visee.direction);
+    let sous_l_horizon = (-vraie.elevation).to_radians();
+    (sous_l_horizon > 0.0)
+        .then(|| hauteur_camera(preparations, &visee.fiche) / sous_l_horizon.tan())
+}
+
+/// Distances (m) à la caméra des points de la trace d'une visée : la zone où le pied peut se trouver.
+fn distances_de_la_trace(visee: &VisePhoto, preparations: &Preparations) -> Vec<f64> {
+    let (debut, fin) = distance_au_sol_plat(visee, preparations)
+        .map_or((TRACE_DISTANCE_MIN, TRACE_DISTANCE_MAX), |d| {
+            (d / TRACE_MARGE, d * TRACE_MARGE)
+        });
+    let rapport = (fin / debut).ln() / (TRACE_POINTS - 1) as f64;
+    (0..TRACE_POINTS)
+        .map(|i| debut * (rapport * i as f64).exp())
+        .collect()
+}
+
 /// Pied supposé sur un sol plat, d'après la première visée de la mesure.
 fn objet_au_sol_plat(mesure: &Mesure, preparations: &Preparations) -> Option<LonLat> {
     let visee = mesure.saisie.visees.first()?;
     let vraie = redresse(preparations.calage(), &visee.fiche.id, visee.direction);
-    let sous_l_horizon = (-vraie.elevation).to_radians();
-    let distance = if sous_l_horizon > 0.0 {
-        hauteur_camera(preparations, &visee.fiche) / sous_l_horizon.tan()
-    } else {
-        PORTEE_VUE_MAX
-    }
-    .clamp(PORTEE_VUE_MIN, PORTEE_VUE_MAX);
+    let distance = distance_au_sol_plat(visee, preparations)
+        .unwrap_or(PORTEE_VUE_MAX)
+        .clamp(PORTEE_VUE_MIN, PORTEE_VUE_MAX);
     let cap = vraie.cap.to_radians();
     Some(vers_geographique(
         PointLocal {
@@ -1266,6 +1284,29 @@ mod tests {
         assert!(encadre, "{objet:?} {:?}", traces[0]);
         // Une photo qui porte déjà une visée n'a pas de trace.
         assert!(mesures.traces_dans(&preparations, &a).is_empty());
+    }
+
+    #[test]
+    fn la_trace_se_limite_a_la_zone_du_pied() {
+        let [a, _, _] = photos();
+        let preparations = Preparations::default();
+        let bornes = |altitude| {
+            let visee = VisePhoto {
+                direction: viser_objet(&a, altitude),
+                fiche: a.clone(),
+                pied: None,
+            };
+            let distances = distances_de_la_trace(&visee, &preparations);
+            (distances[0], distances[TRACE_POINTS - 1])
+        };
+        let pied = PIED.0.hypot(PIED.1);
+        let (debut, fin) = bornes(0.0);
+        assert!(debut > 0.8 * pied && debut < pied, "{debut}");
+        assert!(fin > pied && fin < 1.15 * pied, "{fin}");
+        // Visée au-dessus de l'horizon : le pied ne s'estime pas, la trace reste entière.
+        let (debut, fin) = bornes(CAMERA + 1.0);
+        assert!((debut - TRACE_DISTANCE_MIN).abs() < 1e-9);
+        assert!((fin - TRACE_DISTANCE_MAX).abs() < 1e-9);
     }
 
     #[test]
