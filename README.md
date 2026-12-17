@@ -13,7 +13,7 @@ cargo run --release -p appli
 Le binaire est `visura` (`target/release/visura`). Sous Linux, les bibliothèques système de eframe (Wayland, X11,
 xkbcommon) sont nécessaires ; sous Windows, rien de plus. Cliquer sur une ligne orange de la carte (filaire Panoramax)
 ouvre la photo la plus proche ; flèches de la photo, boutons « Précédente » et « Suivante » ou touches gauche et droite
-pour parcourir la séquence. Glisser tourne la vue, la molette zoome. Le cache disque des tuiles de carte est dans le
+pour parcourir la séquence (la barre d'espace avance aussi d'une photo). Glisser tourne la vue, la molette zoome. Le cache disque des tuiles de carte est dans le
 dossier de cache de l'utilisateur (`visura`) ; les images des photos ne sont jamais écrites sur disque.
 
 Icône dans le menu et la barre des tâches (Linux, pour l'utilisateur courant) : `tools/installer-bureau.sh`, après

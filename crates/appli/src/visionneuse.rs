@@ -211,7 +211,7 @@ fn barre_navigation(
             (
                 photo.fiche.suivante.as_ref(),
                 "Suivante ▶",
-                "Photo suivante de la séquence (flèche droite)",
+                "Photo suivante de la séquence (flèche droite ou barre d'espace)",
             ),
         ] {
             let bouton = ui
@@ -402,8 +402,8 @@ fn dessiner_fleche(ui: &Ui, centre: Pos2, survolee: bool) {
     ));
 }
 
-/// Flèches gauche et droite du clavier, et Ctrl+Z pour défaire un geste de la mesure, sauf pendant une saisie de
-/// texte.
+/// Flèches gauche et droite du clavier, barre d'espace (photo suivante) et Ctrl+Z pour défaire un geste de la mesure,
+/// sauf pendant une saisie de texte.
 fn touches(
     ui: &Ui,
     photo: &PhotoOuverte,
@@ -417,7 +417,7 @@ fn touches(
     }
     let voisine = if ui.input(|i| i.key_pressed(Key::ArrowLeft)) {
         photo.fiche.precedente.as_ref()
-    } else if ui.input(|i| i.key_pressed(Key::ArrowRight)) {
+    } else if ui.input(|i| i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::Space)) {
         photo.fiche.suivante.as_ref()
     } else {
         None
@@ -595,11 +595,12 @@ mod tests {
             panic!("flèche gauche : photo précédente attendue");
         };
         assert_eq!(id, "avant");
-        let Some(ActionVisionneuse::Aller(id)) = une_image(&mut photo, touche(Key::ArrowRight))
-        else {
-            panic!("flèche droite : photo suivante attendue");
-        };
-        assert_eq!(id, "apres");
+        for suivante in [Key::ArrowRight, Key::Space] {
+            let Some(ActionVisionneuse::Aller(id)) = une_image(&mut photo, touche(suivante)) else {
+                panic!("{suivante:?} : photo suivante attendue");
+            };
+            assert_eq!(id, "apres");
+        }
         // Sans voisine dans la direction demandée : rien.
         photo.fiche.suivante = None;
         assert!(une_image(&mut photo, touche(Key::ArrowRight)).is_none());
