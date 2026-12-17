@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: 2026 Cédric COCHART
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Windows portable
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  windows-portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain Rust
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Compilation portable (Windows 10 et 11, x86_64)
+        run: cargo build --release --locked --bin visura
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Contrôle des dépendances DLL (aucun VCRuntime requis)
+        shell: pwsh
+        run: |
+          $deps = dumpbin /dependents target\release\visura.exe | Out-String
+          Write-Host $deps
+          if ($deps -match '(?i)(VCRUNTIME|MSVCP)\d*\.dll') {
+            Write-Error "Dépendance dynamique C/C++ détectée : $($Matches[0])"
+            exit 1
+          }
+      - name: Préparation de l'archive portable
+        shell: pwsh
+        run: |
+          $versionLine = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $version = $versionLine.Matches[0].Groups[1].Value
+          $dossier = "dist\visura-windows-portable"
+          New-Item -ItemType Directory -Force -Path $dossier | Out-Null
+          Copy-Item target\release\visura.exe "$dossier\visura.exe"
+          Copy-Item LICENSE "$dossier\LICENSE"
+          @"
+          Visura $version — Version portable pour Windows 10 et Windows 11 (64 bits)
+          ===========================================================================
+
+          Aucune installation ni droits administrateur requis :
+          1. Extraire l'ensemble de l'archive dans le dossier de votre choix (ou sur une clé USB).
+          2. Double-cliquer sur visura.exe pour lancer l'application.
+
+          Remarques :
+          - Un accès Internet est nécessaire pour afficher les fonds IGN et les photos Panoramax.
+          - Le cache local des tuiles et données est enregistré dans %LOCALAPPDATA%\visura.
+          - Licence : GNU GPL v2 ou ultérieure (voir le fichier LICENSE).
+          "@ | Set-Content -Path "$dossier\LISEZMOI.txt" -Encoding UTF8
+          $archive = "visura-$version-windows-x64-portable.zip"
+          Compress-Archive -Path "$dossier\*" -DestinationPath $archive -Force
+          Write-Output "ARCHIVE=$archive" >> $env:GITHUB_ENV
+      - name: Publication de l'archive portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: ${{ env.ARCHIVE }}
+          retention-days: 30

@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Cédric COCHART
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+[target.x86_64-pc-windows-msvc]
+# Lie statiquement le runtime C/C++ (VCRuntime) pour un exécutable portable
+# autonome sur Windows 10 et 11 sans installer Visual C++ Redistributable.
+rustflags = ["-C", "target-feature=+crt-static"]
