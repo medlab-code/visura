@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Cédric COCHART
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Installe pour l'utilisateur courant (Linux) le lanceur de Visura et son icône, pour que le menu, la barre des
+# tâches et le sélecteur de fenêtres montrent l'icône. Le programme reste dans target/release/ : compiler d'abord
+# avec `cargo build --release -p appli`.
+set -euo pipefail
+
+depot="$(cd "$(dirname "$0")/.." && pwd)"
+executable="$depot/target/release/visura"
+donnees="${XDG_DATA_HOME:-$HOME/.local/share}"
+
+[ -x "$executable" ] || { echo "Programme absent : $executable (lancer cargo build --release -p appli)" >&2; exit 1; }
+install -Dm644 "$depot/assets/icone.svg" "$donnees/icons/hicolor/scalable/apps/visura.svg"
+install -Dm644 "$depot/assets/icone-256.png" "$donnees/icons/hicolor/256x256/apps/visura.png"
+mkdir -p "$donnees/applications"
+sed "s|^Exec=EXECUTABLE$|Exec=$executable|" "$depot/assets/visura.desktop" > "$donnees/applications/visura.desktop"
+command -v update-desktop-database >/dev/null && update-desktop-database -q "$donnees/applications" || true
+echo "Lanceur installé : $donnees/applications/visura.desktop"

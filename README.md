@@ -16,6 +16,9 @@ ouvre la photo la plus proche ; flèches de la photo, boutons « Précédente »
 pour parcourir la séquence. Glisser tourne la vue, la molette zoome. Le cache disque des tuiles de carte est dans le
 dossier de cache de l'utilisateur (`visura`) ; les images des photos ne sont jamais écrites sur disque.
 
+Icône dans le menu et la barre des tâches (Linux, pour l'utilisateur courant) : `tools/installer-bureau.sh`, après
+`cargo build --release -p appli`.
+
 ## Crates
 
 - `geo` : types et conversions géographiques (points Lambert 93, coordonnées WGS 84, emprises) et territoire de la Côte-d'Or. Aucune dépendance.

@@ -1,0 +1,15 @@
+#!/usr/bin/env xdg-open
+# SPDX-FileCopyrightText: 2026 Cédric COCHART
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Lanceur Linux (installé par tools/installer-bureau.sh, qui remplace EXECUTABLE par le chemin du programme).
+# Le nom du fichier et StartupWMClass reprennent l'app_id de la fenêtre (« visura ») : le bureau associe ainsi
+# la fenêtre à ce lanceur et à son icône.
+[Desktop Entry]
+Type=Application
+Name=Visura
+Comment=Photos Panoramax de la Côte-d'Or sur la carte de l'IGN
+Exec=EXECUTABLE
+Icon=visura
+Terminal=false
+Categories=Science;Geography;
+StartupWMClass=visura
