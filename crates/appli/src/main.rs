@@ -12,6 +12,7 @@ mod carte;
 mod dessin_hauteur;
 mod filaire;
 mod lectures;
+mod loupe;
 mod mesure_hauteur;
 mod panneau_hauteur;
 mod photo;

@@ -98,12 +98,16 @@ Fait (17/12/2026) : mesure de hauteur, essayée et validée par l'auteur sous Li
 cas de référence. Application : `lectures` et `preparation` (tâches de fond), `mesure_hauteur` (gestes, annulation,
 résultats), `dessin_hauteur` et `panneau_hauteur`.
 
+Fait (17/12/2026) : loupe ronde pendant le réglage d'un curseur (`loupe`), essayée et validée par l'auteur sous Linux. Second
+rendu de la photo (`Cible::Loupe`, uniforme à part, disque découpé par le shader), agrandissement ×3 au point visé
+plafonné à 1,5 pixel physique par pixel natif de la photo HD, placée à côté du curseur (côté gardé pendant le geste,
+immobile à la molette), visible pendant le glisser et, à la molette, jusqu'à 1,5 s après le dernier cran.
+
 Reste, dans l'ordre :
 
-1. loupe pendant le réglage d'un curseur ;
-2. redressement de l'image à la main (droite verte) ;
-3. plusieurs sommets sur le même pied (bas et haut d'un panneau) ;
-4. incertitude : mesurer sur de vraies séquences l'erreur GPS entre photos voisines. Le calcul du site, gardé pour
+1. redressement de l'image à la main (droite verte) ;
+2. plusieurs sommets sur le même pied (bas et haut d'un panneau) ;
+3. incertitude : mesurer sur de vraies séquences l'erreur GPS entre photos voisines. Le calcul du site, gardé pour
    l'instant, la suppose indépendante d'une photo à l'autre et paraît annoncer trop large. Décision de l'auteur ensuite.
 
 Gestes de la hauteur, décidés avec l'auteur (17/12/2026) :

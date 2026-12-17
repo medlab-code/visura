@@ -16,10 +16,11 @@ use interface::theme;
 use services::panoramax::{Voisine, date_lisible};
 
 use crate::dessin_hauteur::{self, Cadre};
+use crate::loupe::Loupe;
 use crate::mesure_hauteur::SessionHauteur;
 use crate::panneau_hauteur;
 use crate::photo::{PhotoOuverte, lacet_vers};
-use crate::rendu_photo::RappelPhoto;
+use crate::rendu_photo::{Cible, RappelPhoto};
 use crate::telechargement::Telechargeur;
 
 /// Hauteur réservée au bandeau d'informations sous l'image.
@@ -185,7 +186,11 @@ fn dessiner_mesures(
         dessin_hauteur::dessiner_croix(&peintre, cadre, visee.direction);
     }
     if let Some(trace) = trace {
-        dessin_hauteur::dessiner_droite(&peintre, ui.ctx(), trace);
+        let loupe = Loupe::nouvelle(ui.ctx(), cadre, trace);
+        dessin_hauteur::dessiner_droite(&peintre, ui.ctx(), trace, loupe.as_ref().map(Loupe::zone));
+        if let Some(loupe) = loupe {
+            loupe.dessiner(ui, photo, cadre, trace, &hauteur.mesures, calage);
+        }
     }
 }
 
@@ -310,6 +315,7 @@ fn dessiner_photo(ui: &Ui, photo: &PhotoOuverte, zone: Rect, rapport: f64) {
     }
     let pixels = ui.ctx().pixels_per_point();
     let rappel = RappelPhoto {
+        cible: Cible::Principale,
         parametres: photo.parametres(rapport, [zone.width() * pixels, zone.height() * pixels]),
         table: photo.table(),
         envois: photo.envois(),

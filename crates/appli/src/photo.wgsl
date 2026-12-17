@@ -20,6 +20,8 @@ struct Uniforme {
     grille: vec4<f32>,
     // couleur hors de l'image (plan)
     fond: vec4<f32>,
+    // x : 1 pour ne dessiner que le disque inscrit dans la zone (loupe), 0 pour la zone entière
+    disque: vec4<f32>,
     // couche de chaque tuile (ligne × colonnes + colonne), -1 si absente ; 4 entrées par vecteur
     table: array<vec4<i32>, 32>,
 }
@@ -104,6 +106,9 @@ fn couleur(normalisee: vec2<f32>) -> vec4<f32> {
 // Suréchantillonnage 2×2 : moyenne de quatre points décalés d'un quart de pixel, pour limiter le scintillement.
 @fragment
 fn fs_main(entree: Sortie) -> @location(0) vec4<f32> {
+    if u.disque.x > 0.5 && length(entree.normalisee) > 1.0 {
+        discard;
+    }
     let quart = u.taille.zw * 0.25;
     var somme = vec4<f32>(0.0);
     for (var i = 0; i < 4; i++) {

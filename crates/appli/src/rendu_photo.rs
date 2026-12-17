@@ -74,6 +74,23 @@ pub struct Parametres {
     pub fond: [f32; 3],
 }
 
+/// Ce que dessine un rappel : la photo de la visionneuse, ou celle de la loupe (disque, vue et taille à elle).
+/// Chaque cible a son uniforme : ils sont écrits tous deux avant le dessin de l'image.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cible {
+    Principale,
+    Loupe,
+}
+
+impl Cible {
+    fn indice(self) -> usize {
+        match self {
+            Self::Principale => 0,
+            Self::Loupe => 1,
+        }
+    }
+}
+
 /// Contenu de l'uniforme de `photo.wgsl` ; chaque champ est un `vec4` (voir le shader).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -83,6 +100,7 @@ struct Uniforme {
     image: [f32; 4],
     grille: [f32; 4],
     fond: [f32; 4],
+    disque: [f32; 4],
     table: [[i32; 4]; ENTREES_MAX / 4],
 }
 
@@ -90,7 +108,12 @@ struct Uniforme {
 const _: () = assert!(size_of::<Uniforme>() <= 16 * 1024);
 
 impl Uniforme {
-    fn new(parametres: &Parametres, grille: Option<Grille>, table: &[i32; ENTREES_MAX]) -> Self {
+    fn new(
+        parametres: &Parametres,
+        grille: Option<Grille>,
+        table: &[i32; ENTREES_MAX],
+        cible: Cible,
+    ) -> Self {
         let (projection, demi_largeur) = match parametres.projection {
             ProjectionImage::Equirectangulaire => (0.0, 0.0),
             ProjectionImage::Plane { champ_horizontal } => (1.0, (champ_horizontal / 2.0).tan()),
@@ -137,6 +160,7 @@ impl Uniforme {
                 parametres.fond[2],
                 1.0,
             ],
+            disque: [f32::from(u8::from(cible == Cible::Loupe)), 0.0, 0.0, 0.0],
             table: groupes,
         }
     }
@@ -147,11 +171,12 @@ pub struct RenduPhoto {
     pipeline: wgpu::RenderPipeline,
     disposition: wgpu::BindGroupLayout,
     echantillonneur: wgpu::Sampler,
-    uniforme: wgpu::Buffer,
+    /// Uniformes et groupes de liaison de chaque cible, dans l'ordre de `Cible::indice`.
+    uniformes: [wgpu::Buffer; 2],
     base: wgpu::Texture,
     tuiles: wgpu::Texture,
     grille: Option<Grille>,
-    groupe: wgpu::BindGroup,
+    groupes: [wgpu::BindGroup; 2],
     /// Plus grande dimension de texture que la carte graphique accepte.
     limite_texture: u32,
 }
@@ -285,18 +310,20 @@ impl RenduPhoto {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let uniforme = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("photo"),
-            size: size_of::<Uniforme>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let uniformes = [(); 2].map(|()| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("photo"),
+                size: size_of::<Uniforme>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         });
         let base = creer_texture(device, 1, 1, 1);
         let tuiles = creer_texture(device, 1, 1, 1);
-        let groupe = Self::groupe(
+        let groupes = Self::groupes(
             device,
             &disposition,
-            &uniforme,
+            &uniformes,
             &echantillonneur,
             &base,
             &tuiles,
@@ -305,57 +332,60 @@ impl RenduPhoto {
             pipeline,
             disposition,
             echantillonneur,
-            uniforme,
+            uniformes,
             base,
             tuiles,
             grille: None,
-            groupe,
+            groupes,
             limite_texture: device.limits().max_texture_dimension_2d,
         }
     }
 
-    fn groupe(
+    /// Groupes de liaison des deux cibles : mêmes textures, un uniforme chacune.
+    fn groupes(
         device: &wgpu::Device,
         disposition: &wgpu::BindGroupLayout,
-        uniforme: &wgpu::Buffer,
+        uniformes: &[wgpu::Buffer; 2],
         echantillonneur: &wgpu::Sampler,
         base: &wgpu::Texture,
         tuiles: &wgpu::Texture,
-    ) -> wgpu::BindGroup {
+    ) -> [wgpu::BindGroup; 2] {
         let vue_base = base.create_view(&wgpu::TextureViewDescriptor::default());
         let vue_tuiles = tuiles.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("photo"),
-            layout: disposition,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniforme.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(echantillonneur),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&vue_base),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&vue_tuiles),
-                },
-            ],
+        uniformes.each_ref().map(|uniforme| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("photo"),
+                layout: disposition,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniforme.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(echantillonneur),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&vue_base),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&vue_tuiles),
+                    },
+                ],
+            })
         })
     }
 
     fn reconstruire_groupe(&mut self, device: &wgpu::Device) {
-        self.groupe = Self::groupe(
+        self.groupes = Self::groupes(
             device,
             &self.disposition,
-            &self.uniforme,
+            &self.uniformes,
             &self.echantillonneur,
             &self.base,
             &self.tuiles,
@@ -414,15 +444,30 @@ impl RenduPhoto {
         for envoi in envois {
             self.appliquer(device, queue, envoi);
         }
-        let mut uniforme = Uniforme::new(parametres, self.grille, table);
-        uniforme.image[2] = self.base.width() as f32 / self.base.height() as f32;
-        queue.write_buffer(&self.uniforme, 0, bytemuck::bytes_of(&uniforme));
+        self.ecrire_parametres(queue, Cible::Principale, parametres, table);
     }
 
-    /// Dessine la photo sur toute la zone du rendu en cours.
-    pub fn dessiner(&self, passe: &mut wgpu::RenderPass<'_>) {
+    /// Écrit les paramètres de `cible` pour cette image (les textures ne changent pas).
+    pub fn ecrire_parametres(
+        &self,
+        queue: &wgpu::Queue,
+        cible: Cible,
+        parametres: &Parametres,
+        table: &[i32; ENTREES_MAX],
+    ) {
+        let mut uniforme = Uniforme::new(parametres, self.grille, table, cible);
+        uniforme.image[2] = self.base.width() as f32 / self.base.height() as f32;
+        queue.write_buffer(
+            &self.uniformes[cible.indice()],
+            0,
+            bytemuck::bytes_of(&uniforme),
+        );
+    }
+
+    /// Dessine la photo de `cible` sur toute la zone du rendu en cours.
+    pub fn dessiner(&self, passe: &mut wgpu::RenderPass<'_>, cible: Cible) {
         passe.set_pipeline(&self.pipeline);
-        passe.set_bind_group(0, &self.groupe, &[]);
+        passe.set_bind_group(0, &self.groupes[cible.indice()], &[]);
         passe.draw(0..3, 0..1);
     }
 }
@@ -435,8 +480,10 @@ fn dimensions_valides(image: &Image, limite: u32) -> bool {
         && image.rgba.len() == 4 * image.largeur as usize * image.hauteur as usize
 }
 
-/// Rappel d'egui : photo à dessiner dans le rectangle de la visionneuse.
+/// Rappel d'egui : photo à dessiner dans le rectangle de la visionneuse ou de la loupe. Les envois de textures
+/// ne sont pris que par la visionneuse : la loupe montre les mêmes textures.
 pub struct RappelPhoto {
+    pub cible: Cible,
     pub parametres: Parametres,
     pub table: [i32; ENTREES_MAX],
     pub envois: FileEnvois,
@@ -452,9 +499,17 @@ impl CallbackTrait for RappelPhoto {
         ressources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         if let Some(rendu) = ressources.get_mut::<RenduPhoto>() {
-            let envois =
-                std::mem::take(&mut *self.envois.lock().unwrap_or_else(PoisonError::into_inner));
-            rendu.mettre_a_jour(device, queue, envois, &self.parametres, &self.table);
+            match self.cible {
+                Cible::Principale => {
+                    let envois = std::mem::take(
+                        &mut *self.envois.lock().unwrap_or_else(PoisonError::into_inner),
+                    );
+                    rendu.mettre_a_jour(device, queue, envois, &self.parametres, &self.table);
+                }
+                Cible::Loupe => {
+                    rendu.ecrire_parametres(queue, Cible::Loupe, &self.parametres, &self.table);
+                }
+            }
         }
         Vec::new()
     }
@@ -466,7 +521,7 @@ impl CallbackTrait for RappelPhoto {
         ressources: &CallbackResources,
     ) {
         if let Some(rendu) = ressources.get::<RenduPhoto>() {
-            rendu.dessiner(passe);
+            rendu.dessiner(passe, self.cible);
         }
     }
 }
@@ -541,15 +596,31 @@ pub mod hors_ecran {
     /// Rend `largeur` × `hauteur` pixels (largeur multiple de 64, pour l'alignement des lignes copiées) et rend
     /// les pixels RGBA, ligne par ligne depuis le haut.
     pub fn rendre(
-        (device, queue): &(wgpu::Device, wgpu::Queue),
+        peripherique: &(wgpu::Device, wgpu::Queue),
         rendu: &mut RenduPhoto,
         envois: Vec<Envoi>,
         parametres: &Parametres,
         table: &[i32; ENTREES_MAX],
     ) -> Vec<[u8; 4]> {
+        rendre_avec_loupe(peripherique, rendu, envois, parametres, table, None)
+    }
+
+    /// Comme `rendre`, avec en plus la loupe dans la même image : ses paramètres et le rectangle (x, y, largeur,
+    /// hauteur, en pixels de l'image) où elle se dessine, comme le fait egui pour un rappel.
+    pub fn rendre_avec_loupe(
+        (device, queue): &(wgpu::Device, wgpu::Queue),
+        rendu: &mut RenduPhoto,
+        envois: Vec<Envoi>,
+        parametres: &Parametres,
+        table: &[i32; ENTREES_MAX],
+        loupe: Option<(&Parametres, [f32; 4])>,
+    ) -> Vec<[u8; 4]> {
         let [largeur, hauteur] = parametres.taille_pixels.map(|n| n as u32);
         assert_eq!(largeur % 64, 0);
         rendu.mettre_a_jour(device, queue, envois, parametres, table);
+        if let Some((parametres_loupe, _)) = loupe {
+            rendu.ecrire_parametres(queue, Cible::Loupe, parametres_loupe, table);
+        }
         let cible = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("cible"),
             size: wgpu::Extent3d {
@@ -590,7 +661,11 @@ pub mod hors_ecran {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            rendu.dessiner(&mut passe);
+            rendu.dessiner(&mut passe, Cible::Principale);
+            if let Some((_, [x, y, l, h])) = loupe {
+                passe.set_viewport(x, y, l, h, 0.0, 1.0);
+                rendu.dessiner(&mut passe, Cible::Loupe);
+            }
         }
         encodeur.copy_texture_to_buffer(
             cible.as_image_copy(),
@@ -626,7 +701,7 @@ pub mod hors_ecran {
 mod tests {
     use std::f64::consts::TAU;
 
-    use super::hors_ecran::{image, peripherique, rendre};
+    use super::hors_ecran::{image, peripherique, rendre, rendre_avec_loupe};
     use super::*;
 
     const LARGEUR: u32 = 128;
@@ -742,6 +817,70 @@ mod tests {
             }
         }
         assert!(verifies > 7000, "{verifies} pixels vérifiés");
+    }
+
+    #[test]
+    fn la_loupe_a_sa_vue_dans_la_meme_image_et_ne_touche_pas_hors_du_cercle() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let mut rendu = RenduPhoto::new(&peripherique.0, FORMAT_TEXTURE);
+        let envois = || {
+            vec![
+                Envoi::NouvellePhoto {
+                    grille: None,
+                    couches: 0,
+                },
+                Envoi::Base(bandes()),
+            ]
+        };
+        let principale = parametres(vue(22.5, 0.0, 60.0), ProjectionImage::Equirectangulaire);
+        let seule = rendre(
+            &peripherique,
+            &mut rendu,
+            envois(),
+            &principale,
+            &SANS_TABLE,
+        );
+        // Loupe de 32 pixels au milieu de l'image, tournée vers la bande 6 (90° à 135°), que la principale ne montre pas là.
+        let loupe = Parametres {
+            rapport: 1.0,
+            taille_pixels: [32.0, 32.0],
+            ..parametres(vue(110.0, 0.0, 10.0), ProjectionImage::Equirectangulaire)
+        };
+        let avec = rendre_avec_loupe(
+            &peripherique,
+            &mut rendu,
+            Vec::new(),
+            &principale,
+            &SANS_TABLE,
+            Some((&loupe, [80.0, 16.0, 32.0, 32.0])),
+        );
+        let mut dedans = 0;
+        let mut dehors = 0;
+        for y in 0..HAUTEUR {
+            for x in 0..LARGEUR {
+                let distance = (f64::from(x) + 0.5 - 96.0).hypot(f64::from(y) + 0.5 - 32.0);
+                if distance < 15.0 {
+                    assert_eq!(pixel(&avec, x, y), BANDES[6], "dans le cercle ({x}, {y})");
+                    dedans += 1;
+                } else if distance > 17.0 {
+                    assert_eq!(
+                        pixel(&avec, x, y),
+                        pixel(&seule, x, y),
+                        "hors du cercle ({x}, {y})"
+                    );
+                    dehors += 1;
+                }
+            }
+        }
+        assert!(
+            dedans > 600 && dehors > 7000,
+            "{dedans} dedans, {dehors} dehors"
+        );
+        // Les coins du carré de la loupe gardent la photo de la visionneuse.
+        assert_eq!(pixel(&avec, 81, 17), pixel(&seule, 81, 17));
+        assert_ne!(pixel(&seule, 96, 32), BANDES[6]);
     }
 
     #[test]

@@ -24,13 +24,15 @@ use crate::mesure_hauteur::{
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
 
-const VERT: Color32 = Color32::from_rgb(0x39, 0xff, 0x14);
-const ROUGE: Color32 = Color32::from_rgb(0xff, 0x1f, 0x3d);
+pub(crate) const VERT: Color32 = Color32::from_rgb(0x39, 0xff, 0x14);
+pub(crate) const ROUGE: Color32 = Color32::from_rgb(0xff, 0x1f, 0x3d);
 const EPAISSEUR_DROITE: f32 = 2.5;
 const LONGUEUR_CURSEUR: f32 = 28.0;
 const EPAISSEUR_CURSEUR: f32 = 3.0;
-const EPAISSEUR_CURSEUR_SURVOL: f32 = 5.0;
-const RAYON_POINT: f32 = 1.5;
+pub(crate) const EPAISSEUR_CURSEUR_SURVOL: f32 = 5.0;
+pub(crate) const RAYON_POINT: f32 = 1.5;
+/// Durée (s) pendant laquelle la loupe reste après le dernier cran de molette si le pointeur ne s'éloigne pas.
+const DUREE_LOUPE_MOLETTE: f64 = 1.5;
 /// Portée de la saisie d'un curseur : distance du pointeur à son trait (px).
 const SAISIE_PX: f32 = 8.0;
 /// Délai sans nouveau cran de molette avant d'enregistrer la hauteur (s).
@@ -159,6 +161,11 @@ impl Trace {
 
     /// Extrémités à l'écran du trait du curseur à la hauteur `h`, perpendiculaire à la droite.
     pub fn trait_du_curseur(&self, h: f64) -> Option<[Pos2; 2]> {
+        self.trait_de_longueur(h, LONGUEUR_CURSEUR)
+    }
+
+    /// Comme `trait_du_curseur`, avec un trait de `longueur` points (la loupe le dessine plus long).
+    pub fn trait_de_longueur(&self, h: f64, longueur: f32) -> Option<[Pos2; 2]> {
         let centre = self.position_a(h)?;
         let (voisin, signe) = if h + DROITE_PAS <= DROITE_HAUT {
             (self.position_a(h + DROITE_PAS)?, 1.0)
@@ -169,7 +176,7 @@ impl Trace {
         if sens.length() < 1e-6 {
             return None;
         }
-        let normale = vec2(-sens.y, sens.x).normalized() * LONGUEUR_CURSEUR / 2.0;
+        let normale = vec2(-sens.y, sens.x).normalized() * longueur / 2.0;
         Some([centre - normale, centre + normale])
     }
 
@@ -187,6 +194,11 @@ impl Trace {
         })
         .min_by(|x, y| x.0.total_cmp(&y.0))
         .map(|(_, curseur)| curseur)
+    }
+
+    /// Positions à l'écran de la droite, de `DROITE_BAS` à `DROITE_HAUT` ; `None` hors de vue.
+    pub fn points(&self) -> &[Option<Pos2>] {
+        &self.points
     }
 
     /// Hauteurs des curseurs au repos : pied à 0, sommet posé ou en attente.
@@ -218,7 +230,7 @@ pub struct Hauteurs {
 }
 
 impl Hauteurs {
-    fn de(&self, curseur: Curseur) -> f64 {
+    pub(crate) fn de(&self, curseur: Curseur) -> f64 {
         match curseur {
             Curseur::Pied => self.pied,
             Curseur::Sommet => self.sommet,
@@ -280,17 +292,44 @@ struct Engagement {
     photo: String,
     curseur: Curseur,
     pointeur: Pos2,
+    /// Instant du dernier cran de molette.
+    instant: f64,
 }
 
 fn id_engagement() -> Id {
     Id::unique("engagement_molette_hauteur")
 }
 
+/// Engagement de la molette sur cette photo, tant que le pointeur reste à portée de sa place au dernier cran.
+fn engagement_valide(
+    contexte: &Context,
+    photo: &str,
+    pointeur: Option<Pos2>,
+) -> Option<Engagement> {
+    let engagement = contexte.data(|d| d.get_temp::<Option<Engagement>>(id_engagement()))??;
+    let proche = pointeur?.distance(engagement.pointeur) <= SAISIE_PX;
+    (proche && engagement.photo == photo).then_some(engagement)
+}
+
 /// Curseur qui garde la molette : même photo, pointeur resté à portée de sa place au dernier cran.
 fn curseur_engage(contexte: &Context, photo: &str, pointeur: Option<Pos2>) -> Option<Curseur> {
-    let engagement = contexte.data(|d| d.get_temp::<Engagement>(id_engagement()))?;
-    let proche = pointeur?.distance(engagement.pointeur) <= SAISIE_PX;
-    (proche && engagement.photo == photo).then_some(engagement.curseur)
+    engagement_valide(contexte, photo, pointeur).map(|e| e.curseur)
+}
+
+/// Curseur que la loupe montre, et si c'est à la molette (loupe alors immobile) : celui qu'on règle, ou, à la
+/// molette, celui qui l'a reçue il y a moins de `DUREE_LOUPE_MOLETTE` tant que le pointeur ne s'éloigne pas.
+pub fn curseur_a_la_loupe(contexte: &Context, trace: &Trace) -> Option<(Curseur, bool)> {
+    if let Some(r) = reglage_en_cours(contexte).filter(|r| r.photo == trace.photo) {
+        return Some((r.curseur, r.molette.is_some()));
+    }
+    let (pointeur, maintenant) = contexte.input(|i| (i.pointer.latest_pos(), i.time));
+    let engagement = engagement_valide(contexte, &trace.photo, pointeur)?;
+    let reste = DUREE_LOUPE_MOLETTE - (maintenant - engagement.instant);
+    if reste <= 0.0 {
+        return None;
+    }
+    contexte.request_repaint_after(std::time::Duration::from_secs_f64(reste));
+    Some((engagement.curseur, true))
 }
 
 fn id_reglage() -> Id {
@@ -381,6 +420,8 @@ pub fn saisir(
         && let Some(curseur) = survole
     {
         reglage = Some(nouveau_reglage(trace, curseur, None));
+        // La loupe d'une molette récente ne revient pas après le glisser.
+        contexte.data_mut(|d| d.insert_temp(id_engagement(), None::<Engagement>));
     }
     if reglage.as_ref().is_some_and(|r| r.molette.is_none()) {
         occupe = true;
@@ -391,14 +432,17 @@ pub fn saisir(
         }
     } else if let (Some(curseur), true) = (a_la_molette, defilement != 0.0) {
         occupe = true;
-        if let (Some(pointeur), true) = (pointeur, survole.is_some()) {
-            let photo = trace.photo.clone();
+        let place = survole
+            .and(pointeur)
+            .or_else(|| engagement_valide(contexte, &trace.photo, pointeur).map(|e| e.pointeur));
+        if let Some(pointeur) = place {
             let engagement = Engagement {
-                photo,
+                photo: trace.photo.clone(),
                 curseur,
                 pointeur,
+                instant: maintenant,
             };
-            contexte.data_mut(|d| d.insert_temp(id_engagement(), engagement));
+            contexte.data_mut(|d| d.insert_temp(id_engagement(), Some(engagement)));
         }
         let mut r = reglage
             .take()
@@ -465,7 +509,9 @@ fn enregistrer(mesures: &mut Mesures, calage: &Calage, fini: &Reglage, contexte:
 // -- Dessin ------------------------------------------------------------------------------------------------------
 
 /// Droite verte et curseurs rouges de la mesure en cours sur cette photo.
-pub fn dessiner_droite(painter: &Painter, contexte: &Context, trace: &Trace) {
+///
+/// `masque` : zone que la loupe occupe ; l'étiquette de valeur, que la loupe montre aussi, ne s'y dessine pas.
+pub fn dessiner_droite(painter: &Painter, contexte: &Context, trace: &Trace, masque: Option<Rect>) {
     let hauteurs = hauteurs_affichees(contexte, trace);
     let pointeur = contexte.input(|i| i.pointer.latest_pos());
     let survol = pointeur.and_then(|p| trace.curseur_a(p, hauteurs));
@@ -479,18 +525,23 @@ pub fn dessiner_droite(painter: &Painter, contexte: &Context, trace: &Trace) {
     }
     let regle = reglage.map(|r| r.curseur);
     if let Some((curseur, texte)) = valeur_affichee(hauteurs, trace.sommet_pose(), regle) {
-        etiquette(painter, trace, hauteurs.de(curseur), &texte);
+        etiquette(painter, trace, hauteurs.de(curseur), &texte, masque);
     }
 }
 
 fn trace_de_la_droite(painter: &Painter, points: &[Option<Pos2>]) {
     for morceau in morceaux_visibles(points.iter().copied()) {
-        painter.add(Shape::line(
-            morceau.clone(),
-            Stroke::new(EPAISSEUR_DROITE + 2.0, Color32::from_black_alpha(110)),
-        ));
-        painter.add(Shape::line(morceau, Stroke::new(EPAISSEUR_DROITE, VERT)));
+        tracer_morceau(painter, morceau);
     }
+}
+
+/// Un morceau de la droite verte, avec son ombre.
+pub(crate) fn tracer_morceau(painter: &Painter, morceau: Vec<Pos2>) {
+    painter.add(Shape::line(
+        morceau.clone(),
+        Stroke::new(EPAISSEUR_DROITE + 2.0, Color32::from_black_alpha(110)),
+    ));
+    painter.add(Shape::line(morceau, Stroke::new(EPAISSEUR_DROITE, VERT)));
 }
 
 /// Suites de points consécutifs visibles.
@@ -539,7 +590,7 @@ fn trait_de_curseur(painter: &Painter, [a, b]: [Pos2; 2], epaisseur: f32, couleu
 
 /// Texte à afficher et curseur qui le porte : la hauteur du pied au sommet dès que le sommet est posé ou réglé, sinon le
 /// décalage du pied pendant son réglage.
-fn valeur_affichee(
+pub(crate) fn valeur_affichee(
     hauteurs: Hauteurs,
     sommet_pose: bool,
     regle: Option<Curseur>,
@@ -557,12 +608,19 @@ fn valeur_affichee(
 }
 
 /// Texte à côté du trait du curseur à la hauteur `h`.
-fn etiquette(painter: &Painter, trace: &Trace, h: f64, texte: &str) {
+fn etiquette(painter: &Painter, trace: &Trace, h: f64, texte: &str, masque: Option<Rect>) {
     let Some([_, bout]) = trace.trait_du_curseur(h) else {
         return;
     };
     let police = FontId::proportional(14.0);
     let place = bout + vec2(10.0, 0.0);
+    let taille = painter
+        .layout_no_wrap(texte.to_owned(), police.clone(), Color32::WHITE)
+        .size();
+    let zone = Rect::from_min_size(place - vec2(0.0, taille.y / 2.0), taille);
+    if masque.is_some_and(|m| m.intersects(zone)) {
+        return;
+    }
     painter.text(
         place + vec2(1.0, 1.0),
         Align2::LEFT_CENTER,
@@ -996,6 +1054,97 @@ mod tests {
             un_cran(loin),
             8.0
         ));
+    }
+
+    #[test]
+    fn la_loupe_est_visible_pendant_le_glisser_et_plus_apres() {
+        let (trace, mut mesures) = trace_d_essai(Some(3.0));
+        let contexte = Context::default();
+        let depart = trace.position_a(3.0).unwrap();
+        let arrivee = trace.position_a(5.0).unwrap();
+        assert_eq!(curseur_a_la_loupe(&contexte, &trace), None);
+        une_image(
+            &contexte,
+            &trace,
+            &mut mesures,
+            evenement_pointeur(depart, Some(true)),
+            0.0,
+        );
+        assert_eq!(
+            curseur_a_la_loupe(&contexte, &trace),
+            Some((Curseur::Sommet, false))
+        );
+        une_image(
+            &contexte,
+            &trace,
+            &mut mesures,
+            evenement_pointeur(arrivee, None),
+            0.1,
+        );
+        assert_eq!(
+            curseur_a_la_loupe(&contexte, &trace),
+            Some((Curseur::Sommet, false))
+        );
+        une_image(
+            &contexte,
+            &trace,
+            &mut mesures,
+            evenement_pointeur(arrivee, Some(false)),
+            0.2,
+        );
+        assert_eq!(curseur_a_la_loupe(&contexte, &trace), None);
+    }
+
+    #[test]
+    fn la_loupe_de_la_molette_reste_1_5_s_ou_jusqu_a_l_eloignement_du_pointeur() {
+        let (trace, mut mesures) = trace_d_essai(Some(3.0));
+        let contexte = Context::default();
+        let sur = trace.position_a(3.0).unwrap();
+        une_image(&contexte, &trace, &mut mesures, un_cran(sur), 0.0);
+        assert_eq!(
+            curseur_a_la_loupe(&contexte, &trace),
+            Some((Curseur::Sommet, true))
+        );
+        // Le réglage est enregistré à 300 ms ; la loupe reste, immobile (molette).
+        une_image(
+            &contexte,
+            &trace,
+            &mut mesures,
+            evenement_pointeur(sur, None),
+            0.5,
+        );
+        assert!(reglage_en_cours(&contexte).is_none());
+        assert_eq!(
+            curseur_a_la_loupe(&contexte, &trace),
+            Some((Curseur::Sommet, true))
+        );
+        une_image(
+            &contexte,
+            &trace,
+            &mut mesures,
+            evenement_pointeur(sur, None),
+            1.4,
+        );
+        assert!(curseur_a_la_loupe(&contexte, &trace).is_some());
+        une_image(
+            &contexte,
+            &trace,
+            &mut mesures,
+            evenement_pointeur(sur, None),
+            1.6,
+        );
+        assert_eq!(curseur_a_la_loupe(&contexte, &trace), None);
+        // Un nouveau cran la rouvre ; le pointeur qui s'éloigne la ferme aussitôt.
+        une_image(&contexte, &trace, &mut mesures, un_cran(sur), 2.0);
+        assert!(curseur_a_la_loupe(&contexte, &trace).is_some());
+        une_image(
+            &contexte,
+            &trace,
+            &mut mesures,
+            evenement_pointeur(pos2(40.0, 40.0), None),
+            2.7,
+        );
+        assert_eq!(curseur_a_la_loupe(&contexte, &trace), None);
     }
 
     /// Curseur caché par le panneau ou la carte : ni l'appui ni la molette ne le prennent.
