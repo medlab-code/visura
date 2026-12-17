@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Dessin et gestes de la mesure de hauteur sur la photo : verticale verte du pied, curseurs rouges du pied et du
-//! sommet (glisser, molette), pointillés bleus des visées des autres photos, croix de la visée.
+//! Dessin et gestes de la mesure de hauteur sur la photo : verticale verte du pied, curseurs rouges du pied et des
+//! sommets (glisser, molette), pointillés bleus des visées des autres photos, croix de la visée.
 //!
 //! Ici, de la géométrie d'écran seulement : les directions et les hauteurs viennent de `mesure_hauteur`.
 //! Les curseurs se règlent par les événements du pointeur lus avant la visionneuse (qui ne tourne ni ne vise pendant
@@ -20,8 +20,8 @@ use eframe::egui::{
 use interface::theme::{COULEUR_ACCENT, nombre, nombre_signe};
 
 use crate::mesure_hauteur::{
-    DROITE_BAS, DROITE_HAUT, DROITE_PAS, ECART_PIED_SOMMET, Mesure, Mesures, PIED_MAX, SOMMET_MAX,
-    SOMMET_MIN, Verticale, direction_brute_a, est_inclinee, metres_par_pixel_hd,
+    DROITE_BAS, DROITE_HAUT, DROITE_PAS, Mesure, Mesures, Verticale, direction_brute_a,
+    est_inclinee, hauteur_du_pied_permise, hauteur_permise, metres_par_pixel_hd,
 };
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
@@ -103,20 +103,21 @@ impl Cadre {
     }
 }
 
-/// Curseur du pied (h = 0) ou du sommet.
+/// Curseur du pied (h = 0) ou d'un sommet, par son indice de saisie (le nombre de sommets posés désigne le curseur en
+/// attente).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Curseur {
     Pied,
-    Sommet,
+    Sommet(usize),
 }
 
-/// Verticale du pied d'une photo à l'écran, avec les hauteurs des deux curseurs.
+/// Verticale du pied d'une photo à l'écran, avec les hauteurs des curseurs au repos.
 pub struct Trace {
     photo: String,
     /// Positions à l'écran de la droite, de `DROITE_BAS` à `DROITE_HAUT` par pas de `DROITE_PAS` ; `None` hors de vue.
     points: Vec<Option<Pos2>>,
-    /// Hauteur du sommet (m) et s'il est posé.
-    sommet: (f64, bool),
+    /// Hauteurs des curseurs au repos : pied à 0, sommets posés puis curseur en attente.
+    repos: Hauteurs,
     /// Hauteur (m) dont un cran de molette déplace un curseur.
     metres_par_cran: f64,
     /// Inclinaison de la droite (degrés).
@@ -136,7 +137,7 @@ impl Trace {
         Some(Self {
             photo: photo.to_owned(),
             points: points_de_la_droite(cadre, calage, verticale),
-            sommet: mesure.hauteur_du_sommet(calage),
+            repos: hauteurs_de_la_mesure(mesure, calage),
             metres_par_cran: metres_par_pixel_hd(calage, verticale, largeur_hd),
             axe: verticale.axe,
         })
@@ -207,20 +208,17 @@ impl Trace {
         Some([centre - normale, centre + normale])
     }
 
-    /// Curseur dont le trait est à portée de saisie de `point` (le plus proche s'ils le sont tous deux).
-    pub fn curseur_a(&self, point: Pos2, hauteurs: Hauteurs) -> Option<Curseur> {
-        [
-            (Curseur::Pied, hauteurs.pied),
-            (Curseur::Sommet, hauteurs.sommet),
-        ]
-        .into_iter()
-        .filter_map(|(curseur, h)| {
-            let [a, b] = self.trait_du_curseur(h)?;
-            let distance = projeter_sur_segment(point, a, b).1;
-            (distance <= SAISIE_PX).then_some((distance, curseur))
-        })
-        .min_by(|x, y| x.0.total_cmp(&y.0))
-        .map(|(_, curseur)| curseur)
+    /// Curseur dont le trait est à portée de saisie de `point` (le plus proche s'ils le sont plusieurs).
+    pub fn curseur_a(&self, point: Pos2, hauteurs: &Hauteurs) -> Option<Curseur> {
+        hauteurs
+            .curseurs()
+            .filter_map(|(curseur, h)| {
+                let [a, b] = self.trait_du_curseur(h)?;
+                let distance = projeter_sur_segment(point, a, b).1;
+                (distance <= SAISIE_PX).then_some((distance, curseur))
+            })
+            .min_by(|x, y| x.0.total_cmp(&y.0))
+            .map(|(_, curseur)| curseur)
     }
 
     /// Positions à l'écran de la droite, de `DROITE_BAS` à `DROITE_HAUT` ; `None` hors de vue.
@@ -228,51 +226,88 @@ impl Trace {
         &self.points
     }
 
-    /// Hauteurs des curseurs au repos : pied à 0, sommet posé ou en attente.
+    /// Hauteurs des curseurs au repos.
     pub fn hauteurs_au_repos(&self) -> Hauteurs {
-        Hauteurs {
-            pied: 0.0,
-            sommet: self.sommet.0,
-        }
+        self.repos.clone()
     }
 
-    pub fn sommet_pose(&self) -> bool {
-        self.sommet.1
-    }
-
-    /// Bornes (m) de la hauteur d'un curseur ; le pied reste sous le sommet.
-    pub fn bornes(curseur: Curseur, sommet: f64) -> (f64, f64) {
-        match curseur {
-            Curseur::Sommet => (SOMMET_MIN, SOMMET_MAX),
-            Curseur::Pied => (-PIED_MAX, PIED_MAX.min(sommet - ECART_PIED_SOMMET)),
-        }
+    /// Le curseur existe-t-il encore sur cette trace ? Un indice de sommet garde de l'ancien état (annulation, sommet
+    /// supprimé) peut ne plus désigner aucun curseur.
+    fn a_le_curseur(&self, curseur: Curseur) -> bool {
+        self.repos.de(curseur).is_some()
     }
 }
 
-/// Hauteurs des deux curseurs (m), au repos ou en direct.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Hauteurs des curseurs (m), au repos ou en direct.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Hauteurs {
     pub pied: f64,
-    pub sommet: f64,
+    /// Hauteurs des sommets : les posés (`poses`, dans l'ordre de la saisie) puis, s'il y en a un, le curseur en attente.
+    pub sommets: Vec<f64>,
+    /// Nombre de sommets posés.
+    pub poses: usize,
 }
 
 impl Hauteurs {
-    pub(crate) fn de(&self, curseur: Curseur) -> f64 {
+    /// Hauteur du curseur ; `None` s'il n'existe pas.
+    pub(crate) fn de(&self, curseur: Curseur) -> Option<f64> {
         match curseur {
-            Curseur::Pied => self.pied,
-            Curseur::Sommet => self.sommet,
+            Curseur::Pied => Some(self.pied),
+            Curseur::Sommet(i) => self.sommets.get(i).copied(),
         }
     }
 
-    /// Les hauteurs avec le curseur `curseur` à `h`, borné.
-    fn avec(mut self, curseur: Curseur, h: f64) -> Self {
-        let (bas, haut) = Trace::bornes(curseur, self.sommet);
-        let h = h.clamp(bas, haut.max(bas));
+    /// Les curseurs et leur hauteur : le pied, puis les sommets.
+    pub(crate) fn curseurs(&self) -> impl Iterator<Item = (Curseur, f64)> {
+        std::iter::once((Curseur::Pied, self.pied)).chain(
+            self.sommets
+                .iter()
+                .enumerate()
+                .map(|(i, h)| (Curseur::Sommet(i), *h)),
+        )
+    }
+
+    /// Même nombre de sommets, posés et en attente : les indices des curseurs désignent les mêmes curseurs.
+    fn a_la_forme_de(&self, autres: &Self) -> bool {
+        self.sommets.len() == autres.sommets.len() && self.poses == autres.poses
+    }
+
+    /// Hauteur du sommet `i` au-dessus du pied (m).
+    pub(crate) fn hauteur_du_sommet(&self, i: usize) -> Option<f64> {
+        Some(self.sommets.get(i)? - self.pied)
+    }
+
+    /// Les hauteurs avec le curseur `curseur` à `h`, bornée ; inchangées si le curseur n'existe pas.
+    fn avec(&self, curseur: Curseur, h: f64) -> Self {
+        let mut hauteurs = self.clone();
         match curseur {
-            Curseur::Pied => self.pied = h,
-            Curseur::Sommet => self.sommet = h,
+            Curseur::Pied => hauteurs.pied = hauteur_du_pied_permise(h, &self.sommets),
+            Curseur::Sommet(i) if i < self.sommets.len() => {
+                hauteurs.sommets[i] = hauteur_permise(h, i, &self.sommets[..self.poses]);
+            }
+            Curseur::Sommet(_) => {}
         }
-        self
+        hauteurs
+    }
+
+    /// Les hauteurs avec le curseur `curseur` déplacé de `delta` ; inchangées si le curseur n'existe pas.
+    fn decale(&self, curseur: Curseur, delta: f64) -> Self {
+        match self.de(curseur) {
+            Some(h) => self.avec(curseur, h + delta),
+            None => self.clone(),
+        }
+    }
+}
+
+/// Hauteurs au repos des curseurs de la mesure : pied à 0, sommets posés, puis le curseur en attente s'il y en a un.
+fn hauteurs_de_la_mesure(mesure: &Mesure, calage: &Calage) -> Hauteurs {
+    let mut sommets = mesure.longueurs_des_sommets(calage);
+    let poses = sommets.len();
+    sommets.extend(mesure.hauteur_du_curseur_en_attente(calage));
+    Hauteurs {
+        pied: 0.0,
+        sommets,
+        poses,
     }
 }
 
@@ -305,7 +340,7 @@ fn projeter_sur_segment(p: Pos2, a: Pos2, b: Pos2) -> (f32, f32) {
 struct Reglage {
     photo: String,
     curseur: Curseur,
-    /// Hauteurs des deux curseurs, avec celle du curseur réglé en direct.
+    /// Hauteurs des curseurs, avec celle du curseur réglé en direct.
     hauteurs: Hauteurs,
     /// Hauteur du curseur au début du geste.
     depart: f64,
@@ -327,20 +362,22 @@ fn id_engagement() -> Id {
     Id::unique("engagement_molette_hauteur")
 }
 
-/// Engagement de la molette sur cette photo, tant que le pointeur reste à portée de sa place au dernier cran.
+/// Engagement de la molette sur cette trace, tant que le pointeur reste à portée de sa place au dernier cran et que le
+/// curseur existe encore : Ctrl+Z peut avoir retiré un sommet sans que le pointeur bouge.
 fn engagement_valide(
     contexte: &Context,
-    photo: &str,
+    trace: &Trace,
     pointeur: Option<Pos2>,
 ) -> Option<Engagement> {
     let engagement = contexte.data(|d| d.get_temp::<Option<Engagement>>(id_engagement()))??;
     let proche = pointeur?.distance(engagement.pointeur) <= SAISIE_PX;
-    (proche && engagement.photo == photo).then_some(engagement)
+    (proche && engagement.photo == trace.photo && trace.a_le_curseur(engagement.curseur))
+        .then_some(engagement)
 }
 
 /// Curseur qui garde la molette : même photo, pointeur resté à portée de sa place au dernier cran.
-fn curseur_engage(contexte: &Context, photo: &str, pointeur: Option<Pos2>) -> Option<Curseur> {
-    engagement_valide(contexte, photo, pointeur).map(|e| e.curseur)
+fn curseur_engage(contexte: &Context, trace: &Trace, pointeur: Option<Pos2>) -> Option<Curseur> {
+    engagement_valide(contexte, trace, pointeur).map(|e| e.curseur)
 }
 
 /// Ce que la loupe montre.
@@ -355,7 +392,7 @@ pub enum SujetLoupe {
 /// Ce que la loupe montre : le pivot de la droite, le curseur qu'on règle, ou, à la molette, celui qui l'a reçue il y a
 /// moins de `DUREE_LOUPE_MOLETTE` tant que le pointeur ne s'éloigne pas.
 pub fn sujet_de_la_loupe(contexte: &Context, trace: &Trace) -> Option<SujetLoupe> {
-    if let Some(r) = reglage_en_cours(contexte).filter(|r| r.photo == trace.photo) {
+    if let Some(r) = reglage_de_la_trace(contexte, trace) {
         return Some(SujetLoupe::Curseur {
             curseur: r.curseur,
             molette: r.molette.is_some(),
@@ -367,7 +404,7 @@ pub fn sujet_de_la_loupe(contexte: &Context, trace: &Trace) -> Option<SujetLoupe
         return Some(SujetLoupe::Droite { h: p.h });
     }
     let (pointeur, maintenant) = contexte.input(|i| (i.pointer.latest_pos(), i.time));
-    let engagement = engagement_valide(contexte, &trace.photo, pointeur)?;
+    let engagement = engagement_valide(contexte, trace, pointeur)?;
     let reste = DUREE_LOUPE_MOLETTE - (maintenant - engagement.instant);
     if reste <= 0.0 {
         return None;
@@ -385,6 +422,13 @@ fn id_reglage() -> Id {
 
 fn reglage_en_cours(contexte: &Context) -> Option<Reglage> {
     contexte.data(|d| d.get_temp::<Option<Reglage>>(id_reglage()))?
+}
+
+/// Réglage en cours sur cette trace : de cette photo, et dont les curseurs sont encore ceux de la trace (une mesure qui
+/// change pendant le réglage, par Ctrl+Z, l'abandonne).
+fn reglage_de_la_trace(contexte: &Context, trace: &Trace) -> Option<Reglage> {
+    reglage_en_cours(contexte)
+        .filter(|r| r.photo == trace.photo && r.hauteurs.a_la_forme_de(&trace.repos))
 }
 
 fn garder_reglage(contexte: &Context, reglage: Option<Reglage>) {
@@ -417,9 +461,7 @@ fn garder_pivot(contexte: &Context, pivot: Option<Pivot>) {
 
 /// Hauteurs à dessiner : celles du réglage en cours sur cette photo, sinon celles au repos.
 pub fn hauteurs_affichees(contexte: &Context, trace: &Trace) -> Hauteurs {
-    reglage_en_cours(contexte)
-        .filter(|r| r.photo == trace.photo)
-        .map_or_else(|| trace.hauteurs_au_repos(), |r| r.hauteurs)
+    reglage_de_la_trace(contexte, trace).map_or_else(|| trace.hauteurs_au_repos(), |r| r.hauteurs)
 }
 
 /// Crans de molette (positifs en roulant vers le haut) d'un défilement `delta` : une ligne est un cran ; en points,
@@ -459,16 +501,13 @@ pub fn saisir(
     calage: &Calage,
 ) -> bool {
     let contexte = ui.ctx();
-    let mut reglage = reglage_en_cours(contexte);
     let Some(trace) = trace else {
         garder_reglage(contexte, None);
         garder_pivot(contexte, None);
         return false;
     };
-    // Un réglage commencé sur une autre photo est abandonné.
-    if reglage.as_ref().is_some_and(|r| r.photo != trace.photo) {
-        reglage = None;
-    }
+    // Un réglage commencé sur une autre photo, ou sur des curseurs qui ont changé, est abandonné.
+    let mut reglage = reglage_de_la_trace(contexte, trace);
     let (pointeur, appui, maintenu, maintenant) = ui.input(|i| {
         (
             i.pointer.latest_pos(),
@@ -478,20 +517,18 @@ pub fn saisir(
         )
     });
     let defilement = crans_de_l_image(ui);
-    let repos = reglage
-        .as_ref()
-        .map_or_else(|| trace.hauteurs_au_repos(), |r| r.hauteurs);
+    let repos = reglage.as_ref().map_or(&trace.repos, |r| &r.hauteurs);
     let survole = pointeur
         .filter(|_| sur_la_photo)
         .and_then(|p| trace.curseur_a(p, repos));
-    let a_la_molette = survole
-        .or_else(|| curseur_engage(contexte, &trace.photo, pointeur.filter(|_| sur_la_photo)));
+    let a_la_molette =
+        survole.or_else(|| curseur_engage(contexte, trace, pointeur.filter(|_| sur_la_photo)));
     let mut occupe = false;
     if reglage.is_none()
         && appui
         && let Some(curseur) = survole
     {
-        reglage = Some(nouveau_reglage(trace, curseur, None));
+        reglage = nouveau_reglage(trace, curseur, None);
         // La loupe d'une molette récente ne revient pas après le glisser.
         contexte.data_mut(|d| d.insert_temp(id_engagement(), None::<Engagement>));
     }
@@ -506,7 +543,7 @@ pub fn saisir(
         occupe = true;
         let place = survole
             .and(pointeur)
-            .or_else(|| engagement_valide(contexte, &trace.photo, pointeur).map(|e| e.pointeur));
+            .or_else(|| engagement_valide(contexte, trace, pointeur).map(|e| e.pointeur));
         if let Some(pointeur) = place {
             let engagement = Engagement {
                 photo: trace.photo.clone(),
@@ -516,15 +553,16 @@ pub fn saisir(
             };
             contexte.data_mut(|d| d.insert_temp(id_engagement(), Some(engagement)));
         }
-        let mut r = reglage
+        reglage = reglage
             .take()
-            .unwrap_or_else(|| nouveau_reglage(trace, curseur, Some(maintenant)));
-        r.hauteurs = r.hauteurs.avec(
-            r.curseur,
-            r.hauteurs.de(r.curseur) + defilement * trace.metres_par_cran,
-        );
-        r.molette = Some(maintenant);
-        reglage = Some(r);
+            .or_else(|| nouveau_reglage(trace, curseur, Some(maintenant)))
+            .map(|mut r| {
+                r.hauteurs = r
+                    .hauteurs
+                    .decale(r.curseur, defilement * trace.metres_par_cran);
+                r.molette = Some(maintenant);
+                r
+            });
     }
     if let Some(r) = &reglage
         && let Some(dernier) = r.molette
@@ -609,15 +647,16 @@ fn pivoter_la_droite(
     true
 }
 
-fn nouveau_reglage(trace: &Trace, curseur: Curseur, molette: Option<f64>) -> Reglage {
+/// Réglage du curseur `curseur` à partir de sa hauteur au repos ; `None` si la trace n'a pas ce curseur.
+fn nouveau_reglage(trace: &Trace, curseur: Curseur, molette: Option<f64>) -> Option<Reglage> {
     let hauteurs = trace.hauteurs_au_repos();
-    Reglage {
+    Some(Reglage {
         photo: trace.photo.clone(),
         curseur,
-        depart: hauteurs.de(curseur),
+        depart: hauteurs.de(curseur)?,
         hauteurs,
         molette,
-    }
+    })
 }
 
 fn suivre_la_souris(reglage: &mut Option<Reglage>, trace: &Trace, pointeur: Option<Pos2>) {
@@ -631,12 +670,14 @@ fn suivre_la_souris(reglage: &mut Option<Reglage>, trace: &Trace, pointeur: Opti
 
 /// Enregistre le geste achevé, s'il a déplacé le curseur.
 fn enregistrer(mesures: &mut Mesures, calage: &Calage, fini: &Reglage, contexte: &Context) {
-    let h = fini.hauteurs.de(fini.curseur);
+    let Some(h) = fini.hauteurs.de(fini.curseur) else {
+        return;
+    };
     if (h - fini.depart).abs() < 1e-3 {
         return;
     }
     match fini.curseur {
-        Curseur::Sommet => mesures.poser_sommet(calage, &fini.photo, h),
+        Curseur::Sommet(indice) => mesures.poser_sommet(calage, &fini.photo, indice, h),
         Curseur::Pied => mesures.regler_pied(calage, &fini.photo, h),
     };
     contexte.request_repaint();
@@ -646,31 +687,32 @@ fn enregistrer(mesures: &mut Mesures, calage: &Calage, fini: &Reglage, contexte:
 
 /// Droite verte et curseurs rouges de la mesure en cours sur cette photo.
 ///
-/// `masque` : zone que la loupe occupe ; l'étiquette de valeur, que la loupe montre aussi, ne s'y dessine pas.
+/// `masque` : zone que la loupe occupe ; les étiquettes de valeur, que la loupe montre aussi, ne s'y dessinent pas.
 pub fn dessiner_droite(painter: &Painter, contexte: &Context, trace: &Trace, masque: Option<Rect>) {
     let hauteurs = hauteurs_affichees(contexte, trace);
     let pointeur = contexte.input(|i| i.pointer.latest_pos());
-    let survol = pointeur.and_then(|p| trace.curseur_a(p, hauteurs));
-    let reglage = reglage_en_cours(contexte).filter(|r| r.photo == trace.photo);
+    let survol = pointeur.and_then(|p| trace.curseur_a(p, &hauteurs));
+    let regle = reglage_de_la_trace(contexte, trace).map(|r| r.curseur);
     let pivote = pivot_en_cours(contexte).is_some_and(|p| p.photo == trace.photo);
-    let sur_le_corps = survol.is_none()
-        && reglage.is_none()
-        && pointeur.is_some_and(|p| trace.corps_a(p).is_some());
+    let sur_le_corps =
+        survol.is_none() && regle.is_none() && pointeur.is_some_and(|p| trace.corps_a(p).is_some());
     let epaisseur = if pivote || sur_le_corps {
         EPAISSEUR_DROITE_SURVOL
     } else {
         EPAISSEUR_DROITE
     };
     trace_de_la_droite(painter, &trace.points, epaisseur);
-    for curseur in [Curseur::Pied, Curseur::Sommet] {
-        let attenue = curseur == Curseur::Sommet && !trace.sommet_pose() && reglage.is_none();
-        let actif =
-            survol == Some(curseur) || reglage.as_ref().is_some_and(|r| r.curseur == curseur);
-        dessiner_curseur(painter, trace, hauteurs.de(curseur), actif, attenue);
+    for (curseur, h) in hauteurs.curseurs() {
+        let en_attente = matches!(curseur, Curseur::Sommet(i) if i >= hauteurs.poses);
+        let attenue = en_attente && regle != Some(curseur);
+        let actif = survol == Some(curseur) || regle == Some(curseur);
+        dessiner_curseur(painter, trace, h, actif, attenue);
     }
-    let regle = reglage.map(|r| r.curseur);
-    if let Some((curseur, texte)) = valeur_affichee(hauteurs, trace.sommet_pose(), regle) {
-        etiquette(painter, trace, hauteurs.de(curseur), &texte, masque);
+    let mut placees = Vec::new();
+    for (curseur, texte) in etiquettes(&hauteurs, regle) {
+        if let Some(h) = hauteurs.de(curseur) {
+            etiquette(painter, trace, h, &texte, masque, &mut placees);
+        }
     }
 }
 
@@ -733,27 +775,45 @@ fn trait_de_curseur(painter: &Painter, [a, b]: [Pos2; 2], epaisseur: f32, couleu
     painter.circle_filled(a + (b - a) * 0.5, RAYON_POINT, Color32::WHITE);
 }
 
-/// Texte à afficher et curseur qui le porte : la hauteur du pied au sommet dès que le sommet est posé ou réglé, sinon le
-/// décalage du pied pendant son réglage.
-pub(crate) fn valeur_affichee(
-    hauteurs: Hauteurs,
-    sommet_pose: bool,
-    regle: Option<Curseur>,
-) -> Option<(Curseur, String)> {
-    if sommet_pose || regle == Some(Curseur::Sommet) {
-        let hauteur = hauteurs.sommet - hauteurs.pied;
-        return Some((Curseur::Sommet, format!("{} m", nombre(hauteur, 2))));
+/// Étiquettes à afficher, chacune avec le curseur qui la porte, le curseur réglé en premier : la hauteur au-dessus du
+/// pied de chaque sommet posé et du sommet qu'on règle même s'il n'est pas posé ; sans aucun sommet posé, le décalage
+/// du pied pendant son réglage. Le pied qui bouge change en direct toutes les hauteurs.
+pub(crate) fn etiquettes(hauteurs: &Hauteurs, regle: Option<Curseur>) -> Vec<(Curseur, String)> {
+    let texte_du_sommet = |i: usize| {
+        hauteurs
+            .hauteur_du_sommet(i)
+            .map(|h| (Curseur::Sommet(i), format!("{} m", nombre(h, 2))))
+    };
+    let regle_un_sommet = match regle {
+        Some(Curseur::Sommet(i)) => texte_du_sommet(i),
+        _ => None,
+    };
+    let posees = (0..hauteurs.poses)
+        .filter(|i| regle != Some(Curseur::Sommet(*i)))
+        .filter_map(texte_du_sommet);
+    let mut etiquettes: Vec<_> = regle_un_sommet.into_iter().chain(posees).collect();
+    if hauteurs.poses == 0 && regle == Some(Curseur::Pied) {
+        let texte = format!("pied {} m", nombre_signe(hauteurs.pied, 2));
+        etiquettes.push((Curseur::Pied, texte));
     }
-    (regle == Some(Curseur::Pied)).then(|| {
-        (
-            Curseur::Pied,
-            format!("pied {} m", nombre_signe(hauteurs.pied, 2)),
-        )
-    })
+    etiquettes
 }
 
-/// Texte à côté du trait du curseur à la hauteur `h`.
-fn etiquette(painter: &Painter, trace: &Trace, h: f64, texte: &str, masque: Option<Rect>) {
+/// La zone d'une étiquette est libre : ni sous la loupe (`masque`), ni sur une étiquette déjà placée.
+fn zone_libre(zone: Rect, masque: Option<Rect>, placees: &[Rect]) -> bool {
+    !masque.is_some_and(|m| m.intersects(zone)) && !placees.iter().any(|p| p.intersects(zone))
+}
+
+/// Texte à côté du trait du curseur à la hauteur `h`, s'il ne touche ni le masque ni une étiquette déjà placée ; la
+/// zone prise s'ajoute alors à `placees`.
+fn etiquette(
+    painter: &Painter,
+    trace: &Trace,
+    h: f64,
+    texte: &str,
+    masque: Option<Rect>,
+    placees: &mut Vec<Rect>,
+) {
     let Some([_, bout]) = trace.trait_du_curseur(h) else {
         return;
     };
@@ -763,9 +823,10 @@ fn etiquette(painter: &Painter, trace: &Trace, h: f64, texte: &str, masque: Opti
         .layout_no_wrap(texte.to_owned(), police.clone(), Color32::WHITE)
         .size();
     let zone = Rect::from_min_size(place - vec2(0.0, taille.y / 2.0), taille);
-    if masque.is_some_and(|m| m.intersects(zone)) {
+    if !zone_libre(zone, masque, placees) {
         return;
     }
+    placees.push(zone);
     painter.text(
         place + vec2(1.0, 1.0),
         Align2::LEFT_CENTER,
@@ -776,21 +837,31 @@ fn etiquette(painter: &Painter, trace: &Trace, h: f64, texte: &str, masque: Opti
     painter.text(place, Align2::LEFT_CENTER, texte, police, Color32::WHITE);
 }
 
-/// Mesure faite ou à l'arrêt : droite du pied au sommet et curseurs fixes à ses bouts.
+/// Mesure faite ou à l'arrêt : droite du pied au plus haut sommet et curseurs fixes au pied et à chaque sommet
+/// (`hauteurs`, en m). Rien sans hauteur.
 pub fn dessiner_fixe(
     painter: &Painter,
     cadre: &Cadre,
     calage: &Calage,
     verticale: &Verticale,
-    hauteur: f64,
+    hauteurs: &[f64],
 ) {
+    let Some(haut) = hauteurs.iter().copied().max_by(f64::total_cmp) else {
+        return;
+    };
     let direction = |h: f64| cadre.vers_ecran(direction_brute_a(calage, verticale, h));
-    let pas = (hauteur / DROITE_PAS).ceil().max(1.0) as usize;
+    let pas = (haut / DROITE_PAS).ceil().max(1.0) as usize;
     let points: Vec<Option<Pos2>> = (0..=pas)
-        .map(|i| direction((i as f64 * DROITE_PAS).min(hauteur)))
+        .map(|i| direction((i as f64 * DROITE_PAS).min(haut)))
         .collect();
     trace_de_la_droite(painter, &points, EPAISSEUR_DROITE);
-    for (h, vers) in [(0.0, DROITE_PAS), (hauteur, hauteur - DROITE_PAS)] {
+    for h in std::iter::once(0.0).chain(hauteurs.iter().copied()) {
+        // Le voisin donne le sens de la droite ; au bout, on regarde vers le bas.
+        let vers = if h + DROITE_PAS <= haut {
+            h + DROITE_PAS
+        } else {
+            h - DROITE_PAS
+        };
         if let (Some(c), Some(v)) = (direction(h), direction(vers)) {
             let sens = v - c;
             if sens.length() > 1e-6 {
@@ -898,22 +969,36 @@ mod tests {
         }
     }
 
+    fn sommet(i: usize) -> Curseur {
+        Curseur::Sommet(i)
+    }
+
     fn sujet(curseur: Curseur, molette: bool) -> SujetLoupe {
         SujetLoupe::Curseur { curseur, molette }
     }
 
-    /// Mesures où la photo « a » porte une visée et une verticale (sans passer par la triangulation).
-    fn trace_d_essai(sommet: Option<f64>) -> (Trace, Mesures) {
+    /// Trace de la photo « a » (sans passer par la triangulation) dont les curseurs de sommet sont à `sommets` m, les
+    /// `poses` premiers posés.
+    fn trace_a_sommets(sommets: &[f64], poses: usize) -> Trace {
         let cadre = cadre();
         let calage = Calage::default();
         let v = verticale();
-        let trace = Trace {
+        Trace {
             photo: "a".to_owned(),
             points: points_de_la_droite(&cadre, &calage, &v),
-            sommet: (sommet.unwrap_or(2.0), sommet.is_some()),
+            repos: Hauteurs {
+                pied: 0.0,
+                sommets: sommets.to_vec(),
+                poses,
+            },
             metres_par_cran: metres_par_pixel_hd(&calage, &v, 5760.0),
             axe: v.axe,
-        };
+        }
+    }
+
+    /// Mesures où la photo « a » porte un sommet posé ou, sans `sommet`, le curseur en attente à 2 m.
+    fn trace_d_essai(sommet: Option<f64>) -> (Trace, Mesures) {
+        let trace = trace_a_sommets(&[sommet.unwrap_or(2.0)], usize::from(sommet.is_some()));
         (trace, Mesures::default())
     }
 
@@ -944,16 +1029,16 @@ mod tests {
     #[test]
     fn la_saisie_est_a_8_px_du_trait() {
         let (trace, _) = trace_d_essai(Some(3.0));
-        let repos = trace.hauteurs_au_repos();
+        let repos = &trace.hauteurs_au_repos();
         let [a, _] = trace.trait_du_curseur(3.0).unwrap();
         let centre = trace.position_a(3.0).unwrap();
         let hors_du_trait = a + (a - centre).normalized() * 7.0;
-        assert_eq!(trace.curseur_a(hors_du_trait, repos), Some(Curseur::Sommet));
+        assert_eq!(trace.curseur_a(hors_du_trait, repos), Some(sommet(0)));
         // Perpendiculairement au trait, à 7 px : saisi ; à 9 px : non.
         let sens = trace.position_a(3.1).unwrap() - centre;
         let dessus = centre + sens.normalized() * 7.0;
         let loin = centre + sens.normalized() * 9.0;
-        assert_eq!(trace.curseur_a(dessus, repos), Some(Curseur::Sommet));
+        assert_eq!(trace.curseur_a(dessus, repos), Some(sommet(0)));
         assert_eq!(trace.curseur_a(loin, repos), None);
         // Le pied (h = 0) est saisi à son tour.
         assert_eq!(
@@ -964,18 +1049,45 @@ mod tests {
 
     #[test]
     fn les_bornes_du_pied_et_du_sommet() {
-        assert_eq!(Trace::bornes(Curseur::Sommet, 3.0), (0.05, 12.0));
-        assert_eq!(Trace::bornes(Curseur::Pied, 3.0), (-2.0, 2.0));
-        let (_, haut) = Trace::bornes(Curseur::Pied, 1.0);
-        assert!((haut - 0.95).abs() < 1e-12);
         let h = Hauteurs {
             pied: 0.0,
-            sommet: 1.0,
+            sommets: vec![1.0],
+            poses: 1,
         };
         assert!((h.avec(Curseur::Pied, 5.0).pied - 0.95).abs() < 1e-12);
         assert_eq!(h.avec(Curseur::Pied, -5.0).pied, -2.0);
-        assert_eq!(h.avec(Curseur::Sommet, 99.0).sommet, 12.0);
-        assert_eq!(h.avec(Curseur::Sommet, 0.0).sommet, 0.05);
+        assert_eq!(h.avec(sommet(0), 99.0).sommets[0], 12.0);
+        assert_eq!(h.avec(sommet(0), 0.0).sommets[0], 0.05);
+        // Un sommet à 3 m laisse le pied monter jusqu'à +2 m.
+        let haut = Hauteurs {
+            sommets: vec![3.0],
+            ..h.clone()
+        };
+        assert_eq!(haut.avec(Curseur::Pied, 5.0).pied, 2.0);
+        // Un curseur qui n'existe pas ne change rien.
+        assert_eq!(h.avec(sommet(4), 3.0), h);
+    }
+
+    #[test]
+    fn les_sommets_poses_s_arretent_a_5_cm_de_leurs_voisins_en_direct() {
+        let h = Hauteurs {
+            pied: 0.0,
+            sommets: vec![1.0, 3.0, 2.0],
+            poses: 2,
+        };
+        // Le sommet bas ne dépasse pas le haut ; le haut ne descend pas sous le bas.
+        assert!((h.avec(sommet(0), 9.0).sommets[0] - 2.95).abs() < 1e-12);
+        assert!((h.avec(sommet(1), 0.0).sommets[1] - 1.05).abs() < 1e-12);
+        // Le curseur en attente passe par-dessus, mais pas à moins de 5 cm d'un sommet posé.
+        assert_eq!(h.avec(sommet(2), 9.0).sommets[2], 9.0);
+        assert!((h.avec(sommet(2), 1.02).sommets[2] - 1.05).abs() < 1e-12);
+        assert!((h.avec(sommet(2), 0.98).sommets[2] - 0.95).abs() < 1e-12);
+        // Le pied reste sous le plus bas sommet, en attente compris.
+        let bas = Hauteurs {
+            sommets: vec![1.0, 3.0, 0.5],
+            ..h.clone()
+        };
+        assert!((bas.avec(Curseur::Pied, 5.0).pied - 0.45).abs() < 1e-12);
     }
 
     #[test]
@@ -1079,8 +1191,11 @@ mod tests {
             0.1
         ));
         let direct = reglage_en_cours(&contexte).expect("réglage en cours");
-        assert_eq!(direct.curseur, Curseur::Sommet);
-        assert!((direct.hauteurs.sommet - 5.0).abs() < 0.02, "{direct:?}");
+        assert_eq!(direct.curseur, sommet(0));
+        assert!(
+            (direct.hauteurs.sommets[0] - 5.0).abs() < 0.02,
+            "{direct:?}"
+        );
         // Le relâchement achève le geste : le pointeur est encore pris cette image-là.
         assert!(une_image(
             &contexte,
@@ -1121,11 +1236,11 @@ mod tests {
         assert!(une_image(&contexte, &trace, &mut mesures, e, t));
         let apres_un = reglage_en_cours(&contexte).expect("réglage à la molette");
         assert!(apres_un.molette.is_some());
-        assert!(apres_un.hauteurs.sommet > 3.0, "{apres_un:?}");
+        assert!(apres_un.hauteurs.sommets[0] > 3.0, "{apres_un:?}");
         let (e, t) = cran(0.1);
         une_image(&contexte, &trace, &mut mesures, e, t);
         let apres_deux = reglage_en_cours(&contexte).unwrap();
-        assert!(apres_deux.hauteurs.sommet > apres_un.hauteurs.sommet);
+        assert!(apres_deux.hauteurs.sommets[0] > apres_un.hauteurs.sommets[0]);
         // Sans nouveau cran, le réglage reste 300 ms puis s'achève.
         une_image(
             &contexte,
@@ -1188,18 +1303,18 @@ mod tests {
             );
         }
         let reglage = reglage_en_cours(&contexte).unwrap();
-        let gagne = reglage.hauteurs.sommet - 3.0;
+        let gagne = reglage.hauteurs.sommets[0] - 3.0;
         assert!((gagne - 60.0 * trace.metres_par_cran).abs() < 1e-9);
         assert_eq!(
-            trace.curseur_a(sur, reglage.hauteurs),
+            trace.curseur_a(sur, &reglage.hauteurs),
             None,
             "hors de portée"
         );
         // Série enregistrée, pointeur immobile : toujours engagé ; éloigné : la molette revient à la visionneuse.
         une_image(&contexte, &trace, &mut mesures, Vec::new(), 7.0);
         assert_eq!(
-            curseur_engage(&contexte, "a", Some(sur)),
-            Some(Curseur::Sommet)
+            curseur_engage(&contexte, &trace, Some(sur)),
+            Some(sommet(0))
         );
         let loin = pos2(40.0, 40.0);
         assert!(!une_image(
@@ -1227,7 +1342,7 @@ mod tests {
         );
         assert_eq!(
             sujet_de_la_loupe(&contexte, &trace),
-            Some(sujet(Curseur::Sommet, false))
+            Some(sujet(sommet(0), false))
         );
         une_image(
             &contexte,
@@ -1238,7 +1353,7 @@ mod tests {
         );
         assert_eq!(
             sujet_de_la_loupe(&contexte, &trace),
-            Some(sujet(Curseur::Sommet, false))
+            Some(sujet(sommet(0), false))
         );
         une_image(
             &contexte,
@@ -1258,7 +1373,7 @@ mod tests {
         une_image(&contexte, &trace, &mut mesures, un_cran(sur), 0.0);
         assert_eq!(
             sujet_de_la_loupe(&contexte, &trace),
-            Some(sujet(Curseur::Sommet, true))
+            Some(sujet(sommet(0), true))
         );
         // Le réglage est enregistré à 300 ms ; la loupe reste, immobile (molette).
         une_image(
@@ -1271,7 +1386,7 @@ mod tests {
         assert!(reglage_en_cours(&contexte).is_none());
         assert_eq!(
             sujet_de_la_loupe(&contexte, &trace),
-            Some(sujet(Curseur::Sommet, true))
+            Some(sujet(sommet(0), true))
         );
         une_image(
             &contexte,
@@ -1321,6 +1436,117 @@ mod tests {
             sortie.textures_delta.clear();
         }
         assert!(reglage_en_cours(&contexte).is_none());
+    }
+
+    // -- Plusieurs sommets ---------------------------------------------------------------------------------------
+
+    /// Essai à deux photos dont la photo « a » porte un sommet posé à 3 m et un curseur en attente (ajouté).
+    fn essai_avec_un_curseur_en_attente() -> Essai {
+        let mut essai = Essai::nouveau();
+        let calage = essai.preparations.calage();
+        assert!(essai.mesures.poser_sommet(calage, "a", 0, 3.0));
+        assert!(essai.mesures.ajouter_sommet());
+        essai.mesures.actualiser(&essai.preparations);
+        essai
+    }
+
+    #[test]
+    fn glisser_le_curseur_en_attente_pose_le_second_sommet_sans_bouger_le_premier() {
+        let mut essai = essai_avec_un_curseur_en_attente();
+        let contexte = Context::default();
+        let premier = essai.mesures.courante().unwrap().saisie.sommets[0].clone();
+        let repos = essai.trace().hauteurs_au_repos();
+        assert_eq!(repos.poses, 1);
+        assert_eq!(repos.sommets.len(), 2);
+        let depart = essai.trace().position_a(repos.sommets[1]).unwrap();
+        let arrivee = essai.trace().position_a(5.0).unwrap();
+        assert!(essai.image(&contexte, evenement_pointeur(depart, Some(true)), 0.0));
+        assert_eq!(reglage_en_cours(&contexte).unwrap().curseur, sommet(1));
+        essai.image(&contexte, evenement_pointeur(arrivee, None), 0.1);
+        essai.image(&contexte, evenement_pointeur(arrivee, Some(false)), 0.2);
+        let saisie = &essai.mesures.courante().unwrap().saisie;
+        assert_eq!(saisie.sommets.len(), 2);
+        assert!(!saisie.ajout, "le curseur en attente est posé");
+        assert_eq!(
+            saisie.sommets[0], premier,
+            "le premier sommet n'a pas bougé"
+        );
+        let longueurs = essai
+            .mesures
+            .courante()
+            .unwrap()
+            .longueurs_des_sommets(essai.preparations.calage());
+        assert!((longueurs[0] - 3.0).abs() < 1e-6, "{longueurs:?}");
+        assert!((longueurs[1] - 5.0).abs() < 0.02, "{longueurs:?}");
+    }
+
+    /// Ctrl+Z retire un sommet pendant que la molette le garde engagé et que le pointeur ne bouge pas : l'indice
+    /// périmé ne désigne plus aucun curseur, sans panique ni geste fantôme.
+    #[test]
+    fn un_indice_perime_apres_ctrl_z_ne_fait_pas_de_panique() {
+        let deux = trace_a_sommets(&[1.0, 3.0], 2);
+        let un = trace_a_sommets(&[1.0], 1);
+        let mut mesures = Mesures::default();
+        let contexte = Context::default();
+        // La molette engage le second sommet, puis son réglage est enregistré.
+        let sur = deux.position_a(3.0).unwrap();
+        une_image(&contexte, &deux, &mut mesures, un_cran(sur), 0.0);
+        une_image(
+            &contexte,
+            &deux,
+            &mut mesures,
+            evenement_pointeur(sur, None),
+            0.5,
+        );
+        assert_eq!(curseur_engage(&contexte, &deux, Some(sur)), Some(sommet(1)));
+        // Le sommet est retiré : même pointeur, mêmes crans, trace à un seul sommet.
+        assert_eq!(curseur_engage(&contexte, &un, Some(sur)), None);
+        assert!(!une_image(&contexte, &un, &mut mesures, un_cran(sur), 1.0));
+        assert!(reglage_en_cours(&contexte).is_none());
+        assert_eq!(sujet_de_la_loupe(&contexte, &un), None);
+    }
+
+    /// Un réglage en cours quand la mesure change (Ctrl+Z) est abandonné, sans enregistrer sur un autre curseur.
+    #[test]
+    fn un_reglage_en_cours_est_abandonne_quand_les_curseurs_changent() {
+        let deux = trace_a_sommets(&[1.0, 3.0], 2);
+        let un = trace_a_sommets(&[1.0], 1);
+        let mut mesures = Mesures::default();
+        let contexte = Context::default();
+        let depart = deux.position_a(3.0).unwrap();
+        assert!(une_image(
+            &contexte,
+            &deux,
+            &mut mesures,
+            evenement_pointeur(depart, Some(true)),
+            0.0
+        ));
+        assert_eq!(reglage_en_cours(&contexte).unwrap().curseur, sommet(1));
+        let ailleurs = un.position_a(2.0).unwrap();
+        assert!(!une_image(
+            &contexte,
+            &un,
+            &mut mesures,
+            evenement_pointeur(ailleurs, None),
+            0.1
+        ));
+        assert!(reglage_en_cours(&contexte).is_none());
+        assert_eq!(hauteurs_affichees(&contexte, &un), un.hauteurs_au_repos());
+    }
+
+    #[test]
+    fn le_curseur_saisi_est_le_plus_proche_parmi_le_pied_et_tous_les_sommets() {
+        let trace = trace_a_sommets(&[1.0, 3.0, 6.0], 3);
+        let repos = trace.hauteurs_au_repos();
+        for (h, attendu) in [
+            (0.0, Curseur::Pied),
+            (1.0, sommet(0)),
+            (3.0, sommet(1)),
+            (6.0, sommet(2)),
+        ] {
+            let sur = trace.position_a(h).unwrap();
+            assert_eq!(trace.curseur_a(sur, &repos), Some(attendu), "à {h} m");
+        }
     }
 
     // -- Pivot de la droite ----------------------------------------------------------------------------------
@@ -1508,7 +1734,7 @@ mod tests {
         let contexte = Context::default();
         essai
             .mesures
-            .poser_sommet(essai.preparations.calage(), "a", 3.0);
+            .poser_sommet(essai.preparations.calage(), "a", 0, 3.0);
         essai.mesures.actualiser(&essai.preparations);
         let sur_le_curseur = essai.trace().position_a(3.0).unwrap();
         assert!(essai.image(
@@ -1579,17 +1805,55 @@ mod tests {
     }
 
     #[test]
-    fn la_valeur_affichee_est_la_hauteur_du_pied_au_sommet() {
+    fn les_etiquettes_donnent_la_hauteur_de_chaque_sommet_pose_et_celle_du_sommet_regle() {
         let h = Hauteurs {
             pied: 0.1,
-            sommet: 4.0,
+            sommets: vec![4.0, 2.0, 1.0],
+            poses: 2,
         };
-        let texte = |pose, regle| valeur_affichee(h, pose, regle).map(|(_, t)| t);
-        assert_eq!(texte(true, None).as_deref(), Some("3,90 m"));
-        assert_eq!(texte(true, Some(Curseur::Pied)).as_deref(), Some("3,90 m"));
-        let pied_seul = texte(false, Some(Curseur::Pied)).unwrap();
-        assert!(pied_seul.starts_with("pied +0,10"), "{pied_seul}");
-        assert_eq!(texte(false, None), None);
+        let textes = |regle| etiquettes(&h, regle);
+        // Les sommets posés, le pied qui bouge changeant toutes les hauteurs en direct ; pas le curseur en attente.
+        assert_eq!(
+            textes(None),
+            vec![
+                (sommet(0), "3,90 m".to_owned()),
+                (sommet(1), "1,90 m".to_owned())
+            ]
+        );
+        assert_eq!(textes(Some(Curseur::Pied)), textes(None));
+        // Le curseur réglé passe d'abord, posé ou non.
+        assert_eq!(
+            textes(Some(sommet(1))),
+            vec![
+                (sommet(1), "1,90 m".to_owned()),
+                (sommet(0), "3,90 m".to_owned())
+            ]
+        );
+        assert_eq!(textes(Some(sommet(2)))[0], (sommet(2), "0,90 m".to_owned()));
+        // Sans sommet posé : rien au repos, le décalage du pied pendant son réglage.
+        let sans = Hauteurs {
+            poses: 0,
+            sommets: vec![2.0],
+            ..h.clone()
+        };
+        assert!(etiquettes(&sans, None).is_empty());
+        let pied = etiquettes(&sans, Some(Curseur::Pied));
+        assert_eq!(pied[0].0, Curseur::Pied);
+        assert!(pied[0].1.starts_with("pied +0,10"), "{pied:?}");
+        assert_eq!(etiquettes(&sans, Some(sommet(0)))[0].1, "1,90 m");
+        // Un indice périmé n'a pas d'étiquette.
+        assert!(etiquettes(&sans, Some(sommet(7))).is_empty());
+    }
+
+    #[test]
+    fn deux_etiquettes_ou_une_etiquette_et_la_loupe_ne_se_chevauchent_pas() {
+        let zone = Rect::from_min_size(pos2(100.0, 100.0), vec2(50.0, 16.0));
+        let touche = Rect::from_min_size(pos2(140.0, 110.0), vec2(50.0, 16.0));
+        let loin = Rect::from_min_size(pos2(100.0, 130.0), vec2(50.0, 16.0));
+        assert!(zone_libre(zone, None, &[]));
+        assert!(zone_libre(zone, Some(loin), &[loin]));
+        assert!(!zone_libre(zone, Some(touche), &[]));
+        assert!(!zone_libre(zone, None, &[loin, touche]));
     }
 
     /// Signes des boutons de la mesure : présents dans les polices, sinon egui dessine un carré.

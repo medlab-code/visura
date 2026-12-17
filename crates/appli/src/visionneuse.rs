@@ -164,11 +164,9 @@ fn dessiner_mesures(
         if Some(indice) == courante {
             continue;
         }
-        if let (Some(verticale), Some(Ok(h))) = (
-            mesure.calcul.verticale(&photo.fiche.id),
-            &mesure.calcul.hauteur,
-        ) {
-            dessin_hauteur::dessiner_fixe(&peintre, cadre, calage, verticale, h.valeur);
+        if let Some(verticale) = mesure.calcul.verticale(&photo.fiche.id) {
+            let hauteurs = mesure.calcul.hauteurs_acceptees();
+            dessin_hauteur::dessiner_fixe(&peintre, cadre, calage, verticale, &hauteurs);
         }
     }
     if !hauteur.mesures.active() {

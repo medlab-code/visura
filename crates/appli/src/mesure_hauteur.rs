@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Mesure de hauteur : état saisi (visées du pied, pieds de mesure, sommet), gestes, annulation et résultats recalculés.
+//! Mesure de hauteur : état saisi (visées du pied, pieds de mesure, sommets), gestes, annulation et résultats recalculés.
 //!
-//! Ce qui est saisi est petit et copiable ([`Saisie`]) : les visées du pied, leurs pieds de mesure facultatifs et le
-//! sommet, en directions BRUTES de leur photo (cap absolu et élévation, avant redressement par l'inclinaison). Tout le
+//! Ce qui est saisi est petit et copiable ([`Saisie`]) : les visées du pied, leurs pieds de mesure facultatifs et les
+//! sommets, en directions BRUTES de leur photo (cap absolu et élévation, avant redressement par l'inclinaison). Tout le
 //! reste en découle : la triangulation du pied, la hauteur, la verticale vraie du pied sur chaque photo visée
 //! ([`Calcul`]). Une inclinaison qui arrive change donc la hauteur sans toucher à ce que l'utilisateur a pointé.
 //!
@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use coeur::calage::{Calage, NON_CALEE};
 use coeur::hauteur::{
-    Direction, ErreurHauteur, Hauteur, direction_a_la_hauteur, distance_du_pied,
-    hauteur_de_la_direction, mesurer,
+    Direction, ErreurHauteur, Hauteur, INCERTITUDE_RELATIVE_MAX, direction_a_la_hauteur,
+    distance_du_pied, hauteur_de_la_direction, mesurer,
 };
 use coeur::repere::{PointLocal, vers_geographique, vers_local};
 use coeur::triangulation::{
@@ -44,14 +44,15 @@ pub const DROITE_BAS: f64 = -2.0;
 pub const DROITE_HAUT: f64 = 12.0;
 /// Pas des points de la verticale (m).
 pub const DROITE_PAS: f64 = 0.1;
-/// Hauteur où le curseur du sommet attend tant qu'il n'est pas posé (m).
+/// Hauteur où le premier curseur de sommet attend tant qu'il n'est pas posé (m).
 pub const SOMMET_ATTENTE: f64 = 2.0;
-/// Bornes de la hauteur du sommet (m).
+/// Bornes de la hauteur d'un sommet (m).
 pub const SOMMET_MIN: f64 = 0.05;
 pub const SOMMET_MAX: f64 = 12.0;
-/// Le pied se règle de −2 à +2 m, et reste au moins à cet écart sous le sommet (m).
+/// Le pied se règle de −2 à +2 m.
 pub const PIED_MAX: f64 = 2.0;
-pub const ECART_PIED_SOMMET: f64 = 0.05;
+/// Écart minimal (m) entre deux curseurs voisins : le pied et le plus bas sommet, ou deux sommets.
+pub const ECART_CURSEURS: f64 = 0.05;
 /// Inclinaison maximale de la droite de mesure, à droite comme à gauche (degrés).
 pub const AXE_MAX: f64 = 45.0;
 /// En deçà, la droite est tenue pour verticale (degrés) : l'affichage ne distingue plus 0,0° de cette inclinaison.
@@ -114,7 +115,18 @@ pub struct Sommet {
 pub struct Saisie {
     pub nom: String,
     pub visees: Vec<VisePhoto>,
-    pub sommet: Option<Sommet>,
+    /// Sommets posés, dans l'ordre de pose : leur indice est celui qu'ont les curseurs ; l'indice `sommets.len()`
+    /// désigne le curseur en attente.
+    pub sommets: Vec<Sommet>,
+    /// Un curseur de plus attend d'être posé (« Ajouter un sommet »).
+    pub ajout: bool,
+}
+
+impl Saisie {
+    /// Un curseur de sommet attend d'être posé : le premier sommet, ou un sommet ajouté.
+    pub fn curseur_en_attente(&self) -> bool {
+        self.sommets.is_empty() || self.ajout
+    }
 }
 
 /// Droite de mesure du pied vue d'une photo visée : la verticale vraie du pied, ou une droite inclinée autour de lui.
@@ -129,19 +141,118 @@ pub struct Verticale {
     pub axe: f64,
 }
 
+/// Hauteur d'un sommet posé.
+pub struct SommetCalcule {
+    /// Indice du sommet dans la saisie.
+    pub indice: usize,
+    pub hauteur: Result<Hauteur, ErreurHauteur>,
+}
+
 /// Résultats d'une saisie.
 pub struct Calcul {
     pub triangulation: Result<Triangulation, ErreurTriangulation>,
     /// Une verticale par photo visée ; vide sans triangulation.
     pub verticales: Vec<Verticale>,
-    /// `None` : pas de sommet, ou pas de triangulation.
-    pub hauteur: Option<Result<Hauteur, ErreurHauteur>>,
+    /// Les sommets posés, du plus bas au plus haut ; vide sans triangulation.
+    pub sommets: Vec<SommetCalcule>,
+    /// `ecarts[i]` : écart entre `sommets[i]` et `sommets[i + 1]` ; `None` si l'une des deux hauteurs est refusée.
+    pub ecarts: Vec<Option<Result<Hauteur, ErreurHauteur>>>,
 }
 
 impl Calcul {
     pub fn verticale(&self, photo: &str) -> Option<&Verticale> {
         self.verticales.iter().find(|v| v.photo == photo)
     }
+
+    /// Valeurs (m) des hauteurs acceptées, du plus bas sommet au plus haut.
+    pub fn hauteurs_acceptees(&self) -> Vec<f64> {
+        self.sommets
+            .iter()
+            .filter_map(|s| s.hauteur.as_ref().ok().map(|h| h.valeur))
+            .collect()
+    }
+}
+
+/// Une ligne de détail d'une mesure à plusieurs sommets : un sommet, le curseur en attente ou un écart.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Detail {
+    pub nom: String,
+    pub texte: String,
+    /// Indice de saisie du sommet que la ligne permet de supprimer ; `None` pour un écart.
+    pub sommet: Option<usize>,
+}
+
+/// Texte d'un résultat : « 4,00 m ± 0,12 m », « 4,00 m (incertitude non calculable) » ou le motif du refus.
+fn texte_du_resultat(resultat: &Result<Hauteur, ErreurHauteur>) -> String {
+    match resultat {
+        Ok(h) => match h.incertitude {
+            Some(u) => format!("{} m ± {} m", nombre(h.valeur, 2), nombre(u, 2)),
+            None => format!("{} m (incertitude non calculable)", nombre(h.valeur, 2)),
+        },
+        Err(erreur) => erreur.to_string(),
+    }
+}
+
+/// Hauteur (m) permise à un curseur de sommet visé à `h`, parmi les sommets posés de hauteurs `poses` (dans l'ordre de
+/// la saisie). `indice < poses.len()` : un sommet posé, qui reste entre ses voisins, à [`ECART_CURSEURS`] d'eux ;
+/// `indice == poses.len()` : le curseur en attente, qui peut passer par-dessus les autres mais pas se poser à moins de
+/// [`ECART_CURSEURS`] d'un sommet posé. Toujours entre [`SOMMET_MIN`] et [`SOMMET_MAX`].
+pub fn hauteur_permise(h: f64, indice: usize, poses: &[f64]) -> f64 {
+    let h = h.clamp(SOMMET_MIN, SOMMET_MAX);
+    match poses.get(indice) {
+        Some(&actuelle) => entre_les_voisins(h, actuelle, indice, poses),
+        None => loin_des_poses(h, poses),
+    }
+}
+
+/// `h` ramenée entre le voisin du dessous et celui du dessus du sommet posé d'indice `indice` (à la hauteur
+/// `actuelle`), chacun à [`ECART_CURSEURS`] ; l'intervalle vide laisse le sommet où il est.
+fn entre_les_voisins(h: f64, actuelle: f64, indice: usize, poses: &[f64]) -> f64 {
+    let autres = || {
+        poses
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != indice)
+            .map(|(_, p)| *p)
+    };
+    let bas = autres()
+        .filter(|p| *p <= actuelle)
+        .max_by(f64::total_cmp)
+        .map_or(SOMMET_MIN, |p| (p + ECART_CURSEURS).max(SOMMET_MIN));
+    let haut = autres()
+        .filter(|p| *p > actuelle)
+        .min_by(f64::total_cmp)
+        .map_or(SOMMET_MAX, |p| (p - ECART_CURSEURS).min(SOMMET_MAX));
+    if bas > haut {
+        return actuelle;
+    }
+    h.clamp(bas, haut)
+}
+
+/// `h` si elle est à [`ECART_CURSEURS`] de tous les sommets posés, sinon la place permise la plus proche : chaque sommet
+/// posé à ± [`ECART_CURSEURS`], dans les bornes, et libre de tous les autres.
+fn loin_des_poses(h: f64, poses: &[f64]) -> f64 {
+    // La tolérance évite de refuser une place à exactement 5 cm à cause de l'arrondi.
+    let est_libre = |c: f64| {
+        (SOMMET_MIN..=SOMMET_MAX).contains(&c)
+            && poses.iter().all(|p| (c - p).abs() >= ECART_CURSEURS - 1e-9)
+    };
+    if est_libre(h) {
+        return h;
+    }
+    poses
+        .iter()
+        .flat_map(|p| [p - ECART_CURSEURS, p + ECART_CURSEURS])
+        .filter(|c| est_libre(*c))
+        .min_by(|a, b| (a - h).abs().total_cmp(&(b - h).abs()))
+        .unwrap_or(h)
+}
+
+/// `h` bornée de −[`PIED_MAX`] à +[`PIED_MAX`] et au moins [`ECART_CURSEURS`] sous le plus bas des `sommets` (m).
+pub fn hauteur_du_pied_permise(h: f64, sommets: &[f64]) -> f64 {
+    let plus_bas = sommets.iter().copied().min_by(f64::total_cmp);
+    let haut = plus_bas.map_or(PIED_MAX, |s| PIED_MAX.min(s - ECART_CURSEURS));
+    h.clamp(-PIED_MAX, haut.max(-PIED_MAX))
 }
 
 /// Une mesure : sa saisie, ses résultats et la lecture du sol au point.
@@ -161,7 +272,8 @@ impl Mesure {
             calcul: Calcul {
                 triangulation: Err(ErreurTriangulation::MoinsDeDeuxVisees),
                 verticales: Vec::new(),
-                hauteur: None,
+                sommets: Vec::new(),
+                ecarts: Vec::new(),
             },
             sol_lu: None,
             lectures_sol: 0,
@@ -177,22 +289,23 @@ impl Mesure {
         self.saisie.visees.iter().find(|v| v.fiche.id == photo)
     }
 
-    /// Photo à ouvrir pour voir la mesure : celle du sommet, sinon la première visée.
+    /// Photo à ouvrir pour voir la mesure : celle du premier sommet, sinon la première visée.
     pub fn photo_a_ouvrir(&self) -> Option<&str> {
-        match &self.saisie.sommet {
+        match self.saisie.sommets.first() {
             Some(sommet) => Some(&sommet.photo),
             None => self.saisie.visees.first().map(|v| v.fiche.id.as_str()),
         }
     }
 
-    /// Texte de résultat de la liste : hauteur et incertitude, motif du refus, ou ce qu'il reste à faire.
+    /// Texte de résultat de la liste : hauteur et incertitude, motif du refus, ou ce qu'il reste à faire. À partir de
+    /// deux sommets, leur nombre : le détail est dans [`Mesure::details`].
     pub fn resume(&self) -> String {
-        match &self.calcul.hauteur {
-            Some(Ok(h)) => match h.incertitude {
-                Some(u) => format!("{} m ± {} m", nombre(h.valeur, 2), nombre(u, 2)),
-                None => format!("{} m (incertitude non calculable)", nombre(h.valeur, 2)),
-            },
-            Some(Err(erreur)) => erreur.to_string(),
+        let posees = self.saisie.sommets.len();
+        if posees >= 2 {
+            return format!("{posees} sommets");
+        }
+        match self.calcul.sommets.first() {
+            Some(sommet) => texte_du_resultat(&sommet.hauteur),
             None => match (&self.calcul.triangulation, self.saisie.visees.len()) {
                 (_, 0) => "aucune visée".to_owned(),
                 (_, 1) => "1 visée : passez à une autre photo".to_owned(),
@@ -202,24 +315,79 @@ impl Mesure {
         }
     }
 
-    /// Hauteur (m) du curseur du sommet sur la verticale du pied, et si le sommet est posé. Le sommet posé est lu sur
-    /// la verticale de sa propre photo, puis reporté à la même hauteur sur les autres.
-    pub fn hauteur_du_sommet(&self, calage: &Calage) -> (f64, bool) {
-        let Some(sommet) = &self.saisie.sommet else {
-            return (SOMMET_ATTENTE, false);
-        };
-        let hauteur = self
+    /// Lignes de détail sous la mesure, vides s'il y a moins de deux curseurs de sommet (posés et en attente) : les
+    /// sommets du plus bas au plus haut, le curseur en attente, puis l'écart entre chaque paire de sommets voisins.
+    pub fn details(&self) -> Vec<Detail> {
+        let en_attente = self.saisie.curseur_en_attente();
+        if self.saisie.sommets.len() + usize::from(en_attente) < 2 {
+            return Vec::new();
+        }
+        let mut details: Vec<Detail> = self
             .calcul
-            .verticale(&sommet.photo)
-            .map(|v| hauteur_de(calage, v, sommet.direction));
-        (hauteur.unwrap_or(SOMMET_ATTENTE), hauteur.is_some())
+            .sommets
+            .iter()
+            .enumerate()
+            .map(|(rang, sommet)| Detail {
+                nom: format!("Sommet {}", rang + 1),
+                texte: texte_du_resultat(&sommet.hauteur),
+                sommet: Some(sommet.indice),
+            })
+            .collect();
+        if en_attente {
+            details.push(Detail {
+                nom: "Nouveau sommet".to_owned(),
+                texte: "à poser".to_owned(),
+                sommet: Some(self.saisie.sommets.len()),
+            });
+        }
+        let ecarts = self.calcul.ecarts.iter().enumerate();
+        details.extend(ecarts.filter_map(|(i, ecart)| {
+            Some(Detail {
+                nom: format!("Écart {}–{}", i + 1, i + 2),
+                texte: texte_du_resultat(ecart.as_ref()?),
+                sommet: None,
+            })
+        }));
+        details
     }
 
-    /// Inclinaison (degrés) de la droite qui compte pour le résultat : celle de la photo du sommet s'il est posé,
-    /// sinon celle de la photo `affichee`.
+    /// Longueurs (m) des sommets posés depuis le pied de mesure, dans l'ordre de la saisie. Chaque sommet est lu sur
+    /// la droite de sa propre photo, puis reporté à la même longueur sur les autres ; sans droite, il attend à
+    /// [`SOMMET_ATTENTE`].
+    pub fn longueurs_des_sommets(&self, calage: &Calage) -> Vec<f64> {
+        self.saisie
+            .sommets
+            .iter()
+            .map(|sommet| {
+                self.calcul
+                    .verticale(&sommet.photo)
+                    .map_or(SOMMET_ATTENTE, |v| hauteur_de(calage, v, sommet.direction))
+            })
+            .collect()
+    }
+
+    /// Hauteur (m) du curseur en attente, `None` s'il n'y en a pas : [`SOMMET_ATTENTE`] tant qu'aucun sommet n'est
+    /// posé ; pour un sommet ajouté, la moitié du plus bas sommet posé, ou la place permise la plus proche.
+    pub fn hauteur_du_curseur_en_attente(&self, calage: &Calage) -> Option<f64> {
+        let poses = self.longueurs_des_sommets(calage);
+        let plus_bas = poses.iter().copied().min_by(f64::total_cmp);
+        match plus_bas {
+            None => Some(SOMMET_ATTENTE),
+            Some(bas) if self.saisie.ajout => Some(hauteur_permise(bas / 2.0, poses.len(), &poses)),
+            Some(_) => None,
+        }
+    }
+
+    /// Inclinaison (degrés) de la droite qui compte pour le résultat : parmi les photos des sommets posés, la plus
+    /// inclinée ; sans sommet, celle de la photo `affichee`.
     pub fn axe_qui_compte(&self, affichee: &str) -> f64 {
-        let photo = self.saisie.sommet.as_ref().map_or(affichee, |s| &s.photo);
-        self.visee(photo).map_or(0.0, |v| v.axe)
+        self.saisie
+            .sommets
+            .iter()
+            .filter_map(|sommet| self.visee(&sommet.photo))
+            .map(|visee| visee.axe)
+            .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+            .unwrap_or_else(|| self.visee(affichee).map_or(0.0, |v| v.axe))
     }
 }
 
@@ -303,13 +471,13 @@ impl Mesures {
 
     // -- Gestes --------------------------------------------------------------------------------------------------
 
-    /// Pose la visée du pied de la photo `fiche`, dans la direction brute `direction`. Une visée par photo : tant que
-    /// le sommet n'est pas posé, une nouvelle visée remplace celle de la photo (et efface son pied de mesure et remet sa
+    /// Pose la visée du pied de la photo `fiche`, dans la direction brute `direction`. Une visée par photo : tant
+    /// qu'aucun sommet n'est posé, une nouvelle visée remplace celle de la photo (et efface son pied de mesure et remet sa
     /// droite à la verticale) ;
     /// ensuite, elle est sans effet (le pied se règle par son curseur). Vrai si la visée a été posée.
     pub fn poser_visee(&mut self, fiche: &Photo, direction: Direction) -> bool {
         if let Some(mesure) = self.courante()
-            && mesure.saisie.sommet.is_some()
+            && !mesure.saisie.sommets.is_empty()
             && mesure.visee(&fiche.id).is_some()
         {
             return false;
@@ -340,28 +508,89 @@ impl Mesures {
         true
     }
 
-    /// Place le sommet à `hauteur` m sur la verticale du pied vue de `photo` (bornée de 0,05 à 12 m). Le sommet
-    /// appartient dès lors à cette photo. Faux si la photo n'a pas de verticale.
-    pub fn poser_sommet(&mut self, calage: &Calage, photo: &str, hauteur: f64) -> bool {
-        let Some(indice) = self.courante else {
+    /// Place le sommet d'indice `indice` à `hauteur` m sur la verticale du pied vue de `photo`, à une place permise
+    /// ([`hauteur_permise`]). `indice` d'un sommet posé : il est remplacé ; `indice` égal au nombre de sommets, avec un
+    /// curseur en attente : le sommet s'ajoute. Le sommet appartient dès lors à cette photo. Faux, sans rien mémoriser,
+    /// si la photo n'a pas de verticale ou si l'indice ne désigne aucun curseur.
+    pub fn poser_sommet(
+        &mut self,
+        calage: &Calage,
+        photo: &str,
+        indice: usize,
+        hauteur: f64,
+    ) -> bool {
+        let Some(courante) = self.courante else {
             return false;
         };
-        let Some(verticale) = self.mesures[indice].calcul.verticale(photo) else {
+        let mesure = &self.mesures[courante];
+        let Some(verticale) = mesure.calcul.verticale(photo) else {
             return false;
         };
-        let direction = direction_brute_a(calage, verticale, hauteur.clamp(SOMMET_MIN, SOMMET_MAX));
-        self.memoriser();
-        self.mesures[indice].saisie.sommet = Some(Sommet {
+        let posees = mesure.saisie.sommets.len();
+        if indice > posees || (indice == posees && !mesure.saisie.curseur_en_attente()) {
+            return false;
+        }
+        let permise = hauteur_permise(hauteur, indice, &mesure.longueurs_des_sommets(calage));
+        let sommet = Sommet {
             photo: photo.to_owned(),
-            direction,
-        });
+            direction: direction_brute_a(calage, verticale, permise),
+        };
+        self.memoriser();
+        let saisie = &mut self.mesures[courante].saisie;
+        if indice < posees {
+            saisie.sommets[indice] = sommet;
+        } else {
+            saisie.sommets.push(sommet);
+            saisie.ajout = false;
+        }
         self.a_recalculer = true;
         true
     }
 
-    /// Règle le pied de mesure de la photo `photo` à `hauteur` m (bornée de −2 à +2 m et au moins 0,05 m sous le
-    /// sommet) de la verticale actuelle. La visée ne change pas, donc ni le point triangulé ni la distance : seul le
-    /// départ de la hauteur bouge, et le sommet reste en place dans l'image. Faux si la photo n'a pas de verticale.
+    /// Fait attendre un curseur de plus, à poser sur un autre point du même objet. Faux si aucun sommet n'est posé ou
+    /// si un curseur attend déjà.
+    pub fn ajouter_sommet(&mut self) -> bool {
+        let Some(courante) = self.courante else {
+            return false;
+        };
+        let saisie = &self.mesures[courante].saisie;
+        if saisie.sommets.is_empty() || saisie.ajout {
+            return false;
+        }
+        self.memoriser();
+        self.mesures[courante].saisie.ajout = true;
+        true
+    }
+
+    /// Retire le sommet d'indice `indice` de la mesure `mesure` (pas forcément la courante) ; l'indice du nombre de
+    /// sommets, avec un curseur ajouté en attente, retire ce curseur. Faux si l'indice ne désigne rien.
+    pub fn supprimer_sommet(&mut self, mesure: usize, indice: usize) -> bool {
+        let Some(saisie) = self.mesures.get(mesure).map(|m| &m.saisie) else {
+            return false;
+        };
+        let posees = saisie.sommets.len();
+        let curseur_ajoute = indice == posees && saisie.ajout;
+        if indice >= posees && !curseur_ajoute {
+            return false;
+        }
+        self.memoriser();
+        let saisie = &mut self.mesures[mesure].saisie;
+        if curseur_ajoute {
+            saisie.ajout = false;
+        } else {
+            saisie.sommets.remove(indice);
+        }
+        if saisie.sommets.is_empty() {
+            saisie.ajout = false;
+        }
+        self.a_recalculer = true;
+        true
+    }
+
+    /// Règle le pied de mesure de la photo `photo` à `hauteur` m (bornée de −2 à +2 m et au moins 0,05 m sous le plus
+    /// bas sommet posé) de la verticale actuelle. La visée ne change pas, donc ni le point triangulé ni la distance :
+    /// seul le départ de la hauteur bouge, et les sommets restent en place dans l'image. Faux si la photo n'a pas de
+    /// verticale.
     pub fn regler_pied(&mut self, calage: &Calage, photo: &str, hauteur: f64) -> bool {
         let Some(indice) = self.courante else {
             return false;
@@ -370,13 +599,8 @@ impl Mesures {
         let Some(verticale) = mesure.calcul.verticale(photo) else {
             return false;
         };
-        let (sommet, pose) = mesure.hauteur_du_sommet(calage);
-        let haut = if pose {
-            PIED_MAX.min(sommet - ECART_PIED_SOMMET)
-        } else {
-            PIED_MAX
-        };
-        let pied = direction_brute_a(calage, verticale, hauteur.clamp(-PIED_MAX, haut));
+        let permise = hauteur_du_pied_permise(hauteur, &mesure.longueurs_des_sommets(calage));
+        let pied = direction_brute_a(calage, verticale, permise);
         self.memoriser();
         if let Some(visee) = self.mesures[indice]
             .saisie
@@ -391,9 +615,9 @@ impl Mesures {
     }
 
     /// Incline à `axe` degrés (bornés à ±[`AXE_MAX`]) la droite de mesure de la photo `photo`, autour du pied de
-    /// mesure. Si le sommet posé appartient à cette photo, il reste à la même longueur sur la nouvelle droite : la
-    /// valeur ne change pas en pivotant. `nouveau_geste` : mémorise l'état pour Ctrl+Z (faux pour la suite d'un même
-    /// glisser, qui se défait d'un coup). Faux si la photo n'a pas de droite.
+    /// mesure. Les sommets posés de cette photo restent à la même longueur sur la nouvelle droite : les valeurs ne
+    /// changent pas en pivotant ; ceux des autres photos ne bougent pas. `nouveau_geste` : mémorise l'état pour Ctrl+Z
+    /// (faux pour la suite d'un même glisser, qui se défait d'un coup). Faux si la photo n'a pas de droite.
     pub fn incliner_droite(
         &mut self,
         calage: &Calage,
@@ -419,12 +643,14 @@ impl Mesures {
             axe,
             ..avant.clone()
         };
-        let sommet = mesure
+        let longueurs: Vec<(usize, f64)> = mesure
             .saisie
-            .sommet
-            .as_ref()
-            .filter(|s| s.photo == photo)
-            .map(|s| hauteur_de(calage, &avant, s.direction));
+            .sommets
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.photo == photo)
+            .map(|(i, s)| (i, hauteur_de(calage, &avant, s.direction)))
+            .collect();
         if nouveau_geste {
             self.memoriser();
         }
@@ -432,8 +658,8 @@ impl Mesures {
         if let Some(visee) = saisie.visees.iter_mut().find(|v| v.fiche.id == photo) {
             visee.axe = axe;
         }
-        if let (Some(sommet), Some(longueur)) = (saisie.sommet.as_mut(), sommet) {
-            sommet.direction = direction_brute_a(calage, &apres, longueur);
+        for (i, longueur) in longueurs {
+            saisie.sommets[i].direction = direction_brute_a(calage, &apres, longueur);
         }
         self.a_recalculer = true;
         true
@@ -514,7 +740,8 @@ impl Mesures {
         self.mesures.push(Mesure::nouvelle(Saisie {
             nom: format!("Hauteur {numero}"),
             visees: Vec::new(),
-            sommet: None,
+            sommets: Vec::new(),
+            ajout: false,
         }));
         self.courante = Some(self.mesures.len() - 1);
         self.mesures.len() - 1
@@ -585,7 +812,7 @@ impl Mesures {
     // -- Carte ---------------------------------------------------------------------------------------------------
 
     /// Dessins de la carte : un trait de chaque photo visée de la mesure courante au pied (ou, sans point triangulé,
-    /// sur une portée de 40 m), et un point avec la hauteur au pied de chaque mesure.
+    /// sur une portée de 40 m), et un point avec la hauteur (celle du plus haut sommet) au pied de chaque mesure.
     pub fn dessins_carte(&self, calage: &Calage) -> Vec<DessinCarte> {
         let mut dessins = Vec::new();
         if let Some(mesure) = self.courante() {
@@ -612,10 +839,11 @@ impl Mesures {
             }
         }
         for mesure in &self.mesures {
-            if let (Ok(t), Some(Ok(h))) = (&mesure.calcul.triangulation, &mesure.calcul.hauteur) {
+            let hauteurs = mesure.calcul.hauteurs_acceptees();
+            if let (Ok(t), Some(haute)) = (&mesure.calcul.triangulation, hauteurs.last()) {
                 dessins.push(DessinCarte::Point {
                     position: t.position,
-                    texte: format!("{} m", nombre(h.valeur, 2)),
+                    texte: format!("{} m", nombre(*haute, 2)),
                 });
             }
         }
@@ -814,7 +1042,8 @@ fn objet_au_sol_plat(mesure: &Mesure, preparations: &Preparations) -> Option<Lon
     ))
 }
 
-/// Triangulation du pied (depuis les visées d'origine), droites des pieds de mesure et hauteur d'une saisie.
+/// Triangulation du pied (depuis les visées d'origine), droites des pieds de mesure, hauteurs des sommets et écarts
+/// entre sommets voisins d'une saisie.
 fn calculer(saisie: &Saisie, preparations: &Preparations, sol_lu: Option<&SolAuPoint>) -> Calcul {
     let calage = preparations.calage();
     let visees: Vec<_> = saisie
@@ -835,10 +1064,33 @@ fn calculer(saisie: &Saisie, preparations: &Preparations, sol_lu: Option<&SolAuP
         return Calcul {
             triangulation,
             verticales: Vec::new(),
-            hauteur: None,
+            sommets: Vec::new(),
+            ecarts: Vec::new(),
         };
     };
-    let verticales: Vec<Verticale> = saisie
+    let verticales = verticales_des_visees(saisie, calage, t);
+    let mesureur = Mesureur {
+        saisie,
+        calage,
+        verticales: &verticales,
+        triangulation: t,
+    };
+    let sommets = mesureur.sommets();
+    let ecarts = sommets
+        .windows(2)
+        .map(|voisins| mesureur.ecart(&voisins[0], &voisins[1]))
+        .collect();
+    Calcul {
+        triangulation,
+        verticales,
+        sommets,
+        ecarts,
+    }
+}
+
+/// Droite de mesure de chaque photo visée : la verticale vraie de son pied de mesure, à la distance triangulée.
+fn verticales_des_visees(saisie: &Saisie, calage: &Calage, t: &Triangulation) -> Vec<Verticale> {
+    saisie
         .visees
         .iter()
         .map(|v| {
@@ -850,28 +1102,128 @@ fn calculer(saisie: &Saisie, preparations: &Preparations, sol_lu: Option<&SolAuP
                 axe: v.axe,
             }
         })
-        .collect();
-    let hauteur = saisie.sommet.as_ref().and_then(|sommet| {
-        let visee = saisie.visees.iter().find(|v| v.fiche.id == sommet.photo)?;
-        let verticale = verticales.iter().find(|v| v.photo == sommet.photo)?;
-        let sigma = calage
-            .inclinaison(&sommet.photo)
+        .collect()
+}
+
+/// Ce qu'il faut pour mesurer les sommets d'une saisie triangulée.
+struct Mesureur<'a> {
+    saisie: &'a Saisie,
+    calage: &'a Calage,
+    verticales: &'a [Verticale],
+    triangulation: &'a Triangulation,
+}
+
+impl Mesureur<'_> {
+    /// Hauteur de chaque sommet posé, du plus bas au plus haut (le tri porte sur la longueur le long de la droite).
+    fn sommets(&self) -> Vec<SommetCalcule> {
+        let mut avec_longueur: Vec<(f64, SommetCalcule)> = self
+            .saisie
+            .sommets
+            .iter()
+            .enumerate()
+            .filter_map(|(indice, sommet)| {
+                let verticale = self.verticales.iter().find(|v| v.photo == sommet.photo)?;
+                let longueur = hauteur_de(self.calage, verticale, sommet.direction);
+                let vraie = redresse(self.calage, &sommet.photo, sommet.direction);
+                let hauteur = self.mesurer(&sommet.photo, verticale.pied, vraie)?;
+                Some((longueur, SommetCalcule { indice, hauteur }))
+            })
+            .collect();
+        avec_longueur.sort_by(|a, b| a.0.total_cmp(&b.0));
+        avec_longueur
+            .into_iter()
+            .map(|(_, sommet)| sommet)
+            .collect()
+    }
+
+    /// Hauteur de `sommet` au-dessus de `pied` (directions redressées vues de `photo`). `None` si la photo n'est
+    /// pas visée.
+    fn mesurer(
+        &self,
+        photo: &str,
+        pied: Direction,
+        sommet: Direction,
+    ) -> Option<Result<Hauteur, ErreurHauteur>> {
+        let visee = self.saisie.visees.iter().find(|v| v.fiche.id == photo)?;
+        let verticale = self.verticales.iter().find(|v| v.photo == photo)?;
+        let sigma = self
+            .calage
+            .inclinaison(photo)
             .map_or(NON_CALEE, |i| i.sigma);
         Some(mesurer(
             visee.fiche.position,
-            verticale.pied,
-            redresse(calage, &sommet.photo, sommet.direction),
-            t.position,
-            t.incertitude,
+            pied,
+            sommet,
+            self.triangulation.position,
+            self.triangulation.incertitude,
             sigma,
             verticale.axe,
         ))
-    });
-    Calcul {
-        triangulation,
-        verticales,
-        hauteur,
     }
+
+    /// Écart entre deux sommets voisins ; `None` si l'un des deux est refusé. La valeur est toujours la différence des
+    /// hauteurs ; seule l'incertitude dépend des photos des deux sommets.
+    fn ecart(
+        &self,
+        bas: &SommetCalcule,
+        haut: &SommetCalcule,
+    ) -> Option<Result<Hauteur, ErreurHauteur>> {
+        let (Ok(hauteur_bas), Ok(hauteur_haut)) = (&bas.hauteur, &haut.hauteur) else {
+            return None;
+        };
+        let valeur = hauteur_haut.valeur - hauteur_bas.valeur;
+        let (sommet_bas, sommet_haut) = (
+            &self.saisie.sommets[bas.indice],
+            &self.saisie.sommets[haut.indice],
+        );
+        let ecart = if sommet_bas.photo == sommet_haut.photo {
+            self.ecart_sur_la_meme_photo(sommet_bas, sommet_haut, valeur)?
+        } else {
+            ecart_entre_photos(hauteur_bas, hauteur_haut, valeur)
+        };
+        Some(ecart)
+    }
+
+    /// Écart de deux sommets vus de la même photo : l'erreur de distance au pied est la même pour les deux, et elle
+    /// s'annule en partie dans leur différence. Additionner les incertitudes des deux hauteurs annoncerait donc trop
+    /// large : l'incertitude est celle de la mesure du haut en prenant le bas pour pied.
+    fn ecart_sur_la_meme_photo(
+        &self,
+        bas: &Sommet,
+        haut: &Sommet,
+        valeur: f64,
+    ) -> Option<Result<Hauteur, ErreurHauteur>> {
+        let direction_bas = redresse(self.calage, &bas.photo, bas.direction);
+        let direction_haut = redresse(self.calage, &haut.photo, haut.direction);
+        let mesure = self.mesurer(&bas.photo, direction_bas, direction_haut)?;
+        Some(mesure.map(|m| Hauteur { valeur, ..m }))
+    }
+}
+
+/// Écart de deux sommets vus de photos différentes : leurs erreurs d'inclinaison sont indépendantes, les incertitudes
+/// se composent donc en somme quadratique. Refusé s'il dépasse la limite relative des mesures de hauteur.
+fn ecart_entre_photos(
+    bas: &Hauteur,
+    haut: &Hauteur,
+    valeur: f64,
+) -> Result<Hauteur, ErreurHauteur> {
+    let incertitude = bas
+        .incertitude
+        .zip(haut.incertitude)
+        .map(|(u_bas, u_haut)| u_bas.hypot(u_haut));
+    if let Some(u) = incertitude
+        && u > INCERTITUDE_RELATIVE_MAX * valeur
+    {
+        return Err(ErreurHauteur::TropImprecise {
+            incertitude: u,
+            valeur,
+        });
+    }
+    Ok(Hauteur {
+        valeur,
+        incertitude,
+        distance: haut.distance,
+    })
 }
 
 #[cfg(test)]
@@ -940,7 +1292,7 @@ mod tests {
         mesures.poser_visee(&a, viser_objet(&a, 0.0));
         mesures.poser_visee(&b, viser_objet(&b, 0.0));
         mesures.actualiser(&preparations);
-        mesures.poser_sommet(preparations.calage(), "a", HAUTEUR);
+        mesures.poser_sommet(preparations.calage(), "a", 0, HAUTEUR);
         mesures.actualiser(&preparations);
         (mesures, preparations, [a, b, c])
     }
@@ -948,10 +1300,19 @@ mod tests {
     fn valeur(mesures: &Mesures) -> f64 {
         mesures
             .courante()
-            .and_then(|m| m.calcul.hauteur.clone())
+            .and_then(|m| m.calcul.sommets.last())
             .expect("hauteur calculée")
+            .hauteur
+            .clone()
             .expect("hauteur acceptée")
             .valeur
+    }
+
+    /// Longueur (m) du seul sommet posé de la mesure courante.
+    fn longueur_du_sommet(mesures: &Mesures, calage: &Calage) -> f64 {
+        let longueurs = mesures.courante().unwrap().longueurs_des_sommets(calage);
+        assert_eq!(longueurs.len(), 1);
+        longueurs[0]
     }
 
     fn point_et_distances(mesures: &Mesures) -> (LonLat, Vec<f64>, Vec<f64>) {
@@ -987,10 +1348,11 @@ mod tests {
     #[test]
     fn le_sommet_pose_depuis_une_autre_photo_donne_la_meme_hauteur() {
         let (mut mesures, preparations, _) = mesures_avec_sommet();
-        mesures.poser_sommet(preparations.calage(), "b", HAUTEUR);
+        mesures.poser_sommet(preparations.calage(), "b", 0, HAUTEUR);
         mesures.actualiser(&preparations);
         let courante = mesures.courante().unwrap();
-        assert_eq!(courante.saisie.sommet.as_ref().unwrap().photo, "b");
+        assert_eq!(courante.saisie.sommets.len(), 1);
+        assert_eq!(courante.saisie.sommets[0].photo, "b");
         assert!(
             (valeur(&mesures) - HAUTEUR).abs() < 0.01,
             "{}",
@@ -1002,13 +1364,13 @@ mod tests {
     fn le_sommet_est_borne() {
         let (mut mesures, preparations, _) = mesures_avec_sommet();
         let calage = preparations.calage();
-        mesures.poser_sommet(calage, "a", 50.0);
+        mesures.poser_sommet(calage, "a", 0, 50.0);
         mesures.actualiser(&preparations);
-        let (haut, pose) = mesures.courante().unwrap().hauteur_du_sommet(calage);
-        assert!(pose && (haut - SOMMET_MAX).abs() < 1e-6, "{haut}");
-        mesures.poser_sommet(calage, "a", -3.0);
+        let haut = longueur_du_sommet(&mesures, calage);
+        assert!((haut - SOMMET_MAX).abs() < 1e-6, "{haut}");
+        mesures.poser_sommet(calage, "a", 0, -3.0);
         mesures.actualiser(&preparations);
-        let (bas, _) = mesures.courante().unwrap().hauteur_du_sommet(calage);
+        let bas = longueur_du_sommet(&mesures, calage);
         assert!((bas - SOMMET_MIN).abs() < 1e-6, "{bas}");
     }
 
@@ -1021,7 +1383,7 @@ mod tests {
         mesures.actualiser(&preparations);
         let apres = mesures.courante().unwrap();
         // Visées et sommet intacts ; seul le pied de mesure de « a » est posé.
-        assert_eq!(apres.saisie.sommet, saisie.sommet);
+        assert_eq!(apres.saisie.sommets, saisie.sommets);
         for (v, v0) in apres.saisie.visees.iter().zip(&saisie.visees) {
             assert_eq!(v.direction, v0.direction);
         }
@@ -1048,7 +1410,7 @@ mod tests {
         mesures.poser_visee(&a, viser_point(&a, pied, 0.0));
         mesures.poser_visee(&b, viser_point(&b, pied, 0.0));
         mesures.actualiser(&preparations);
-        mesures.poser_sommet(calage, "a", 4.0);
+        mesures.poser_sommet(calage, "a", 0, 4.0);
         mesures.actualiser(&preparations);
         assert!(
             (valeur(&mesures) - 4.0).abs() < TOLERANCE,
@@ -1105,7 +1467,7 @@ mod tests {
             .as_ref()
             .expect("triangulé");
         assert_eq!(t.methode, Methode::Espace, "angle {}", t.angle);
-        mesures.poser_sommet(calage, "a", 4.0);
+        mesures.poser_sommet(calage, "a", 0, 4.0);
         mesures.actualiser(&preparations);
         let avant = point_et_distances(&mesures);
         mesures.regler_pied(calage, "a", 0.3);
@@ -1119,10 +1481,10 @@ mod tests {
     #[test]
     fn le_sommet_reste_dans_l_image_quand_le_pied_bouge() {
         let (mut mesures, preparations, _) = mesures_avec_sommet();
-        let avant = mesures.courante().unwrap().saisie.sommet.clone();
+        let avant = mesures.courante().unwrap().saisie.sommets.clone();
         mesures.regler_pied(preparations.calage(), "a", 0.5);
         mesures.actualiser(&preparations);
-        assert_eq!(mesures.courante().unwrap().saisie.sommet, avant);
+        assert_eq!(mesures.courante().unwrap().saisie.sommets, avant);
         let h = valeur(&mesures);
         assert!((h - (HAUTEUR - 0.5)).abs() < 0.02, "{h}");
     }
@@ -1131,17 +1493,17 @@ mod tests {
     fn le_pied_reste_au_moins_5_cm_sous_le_sommet() {
         let (mut mesures, preparations, _) = mesures_avec_sommet();
         let calage = preparations.calage();
-        mesures.poser_sommet(calage, "a", 1.0);
+        mesures.poser_sommet(calage, "a", 0, 1.0);
         mesures.actualiser(&preparations);
         mesures.regler_pied(calage, "a", 1.8);
         mesures.actualiser(&preparations);
         // Le pied monte à 0,95 m : le sommet (à 1 m) reste 5 cm au-dessus de lui.
-        let (sommet, _) = mesures.courante().unwrap().hauteur_du_sommet(calage);
-        assert!((sommet - ECART_PIED_SOMMET).abs() < 1e-3, "{sommet}");
+        let sommet = longueur_du_sommet(&mesures, calage);
+        assert!((sommet - ECART_CURSEURS).abs() < 1e-3, "{sommet}");
         // Vers le bas, la borne est −2 m de la verticale actuelle : le pied passe de 0,95 à −1,05 m.
         mesures.regler_pied(calage, "a", -9.0);
         mesures.actualiser(&preparations);
-        let (sommet, _) = mesures.courante().unwrap().hauteur_du_sommet(calage);
+        let sommet = longueur_du_sommet(&mesures, calage);
         assert!((sommet - 2.05).abs() < 0.01, "{sommet}");
     }
 
@@ -1216,7 +1578,7 @@ mod tests {
         assert!(mesures.poser_visee(&c, viser_objet(&c, 0.0)));
         mesures.actualiser(&preparations);
         assert_eq!(mesures.courante().unwrap().saisie.visees.len(), 3);
-        assert!(mesures.courante().unwrap().saisie.sommet.is_some());
+        assert_eq!(mesures.courante().unwrap().saisie.sommets.len(), 1);
     }
 
     #[test]
@@ -1248,7 +1610,7 @@ mod tests {
         mesures.poser_visee(&b, viser_objet(&b, 0.0));
         mesures.actualiser(&preparations);
         let deux_visees = mesures.courante().unwrap().saisie.clone();
-        mesures.poser_sommet(calage, "a", 3.0);
+        mesures.poser_sommet(calage, "a", 0, 3.0);
         mesures.annuler();
         assert_eq!(mesures.courante().unwrap().saisie, deux_visees);
         mesures.actualiser(&preparations);
@@ -1325,7 +1687,7 @@ mod tests {
             "{sans_calage} {avec_calage}"
         );
         // Le sommet est resté tel que pointé dans l'image.
-        assert!(mesures.courante().unwrap().saisie.sommet.is_some());
+        assert_eq!(mesures.courante().unwrap().saisie.sommets.len(), 1);
     }
 
     #[test]
@@ -1338,7 +1700,7 @@ mod tests {
         let mesure = mesures.courante().unwrap();
         assert!(mesure.calcul.verticales.is_empty());
         assert_eq!(mesure.resume(), "1 visée : passez à une autre photo");
-        assert!(!mesures.poser_sommet(preparations.calage(), "a", 2.0));
+        assert!(!mesures.poser_sommet(preparations.calage(), "a", 0, 2.0));
     }
 
     #[test]
@@ -1460,10 +1822,10 @@ mod tests {
         mesures.poser_visee(&b, viser_objet(&b, 0.0));
         mesures.actualiser(&preparations);
         mesures.incliner_droite(preparations.calage(), "a", axe, true);
-        mesures.mesures[0].saisie.sommet = Some(Sommet {
+        mesures.mesures[0].saisie.sommets = vec![Sommet {
             photo: "a".to_owned(),
             direction: viser_objet_penche(&a, HAUTEUR, axe),
-        });
+        }];
         mesures.marquer_a_recalculer();
         mesures.actualiser(&preparations);
         (mesures, preparations)
@@ -1478,11 +1840,8 @@ mod tests {
                 "axe {axe} : {}",
                 valeur(&mesures)
             );
-            let (longueur, pose) = mesures
-                .courante()
-                .unwrap()
-                .hauteur_du_sommet(preparations.calage());
-            assert!(pose && (longueur - HAUTEUR).abs() < 0.01, "{longueur}");
+            let longueur = longueur_du_sommet(&mesures, preparations.calage());
+            assert!((longueur - HAUTEUR).abs() < 0.01, "{longueur}");
         }
     }
 
@@ -1494,7 +1853,7 @@ mod tests {
             assert!(mesures.incliner_droite(calage, "a", axe, true));
             mesures.actualiser(&preparations);
             assert!((valeur(&mesures) - HAUTEUR).abs() < 0.01, "axe {axe}");
-            let (longueur, _) = mesures.courante().unwrap().hauteur_du_sommet(calage);
+            let longueur = longueur_du_sommet(&mesures, calage);
             assert!((longueur - HAUTEUR).abs() < 1e-6, "axe {axe} : {longueur}");
             assert_eq!(axe_de(&mesures, "a"), axe);
         }
@@ -1613,7 +1972,500 @@ mod tests {
         assert_eq!(mesure.axe_qui_compte("a"), 7.0);
         assert_eq!(mesure.axe_qui_compte("b"), -3.0);
         // Sommet posé depuis « a » : celui de « a », quelle que soit la photo affichée.
-        mesures.poser_sommet(calage, "a", HAUTEUR);
+        mesures.poser_sommet(calage, "a", 0, HAUTEUR);
         assert_eq!(mesures.courante().unwrap().axe_qui_compte("b"), 7.0);
+    }
+
+    // -- Plusieurs sommets -----------------------------------------------------------------------------------------
+
+    const BAS: f64 = 1.5;
+
+    /// Mesure à deux photos dont « a » porte un sommet à 4 m, puis un second sommet à `BAS` m posé depuis `photo`.
+    fn mesures_avec_deux_sommets(photo: &str) -> (Mesures, Preparations) {
+        let (mut mesures, preparations, _) = mesures_avec_sommet();
+        assert!(mesures.ajouter_sommet());
+        assert!(mesures.poser_sommet(preparations.calage(), photo, 1, BAS));
+        mesures.actualiser(&preparations);
+        (mesures, preparations)
+    }
+
+    type Ecarts = [Option<Result<Hauteur, ErreurHauteur>>];
+
+    fn resultats(mesures: &Mesures) -> (&[SommetCalcule], &Ecarts) {
+        let calcul = &mesures.courante().unwrap().calcul;
+        (&calcul.sommets, &calcul.ecarts)
+    }
+
+    fn ecart_accepte(mesures: &Mesures) -> Hauteur {
+        let (_, ecarts) = resultats(mesures);
+        ecarts[0]
+            .clone()
+            .expect("écart calculé")
+            .expect("écart accepté")
+    }
+
+    fn hauteur_acceptee(sommet: &SommetCalcule) -> Hauteur {
+        sommet.hauteur.clone().expect("hauteur acceptée")
+    }
+
+    #[test]
+    fn deux_sommets_de_la_meme_photo_donnent_les_hauteurs_et_l_ecart_a_un_millimetre() {
+        let (mesures, _) = mesures_avec_deux_sommets("a");
+        let (sommets, ecarts) = resultats(&mesures);
+        assert_eq!(sommets.len(), 2);
+        assert_eq!(ecarts.len(), 1);
+        let (bas, haut) = (hauteur_acceptee(&sommets[0]), hauteur_acceptee(&sommets[1]));
+        assert!((bas.valeur - BAS).abs() < TOLERANCE, "{}", bas.valeur);
+        assert!((haut.valeur - HAUTEUR).abs() < TOLERANCE, "{}", haut.valeur);
+        let ecart = ecart_accepte(&mesures);
+        assert!(
+            (ecart.valeur - (HAUTEUR - BAS)).abs() < TOLERANCE,
+            "{}",
+            ecart.valeur
+        );
+    }
+
+    /// Les deux sommets partagent l'erreur de distance : l'écart est plus précis que la somme quadratique.
+    #[test]
+    fn l_incertitude_de_l_ecart_de_la_meme_photo_est_celle_d_un_mesurer_avec_le_bas_comme_pied() {
+        let (mesures, preparations) = mesures_avec_deux_sommets("a");
+        let (sommets, _) = resultats(&mesures);
+        let ecart = ecart_accepte(&mesures);
+        let (bas, haut) = (hauteur_acceptee(&sommets[0]), hauteur_acceptee(&sommets[1]));
+        let incertitude = ecart.incertitude.expect("incertitude de l'écart");
+        let quadratique = bas.incertitude.unwrap().hypot(haut.incertitude.unwrap());
+        assert!(incertitude < quadratique, "{incertitude} {quadratique}");
+        // Même calcul, fait directement.
+        let mesure = mesures.courante().unwrap();
+        let calage = preparations.calage();
+        let t = mesure.calcul.triangulation.as_ref().unwrap();
+        let direction = |i: usize| redresse(calage, "a", mesure.saisie.sommets[i].direction);
+        let sigma = calage.inclinaison("a").map_or(NON_CALEE, |i| i.sigma);
+        let direct = mesurer(
+            mesure.visee("a").unwrap().fiche.position,
+            direction(1),
+            direction(0),
+            t.position,
+            t.incertitude,
+            sigma,
+            0.0,
+        )
+        .expect("mesure directe");
+        assert_eq!(Some(incertitude), direct.incertitude);
+    }
+
+    #[test]
+    fn sur_une_droite_inclinee_l_ecart_est_la_difference_des_longueurs() {
+        let (mut mesures, preparations) = mesures_avec_objet_penche(10.0);
+        let calage = preparations.calage();
+        assert!(mesures.ajouter_sommet());
+        assert!(mesures.poser_sommet(calage, "a", 1, BAS));
+        mesures.actualiser(&preparations);
+        let longueurs = mesures.courante().unwrap().longueurs_des_sommets(calage);
+        let ecart = ecart_accepte(&mesures);
+        assert!(
+            (ecart.valeur - (longueurs[0] - longueurs[1])).abs() < 0.01,
+            "{} {longueurs:?}",
+            ecart.valeur
+        );
+        assert!((ecart.valeur - (HAUTEUR - BAS)).abs() < 0.01);
+    }
+
+    #[test]
+    fn deux_sommets_de_photos_differentes_composent_leurs_incertitudes_en_quadrature() {
+        let (mesures, _) = mesures_avec_deux_sommets("b");
+        let (sommets, _) = resultats(&mesures);
+        let (bas, haut) = (hauteur_acceptee(&sommets[0]), hauteur_acceptee(&sommets[1]));
+        let ecart = ecart_accepte(&mesures);
+        assert!((ecart.valeur - (haut.valeur - bas.valeur)).abs() < 1e-12);
+        let attendu = bas.incertitude.unwrap().hypot(haut.incertitude.unwrap());
+        assert_eq!(ecart.incertitude, Some(attendu));
+        assert!((ecart.valeur - (HAUTEUR - BAS)).abs() < 0.01);
+    }
+
+    #[test]
+    fn un_ecart_de_photos_differentes_trop_imprecis_est_refuse() {
+        let bas = Hauteur {
+            valeur: 1.0,
+            incertitude: Some(0.5),
+            distance: 10.0,
+        };
+        let haut = Hauteur {
+            valeur: 1.2,
+            incertitude: Some(0.5),
+            distance: 10.0,
+        };
+        let valeur = 0.2;
+        assert!(matches!(
+            ecart_entre_photos(&bas, &haut, valeur),
+            Err(ErreurHauteur::TropImprecise { .. })
+        ));
+        let sans = Hauteur {
+            incertitude: None,
+            ..haut
+        };
+        let accepte =
+            ecart_entre_photos(&bas, &sans, valeur).expect("sans incertitude, pas de refus");
+        assert_eq!(accepte.incertitude, None);
+    }
+
+    #[test]
+    fn les_sommets_se_numerotent_du_bas_vers_le_haut_quel_que_soit_l_ordre_de_pose() {
+        // Le haut est posé d'abord, le bas ensuite.
+        let (mesures, _) = mesures_avec_deux_sommets("a");
+        let details = mesures.courante().unwrap().details();
+        let sommets: Vec<_> = details.iter().map(|d| (d.nom.as_str(), d.sommet)).collect();
+        assert_eq!(
+            sommets,
+            [
+                ("Sommet 1", Some(1)),
+                ("Sommet 2", Some(0)),
+                ("Écart 1–2", None)
+            ]
+        );
+        // Le bas est posé d'abord, puis le curseur en attente passe au-dessus.
+        let (mut mesures, preparations, _) = mesures_avec_sommet();
+        let calage = preparations.calage();
+        assert!(mesures.poser_sommet(calage, "a", 0, BAS));
+        assert!(mesures.ajouter_sommet());
+        mesures.actualiser(&preparations);
+        assert!(mesures.poser_sommet(calage, "a", 1, HAUTEUR));
+        mesures.actualiser(&preparations);
+        let (calcules, _) = resultats(&mesures);
+        let indices: Vec<_> = calcules.iter().map(|s| s.indice).collect();
+        assert_eq!(indices, [0, 1]);
+        assert!(hauteur_acceptee(&calcules[0]).valeur < hauteur_acceptee(&calcules[1]).valeur);
+    }
+
+    #[test]
+    fn la_hauteur_permise_garde_les_sommets_poses_entre_leurs_voisins() {
+        let poses = [1.0, 3.0, 2.0];
+        // Sommet du milieu (2 m, indice 2) : entre 1,05 et 2,95.
+        assert!((hauteur_permise(9.0, 2, &poses) - 2.95).abs() < 1e-12);
+        assert!((hauteur_permise(0.0, 2, &poses) - 1.05).abs() < 1e-12);
+        assert_eq!(hauteur_permise(2.4, 2, &poses), 2.4);
+        // Le plus bas : entre le minimum et le voisin du dessus ; le plus haut : jusqu'au maximum.
+        assert_eq!(hauteur_permise(-5.0, 0, &poses), SOMMET_MIN);
+        assert!((hauteur_permise(9.0, 0, &poses) - 1.95).abs() < 1e-12);
+        assert_eq!(hauteur_permise(99.0, 1, &poses), SOMMET_MAX);
+        // Un seul sommet : seules les bornes comptent.
+        assert_eq!(hauteur_permise(50.0, 0, &[4.0]), SOMMET_MAX);
+        assert_eq!(hauteur_permise(-3.0, 0, &[4.0]), SOMMET_MIN);
+    }
+
+    #[test]
+    fn un_intervalle_vide_laisse_le_sommet_en_place_sans_panique() {
+        // Ses voisins sont à 9 cm l'un de l'autre : il n'y a plus de place entre eux pour lui.
+        let poses = [1.0, 1.06, 1.09];
+        assert_eq!(hauteur_permise(1.5, 1, &poses), 1.06);
+        assert_eq!(hauteur_permise(0.2, 1, &poses), 1.06);
+    }
+
+    #[test]
+    fn le_curseur_en_attente_passe_par_dessus_mais_pas_a_moins_de_5_cm_d_un_sommet_pose() {
+        let poses = [1.0, 3.0];
+        // Libre : où l'on veut, au-dessus comme au-dessous.
+        assert_eq!(hauteur_permise(5.0, 2, &poses), 5.0);
+        assert_eq!(hauteur_permise(0.5, 2, &poses), 0.5);
+        // Trop près d'un sommet : la place permise la plus proche, de son côté.
+        assert!((hauteur_permise(1.02, 2, &poses) - 1.05).abs() < 1e-12);
+        assert!((hauteur_permise(0.98, 2, &poses) - 0.95).abs() < 1e-12);
+        assert!((hauteur_permise(3.01, 2, &poses) - 3.05).abs() < 1e-12);
+        // Entre deux sommets serrés : la place libre la plus proche, hors de l'intervalle.
+        let serres = [1.0, 1.08];
+        assert!((hauteur_permise(1.05, 2, &serres) - 1.13).abs() < 1e-12);
+        assert!((hauteur_permise(1.03, 2, &serres) - 0.95).abs() < 1e-12);
+        // Bornes : en bas, la seule place libre est au-dessus du sommet.
+        assert!((hauteur_permise(0.0, 2, &[0.05]) - 0.1).abs() < 1e-12);
+        assert_eq!(hauteur_permise(99.0, 2, &poses), SOMMET_MAX);
+    }
+
+    #[test]
+    fn le_curseur_ajoute_attend_a_mi_hauteur_du_plus_bas_sommet() {
+        let (mut mesures, preparations, _) = mesures_avec_sommet();
+        let calage = preparations.calage();
+        let mesure = |m: &Mesures| m.courante().unwrap().hauteur_du_curseur_en_attente(calage);
+        // Le premier sommet est posé : plus de curseur en attente, jusqu'à l'ajout.
+        assert_eq!(mesure(&mesures), None);
+        assert!(mesures.ajouter_sommet());
+        let attente = mesure(&mesures).expect("curseur en attente");
+        assert!((attente - HAUTEUR / 2.0).abs() < 1e-6, "{attente}");
+        // Sans sommet posé, il attend à 2 m.
+        let mut vide = Mesures::default();
+        let [a, b, _] = photos();
+        vide.poser_visee(&a, viser_objet(&a, 0.0));
+        vide.poser_visee(&b, viser_objet(&b, 0.0));
+        assert_eq!(mesure(&vide), Some(SOMMET_ATTENTE));
+    }
+
+    #[test]
+    fn le_curseur_en_attente_au_dessous_d_un_sommet_bas_reste_permis() {
+        let (mut mesures, preparations, _) = mesures_avec_sommet();
+        let calage = preparations.calage();
+        mesures.poser_sommet(calage, "a", 0, 0.06);
+        mesures.ajouter_sommet();
+        let attente = mesures
+            .courante()
+            .unwrap()
+            .hauteur_du_curseur_en_attente(calage)
+            .unwrap();
+        // La moitié (0,03 m) est sous le minimum et trop près du sommet : la place libre est au-dessus.
+        assert!((attente - 0.11).abs() < 1e-6, "{attente}");
+    }
+
+    #[test]
+    fn ajouter_un_sommet_demande_un_sommet_pose_et_un_seul_curseur_en_attente() {
+        let [a, b, _] = photos();
+        let preparations = Preparations::default();
+        let mut mesures = Mesures::default();
+        assert!(!mesures.ajouter_sommet(), "pas de mesure");
+        mesures.poser_visee(&a, viser_objet(&a, 0.0));
+        mesures.poser_visee(&b, viser_objet(&b, 0.0));
+        mesures.actualiser(&preparations);
+        assert!(!mesures.ajouter_sommet(), "aucun sommet posé");
+        assert!(mesures.poser_sommet(preparations.calage(), "a", 0, HAUTEUR));
+        let historique = mesures.historique.len();
+        assert!(mesures.ajouter_sommet());
+        assert!(mesures.courante().unwrap().saisie.ajout);
+        assert_eq!(mesures.historique.len(), historique + 1);
+        assert!(!mesures.ajouter_sommet(), "un curseur attend déjà");
+        assert_eq!(mesures.historique.len(), historique + 1, "rien de mémorisé");
+    }
+
+    #[test]
+    fn poser_un_sommet_remplace_ajoute_ou_refuse_selon_l_indice() {
+        let (mut mesures, preparations, _) = mesures_avec_sommet();
+        let calage = preparations.calage();
+        let historique = mesures.historique.len();
+        // Sans curseur en attente, l'indice du nombre de sommets ne désigne rien ; un indice au-delà non plus.
+        assert!(!mesures.poser_sommet(calage, "a", 1, 2.0));
+        assert!(!mesures.poser_sommet(calage, "a", 7, 2.0));
+        assert!(!mesures.poser_sommet(calage, "c", 0, 2.0), "pas de droite");
+        assert_eq!(mesures.historique.len(), historique);
+        assert_eq!(mesures.courante().unwrap().saisie.sommets.len(), 1);
+        // Remplacer le sommet posé.
+        assert!(mesures.poser_sommet(calage, "a", 0, 3.0));
+        assert_eq!(mesures.courante().unwrap().saisie.sommets.len(), 1);
+        // Ajouter : le curseur en attente est consommé.
+        mesures.ajouter_sommet();
+        assert!(mesures.poser_sommet(calage, "a", 1, 1.0));
+        let saisie = &mesures.courante().unwrap().saisie;
+        assert_eq!(saisie.sommets.len(), 2);
+        assert!(!saisie.ajout);
+    }
+
+    #[test]
+    fn un_sommet_pose_ne_croise_pas_ses_voisins() {
+        let (mut mesures, preparations) = mesures_avec_deux_sommets("a");
+        let calage = preparations.calage();
+        // Le sommet bas (indice 1, à 1,5 m) monte au plus à 5 cm sous le haut (indice 0, à 4 m).
+        assert!(mesures.poser_sommet(calage, "a", 1, 9.0));
+        let longueurs = mesures.courante().unwrap().longueurs_des_sommets(calage);
+        assert!((longueurs[0] - HAUTEUR).abs() < 1e-6);
+        assert!(
+            (longueurs[1] - (HAUTEUR - ECART_CURSEURS)).abs() < 1e-6,
+            "{longueurs:?}"
+        );
+    }
+
+    #[test]
+    fn supprimer_un_sommet_le_retire_et_s_annule() {
+        let (mut mesures, preparations) = mesures_avec_deux_sommets("a");
+        let avant = mesures.courante().unwrap().saisie.clone();
+        let courante = mesures.indice_courante();
+        assert!(mesures.supprimer_sommet(0, 1));
+        mesures.actualiser(&preparations);
+        let mesure = mesures.courante().unwrap();
+        assert_eq!(mesure.saisie.sommets, avant.sommets[..1]);
+        assert_eq!(mesure.calcul.sommets.len(), 1);
+        assert!(mesure.calcul.ecarts.is_empty());
+        assert!(
+            mesure.details().is_empty(),
+            "un seul sommet : pas de détail"
+        );
+        assert_eq!(mesures.indice_courante(), courante);
+        mesures.annuler();
+        assert_eq!(mesures.courante().unwrap().saisie, avant);
+        // Un indice qui ne désigne rien, ou une mesure absente.
+        let historique = mesures.historique.len();
+        assert!(!mesures.supprimer_sommet(0, 2));
+        assert!(!mesures.supprimer_sommet(5, 0));
+        assert_eq!(mesures.historique.len(), historique);
+    }
+
+    #[test]
+    fn supprimer_le_curseur_en_attente_ou_le_dernier_sommet_efface_l_ajout() {
+        let (mut mesures, _, _) = mesures_avec_sommet();
+        mesures.ajouter_sommet();
+        assert!(mesures.supprimer_sommet(0, 1), "le curseur en attente");
+        let saisie = &mesures.courante().unwrap().saisie;
+        assert_eq!((saisie.sommets.len(), saisie.ajout), (1, false));
+        // Le dernier sommet, avec un curseur en attente : l'ajout redevient faux (le premier curseur attend).
+        mesures.ajouter_sommet();
+        assert!(mesures.supprimer_sommet(0, 0));
+        let saisie = &mesures.courante().unwrap().saisie;
+        assert_eq!((saisie.sommets.len(), saisie.ajout), (0, false));
+        assert!(saisie.curseur_en_attente());
+        assert!(!mesures.supprimer_sommet(0, 0), "rien à retirer");
+    }
+
+    #[test]
+    fn le_pied_est_commun_a_tous_les_sommets() {
+        let (mut mesures, preparations) = mesures_avec_deux_sommets("a");
+        let calage = preparations.calage();
+        assert!(mesures.regler_pied(calage, "a", 0.5));
+        mesures.actualiser(&preparations);
+        let (sommets, _) = resultats(&mesures);
+        assert!((hauteur_acceptee(&sommets[0]).valeur - (BAS - 0.5)).abs() < 0.02);
+        assert!((hauteur_acceptee(&sommets[1]).valeur - (HAUTEUR - 0.5)).abs() < 0.02);
+        // Le pied monte au plus à 5 cm sous le plus bas : 1,45 m, donc le bas est à 0,05 m.
+        assert!(mesures.regler_pied(calage, "a", 1.9));
+        mesures.actualiser(&preparations);
+        let longueurs = mesures.courante().unwrap().longueurs_des_sommets(calage);
+        let bas = longueurs.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!((bas - ECART_CURSEURS).abs() < 1e-3, "{longueurs:?}");
+    }
+
+    #[test]
+    fn pivoter_garde_les_longueurs_de_tous_les_sommets_de_la_photo_et_laisse_les_autres() {
+        let (mut mesures, preparations) = mesures_avec_deux_sommets("a");
+        let calage = preparations.calage();
+        mesures.ajouter_sommet();
+        assert!(mesures.poser_sommet(calage, "b", 2, 2.5));
+        let avant = mesures.courante().unwrap().saisie.sommets.clone();
+        let longueurs = mesures.courante().unwrap().longueurs_des_sommets(calage);
+        for axe in [20.0, -30.0] {
+            assert!(mesures.incliner_droite(calage, "a", axe, true));
+            mesures.actualiser(&preparations);
+            let apres = mesures.courante().unwrap().longueurs_des_sommets(calage);
+            for (i, (avant, apres)) in longueurs.iter().zip(&apres).enumerate() {
+                assert!((avant - apres).abs() < 1e-6, "axe {axe}, sommet {i}");
+            }
+            assert_eq!(
+                mesures.courante().unwrap().saisie.sommets[2],
+                avant[2],
+                "le sommet de « b » ne bouge pas"
+            );
+        }
+    }
+
+    #[test]
+    fn les_details_disent_les_sommets_le_curseur_en_attente_et_les_ecarts() {
+        let (mut mesures, preparations, _) = mesures_avec_sommet();
+        // Un seul curseur : rien à détailler, et le résumé est la valeur du sommet.
+        assert!(mesures.courante().unwrap().details().is_empty());
+        assert!(mesures.courante().unwrap().resume().starts_with("4,00 m"));
+        // Un sommet posé et un curseur en attente : pas d'écart, le résumé garde la valeur du sommet posé.
+        mesures.ajouter_sommet();
+        let mesure = mesures.courante().unwrap();
+        let details = mesure.details();
+        assert_eq!(details.len(), 2);
+        assert_eq!(details[0].nom, "Sommet 1");
+        assert!(
+            details[0].texte.starts_with("4,00 m"),
+            "{}",
+            details[0].texte
+        );
+        assert_eq!(details[0].sommet, Some(0));
+        assert_eq!(
+            details[1],
+            Detail {
+                nom: "Nouveau sommet".to_owned(),
+                texte: "à poser".to_owned(),
+                sommet: Some(1),
+            }
+        );
+        assert!(mesure.resume().starts_with("4,00 m"), "{}", mesure.resume());
+        // Deux sommets posés : le résumé en donne le nombre, le détail l'écart.
+        mesures.poser_sommet(preparations.calage(), "a", 1, BAS);
+        mesures.actualiser(&preparations);
+        let mesure = mesures.courante().unwrap();
+        assert_eq!(mesure.resume(), "2 sommets");
+        let details = mesure.details();
+        assert_eq!(details.len(), 3);
+        assert!(
+            details[0].texte.starts_with("1,50 m"),
+            "{}",
+            details[0].texte
+        );
+        assert!(
+            details[1].texte.starts_with("4,00 m"),
+            "{}",
+            details[1].texte
+        );
+        assert_eq!(details[2].nom, "Écart 1–2");
+        assert!(
+            details[2].texte.starts_with("2,50 m"),
+            "{}",
+            details[2].texte
+        );
+        assert_eq!(details[2].sommet, None);
+    }
+
+    #[test]
+    fn un_ecart_dont_un_sommet_est_refuse_n_a_pas_de_ligne() {
+        let (mut mesures, _) = mesures_avec_deux_sommets("a");
+        let mesure = &mut mesures.mesures[0];
+        mesure.calcul.sommets[0].hauteur = Err(ErreurHauteur::SommetSousLePied);
+        mesure.calcul.ecarts[0] = None;
+        let details = mesure.details();
+        let noms: Vec<_> = details.iter().map(|d| d.nom.as_str()).collect();
+        assert_eq!(noms, ["Sommet 1", "Sommet 2"]);
+        assert_eq!(
+            details[0].texte,
+            ErreurHauteur::SommetSousLePied.to_string()
+        );
+    }
+
+    #[test]
+    fn annuler_defait_l_ajout_la_pose_et_la_suppression_d_un_sommet() {
+        let (mut mesures, preparations, _) = mesures_avec_sommet();
+        let calage = preparations.calage();
+        let un_sommet = mesures.courante().unwrap().saisie.clone();
+        mesures.ajouter_sommet();
+        let en_attente = mesures.courante().unwrap().saisie.clone();
+        mesures.poser_sommet(calage, "a", 1, BAS);
+        let deux = mesures.courante().unwrap().saisie.clone();
+        mesures.supprimer_sommet(0, 0);
+        mesures.annuler();
+        assert_eq!(mesures.courante().unwrap().saisie, deux);
+        mesures.annuler();
+        assert_eq!(mesures.courante().unwrap().saisie, en_attente);
+        mesures.annuler();
+        assert_eq!(mesures.courante().unwrap().saisie, un_sommet);
+    }
+
+    #[test]
+    fn l_axe_qui_compte_est_le_plus_incline_des_photos_des_sommets() {
+        let (mut mesures, preparations) = mesures_avec_deux_sommets("b");
+        let calage = preparations.calage();
+        mesures.incliner_droite(calage, "a", 4.0, true);
+        mesures.incliner_droite(calage, "b", -9.0, true);
+        let mesure = mesures.courante().unwrap();
+        assert_eq!(mesure.axe_qui_compte("a"), -9.0);
+        // Sans sommet posé, c'est la photo affichée.
+        mesures.supprimer_sommet(0, 1);
+        mesures.supprimer_sommet(0, 0);
+        assert_eq!(mesures.courante().unwrap().axe_qui_compte("a"), 4.0);
+    }
+
+    #[test]
+    fn la_photo_a_ouvrir_est_celle_du_premier_sommet_de_la_saisie() {
+        let (mesures, _) = mesures_avec_deux_sommets("b");
+        assert_eq!(mesures.courante().unwrap().photo_a_ouvrir(), Some("a"));
+    }
+
+    #[test]
+    fn la_carte_donne_la_hauteur_du_plus_haut_sommet() {
+        let (mesures, preparations) = mesures_avec_deux_sommets("a");
+        let dessins = mesures.dessins_carte(preparations.calage());
+        let textes: Vec<_> = dessins
+            .iter()
+            .filter_map(|d| match d {
+                DessinCarte::Point { texte, .. } => Some(texte.as_str()),
+                DessinCarte::Trait { .. } => None,
+            })
+            .collect();
+        assert_eq!(textes, ["4,00 m"]);
     }
 }

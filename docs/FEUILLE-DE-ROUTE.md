@@ -109,10 +109,17 @@ photo et une mesure ; le résultat est la longueur entre les deux curseurs le lo
 triangulation, ni la distance ne changent. Limite : l'objet est supposé pencher de côté, dans le plan vertical du pied
 face à la photo ; une inclinaison vers la photo ou en arrière ne se voit pas. Essayée par l'auteur sous Linux.
 
-Reste, dans l'ordre :
+Fait (17/12/2026) : plusieurs sommets sur le même pied (bas et haut d'un panneau), tous réglables, avec l'écart entre
+sommets voisins. Le site en fait des mesures séparées à curseurs figés ; ici, un seul pied commun et des curseurs qui
+restent réglables. Les sommets se numérotent du bas vers le haut et l'écart se calcule entre voisins : sa valeur est
+toujours la différence des hauteurs. Son incertitude dépend des photos. Même photo : les deux sommets partagent la même
+erreur de distance au pied, donc on mesure le haut en prenant le bas pour pied (additionner les deux incertitudes
+annoncerait trop large). Photos différentes : les erreurs d'inclinaison sont indépendantes, donc somme quadratique des
+deux incertitudes, et refus au-delà de la limite relative des mesures de hauteur. Essayée par l'auteur sous Linux.
 
-1. plusieurs sommets sur le même pied (bas et haut d'un panneau) ;
-2. incertitude : mesurer sur de vraies séquences l'erreur GPS entre photos voisines. Le calcul du site, gardé pour
+Reste :
+
+1. incertitude : mesurer sur de vraies séquences l'erreur GPS entre photos voisines. Le calcul du site, gardé pour
    l'instant, la suppose indépendante d'une photo à l'autre et paraît annoncer trop large. Décision de l'auteur ensuite.
 
 Gestes de la hauteur, décidés avec l'auteur (17/12/2026) :
@@ -125,6 +132,9 @@ Gestes de la hauteur, décidés avec l'auteur (17/12/2026) :
   point de déplacement horizontal où qu'on la saisisse (précision voulue par l'auteur) ; la loupe montre le point saisi.
   Double clic sur la droite ou bouton « Droite verticale » : retour à la verticale. La molette sur la droite zoome
   toujours.
+- Plusieurs sommets : « Ajouter un sommet » fait attendre un curseur à mi-hauteur du sommet le plus bas ; ce curseur en
+  attente peut passer par-dessus les autres. Les sommets posés s'arrêtent à 5 cm de leurs voisins (et le pied à 5 cm du
+  plus bas) ; la croix « × » de la liste supprime un sommet, ou le curseur en attente.
 - Flèches dans l'image masquées pendant la mesure : elles sont sur la chaussée, là où l'on vise.
 
 Découpage du calage et de la précision (17/12/2026) :

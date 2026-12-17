@@ -14,12 +14,14 @@ use eframe::egui::{
 };
 use interface::theme::{self, COULEUR_VIGILANCE, nombre};
 
-use crate::mesure_hauteur::{Mesure, Mesures, est_inclinee};
+use crate::mesure_hauteur::{Detail, Mesure, Mesures, est_inclinee};
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
 
 /// Hauteur maximale de la liste des mesures avant défilement.
-const HAUTEUR_LISTE_MAX: f32 = 96.0;
+const HAUTEUR_LISTE_MAX: f32 = 160.0;
+/// Retrait (points) des lignes de détail sous une mesure.
+const RETRAIT_DETAIL: f32 = 16.0;
 
 /// Ce qu'il reste à faire pour la mesure courante.
 pub fn consigne(mesures: &Mesures) -> &'static str {
@@ -29,7 +31,12 @@ pub fn consigne(mesures: &Mesures) -> &'static str {
     match (mesure.saisie.visees.len(), &mesure.calcul.triangulation) {
         (1, _) => "Passez à une autre photo et cliquez au même pied",
         (_, Err(_)) => "Cliquez au même pied depuis une autre photo, plus de côté",
-        (_, Ok(_)) if mesure.saisie.sommet.is_none() => "Glissez le curseur rouge jusqu'au sommet",
+        (_, Ok(_)) if mesure.saisie.sommets.is_empty() => {
+            "Glissez le curseur rouge jusqu'au sommet"
+        }
+        (_, Ok(_)) if mesure.saisie.ajout => {
+            "Glissez le nouveau curseur rouge jusqu'au sommet à ajouter"
+        }
         _ => {
             "Réglez le sommet ou le pied par leur curseur, glissez la droite pour suivre un objet penché, ou \
              commencez une nouvelle mesure"
@@ -143,13 +150,14 @@ pub fn afficher(
 /// Ce que veut dire une droite inclinée de `axe` degrés pour la mesure.
 fn information_inclinaison(axe: f64) -> String {
     format!(
-        "Droite inclinée de {}° : la mesure est la longueur entre les deux curseurs. L'objet est supposé pencher de \
-         côté seulement : vers la photo ou en arrière, cela ne se voit pas.",
+        "Droite inclinée de {}° : la mesure est la longueur entre les curseurs, le long de la droite. \
+         L'objet est supposé pencher de côté seulement : vers la photo ou en arrière, cela ne se voit pas.",
         nombre(axe.abs(), 1)
     )
 }
 
-/// Consigne, puis « Nouvelle mesure », « Annuler », « Droite verticale » et « Sur un pont » sur une ligne.
+/// Consigne, puis « Nouvelle mesure », « Ajouter un sommet », « Annuler », « Droite verticale » et « Sur un pont » sur
+/// une ligne.
 /// `photo` : identifiant de la photo affichée.
 fn entete(ui: &mut Ui, mesures: &mut Mesures, preparations: &mut Preparations, photo: &str) {
     let texte = if mesures.active() {
@@ -168,6 +176,7 @@ fn entete(ui: &mut Ui, mesures: &mut Mesures, preparations: &mut Preparations, p
         {
             mesures.nouvelle_mesure();
         }
+        bouton_ajouter_un_sommet(ui, mesures);
         if ui
             .add_enabled(mesures.peut_annuler(), Button::new("Annuler"))
             .on_hover_text("Défait le dernier geste (Ctrl+Z)")
@@ -204,10 +213,33 @@ fn entete(ui: &mut Ui, mesures: &mut Mesures, preparations: &mut Preparations, p
     });
 }
 
+/// « Ajouter un sommet » : grisé tant qu'aucun sommet n'est posé et tant qu'un curseur attend déjà.
+fn bouton_ajouter_un_sommet(ui: &mut Ui, mesures: &mut Mesures) {
+    let saisie = mesures.courante().map(|m| &m.saisie);
+    let aucun_sommet = saisie.is_none_or(|s| s.sommets.is_empty());
+    let possible = saisie.is_some_and(|s| !s.sommets.is_empty() && !s.ajout);
+    let pourquoi = if aucun_sommet {
+        "Posez d'abord le premier sommet"
+    } else {
+        "Un curseur attend déjà : glissez-le jusqu'au sommet à mesurer"
+    };
+    if ui
+        .add_enabled(possible, Button::new("Ajouter un sommet"))
+        .on_hover_text(
+            "Mesure un autre point du même objet, par exemple le haut et le bas d'un panneau",
+        )
+        .on_disabled_hover_text(pourquoi)
+        .clicked()
+    {
+        mesures.ajouter_sommet();
+    }
+}
+
 /// Liste des mesures ; retourne la photo à ouvrir après un clic sur une ligne.
 fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
     let mut a_ouvrir = None;
     let mut a_supprimer = None;
+    let mut sommet_a_supprimer = None;
     let courante = mesures.indice_courante();
     ScrollArea::vertical()
         .max_height(HAUTEUR_LISTE_MAX)
@@ -234,8 +266,17 @@ fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
                         }
                     });
                 });
+                for detail in mesure.details() {
+                    if ligne_de_detail(ui, &detail) {
+                        sommet_a_supprimer = detail.sommet.map(|sommet| (indice, sommet));
+                    }
+                }
             }
         });
+    if let Some((mesure, sommet)) = sommet_a_supprimer {
+        mesures.supprimer_sommet(mesure, sommet);
+        return None;
+    }
     if let Some(indice) = a_supprimer {
         mesures.supprimer(indice);
         return None;
@@ -245,10 +286,32 @@ fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
     mesures.courante()?.photo_a_ouvrir().map(str::to_owned)
 }
 
+/// Ligne en retrait d'un sommet, du curseur en attente ou d'un écart. Vrai si son « × » est cliqué.
+fn ligne_de_detail(ui: &mut Ui, detail: &Detail) -> bool {
+    ui.horizontal(|ui| {
+        ui.add_space(RETRAIT_DETAIL);
+        let texte = format!("{} : {}", detail.nom, detail.texte);
+        ui.add(Label::new(RichText::new(texte).small()).wrap());
+        if detail.sommet.is_none() {
+            return false;
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.small_button("×")
+                .on_hover_text("Supprimer ce sommet")
+                .clicked()
+        })
+        .inner
+    })
+    .inner
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use coeur::hauteur::Direction;
+    use coeur::repere::{PointLocal, vers_geographique};
+    use geo::geodesie::LonLat;
+    use services::panoramax::Photo;
 
     use crate::photo::essais::fiche_a_360;
 
@@ -270,11 +333,55 @@ mod tests {
         );
     }
 
+    /// Mesure de deux photos visant le même pied à 2 m sous les caméras.
+    fn mesures_a_deux_visees() -> (Mesures, Preparations) {
+        let origine = LonLat {
+            lon: 5.0415,
+            lat: 47.322,
+        };
+        let pied = (6.0_f64, 25.0_f64);
+        let preparations = Preparations::default();
+        let mut mesures = Mesures::default();
+        for (id, est, nord) in [("a", 0.0, 0.0), ("b", 14.0, 6.0)] {
+            let fiche = Photo {
+                id: id.to_owned(),
+                position: vers_geographique(PointLocal { est, nord }, origine),
+                ..fiche_a_360(Some(0.0))
+            };
+            let (de_l_est, du_nord) = (pied.0 - est, pied.1 - nord);
+            mesures.poser_visee(
+                &fiche,
+                Direction {
+                    cap: de_l_est.atan2(du_nord).to_degrees().rem_euclid(360.0),
+                    elevation: (-2.0_f64).atan2(de_l_est.hypot(du_nord)).to_degrees(),
+                },
+            );
+        }
+        mesures.actualiser(&preparations);
+        (mesures, preparations)
+    }
+
+    #[test]
+    fn la_consigne_demande_le_nouveau_curseur_apres_un_premier_sommet() {
+        let (mut mesures, preparations) = mesures_a_deux_visees();
+        assert_eq!(
+            consigne(&mesures),
+            "Glissez le curseur rouge jusqu'au sommet"
+        );
+        mesures.poser_sommet(preparations.calage(), "a", 0, 3.0);
+        assert!(consigne(&mesures).starts_with("Réglez le sommet ou le pied"));
+        mesures.ajouter_sommet();
+        assert_eq!(
+            consigne(&mesures),
+            "Glissez le nouveau curseur rouge jusqu'au sommet à ajouter"
+        );
+    }
+
     #[test]
     fn l_information_dit_l_inclinaison_et_la_limite_de_la_mesure() {
         let texte = information_inclinaison(-3.2);
         assert!(texte.starts_with(
-            "Droite inclinée de 3,2° : la mesure est la longueur entre les deux curseurs."
+            "Droite inclinée de 3,2° : la mesure est la longueur entre les curseurs, le long de la droite."
         ));
         assert!(texte.ends_with("vers la photo ou en arrière, cela ne se voit pas."));
     }

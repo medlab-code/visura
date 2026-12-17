@@ -16,12 +16,11 @@ use coeur::hauteur::Direction;
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{Align2, Color32, Context, FontId, Id, Painter, Pos2, Rect, Stroke, Ui, vec2};
 use eframe::egui_wgpu::Callback;
-use interface::theme::nombre;
+use interface::theme::{nombre, nombre_signe};
 
 use crate::dessin_hauteur::{
     Cadre, Curseur, EPAISSEUR_CURSEUR_SURVOL, EPAISSEUR_DROITE, Hauteurs, RAYON_POINT, ROUGE,
     SujetLoupe, Trace, hauteurs_affichees, largeur_hd, sujet_de_la_loupe, tracer_morceau,
-    valeur_affichee,
 };
 use crate::mesure_hauteur::{Mesures, direction_brute_a, est_inclinee};
 use crate::photo::PhotoOuverte;
@@ -82,7 +81,7 @@ impl Loupe {
         let sujet = sujet_de_la_loupe(contexte, trace)?;
         let (h, molette) = match sujet {
             SujetLoupe::Curseur { curseur, molette } => {
-                (hauteurs_affichees(contexte, trace).de(curseur), molette)
+                (hauteurs_affichees(contexte, trace).de(curseur)?, molette)
             }
             SujetLoupe::Droite { h } => (h, false),
         };
@@ -164,11 +163,7 @@ impl Loupe {
                 if let Some(bouts) = trace_loupe.trait_de_longueur(h, LONGUEUR_TRAIT) {
                     trait_avec_vide(&peintre, bouts);
                 }
-                legende(
-                    hauteurs_affichees(contexte, trace),
-                    trace.sommet_pose(),
-                    curseur,
-                )
+                legende(&hauteurs_affichees(contexte, trace), curseur)
             }
             SujetLoupe::Droite { .. } => {
                 peintre.circle_filled(centre, RAYON_POINT, Color32::WHITE);
@@ -365,19 +360,15 @@ fn anneau(peintre: &Painter, centre: Pos2, rayon: f32) {
     peintre.circle_stroke(centre, rayon - 1.0, Stroke::new(2.0, Color32::WHITE));
 }
 
-/// Texte sous le disque : le curseur réglé et la valeur que la visionneuse affiche d'ordinaire à côté de lui.
-fn legende(hauteurs: Hauteurs, sommet_pose: bool, curseur: Curseur) -> Option<String> {
-    let (porteur, texte) = valeur_affichee(hauteurs, sommet_pose, Some(curseur))?;
-    Some(if porteur == Curseur::Pied {
-        texte
-    } else {
-        let nom = if curseur == Curseur::Pied {
-            "pied"
-        } else {
-            "sommet"
-        };
-        format!("{nom} {texte}")
-    })
+/// Texte sous le disque : le curseur réglé et la valeur que la visionneuse affiche d'ordinaire à côté de lui. Le pied
+/// donne la hauteur du sommet seulement s'il n'y en a qu'un de posé, sinon son décalage.
+fn legende(hauteurs: &Hauteurs, curseur: Curseur) -> Option<String> {
+    let hauteur = |i| Some(format!("{} m", nombre(hauteurs.hauteur_du_sommet(i)?, 2)));
+    match curseur {
+        Curseur::Sommet(i) => Some(format!("sommet {}", hauteur(i)?)),
+        Curseur::Pied if hauteurs.poses == 1 => Some(format!("pied {}", hauteur(0)?)),
+        Curseur::Pied => Some(format!("pied {} m", nombre_signe(hauteurs.pied, 2))),
+    }
 }
 
 /// Texte sous le disque pendant le pivot : « inclinée de 3,2° à droite », « à gauche » ou « verticale ».
@@ -572,15 +563,23 @@ mod tests {
 
     #[test]
     fn la_legende_dit_le_curseur_regle_et_la_valeur() {
-        let hauteurs = Hauteurs {
+        let hauteurs = |poses| Hauteurs {
             pied: 0.12,
-            sommet: 3.89,
+            sommets: vec![3.89, 2.12],
+            poses,
         };
-        let texte = |pose, curseur| legende(hauteurs, pose, curseur).unwrap();
-        assert_eq!(texte(true, Curseur::Sommet), "sommet 3,77 m");
-        assert_eq!(texte(true, Curseur::Pied), "pied 3,77 m");
-        assert_eq!(texte(false, Curseur::Sommet), "sommet 3,77 m");
-        assert_eq!(texte(false, Curseur::Pied), "pied +0,12 m");
+        let texte = |poses, curseur| legende(&hauteurs(poses), curseur).unwrap();
+        // Un seul sommet posé : le pied montre la hauteur de ce sommet.
+        assert_eq!(texte(1, Curseur::Sommet(0)), "sommet 3,77 m");
+        assert_eq!(texte(1, Curseur::Pied), "pied 3,77 m");
+        // Le sommet réglé sans être posé, et le curseur en attente.
+        assert_eq!(texte(0, Curseur::Sommet(0)), "sommet 3,77 m");
+        assert_eq!(texte(1, Curseur::Sommet(1)), "sommet 2,00 m");
+        // Sans sommet posé, ou avec plusieurs : le décalage du pied.
+        assert_eq!(texte(0, Curseur::Pied), "pied +0,12 m");
+        assert_eq!(texte(2, Curseur::Pied), "pied +0,12 m");
+        // Un indice périmé n'a pas de légende.
+        assert_eq!(legende(&hauteurs(1), Curseur::Sommet(5)), None);
     }
 
     #[test]
