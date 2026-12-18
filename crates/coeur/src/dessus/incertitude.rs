@@ -157,7 +157,7 @@ fn precision_des_deux_clics() -> f64 {
 }
 
 /// Incertitude de la distance entre `a` et `b`, deux points vus par la même photo (mètres depuis sa caméra), clics compris.
-fn erreur_sur_une_photo(
+pub(crate) fn erreur_sur_une_photo(
     a: PointLocal,
     b: PointLocal,
     pose: &PoseDessus,

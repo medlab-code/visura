@@ -10,6 +10,7 @@ pub mod dessus;
 pub mod geoide;
 pub mod hauteur;
 pub mod inclinaison;
+pub mod largeur;
 pub mod points;
 pub mod precision;
 pub mod relief;
