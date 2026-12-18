@@ -8,12 +8,14 @@
 //!
 //! Déroulement : le clic sur une entrée du menu met la demande en préparation ; à l'image suivante, la visionneuse
 //! dessine la version voulue (voir `Capture::masque`) et on demande à egui une capture de la fenêtre ; elle arrive
-//! quelques images plus tard, on la découpe au rectangle de la photo et on l'enregistre. La visionneuse garde la
-//! version voulue jusqu'à l'arrivée de la capture.
+//! quelques images plus tard, on la découpe au rectangle de la photo ; l'enregistrement du PNG et la copie dans le
+//! presse-papiers (longs en 4K) se font dans un fil, pour ne pas bloquer l'affichage. La visionneuse garde la version
+//! voulue jusqu'à l'arrivée de la capture.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
@@ -58,6 +60,9 @@ struct Demande {
     etape: Etape,
 }
 
+/// Ce que le fil d'enregistrement renvoie : le résultat (nom du fichier, copie réussie ou non) et le presse-papiers.
+type Fin = (Result<(String, bool), String>, Option<arboard::Clipboard>);
+
 /// État des captures : menu, demande en cours, message de confirmation, presse-papiers.
 #[derive(Default)]
 pub struct Capture {
@@ -65,18 +70,30 @@ pub struct Capture {
     demande: Option<Demande>,
     message: Option<(String, Instant)>,
     /// Gardé en vie : sous X11, le contenu copié disparaît avec le presse-papiers qui l'a posé.
+    /// Prêté au fil d'enregistrement pendant son travail, puis rendu.
     presse_papiers: Option<arboard::Clipboard>,
+    /// Fil qui enregistre le PNG et copie l'image ; `None` s'il n'y en a pas en cours.
+    travail: Option<Receiver<Fin>>,
 }
 
 impl Capture {
     /// Lance une capture de la photo `id` dans la version `mode`.
+    /// Sans effet tant qu'un enregistrement précédent n'est pas fini (voir `occupee`).
     pub fn demander(&mut self, mode: Mode, id: &str) {
+        if self.occupee() {
+            return;
+        }
         self.menu_ouvert = false;
         self.demande = Some(Demande {
             mode,
             id: id.to_owned(),
             etape: Etape::Preparation,
         });
+    }
+
+    /// Vrai tant qu'un enregistrement précédent est en cours dans son fil.
+    pub fn occupee(&self) -> bool {
+        self.travail.is_some()
     }
 
     /// Version que la visionneuse doit dessiner tant qu'une capture est en cours.
@@ -98,6 +115,7 @@ impl Capture {
         if let Some((_, instant)) = &self.message {
             ctx.request_repaint_after(DUREE_MESSAGE.saturating_sub(instant.elapsed()));
         }
+        self.recevoir_fin_du_travail();
         let Some(demande) = &mut self.demande else {
             return;
         };
@@ -128,13 +146,15 @@ impl Capture {
                     let Some(demande) = self.demande.take() else {
                         return;
                     };
-                    let resultat = match recu {
+                    let lancement = match recu {
                         Ok(image) => {
-                            self.enregistrer(&image, zone, ctx.pixels_per_point(), &demande)
+                            self.enregistrer(ctx, &image, zone, ctx.pixels_per_point(), &demande)
                         }
                         Err(_) => Err("Capture impossible : aucune image reçue".to_owned()),
                     };
-                    self.annoncer(resultat);
+                    if let Err(erreur) = lancement {
+                        self.annoncer(Err(erreur));
+                    }
                 }
             },
         }
@@ -151,15 +171,37 @@ impl Capture {
         self.message = Some((texte, Instant::now()));
     }
 
-    /// Découpe la photo dans l'image de la fenêtre, l'enregistre en PNG et la copie ; rend le nom du fichier et si la
-    /// copie dans le presse-papiers a réussi.
+    /// Si le fil d'enregistrement a fini, reprend son presse-papiers et annonce le résultat.
+    fn recevoir_fin_du_travail(&mut self) {
+        let Some(travail) = &self.travail else {
+            return;
+        };
+        match travail.try_recv() {
+            Ok((resultat, presse_papiers)) => {
+                self.presse_papiers = presse_papiers;
+                self.travail = None;
+                self.annoncer(resultat);
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.travail = None;
+                self.annoncer(Err(
+                    "Capture impossible : enregistrement interrompu".to_owned()
+                ));
+            }
+        }
+    }
+
+    /// Découpe la photo dans l'image de la fenêtre, puis lance dans un fil l'enregistrement en PNG et la copie ; le
+    /// résultat arrive plus tard (voir `recevoir_fin_du_travail`).
     fn enregistrer(
         &mut self,
+        ctx: &Context,
         image: &ColorImage,
         zone: Rect,
         pixels_par_point: f32,
         demande: &Demande,
-    ) -> Result<(String, bool), String> {
+    ) -> Result<(), String> {
         let rectangle =
             rectangle_en_pixels(zone, pixels_par_point, [image.width(), image.height()])
                 .ok_or("Capture impossible : la photo n'est pas dans l'image reçue")?;
@@ -169,27 +211,57 @@ impl Capture {
         std::fs::create_dir_all(&dossier)
             .map_err(|e| format!("Capture impossible : dossier {} : {e}", dossier.display()))?;
         let nom = nom_de_fichier(maintenant_utc(), &demande.id, demande.mode);
-        enregistrer_png(&dossier.join(&nom), largeur, hauteur, &octets)?;
-        let copiee = self.copier(largeur, hauteur, octets).is_ok();
-        Ok((nom, copiee))
+        let mut presse_papiers = self.presse_papiers.take();
+        let (envoi, reception) = channel();
+        let contexte = ctx.clone();
+        thread::spawn(move || {
+            let resultat = enregistrer_et_copier(
+                &dossier.join(&nom),
+                nom,
+                largeur,
+                hauteur,
+                octets,
+                &mut presse_papiers,
+            );
+            // Le récepteur n'existe plus si l'application s'est fermée : rien à faire.
+            let _ = envoi.send((resultat, presse_papiers));
+            contexte.request_repaint();
+        });
+        self.travail = Some(reception);
+        Ok(())
     }
+}
 
-    fn copier(
-        &mut self,
-        largeur: u32,
-        hauteur: u32,
-        octets: Vec<u8>,
-    ) -> Result<(), arboard::Error> {
-        if self.presse_papiers.is_none() {
-            self.presse_papiers = Some(arboard::Clipboard::new()?);
-        }
-        let presse_papiers = self.presse_papiers.as_mut().expect("créé ci-dessus");
-        presse_papiers.set_image(arboard::ImageData {
-            width: largeur as usize,
-            height: hauteur as usize,
-            bytes: octets.into(),
-        })
+/// Enregistre le PNG puis, s'il a réussi, copie l'image dans le presse-papiers (créé au besoin) ; rend le nom du
+/// fichier et si la copie a réussi.
+fn enregistrer_et_copier(
+    chemin: &Path,
+    nom: String,
+    largeur: u32,
+    hauteur: u32,
+    octets: Vec<u8>,
+    presse_papiers: &mut Option<arboard::Clipboard>,
+) -> Result<(String, bool), String> {
+    enregistrer_png(chemin, largeur, hauteur, &octets)?;
+    let copiee = copier(presse_papiers, largeur, hauteur, octets).is_ok();
+    Ok((nom, copiee))
+}
+
+fn copier(
+    presse_papiers: &mut Option<arboard::Clipboard>,
+    largeur: u32,
+    hauteur: u32,
+    octets: Vec<u8>,
+) -> Result<(), arboard::Error> {
+    if presse_papiers.is_none() {
+        *presse_papiers = Some(arboard::Clipboard::new()?);
     }
+    let presse_papiers = presse_papiers.as_mut().expect("créé ci-dessus");
+    presse_papiers.set_image(arboard::ImageData {
+        width: largeur as usize,
+        height: hauteur as usize,
+        bytes: octets.into(),
+    })
 }
 
 /// Menu des captures sous le bouton `bouton` s'il est ouvert ; rend l'entrée choisie.
@@ -210,7 +282,11 @@ pub fn afficher_menu(ui: &Ui, bouton: Rect, ancre: Pos2, capture: &mut Capture) 
                     (Mode::ImageSeule, "Image seule"),
                     (Mode::Annotee, "Avec annotations"),
                 ] {
-                    if ui.add(Button::new(nom).frame(false)).clicked() {
+                    let libre = !capture.occupee();
+                    if ui
+                        .add_enabled(libre, Button::new(nom).frame(false))
+                        .clicked()
+                    {
                         choix = Some(mode);
                     }
                 }
@@ -398,5 +474,18 @@ mod tests {
         capture.demander(Mode::ImageSeule, "id");
         assert_eq!(capture.masque(), Some(Mode::ImageSeule));
         assert!(!capture.menu_ouvert);
+    }
+
+    #[test]
+    fn une_demande_pendant_un_enregistrement_est_ignoree() {
+        let mut capture = Capture {
+            travail: Some(channel().1),
+            ..Capture::default()
+        };
+        assert!(capture.occupee());
+        capture.menu_ouvert = true;
+        capture.demander(Mode::Annotee, "id");
+        assert_eq!(capture.masque(), None);
+        assert!(capture.menu_ouvert);
     }
 }
