@@ -131,13 +131,29 @@ pub fn afficher(
     a_ouvrir
 }
 
-/// Contenu du bloc : en-tête, état de la photo, alertes et liste des mesures.
+/// Contenu du bloc : commandes et alertes, puis liste des mesures.
 fn contenu(
     ui: &mut Ui,
     mesures: &mut Mesures,
     preparations: &mut Preparations,
     photo: &PhotoOuverte,
 ) -> Option<String> {
+    commandes_et_alertes(ui, mesures, preparations, photo);
+    if mesures.liste().is_empty() {
+        return None;
+    }
+    ui.separator();
+    liste(ui, mesures)
+}
+
+/// Commandes de la mesure (« Nouvelle mesure », « Ajouter un sommet »…), état de la photo et alertes : le bloc sans la
+/// liste, que la visionneuse montre dans un panneau flottant quand la colonne de la carte est masquée.
+pub fn commandes_et_alertes(
+    ui: &mut Ui,
+    mesures: &mut Mesures,
+    preparations: &mut Preparations,
+    photo: &PhotoOuverte,
+) {
     ui.spacing_mut().item_spacing.y = 4.0;
     entete(ui, mesures, preparations, &photo.fiche.id);
     ui.add(
@@ -157,11 +173,6 @@ fn contenu(
             theme::alerte(ui, COULEUR_VIGILANCE, &alerte);
         }
     }
-    if mesures.liste().is_empty() {
-        return None;
-    }
-    ui.separator();
-    liste(ui, mesures)
 }
 
 /// Ce que veut dire une droite inclinée de `axe` degrés pour la mesure.

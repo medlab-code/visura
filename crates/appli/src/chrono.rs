@@ -167,8 +167,8 @@ impl Chrono {
         }
     }
 
-    /// Note, pendant l'image en cours, la demande d'ouverture d'une photo. `prechargee` : 0 déjà prête, 1 en cours de
-    /// chargement, 2 à demander.
+    /// Note, pendant l'image en cours, la demande d'ouverture d'une photo. `prechargee` : 0 en cours de
+    /// chargement, 1 déjà prête, 2 à demander.
     pub fn demander_ouverture(&mut self, prechargee: u8) {
         if let Some(image) = self.mesures.back() {
             self.suivi.demander(image.instant);

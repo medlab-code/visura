@@ -8,7 +8,8 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use coeur::hauteur::Direction;
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{
-    Align2, Button, Color32, CursorIcon, Event, FontId, Key, Modifiers, Rect, Sense, Ui, vec2,
+    Align2, Area, Button, Color32, CursorIcon, Event, FontId, Frame, Id, Key, Modifiers, Order,
+    Rect, Sense, Ui, vec2,
 };
 use eframe::egui_wgpu::Callback;
 use interface::theme;
@@ -186,7 +187,17 @@ pub fn afficher(
     // Pendant une capture, ni barres d'outils, ni grille de commandes, ni barre de lecture.
     if masque.is_none() {
         if let Some(lecteur) = &navigation.lecteur {
-            let commande = barre_lecture::afficher(ui, zone, lecteur, depliees, largeur_encart);
+            let sens_possibles = (
+                photo.fiche.precedente.is_some(),
+                photo.fiche.suivante.is_some(),
+            );
+            let commande = barre_lecture::afficher(
+                ui,
+                zone,
+                lecteur,
+                (depliees, largeur_encart),
+                sens_possibles,
+            );
             action = action.or(commande.map(ActionVisionneuse::Lecteur));
         }
         let barre = BarreDuHaut {
@@ -395,7 +406,44 @@ fn barre_du_haut(
     {
         capture.demander(mode, &photo.fiche.id);
     }
+    // Colonne de la carte masquée : les commandes de la mesure sont dans un panneau sous le groupe de gauche.
+    if barre.plein_ecran && hauteur.mesures.active() {
+        panneau_flottant_hauteur(ui, photo, zone, hauteur);
+    }
     None
+}
+
+/// Largeur du panneau flottant des commandes de hauteur, en points (valeur de départ, à ajuster à l'essai).
+const LARGEUR_PANNEAU_HAUTEUR: f32 = 340.0;
+/// Écart entre la barre du haut et le panneau flottant (valeur de départ, à ajuster à l'essai).
+const ECART_PANNEAU_HAUTEUR: f32 = 6.0;
+
+/// Panneau flottant des commandes de hauteur, son coin haut gauche sous le groupe de gauche de la barre du haut. Il
+/// n'a pas de liste des mesures : elle reste masquée avec la colonne de la carte.
+fn panneau_flottant_hauteur(
+    ui: &Ui,
+    photo: &PhotoOuverte,
+    zone: Rect,
+    hauteur: &mut SessionHauteur,
+) {
+    let Some(groupe) = barre_photo::rectangle_du_groupe(zone, Demande::Hauteur) else {
+        return;
+    };
+    Area::new(Id::unique("panneau_flottant_hauteur"))
+        .order(Order::Foreground)
+        .fixed_pos(groupe.left_bottom() + vec2(0.0, ECART_PANNEAU_HAUTEUR))
+        .sense(Sense::click_and_drag())
+        .show(ui.ctx(), |ui| {
+            Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(LARGEUR_PANNEAU_HAUTEUR);
+                panneau_hauteur::commandes_et_alertes(
+                    ui,
+                    &mut hauteur.mesures,
+                    &mut hauteur.preparations,
+                    photo,
+                );
+            });
+        });
 }
 
 /// Bouton « Hauteur » : active ou arrête la mesure ; grisé sans photo à 360° munie de son cap.

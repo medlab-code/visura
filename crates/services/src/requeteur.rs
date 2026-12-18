@@ -679,19 +679,34 @@ pub struct PointPr {
     pub cap_pr_croissants_deg: Option<f64>,
 }
 
-/// Comme `localiser_pr` (même position), avec le cap de la route au point vers les PR croissants.
+/// Comme `localiser_pr` (même position), avec le cap de la route au point vers les PR croissants. À distance nulle, la
+/// position du PR est déjà connue : une panne du WFS ne fait alors perdre que le cap.
 pub fn localiser_pr_oriente(
     client: &ClientWeb,
     pr: &PrRoute,
     decalage_m: f64,
 ) -> Result<PointPr, String> {
-    Ok(match tracer_section(client, pr)? {
+    point_pr(pr, decalage_m, tracer_section(client, pr))
+}
+
+/// Point du PR à `decalage_m` mètres, d'après la section tracée (ou l'échec de son tracé).
+fn point_pr(
+    pr: &PrRoute,
+    decalage_m: f64,
+    section: Result<Option<(Vec<LonLat>, bool)>, String>,
+) -> Result<PointPr, String> {
+    let decalage = if decalage_m.abs() < 0.5 {
+        0.0
+    } else {
+        decalage_m
+    };
+    let section = match section {
+        Ok(section) => section,
+        Err(_) if decalage == 0.0 => None,
+        Err(erreur) => return Err(erreur),
+    };
+    Ok(match section {
         Some((ligne, inverse)) => {
-            let decalage = if decalage_m.abs() < 0.5 {
-                0.0
-            } else {
-                decalage_m
-            };
             let (position, cap) = point_et_cap_sur_ligne(&ligne, pr.position, inverse, decalage);
             PointPr {
                 position: if decalage == 0.0 {
@@ -712,6 +727,34 @@ pub fn localiser_pr_oriente(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pr_d_essai() -> PrRoute {
+        PrRoute {
+            numero: 12,
+            abscisse: Some(0.0),
+            section: Some("S1".to_owned()),
+            position: LonLat {
+                lon: 5.04,
+                lat: 47.32,
+            },
+        }
+    }
+
+    #[test]
+    fn une_panne_du_wfs_a_distance_nulle_garde_la_position_sans_le_cap() {
+        let pr = pr_d_essai();
+        let point = point_pr(&pr, 0.0, Err("panne".to_owned())).expect("la position est connue");
+        assert_eq!(point.position, pr.position);
+        assert_eq!(point.cap_pr_croissants_deg, None);
+        // Un décalage de moins de 0,5 m vaut une distance nulle.
+        assert!(point_pr(&pr, 0.3, Err("panne".to_owned())).is_ok());
+    }
+
+    #[test]
+    fn une_panne_du_wfs_avec_distance_fait_echouer_la_localisation() {
+        let pr = pr_d_essai();
+        assert!(point_pr(&pr, 50.0, Err("panne".to_owned())).is_err());
+    }
 
     #[test]
     fn normalisation_et_tri_routes() {

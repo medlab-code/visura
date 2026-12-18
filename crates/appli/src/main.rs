@@ -142,6 +142,8 @@ struct Visura {
     mouvement: Mouvement,
     /// La photo occupe toute la fenêtre : ni carte, ni barre flottante.
     plein_ecran: bool,
+    /// Fermeture demandée en plein écran : Visura repasse d'abord en fenêtre, puis se ferme.
+    fermer_hors_plein_ecran: bool,
     /// Commandes de la photo dépliées (sinon, seule la boussole) : préférence gardée d'une séance à l'autre.
     commandes_depliees: bool,
     /// Luminosité et contraste de la photo : préférences gardées d'une séance à l'autre.
@@ -221,6 +223,7 @@ impl Visura {
             hauteur: SessionHauteur::default(),
             mouvement: Mouvement::default(),
             plein_ecran: false,
+            fermer_hors_plein_ecran: false,
             commandes_depliees: creation
                 .storage
                 .and_then(|stockage| stockage.get_string(CLE_COMMANDES_DEPLIEES))
@@ -377,19 +380,39 @@ impl Visura {
     /// Exécute une commande de la barre de lecture, du bouton ⏯ ou de la touche Entrée.
     fn commander_lecteur(&mut self, commande: Commande) {
         match (commande, &mut self.lecteur) {
-            (Commande::Lecture, Some(lecteur)) => lecteur.basculer_pause(),
+            (Commande::Lecture, Some(lecteur)) => lecteur.basculer_pause(Instant::now()),
             (Commande::Lecture, None) => {
                 self.lecteur = Some(Lecteur::nouveau(self.sens, Instant::now()));
             }
             (Commande::Sens(sens), lecteur) => {
                 lecteur
                     .get_or_insert_with(|| Lecteur::nouveau(sens, Instant::now()))
-                    .lire_dans_le_sens(sens);
+                    .lire_dans_le_sens(sens, Instant::now());
                 self.sens = sens;
             }
             (Commande::ChoisirVitesse(vitesse), Some(lecteur)) => lecteur.choisir_vitesse(vitesse),
             (Commande::Arreter, _) => self.lecteur = None,
             (Commande::Vitesse, _) | (Commande::ChoisirVitesse(_), None) => {}
+        }
+    }
+
+    /// Suit l'état réel de la fenêtre (plein écran rouvert par eframe, ou quitté par le gestionnaire de fenêtres). Une
+    /// fermeture en plein écran (Alt+F4) repasse d'abord en fenêtre : eframe retient l'état de la fenêtre à la
+    /// fermeture, et Visura se rouvre ainsi en fenêtre, avec sa barre de titre.
+    fn suivre_plein_ecran(&mut self, contexte: &Context) {
+        let (reel, fermeture) =
+            contexte.input(|i| (i.viewport().fullscreen, i.viewport().close_requested()));
+        if let Some(reel) = reel {
+            self.plein_ecran = reel;
+        }
+        if fermeture && reel == Some(true) {
+            contexte.send_viewport_cmd(ViewportCommand::CancelClose);
+            contexte.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            self.fermer_hors_plein_ecran = true;
+        } else if self.fermer_hors_plein_ecran && reel != Some(true) {
+            contexte.send_viewport_cmd(ViewportCommand::Close);
+        } else if self.fermer_hors_plein_ecran {
+            contexte.request_repaint();
         }
     }
 
@@ -430,6 +453,9 @@ impl Visura {
             lecteur.marquer_pas(maintenant);
             self.lecteur = Some(lecteur);
             self.ouvrir_par_id(contexte, &devant[rang]);
+            // Le pas a lieu après le dessin : sans nouvelle image demandée, la photo ouverte n'est montrée qu'au
+            // prochain événement (souris, tuile reçue), parfois des secondes plus tard.
+            contexte.request_repaint();
         } else if let Some(reste) = lecteur.avant_prochain_pas(maintenant) {
             contexte.request_repaint_after(reste.max(ATTENTE_IMAGE));
         }
@@ -930,6 +956,7 @@ impl eframe::App for Visura {
         if let Some(chrono) = &mut self.chrono {
             chrono.ajouter(Instant::now(), cadre.info().cpu_usage);
         }
+        self.suivre_plein_ecran(&contexte);
         self.territoire.avancer(&contexte);
         if let Some(id) = self.a_rouvrir.take() {
             self.ouvrir_par_id(&contexte, &id);

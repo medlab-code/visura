@@ -71,14 +71,29 @@ impl Lecteur {
         }
     }
 
-    pub fn basculer_pause(&mut self) {
-        self.en_pause = !self.en_pause;
+    /// Met en pause, ou reprend : à la reprise le temps de pause ne compte pas comme du retard, et un pas est dû tout de
+    /// suite.
+    pub fn basculer_pause(&mut self, maintenant: Instant) {
+        if self.en_pause {
+            self.reprendre(maintenant);
+        } else {
+            self.en_pause = true;
+        }
     }
 
     /// Lit dans ce sens, et reprend si la lecture était en pause.
-    pub fn lire_dans_le_sens(&mut self, sens: Sens) {
+    pub fn lire_dans_le_sens(&mut self, sens: Sens, maintenant: Instant) {
         self.sens = sens;
+        if self.en_pause {
+            self.reprendre(maintenant);
+        }
+    }
+
+    fn reprendre(&mut self, maintenant: Instant) {
         self.en_pause = false;
+        self.dernier_pas = maintenant
+            .checked_sub(self.intervalle())
+            .unwrap_or(maintenant);
     }
 
     /// Nombre d'intervalles écoulés depuis le dernier pas ; 0 en pause.
@@ -116,14 +131,14 @@ const ATTENTE_MAX_S: f64 = 1.0;
 /// Choisit la photo du pas, parmi les photos devant la photo affichée (`pretes[0]` : la voisine immédiate), selon
 /// qu'elles sont prêtes. `dus` intervalles sont écoulés : on peut sauter jusqu'à `dus - 1` photos pour tenir la
 /// vitesse demandée, sans dépasser `PHOTOS_DEVANT`. Rend le rang de la plus lointaine candidate prête ; sinon rien,
-/// sauf si la voisine immédiate est la seule candidate et que l'attente (`attente_s`, depuis le dernier pas) dépasse
-/// une seconde : elle est alors ouverte même si elle n'est pas prête.
+/// sauf si l'attente (`attente_s`, depuis le dernier pas) dépasse une seconde et qu'il y a au moins une candidate : la
+/// voisine immédiate est alors ouverte même si elle n'est pas prête.
 pub fn choisir_pas(dus: usize, pretes: &[bool], attente_s: f64) -> Option<usize> {
     let candidates = &pretes[..dus.min(PHOTOS_DEVANT).min(pretes.len())];
     if let Some(rang) = candidates.iter().rposition(|prete| *prete) {
         return Some(rang);
     }
-    (candidates.len() == 1 && attente_s > ATTENTE_MAX_S).then_some(0)
+    (!candidates.is_empty() && attente_s > ATTENTE_MAX_S).then_some(0)
 }
 
 #[cfg(test)]
@@ -171,18 +186,21 @@ mod tests {
         let depart = Instant::now();
         let mut lecteur = Lecteur::nouveau(Sens::Avant, depart);
         lecteur.marquer_pas(depart);
-        lecteur.basculer_pause();
+        lecteur.basculer_pause(depart);
         assert_eq!(lecteur.intervalles_dus(apres(depart, 5000)), 0);
         assert_eq!(lecteur.avant_prochain_pas(apres(depart, 5000)), None);
-        lecteur.basculer_pause();
-        assert_eq!(lecteur.intervalles_dus(apres(depart, 5000)), 5);
+        // La pause ne compte pas comme du retard : un seul pas est dû à la reprise.
+        lecteur.basculer_pause(apres(depart, 5000));
+        assert_eq!(lecteur.intervalles_dus(apres(depart, 5000)), 1);
+        assert_eq!(lecteur.intervalles_dus(apres(depart, 5500)), 1);
+        assert_eq!(lecteur.intervalles_dus(apres(depart, 6000)), 2);
     }
 
     #[test]
     fn lire_dans_un_sens_reprend_la_lecture() {
         let mut lecteur = Lecteur::nouveau(Sens::Avant, Instant::now());
-        lecteur.basculer_pause();
-        lecteur.lire_dans_le_sens(Sens::Arriere);
+        lecteur.basculer_pause(Instant::now());
+        lecteur.lire_dans_le_sens(Sens::Arriere, Instant::now());
         assert_eq!(lecteur.sens, Sens::Arriere);
         assert!(!lecteur.en_pause);
     }
@@ -201,13 +219,19 @@ mod tests {
     fn rien_n_est_ouvert_sans_candidate_prete_ni_retard() {
         assert_eq!(choisir_pas(3, &[false, false, false], 0.5), None);
         assert_eq!(choisir_pas(0, &[true, true, true], 0.5), None);
-        assert_eq!(choisir_pas(2, &[false, false], 5.0), None);
+        assert_eq!(choisir_pas(2, &[false, false], 0.5), None);
     }
 
     #[test]
     fn la_voisine_immediate_est_ouverte_apres_une_seconde_meme_non_prete() {
         assert_eq!(choisir_pas(1, &[false, false, false], 1.5), Some(0));
         assert_eq!(choisir_pas(1, &[false, false, false], 0.9), None);
+    }
+
+    #[test]
+    fn la_voisine_immediate_est_ouverte_apres_une_seconde_avec_plusieurs_candidates() {
+        assert_eq!(choisir_pas(3, &[false, false, false], 1.5), Some(0));
+        assert_eq!(choisir_pas(2, &[false, false, false], 0.9), None);
     }
 
     #[test]

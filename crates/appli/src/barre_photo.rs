@@ -189,9 +189,8 @@ pub fn rectangle_du_bouton(zone: Rect, demande: Demande) -> Option<Rect> {
         .map(|(_, rect)| *rect)
 }
 
-/// Coin bas droit du groupe qui contient le bouton d'une demande : les panneaux qui s'ouvrent sous ce groupe s'y
-/// alignent, bord droit contre bord droit.
-pub fn coin_bas_droit_du_groupe(zone: Rect, demande: Demande) -> Option<Pos2> {
+/// Rectangle du groupe qui contient le bouton d'une demande.
+pub fn rectangle_du_groupe(zone: Rect, demande: Demande) -> Option<Rect> {
     let disposition = disposition(zone)?;
     let (_, bouton) = disposition
         .boutons
@@ -201,7 +200,13 @@ pub fn coin_bas_droit_du_groupe(zone: Rect, demande: Demande) -> Option<Pos2> {
         .groupes
         .iter()
         .find(|groupe| groupe.contains_rect(*bouton))
-        .map(|groupe| groupe.right_bottom())
+        .copied()
+}
+
+/// Coin bas droit du groupe qui contient le bouton d'une demande : les panneaux qui s'ouvrent sous ce groupe s'y
+/// alignent, bord droit contre bord droit.
+pub fn coin_bas_droit_du_groupe(zone: Rect, demande: Demande) -> Option<Pos2> {
+    rectangle_du_groupe(zone, demande).map(|groupe| groupe.right_bottom())
 }
 
 /// Centre du bouton d'une demande, pour les essais.

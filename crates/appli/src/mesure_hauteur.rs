@@ -422,9 +422,9 @@ fn redresse(calage: &Calage, photo: &str, brute: Direction) -> Direction {
     Direction { cap, elevation }
 }
 
-/// Copie de l'état saisi, pour l'annulation.
+/// Copie de l'état saisi, pour l'annulation, avec le sol lu de chaque mesure (pour ne pas le relire à la restauration).
 struct Instantane {
-    saisies: Vec<Saisie>,
+    saisies: Vec<(Saisie, Option<SolAuPoint>)>,
     courante: Option<usize>,
 }
 
@@ -744,7 +744,11 @@ impl Mesures {
 
     fn instantane(&self) -> Instantane {
         Instantane {
-            saisies: self.mesures.iter().map(|m| m.saisie.clone()).collect(),
+            saisies: self
+                .mesures
+                .iter()
+                .map(|m| (m.saisie.clone(), m.sol_lu))
+                .collect(),
             courante: self.courante,
         }
     }
@@ -753,7 +757,10 @@ impl Mesures {
         self.mesures = instantane
             .saisies
             .into_iter()
-            .map(Mesure::nouvelle)
+            .map(|(saisie, sol_lu)| Mesure {
+                sol_lu,
+                ..Mesure::nouvelle(saisie)
+            })
             .collect();
         self.courante = instantane.courante;
         self.a_recalculer = true;
@@ -1279,7 +1286,7 @@ mod tests {
     use coeur::inclinaison::verticale_depuis_composantes;
     use coeur::precision::{Resultat, Terrain};
     use coeur::sol_vehicule::SourceSol;
-    use coeur::triangulation::Methode;
+    use coeur::triangulation::{AltitudeSol, Methode};
     use coeur::verticales::Verticales;
 
     use super::*;
@@ -1707,6 +1714,23 @@ mod tests {
         assert!(mesures.liste().is_empty());
         mesures.annuler();
         assert_eq!(mesures.courante().unwrap().saisie, deux_visees);
+    }
+
+    #[test]
+    fn annuler_et_refaire_gardent_le_sol_lu_des_mesures() {
+        let [a, _, _] = photos();
+        let mut mesures = Mesures::default();
+        mesures.poser_visee(&a, viser_objet(&a, 0.0));
+        let sol = SolAuPoint {
+            position: lieu(6.0, 25.0),
+            sol: AltitudeSol::lidar(250.0),
+        };
+        mesures.mesures[0].sol_lu = Some(sol);
+        mesures.nouvelle_mesure();
+        mesures.annuler();
+        assert_eq!(mesures.mesures[0].sol_lu, Some(sol));
+        mesures.refaire();
+        assert_eq!(mesures.mesures[0].sol_lu, Some(sol));
     }
 
     #[test]

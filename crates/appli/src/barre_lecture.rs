@@ -136,13 +136,23 @@ pub fn pointeur_dessus(ui: &Ui, zone: Rect, commandes_depliees: bool, largeur_en
         })
 }
 
-/// Dessine la barre ; retourne la commande sur laquelle l'utilisateur vient de cliquer.
+/// Vrai si le bouton de sens `commande` a une photo à lire dans son sens (`arriere`, `avant` : il y en a une).
+fn sens_possible(commande: Commande, arriere: bool, avant: bool) -> bool {
+    match commande {
+        Commande::Sens(Sens::Arriere) => arriere,
+        Commande::Sens(Sens::Avant) => avant,
+        _ => true,
+    }
+}
+
+/// Dessine la barre ; retourne la commande sur laquelle l'utilisateur vient de cliquer. `arriere` et `avant` disent
+/// s'il reste une photo dans chaque sens : sinon le bouton de ce sens est grisé.
 pub fn afficher(
     ui: &Ui,
     zone: Rect,
     lecteur: &Lecteur,
-    commandes_depliees: bool,
-    largeur_encart: f32,
+    (commandes_depliees, largeur_encart): (bool, f32),
+    (arriere, avant): (bool, bool),
 ) -> Option<Commande> {
     let disposition = disposition(zone, commandes_depliees, largeur_encart)?;
     let peintre = ui.painter_at(zone);
@@ -159,26 +169,28 @@ pub fn afficher(
     );
     let mut demande = None;
     for (commande, rect) in disposition.boutons {
-        let reponse = ui.interact(
-            rect,
-            Id::unique(("barre_lecture", commande)),
-            Sense::click_and_drag(),
-        );
+        let actif = sens_possible(commande, arriere, avant);
+        let sens = if actif {
+            Sense::click_and_drag()
+        } else {
+            Sense::hover()
+        };
+        let reponse = ui.interact(rect, Id::unique(("barre_lecture", commande)), sens);
         // Le badge de vitesse n'a pas d'infobulle : elle cacherait le sélecteur qu'il ouvre.
         let reponse = if commande == Commande::Vitesse {
             reponse
         } else {
             reponse.on_hover_text(aide(commande, lecteur))
         };
-        if reponse.hovered() {
+        if actif && reponse.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             peintre.rect_filled(rect, 6.0, Color32::from_white_alpha(45));
         }
         if commande == Commande::Sens(lecteur.sens) {
             peintre.rect_filled(rect, 6.0, BLEU_SENS);
         }
-        dessiner_icone(&peintre, commande, rect, lecteur);
-        if reponse.clicked() {
+        dessiner_icone(&peintre, commande, rect, lecteur, actif);
+        if actif && reponse.clicked() {
             demande = Some(commande);
         }
     }
@@ -245,9 +257,15 @@ fn aide(commande: Commande, lecteur: &Lecteur) -> String {
     }
 }
 
-fn dessiner_icone(peintre: &Painter, commande: Commande, rect: Rect, lecteur: &Lecteur) {
+fn dessiner_icone(
+    peintre: &Painter,
+    commande: Commande,
+    rect: Rect,
+    lecteur: &Lecteur,
+    actif: bool,
+) {
     let centre = rect.center();
-    let blanc = Color32::from_white_alpha(235);
+    let blanc = Color32::from_white_alpha(if actif { 235 } else { 70 });
     match commande {
         Commande::Sens(Sens::Arriere) => {
             triangle(peintre, centre - vec2(4.0, 0.0), -1.0, blanc);
@@ -366,6 +384,17 @@ mod tests {
                 assert!(case.bottom() < plus_lente.top());
             }
         }
+    }
+
+    #[test]
+    fn un_bouton_de_sens_est_grise_sans_photo_dans_son_sens() {
+        let arriere = Commande::Sens(Sens::Arriere);
+        let avant = Commande::Sens(Sens::Avant);
+        assert!(!sens_possible(arriere, false, true));
+        assert!(sens_possible(avant, false, true));
+        assert!(sens_possible(arriere, true, false));
+        assert!(!sens_possible(avant, true, false));
+        assert!(sens_possible(Commande::Lecture, false, false));
     }
 
     #[test]

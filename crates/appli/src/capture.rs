@@ -30,8 +30,6 @@ const DELAI_CAPTURE: Duration = Duration::from_secs(3);
 const ECART_MENU: f32 = 6.0;
 /// Sous-dossier du dossier Images de l'utilisateur.
 const SOUS_DOSSIER: &str = "Visura";
-/// Nombre de caractères de l'identifiant de photo gardés dans le nom du fichier.
-const CARACTERES_IDENTIFIANT: usize = 8;
 
 /// Ce que la capture montre.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,16 +265,15 @@ fn date_heure_utc(secondes: u64) -> DateHeure {
     ]
 }
 
-/// `visura-AAAA-MM-JJ-HHMMSS-<8 premiers caractères de l'identifiant>[-annotee].png` (date et heure UTC).
+/// `visura-AAAA-MM-JJ-HHMMSS-<identifiant entier de la photo>[-annotee].png` (date et heure UTC).
 fn nom_de_fichier(date: DateHeure, id: &str, mode: Mode) -> String {
     let [an, mois, jour, heure, minute, seconde] = date;
-    let debut: String = id.chars().take(CARACTERES_IDENTIFIANT).collect();
     let suffixe = match mode {
         Mode::ImageSeule => "",
         Mode::Annotee => "-annotee",
     };
     format!(
-        "visura-{an:04}-{mois:02}-{jour:02}-{heure:02}{minute:02}{seconde:02}-{debut}{suffixe}.png"
+        "visura-{an:04}-{mois:02}-{jour:02}-{heure:02}{minute:02}{seconde:02}-{id}{suffixe}.png"
     )
 }
 
@@ -332,16 +329,16 @@ mod tests {
     }
 
     #[test]
-    fn le_nom_de_fichier_porte_la_date_et_le_debut_de_l_identifiant() {
+    fn le_nom_de_fichier_porte_la_date_et_l_identifiant_entier() {
         let date = [2026, 12, 18, 13, 5, 9];
         let id = "0a1b2c3d-1111-2222-3333-444455556666";
         assert_eq!(
             nom_de_fichier(date, id, Mode::ImageSeule),
-            "visura-2026-12-18-130509-0a1b2c3d.png"
+            "visura-2026-12-18-130509-0a1b2c3d-1111-2222-3333-444455556666.png"
         );
         assert_eq!(
             nom_de_fichier(date, id, Mode::Annotee),
-            "visura-2026-12-18-130509-0a1b2c3d-annotee.png"
+            "visura-2026-12-18-130509-0a1b2c3d-1111-2222-3333-444455556666-annotee.png"
         );
         assert_eq!(
             nom_de_fichier(date, "abc", Mode::ImageSeule),
