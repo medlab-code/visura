@@ -1,14 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Incertitude d'une distance mesurée sur la vue du dessus d'une seule photo, et accélération latérale du véhicule.
+//! Incertitude d'une distance mesurée sur la vue du dessus (une photo, ou deux quand le véhicule masqué est comblé par une
+//! voisine), et accélération latérale du véhicule.
 //!
 //! Porté de `web-measures` : `uncertainty`, `measureError`, `shownError` (`src/dessus-terrain.js`), `lateralOf` et `LEAN`
-//! (`src/dessus.js`), révisé d'après les mesures de référence (`docs/VUE-DU-DESSUS.md` § 3ter). Deux photos (raccords, position relative) viendront avec les lots D3 et D4. Les points sont en
-//! mètres (est, nord) depuis la caméra.
+//! (`src/dessus.js`), révisé d'après les mesures de référence (`docs/VUE-DU-DESSUS.md` § 3ter). Deux photos : [`erreur_de_mesure_composee`]
+//! (D3a) ; les raccords recalés (écart mesuré aux raccords, `seam` du site) viendront avec D4 : aucun recalage avant. Les
+//! points sont en mètres (est, nord) depuis la caméra.
 
 use crate::dessus::cadre::{Cadre, DEMI_LONG, PIXEL};
 use crate::dessus::pose::{OrigineInclinaison, PoseDessus, RaisonSolPlat, SigmaInclinaison};
+use crate::dessus::source::{PhotoDessus, Photos};
 use crate::repere::PointLocal;
 
 /// Degrés d'inclinaison du véhicule par m/s² d'accélération latérale (5° par g) : `LEAN`, `src/dessus.js:80`.
@@ -19,6 +22,11 @@ pub const PRECISION_CLIC: f64 = PIXEL;
 /// Écarts-types dans l'incertitude affichée : environ 95 % des cas pour des erreurs gaussiennes (choix de Visura ; le
 /// site affiche un écart-type, au moins 5 % de la longueur).
 pub const ECARTS_TYPES_AFFICHES: f64 = 2.0;
+/// Écart-type (m) de la position d'une photo par rapport à sa voisine quand les positions sont vérifiées :
+/// `relative_sigma`, `py/web_pose.py:367`.
+pub const POSITION_RELATIVE_VERIFIEE: f64 = 0.05;
+/// Écart-type (m) de la position relative de deux photos sinon : `relative_sigma`, `py/web_pose.py:367`.
+pub const POSITION_RELATIVE_SUPPOSEE: f64 = 0.3;
 /// Portée (m) de la corrélation de l'écart du sol entre deux points (gaussienne : terrain lissé sur 2 m) :
 /// `GROUND_CORRELATION`, `src/dessus-terrain.js:59`.
 pub const PORTEE_CORRELATION_SOL: f64 = 2.0;
@@ -120,17 +128,133 @@ pub fn erreur_de_mesure(
     if !dans_la_vue(a, cadre) || !dans_la_vue(b, cadre) {
         return None;
     }
+    Some(erreur_sur_une_photo(a, b, pose, acceleration_laterale))
+}
+
+/// Inclinaison de la pose avec le penchement en virage ajouté au roulis (en quadrature) quand l'inclinaison vient de la
+/// route ou d'un tablier plan : il ne s'ajoute qu'au roulis.
+fn sigma_avec_le_virage(pose: &PoseDessus, acceleration_laterale: f64) -> SigmaInclinaison {
     let virage = if inclinaison_sans_le_virage(pose) {
         PENCHEMENT_PAR_ACCELERATION * acceleration_laterale
     } else {
         0.0
     };
-    let sigma = SigmaInclinaison {
+    SigmaInclinaison {
         roulis: pose.sigma_inclinaison.roulis.hypot(virage),
         ..pose.sigma_inclinaison
+    }
+}
+
+/// Précision de deux clics (m) : un pixel chacun.
+fn precision_des_deux_clics() -> f64 {
+    PRECISION_CLIC * 2.0_f64.sqrt()
+}
+
+/// Incertitude de la distance entre `a` et `b`, deux points vus par la même photo (mètres depuis sa caméra), clics compris.
+fn erreur_sur_une_photo(
+    a: PointLocal,
+    b: PointLocal,
+    pose: &PoseDessus,
+    acceleration_laterale: f64,
+) -> f64 {
+    let sigma = sigma_avec_le_virage(pose, acceleration_laterale);
+    incertitude(a, b, pose, sigma).hypot(precision_des_deux_clics())
+}
+
+/// Erreur (m) de la position d'un point vu par une photo, seul (le point en mètres depuis sa caméra) : inclinaison,
+/// hauteur, écart du sol, en quadrature (`single`, `src/dessus-terrain.js:174`). Le site compte l'inclinaison
+/// `(H² + d²) / H × σ` avec un seul écart-type. Visura en a deux : celui du tangage pèse pour un point devant ou derrière
+/// le véhicule, celui du roulis pour un point sur le côté, `σ² = (σ_tangage² x² + σ_roulis² y²) / d²` pour un point à `x` m
+/// devant et `y` m à droite ; à écarts-types égaux, c'est exactement le site (choix de Visura).
+fn erreur_d_un_bout(p: PointLocal, pose: &PoseDessus, sigma: SigmaInclinaison) -> f64 {
+    let hauteur = pose.hauteur;
+    let (sin, cos) = pose.cap.to_radians().sin_cos();
+    let (devant, a_droite) = (p.est * sin + p.nord * cos, p.est * cos - p.nord * sin);
+    let distance = p.est.hypot(p.nord);
+    let sigma_utile = if distance > 0.0 {
+        ((sigma.tangage * devant).powi(2) + (sigma.roulis * a_droite).powi(2)).sqrt() / distance
+    } else {
+        sigma.tangage.hypot(sigma.roulis) / 2.0_f64.sqrt()
     };
-    let clics = PRECISION_CLIC * 2.0_f64.sqrt();
-    Some(incertitude(a, b, pose, sigma).hypot(clics))
+    let inclinaison =
+        (hauteur * hauteur + distance * distance) / hauteur * sigma_utile.to_radians();
+    inclinaison
+        .hypot(distance * pose.hauteur_sigma / hauteur)
+        .hypot(distance * pose.sigma_sol / hauteur)
+}
+
+/// Incertitude (m) d'une distance entre `a` et `b` (mètres depuis la caméra de la photo affichée) quand la vue peut
+/// mêler la photo affichée et ses voisines (véhicule masqué), ou `None` si un bout est hors de la vue
+/// (`measureError`, `src/dessus-terrain.js:170`). Source de chaque bout : [`Photos::source`].
+///
+/// - Deux bouts sur la même photo : la formule de [`erreur_de_mesure`] avec la pose de cette photo et les points vus de sa
+///   caméra (les erreurs d'inclinaison se compensent en partie).
+/// - Sur deux photos : quadrature de l'erreur de chaque bout dans sa photo, de la position relative des deux photos
+///   ([`POSITION_RELATIVE_VERIFIEE`] si `positions_verifiees`, sinon [`POSITION_RELATIVE_SUPPOSEE`]) et de la précision des
+///   deux clics. Pas de recalage avant D4 : le site y ajoute l'écart mesuré aux raccords.
+///
+/// Le penchement en virage ne s'ajoute qu'au roulis, comme dans [`erreur_de_mesure`].
+pub fn erreur_de_mesure_composee(
+    a: PointLocal,
+    b: PointLocal,
+    photos: &Photos,
+    positions_verifiees: bool,
+    cadre: &Cadre,
+    acceleration_laterale: f64,
+) -> Option<f64> {
+    if !dans_la_vue(a, cadre) || !dans_la_vue(b, cadre) {
+        return None;
+    }
+    let (source_a, source_b) = (photos.source(a), photos.source(b));
+    let (photo_a, photo_b) = (photos.photo(source_a), photos.photo(source_b));
+    let depuis = |p: PointLocal, photo: &PhotoDessus| PointLocal {
+        est: p.est - photo.position.est,
+        nord: p.nord - photo.position.nord,
+    };
+    if source_a == source_b {
+        let (local_a, local_b) = (depuis(a, photo_a), depuis(b, photo_a));
+        return Some(erreur_sur_une_photo(
+            local_a,
+            local_b,
+            photo_a.pose,
+            acceleration_laterale,
+        ));
+    }
+    let bout = |p: PointLocal, photo: &PhotoDessus| {
+        let sigma = sigma_avec_le_virage(photo.pose, acceleration_laterale);
+        erreur_d_un_bout(depuis(p, photo), photo.pose, sigma)
+    };
+    let position_relative = if positions_verifiees {
+        POSITION_RELATIVE_VERIFIEE
+    } else {
+        POSITION_RELATIVE_SUPPOSEE
+    };
+    Some(
+        bout(a, photo_a)
+            .hypot(bout(b, photo_b))
+            .hypot(position_relative)
+            .hypot(precision_des_deux_clics()),
+    )
+}
+
+/// [`erreur_de_mesure_composee`] affichée : [`ECARTS_TYPES_AFFICHES`] fois l'erreur.
+pub fn erreur_affichee_composee(
+    a: PointLocal,
+    b: PointLocal,
+    photos: &Photos,
+    positions_verifiees: bool,
+    cadre: &Cadre,
+    acceleration_laterale: f64,
+) -> Option<f64> {
+    erreur_de_mesure_composee(
+        a,
+        b,
+        photos,
+        positions_verifiees,
+        cadre,
+        acceleration_laterale,
+    )
+    .map(|erreur| ECARTS_TYPES_AFFICHES * erreur)
 }
 
 /// Incertitude affichée : [`ECARTS_TYPES_AFFICHES`] fois [`erreur_de_mesure`]. `None` hors de la vue.
@@ -506,5 +630,136 @@ mod tests {
         ] {
             assert_eq!(instant_iso(date), None, "{date}");
         }
+    }
+
+    /// Photo affichée au (0, 0), contour relevé de la Clio, et une voisine à 5 m derrière.
+    fn deux_photos<'a>(
+        affichee: &'a PoseDessus,
+        contour: &'a crate::dessus::contour::Contour,
+        voisines: &'a [crate::dessus::source::PhotoDessus<'a>],
+    ) -> Photos<'a> {
+        Photos {
+            affichee: crate::dessus::source::PhotoDessus::nouvelle(
+                point(0.0, 0.0),
+                affichee,
+                contour,
+            ),
+            voisines,
+            sol: None,
+        }
+    }
+
+    #[test]
+    fn sur_la_meme_photo_la_formule_composee_est_la_formule_actuelle() {
+        use crate::dessus::contour::{CLIO_5_BLANCHE, Contour};
+        let pose = pose();
+        let contour = Contour::Releve(&CLIO_5_BLANCHE);
+        let photos = deux_photos(&pose, &contour, &[]);
+        // Sans voisine, tout vient de la photo affichée
+        let (a, b) = (point(-0.5, 6.0), point(0.5, 7.0));
+        let composee = erreur_de_mesure_composee(a, b, &photos, true, &vue(), 3.0).unwrap();
+        assert_eq!(
+            composee,
+            erreur_de_mesure(a, b, &pose, &vue(), 3.0).unwrap()
+        );
+        let affichee = erreur_affichee_composee(a, b, &photos, true, &vue(), 3.0).unwrap();
+        assert!((affichee - 2.0 * composee).abs() < 1e-12);
+        // Hors de la vue : rien
+        assert_eq!(
+            erreur_de_mesure_composee(a, point(0.0, 15.5), &photos, true, &vue(), 0.0),
+            None
+        );
+    }
+
+    #[test]
+    fn deux_bouts_sur_la_meme_voisine_utilisent_sa_pose_et_sa_camera() {
+        use crate::dessus::contour::{CLIO_5_BLANCHE, Contour};
+        use crate::dessus::source::PhotoDessus;
+        let pose_affichee = pose();
+        let pose_voisine = PoseDessus {
+            hauteur: 2.3,
+            ..pose()
+        };
+        let contour = Contour::Releve(&CLIO_5_BLANCHE);
+        let voisines = [PhotoDessus::nouvelle(
+            point(0.0, -5.0),
+            &pose_voisine,
+            &contour,
+        )];
+        let photos = deux_photos(&pose_affichee, &contour, &voisines);
+        // Les deux points sont sous le véhicule de la photo affichée, vus de la voisine
+        let (a, b) = (point(-0.4, 1.0), point(0.4, 2.0));
+        assert_eq!(photos.source(a), crate::dessus::source::Source::Voisine(0));
+        assert_eq!(photos.source(b), crate::dessus::source::Source::Voisine(0));
+        let composee = erreur_de_mesure_composee(a, b, &photos, true, &vue(), 0.0).unwrap();
+        let attendue = erreur_de_mesure(
+            point(-0.4, 6.0),
+            point(0.4, 7.0),
+            &pose_voisine,
+            &vue(),
+            0.0,
+        )
+        .unwrap();
+        assert_eq!(composee, attendue);
+    }
+
+    #[test]
+    fn sur_deux_photos_l_erreur_est_plus_grande_que_sur_une_seule() {
+        use crate::dessus::contour::{CLIO_5_BLANCHE, Contour};
+        use crate::dessus::source::{PhotoDessus, Source};
+        let pose = pose();
+        let contour = Contour::Releve(&CLIO_5_BLANCHE);
+        let voisines = [PhotoDessus::nouvelle(point(0.0, -5.0), &pose, &contour)];
+        let photos = deux_photos(&pose, &contour, &voisines);
+        // a est hors du contour (photo affichée), b dessous (voisine)
+        let (a, b) = (point(0.0, 9.0), point(0.0, 2.0));
+        assert_eq!(photos.source(a), Source::Affichee);
+        assert_eq!(photos.source(b), Source::Voisine(0));
+        let deux = erreur_de_mesure_composee(a, b, &photos, true, &vue(), 0.0).unwrap();
+        let une = erreur_de_mesure(a, b, &pose, &vue(), 0.0).unwrap();
+        assert!(deux > une, "{deux} {une}");
+        // La position relative non vérifiée (0,3 m) pèse plus que la vérifiée (0,05 m)
+        let supposee = erreur_de_mesure_composee(a, b, &photos, false, &vue(), 0.0).unwrap();
+        assert!(supposee > deux);
+        assert!(
+            ((supposee.powi(2) - deux.powi(2)) - (0.3_f64.powi(2) - 0.05_f64.powi(2))).abs()
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn l_erreur_d_un_bout_sur_l_axe_est_celle_du_site() {
+        // H = 2 m, 1° sur les deux axes, hauteur ±0,05 m, sol ±0,02 m, point à 6 m devant :
+        // hypot((H² + d²) / H × σ, d σh / H, d σsol / H)
+        let pose = pose();
+        let p = point(0.0, 6.0);
+        let site = ((4.0 + 36.0) / 2.0 * 1.0_f64.to_radians())
+            .hypot(6.0 * 0.05 / 2.0)
+            .hypot(6.0 * 0.02 / 2.0);
+        let obtenue = erreur_d_un_bout(p, &pose, SigmaInclinaison::egale(1.0));
+        assert!((obtenue - site).abs() < 1e-12, "{obtenue} {site}");
+        // Tangage et roulis distincts : en travers de l'axe, c'est le roulis qui pèse
+        let a_droite = point(6.0, 0.0);
+        let roulis = erreur_d_un_bout(
+            a_droite,
+            &pose,
+            SigmaInclinaison {
+                tangage: 0.0,
+                roulis: 1.0,
+            },
+        );
+        let tangage = erreur_d_un_bout(
+            a_droite,
+            &pose,
+            SigmaInclinaison {
+                tangage: 1.0,
+                roulis: 0.0,
+            },
+        );
+        // Le tangage seul ne laisse que la hauteur et le sol ; le roulis seul y ajoute (H² + d²) / H × 1°
+        let sans_inclinaison = 0.15_f64.hypot(0.06);
+        assert!((tangage - sans_inclinaison).abs() < 1e-12, "{tangage}");
+        let attendu = (20.0 * 1.0_f64.to_radians()).hypot(sans_inclinaison);
+        assert!((roulis - attendu).abs() < 1e-12, "{roulis}");
     }
 }

@@ -201,13 +201,19 @@ impl Grille {
     /// ±2,5 m en long et ±1,5 m en travers, au pas de 0,5 m, soit 11 × 7 points (`groundSlopes`, `groundLevel`). À
     /// appeler sur la grille lissée à 2 m dans les deux sens.
     pub fn plan_sous_le_vehicule(&self, cap: f64) -> PlanRoute {
+        self.plan_sous_le_vehicule_en(0.0, 0.0, cap)
+    }
+
+    /// Plan de la route sous un véhicule de cap `cap` (degrés) situé à (`est`, `nord`) mètres du centre de la grille :
+    /// même ajustement que [`Grille::plan_sous_le_vehicule`]. Hors de la grille, l'altitude du bord est prise.
+    pub fn plan_sous_le_vehicule_en(&self, est: f64, nord: f64, cap: f64) -> PlanRoute {
         let (sin, cos) = cap.to_radians().sin_cos();
         let (mut en_long, mut en_travers, mut niveau) = (0.0, 0.0, 0.0);
         let (mut aa, mut ss, mut nombre) = (0.0, 0.0, 0.0);
         for a in pas_du_plan(DEMI_LONG_PLAN) {
             for s in pas_du_plan(DEMI_LARGE_PLAN) {
                 // a vers l'avant (sin, cos), s vers la droite (cos, −sin)
-                let z = self.altitude(a * sin + s * cos, a * cos - s * sin);
+                let z = self.altitude(est + a * sin + s * cos, nord + a * cos - s * sin);
                 en_long += a * z;
                 en_travers += s * z;
                 aa += a * a;
@@ -256,6 +262,9 @@ pub struct TerrainDessus {
     pub maillage: Grille,
     /// Plan de la route sous le véhicule, sur la grille lissée à 2 m dans les deux sens.
     pub route: PlanRoute,
+    /// Grille lue en entier ([`COTE_LECTURE`] points, ±25 m), lissée à 2 m dans les deux sens : sert au plan de la route
+    /// sous une photo voisine ([`TerrainDessus::route_en`]), jusqu'à 15 m de la photo affichée plus le demi-plan.
+    plan_lisse: Grille,
 }
 
 impl TerrainDessus {
@@ -267,7 +276,15 @@ impl TerrainDessus {
             route: vue
                 .lisser(cap, LISSAGE_LONG, LISSAGE_TRAVERS_PLAN)
                 .plan_sous_le_vehicule(cap),
+            plan_lisse: lecture.lisser(cap, LISSAGE_LONG, LISSAGE_TRAVERS_PLAN),
         }
+    }
+
+    /// Plan de la route sous un véhicule de cap `cap` (degrés) situé à (`est`, `nord`) mètres de la photo affichée (une
+    /// photo voisine). Le lissage est le même dans les deux sens : le cap de
+    /// la photo affichée, utilisé par [`TerrainDessus::calculer`], n'y change rien.
+    pub fn route_en(&self, est: f64, nord: f64, cap: f64) -> PlanRoute {
+        self.plan_lisse.plan_sous_le_vehicule_en(est, nord, cap)
     }
 }
 
@@ -375,6 +392,32 @@ mod tests {
         let route = grille.plan_sous_le_vehicule(0.0);
         assert!((route.pente + 0.02).abs() < 1e-12);
         assert!((route.devers - 0.03).abs() < 1e-12);
+    }
+
+    #[test]
+    fn le_plan_sous_une_voisine_d_un_plan_est_le_meme_plan_decale() {
+        let lecture = plan(51, 250.0, 0.05, 0.01);
+        let terrain = TerrainDessus::calculer(&lecture, 45.0);
+        // Voisine à 6 m à l'est et 4 m au nord, cap est : l'avant monte de 5 %, la droite (le sud) descend de 1 %
+        let route = terrain.route_en(6.0, 4.0, 90.0);
+        assert!((route.pente - 0.05).abs() < 1e-9);
+        assert!((route.devers + 0.01).abs() < 1e-9);
+        assert!((route.niveau - (250.0 + 0.3 + 0.04)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn le_plan_sous_une_voisine_suit_un_dos_d_ane() {
+        // Altitude = 100 − 0,01 × nord² / 2 : la pente vers le nord diminue avec le nord
+        let altitudes = (0..51 * 51)
+            .map(|k| 100.0 - 0.005 * ((k / 51) as f64 - 25.0).powi(2))
+            .collect();
+        let lecture = Grille::nouvelle(51, altitudes).unwrap();
+        let terrain = TerrainDessus::calculer(&lecture, 0.0);
+        let au_centre = terrain.route_en(0.0, 0.0, 0.0);
+        let devant = terrain.route_en(0.0, 8.0, 0.0);
+        assert!(au_centre.pente.abs() < 1e-3);
+        assert!((devant.pente + 0.01 * 8.0).abs() < 2e-3, "{}", devant.pente);
+        assert!(devant.niveau < au_centre.niveau);
     }
 
     #[test]

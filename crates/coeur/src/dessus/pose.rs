@@ -274,7 +274,7 @@ fn roulis_du_vehicule(profil: Option<&Profil>, reglage: Reglage) -> f64 {
 
 /// Verticale vraie pour un plan de route et le profil, comme `groundUp` du site : `avant = atan(pente + tan(tangage))`,
 /// `droite = atan(part × dévers − tan(roulis du véhicule))`, tangage et roulis après les réglettes.
-fn verticale_de_la_route(
+pub(crate) fn verticale_de_la_route(
     plan: &PlanRoute,
     profil: Option<&Profil>,
     reglage: Reglage,

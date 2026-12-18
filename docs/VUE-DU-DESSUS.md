@@ -255,6 +255,72 @@ flèches ont aussi servi à régler le tangage des profils ; les mesures de l'A3
 quelques grands écarts (13 % au 95ᵉ centile) que deux écarts-types ne couvrent pas tous. À valider par des mesures faites
 dans Visura avec l'outil « Longueur ».
 
+## 3quater. Lot D3 : véhicule masqué (validé le 18/12/2026)
+
+Site : `docs/BIRDEYE.md` § 3 (recomposition de trois photos, fondu), `src/dessus-webgl.js`, `src/dessus-terrain.js`.
+
+**Comportement** : case « Véhicule masqué » dans l'onglet « Vue du dessus », éteinte au départ comme sur le site. Allumée,
+le sol caché par le véhicule vient des photos précédente et suivante ; hors du contour, la photo affichée n'est pas
+retouchée. Sol caché sur les trois photos : le véhicule reste visible, pas de trou.
+
+**Contour** (`coeur::dessus::contour`) : les deux relevés du site (128 élévations, marge de 1,5° comprise), choisis par le champ
+`outline` du profil ; photo du CD21 sans profil : les deux relevés réunis ; autre producteur : ellipse au sol de
+±5,8 × ±2,9 m. **Écart proposé** : ne pas reprendre la lecture du contour sur la séquence (12 photos SD et une liste de
+500 fiches par séquence). Les 44 profils ont tous un contour relevé, et le contrôle du 04/12/2026 du site ne trouve pas de
+différence entre séquences d'un même véhicule au-delà du bruit du relevé.
+
+**Choix de la photo** (`coeur::dessus::source`, `sourceOf` du site) : sous le contour, la voisine qui voit le point avec
+l'erreur attendue `(H² + d²) / H` la plus faible, comptée trois fois dans l'ellipse de son propre véhicule (ombre, reflets).
+Voisines à plus de 15 m : écartées. La même règle sert au rendu et à l'incertitude.
+
+**Pose des voisines** : hauteur de la photo affichée (même caméra), inclinaison par la route sous la voisine, lue dans la
+grille de ±25 m déjà en mémoire. **Écart proposé** : si l'inclinaison de la photo affichée vient des verticales, son écart à
+la route est reporté aux voisines. Le site mêle les verticales de chaque photo, qui diffèrent jusqu'à 1,6° entre voisines
+(BIRDEYE § 4.1) : à 7 m, 1° déplace le sol de 46 cm en long.
+
+**Téléchargements** : les images SD des deux voisines sont déjà en mémoire (`Voisines`) ; la vue s'affiche avec elles, sans
+requête. La HD est ensuite demandée pour les seules tuiles qui montrent le sol caché. Calcul sur sol plat, en ligne droite,
+avec les contours relevés :
+
+| Pas entre photos | Sol caché vu par une voisine | Tuiles HD, les deux voisines (grille 16 × 8) | (grille 8 × 4) |
+|---|---|---|---|
+| 4 m | 94 à 100 % | 16 à 18 | 6 à 7 |
+| 5 m | 100 % | 13 à 16 | 4 |
+| 7 m | 100 % | 9 à 14 | 4 |
+| 10 m | 100 % | 4 | 4 |
+
+Le site en demande 128 (16 × 8) ou 32 (8 × 4). Les demandes partent après celles de la photo affichée, par le même
+téléchargeur (4 fils), et sont abandonnées si la photo change. Finesse le long de la route à la distance médiane, au pas de
+5 m : environ 8 cm en SD de 2 048 px, 1,3 cm en HD de 12 288 px. À 3 m de pas, 17 à 27 % du sol caché n'est vu par personne.
+
+**Rendu** : une passe par photo avec le même shader et un tampon de profondeur, la photo affichée d'abord. Mémoire graphique :
+environ 30 Mo par voisine en grille de 720 px (base SD et 10 tuiles au plus).
+
+**Teinte** : comme le site, la luminosité lente de la voisine (flou d'environ 1 m) est amenée à celle de la photo affichée,
+l'écart étant lu autour du véhicule et étendu dessous (3 m). **Écart proposé** : tout sur la carte graphique, l'écart appliqué
+dans la passe de la voisine ; ni relecture ni passe de mélange.
+
+**Incertitude** : deux bouts sur la même photo, formule actuelle avec sa pose ; sur deux photos, quadrature des deux erreurs
+et de la position relative (0,05 m si la position est vérifiée, 0,3 m sinon : `relative_sigma`).
+
+**Limite jusqu'à D4** : sans recalage, les lignes font une marche au bord du contour. Le site mesurait 10,8 cm en médiane sur
+route et 17,6 cm en agglomération avant recalage, 2,9 et 3,9 cm après (BIRDEYE § 4.3).
+
+**Sous-lots** : D3a, calcul (`contour`, `source`, poses, tuiles utiles, incertitude) ; D3b, chargement, rendu et case ;
+D3c, teinte.
+
+**D3a (calcul, sans interface, 18/12/2026)** : `contour` (relevés copiés par script depuis le site, `Contour::choisir` par
+fournisseur CD21 et champ `outline` du profil, `cache` dans le repère de la photo, penchée comprise, tableau de 128 valeurs
+pour le shader), `source` (`PhotoDessus`, `choisir_source`, `voisine_utilisable` ; l'erreur attendue prend le plus grand des
+deux écarts-types d'inclinaison), `voisine` (`poser_voisine` : hauteur de la photo affichée, route sous la voisine par
+`TerrainDessus::route_en` sur la grille de ±25 m lissée à 2 m, montage reporté depuis les verticales ; son incertitude est la
+quadrature de `SIGMA_ROUTE` et de celle des verticales), `tuiles` (`tuiles_utiles`, pas de 0,10 m, tuiles touchées à ±1 pas),
+`incertitude` (`erreur_de_mesure_composee` et `erreur_affichee_composee` ; l'erreur d'un bout sur deux photos pondère les
+écarts-types de tangage et de roulis par la direction du point, ce qui redonne `single` du site à écarts égaux ; aucun
+recalage avant D4). Écart au site : un profil du CD21 au contour inconnu prend les deux relevés réunis, sans passer par la
+hauteur de la monture. Mesure : 5 m de pas, grille 16 × 8, sol plat, ligne droite, Clio puis Captur : 6 et 7, 8 et 8
+tuiles (comme l'étude de référence, pas de 0,05 m, marge comprise), en 7 ms en `--release`.
+
 ## 4. Constantes reprises du site
 
 | Constante | Valeur | Source dans le site |
@@ -278,6 +344,13 @@ dans Visura avec l'outil « Longueur ».
 | Hauteur supposée | 0,3 m | `height_sigma`, `py/web_pose.py:366` et `:421` |
 | Penchement en virage | 0,5° par m/s² | `LEAN`, `src/dessus.js:80` |
 | Accélération latérale : pas de 1 à 15 m, plafond | 15 m/s² | `lateralOf`, `src/dessus.js:82-99` |
+| Colonnes du contour relevé | 128 | `outline[128]`, `src/dessus-webgl.js:34` |
+| Ellipse au sol hors CD21 | ±5,8 m en long, ±2,9 m en travers, centrée sur la caméra | `CAR`, `src/dessus-terrain.js:49` |
+| Erreur d'une voisine dans l'ellipse de son véhicule | × 3 | `SHADE`, `src/dessus-terrain.js:54` |
+| Portée d'une voisine | 15 m | `REACH`, `src/dessus-cv.js:9` |
+| Compte du CD21 | `8f943f10-a781-4e03-a18c-de035be6f6f8` | `FLEET_PRODUCER`, `py/web_profils.py:26` |
+| Position relative de deux photos | 0,05 m (vérifiée), 0,3 m sinon | `relative_sigma`, `py/web_pose.py:367` |
+| Pas de l'échantillonnage du sol caché | 0,10 m | choix de Visura (tuiles utiles) |
 | Précision d'un clic | 1 pixel (1,5 cm) | choix de Visura, à vérifier (§ 3ter) |
 | Incertitude affichée | 2 écarts-types | choix de Visura (§ 3ter) |
 | Portée de la corrélation du sol | 2 m | `GROUND_CORRELATION`, `src/dessus-terrain.js:59` |
