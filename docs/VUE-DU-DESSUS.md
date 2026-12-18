@@ -22,9 +22,11 @@ découpage en lots, organisation du code, puis le détail du lot en cours.
 - `coeur::dessus` : calcul pur, sans réseau ni affichage, testé sur des scènes de synthèse. Un fichier par rôle :
   `pose` (hauteur et inclinaison retenues), `terrain` (grille, lissage, plan de la route sous le véhicule), `projection`
   (point du sol → pixel du panorama), `cadre` (emprise et orientation de l'image), `profils` (profils de campagne).
-  D3 et D4 ajouteront `contour`, `raccords`, `incertitude`.
-- `appli` : `vue_dessus.rs` (état, tâches de fond, cache), `rendu_dessus.rs` et `dessus.wgsl` (rendu wgpu hors écran),
-  le dessin sur la carte dans `carte.rs`, l'onglet dans `boite_infos.rs`. Aucun calcul dans ces fichiers.
+  Le véhicule masqué (D3) ajoute `contour`, `source`, `voisine`, `tuiles` ; D4 ajoutera `raccords`.
+- `appli` : `vue_dessus.rs` (état, tâches de fond, cache), `voisines_dessus.rs` (précédente et suivante du véhicule
+  masqué), `panorama.rs` (textures et table d'un panorama, une par photo dessinée), `rendu_dessus.rs` et `dessus.wgsl`
+  (rendu wgpu hors écran), le dessin sur la carte dans `carte.rs`, l'onglet dans `boite_infos.rs`. Aucun calcul dans
+  ces fichiers.
 - `services` : lecture des fournisseurs de la fiche STAC (ajout compatible, pour Trajecta aussi).
 
 Principes d'efficacité :
@@ -136,6 +138,7 @@ est donnée dans l'onglet.
 - Le rendu se fait dans `update`, avec le périphérique et la file d'eframe ; refait seulement si la clé du rendu
   change (photo, pose, terrain, réglages, nombre de tuiles HD chargées), au plus toutes les 250 ms pendant l'arrivée
   des tuiles.
+- Véhicule masqué (D3b) : voir § 3quater. Sans voisine, le contour est ignoré et l'image est celle d'une photo seule.
 - Tuiles du sol : la vue demande au téléchargeur les tuiles HD de la moitié basse du panorama sous −7° (sol à 15 m vu
   d'une caméra à 2 m), toutes les colonnes. Ce n'est pas un préchargement : la vue en a besoin. Débit limité comme les
   autres téléchargements.
@@ -321,6 +324,49 @@ recalage avant D4). Écart au site : un profil du CD21 au contour inconnu prend 
 hauteur de la monture. Mesure : 5 m de pas, grille 16 × 8, sol plat, ligne droite, Clio puis Captur : 6 et 7, 8 et 8
 tuiles (comme l'étude de référence, pas de 0,05 m, marge comprise), en 7 ms en `--release`.
 
+**D3b (chargement, rendu et case, 18/12/2026)** :
+
+- `panorama` : ce qui appartenait à `RenduPhoto` pour un panorama (base, tuiles, grille, table, groupe 0, envois) devient
+  `Panorama` ; la visionneuse en a un, la vue du dessus un par voisine. Comportement de la visionneuse inchangé (mêmes
+  essais).
+- `voisines_dessus` : par côté (précédente, suivante) : identifiant, fiche et SD prises dans `Voisines` (aucune requête
+  nouvelle pour les SD), pose (`poser_voisine`, `TerrainDessus::route_en`), position, contour (`Contour::choisir` de sa
+  fiche et de son profil), table des couches (12 au plus, choix de Visura), file d'envois, échecs, tuiles utiles
+  (`tuiles_utiles`, recalculées seulement si poses, cadre, terrain ou voisines changent). Voisine écartée sans cap, pas à
+  360° ou à plus de 15 m. Reprise de zéro quand la photo affichée change (même si une voisine est la même) : sa position
+  est relative à la photo affichée et ses textures ne montrent rien de l'ancienne.
+- Téléchargement : `Contenu::TuileVoisine(côté, colonne, ligne)`, même téléchargeur et même génération que la photo
+  affichée (abandon au changement de photo) ; une seule liste par image, celles de la photo d'abord, celles des voisines
+  ensuite, une fois la SD reçue. `hd_manquante` et `sol_complet` ne comptent que les demandes de la photo. Un échec n'est
+  pas retenté : la SD reste. `tuiles_utiles` prend une grille de tuiles par voisine.
+- Rendu : une passe, tampon `Depth32Float`, un dessin par photo (même shader et même maillage, un uniforme et un groupe 1
+  par photo), la photo affichée d'abord ; comparaison « plus petit gagne », effacement à 1. Photo affichée : 0, sauf sous
+  son contour, 0,9 (dernier recours). Voisine : rejetée si son contour cache le point ou s'il est à plus de 15 m de sa
+  caméra ; sinon `0,01 + 0,49 × e / (e + 1)` avec `e` l'erreur attendue (`coefficients_de_l_erreur`, ×3 dans l'ellipse de
+  son véhicule). Les constantes (ellipse, facteur d'ombre, colonnes, portée) viennent de `coeur`. Rejet à 15 m et grisé
+  à 10 m comptés depuis la photo affichée ; sur le site (`dessus-webgl.js`, `far`), le grisé part de la photo affichée
+  avec le masque et de la caméra de la photo sans lui : sans voisine c'est la même chose, l'image est inchangée.
+- Clé du rendu : case, et par voisine identifiant, pose, position et nombre d'images HD. Une arrivée de tuile (photo ou
+  voisine) rend au plus toutes les 250 ms ; une voisine qui arrive ou change, tout de suite. Les textures des voisines
+  sont envoyées avec le budget par image de la visionneuse (12 Mo par voisine et par image), un rendu étant redemandé
+  tant qu'il en reste.
+- Case « Véhicule masqué » dans l'onglet, éteinte au départ ; grisée, avec infobulle, quand aucune voisine ne peut
+  servir (pas de photo précédente ni suivante, ou toutes à plus de 15 m, sans cap ou pas à 360°) ; ligne d'état une fois
+  cochée (état de chaque voisine, haute définition en chargement).
+- Mesures de la carte : l'image affichée porte les voisines, le contour et le maillage (partagé) de son dernier rendu ;
+  l'incertitude d'une longueur vient de `erreur_affichee_composee` seulement si des voisines ont servi. Positions
+  vérifiées : même condition que `relative_sigma` (position précise et LiDAR HD, soit `!Resultat::degrade()`). Les surfaces
+  n'ont pas d'incertitude.
+- Écarts au site : une voisine dont le contour cache le point est rejetée (le site la garde en dernier recours avec la
+  photo affichée) ; profondeur strictement croissante (le site écrête l'erreur) ; au-delà de 12 tuiles utiles par voisine,
+  les 12 premières par colonne puis ligne sont demandées (cas jamais vu : l'étude donne 10 au plus).
+- Mesure : `tuiles_utiles` en relief (grille 31 × 31 courbée, 5 m de pas, grille de tuiles 16 × 8, Clio) : 9,3 ms en
+  `--release` (moyenne de 20, `cargo test -p coeur --release mesure_du_temps -- --ignored --nocapture`).
+- Essais : rendu hors écran de trois panoramas unis, couleur de chaque pixel comparée à `Photos::source` (sol plat et
+  relief, caméras penchées, contour relevé et ellipse, sauf 12 cm autour des frontières), sol caché partout, case
+  éteinte identique, damier du sol bien placé vu depuis la voisine ; sans carte graphique : demandes, abandon, échecs,
+  plafond, clé du rendu, voisines écartées, case grisée, incertitude composée.
+
 ## 4. Constantes reprises du site
 
 | Constante | Valeur | Source dans le site |
@@ -351,6 +397,8 @@ tuiles (comme l'étude de référence, pas de 0,05 m, marge comprise), en 7 ms e
 | Compte du CD21 | `8f943f10-a781-4e03-a18c-de035be6f6f8` | `FLEET_PRODUCER`, `py/web_profils.py:26` |
 | Position relative de deux photos | 0,05 m (vérifiée), 0,3 m sinon | `relative_sigma`, `py/web_pose.py:367` |
 | Pas de l'échantillonnage du sol caché | 0,10 m | choix de Visura (tuiles utiles) |
+| Couches de tuiles HD d'une voisine | 12 | choix de Visura (§ 3quater, D3b) |
+| Profondeur d'une voisine, de la photo affichée sous son contour | 0,01 + 0,49 e/(e+1) ; 0,9 | choix de Visura (le site : 0,01 + 0,49 min(e/50, 1) ; 0,80 + 0,19 × enfoncement) |
 | Précision d'un clic | 1 pixel (1,5 cm) | choix de Visura, à vérifier (§ 3ter) |
 | Incertitude affichée | 2 écarts-types | choix de Visura (§ 3ter) |
 | Portée de la corrélation du sol | 2 m | `GROUND_CORRELATION`, `src/dessus-terrain.js:59` |

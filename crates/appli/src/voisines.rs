@@ -237,15 +237,34 @@ impl Voisines {
 
     /// Fiche de la voisine `id` si elle est prête, sans la retirer.
     pub fn fiche(&mut self, id: &str) -> Option<&Photo> {
+        self.prete(id).map(|photo| &photo.fiche)
+    }
+
+    /// Fiche et image SD de la voisine `id` si elle est prête, sans la retirer (la vue du dessus s'en sert sans nouvelle
+    /// requête).
+    pub fn prete(&mut self, id: &str) -> Option<&PhotoPrete> {
         let (_, etat) = self
             .chargements
             .iter_mut()
             .find(|(present, _)| present == id)?;
         etat.relever();
         match etat {
-            Etat::Prete(photo) => Some(&photo.fiche),
+            Etat::Prete(photo) => Some(photo),
             _ => None,
         }
+    }
+
+    /// Le chargement de la voisine `id` est en cours ou n'a pas été lancé : elle peut encore arriver.
+    pub fn peut_arriver(&mut self, id: &str) -> bool {
+        let Some((_, etat)) = self
+            .chargements
+            .iter_mut()
+            .find(|(present, _)| present == id)
+        else {
+            return true;
+        };
+        etat.relever();
+        !matches!(etat, Etat::Echec)
     }
 
     /// Retire la photo `id` ; `None` si elle n'a pas été préparée ou si son chargement a échoué.

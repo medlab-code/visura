@@ -31,6 +31,7 @@ mod mesure_hauteur;
 mod mouvement;
 mod navigation_sol;
 mod panneau_hauteur;
+mod panorama;
 mod photo;
 mod point_pr;
 mod preparation;
@@ -45,6 +46,7 @@ mod trace_filaire;
 mod vignettes;
 mod visionneuse;
 mod voisines;
+mod voisines_dessus;
 mod vue_dessus;
 
 use std::sync::Arc;
@@ -829,10 +831,13 @@ impl Visura {
         self.vue_dessus.avancer(
             contexte,
             &self.client,
-            self.photo.as_ref(),
+            self.photo.as_mut(),
             &mut self.hauteur.preparations,
+            &mut self.voisines,
             self.limite_texture,
         );
+        self.rendu_dessus
+            .liberer_sauf(&self.vue_dessus.cotes_des_voisines());
         if self.vue_dessus.terrain_lu()
             && let Some(chrono) = &mut self.chrono
         {
@@ -852,6 +857,10 @@ impl Visura {
         if !self.vue_dessus.doit_rendre(contexte, images_hd, maintenant) {
             return;
         }
+        for (cote, envois) in self.vue_dessus.envois_des_voisines() {
+            self.rendu_dessus
+                .appliquer_aux_voisines(&wgpu.device, &wgpu.queue, cote, envois);
+        }
         let Some(entrees) = self.vue_dessus.entrees(&table) else {
             return;
         };
@@ -860,11 +869,11 @@ impl Visura {
             photo.sol_complet(),
         );
         let mut renderer = wgpu.renderer.write();
-        let Some(panorama) = renderer.callback_resources.get::<RenduPhoto>() else {
+        let Some(rendu_photo) = renderer.callback_resources.get::<RenduPhoto>() else {
             return;
         };
         self.rendu_dessus
-            .rendre(&wgpu.device, &wgpu.queue, panorama, &entrees);
+            .rendre(&wgpu.device, &wgpu.queue, rendu_photo.panorama(), &entrees);
         if let Some(chrono) = &mut self.chrono {
             // Durée sur la carte graphique : du `submit` au rappel de la file, qui se relève une fois par image.
             let (fini, contexte) = (chrono.dessus_rendu(px, sol_complet), contexte.clone());

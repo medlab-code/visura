@@ -286,6 +286,7 @@ fn onglet_dessus(
     } else {
         "La carte graphique n'accepte pas les images de 4 096 px"
     });
+    vehicule_masque(ui, dessus);
     ui.separator();
     let lignes = photo.and_then(|photo| dessus.lignes(preparations, &photo.fiche));
     let Some(lignes) = lignes else {
@@ -310,6 +311,26 @@ fn onglet_dessus(
     if let Some(photo) = photo {
         ui.separator();
         reglettes(ui, dessus, &photo.fiche);
+    }
+}
+
+/// Infobulle de la case « Véhicule masqué » quand elle peut servir.
+const VEHICULE_MASQUE: &str =
+    "Le sol que cache le véhicule vient des photos précédente et suivante, à 15 m au plus";
+/// Pourquoi la case « Véhicule masqué » est grisée.
+const VEHICULE_MASQUE_GRISE: &str = "Aucune photo voisine ne peut servir : pas de photo précédente ni suivante, ou toutes à plus de 15 m, sans cap ou pas à 360°";
+
+/// Case « Véhicule masqué », grisée quand aucune voisine ne peut servir, et sa ligne d'état une fois cochée.
+fn vehicule_masque(ui: &mut Ui, dessus: &mut VueDuDessus) {
+    let possible = dessus.vehicule_masque_possible();
+    ui.add_enabled(
+        possible,
+        Checkbox::new(&mut dessus.vehicule_masque, "Véhicule masqué"),
+    )
+    .on_hover_text(VEHICULE_MASQUE)
+    .on_disabled_hover_text(VEHICULE_MASQUE_GRISE);
+    if let Some(ligne) = dessus.ligne_voisines() {
+        texte_grise(ui, &ligne);
     }
 }
 

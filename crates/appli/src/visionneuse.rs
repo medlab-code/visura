@@ -120,6 +120,9 @@ pub fn afficher(
     tests::noter_la_zone(ui, zone);
     let rapport = f64::from(zone.width() / zone.height());
     photo.avancer(outils.telechargeur, rapport);
+    if photo.resultats_voisines_en_attente() {
+        ui.ctx().request_repaint();
+    }
     let (cadre, trace) = cadre_et_trace(photo, zone, rapport, hauteur);
     let curseurs = dessin_hauteur::saisir(
         ui,

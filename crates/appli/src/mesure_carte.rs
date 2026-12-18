@@ -6,7 +6,7 @@
 //! `incertitude`) ; la liste des mesures terminées est tenue par `Mesures` (`mesure_hauteur`), qui les annule et les
 //! efface avec les hauteurs.
 
-use coeur::dessus::incertitude::{acceleration_laterale, erreur_affichee, instant_iso};
+use coeur::dessus::incertitude::{acceleration_laterale, instant_iso};
 use coeur::dessus::surface::{MESURE_MIN, aire, longueur, perimetre};
 use coeur::repere::vers_local;
 use geo::geodesie::LonLat;
@@ -102,13 +102,8 @@ impl MesureCarte {
         }
         let incertitude = vue.and_then(|vue| {
             let depuis_la_camera = |p| vers_local(p, vue.pose.position);
-            let erreur = erreur_affichee(
-                depuis_la_camera(a),
-                depuis_la_camera(b),
-                &vue.pose,
-                &vue.cadre,
-                acceleration,
-            )?;
+            let erreur =
+                vue.erreur_affichee(depuis_la_camera(a), depuis_la_camera(b), acceleration)?;
             Some((vue.photo.clone(), erreur))
         });
         Some(Self {
@@ -269,6 +264,7 @@ impl OutilsCarte {
 mod tests {
     use super::*;
     use coeur::dessus::cadre::cadre;
+    use coeur::dessus::contour::Contour;
     use coeur::dessus::pose::{Connu, PoseDessus, Reglage, poser};
     use coeur::dessus::terrain::PlanRoute;
     use coeur::repere::{PointLocal, vers_geographique};
@@ -317,6 +313,10 @@ mod tests {
             photo: "p".to_owned(),
             pose,
             cadre: cadre(CAMERA, 0.0, false, false),
+            contour: Contour::Ellipse,
+            voisines: Vec::new(),
+            maillage: None,
+            positions_verifiees: false,
         }
     }
 

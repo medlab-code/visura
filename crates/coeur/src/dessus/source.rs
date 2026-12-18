@@ -43,6 +43,19 @@ pub struct Photos<'a> {
 }
 
 impl<'a> Photos<'a> {
+    /// Position (est, nord, hauteur en mètres) de la caméra de `photo` dans le repère des sommets du maillage de `sol` :
+    /// est et nord depuis la photo affichée ; hauteur au-dessus de l'altitude de référence des sommets, qui est le niveau
+    /// du sol de la photo affichée (`Grille::sommets`). Sans maillage, le sol est à la référence. C'est ce que lit le
+    /// shader : même rayon que [`PhotoDessus::vers_le_sol`].
+    pub fn camera_dans_les_sommets(&self, photo: &PhotoDessus) -> [f64; 3] {
+        let niveau = |pose: &PoseDessus| match (self.sol, pose.niveau_sol) {
+            (Some(_), Some(niveau)) => niveau,
+            _ => 0.0,
+        };
+        let hauteur = photo.pose.hauteur + niveau(photo.pose) - niveau(self.affichee.pose);
+        [photo.position.est, photo.position.nord, hauteur]
+    }
+
     /// Source du point (mètres depuis la caméra de la photo affichée) : [`choisir_source`].
     pub fn source(&self, point: PointLocal) -> Source {
         choisir_source(point, self.sol, &self.affichee, self.voisines)
@@ -130,6 +143,13 @@ impl<'a> PhotoDessus<'a> {
     }
 
     /// Erreur attendue au point, avec l'ombre : [`FACTEUR_OMBRE`] fois dans l'ellipse de son véhicule.
+    /// Coefficients `(a, b)` de l'erreur attendue en fonction du carré de la distance : `a × d² + b`, la même que
+    /// [`PhotoDessus::erreur_attendue`] (le shader n'a pas à en recopier la formule).
+    pub fn coefficients_de_l_erreur(&self) -> (f64, f64) {
+        let ordonnee = self.erreur_attendue(0.0);
+        (self.erreur_attendue(1.0) - ordonnee, ordonnee)
+    }
+
     fn erreur_au_point(&self, point: PointLocal) -> f64 {
         let depuis_la_camera = PointLocal {
             est: point.est - self.position.est,
@@ -258,6 +278,53 @@ mod tests {
         // (H² + d²) / H × σ : H = 2, d = 6, σ = 1° (le plus grand des deux écarts-types) = (4 + 36) / 2 × 1°
         let attendue = 20.0 * 1.0_f64.to_radians();
         assert!((photo.erreur_attendue(6.0) - attendue).abs() < 1e-12);
+    }
+
+    #[test]
+    fn les_coefficients_redonnent_l_erreur_attendue() {
+        let pose = une_pose(2.3, 1.0, 0.5, 0.0);
+        let contour = Contour::Ellipse;
+        let photo = PhotoDessus::nouvelle(point(0.0, 0.0), &pose, &contour);
+        let (a, b) = photo.coefficients_de_l_erreur();
+        for distance in [0.0, 3.0, 9.5, 15.0] {
+            let attendue = photo.erreur_attendue(distance);
+            assert!((a * distance * distance + b - attendue).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn la_camera_d_une_voisine_est_a_son_niveau_de_route_dans_le_repere_des_sommets() {
+        let affichee_pose = une_pose(2.0, 0.0, 0.0, 0.0);
+        let voisine_pose = PoseDessus {
+            niveau_sol: Some(300.8),
+            ..une_pose(2.1, 0.0, 0.0, 0.0)
+        };
+        let contour = Contour::Ellipse;
+        let affichee = PhotoDessus::nouvelle(point(0.0, 0.0), &affichee_pose, &contour);
+        let voisines = [PhotoDessus::nouvelle(
+            point(1.0, -5.0),
+            &voisine_pose,
+            &contour,
+        )];
+        let grille = Grille::nouvelle(31, vec![300.0; 31 * 31]).unwrap();
+        let avec_relief = Photos {
+            affichee,
+            voisines: &voisines,
+            sol: Some(&grille),
+        };
+        let [est, nord, haut] = avec_relief.camera_dans_les_sommets(&voisines[0]);
+        assert_eq!((est, nord), (1.0, -5.0));
+        assert!(
+            (haut - 2.9).abs() < 1e-12,
+            "2,1 m + 0,8 m de dénivelé : {haut}"
+        );
+        assert_eq!(avec_relief.camera_dans_les_sommets(&affichee)[2], 2.0);
+        // Sol plat : les sommets sont à la référence, chaque caméra à sa hauteur
+        let plat = Photos {
+            sol: None,
+            ..avec_relief
+        };
+        assert_eq!(plat.camera_dans_les_sommets(&voisines[0])[2], 2.1);
     }
 
     #[test]

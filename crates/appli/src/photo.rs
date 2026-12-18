@@ -15,6 +15,8 @@ use crate::rendu_photo::{
     table_sans_envois_en_attente,
 };
 use crate::table_couches::{ENTREES_MAX, TableCouches};
+#[cfg(test)]
+use crate::telechargement::Cote;
 use crate::telechargement::{Contenu, Demande, Resultat, Telechargeur};
 use coeur::dessus::projection::lignes_de_tuiles_du_sol;
 
@@ -140,6 +142,11 @@ pub struct PhotoOuverte {
     /// La vue du dessus est allumée : les tuiles HD du sol (moitié basse du panorama) sont demandées en plus de celles
     /// que la vue regarde.
     sol_demande: bool,
+    /// Tuiles HD des photos voisines, demandées par la vue du dessus (« Véhicule masqué ») : à la suite des demandes de la
+    /// photo, une seule liste par image.
+    demandes_voisines: Vec<Demande>,
+    /// Résultats des tuiles des voisines reçus, à remettre à la vue du dessus.
+    resultats_voisines: Vec<Resultat>,
     /// Raison pour laquelle la photo ne peut pas être affichée.
     pub erreur: Option<String>,
 }
@@ -192,6 +199,8 @@ impl PhotoOuverte {
             rapport_image: None,
             echecs: HashSet::new(),
             sol_demande: false,
+            demandes_voisines: Vec::new(),
+            resultats_voisines: Vec::new(),
             erreur: None,
         }
     }
@@ -203,6 +212,23 @@ impl PhotoOuverte {
             self.hd_manquante = true;
         }
         self.sol_demande = voulu;
+    }
+
+    /// Remplace les demandes de tuiles HD des photos voisines (vue du dessus), de la plus à la moins urgente. Elles partent
+    /// après celles de la photo, et seulement une fois sa SD reçue ; elles sont abandonnées avec elle si la photo change.
+    /// Une liste vide les retire.
+    pub fn definir_demandes_voisines(&mut self, demandes: Vec<Demande>) {
+        self.demandes_voisines = demandes;
+    }
+
+    /// Des résultats de tuiles de voisines attendent la vue du dessus : elle doit avoir une image de plus pour les prendre.
+    pub fn resultats_voisines_en_attente(&self) -> bool {
+        !self.resultats_voisines.is_empty()
+    }
+
+    /// Résultats des tuiles des voisines arrivés depuis le dernier appel : à remettre à la vue du dessus.
+    pub fn prendre_resultats_voisines(&mut self) -> Vec<Resultat> {
+        std::mem::take(&mut self.resultats_voisines)
     }
 
     /// Une fois le panorama de la photo dans la carte graphique (sa base y est), la table des tuiles HD qui y sont et le
@@ -356,9 +382,20 @@ impl PhotoOuverte {
             telechargeur.demander(self.generation, Vec::new());
             return;
         }
-        let demandes = self.demandes(rapport);
-        self.hd_manquante = self.sd_recue && !demandes.is_empty();
+        let demandes = self.demandes_avec_les_voisines(rapport);
         telechargeur.demander(self.generation, demandes);
+    }
+
+    /// Toutes les demandes de cette image, en une seule liste : celles de la photo d'abord, celles des voisines ensuite
+    /// (et seulement une fois la SD reçue). `hd_manquante` ne compte que les demandes de la photo : celles des voisines ne
+    /// retardent pas sa « fin du HD ».
+    fn demandes_avec_les_voisines(&mut self, rapport: f64) -> Vec<Demande> {
+        let mut demandes = self.demandes(rapport);
+        self.hd_manquante = self.sd_recue && !demandes.is_empty();
+        if self.sd_recue {
+            demandes.extend(self.demandes_voisines.iter().cloned());
+        }
+        demandes
     }
 
     /// Image SD reçue, à garder pour qu'une réouverture ne la retélécharge pas.
@@ -367,6 +404,10 @@ impl PhotoOuverte {
     }
 
     fn recevoir(&mut self, resultat: Resultat, rapport_ecran: f64) {
+        if matches!(resultat.contenu, Contenu::TuileVoisine(..)) {
+            self.resultats_voisines.push(resultat);
+            return;
+        }
         match resultat.image {
             Ok(image) => self.accepter(resultat.contenu, Arc::new(image), rapport_ecran),
             Err(raison) => self.echec(resultat.contenu, raison),
@@ -395,6 +436,8 @@ impl PhotoOuverte {
                 self.hd_entiere_recue = true;
                 self.envoyer(Envoi::Base(image));
             }
+            // Les tuiles des voisines vont à la vue du dessus (`recevoir`), jamais ici.
+            Contenu::TuileVoisine(..) => {}
             Contenu::Tuile(colonne, ligne) => {
                 let (Some(table), Some(grille)) = (&mut self.table, self.grille) else {
                     return;
@@ -469,14 +512,14 @@ fn tuiles_du_sol(colonnes: u32, lignes: u32) -> impl Iterator<Item = (u32, u32)>
     lignes_de_tuiles_du_sol(lignes).flat_map(move |ligne| (0..colonnes).map(move |c| (c, ligne)))
 }
 
-fn image_valide(image: &Image) -> bool {
+pub fn image_valide(image: &Image) -> bool {
     image.largeur > 0
         && image.hauteur > 0
         && image.rgba.len() == 4 * image.largeur as usize * image.hauteur as usize
 }
 
 /// Grille de tuiles que la carte graphique et le shader acceptent ; sinon la photo reste en SD (ou en HD entière).
-fn grille_utilisable(fiche: &Photo, limite_texture: u32) -> Option<Grille> {
+pub fn grille_utilisable(fiche: &Photo, limite_texture: u32) -> Option<Grille> {
     let g = fiche.grille.as_ref()?;
     let utilisable = fiche.projection == Projection::Equirectangulaire
         && g.colonnes * g.lignes <= ENTREES_MAX as u32
@@ -875,6 +918,82 @@ mod tests {
         }
         photo.demander_le_sol(false);
         assert!(au_sol(&photo.demandes(1.5)) < 8);
+    }
+
+    fn demande_voisine(cote: Cote, colonne: u32, ligne: u32) -> Demande {
+        Demande {
+            contenu: Contenu::TuileVoisine(cote, colonne, ligne),
+            url: format!("http://127.0.0.1:9/v{colonne}_{ligne}.jpg"),
+        }
+    }
+
+    #[test]
+    fn les_demandes_des_voisines_suivent_celles_de_la_photo_en_une_seule_liste() {
+        let mut photo = essais::photo_pour_essai(Some(0.0));
+        let voisines = vec![
+            demande_voisine(Cote::Precedente, 3, 3),
+            demande_voisine(Cote::Suivante, 4, 3),
+        ];
+        photo.definir_demandes_voisines(voisines.clone());
+        // Avant la SD : seulement la SD, les voisines attendent
+        let avant = photo.demandes_avec_les_voisines(1.5);
+        assert_eq!(avant.len(), 1);
+        assert_eq!(avant[0].contenu, Contenu::Sd);
+        photo.recevoir(resultat(Contenu::Sd, image_unie(64, 32)), 1.5);
+        let toutes = photo.demandes_avec_les_voisines(1.5);
+        let propres = photo.demandes(1.5);
+        assert!(!propres.is_empty());
+        assert_eq!(
+            toutes[..propres.len()],
+            propres[..],
+            "celles de la photo d'abord"
+        );
+        assert_eq!(
+            toutes[propres.len()..],
+            voisines[..],
+            "celles des voisines ensuite, dans l'ordre"
+        );
+        assert!(photo.hd_en_cours());
+        // Une liste vide les retire
+        photo.definir_demandes_voisines(Vec::new());
+        assert_eq!(photo.demandes_avec_les_voisines(1.5), propres);
+    }
+
+    #[test]
+    fn les_demandes_des_voisines_ne_comptent_pas_dans_la_fin_du_hd_de_la_photo() {
+        // Photo à 360° sans tuiles ni HD entière : rien à charger pour elle-même
+        let fiche = essais::fiche(Projection::Equirectangulaire, Some(0.0));
+        let mut photo = PhotoOuverte::ouvrir(fiche, 1, 2048, None);
+        photo.recevoir(resultat(Contenu::Sd, image_unie(64, 32)), 1.5);
+        photo.definir_demandes_voisines(vec![demande_voisine(Cote::Suivante, 1, 3)]);
+        let demandes = photo.demandes_avec_les_voisines(1.5);
+        assert_eq!(demandes.len(), 1);
+        assert!(!photo.hd_en_cours(), "la photo a tout ce qu'il lui faut");
+    }
+
+    #[test]
+    fn le_resultat_d_une_tuile_de_voisine_est_remis_a_la_vue_du_dessus() {
+        let mut photo = essais::photo_prete_pour_essai(Some(0.0));
+        let tuile = Contenu::TuileVoisine(Cote::Suivante, 2, 3);
+        photo.recevoir(resultat(tuile, image_unie(720, 720)), 1.5);
+        photo.recevoir(
+            Resultat {
+                generation: 1,
+                contenu: Contenu::TuileVoisine(Cote::Precedente, 5, 2),
+                image: Err("injoignable".to_owned()),
+            },
+            1.5,
+        );
+        assert!(photo.echecs.is_empty(), "ce n'est pas un échec de la photo");
+        assert_eq!(
+            envois_en_attente(&photo).len(),
+            1,
+            "seulement NouvellePhoto"
+        );
+        let remis = photo.prendre_resultats_voisines();
+        assert_eq!(remis.len(), 2);
+        assert_eq!(remis[0].contenu, tuile);
+        assert!(photo.prendre_resultats_voisines().is_empty());
     }
 
     #[test]

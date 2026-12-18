@@ -71,18 +71,23 @@ fn point_et_voisins(p: PointLocal) -> [PointLocal; 5] {
 }
 
 /// Tuiles utiles de chaque voisine, dans l'ordre de `voisines` (colonne, ligne, triées, sans doublon). `sol` : terrain
-/// autour de la photo affichée, `None` en sol plat ; `colonnes` × `lignes` : grille de tuiles du panorama entier.
+/// autour de la photo affichée, `None` en sol plat ; `grilles` : (colonnes, lignes) de la grille de tuiles du panorama
+/// entier de chaque voisine (une par voisine, elles peuvent différer), `None` si la voisine n'a pas de tuiles : aucune
+/// tuile utile.
 pub fn tuiles_utiles(
     affichee: &PhotoDessus,
     voisines: &[PhotoDessus],
     sol: Option<&Grille>,
     cadre: &Cadre,
-    colonnes: u32,
-    lignes: u32,
+    grilles: &[Option<(u32, u32)>],
 ) -> Vec<Vec<Tuile>> {
+    debug_assert_eq!(voisines.len(), grilles.len());
     let mut tuiles = vec![BTreeSet::new(); voisines.len()];
     for point in points_du_cadre(cadre) {
         let Source::Voisine(rang) = choisir_source(point, sol, affichee, voisines) else {
+            continue;
+        };
+        let Some((colonnes, lignes)) = grilles[rang] else {
             continue;
         };
         let voisine = &voisines[rang];
@@ -124,7 +129,7 @@ mod tests {
             PhotoDessus::nouvelle(point(0.0, -pas), &pose, contour),
         ];
         let cadre = cadre(POSITION, 0.0, false, false);
-        tuiles_utiles(&affichee, &voisines, None, &cadre, 16, 8)
+        tuiles_utiles(&affichee, &voisines, None, &cadre, &[Some((16, 8)); 2])
     }
 
     fn nombres(tuiles: &[Vec<Tuile>]) -> Vec<usize> {
@@ -168,7 +173,7 @@ mod tests {
         let contour = Contour::Releve(&CLIO_5_BLANCHE);
         let affichee = PhotoDessus::nouvelle(point(0.0, 0.0), &pose, &contour);
         let cadre = cadre(POSITION, 0.0, false, false);
-        assert!(tuiles_utiles(&affichee, &[], None, &cadre, 16, 8).is_empty());
+        assert!(tuiles_utiles(&affichee, &[], None, &cadre, &[]).is_empty());
     }
 
     #[test]
@@ -186,9 +191,82 @@ mod tests {
         let voisines = [PhotoDessus::nouvelle(point(0.0, -5.0), &pose, &contour)];
         let cadre = cadre(POSITION, 0.0, false, false);
         let grille = Grille::nouvelle(31, vec![300.8; 31 * 31]).unwrap();
-        let plat = tuiles_utiles(&affichee, &voisines, None, &cadre, 16, 8);
-        let en_pente = tuiles_utiles(&affichee, &voisines, Some(&grille), &cadre, 16, 8);
+        let plat = tuiles_utiles(&affichee, &voisines, None, &cadre, &[Some((16, 8))]);
+        let en_pente = tuiles_utiles(
+            &affichee,
+            &voisines,
+            Some(&grille),
+            &cadre,
+            &[Some((16, 8))],
+        );
         assert_ne!(plat, en_pente);
         assert!(en_pente[0].len() <= plat[0].len());
+    }
+
+    #[test]
+    fn chaque_voisine_a_sa_grille_et_une_voisine_sans_tuiles_n_en_demande_pas() {
+        let pose = une_pose(1.9, 0.0, 0.0, 0.0);
+        let contour = Contour::Releve(&CLIO_5_BLANCHE);
+        let affichee = PhotoDessus::nouvelle(point(0.0, 0.0), &pose, &contour);
+        let voisines = [
+            PhotoDessus::nouvelle(point(0.0, 5.0), &pose, &contour),
+            PhotoDessus::nouvelle(point(0.0, -5.0), &pose, &contour),
+        ];
+        let cadre = cadre(POSITION, 0.0, false, false);
+        let fine = tuiles_utiles(&affichee, &voisines, None, &cadre, &[Some((16, 8)); 2]);
+        let mixte = tuiles_utiles(
+            &affichee,
+            &voisines,
+            None,
+            &cadre,
+            &[Some((16, 8)), Some((8, 4))],
+        );
+        assert_eq!(
+            fine[0], mixte[0],
+            "la grille de l'une ne change pas l'autre"
+        );
+        assert!(mixte[1].iter().all(|&(c, l)| c < 8 && l < 4));
+        assert!(mixte[1].len() < fine[1].len());
+        let sans = tuiles_utiles(&affichee, &voisines, None, &cadre, &[Some((16, 8)), None]);
+        assert!(sans[1].is_empty());
+        assert_eq!(sans[0], fine[0]);
+    }
+
+    /// Mesure ponctuelle (`cargo test -p coeur --release mesure_du_temps -- --ignored --nocapture`, seule, sans autre
+    /// compilation en même temps) : durée de `tuiles_utiles` sur un maillage en relief, grille 16 × 8, 5 m de pas.
+    #[test]
+    #[ignore = "mesure ponctuelle, en --release"]
+    fn mesure_du_temps_de_tuiles_utiles_en_relief() {
+        let pose = une_pose(1.9, 0.0, 0.0, 0.0);
+        let contour = Contour::Releve(&CLIO_5_BLANCHE);
+        let affichee = PhotoDessus::nouvelle(point(0.0, 0.0), &pose, &contour);
+        let voisines = [
+            PhotoDessus::nouvelle(point(0.0, 5.0), &pose, &contour),
+            PhotoDessus::nouvelle(point(0.0, -5.0), &pose, &contour),
+        ];
+        let altitudes = (0..31 * 31)
+            .map(|k| {
+                let (est, nord) = ((k % 31) as f64 - 15.0, (k / 31) as f64 - 15.0);
+                300.0 + 0.05 * est + 0.08 * nord + 0.01 * est * est
+            })
+            .collect();
+        let grille = Grille::nouvelle(31, altitudes).unwrap();
+        let cadre = cadre(POSITION, 0.0, false, false);
+        let grilles = [Some((16, 8)); 2];
+        let essais = 20;
+        let debut = std::time::Instant::now();
+        for _ in 0..essais {
+            std::hint::black_box(tuiles_utiles(
+                &affichee,
+                &voisines,
+                Some(&grille),
+                &cadre,
+                &grilles,
+            ));
+        }
+        println!(
+            "tuiles_utiles en relief : {:.1} ms (moyenne de {essais})",
+            debut.elapsed().as_secs_f64() * 1000.0 / f64::from(essais)
+        );
     }
 }

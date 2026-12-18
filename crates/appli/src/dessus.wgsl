@@ -4,7 +4,24 @@
 // Vue du dessus : le sol autour de la caméra, vu d'en haut, d'après le panorama de la photo. Le maillage du terrain
 // est dessiné dans le cadre de l'image (le long de l'axe de la route, en travers) ; chaque pixel en lit la couleur dans
 // le panorama (`panorama.wgsl`, groupe 0, concaténé avant ce fichier), comme `fragment` de `src/dessus-webgl.js` du site.
+//
+// « Véhicule masqué » : une même passe dessine la photo affichée puis ses voisines, chacune avec son panorama et son
+// uniforme ; la profondeur choisit la photo de chaque point, comme `choisir_source` de `coeur::dessus::source`
+// (comparaison « plus petit gagne », profondeur effacée à 1) :
+//  - photo affichée : 0 là où son véhicule ne cache pas le sol ; sous son contour, `DERNIER_RECOURS`, la plus lointaine
+//    mais inférieure à 1 : le véhicule reste visible si personne d'autre ne voit le point ;
+//  - voisine : rejetée si son propre contour cache le point ou s'il est à plus de sa portée ; sinon entre `VOISINE_MIN`
+//    et `VOISINE_MIN + VOISINE_ETENDUE`, croissante avec l'erreur attendue (choix de Visura : e / (e + 1), strictement
+//    croissante, là où le site écrête l'erreur à 1 et perdrait l'ordre des erreurs fortes).
+// Sans voisine, le contour est ignoré (genre AUCUN) : l'image est celle d'une photo seule.
 // Affichage seulement : aucune mesure ne doit s'appuyer sur ce fichier.
+
+const AUCUN: f32 = 0.0;
+const RELEVE: f32 = 1.0;
+const ELLIPSE: f32 = 2.0;
+const DERNIER_RECOURS: f32 = 0.9;
+const VOISINE_MIN: f32 = 0.01;
+const VOISINE_ETENDUE: f32 = 0.49;
 
 struct Dessus {
     // matrice 3 × 3, une ligne par vecteur : direction vraie (est, nord, haut) vers le repère de la photo
@@ -14,17 +31,34 @@ struct Dessus {
     ligne2: vec4<f32>,
     // sinus et cosinus du cap de l'axe de la route, demi-longueur et demi-largeur du cadre (m)
     cadre: vec4<f32>,
-    // hauteur de la caméra au-dessus de l'altitude de référence des sommets (m), portée de la vue (m), distance à partir
-    // de laquelle l'image est grisée (m), échantillons par côté de pixel
+    // portée de la vue (m, depuis la photo affichée), portée d'une voisine (m, depuis sa caméra), distance à partir de
+    // laquelle l'image est grisée (m, depuis la photo affichée), échantillons par côté de pixel
+    reglages: vec4<f32>,
+    // caméra de la photo dans le repère des sommets : est, nord (m depuis la photo affichée), hauteur au-dessus de
+    // l'altitude de référence des sommets (m)
     camera: vec4<f32>,
+    // rôle (0 : photo affichée, 1 : voisine), genre du contour (AUCUN, RELEVE, ELLIPSE), colonnes du contour relevé,
+    // facteur de l'erreur d'une voisine dans l'ellipse de son véhicule
+    photo: vec4<f32>,
+    // erreur attendue d'une voisine à la distance d : a × d² + b (`PhotoDessus::coefficients_de_l_erreur`)
+    erreur: vec4<f32>,
+    // ellipse du véhicule : demi-longueur, demi-largeur (m), sinus et cosinus du cap de la photo
+    ellipse: vec4<f32>,
+    // élévations du contour relevé (degrés), 4 par vecteur
+    contour: array<vec4<f32>, 32>,
 }
 
 @group(1) @binding(0) var<uniform> d: Dessus;
 
 struct Sortie {
     @builtin(position) position: vec4<f32>,
-    // sommet : est, nord (m depuis la caméra) et altitude moins la référence (m)
+    // sommet : est, nord (m depuis la photo affichée) et altitude moins la référence (m)
     @location(0) monde: vec3<f32>,
+}
+
+struct SortieFragment {
+    @location(0) couleur: vec4<f32>,
+    @builtin(frag_depth) profondeur: f32,
 }
 
 // Le sommet va à sa place dans le cadre : le haut de l'image est le sens de l'axe, sa droite est la droite de l'axe.
@@ -36,36 +70,99 @@ fn vs_main(@location(0) sommet: vec3<f32>) -> Sortie {
     return Sortie(position, sommet);
 }
 
-// Couleur du panorama pour le rayon `rayon` (est, nord, haut) depuis la caméra.
-fn couleur_du_rayon(rayon: vec3<f32>) -> vec3<f32> {
-    let dans_la_photo = vec3<f32>(dot(d.ligne0.xyz, rayon), dot(d.ligne1.xyz, rayon), dot(d.ligne2.xyz, rayon));
-    return couleur_equirectangulaire(dans_la_photo).rgb;
+// Direction `rayon` (est, nord, haut) depuis la caméra, dans le repère de la photo.
+fn dans_la_photo(rayon: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(d.ligne0.xyz, rayon), dot(d.ligne1.xyz, rayon), dot(d.ligne2.xyz, rayon));
 }
 
-// Au-delà de `camera.y` : rien. Entre `camera.z` et `camera.y` : grisé et à demi transparent. Les couleurs sont celles
-// de l'écran (cible sans conversion sRGB), prémultipliées par l'opacité comme egui l'attend d'une texture native.
+// Couleur du panorama pour le rayon `rayon` (est, nord, haut) depuis la caméra.
+fn couleur_du_rayon(rayon: vec3<f32>) -> vec3<f32> {
+    return couleur_equirectangulaire(dans_la_photo(rayon)).rgb;
+}
+
+// Élévation du contour relevé (degrés) à la colonne fractionnaire `x` : interpolation linéaire, la dernière colonne se
+// raccorde à la première (`limite` de `coeur::dessus::contour`).
+fn limite_du_releve(x: f32) -> f32 {
+    let colonnes = i32(d.photo.z);
+    let colonne = floor(x);
+    let k = i32(colonne) % colonnes;
+    let suivante = (k + 1) % colonnes;
+    let bas = d.contour[k / 4][k % 4];
+    let haut = d.contour[suivante / 4][suivante % 4];
+    return mix(bas, haut, x - colonne);
+}
+
+// Le point est dans l'ellipse au sol du véhicule (`dans_ellipse` de `coeur::dessus::contour`) ; `depuis_la_camera` en
+// est, nord (m).
+fn dans_l_ellipse(depuis_la_camera: vec2<f32>) -> bool {
+    let le_long = depuis_la_camera.x * d.ellipse.z + depuis_la_camera.y * d.ellipse.w;
+    let en_travers = depuis_la_camera.x * d.ellipse.w - depuis_la_camera.y * d.ellipse.z;
+    let a = le_long / d.ellipse.x;
+    let b = en_travers / d.ellipse.y;
+    return a * a + b * b < 1.0;
+}
+
+// Le véhicule de la photo cache le point vu dans la direction `rayon` (`Contour::cache_avec`).
+fn cache_par_le_vehicule(rayon: vec3<f32>) -> bool {
+    if d.photo.y == ELLIPSE {
+        return dans_l_ellipse(rayon.xy);
+    }
+    let v = dans_la_photo(rayon);
+    let u = atan2(v.x, v.z) / TAU + 0.5;
+    let elevation = degrees(atan2(v.y, length(v.xz)));
+    return elevation < limite_du_releve(fract(u) * d.photo.z);
+}
+
+// Profondeur d'une voisine : croît avec l'erreur attendue, triplée dans l'ellipse de son véhicule (`erreur_au_point`).
+fn profondeur_de_la_voisine(rayon: vec3<f32>) -> f32 {
+    let distance_carree = dot(rayon.xy, rayon.xy);
+    var erreur = d.erreur.x * distance_carree + d.erreur.y;
+    if dans_l_ellipse(rayon.xy) {
+        erreur *= d.photo.w;
+    }
+    return VOISINE_MIN + VOISINE_ETENDUE * erreur / (erreur + 1.0);
+}
+
+// Au-delà de la portée de la vue : rien. Entre la distance sûre et la portée, comptées depuis la photo affichée (comme
+// le site avec le masque) : grisé et à demi transparent. Les couleurs sont celles de l'écran (cible sans conversion
+// sRGB), prémultipliées par l'opacité comme egui l'attend d'une texture native.
 @fragment
-fn fs_main(entree: Sortie) -> @location(0) vec4<f32> {
+fn fs_main(entree: Sortie) -> SortieFragment {
     // Dérivées avant tout rejet : elles demandent un flot de contrôle uniforme.
     let par_pixel_x = dpdx(entree.monde);
     let par_pixel_y = dpdy(entree.monde);
     let distance = length(entree.monde.xy);
-    if distance > d.camera.y {
+    if distance > d.reglages.x {
         discard;
     }
+    let depuis_la_camera = entree.monde - d.camera.xyz;
+    var profondeur = 0.0;
+    if d.photo.y != AUCUN {
+        let cache = cache_par_le_vehicule(depuis_la_camera);
+        if d.photo.x < 0.5 {
+            if cache {
+                profondeur = DERNIER_RECOURS;
+            }
+        } else {
+            if cache || length(depuis_la_camera.xy) > d.reglages.y {
+                discard;
+            }
+            profondeur = profondeur_de_la_voisine(depuis_la_camera);
+        }
+    }
     // Suréchantillonnage n × n : les textures de la photo n'ont pas de mipmaps.
-    let n = i32(d.camera.w);
+    let n = i32(d.reglages.w);
     var somme = vec3<f32>(0.0);
     for (var j = 0; j < n; j++) {
         for (var i = 0; i < n; i++) {
             let decalage = (vec2<f32>(f32(i), f32(j)) + 0.5) / f32(n) - 0.5;
             let point = entree.monde + par_pixel_x * decalage.x + par_pixel_y * decalage.y;
-            somme += couleur_du_rayon(point - vec3<f32>(0.0, 0.0, d.camera.x));
+            somme += couleur_du_rayon(point - d.camera.xyz);
         }
     }
     let couleur = somme / f32(n * n);
-    let eloigne = smoothstep(d.camera.z, d.camera.y, distance);
+    let eloigne = smoothstep(d.reglages.z, d.reglages.x, distance);
     let gris = dot(couleur, vec3<f32>(0.30, 0.59, 0.11));
     let opacite = 1.0 - 0.5 * eloigne;
-    return vec4<f32>(mix(couleur, vec3<f32>(gris), eloigne) * opacite, opacite);
+    return SortieFragment(vec4<f32>(mix(couleur, vec3<f32>(gris), eloigne) * opacite, opacite), profondeur);
 }

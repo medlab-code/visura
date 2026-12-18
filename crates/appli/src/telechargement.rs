@@ -22,16 +22,25 @@ const FILS: usize = 4;
 /// Pixels au plus d'une image décodée (8192 × 8192, la plus grande HD entière affichée) : au-delà, on ne décode pas.
 const PIXELS_MAX: u64 = 8192 * 8192;
 
+/// Côté d'une photo voisine de la photo affichée, dans le sens de la séquence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Cote {
+    Precedente,
+    Suivante,
+}
+
 /// Ce que contient un téléchargement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Contenu {
     Sd,
     HdEntiere,
-    /// Tuile HD (colonne, ligne).
+    /// Tuile HD (colonne, ligne) de la photo affichée.
     Tuile(u32, u32),
+    /// Tuile HD (colonne, ligne) d'une photo voisine, pour la vue du dessus (« Véhicule masqué »).
+    TuileVoisine(Cote, u32, u32),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Demande {
     pub contenu: Contenu,
     pub url: String,
@@ -180,7 +189,7 @@ pub fn decoder(octets: &[u8], contenu: Contenu) -> Result<Image, String> {
         .unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut image =
         image::DynamicImage::from_decoder(decodeur).map_err(|e| format!("JPEG illisible : {e}"))?;
-    if !matches!(contenu, Contenu::Tuile(..)) {
+    if !matches!(contenu, Contenu::Tuile(..) | Contenu::TuileVoisine(..)) {
         image.apply_orientation(orientation);
     }
     let rgba = image.into_rgba8();
@@ -248,6 +257,54 @@ mod tests {
         assert!(etat.remplacer_file(1, vec![demande(1)]), "la file se vide");
         assert!(etat.file.is_empty());
         assert!(!etat.remplacer_file(1, vec![demande(1)]));
+    }
+
+    #[test]
+    fn la_file_est_une_seule_liste_ou_les_voisines_suivent_la_photo() {
+        let voisine = |c| Demande {
+            contenu: Contenu::TuileVoisine(Cote::Suivante, c, 3),
+            url: format!("http://exemple/v{c}"),
+        };
+        let mut etat = Etat::default();
+        let liste = vec![demande(1), voisine(1), demande(2), voisine(2)];
+        assert!(etat.remplacer_file(1, liste.clone()));
+        assert_eq!(
+            Vec::from(etat.file.clone()),
+            liste,
+            "l'ordre est celui de la liste"
+        );
+        // Deux tuiles de même colonne et de même ligne, de la photo et d'une voisine, sont deux demandes distinctes
+        assert_ne!(
+            Contenu::Tuile(1, 3),
+            Contenu::TuileVoisine(Cote::Suivante, 1, 3)
+        );
+        assert_ne!(
+            Contenu::TuileVoisine(Cote::Precedente, 1, 3),
+            Contenu::TuileVoisine(Cote::Suivante, 1, 3)
+        );
+        // Une demande sans les voisines les retire de la file
+        assert!(etat.remplacer_file(1, vec![demande(1), demande(2)]));
+        assert!(
+            etat.file
+                .iter()
+                .all(|d| matches!(d.contenu, Contenu::Tuile(..)))
+        );
+    }
+
+    #[test]
+    fn le_resultat_d_une_tuile_de_voisine_d_une_photo_abandonnee_est_ecarte() {
+        let telechargeur = telechargeur();
+        telechargeur.demander(
+            1,
+            vec![Demande {
+                contenu: Contenu::TuileVoisine(Cote::Precedente, 4, 3),
+                url: adresse_morte("voisine"),
+            }],
+        );
+        // Changement de photo aussitôt : la demande en cours ne rendra rien
+        telechargeur.demander(2, Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        assert!(telechargeur.relever().is_empty());
     }
 
     fn telechargeur() -> Telechargeur {
