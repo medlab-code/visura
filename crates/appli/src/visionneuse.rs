@@ -14,10 +14,12 @@ use eframe::egui_wgpu::Callback;
 use interface::theme;
 use services::panoramax::date_lisible;
 
+use crate::barre_lecture;
 use crate::carte_dates;
 use crate::commandes_photo::{self, Ordre};
 use crate::dates;
 use crate::dessin_hauteur::{self, Cadre};
+use crate::lecteur::{Commande, Lecteur};
 use crate::loupe::Loupe;
 use crate::mesure_hauteur::SessionHauteur;
 use crate::mouvement::{Dosage, FACTEUR_ZOOM_APPUI, Mouvement};
@@ -27,6 +29,7 @@ use crate::photo::PhotoOuverte;
 use crate::rendu_photo::{Cible, RappelPhoto};
 use crate::telechargement::Telechargeur;
 use crate::vignettes::Vignettes;
+use crate::voisines::Sens;
 
 /// Hauteur réservée au bandeau d'informations sous l'image.
 const HAUTEUR_BANDEAU: f32 = 56.0;
@@ -41,6 +44,8 @@ pub enum ActionVisionneuse {
     PleinEcran,
     /// Basculer l'interrupteur « Suivre le cap ».
     SuivreLeCap,
+    /// Commande du lecteur de séquence (la barre de lecture, ⏯ ou Entrée).
+    Lecteur(Commande),
 }
 
 /// Interrupteurs de l'application que la visionneuse affiche.
@@ -48,6 +53,10 @@ pub enum ActionVisionneuse {
 pub struct Interrupteurs {
     pub plein_ecran: bool,
     pub suivre_le_cap: bool,
+    /// Sens de la marche.
+    pub sens: Sens,
+    /// Lecture de la séquence, en cours ou en pause ; `None` si elle est arrêtée.
+    pub lecteur: Option<Lecteur>,
 }
 
 /// Ce que la visionneuse emprunte à l'application pour charger des images.
@@ -63,6 +72,9 @@ struct Navigation<'a> {
     mesure_active: bool,
     plein_ecran: bool,
     suivre_le_cap: bool,
+    /// Sens de la lecture en cours, sinon sens de la marche.
+    sens: Sens,
+    lecteur: Option<Lecteur>,
 }
 
 /// Affiche la photo et ses commandes ; retourne la navigation demandée.
@@ -105,13 +117,16 @@ pub fn afficher(
         mesure_active: hauteur.mesures.active(),
         plein_ecran: interrupteurs.plein_ecran,
         suivre_le_cap: interrupteurs.suivre_le_cap,
+        sens: interrupteurs.lecteur.map_or(interrupteurs.sens, |l| l.sens),
+        lecteur: interrupteurs.lecteur,
     };
     gerer_gestes(ui, photo, zone, &reponse, curseurs, &mut navigation);
     let dates = affichable(photo).then(|| dates::dates(photo)).flatten();
     let sur_carte = dates
         .as_ref()
         .is_some_and(|dates| carte_dates::pointeur_dessus(ui, zone, dates));
-    let sur_commandes = commandes_photo::pointeur_dessus(ui, zone) || sur_carte;
+    let sur_barre = navigation.lecteur.is_some() && barre_lecture::pointeur_dessus(ui, zone);
+    let sur_commandes = commandes_photo::pointeur_dessus(ui, zone) || sur_carte || sur_barre;
     viser_au_clic(
         ui,
         photo,
@@ -139,6 +154,10 @@ pub fn afficher(
     if let Some(dates) = &dates {
         let a_ouvrir = carte_dates::afficher(ui, zone, dates, outils.vignettes);
         action = action.or(a_ouvrir.map(ActionVisionneuse::Aller));
+    }
+    if let Some(lecteur) = &navigation.lecteur {
+        let commande = barre_lecture::afficher(ui, zone, lecteur);
+        action = action.or(commande.map(ActionVisionneuse::Lecteur));
     }
     action = action.or(commandes(ui, photo, zone, &mut navigation));
     action = action.or(touches(ui, photo, hauteur, &mut navigation));
@@ -466,7 +485,7 @@ fn rotation_au_clavier(entree: &eframe::egui::InputState, rotation_animee: bool)
     )
 }
 
-/// Ordres des touches enfoncées à l'instant : Maj + flèches (quarts de tour, demi-tour), + et −, F11, Échap et C (suivre le cap).
+/// Ordres des touches enfoncées à l'instant : Maj + flèches (quarts de tour, demi-tour), + et −, F11, Échap, C (suivre le cap) et Entrée (lecture).
 fn ordres_du_clavier(entree: &eframe::egui::InputState, plein_ecran: bool) -> Vec<Ordre> {
     let m = entree.modifiers;
     if m.command || m.alt {
@@ -501,6 +520,9 @@ fn ordres_du_clavier(entree: &eframe::egui::InputState, plein_ecran: bool) -> Ve
     if !m.shift && vient_d_etre_enfoncee(entree, Key::C) {
         ordres.push(Ordre::SuivreLeCap);
     }
+    if !m.shift && vient_d_etre_enfoncee(entree, Key::Enter) {
+        ordres.push(Ordre::Lecture);
+    }
     ordres
 }
 
@@ -521,6 +543,7 @@ fn executer(
             }
             return Some(ActionVisionneuse::SuivreLeCap);
         }
+        Ordre::Lecture => return Some(ActionVisionneuse::Lecteur(Commande::Lecture)),
         Ordre::Suivante => {
             return photo
                 .fiche
@@ -567,6 +590,12 @@ fn commandes(
         suivre_le_cap: navigation.suivre_le_cap,
         a_suivante: photo.fiche.suivante.is_some(),
         a_precedente: photo.fiche.precedente.is_some(),
+        a_voisine_dans_le_sens: match navigation.sens {
+            Sens::Avant => photo.fiche.suivante.is_some(),
+            Sens::Arriere => photo.fiche.precedente.is_some(),
+        },
+        lecture_en_cours: navigation.lecteur.is_some_and(|l| !l.en_pause),
+        lecteur_ouvert: navigation.lecteur.is_some(),
     };
     commandes_photo::afficher(ui, zone, &etat).and_then(|ordre| executer(ordre, photo, navigation))
 }

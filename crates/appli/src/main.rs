@@ -8,6 +8,7 @@
 
 mod a_propos;
 mod accueil;
+mod barre_lecture;
 mod carte;
 mod carte_dates;
 mod chrono;
@@ -16,6 +17,7 @@ mod couches_fixes;
 mod dates;
 mod dessin_hauteur;
 mod filaire;
+mod lecteur;
 mod lectures;
 mod loupe;
 mod mesure_hauteur;
@@ -52,6 +54,7 @@ use services::{Application, ClientWeb};
 
 use carte::{ActionCarte, Carte, Fond, Marqueur};
 use chrono::{Chrono, FinImage};
+use lecteur::{Commande, Lecteur, choisir_pas};
 use mesure_hauteur::SessionHauteur;
 use mouvement::{Dosage, Mouvement};
 use photo::{Alentours, PhotoOuverte};
@@ -61,7 +64,8 @@ use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
 use vignettes::Vignettes;
 use visionneuse::{ActionVisionneuse, Interrupteurs, Outils};
 use voisines::{
-    ChargementPhoto, FichesConnues, PhotoPrete, Sens, Voisine, Voisines, photos_a_preparer,
+    ChargementPhoto, FichesConnues, PhotoPrete, Sens, Voisine, Voisines, chaine_devant,
+    photos_a_preparer,
 };
 
 /// Identité de Visura pour les services web : dossier du cache disque et agent HTTP.
@@ -135,6 +139,8 @@ struct Visura {
     voisines: Voisines,
     /// Sens de la marche : celui de la dernière ouverture de la photo suivante ou précédente.
     sens: Sens,
+    /// Lecture de la séquence, en cours ou en pause ; `None` si elle est arrêtée.
+    lecteur: Option<Lecteur>,
     /// Photos alentour de la photo ouverte (numéro d'ouverture, résultat), pour la navigation au sol.
     recherche_alentours: Option<RechercheAlentours>,
     /// Numéro de la dernière ouverture dont les alentours ont été cherchés : une recherche par photo ouverte.
@@ -193,6 +199,7 @@ impl Visura {
             ouverture: None,
             voisines: Voisines::default(),
             sens: Sens::default(),
+            lecteur: None,
             recherche_alentours: None,
             alentours_cherches: 0,
             alentours_affichee: None,
@@ -218,6 +225,8 @@ impl Visura {
         }));
         // La dernière demande l'emporte : le résultat de l'autre est ignoré.
         self.ouverture = None;
+        // Une autre photo demandée par l'utilisateur arrête la lecture.
+        self.lecteur = None;
         if let Some(chrono) = &mut self.chrono {
             chrono.demander_ouverture(PRECHARGEE_A_DEMANDER);
         }
@@ -258,9 +267,11 @@ impl Visura {
         }
     }
 
-    /// Retient le sens de la marche quand `id` est la suivante ou la précédente de la photo affichée.
-    fn noter_sens(&mut self, id: &str) {
-        let Some(photo) = &self.photo else { return };
+    /// Retient le sens de la marche quand `id` est la suivante ou la précédente de la photo affichée ; vrai dans ce cas.
+    fn noter_sens(&mut self, id: &str) -> bool {
+        let Some(photo) = &self.photo else {
+            return false;
+        };
         let est = |voisine: &Option<services::panoramax::Voisine>| {
             voisine.as_ref().is_some_and(|voisine| voisine.id == id)
         };
@@ -268,6 +279,84 @@ impl Visura {
             self.sens = Sens::Avant;
         } else if est(&photo.fiche.precedente) {
             self.sens = Sens::Arriere;
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Ouverture demandée par l'utilisateur. Une voisine immédiate (flèches, boutons) change seulement le sens de la
+    /// lecture et compte comme un pas ; toute autre photo arrête la lecture.
+    fn aller_a(&mut self, contexte: &Context, id: &str) {
+        let voisine = self.noter_sens(id);
+        match &mut self.lecteur {
+            Some(lecteur) if voisine => {
+                lecteur.sens = self.sens;
+                lecteur.marquer_pas(Instant::now());
+            }
+            _ => self.lecteur = None,
+        }
+        self.ouvrir_par_id(contexte, id);
+    }
+
+    /// Exécute une commande de la barre de lecture, du bouton ⏯ ou de la touche Entrée.
+    fn commander_lecteur(&mut self, commande: Commande) {
+        match (commande, &mut self.lecteur) {
+            (Commande::Lecture, Some(lecteur)) => lecteur.basculer_pause(),
+            (Commande::Lecture, None) => {
+                self.lecteur = Some(Lecteur::nouveau(self.sens, Instant::now()));
+            }
+            (Commande::Sens(sens), lecteur) => {
+                lecteur
+                    .get_or_insert_with(|| Lecteur::nouveau(sens, Instant::now()))
+                    .lire_dans_le_sens(sens);
+                self.sens = sens;
+            }
+            (Commande::Vitesse, Some(lecteur)) => lecteur.vitesse_suivante(),
+            (Commande::Arreter, _) => self.lecteur = None,
+            (Commande::Vitesse, None) => {}
+        }
+    }
+
+    /// Fait avancer la lecture : quand l'intervalle est écoulé, ouvre la plus lointaine des photos devant (trois au plus,
+    /// autant que d'intervalles dus) qui est déjà prête, par le même chemin que la flèche (`ouvrir_par_id`) ; le sens
+    /// est déjà celui du lecteur, donc rien à noter. Aucun pas pendant une ouverture ni tant que l'image SD manque.
+    /// Arrête la lecture en fin de séquence.
+    fn avancer_lecteur(&mut self, contexte: &Context) {
+        let Some(mut lecteur) = self.lecteur else {
+            return;
+        };
+        let Some(photo) = &self.photo else {
+            self.lecteur = None;
+            return;
+        };
+        if self.ouverture.is_some() || self.recherche.is_some() || photo.en_chargement() {
+            return;
+        }
+        let courante = photo.fiche.clone();
+        let (devant, _) = chaine_devant(&courante, lecteur.sens, &mut |id| {
+            self.voisines
+                .fiche(id)
+                .cloned()
+                .or_else(|| self.fiches_connues.trouver(id))
+        });
+        if devant.is_empty() {
+            self.lecteur = None;
+            return;
+        }
+        let pretes: Vec<bool> = devant
+            .iter()
+            .map(|id| self.voisines.est_prete(id))
+            .collect();
+        let maintenant = Instant::now();
+        let dus = lecteur.intervalles_dus(maintenant);
+        let attente_s = lecteur.attente(maintenant).as_secs_f64();
+        if let Some(rang) = choisir_pas(dus, &pretes, attente_s) {
+            lecteur.marquer_pas(maintenant);
+            self.lecteur = Some(lecteur);
+            self.ouvrir_par_id(contexte, &devant[rang]);
+        } else if let Some(reste) = lecteur.avant_prochain_pas(maintenant) {
+            contexte.request_repaint_after(reste.max(ATTENTE_IMAGE));
         }
     }
 
@@ -438,7 +527,10 @@ impl Visura {
             self.ouverture = None;
             match resultat {
                 Ok(photo) => self.ouvrir_photo(photo),
-                Err(erreur) => self.message = Some(erreur),
+                Err(erreur) => {
+                    self.lecteur = None;
+                    self.message = Some(erreur);
+                }
             }
         }
     }
@@ -446,6 +538,7 @@ impl Visura {
     /// Affiche la photo, sauf hors de la Côte-d'Or : l'ancienne reste alors à l'écran. La direction absolue regardée est gardée, sauf si « Suivre le cap » est allumé : la photo s'ouvre alors face à son cap (tangage et zoom gardés).
     fn ouvrir_photo(&mut self, PhotoPrete { fiche, sd }: PhotoPrete) {
         if !self.territoire.contient(fiche.position) {
+            self.lecteur = None;
             self.message = Some(MESSAGE_HORS_TERRITOIRE.to_owned());
             return;
         }
@@ -638,6 +731,8 @@ impl Visura {
                 Interrupteurs {
                     plein_ecran: self.plein_ecran,
                     suivre_le_cap: self.suivre_le_cap,
+                    sens: self.sens,
+                    lecteur: self.lecteur,
                 },
             ),
             None => {
@@ -653,6 +748,9 @@ impl Visura {
         }
     }
 }
+
+/// Délai minimal avant de revérifier si une photo est prête pour la lecture (valeur de départ, à ajuster à l'essai).
+const ATTENTE_IMAGE: Duration = Duration::from_millis(30);
 
 /// Valeur de la colonne `prechargee` du chronomètre quand la photo n'était pas dans les voisines préparées.
 const PRECHARGEE_A_DEMANDER: u8 = 2;
@@ -745,10 +843,8 @@ impl eframe::App for Visura {
             self.chercher_photo(&contexte, position, rayon_m);
         }
         match action_photo {
-            Some(ActionVisionneuse::Aller(id)) => {
-                self.noter_sens(&id);
-                self.ouvrir_par_id(&contexte, &id);
-            }
+            Some(ActionVisionneuse::Aller(id)) => self.aller_a(&contexte, &id),
+            Some(ActionVisionneuse::Lecteur(commande)) => self.commander_lecteur(commande),
             Some(ActionVisionneuse::PleinEcran) => {
                 self.plein_ecran = !self.plein_ecran;
                 contexte.send_viewport_cmd(ViewportCommand::Fullscreen(self.plein_ecran));
@@ -756,6 +852,7 @@ impl eframe::App for Visura {
             Some(ActionVisionneuse::SuivreLeCap) => self.suivre_le_cap = !self.suivre_le_cap,
             None => {}
         }
+        self.avancer_lecteur(&contexte);
         self.preparer_voisines(&contexte);
         self.chercher_alentours(&contexte);
         a_propos::fenetre(&contexte, &mut self.a_propos);

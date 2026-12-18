@@ -3,6 +3,7 @@
 
 //! Commandes posées sur la photo, en bas à droite : boussole, quarts de tour, demi-tour, zoom, plein écran,
 //! photo suivante ou précédente de la séquence (flèches haut et bas), en croix autour de la boussole,
+//! lecture ou pause de la séquence (à gauche de « Précédente »),
 //! et l'interrupteur « Suivre le cap » (témoin vert allumé), à droite de la flèche suivante.
 //! Les icônes sont dessinées au pinceau : aucune police n'est nécessaire.
 
@@ -43,6 +44,8 @@ pub enum Ordre {
     Precedente,
     /// Interrupteur : chaque nouvelle photo s'ouvre face à son cap.
     SuivreLeCap,
+    /// Lancer la lecture de la séquence, ou la mettre en pause ou la reprendre.
+    Lecture,
 }
 
 /// Ce que les commandes ont besoin de savoir de la photo et de la fenêtre.
@@ -61,6 +64,12 @@ pub struct Etat {
     pub a_suivante: bool,
     /// La photo a une précédente dans la séquence.
     pub a_precedente: bool,
+    /// La photo a une voisine dans le sens de la marche (ou de la lecture en cours).
+    pub a_voisine_dans_le_sens: bool,
+    /// La lecture de la séquence tourne (elle n'est ni arrêtée ni en pause).
+    pub lecture_en_cours: bool,
+    /// Une lecture existe, en pause ou non.
+    pub lecteur_ouvert: bool,
 }
 
 impl Etat {
@@ -81,6 +90,15 @@ impl Etat {
             } else {
                 "Suivre le cap : chaque nouvelle photo s'ouvre face à sa direction de prise de vue (C)"
             });
+        }
+        if ordre == Ordre::Lecture {
+            return match (self.lecture_en_cours, self.lecteur_ouvert) {
+                _ if !self.affichable => Err(SANS_PHOTO),
+                (true, _) => Ok("Mettre la lecture en pause (Entrée)"),
+                (false, true) => Ok("Reprendre la lecture (Entrée)"),
+                _ if !self.a_voisine_dans_le_sens => Err("Fin de la séquence dans ce sens"),
+                _ => Ok("Lire la séquence dans le sens de la marche (Entrée)"),
+            };
         }
         // Passer à une autre photo reste possible pendant le chargement : on peut enchaîner.
         match ordre {
@@ -113,7 +131,11 @@ impl Etat {
                 Err("Zoom minimal atteint")
             }
             Ordre::ZoomMoins => Ok("Zoom arrière (−)"),
-            Ordre::PleinEcran | Ordre::SuivreLeCap | Ordre::Suivante | Ordre::Precedente => {
+            Ordre::PleinEcran
+            | Ordre::SuivreLeCap
+            | Ordre::Lecture
+            | Ordre::Suivante
+            | Ordre::Precedente => {
                 unreachable!("traités plus haut")
             }
         }
@@ -123,7 +145,7 @@ impl Etat {
 /// Emplacement du panneau et de chaque bouton.
 pub struct Disposition {
     pub panneau: Rect,
-    boutons: [(Ordre, Rect); 10],
+    boutons: [(Ordre, Rect); 11],
 }
 
 /// La zone de la photo est assez grande pour des commandes posées dessus.
@@ -165,6 +187,7 @@ pub fn disposition(zone: Rect) -> Option<Disposition> {
             (Ordre::Nord, case(1.0, 3.0)),
             (Ordre::QuartDroite, case(2.0, 3.0)),
             (Ordre::Precedente, case(1.0, 4.0)),
+            (Ordre::Lecture, case(0.0, 4.0)),
         ],
     })
 }
@@ -239,6 +262,7 @@ fn dessiner_icone(peintre: &Painter, ordre: Ordre, centre: Pos2, couleur: Color3
         Ordre::Suivante => dessiner_fleche_droite(peintre, centre, -1.0, trait_),
         Ordre::Precedente => dessiner_fleche_droite(peintre, centre, 1.0, trait_),
         Ordre::SuivreLeCap => dessiner_route(peintre, centre, trait_, etat.suivre_le_cap),
+        Ordre::Lecture => dessiner_lecture(peintre, centre, couleur, etat.lecture_en_cours),
     }
 }
 
@@ -262,6 +286,21 @@ fn dessiner_route(peintre: &Painter, centre: Pos2, trait_: Stroke, allume: bool)
     } else {
         peintre.circle_stroke(temoin, 3.5, Stroke::new(1.0, Color32::from_white_alpha(80)));
     }
+}
+
+/// Triangle de lecture, ou deux barres quand la lecture tourne.
+fn dessiner_lecture(peintre: &Painter, centre: Pos2, couleur: Color32, en_cours: bool) {
+    if en_cours {
+        for decalage in [-4.5, 4.5] {
+            let barre = Rect::from_center_size(centre + vec2(decalage, 0.0), vec2(4.0, 14.0));
+            peintre.rect_filled(barre, 1.0, couleur);
+        }
+        return;
+    }
+    let points = [(-5.0, -8.0), (7.0, 0.0), (-5.0, 8.0)]
+        .map(|(x, y)| centre + vec2(x, y))
+        .to_vec();
+    peintre.add(Shape::convex_polygon(points, couleur, Stroke::NONE));
 }
 
 /// Quatre coins aux bras tournés vers le centre ; l'inverse, près du centre, quand on est déjà en plein écran.
@@ -411,6 +450,9 @@ mod tests {
             suivre_le_cap: false,
             a_suivante: true,
             a_precedente: true,
+            a_voisine_dans_le_sens: true,
+            lecture_en_cours: false,
+            lecteur_ouvert: false,
         }
     }
 
@@ -457,6 +499,18 @@ mod tests {
         };
         assert!(sans_voisine.aide(Ordre::Suivante).is_err());
         assert!(sans_voisine.aide(Ordre::Precedente).is_err());
+        assert!(etat().aide(Ordre::Lecture).is_ok());
+        assert!(sans_photo.aide(Ordre::Lecture).is_err());
+        let fin_de_sequence = Etat {
+            a_voisine_dans_le_sens: false,
+            ..etat()
+        };
+        assert!(fin_de_sequence.aide(Ordre::Lecture).is_err());
+        let en_pause = Etat {
+            lecteur_ouvert: true,
+            ..fin_de_sequence
+        };
+        assert!(en_pause.aide(Ordre::Lecture).is_ok());
         let zoom_max = Etat {
             champ_vertical: CHAMP_MIN,
             ..etat()

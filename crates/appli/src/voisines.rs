@@ -80,7 +80,7 @@ pub enum Voisine {
 }
 
 /// Sens de la marche : celui de la dernière ouverture de la photo suivante ou précédente.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
 pub enum Sens {
     #[default]
     Avant,
@@ -106,7 +106,7 @@ fn voisine_dans_le_sens(photo: &Photo, sens: Sens) -> Option<&str> {
 }
 
 /// Nombre de photos préparées devant la photo courante, dans le sens de la marche (valeur de départ, à ajuster à l'essai).
-const PHOTOS_DEVANT: usize = 3;
+pub const PHOTOS_DEVANT: usize = 3;
 
 /// Nombre maximal de chargements de voisines en même temps (valeur de départ, à ajuster à l'essai).
 const CHARGEMENTS_MAX: usize = 4;
@@ -122,7 +122,7 @@ pub struct APreparer {
 
 /// Photos devant `courante` dans le sens `sens`, au plus `PHOTOS_DEVANT`, en suivant les liens des fiches que
 /// `chercher_fiche` connaît ; la chaîne s'arrête sur une fiche inconnue, signalée en second.
-fn chaine_devant(
+pub fn chaine_devant(
     courante: &Photo,
     sens: Sens,
     chercher_fiche: &mut impl FnMut(&str) -> Option<Photo>,
@@ -228,6 +228,11 @@ impl Voisines {
             self.chargements
                 .push((id.to_owned(), Etat::Prete(Box::new(photo))));
         }
+    }
+
+    /// La voisine `id` est préparée et son chargement est fini (réussi).
+    pub fn est_prete(&mut self, id: &str) -> bool {
+        self.fiche(id).is_some()
     }
 
     /// Fiche de la voisine `id` si elle est prête, sans la retirer.
