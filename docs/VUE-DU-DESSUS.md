@@ -180,6 +180,63 @@ Réglettes, mesures, zone mesurable (D2) ; voisines, véhicule masqué, contour 
 (D4) ; tangage sur les lignes, orthophoto, GeoTIFF (D5) ; emprise des ponts et sol plat près d'un pont par la BD TOPO
 (étape 5 : en attendant, la case « Sur un pont »).
 
+## 3bis. Lot D2 : mesurer et régler
+
+Plan validé par l'auteur le 18/12/2026 :
+
+- outils « Longueur » et « Surface » dans une barre en haut à gauche de la carte ; tant qu'un outil est actif, un clic
+  pose un point ; Échap ou clic droit abandonne le tracé ;
+- les mesures de la carte vont dans l'onglet « Mesures » ;
+- l'incertitude est calculée avec la pose au moment de la mesure ;
+- réglettes de tangage et de roulis dans l'onglet « Vue du dessus », retenues par séquence.
+
+**D2a (calcul, sans interface)** :
+
+- `incertitude` : `incertitude` (écart-type d'une distance au sol : inclinaison sur deux axes, hauteur, écart du sol
+  corrélé à courte distance), `erreur_de_mesure` (une seule photo ; penchement en virage ajouté à l'inclinaison quand
+  elle vient de la route ou d'un tablier plan ; `None` hors de la vue : au-delà de 15 m ou hors du cadre),
+  `erreur_affichee` (deux écarts-types, § 3ter), `acceleration_laterale` (trois positions et instants).
+  Les mesures sur deux photos viendront avec D3 et D4 ; le véhicule masqué, avec D3.
+- `surface` : `longueur`, `aire`, `perimetre` sur le plan local du premier sommet, comme le site.
+- `pose` : `PoseDessus` gagne `hauteur_sigma`, `sigma_sol` et son origine ; l'incertitude de la route devient
+  `SIGMA_ROUTE` (§ 3ter), `DECK_SIGMA` sur un tablier plan (case « Sol
+  plat » ou pont) ; sans LiDAR HD, `NON_CALEE` reste le plancher. `Connu` gagne `reglage` (`Reglage` : tangage
+  qui remplace celui du profil, roulis qui s'ajoute au roulis du profil et au dévers, bornés à ±3°, pas de 0,05°) ;
+  `part_du_devers` donne la ligne « Part du dévers ».
+- Écart au site : la hauteur d'une photo vérifiée vaut `RTK_SIGMA` (le site prend
+  l'écart des mesures de la photo, `spread`, qui passe sous 0,1 m).
+
+## 3ter. Révision de l'incertitude (18/12/2026)
+
+Le modèle du site compte 1° d'incertitude sur les deux axes de l'inclinaison, puis ne descend pas sous 5 % de la
+longueur. Il a été comparé aux mesures de référence du site. Écarts-types relatifs, inclinaison par la route :
+
+| Cas | Observé | 1° et 1° (site, sans plancher) | 0,5° et 1° |
+|---|---|---|---|
+| Flèches de rabattement, 6,00 m (29 mesures) | 3,0 % | 9,5 % | 5,3 % |
+| Largeur A38, en face de la caméra | 4,0 % | 3,1 % | 3,0 % |
+| Largeur A38, à 4-6 m | 2,8 % | 5,7 % | 3,7 % |
+| Largeur A38, à 6-10 m | 3,6 % | 8,5 % | 4,6 % |
+| Tirets de 3 m, A38, à 4-14 m | 10,4 % | 19,6 % | 9,6 % |
+| Bandes de 0,50 m (17 passages) | 7,4 % | 7,0 % | 6,3 % |
+
+Sources : `docs/calculs/06-vue-du-dessus.md` et `docs/BIRDEYE.md` § 4.2 du site. Une médiane des écarts absolus est
+divisée par 0,6745 pour donner un écart-type (hypothèse gaussienne).
+
+Décisions de l'auteur :
+
+- route, tangage de fixation connu (profil ou réglette) : **0,5° en tangage, 1° en roulis**, autour des axes du véhicule ;
+  le penchement en virage ne s'ajoute qu'au roulis ;
+- **plus de plancher de 5 %** : il masquait le gain apporté par les verticales ;
+- **précision du clic** : un pixel d'image par bout, hypothèse à vérifier en mesurant dix fois la même bande ;
+- hauteur du profil : 4 cm gardés (ticket #72 du site : ±4 cm sur 13 passages piétons) ;
+- **affichage à deux écarts-types**, avec l'infobulle « environ 95 % des cas ».
+
+Limites : les valeurs par photo n'ont pas été gardées, les positions dans la vue sont donc supposées (hauteur 2 m) ; les
+flèches ont aussi servi à régler le tangage des profils ; les mesures de l'A38 datent d'avant ces profils ; les bandes ont
+quelques grands écarts (13 % au 95ᵉ centile) que deux écarts-types ne couvrent pas tous. À valider par des mesures faites
+dans Visura avec l'outil « Longueur ».
+
 ## 4. Constantes reprises du site
 
 | Constante | Valeur | Source dans le site |
@@ -194,3 +251,17 @@ Réglettes, mesures, zone mesurable (D2) ; voisines, véhicule masqué, contour 
 | Bande gardée | ±8 m en travers | `BEST.wide`, `src/dessus-webgl.js:13` |
 | Résolution | 2 048 px pour 30 m, 4 096 en haute résolution | `docs/BIRDEYE.md` § 2 |
 | Cache du terrain | 8 photos | `readGrid`, `src/dessus.js` |
+| Inclinaison par la route, tangage de fixation connu | tangage 0,5°, roulis 1° | `ROUTE_PITCH_SIGMA`, `ROUTE_ROLL_SIGMA`, `docs/calculs/01-communs.md` § 1.3 (mesures du site, pas sa vue) |
+| Inclinaison par la route, sans profil ni réglette | 1° sur les deux axes | `GROUND_SIGMA`, `src/dessus.js:57` |
+| Incertitude de l'inclinaison sur un tablier plan | 1,5° | `DECK_SIGMA`, `src/dessus.js:66` |
+| Écart du sol au LiDAR HD lissé | 0,02 m | `LIDAR_SIGMA`, `src/dessus.js:67` |
+| Écart du sol à un plan supposé horizontal | 0,1 m | `FLAT_SIGMA`, `src/dessus.js:67` |
+| Hauteur par l'altitude RTK, au moins | 0,1 m | `RTK_SIGMA`, `src/dessus.js:56` |
+| Hauteur supposée | 0,3 m | `height_sigma`, `py/web_pose.py:366` et `:421` |
+| Penchement en virage | 0,5° par m/s² | `LEAN`, `src/dessus.js:80` |
+| Accélération latérale : pas de 1 à 15 m, plafond | 15 m/s² | `lateralOf`, `src/dessus.js:82-99` |
+| Précision d'un clic | 1 pixel (1,5 cm) | choix de Visura, à vérifier (§ 3ter) |
+| Incertitude affichée | 2 écarts-types | choix de Visura (§ 3ter) |
+| Portée de la corrélation du sol | 2 m | `GROUND_CORRELATION`, `src/dessus-terrain.js:59` |
+| Mesure nulle en deçà de | 0,05 m (ou m²) | `MIN_LENGTH`, `src/dessus.js:52` |
+| Bornes et pas des réglettes | ±3°, 0,05° | `ROLL_PITCH_LIMIT`, `src/dessus.js:652` ; `index.html:302` et `:305` |

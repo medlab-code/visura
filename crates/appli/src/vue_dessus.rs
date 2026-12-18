@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use coeur::dessus::cadre::{Cadre, axe_de_la_route, cadre};
 use coeur::dessus::pose::{
-    Connu, OrigineHauteur, OrigineInclinaison, PoseDessus, RaisonSolPlat, poser,
+    Connu, OrigineHauteur, OrigineInclinaison, PoseDessus, RaisonSolPlat, Reglage, poser,
 };
 use coeur::dessus::profils::{Profil, profil_de};
 use coeur::dessus::terrain::{Grille, TerrainDessus};
@@ -299,6 +299,7 @@ impl VueDuDessus {
             route: self.terrain_de(&fiche.id).map(|t| &t.valeur.route),
             case_sol_plat: self.sol_plat,
             sur_un_pont: preparations.sur_un_pont(),
+            reglage: Reglage::default(),
         });
         let axe = axe_de_la_route(
             fiche.position,
@@ -460,7 +461,7 @@ fn texte_hauteur(pose: &PoseDessus, profil: Option<&Profil>) -> String {
     format!("{} m ({origine})", nombre(pose.hauteur, 2))
 }
 
-/// « tangage +1,2°, roulis −0,5° (plan de la route, ± 0,6°) » : le tangage est positif avant relevé, le roulis positif
+/// « tangage +1,2° ± 0,5°, roulis −0,5° ± 1,0° (plan de la route) » (écarts-types) : le tangage est positif avant relevé, le roulis positif
 /// véhicule penché à droite.
 fn texte_inclinaison(pose: &PoseDessus) -> String {
     let (tangage, roulis) = pose.tangage_et_roulis();
@@ -472,17 +473,18 @@ fn texte_inclinaison(pose: &PoseDessus) -> String {
         OrigineInclinaison::Niveau => "caméra de niveau",
     };
     format!(
-        "tangage {}°, roulis {}° ({origine}, ± {}°)",
+        "tangage {}° ± {}°, roulis {}° ± {}° ({origine})",
         nombre_signe(tangage, 1),
+        nombre(pose.sigma_inclinaison.tangage, 1),
         nombre_signe(roulis, 1),
-        nombre(pose.incertitude, 1),
+        nombre(pose.sigma_inclinaison.roulis, 1),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use coeur::dessus::pose::{OrigineHauteur, OrigineInclinaison};
+    use coeur::dessus::pose::{OrigineHauteur, OrigineInclinaison, OrigineSigmaSol};
 
     const POSITION: LonLat = LonLat {
         lon: 5.0,
@@ -495,11 +497,14 @@ mod tests {
             cap: 90.0,
             hauteur: 2.07,
             origine_hauteur: OrigineHauteur::Profil,
+            hauteur_sigma: 0.04,
             verticale_vraie: [0.0, 0.0, 1.0],
-            incertitude: 0.6,
+            sigma_inclinaison: coeur::dessus::pose::SIGMA_ROUTE,
             origine_inclinaison: OrigineInclinaison::Route,
             sol_plat: None,
             niveau_sol: Some(250.0),
+            sigma_sol: 0.02,
+            origine_sigma_sol: OrigineSigmaSol::LidarHd,
         }
     }
 
@@ -615,7 +620,7 @@ mod tests {
         };
         assert_eq!(
             texte_inclinaison(&pose),
-            "tangage +1,2°, roulis −0,5° (plan de la route, ± 0,6°)"
+            "tangage +1,2° ± 0,5°, roulis −0,5° ± 1,0° (plan de la route)"
         );
     }
 }

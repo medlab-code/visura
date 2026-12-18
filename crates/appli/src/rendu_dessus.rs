@@ -331,7 +331,7 @@ impl RenduDessus {
 #[cfg(test)]
 mod tests {
     use coeur::dessus::cadre::cadre;
-    use coeur::dessus::pose::{OrigineHauteur, OrigineInclinaison, RaisonSolPlat};
+    use coeur::dessus::pose::{OrigineHauteur, OrigineInclinaison, OrigineSigmaSol, RaisonSolPlat};
     use coeur::dessus::terrain::Grille;
     use geo::geodesie::LonLat;
 
@@ -365,11 +365,14 @@ mod tests {
             cap: 0.0,
             hauteur: HAUTEUR_CAMERA,
             origine_hauteur: OrigineHauteur::Supposee,
+            hauteur_sigma: 0.3,
             verticale_vraie: [0.0, 0.0, 1.0],
-            incertitude: 0.1,
+            sigma_inclinaison: coeur::dessus::pose::SigmaInclinaison::egale(0.1),
             origine_inclinaison: OrigineInclinaison::Niveau,
             sol_plat,
             niveau_sol,
+            sigma_sol: 0.1,
+            origine_sigma_sol: OrigineSigmaSol::SolPlat,
         }
     }
 
