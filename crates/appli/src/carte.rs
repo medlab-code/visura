@@ -14,6 +14,7 @@ use eframe::egui::{
 };
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use geo::territoire::{EMPRISE_COTE_DOR, EMPRISE_COTE_DOR_50KM};
+use interface::masque::MasqueMaillage;
 use interface::theme::COULEUR_ACCENT;
 use interface::tuiles::{Couche, SourceIgn};
 use services::ClientWeb;
@@ -241,6 +242,9 @@ fn dessiner_marqueur(peintre: &Painter, projector: &Projector, marqueur: Marqueu
     peintre.circle_stroke(centre, 6.0, Stroke::new(2.0, Color32::WHITE));
 }
 
+/// Zoom à partir duquel le contour de Dijon Métropole est dessiné (comme dans Trajecta).
+const ZOOM_CONTOUR_METROPOLE: f64 = 7.0;
+
 /// Anneau à l'écran, sans les sommets à moins de [`PAS_DECIMATION_PX`] du précédent.
 fn anneau_a_l_ecran(projector: &Projector, anneau: &[LonLat]) -> Vec<Pos2> {
     let mut points: Vec<Pos2> = Vec::with_capacity(anneau.len());
@@ -272,12 +276,10 @@ fn formes_anneaux(
     formes
 }
 
-/// Voile sur tout ce qui est hors de la Côte-d'Or, et son contour.
-fn formes_masque(projector: &Projector, contour: &Contour) -> Vec<Shape> {
-    let voile = Color32::from_rgba_unmultiplied(0x1f, 0x1f, 0x1f, 200);
-    let maillage = Mesh {
-        vertices: contour
-            .masque
+/// Maillage du masque, projeté à l'écran et teinté de `voile`.
+fn maillage_voile(projector: &Projector, masque: &MasqueMaillage, voile: Color32) -> Shape {
+    Shape::mesh(Mesh {
+        vertices: masque
             .sommets
             .iter()
             .map(|&sommet| Vertex {
@@ -286,10 +288,37 @@ fn formes_masque(projector: &Projector, contour: &Contour) -> Vec<Shape> {
                 color: voile,
             })
             .collect(),
-        indices: contour.masque.indices.clone(),
+        indices: masque.indices.clone(),
         ..Mesh::default()
-    };
-    let mut formes = vec![Shape::mesh(maillage)];
+    })
+}
+
+/// Voiles sur ce qui est hors de la Côte-d'Or (fort) et sur Dijon Métropole (léger), puis leurs contours : celui de la
+/// Métropole (dès le zoom [`ZOOM_CONTOUR_METROPOLE`]) sous celui du département. Couleurs et épaisseurs de Trajecta,
+/// un peu plus fines pour la Métropole.
+fn formes_masque(projector: &Projector, contour: &Contour, zoom: f64) -> Vec<Shape> {
+    let mut formes = vec![
+        maillage_voile(
+            projector,
+            &contour.masque,
+            Color32::from_rgba_unmultiplied(0x1f, 0x1f, 0x1f, 200),
+        ),
+        maillage_voile(
+            projector,
+            &contour.masque_metropole,
+            Color32::from_rgba_unmultiplied(0x1f, 0x1f, 0x1f, 100),
+        ),
+    ];
+    if zoom >= ZOOM_CONTOUR_METROPOLE {
+        formes.extend(formes_anneaux(
+            projector,
+            &contour.metropole,
+            [
+                Stroke::new(4.0, Color32::from_rgba_unmultiplied(255, 255, 255, 153)),
+                Stroke::new(2.0, Color32::from_rgba_unmultiplied(0x00, 0x82, 0xc5, 217)),
+            ],
+        ));
+    }
     formes.extend(formes_anneaux(
         projector,
         &contour.anneaux,
@@ -315,7 +344,7 @@ fn formes_couches_fixes(
     if let Some(contour) = territoire.contour() {
         groupes.push(FormesDecoupees {
             decoupe,
-            formes: formes_masque(projector, contour),
+            formes: formes_masque(projector, contour, zoom),
         });
     }
     if let Some(anneaux) = contour_recherche {

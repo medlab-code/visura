@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Territoire couvert : la Côte-d'Or. Son contour réel (Géoplateforme) sert à masquer le reste de la carte et à refuser
-//! les photos prises hors du département ; tant qu'il charge, l'emprise du département en tient lieu.
+//! les photos prises hors du département. Celui de Dijon Métropole n'est que visuel (voile léger et contour) : il ne
+//! filtre rien ; tant qu'il charge, l'emprise du département en tient lieu.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,10 +11,12 @@ use std::time::{Duration, Instant};
 use eframe::egui::Context;
 use geo::geodesie::LonLat;
 use geo::territoire::EMPRISE_COTE_DOR;
-use interface::masque::{FiltreTerritoire, MasqueMaillage, construire_masque_exterieur};
+use interface::masque::{
+    FiltreTerritoire, MasqueMaillage, construire_masque_exterieur, construire_masque_interieur,
+};
 use interface::tache::Tache;
 use services::ClientWeb;
-use services::admin::charger_limites_cote_dor;
+use services::admin::{LimitesTerritoire, charger_limites_cote_dor};
 
 /// Message affiché quand une photo est hors du territoire.
 pub const MESSAGE_HORS_TERRITOIRE: &str =
@@ -25,13 +28,18 @@ const DELAI_NOUVEL_ESSAI: Duration = Duration::from_secs(30);
 pub struct Contour {
     pub anneaux: Vec<Vec<LonLat>>,
     pub masque: MasqueMaillage,
+    /// Dijon Métropole : affichage seulement, sans effet sur le filtre des photos.
+    pub metropole: Vec<Vec<LonLat>>,
+    pub masque_metropole: MasqueMaillage,
     filtre: FiltreTerritoire,
 }
 
 impl Contour {
-    fn depuis_anneaux(anneaux: Vec<Vec<LonLat>>) -> Self {
+    fn depuis_anneaux(anneaux: Vec<Vec<LonLat>>, metropole: Vec<Vec<LonLat>>) -> Self {
         Self {
             masque: construire_masque_exterieur(&anneaux),
+            masque_metropole: construire_masque_interieur(&metropole),
+            metropole,
             filtre: FiltreTerritoire::depuis_anneaux(&anneaux, &[]),
             anneaux,
         }
@@ -41,7 +49,7 @@ impl Contour {
 pub struct Territoire {
     client: Arc<ClientWeb>,
     contour: Option<Contour>,
-    chargement: Option<Tache<Result<Vec<Vec<LonLat>>, String>>>,
+    chargement: Option<Tache<Result<LimitesTerritoire, String>>>,
     prochain_essai: Instant,
 }
 
@@ -62,7 +70,12 @@ impl Territoire {
         {
             self.chargement = None;
             match resultat {
-                Ok(anneaux) => self.contour = Some(Contour::depuis_anneaux(anneaux)),
+                Ok(limites) => {
+                    self.contour = Some(Contour::depuis_anneaux(
+                        limites.cote_dor,
+                        limites.dijon_metropole,
+                    ));
+                }
                 Err(_) => self.prochain_essai = Instant::now() + DELAI_NOUVEL_ESSAI,
             }
         }
@@ -76,7 +89,7 @@ impl Territoire {
         }
         let client = Arc::clone(&self.client);
         self.chargement = Some(Tache::lancer(contexte, move || {
-            charger_limites_cote_dor(&client).map(|limites| limites.cote_dor)
+            charger_limites_cote_dor(&client)
         }));
     }
 
@@ -133,7 +146,10 @@ mod tests {
     fn avec_contour_le_contour_reel_decide() {
         let mut territoire = Territoire::new(client());
         // Un contour plus petit que l'emprise : un point de l'emprise hors du contour est refusé.
-        territoire.contour = Some(Contour::depuis_anneaux(vec![carre(4.5, 47.0, 0.5)]));
+        territoire.contour = Some(Contour::depuis_anneaux(
+            vec![carre(4.5, 47.0, 0.5)],
+            Vec::new(),
+        ));
         assert!(territoire.contient(LonLat {
             lon: 4.7,
             lat: 47.2
@@ -147,6 +163,28 @@ mod tests {
                 .contour()
                 .expect("contour")
                 .masque
+                .indices
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn la_metropole_n_est_que_visuelle() {
+        let mut territoire = Territoire::new(client());
+        territoire.contour = Some(Contour::depuis_anneaux(
+            vec![carre(4.5, 47.0, 0.5)],
+            vec![carre(4.6, 47.1, 0.1)],
+        ));
+        // Un point dans la Métropole reste accepté, et son masque existe.
+        assert!(territoire.contient(LonLat {
+            lon: 4.65,
+            lat: 47.15
+        }));
+        assert!(
+            !territoire
+                .contour()
+                .expect("contour")
+                .masque_metropole
                 .indices
                 .is_empty()
         );

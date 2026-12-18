@@ -87,7 +87,7 @@ const APPLICATION: Application = Application {
 };
 
 /// Part de la largeur de la fenêtre donnée à la carte à l'ouverture.
-const PART_CARTE: f32 = 0.4;
+const PART_CARTE: f32 = 0.25;
 const LARGEUR_MIN_CARTE: f32 = 280.0;
 /// Part de la hauteur de la colonne de la carte donnée à la boîte d'informations à l'ouverture (valeur de départ, à
 /// ajuster à l'essai).
