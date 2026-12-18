@@ -80,7 +80,7 @@ Priorités fixées par l'auteur (17/12/2026) ; elles passent avant l'ordre des �
    personne ne se sert de Visura avant la fin du portage ;
 3. vue du dessus. Fait (18/12/2026) : lot D1 (une photo vue du dessus, posée sur la carte) ; lot D2 : calcul (D2a) et interface
    des mesures et des réglettes (D2b) ; lot D3 : calcul du véhicule masqué (D3a) puis chargement, rendu et case (D3b), puis teinte des voisines (D3c) ; lot D4 : recalage
-   des photos (D4a, D4b) ; suite : D5, export GeoTIFF (`docs/VUE-DU-DESSUS.md`) ; aux finitions : déformation légère (D4c) et teintes ;
+   des photos (D4a, D4b) ; lot D5 : export GeoTIFF (`docs/VUE-DU-DESSUS.md`) ; aux finitions : déformation légère (D4c) et teintes ;
 4. mesure en largeur (sur le site, elle attend le calage de la vue du dessus) ;
 5. import et export SIG ;
 6. le reste.
@@ -199,7 +199,7 @@ Découpage du calage et de la précision (17/12/2026) :
 
 Dossier de travail, reprise des fichiers du site, exports GeoJSON et CSV, capture HD.
 
-### 4. Vue du dessus — à faire
+### 4. Vue du dessus — faite (19/12/2026), sauf finitions et largeur
 
 Shader, raccords, masquage du véhicule, longueurs, surfaces et largeur.
 

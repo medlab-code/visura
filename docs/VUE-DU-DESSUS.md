@@ -630,6 +630,31 @@ autres lieux, l'écart au bord change de 0,8 cm au plus.
 
 **Non vérifié** : ville, autres producteurs, sol sans LiDAR HD, GPS mauvais.
 
+## 3septies. Lot D5 : export GeoTIFF
+
+Bouton « Exporter en GeoTIFF… » de l'onglet « Vue du dessus » (`export_dessus.rs`, `coeur/src/dessus/geotiff.rs`).
+
+- **Fonctionnement** : au clic, `main.rs` copie la texture du dernier rendu dans un tampon (`RenduDessus::copier_l_image`,
+  lignes remplies à 256 octets, remplissage retiré à la lecture) et fige les coins, la photo (UUID entier) et sa date de la
+  vue affichée : une photo arrivée ensuite ne change rien. Le fil de fond (`Tache`) lit le tampon (`map_async`, sans
+  attente dans l'interface), ouvre la fenêtre « Enregistrer sous » (`rfd`, portail XDG, rattachée à la fenêtre
+  principale ; nom `vue-du-dessus-<UUID>.tif`, dossier Téléchargements), encode, écrit dans un fichier temporaire du même
+  dossier puis le renomme. Un nom sans extension reçoit `.tif`, refusé si ce fichier existe déjà. Annulation : rien d'écrit, aucun message.
+- **Format** (porté de `geotiff`, `src/dessus-webgl.js`) : petit-boutiste, Lambert 93 (EPSG:2154), 4 canaux de 8 bits,
+  deflate zlib avec prédicteur 2, une seule bande, alpha non associé (étiquette 338 = 2), transformation affine
+  (34264) exacte aux coins haut gauche, haut droit et bas gauche. Le fichier ne contient que de l'ASCII dans sa description :
+  `Vue du dessus, photo Panoramax <UUID> du <AAAA-MM-JJ>, <largeur> x <longueur> m` (date omise si elle manque).
+- **Écarts au site** : écriture à la main avec `flate2` (le site passe par `CompressionStream`) ; la texture de la carte
+  graphique est prémultipliée (`dessus.wgsl`), donc dé-prémultipliée avant l'écriture (le site lit un canevas non
+  prémultiplié) ; écriture sans fichier tronqué ; dimensions du cadre lues dans le cadre (16 × 30 m, ou 30 × 30 m).
+- **Essais** : lecture par un lecteur indépendant (`tiff`, en `dev-dependencies` de `coeur`) : mêmes pixels, étiquettes ;
+  trois coins à moins de 1 mm, quatrième à 0,04 mm mesuré (cadre oblique de 16 × 30 m, tolérance 5 mm) ; remplissage des
+  lignes (largeur 50 px, sur la carte graphique si elle existe) ; alpha ; extension ; nom ; description ; bouton grisé.
+  Contrôle par `gdalinfo` (essai ignoré `ecrire_un_fichier_pour_gdal`) : EPSG:2154, coins, 4 bandes, alpha, aucun avertissement.
+- **`rfd`** ne distingue pas l'annulation d'un portail absent ou en échec (`save_file` rend `None`) : sans portail ni
+  `zenity`, le clic ne produit donc rien, sans message.
+- **Accord de l'auteur** après livraison (Linux, 19/12/2026). **Non vérifié** : Windows (fenêtre « Enregistrer sous », renommage).
+
 ## 4. Constantes reprises du site
 
 | Constante | Valeur | Source dans le site |

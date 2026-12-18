@@ -9,6 +9,8 @@
 //! Affichage seulement : aucune mesure ne s'appuie dessus. Aucun calcul ici : les poses, le cadre, les matrices, les
 //! sommets, la caméra de chaque photo et les coefficients de l'erreur viennent de `coeur::dessus`.
 
+use std::sync::mpsc;
+
 use bytemuck::{Pod, Zeroable};
 use coeur::dessus::cadre::Cadre;
 use coeur::dessus::contour::{COLONNES, Contour, ELLIPSE_DEMI_LARGE, ELLIPSE_DEMI_LONG};
@@ -594,6 +596,125 @@ impl RenduDessus {
         cible.id = Some(id);
         Some(id)
     }
+
+    /// Copie, dans un tampon, la texture du dernier rendu (celle que la carte affiche) : la copie est mise en file tout
+    /// de suite, avant tout nouveau rendu, et sa lecture se fait plus tard, ailleurs que sur le fil de l'interface.
+    pub fn copier_l_image(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<CopieImage, String> {
+        let cible = self.cible.as_ref().ok_or("Aucune vue du dessus rendue")?;
+        copier_texture(device, queue, &cible.texture)
+    }
+}
+
+/// Texture copiée dans un tampon lisible par le processeur, lignes comprises avec leur remplissage.
+pub struct CopieImage {
+    device: wgpu::Device,
+    tampon: wgpu::Buffer,
+    largeur: u32,
+    hauteur: u32,
+    octets_par_ligne: u32,
+}
+
+impl CopieImage {
+    pub fn taille(&self) -> (u32, u32) {
+        (self.largeur, self.hauteur)
+    }
+
+    /// Octets RGBA de l'image, ligne par ligne depuis le haut, sans remplissage. Attend la carte graphique : à appeler
+    /// ailleurs que sur le fil de l'interface.
+    pub fn lire(self) -> Result<Vec<u8>, String> {
+        let (envoi, reception) = mpsc::channel();
+        self.tampon
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |resultat| {
+                // Sans récepteur, la lecture est abandonnée : rien à faire.
+                let _ = envoi.send(resultat);
+            });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| format!("Attente de la carte graphique impossible : {e}"))?;
+        reception
+            .recv()
+            .map_err(|e| format!("Lecture de l'image impossible : {e}"))?
+            .map_err(|e| format!("Lecture de l'image impossible : {e}"))?;
+        let brut = self
+            .tampon
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| format!("Lecture de l'image impossible : {e}"))?;
+        Ok(sans_remplissage(
+            &brut,
+            self.largeur,
+            self.hauteur,
+            self.octets_par_ligne,
+        ))
+    }
+}
+
+/// Octets d'une ligne dans le tampon : 4 octets par pixel, remplis jusqu'au multiple de l'alignement exigé par la copie.
+fn octets_par_ligne_remplis(largeur: u32) -> u32 {
+    (4 * largeur).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+}
+
+/// Copie `texture` (RGBA 8 bits) dans un tampon et la met en file de la carte graphique ; erreur si le tampon dépasse la
+/// taille permise par la carte (une image de 4 096 × 4 096 pixels fait 64 Mio).
+pub fn copier_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+) -> Result<CopieImage, String> {
+    let (largeur, hauteur) = (texture.width(), texture.height());
+    let octets_par_ligne = octets_par_ligne_remplis(largeur);
+    let taille = u64::from(octets_par_ligne) * u64::from(hauteur);
+    if taille > device.limits().max_buffer_size {
+        return Err(format!(
+            "Image de {largeur} × {hauteur} pixels trop grande pour la carte graphique"
+        ));
+    }
+    let tampon = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("lecture de la vue du dessus"),
+        size: taille,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encodeur = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encodeur.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &tampon,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(octets_par_ligne),
+                rows_per_image: Some(hauteur),
+            },
+        },
+        wgpu::Extent3d {
+            width: largeur,
+            height: hauteur,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encodeur.finish()]);
+    Ok(CopieImage {
+        device: device.clone(),
+        tampon,
+        largeur,
+        hauteur,
+        octets_par_ligne,
+    })
+}
+
+/// Octets de l'image sans le remplissage qui termine chaque ligne du tampon.
+fn sans_remplissage(brut: &[u8], largeur: u32, hauteur: u32, octets_par_ligne: u32) -> Vec<u8> {
+    let utiles = 4 * largeur as usize;
+    brut.chunks_exact(octets_par_ligne as usize)
+        .take(hauteur as usize)
+        .flat_map(|ligne| &ligne[..utiles])
+        .copied()
+        .collect()
 }
 
 /// Essais : rendu hors écran, relu sur le processeur.
@@ -785,40 +906,10 @@ mod tests {
         (device, queue): &(wgpu::Device, wgpu::Queue),
         texture: &wgpu::Texture,
     ) -> Vec<[u8; 4]> {
-        let lecture = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("lecture"),
-            size: u64::from(4 * LARGEUR * HAUTEUR),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encodeur =
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        encodeur.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &lecture,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4 * LARGEUR),
-                    rows_per_image: Some(HAUTEUR),
-                },
-            },
-            wgpu::Extent3d {
-                width: LARGEUR,
-                height: HAUTEUR,
-                depth_or_array_layers: 1,
-            },
-        );
-        queue.submit([encodeur.finish()]);
-        lecture
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, |resultat| {
-                resultat.expect("lecture de l'image rendue");
-            });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("fin du rendu");
-        let octets = lecture.slice(..).get_mapped_range().expect("image lisible");
+        let octets = copier_texture(device, queue, texture)
+            .expect("copie de l'image rendue")
+            .lire()
+            .expect("image lisible");
         octets.as_chunks::<4>().0.to_vec()
     }
 
@@ -925,6 +1016,54 @@ mod tests {
             .filter(|(a, b)| !proche(**a, **b, 1))
             .count();
         assert_eq!(ecarts, 0, "pixels différents");
+    }
+
+    #[test]
+    fn les_lignes_du_tampon_sont_remplies_jusqu_a_256_octets() {
+        assert_eq!(octets_par_ligne_remplis(64), 256);
+        assert_eq!(octets_par_ligne_remplis(50), 256);
+        assert_eq!(octets_par_ligne_remplis(65), 512);
+        // Trois pixels de deux lignes : le remplissage (0xEE) disparaît, les octets utiles restent dans l'ordre
+        let ligne = |valeur: u8| [[valeur; 12].as_slice(), &[0xEE; 244]].concat();
+        let brut = [ligne(1), ligne(2)].concat();
+        let attendu = [[1; 12], [2; 12]].concat();
+        assert_eq!(sans_remplissage(&brut, 3, 2, 256), attendu);
+    }
+
+    #[test]
+    fn une_texture_de_50_pixels_de_large_est_relue_sans_remplissage() {
+        let Some((device, queue)) = peripherique_ou_arret() else {
+            return;
+        };
+        let (largeur, hauteur) = (50_u32, 3_u32);
+        let octets: Vec<u8> = (0..largeur * hauteur * 4).map(|k| (k * 7) as u8).collect();
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("essai"),
+            size: wgpu::Extent3d {
+                width: largeur,
+                height: hauteur,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT_CIBLE,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            texture.as_image_copy(),
+            &octets,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * largeur),
+                rows_per_image: Some(hauteur),
+            },
+            texture.size(),
+        );
+        let copie = copier_texture(&device, &queue, &texture).expect("copie");
+        assert_eq!(copie.taille(), (largeur, hauteur));
+        assert_eq!(copie.lire().expect("lecture"), octets);
     }
 
     #[test]

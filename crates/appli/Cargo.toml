@@ -31,6 +31,10 @@ dirs = "=7.0.0"
 arboard = { version = "=3.7.0", default-features = false, features = ["image-data"] }
 # Envoi des paramètres du shader à la carte graphique.
 bytemuck = { version = "=1.25.2", features = ["derive"] }
+# Poignée de la fenêtre principale, pour y rattacher la fenêtre « Enregistrer sous » (déjà compilé par eframe, même version).
+raw-window-handle = "=0.6.2"
+# Fenêtre « Enregistrer sous » de l'export GeoTIFF : portail XDG (libdbus chargée à l'exécution) et parenté sous Wayland, sans GTK.
+rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal", "wayland"] }
 
 [build-dependencies]
 # Icône, métadonnées et manifeste Windows 10/11 intégrés dans visura.exe.

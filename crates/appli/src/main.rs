@@ -21,6 +21,7 @@ mod couches_fixes;
 mod dates;
 mod dessin_hauteur;
 mod dessin_mesures_carte;
+mod export_dessus;
 mod filaire;
 mod lecteur;
 mod lectures;
@@ -75,6 +76,7 @@ use capture::Capture;
 use carte::{ActionCarte, Carte, Fond, Marqueur, Surimpressions};
 use chrono::{Chrono, FinImage};
 use dessin_mesures_carte::Mesurage;
+use export_dessus::ExportDessus;
 use lecteur::{Commande, Lecteur, choisir_pas};
 use lieu_photo::LieuxPhoto;
 use mesure_carte::{Clic, Issue, Outil, OutilsCarte};
@@ -214,6 +216,8 @@ struct Visura {
     accueil_ouvert: bool,
     a_propos: bool,
     vidage_cache: Option<Tache<Result<(), String>>>,
+    /// Export de la vue du dessus en GeoTIFF.
+    export_dessus: ExportDessus,
     message_cache: Option<(String, Instant)>,
     /// Chronomètre, présent seulement si `VISURA_CHRONO` est défini et non vide.
     chrono: Option<Chrono>,
@@ -318,6 +322,7 @@ impl Visura {
             accueil_ouvert: true,
             a_propos: false,
             vidage_cache: None,
+            export_dessus: ExportDessus::default(),
             message_cache: None,
             chrono: std::env::var_os("VISURA_CHRONO")
                 .is_some_and(|v| !v.is_empty())
@@ -893,6 +898,27 @@ impl Visura {
         contexte.request_repaint();
     }
 
+    /// Fige la vue du dessus affichée sur la carte (image du dernier rendu, coins, photo, date) et lance son export en
+    /// GeoTIFF. À appeler dans l'image où l'utilisateur clique : aucun rendu ne passe entre la copie et la vue relue.
+    fn lancer_l_export_du_dessus(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        let (Some(wgpu), Some(vue)) = (cadre.wgpu_render_state(), self.vue_dessus.vue_affichee())
+        else {
+            self.export_dessus
+                .echouer("aucune vue du dessus n'est affichée");
+            return;
+        };
+        let date = self
+            .fiche_en_memoire(&vue.photo)
+            .and_then(|photo| photo.date);
+        match self.rendu_dessus.copier_l_image(&wgpu.device, &wgpu.queue) {
+            Ok(copie) => {
+                self.export_dessus
+                    .lancer(contexte, cadre, copie, &vue, date.as_deref());
+            }
+            Err(erreur) => self.export_dessus.echouer(&erreur),
+        }
+    }
+
     /// Échap abandonne le tracé de la mesure de la carte, ou éteint l'outil s'il n'y a pas de tracé. La touche est
     /// consommée : elle ne quitte alors pas le plein écran ni ne ferme un panneau. Pas en plein écran (la carte est
     /// masquée) ni pendant une saisie de texte.
@@ -1088,7 +1114,11 @@ impl Visura {
                     &mut self.hauteur.preparations,
                     self.photo.as_ref(),
                     lieu,
-                    (&mut self.vue_dessus, self.limite_texture),
+                    (
+                        &mut self.vue_dessus,
+                        self.limite_texture,
+                        &mut self.export_dessus,
+                    ),
                 )
             })
             .inner
@@ -1206,6 +1236,7 @@ impl eframe::App for Visura {
         self.relever_alentours();
         self.relever_paquet();
         self.relever_vidage_cache(&contexte);
+        self.export_dessus.relever();
         self.hauteur.avancer(
             &contexte,
             &self.client,
@@ -1306,6 +1337,9 @@ impl eframe::App for Visura {
 
         if let Some(id) = a_ouvrir {
             self.aller_a(&contexte, &id);
+        }
+        if self.export_dessus.prendre_la_demande() {
+            self.lancer_l_export_du_dessus(&contexte, cadre);
         }
         match action_carte {
             Some(ActionCarte::Cliquer { position, rayon_m }) => {

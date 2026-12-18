@@ -11,6 +11,7 @@ use eframe::egui::{
 use interface::theme::{nombre, nombre_signe};
 use services::panoramax::Photo;
 
+use crate::export_dessus::ExportDessus;
 use crate::mesure_hauteur::Mesures;
 use crate::panneau_hauteur;
 use crate::photo::PhotoOuverte;
@@ -111,7 +112,7 @@ impl Boite {
         preparations: &mut Preparations,
         photo: Option<&PhotoOuverte>,
         lieu: Option<&str>,
-        (dessus, limite_texture): (&mut VueDuDessus, u32),
+        (dessus, limite_texture, export): (&mut VueDuDessus, u32, &mut ExportDessus),
     ) -> Option<String> {
         self.barre(ui, mesures.nombre_total());
         if self.repliee {
@@ -131,7 +132,7 @@ impl Boite {
                     None
                 }
                 Onglet::Dessus => {
-                    onglet_dessus(ui, dessus, preparations, photo, limite_texture);
+                    onglet_dessus(ui, (dessus, export), preparations, photo, limite_texture);
                     None
                 }
             })
@@ -254,7 +255,7 @@ fn onglet_photo(ui: &mut Ui, photo: Option<&PhotoOuverte>) {
 /// Réglages de la vue du dessus, puis ses informations : terrain, relief, hauteur et inclinaison de la caméra.
 fn onglet_dessus(
     ui: &mut Ui,
-    dessus: &mut VueDuDessus,
+    (dessus, export): (&mut VueDuDessus, &mut ExportDessus),
     preparations: &Preparations,
     photo: Option<&PhotoOuverte>,
     limite_texture: u32,
@@ -287,6 +288,7 @@ fn onglet_dessus(
         "La carte graphique n'accepte pas les images de 4 096 px"
     });
     vehicule_masque(ui, dessus);
+    bouton_export(ui, export, dessus.sur_la_carte().is_some());
     ui.separator();
     let lignes = photo.and_then(|photo| dessus.lignes(preparations, &photo.fiche));
     let Some(lignes) = lignes else {
@@ -316,6 +318,25 @@ fn onglet_dessus(
     if let Some(photo) = photo {
         ui.separator();
         reglettes(ui, dessus, &photo.fiche);
+    }
+}
+
+/// Infobulle du bouton « Exporter en GeoTIFF… » quand il peut servir.
+const EXPORT_GEOTIFF: &str = "Enregistre la vue affichée sur la carte en GeoTIFF, en Lambert 93 (EPSG:2154), pour l'ouvrir dans un SIG comme QGIS";
+
+/// Bouton d'export de la vue affichée sur la carte, grisé sans vue ou pendant un export, et message du dernier export.
+fn bouton_export(ui: &mut Ui, export: &mut ExportDessus, vue_sur_la_carte: bool) {
+    let raison = export.raison_de_l_interdiction(vue_sur_la_carte);
+    let reponse = ui.add_enabled(raison.is_none(), Button::new("Exporter en GeoTIFF…"));
+    let reponse = match raison {
+        Some(raison) => reponse.on_disabled_hover_text(raison),
+        None => reponse.on_hover_text(EXPORT_GEOTIFF),
+    };
+    if reponse.clicked() {
+        export.demander();
+    }
+    if let Some(message) = export.message() {
+        ui.add(Label::new(message).wrap());
     }
 }
 

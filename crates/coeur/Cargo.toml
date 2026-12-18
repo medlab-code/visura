@@ -20,3 +20,7 @@ serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 
 # Corrélation de blocs par FFT (`dessus::raccords::blocs`) : Rust pur, MIT ou Apache-2.0.
 rustfft = "=6.4.1"
+
+[dev-dependencies]
+# Relecture des GeoTIFF écrits (`dessus::geotiff`) par un lecteur indépendant : Rust pur, déjà compilé par egui.
+tiff = "=0.11.3"
