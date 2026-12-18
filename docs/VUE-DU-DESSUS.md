@@ -138,7 +138,7 @@ est donnée dans l'onglet.
 - Le rendu se fait dans `update`, avec le périphérique et la file d'eframe ; refait seulement si la clé du rendu
   change (photo, pose, terrain, réglages, nombre de tuiles HD chargées), au plus toutes les 250 ms pendant l'arrivée
   des tuiles.
-- Véhicule masqué (D3b) : voir § 3quater. Sans voisine, le contour est ignoré et l'image est celle d'une photo seule.
+- Véhicule masqué (D3b) et teinte des voisines (D3c) : voir § 3quater. Sans voisine, le contour est ignoré et l'image est celle d'une photo seule.
 - Tuiles du sol : la vue demande au téléchargeur les tuiles HD de la moitié basse du panorama sous −7° (sol à 15 m vu
   d'une caméra à 2 m), toutes les colonnes. Ce n'est pas un préchargement : la vue en a besoin. Débit limité comme les
   autres téléchargements.
@@ -299,9 +299,9 @@ téléchargeur (4 fils), et sont abandonnées si la photo change. Finesse le lon
 **Rendu** : une passe par photo avec le même shader et un tampon de profondeur, la photo affichée d'abord. Mémoire graphique :
 environ 30 Mo par voisine en grille de 720 px (base SD et 10 tuiles au plus).
 
-**Teinte** : comme le site, la luminosité lente de la voisine (flou d'environ 1 m) est amenée à celle de la photo affichée,
-l'écart étant lu autour du véhicule et étendu dessous (3 m). **Écart proposé** : tout sur la carte graphique, l'écart appliqué
-dans la passe de la voisine ; ni relecture ni passe de mélange.
+**Teinte** (D3c, faite) : comme le site, la luminosité lente de la voisine (flou d'environ 1 m) est amenée à celle de la photo
+affichée, l'écart étant lu autour du véhicule et étendu dessous (3 m). **Écart proposé** : tout sur la carte graphique,
+l'écart appliqué dans la passe de la voisine ; ni relecture ni passe de mélange.
 
 **Incertitude** : deux bouts sur la même photo, formule actuelle avec sa pose ; sur deux photos, quadrature des deux erreurs
 et de la position relative (0,05 m si la position est vérifiée, 0,3 m sinon : `relative_sigma`).
@@ -310,7 +310,7 @@ et de la position relative (0,05 m si la position est vérifiée, 0,3 m sinon : 
 route et 17,6 cm en agglomération avant recalage, 2,9 et 3,9 cm après (BIRDEYE § 4.3).
 
 **Sous-lots** : D3a, calcul (`contour`, `source`, poses, tuiles utiles, incertitude) ; D3b, chargement, rendu et case ;
-D3c, teinte.
+D3c, teinte (faite).
 
 **D3a (calcul, sans interface, 18/12/2026)** : `contour` (relevés copiés par script depuis le site, `Contour::choisir` par
 fournisseur CD21 et champ `outline` du profil, `cache` dans le repère de la photo, penchée comprise, tableau de 128 valeurs
@@ -367,6 +367,47 @@ tuiles (comme l'étude de référence, pas de 0,05 m, marge comprise), en 7 ms e
   éteinte identique, damier du sol bien placé vu depuis la voisine ; sans carte graphique : demandes, abandon, échecs,
   plafond, clé du rendu, voisines écartées, case grisée, incertitude composée.
 
+**D3c (teinte, 18/12/2026)** : `teinte.rs` et `teinte.wgsl` (possédés par `RenduDessus`), un second point d'entrée `fs_seul` et
+un groupe 2 dans `dessus.wgsl`.
+
+- Grille basse en `Rgba16Float` (flottant, dessinable, filtrable) : 256 cases dans la longueur du cadre (30 m), le nombre
+  proportionnel en travers (137 pour 16 m, 256 pour « Image complète »). Les passes travaillent en coordonnées normalisées du
+  cadre, l'arrondi à 137 ne décale donc rien ; les écarts-types en cases se calculent séparément par axe.
+- Passes, à chaque rendu avec au moins une voisine, dans le même encodeur que le dessin final, avant lui : (a) chaque photo
+  seule (affichée et voisines) dans la grille, avec le même maillage et le même uniforme (`fs_seul` : mêmes rejets que
+  `fs_main`, c'est-à-dire hors de son propre contour et dans les portées, mais ni grisé ni transparence ; sortie
+  (couleur, 1), fond (0, 0, 0, 0) ; le suréchantillonnage est partagé avec `fs_main`) ; (b) flou gaussien séparable de 1 m
+  de (couleur × présence, présence) ; (c) écart de chaque voisine : `affichée/présence − voisine/présence` (signé, par
+  canal) là où les deux présences floutées dépassent 0,05, sortie (écart, 1), sinon 0 ; (d) flou gaussien séparable de 3 m
+  de l'écart prémultiplié : il s'étend sous le véhicule. Noyau tronqué à 3 écarts-types, hors cadre = 0 (présence nulle,
+  donc bien normalisé). Quinze passes plein cadre ou petites au plus (3 photos, 6 flous, 2 écarts, 4 flous).
+- Dessin final : la voisine lit sa grille d'écart (bilinéaire, coordonnées normalisées du cadre), `rgb / a` si `a > 0,001`
+  sinon 0, l'ajoute à sa couleur avant le grisé et l'opacité, puis borne à [0, 1] ; son détail fin reste le sien. La photo
+  affichée lit une texture nulle de 1 texel (`Rgba8Unorm`, toujours filtrable) : ses pixels ne changent pas.
+- Si l'adaptateur ne sait pas dessiner et filtrer `Rgba16Float` (`get_texture_format_features`, adaptateur de l'état wgpu
+  d'eframe), `RenduDessus` n'a pas de teinte : l'image est celle de D3b, sans erreur.
+- Ressources créées à la première utilisation ou au changement de taille, libérées quand plus aucune voisine n'est tenue
+  (`liberer_sauf`). Case éteinte : aucune grille, aucune passe. Pas de nouvelle option ; la clé du rendu ne change pas.
+- Écart au site : flous gaussiens au lieu de trois flous en boîte (écart-type d'environ 1,7 fois le rayon, arrondi à une
+  case) ; le site rendait chaque photo à 512 px puis la réduisait par mipmaps, Visura la dessine à 256 cases avec le
+  suréchantillonnage 4 × 4.
+- Essais (rendu hors écran, carte AMD Radeon 680M sous Vulkan) : une voisine plus claire prend la couleur de la photo
+  affichée sous le véhicule (tolérance de 1 niveau : grilles à 11 bits de mantisse, 0,12 niveau, et arrondi à l'octet,
+  0,5 niveau ; l'écart observé est nul) ; écart signé par canal et propre à chaque voisine ; photo affichée identique
+  pixel par pixel avec et sans teinte ; détail fin (damier) gardé, seule la moyenne change ; voisine sans recouvrement :
+  image inchangée et grilles nulles, sans valeur aberrante ; grilles libérées sans voisine ; halo de la voisine
+  retrouvé au bon endroit (cadre 128 × 256 px, axe à 35°) à 0,1 m dans la grille de la photo seule ; correction du pixel
+  égale à la grille lue en bilinéaire à son emplacement (moins de 2 niveaux) ; sans teinte, image de D3b (essais de
+  D3b inchangés). Mutations vérifiées (signe de l'écart, normalisation par la présence, garde de présence, photo affichée
+  retouchée, détail remplacé, ordonnée de lecture inversée) : chacune fait échouer au moins un essai.
+- Mesure (`cargo test -p appli --release mesure_du_rendu -- --ignored --nocapture`, AMD Radeon 680M, scène de relief à
+  deux voisines, 30 rendus après 5 de chauffe, attente de la fin du travail de la carte après chacun) :
+
+  | Image | Sans teinte (moyenne, plus courte) | Avec teinte (moyenne, plus courte) |
+  |---|---|---|
+  | normale, 1 092 × 2 048 px | 11,65 ms, 11,20 ms | 13,69 ms, 12,49 ms |
+  | haute résolution, 2 185 × 4 096 px | 42,16 ms, 41,00 ms | 44,89 ms, 42,85 ms |
+
 ## 4. Constantes reprises du site
 
 | Constante | Valeur | Source dans le site |
@@ -398,6 +439,11 @@ tuiles (comme l'étude de référence, pas de 0,05 m, marge comprise), en 7 ms e
 | Position relative de deux photos | 0,05 m (vérifiée), 0,3 m sinon | `relative_sigma`, `py/web_pose.py:367` |
 | Pas de l'échantillonnage du sol caché | 0,10 m | choix de Visura (tuiles utiles) |
 | Couches de tuiles HD d'une voisine | 12 | choix de Visura (§ 3quater, D3b) |
+| Teinte : cases de la grille basse dans la longueur du cadre | 256 | `LOW`, `src/dessus-webgl.js:362` |
+| Teinte : écart-type du flou de la luminosité lente | 1 m | `LOW_SIGMA`, `src/dessus-webgl.js:362` |
+| Teinte : écart-type du flou qui étend l'écart sous le véhicule | 3 m | `FILL_SIGMA`, `src/dessus-webgl.js:362` |
+| Teinte : présence floutée minimale pour mesurer l'écart | 0,05 | `mask[q] > 0.05`, `renderBlended`, `src/dessus-webgl.js` |
+| Teinte : rayon du noyau gaussien | 3 écarts-types | choix de Visura (§ 3quater, D3c) |
 | Profondeur d'une voisine, de la photo affichée sous son contour | 0,01 + 0,49 e/(e+1) ; 0,9 | choix de Visura (le site : 0,01 + 0,49 min(e/50, 1) ; 0,80 + 0,19 × enfoncement) |
 | Précision d'un clic | 1 pixel (1,5 cm) | choix de Visura, à vérifier (§ 3ter) |
 | Incertitude affichée | 2 écarts-types | choix de Visura (§ 3ter) |

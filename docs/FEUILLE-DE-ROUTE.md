@@ -79,7 +79,7 @@ Priorités fixées par l'auteur (17/12/2026) ; elles passent avant l'ordre des �
    « Couche » et « Réglages » viendront avec le SIG. Sauvegarde automatique des mesures écartée par l'auteur :
    personne ne se sert de Visura avant la fin du portage ;
 3. vue du dessus. Fait (18/12/2026) : lot D1 (une photo vue du dessus, posée sur la carte) ; lot D2 : calcul (D2a) et interface
-   des mesures et des réglettes (D2b) ; lot D3 : calcul du véhicule masqué (D3a) puis chargement, rendu et case (D3b) ; suite : D3c (teinte) et D4 (`docs/VUE-DU-DESSUS.md`) ;
+   des mesures et des réglettes (D2b) ; lot D3 : calcul du véhicule masqué (D3a) puis chargement, rendu et case (D3b), puis teinte des voisines (D3c) ; suite : D4 (`docs/VUE-DU-DESSUS.md`) ;
 4. mesure en largeur (sur le site, elle attend le calage de la vue du dessus) ;
 5. import et export SIG ;
 6. le reste.
@@ -211,6 +211,10 @@ Hauteurs de chute, dévers, bords de route et nuage LiDAR HD (COPC).
 Relevé d'objets, couches importées, favoris et fiches PDF.
 
 ### 7. Livraison — à faire
+
+Finitions reportées ici par l'auteur (18/12/2026) : petits défauts de teinte au bord du sol comblé par « Véhicule
+masqué ». Piste : écart de teinte étendu à plusieurs échelles, précis au bord et doux sous le véhicule, à comparer à la
+correction actuelle sur de vraies photos, ombre du véhicule comprise.
 
 Guide, version portable Windows et installation Linux. À étudier avant une large diffusion : installateur, signature
 du programme Windows, message « nouvelle version disponible ».

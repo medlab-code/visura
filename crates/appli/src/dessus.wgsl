@@ -14,6 +14,9 @@
 //    et `VOISINE_MIN + VOISINE_ETENDUE`, croissante avec l'erreur attendue (choix de Visura : e / (e + 1), strictement
 //    croissante, là où le site écrête l'erreur à 1 et perdrait l'ordre des erreurs fortes).
 // Sans voisine, le contour est ignoré (genre AUCUN) : l'image est celle d'une photo seule.
+// Teinte (`teinte.rs`) : la voisine ajoute à sa couleur l'écart de teinte lu dans sa texture (groupe 2), avant le grisé ;
+// la photo affichée lit une texture nulle et reste intacte. `fs_seul` dessine une photo seule, sans grisé, pour mesurer
+// sa luminosité lente.
 // Affichage seulement : aucune mesure ne doit s'appuyer sur ce fichier.
 
 const AUCUN: f32 = 0.0;
@@ -50,6 +53,10 @@ struct Dessus {
 
 @group(1) @binding(0) var<uniform> d: Dessus;
 
+// Écart de teinte de la photo (couleur × poids, poids), sur la grille basse qui couvre le cadre.
+@group(2) @binding(0) var teinte: texture_2d<f32>;
+@group(2) @binding(1) var echantillonneur_teinte: sampler;
+
 struct Sortie {
     @builtin(position) position: vec4<f32>,
     // sommet : est, nord (m depuis la photo affichée) et altitude moins la référence (m)
@@ -61,13 +68,16 @@ struct SortieFragment {
     @builtin(frag_depth) profondeur: f32,
 }
 
-// Le sommet va à sa place dans le cadre : le haut de l'image est le sens de l'axe, sa droite est la droite de l'axe.
+// Place du point dans le cadre, de -1 à 1 : le haut de l'image est le sens de l'axe, sa droite est la droite de l'axe.
+fn place_dans_le_cadre(monde: vec3<f32>) -> vec2<f32> {
+    let le_long = monde.x * d.cadre.x + monde.y * d.cadre.y;
+    let en_travers = monde.x * d.cadre.y - monde.y * d.cadre.x;
+    return vec2<f32>(en_travers / d.cadre.w, le_long / d.cadre.z);
+}
+
 @vertex
 fn vs_main(@location(0) sommet: vec3<f32>) -> Sortie {
-    let le_long = sommet.x * d.cadre.x + sommet.y * d.cadre.y;
-    let en_travers = sommet.x * d.cadre.y - sommet.y * d.cadre.x;
-    let position = vec4<f32>(en_travers / d.cadre.w, le_long / d.cadre.z, 0.0, 1.0);
-    return Sortie(position, sommet);
+    return Sortie(vec4<f32>(place_dans_le_cadre(sommet), 0.0, 1.0), sommet);
 }
 
 // Direction `rayon` (est, nord, haut) depuis la caméra, dans le repère de la photo.
@@ -123,6 +133,36 @@ fn profondeur_de_la_voisine(rayon: vec3<f32>) -> f32 {
     return VOISINE_MIN + VOISINE_ETENDUE * erreur / (erreur + 1.0);
 }
 
+// Une voisine ne sert pas au point : son véhicule le cache ou il est au-delà de sa portée.
+fn voisine_inutilisable(depuis_la_camera: vec3<f32>) -> bool {
+    return cache_par_le_vehicule(depuis_la_camera) || length(depuis_la_camera.xy) > d.reglages.y;
+}
+
+// Couleur de la photo au point, moyenne de n × n échantillons du pixel : les textures de la photo n'ont pas de mipmaps.
+fn couleur_surechantillonnee(monde: vec3<f32>, par_pixel_x: vec3<f32>, par_pixel_y: vec3<f32>) -> vec3<f32> {
+    let n = i32(d.reglages.w);
+    var somme = vec3<f32>(0.0);
+    for (var j = 0; j < n; j++) {
+        for (var i = 0; i < n; i++) {
+            let decalage = (vec2<f32>(f32(i), f32(j)) + 0.5) / f32(n) - 0.5;
+            let point = monde + par_pixel_x * decalage.x + par_pixel_y * decalage.y;
+            somme += couleur_du_rayon(point - d.camera.xyz);
+        }
+    }
+    return somme / f32(n * n);
+}
+
+// Écart de teinte au point, lu en bilinéaire dans la grille basse (coordonnées normalisées du cadre) : couleur / poids,
+// 0 là où le poids est presque nul. La texture nulle de la photo affichée donne 0.
+fn ecart_de_teinte(monde: vec3<f32>) -> vec3<f32> {
+    let place = place_dans_le_cadre(monde);
+    let lu = textureSampleLevel(teinte, echantillonneur_teinte, vec2<f32>(0.5 + 0.5 * place.x, 0.5 - 0.5 * place.y), 0.0);
+    if lu.a > 1e-3 {
+        return lu.rgb / lu.a;
+    }
+    return vec3<f32>(0.0);
+}
+
 // Au-delà de la portée de la vue : rien. Entre la distance sûre et la portée, comptées depuis la photo affichée (comme
 // le site avec le masque) : grisé et à demi transparent. Les couleurs sont celles de l'écran (cible sans conversion
 // sRGB), prémultipliées par l'opacité comme egui l'attend d'une texture native.
@@ -144,25 +184,39 @@ fn fs_main(entree: Sortie) -> SortieFragment {
                 profondeur = DERNIER_RECOURS;
             }
         } else {
-            if cache || length(depuis_la_camera.xy) > d.reglages.y {
+            if voisine_inutilisable(depuis_la_camera) {
                 discard;
             }
             profondeur = profondeur_de_la_voisine(depuis_la_camera);
         }
     }
-    // Suréchantillonnage n × n : les textures de la photo n'ont pas de mipmaps.
-    let n = i32(d.reglages.w);
-    var somme = vec3<f32>(0.0);
-    for (var j = 0; j < n; j++) {
-        for (var i = 0; i < n; i++) {
-            let decalage = (vec2<f32>(f32(i), f32(j)) + 0.5) / f32(n) - 0.5;
-            let point = entree.monde + par_pixel_x * decalage.x + par_pixel_y * decalage.y;
-            somme += couleur_du_rayon(point - d.camera.xyz);
-        }
-    }
-    let couleur = somme / f32(n * n);
+    let brute = couleur_surechantillonnee(entree.monde, par_pixel_x, par_pixel_y);
+    let couleur = clamp(brute + ecart_de_teinte(entree.monde), vec3<f32>(0.0), vec3<f32>(1.0));
     let eloigne = smoothstep(d.reglages.z, d.reglages.x, distance);
     let gris = dot(couleur, vec3<f32>(0.30, 0.59, 0.11));
     let opacite = 1.0 - 0.5 * eloigne;
     return SortieFragment(vec4<f32>(mix(couleur, vec3<f32>(gris), eloigne) * opacite, opacite), profondeur);
+}
+
+// La photo seule, pour la grille basse de la teinte : mêmes rejets que `fs_main` (portée de la vue, véhicule de la photo,
+// portée d'une voisine), mais ni grisé ni transparence ni profondeur ; sortie (couleur, 1), le fond reste (0, 0, 0, 0).
+@fragment
+fn fs_seul(entree: Sortie) -> @location(0) vec4<f32> {
+    let par_pixel_x = dpdx(entree.monde);
+    let par_pixel_y = dpdy(entree.monde);
+    if length(entree.monde.xy) > d.reglages.x {
+        discard;
+    }
+    let depuis_la_camera = entree.monde - d.camera.xyz;
+    if d.photo.y != AUCUN {
+        let ecartee = select(
+            cache_par_le_vehicule(depuis_la_camera),
+            voisine_inutilisable(depuis_la_camera),
+            d.photo.x > 0.5,
+        );
+        if ecartee {
+            discard;
+        }
+    }
+    return vec4<f32>(couleur_surechantillonnee(entree.monde, par_pixel_x, par_pixel_y), 1.0);
 }

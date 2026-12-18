@@ -40,6 +40,7 @@ mod reglage_image;
 mod rendu_dessus;
 mod rendu_photo;
 mod table_couches;
+mod teinte;
 mod telechargement;
 mod territoire;
 mod trace_filaire;
@@ -228,7 +229,11 @@ impl Visura {
             .expect("eframe est compilé avec le rendu wgpu");
         let limite_texture = rendu.device.limits().max_texture_dimension_2d;
         let rendu_photo = RenduPhoto::new(&rendu.device, rendu.target_format);
-        let rendu_dessus = RenduDessus::new(&rendu.device, rendu_photo.disposition_panorama());
+        let rendu_dessus = RenduDessus::new(
+            &rendu.device,
+            rendu_photo.disposition_panorama(),
+            teinte::adaptateur_sait_la_teinte(&rendu.adapter),
+        );
         rendu
             .renderer
             .write()

@@ -4,7 +4,8 @@
 //! Rendu hors écran de la vue du dessus (`dessus.wgsl`) : le sol autour de la caméra lu dans le panorama de la
 //! visionneuse, dessiné une seule fois par changement dans une texture que la carte affiche (texture native d'egui).
 //! « Véhicule masqué » : une seule passe, avec un tampon de profondeur, dessine la photo affichée puis chaque voisine
-//! (un panorama et un uniforme par photo) ; le shader choisit la photo de chaque point comme `choisir_source`.
+//! (un panorama et un uniforme par photo) ; le shader choisit la photo de chaque point comme `choisir_source`. Avec des
+//! voisines, la teinte (`teinte.rs`) est calculée avant, dans le même encodeur, et lue par le dessin final (groupe 2).
 //! Affichage seulement : aucune mesure ne s'appuie dessus. Aucun calcul ici : les poses, le cadre, les matrices, les
 //! sommets, la caméra de chaque photo et les coefficients de l'erreur viennent de `coeur::dessus`.
 
@@ -19,6 +20,7 @@ use eframe::egui_wgpu::{Renderer, wgpu};
 use crate::panorama::Panorama;
 use crate::rendu_photo::{Envoi, creer_uniforme, entree_uniforme};
 use crate::table_couches::ENTREES_MAX;
+use crate::teinte::{self, Maillage, PhotoSeule, Teinte};
 use crate::telechargement::Cote;
 
 /// Format de la cible : celui qu'egui attend d'une texture native, sans conversion sRGB. Les couleurs gardent donc
@@ -36,6 +38,8 @@ const ECHANTILLONS_PAR_COTE: f32 = 4.0;
 const SOMMETS_MAILLAGE: usize = COTE_VUE * COTE_VUE;
 /// Photos dessinées au plus : la photo affichée et ses deux voisines.
 const DESSINS_MAX: usize = 3;
+// Une grille d'écart de teinte par voisine.
+const _: () = assert!(DESSINS_MAX == 1 + teinte::VOISINES_MAX);
 /// Valeurs de `genre du contour` de `dessus.wgsl` (AUCUN, RELEVE, ELLIPSE).
 const GENRE_AUCUN: f32 = 0.0;
 const GENRE_RELEVE: f32 = 1.0;
@@ -103,6 +107,10 @@ struct DessinGpu {
 pub struct RenduDessus {
     pipeline: wgpu::RenderPipeline,
     disposition_panorama: wgpu::BindGroupLayout,
+    /// Teinte des voisines ; `None` si l'adaptateur ne sait pas la calculer (l'image est alors sans teinte).
+    teinte: Option<Teinte>,
+    /// Groupe 2 sans écart de teinte : photo affichée, ou voisine sans teinte.
+    sans_teinte: wgpu::BindGroup,
     /// Panorama de chaque voisine (précédente, suivante) : présent tant qu'elle sert.
     panoramas: [Option<Panorama>; 2],
     /// Un uniforme par photo dessinée : la photo affichée, puis ses voisines.
@@ -149,6 +157,66 @@ fn tampon_d_indices(device: &wgpu::Device, indices: &[u16]) -> wgpu::Buffer {
         .copy_from_slice(bytemuck::cast_slice(indices));
     tampon.unmap();
     tampon
+}
+
+/// Où un pipeline dessine : l'image finale (avec profondeur) ou une grille de la teinte (une photo seule).
+#[derive(Clone, Copy)]
+enum Sortie {
+    Ecran,
+    GrilleDeTeinte,
+}
+
+/// Pipeline de `dessus.wgsl` : `fs_main` vers l'image (profondeur écrite par le shader : plus petite gagne, effacée à 1)
+/// ou `fs_seul` vers une grille de la teinte (sans profondeur).
+fn creer_pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    agencement: &wgpu::PipelineLayout,
+    sortie: Sortie,
+) -> wgpu::RenderPipeline {
+    let (fragment, format, profondeur) = match sortie {
+        Sortie::Ecran => (
+            "fs_main",
+            FORMAT_CIBLE,
+            Some(wgpu::DepthStencilState {
+                format: FORMAT_PROFONDEUR,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+        ),
+        Sortie::GrilleDeTeinte => ("fs_seul", teinte::FORMAT, None),
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(fragment),
+        layout: Some(agencement),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<[f32; 3]>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            })],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: profondeur,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fragment),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// Rang du panorama d'une voisine.
@@ -214,8 +282,13 @@ fn uniforme_de(
 
 impl RenduDessus {
     /// Prépare le rendu ; `disposition_panorama` est celle du groupe 0 de `RenduPhoto` (voir
-    /// [`crate::rendu_photo::RenduPhoto::disposition_panorama`]).
-    pub fn new(device: &wgpu::Device, disposition_panorama: &wgpu::BindGroupLayout) -> Self {
+    /// [`crate::rendu_photo::RenduPhoto::disposition_panorama`]). `teinte_permise` : l'adaptateur sait calculer la
+    /// teinte des voisines ([`teinte::adaptateur_sait_la_teinte`]), sinon l'image est celle sans teinte.
+    pub fn new(
+        device: &wgpu::Device,
+        disposition_panorama: &wgpu::BindGroupLayout,
+        teinte_permise: bool,
+    ) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("dessus"),
             source: wgpu::ShaderSource::Wgsl(
@@ -229,47 +302,28 @@ impl RenduDessus {
                 wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
             )],
         });
+        let disposition_finale = teinte::disposition_finale(device);
         let agencement = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("dessus"),
-            bind_group_layouts: &[Some(disposition_panorama), Some(&disposition)],
+            bind_group_layouts: &[
+                Some(disposition_panorama),
+                Some(&disposition),
+                Some(&disposition_finale),
+            ],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("dessus"),
-            layout: Some(&agencement),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<[f32; 3]>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-                })],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            // La profondeur est écrite par le shader : plus petite gagne, effacée à 1.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: FORMAT_PROFONDEUR,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: FORMAT_CIBLE,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
+        let pipeline = creer_pipeline(device, &module, &agencement, Sortie::Ecran);
+        let teinte = teinte_permise.then(|| {
+            let agencement_seul = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("dessus : photo seule"),
+                bind_group_layouts: &[Some(disposition_panorama), Some(&disposition)],
+                immediate_size: 0,
+            });
+            let pipeline_seul =
+                creer_pipeline(device, &module, &agencement_seul, Sortie::GrilleDeTeinte);
+            Teinte::new(device, pipeline_seul, &disposition_finale)
         });
+        let sans_teinte = teinte::groupe_nul(device, &disposition_finale);
         let dessins = [(); DESSINS_MAX].map(|()| {
             let uniforme = creer_uniforme(device, size_of::<UniformeDessus>());
             let groupe = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -292,6 +346,8 @@ impl RenduDessus {
         Self {
             pipeline,
             disposition_panorama: disposition_panorama.clone(),
+            teinte,
+            sans_teinte,
             panoramas: [None, None],
             dessins,
             sommets,
@@ -325,6 +381,11 @@ impl RenduDessus {
             if !gardees.contains(&cote) {
                 self.panoramas[rang(cote)] = None;
             }
+        }
+        if let Some(teinte) = &mut self.teinte
+            && self.panoramas.iter().all(Option::is_none)
+        {
+            teinte.liberer();
         }
     }
 
@@ -428,6 +489,11 @@ impl RenduDessus {
             ecrire_uniforme(1 + k, photo, true);
             voisines.push((1 + k, panorama));
         }
+        if !voisines.is_empty()
+            && let Some(teinte) = &mut self.teinte
+        {
+            teinte.preparer(device, entrees.cadre);
+        }
         let (indices, nombre) = self.ecrire_les_sommets(queue, photos);
         let vue = cible
             .texture
@@ -437,6 +503,29 @@ impl RenduDessus {
             .create_view(&wgpu::TextureViewDescriptor::default());
         let mut encodeur =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let teinte = self.teinte.as_ref().filter(|_| !voisines.is_empty());
+        if let Some(teinte) = teinte {
+            let photos_seules: Vec<PhotoSeule> = std::iter::once((0, panorama))
+                .chain(voisines.iter().map(|&(rang, panorama)| (rang, panorama)))
+                .map(|(rang, panorama)| PhotoSeule {
+                    rang,
+                    panorama: panorama.groupe(),
+                    dessin: &self.dessins[rang].groupe,
+                })
+                .collect();
+            let maillage = Maillage {
+                sommets: &self.sommets,
+                indices,
+                nombre,
+            };
+            teinte.calculer(
+                &mut encodeur,
+                queue,
+                entrees.cadre,
+                &photos_seules,
+                &maillage,
+            );
+        }
         {
             let mut passe = encodeur.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("dessus"),
@@ -467,10 +556,15 @@ impl RenduDessus {
             // La photo affichée d'abord, puis ses voisines : à profondeur égale, la première dessinée garde le point.
             passe.set_bind_group(0, panorama.groupe(), &[]);
             passe.set_bind_group(1, &self.dessins[0].groupe, &[]);
+            passe.set_bind_group(2, &self.sans_teinte, &[]);
             passe.draw_indexed(0..nombre, 0, 0..1);
             for (rang, panorama) in voisines {
+                let teinte_de_la_voisine = teinte
+                    .and_then(|teinte| teinte.lecture_de_la_voisine(rang - 1))
+                    .unwrap_or(&self.sans_teinte);
                 passe.set_bind_group(0, panorama.groupe(), &[]);
                 passe.set_bind_group(1, &self.dessins[rang].groupe, &[]);
+                passe.set_bind_group(2, teinte_de_la_voisine, &[]);
                 passe.draw_indexed(0..nombre, 0, 0..1);
             }
         }
@@ -522,7 +616,7 @@ mod tests {
     use super::*;
     use crate::panorama::creer_disposition;
     use crate::rendu_photo::Image;
-    use crate::rendu_photo::hors_ecran::{image, peripherique};
+    use crate::rendu_photo::hors_ecran::{image, peripherique, peripherique_avec};
 
     const LARGEUR: u32 = 128;
     const HAUTEUR: u32 = 256;
@@ -586,44 +680,88 @@ mod tests {
         ]
     }
 
-    /// Dessine `photos` : un panorama pour la photo affichée et un par voisine (précédente, puis suivante).
-    /// Rend aussi le rendu pour relecture.
-    fn rendre_photos(
-        peripherique: &(wgpu::Device, wgpu::Queue),
-        photos: &Photos,
+    /// Le rendu et les panoramas d'une scène d'essai.
+    struct Montage {
+        panorama: Panorama,
+        rendu: RenduDessus,
+        tables_voisines: Vec<(Cote, [i32; ENTREES_MAX])>,
+    }
+
+    /// Un panorama pour la photo affichée et un par voisine (précédente, puis suivante) ; `teinte` : le rendu calcule
+    /// la teinte des voisines.
+    fn monter(
+        (device, queue): &(wgpu::Device, wgpu::Queue),
         images: (Arc<Image>, Vec<Arc<Image>>),
-    ) -> Vec<[u8; 4]> {
-        let (device, queue) = peripherique;
+        teinte: bool,
+    ) -> Montage {
         let disposition = creer_disposition(device);
         let mut panorama = Panorama::new(device, &disposition);
         for envoi in envois_de(images.0) {
             panorama.appliquer(device, queue, envoi);
         }
-        let mut rendu = RenduDessus::new(device, &disposition);
+        let mut rendu = RenduDessus::new(device, &disposition, teinte);
         let cotes = [Cote::Precedente, Cote::Suivante];
         let mut tables_voisines = Vec::new();
         for (cote, base) in cotes.into_iter().zip(images.1) {
             rendu.appliquer_aux_voisines(device, queue, cote, envois_de(base));
             tables_voisines.push((cote, SANS_TABLE));
         }
-        let cadre = cadre_d_essai();
-        let entrees = Entrees {
+        Montage {
+            panorama,
+            rendu,
+            tables_voisines,
+        }
+    }
+
+    fn entrees_de<'a>(photos: &Photos<'a>, cadre: &'a Cadre, montage: &Montage) -> Entrees<'a> {
+        Entrees {
             affichee: photos.affichee,
             voisines: photos.voisines.to_vec(),
             sol: photos.sol,
-            cadre: &cadre,
+            cadre,
             table: &SANS_TABLE,
-            tables_voisines,
-        };
+            tables_voisines: montage.tables_voisines.clone(),
+        }
+    }
+
+    /// Dessine `photos` dans le cadre `cadre` : pixels rendus et rendu, pour relecture. Rend deux fois (même taille :
+    /// même texture).
+    fn rendre_scene(
+        peripherique: &(wgpu::Device, wgpu::Queue),
+        photos: &Photos,
+        images: (Arc<Image>, Vec<Arc<Image>>),
+        cadre: &Cadre,
+        teinte: bool,
+    ) -> (Vec<[u8; 4]>, Montage) {
+        let (device, queue) = peripherique;
+        let mut montage = monter(peripherique, images, teinte);
+        let entrees = entrees_de(photos, cadre, &montage);
         assert!(
-            rendu.rendre(device, queue, &panorama, &entrees),
+            montage
+                .rendu
+                .rendre(device, queue, &montage.panorama, &entrees),
             "texture neuve"
         );
         assert!(
-            !rendu.rendre(device, queue, &panorama, &entrees),
+            !montage
+                .rendu
+                .rendre(device, queue, &montage.panorama, &entrees),
             "même taille : même texture"
         );
-        lire(peripherique, &rendu.cible.as_ref().expect("cible").texture)
+        let pixels = lire(
+            peripherique,
+            &montage.rendu.cible.as_ref().expect("cible").texture,
+        );
+        (pixels, montage)
+    }
+
+    /// Dessine `photos` sans teinte, dans le cadre d'essai vers le nord.
+    fn rendre_photos(
+        peripherique: &(wgpu::Device, wgpu::Queue),
+        photos: &Photos,
+        images: (Arc<Image>, Vec<Arc<Image>>),
+    ) -> Vec<[u8; 4]> {
+        rendre_scene(peripherique, photos, images, &cadre_d_essai(), false).0
     }
 
     /// Panorama à 360° en huit bandes verticales de 45° : la bande k couvre les lacets de −180° + 45°·k à +45°·(k+1).
@@ -1023,9 +1161,13 @@ mod tests {
         assert!(proche(pixel_a(&relevee, 1.0, 0.5), [r, g, b, 255], 2));
     }
 
-    /// Damier de 1 m sur le sol, vu de la caméra de hauteur `hauteur` posée en `camera` (cap nord, niveau) : panorama
-    /// équirectangulaire de 2048 × 1024 pixels.
-    fn panorama_du_damier(camera: PointLocal, hauteur: f64) -> Arc<Image> {
+    /// Panorama équirectangulaire de 2048 × 1024 pixels d'un sol plat dont la couleur au point (est, nord) est
+    /// `couleur`, vu de la caméra de hauteur `hauteur` posée en `camera` (cap nord, niveau).
+    fn panorama_du_sol(
+        camera: PointLocal,
+        hauteur: f64,
+        couleur: impl Fn(f64, f64) -> [u8; 3],
+    ) -> Arc<Image> {
         image(2048, 1024, move |x, y| {
             let lacet = ((f64::from(x) + 0.5) / 2048.0 - 0.5) * std::f64::consts::TAU;
             let tangage = (0.5 - (f64::from(y) + 0.5) / 1024.0) * std::f64::consts::PI;
@@ -1035,8 +1177,13 @@ mod tests {
             let portee = hauteur / -tangage.sin();
             let est = camera.est + portee * lacet.sin() * tangage.cos();
             let nord = camera.nord + portee * lacet.cos() * tangage.cos();
-            damier(est, nord)
+            couleur(est, nord)
         })
+    }
+
+    /// Damier de 1 m sur le sol.
+    fn panorama_du_damier(camera: PointLocal, hauteur: f64) -> Arc<Image> {
+        panorama_du_sol(camera, hauteur, damier)
     }
 
     fn damier(est: f64, nord: f64) -> [u8; 3] {
@@ -1092,6 +1239,660 @@ mod tests {
             }
         }
         assert!(comparees > 100, "{comparees} pixels comparés");
+    }
+
+    // --- Teinte des voisines (D3c) ---
+
+    /// Photos d'une scène d'essai : la photo affichée et ses voisines.
+    fn photos_de<'a>(scene: &'a Scene, voisines: &'a [PhotoDessus<'a>]) -> Photos<'a> {
+        Photos {
+            affichee: PhotoDessus::nouvelle(
+                scene.positions[0],
+                &scene.poses[0],
+                &scene.contours[0],
+            ),
+            voisines,
+            sol: scene.sol.as_ref(),
+        }
+    }
+
+    /// Pixels (x, y) à moins de 9 m de la photo affichée (opaques) dont la source ne change pas à 12 cm près, avec
+    /// cette source.
+    fn pixels_stables(photos: &Photos) -> Vec<(u32, u32, Source)> {
+        let mut stables = Vec::new();
+        for y in 0..HAUTEUR {
+            for x in 0..LARGEUR {
+                let centre = point_du_pixel(x, y);
+                if centre.est.hypot(centre.nord) > 9.0 {
+                    continue;
+                }
+                let source = photos.source(centre);
+                let stable = [(0.12, 0.0), (-0.12, 0.0), (0.0, 0.12), (0.0, -0.12)]
+                    .into_iter()
+                    .all(|(de, dn)| {
+                        photos.source(point(centre.est + de, centre.nord + dn)) == source
+                    });
+                if stable {
+                    stables.push((x, y, source));
+                }
+            }
+        }
+        stables
+    }
+
+    fn pixel(pixels: &[[u8; 4]], x: u32, y: u32) -> [u8; 4] {
+        pixels[(y * LARGEUR + x) as usize]
+    }
+
+    /// Écart, par canal (niveaux), de la couleur `avec` à la couleur `sans`.
+    fn ecart_de_couleur(avec: [u8; 4], sans: [u8; 4]) -> [f64; 3] {
+        [0, 1, 2].map(|c| f64::from(avec[c]) - f64::from(sans[c]))
+    }
+
+    /// Images unies : la photo affichée, la précédente, la suivante.
+    fn unies(couleurs: [[u8; 3]; 3]) -> (Arc<Image>, Vec<Arc<Image>>) {
+        (uni(couleurs[0]), vec![uni(couleurs[1]), uni(couleurs[2])])
+    }
+
+    /// Écart maximal, par canal, de la couleur des pixels d'une voisine (`rang` 0 ou 1) à `attendu`.
+    fn ecart_maximal(
+        pixels: &[[u8; 4]],
+        stables: &[(u32, u32, Source)],
+        rang: usize,
+        attendu: [u8; 3],
+    ) -> (u8, usize) {
+        let mut maximal = 0;
+        let mut comptes = 0;
+        for &(x, y, _) in stables
+            .iter()
+            .filter(|(_, _, source)| *source == Source::Voisine(rang))
+        {
+            let obtenu = pixel(pixels, x, y);
+            assert_eq!(obtenu[3], 255, "opaque à ({x}, {y})");
+            for canal in 0..3 {
+                maximal = maximal.max(obtenu[canal].abs_diff(attendu[canal]));
+            }
+            comptes += 1;
+        }
+        (maximal, comptes)
+    }
+
+    /// Tolérance des essais de teinte sur des couleurs unies (niveaux sur 255) : l'écart de teinte est un rapport de
+    /// sommes pondérées sur des grilles `Rgba16Float` (11 bits de mantisse, soit 0,05 % de la valeur, 0,12 niveau) et
+    /// la couleur finale est arrondie à l'octet (0,5 niveau) ; 1 niveau couvre les deux.
+    const TOLERANCE_UNIE: u8 = 1;
+
+    #[test]
+    fn une_voisine_plus_claire_prend_la_couleur_de_la_photo_affichee_sous_le_vehicule() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let scene = Scene::nouvelle(false, Contour::Ellipse, false);
+        let voisines = scene.voisines();
+        let photos = photos_de(&scene, &voisines);
+        let couleurs = [[100, 120, 140], [130, 150, 170], [140, 160, 150]];
+        let stables = pixels_stables(&photos);
+        let (sans, _) = rendre_scene(
+            &peripherique,
+            &photos,
+            unies(couleurs),
+            &cadre_d_essai(),
+            false,
+        );
+        let (avec, _) = rendre_scene(
+            &peripherique,
+            &photos,
+            unies(couleurs),
+            &cadre_d_essai(),
+            true,
+        );
+        for rang in 0..2 {
+            // Sans teinte : la couleur de la voisine ; avec : celle de la photo affichée
+            let (brut, comptes) = ecart_maximal(&sans, &stables, rang, couleurs[1 + rang]);
+            assert!(comptes > 20, "voisine {rang} : {comptes} pixels");
+            assert_eq!(brut, 0, "voisine {rang} sans teinte");
+            let (ecart, _) = ecart_maximal(&avec, &stables, rang, couleurs[0]);
+            assert!(
+                ecart <= TOLERANCE_UNIE,
+                "voisine {rang} : écart de {ecart} niveaux à la photo affichée"
+            );
+        }
+    }
+
+    #[test]
+    fn l_ecart_est_signe_par_canal_et_propre_a_chaque_voisine() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let scene = Scene::nouvelle(false, Contour::Ellipse, false);
+        let voisines = scene.voisines();
+        let photos = photos_de(&scene, &voisines);
+        // Précédente : plus claire en rouge, plus sombre en vert, égale en bleu ; suivante : l'inverse, et d'autres écarts
+        let couleurs = [[120, 100, 80], [150, 70, 80], [90, 140, 115]];
+        let stables = pixels_stables(&photos);
+        let (avec, _) = rendre_scene(
+            &peripherique,
+            &photos,
+            unies(couleurs),
+            &cadre_d_essai(),
+            true,
+        );
+        for rang in 0..2 {
+            let (ecart, comptes) = ecart_maximal(&avec, &stables, rang, couleurs[0]);
+            assert!(comptes > 20, "voisine {rang} : {comptes} pixels");
+            assert!(
+                ecart <= TOLERANCE_UNIE,
+                "voisine {rang} : écart de {ecart} niveaux à la photo affichée"
+            );
+        }
+    }
+
+    #[test]
+    fn la_photo_affichee_est_identique_pixel_pour_pixel_avec_et_sans_teinte() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let scene = Scene::nouvelle(true, Contour::Releve(&CLIO_5_BLANCHE), true);
+        let voisines = scene.voisines();
+        let photos = photos_de(&scene, &voisines);
+        let couleurs = [[120, 100, 80], [180, 70, 80], [60, 200, 115]];
+        let (sans, _) = rendre_scene(
+            &peripherique,
+            &photos,
+            unies(couleurs),
+            &cadre_d_essai(),
+            false,
+        );
+        let (avec, _) = rendre_scene(
+            &peripherique,
+            &photos,
+            unies(couleurs),
+            &cadre_d_essai(),
+            true,
+        );
+        let mut comptes = 0;
+        for (x, y, source) in pixels_stables(&photos) {
+            if source == Source::Affichee {
+                assert_eq!(pixel(&sans, x, y), pixel(&avec, x, y), "({x}, {y})");
+                comptes += 1;
+            }
+        }
+        assert!(comptes > 1000, "{comptes} pixels de la photo affichée");
+        assert_ne!(sans, avec, "les voisines sont bien corrigées");
+    }
+
+    /// Damier de 1 m aux couleurs moyennes, pour que l'écart ajouté ne sature pas.
+    fn damier_moyen(est: f64, nord: f64) -> [u8; 3] {
+        if (est.floor() + nord.floor()).rem_euclid(2.0) < 0.5 {
+            [150, 150, 60]
+        } else {
+            [60, 60, 150]
+        }
+    }
+
+    #[test]
+    fn le_detail_fin_de_la_voisine_est_garde_seule_la_moyenne_change() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let scene = Scene::nouvelle(false, Contour::Ellipse, false);
+        let voisines = scene.voisines();
+        let photos = photos_de(&scene, &voisines);
+        let images = (
+            uni([180, 150, 120]),
+            (1..3)
+                .map(|k| panorama_du_sol(scene.positions[k], 1.9, damier_moyen))
+                .collect(),
+        );
+        let (sans, _) = rendre_scene(
+            &peripherique,
+            &photos,
+            images.clone(),
+            &cadre_d_essai(),
+            false,
+        );
+        let (avec, _) = rendre_scene(&peripherique, &photos, images, &cadre_d_essai(), true);
+        // Écart ajouté (avec moins sans), par canal, sur les cases jaunes et sur les cases bleues, loin des bords de case
+        let mut ajoutes = [[0.0_f64; 3]; 2];
+        let mut comptes = [0_usize; 2];
+        for (x, y, source) in pixels_stables(&photos) {
+            let centre = point_du_pixel(x, y);
+            let loin_des_bords = |v: f64| (v - v.round()).abs() > 0.3;
+            if matches!(source, Source::Affichee)
+                || !loin_des_bords(centre.est)
+                || !loin_des_bords(centre.nord)
+            {
+                continue;
+            }
+            let jaune = usize::from(damier_moyen(centre.est, centre.nord)[0] > 100);
+            let ajoute = ecart_de_couleur(pixel(&avec, x, y), pixel(&sans, x, y));
+            for (somme, a) in ajoutes[jaune].iter_mut().zip(ajoute) {
+                *somme += a;
+            }
+            comptes[jaune] += 1;
+        }
+        assert!(comptes.iter().all(|&n| n > 100), "{comptes:?}");
+        let moyens = [0, 1].map(|c| ajoutes[c].map(|somme| somme / comptes[c] as f64));
+        // La même correction sur les deux couleurs de case : le contraste de la voisine est gardé (sans quoi l'écart
+        // entre cases serait effacé, jusqu'à 90 niveaux), à 3 niveaux près (écart lent : il varie un peu d'une case à l'autre)
+        for canal in 0..3 {
+            assert!(
+                (moyens[0][canal] - moyens[1][canal]).abs() < 3.0,
+                "canal {canal} : {moyens:?}"
+            );
+        }
+        // Et la moyenne a bien changé : la photo affichée (180, 150, 120) moins la moyenne du damier (105, 105, 105)
+        for (canal, attendu) in [75.0, 45.0, 15.0].into_iter().enumerate() {
+            let moyenne = (moyens[0][canal] + moyens[1][canal]) / 2.0;
+            assert!(
+                (moyenne - attendu).abs() < 12.0,
+                "canal {canal} : {moyenne} au lieu de {attendu}"
+            );
+        }
+    }
+
+    /// Valeur d'un flottant de 16 bits (IEEE 754 binary16).
+    fn demi_vers_f32(bits: u16) -> f32 {
+        let signe = if bits >> 15 == 1 { -1.0 } else { 1.0 };
+        let exposant = i32::from((bits >> 10) & 0x1f);
+        let mantisse = f32::from(bits & 0x3ff);
+        match exposant {
+            0 => signe * mantisse * 2.0_f32.powi(-24),
+            31 if mantisse == 0.0 => signe * f32::INFINITY,
+            31 => f32::NAN,
+            _ => signe * (1.0 + mantisse / 1024.0) * 2.0_f32.powi(exposant - 15),
+        }
+    }
+
+    /// Texels (largeur, hauteur, RGBA ligne par ligne depuis le haut) d'une grille `Rgba16Float` de la teinte.
+    fn lire_grille(
+        (device, queue): &(wgpu::Device, wgpu::Queue),
+        texture: &wgpu::Texture,
+    ) -> (u32, u32, Vec<[f32; 4]>) {
+        let (largeur, hauteur) = (texture.width(), texture.height());
+        let par_ligne = (8 * largeur).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let lecture = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("lecture de la grille"),
+            size: u64::from(par_ligne * hauteur),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encodeur =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encodeur.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &lecture,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(par_ligne),
+                    rows_per_image: Some(hauteur),
+                },
+            },
+            wgpu::Extent3d {
+                width: largeur,
+                height: hauteur,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encodeur.finish()]);
+        lecture
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |resultat| {
+                resultat.expect("lecture de la grille");
+            });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("fin de la lecture");
+        let octets = lecture
+            .slice(..)
+            .get_mapped_range()
+            .expect("grille lisible");
+        let mut texels = Vec::new();
+        for ligne in 0..hauteur as usize {
+            let debut = ligne * par_ligne as usize;
+            let ligne_d_octets = &octets[debut..debut + 8 * largeur as usize];
+            for texel in ligne_d_octets.as_chunks::<8>().0 {
+                texels.push(std::array::from_fn(|c| {
+                    demi_vers_f32(u16::from_le_bytes([texel[2 * c], texel[2 * c + 1]]))
+                }));
+            }
+        }
+        (largeur, hauteur, texels)
+    }
+
+    fn cadre_oblique(axe: f64) -> Cadre {
+        Cadre {
+            largeur_px: LARGEUR,
+            hauteur_px: HAUTEUR,
+            ..cadre(POSITION, axe, false, false)
+        }
+    }
+
+    #[test]
+    fn sans_voisine_la_teinte_permise_ne_change_rien() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let pose = pose(Some(RaisonSolPlat::Case), None);
+        let contour = Contour::Releve(&CLIO_5_BLANCHE);
+        let photos = Photos {
+            affichee: PhotoDessus::nouvelle(point(0.0, 0.0), &pose, &contour),
+            voisines: &[],
+            sol: None,
+        };
+        let bandes = || image(1024, 512, |x, _| BANDES[(x / 128) as usize]);
+        let (sans, _) = rendre_scene(
+            &peripherique,
+            &photos,
+            (bandes(), Vec::new()),
+            &cadre_d_essai(),
+            false,
+        );
+        let (avec, montage) = rendre_scene(
+            &peripherique,
+            &photos,
+            (bandes(), Vec::new()),
+            &cadre_d_essai(),
+            true,
+        );
+        assert_eq!(sans, avec);
+        let teinte = montage.rendu.teinte.as_ref().expect("teinte permise");
+        assert!(
+            teinte.texture_de_l_ecart(0).is_none(),
+            "aucune grille sans voisine"
+        );
+    }
+
+    #[test]
+    fn les_grilles_de_la_teinte_sont_liberees_sans_voisine() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let scene = Scene::nouvelle(false, Contour::Ellipse, false);
+        let voisines = scene.voisines();
+        let photos = photos_de(&scene, &voisines);
+        let (_, mut montage) = rendre_scene(
+            &peripherique,
+            &photos,
+            unies(COULEURS),
+            &cadre_d_essai(),
+            true,
+        );
+        let ecart = |montage: &Montage| {
+            montage
+                .rendu
+                .teinte
+                .as_ref()
+                .and_then(|teinte| teinte.texture_de_l_ecart(0))
+                .is_some()
+        };
+        assert!(ecart(&montage), "grilles créées avec des voisines");
+        montage.rendu.liberer_sauf(&[Cote::Precedente]);
+        assert!(ecart(&montage), "une voisine est encore tenue");
+        montage.rendu.liberer_sauf(&[]);
+        assert!(!ecart(&montage), "plus aucune voisine : grilles libérées");
+    }
+
+    #[test]
+    fn sans_recouvrement_aucune_correction_et_aucune_valeur_aberrante() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        // La voisine est à 31 m : ses 15 m de portée n'atteignent pas les 15 m de la vue autour de la photo affichée
+        let positions = [point(0.0, 0.0), point(0.0, -31.0)];
+        let poses = [pose(Some(RaisonSolPlat::Case), None); 2];
+        let contour = Contour::Ellipse;
+        let voisines = [PhotoDessus::nouvelle(positions[1], &poses[1], &contour)];
+        let photos = Photos {
+            affichee: PhotoDessus::nouvelle(positions[0], &poses[0], &contour),
+            voisines: &voisines,
+            sol: None,
+        };
+        let images = || (uni([100, 120, 140]), vec![uni([190, 150, 90])]);
+        let (sans, _) = rendre_scene(&peripherique, &photos, images(), &cadre_d_essai(), false);
+        let (avec, montage) =
+            rendre_scene(&peripherique, &photos, images(), &cadre_d_essai(), true);
+        assert_eq!(sans, avec);
+        let teinte = montage.rendu.teinte.as_ref().expect("teinte permise");
+        let ecart = teinte.texture_de_l_ecart(0).expect("grille de l'écart");
+        let (_, _, texels) = lire_grille(&peripherique, ecart);
+        assert!(
+            texels.iter().all(|t| *t == [0.0; 4]),
+            "écart nul partout, sans valeur aberrante"
+        );
+        let seule = teinte.texture_de_la_photo_seule(1).expect("photo seule");
+        let (_, _, texels) = lire_grille(&peripherique, seule);
+        assert!(
+            texels.iter().all(|t| *t == [0.0; 4]),
+            "la voisine ne voit rien du cadre"
+        );
+    }
+
+    #[test]
+    fn l_ecart_est_au_bon_endroit_sur_un_cadre_non_carre_a_axe_oblique() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let axe: f64 = 35.0;
+        let cadre = cadre_oblique(axe);
+        let scene = Scene::nouvelle(false, Contour::Ellipse, false);
+        let voisines = scene.voisines()[..1].to_vec();
+        let photos = photos_de(&scene, &voisines);
+        // Un halo plus clair de 60 niveaux sur le sol de la précédente seulement, à 6 m devant et 3 m à droite
+        let (sin, cos) = axe.to_radians().sin_cos();
+        let (le_long, en_travers) = (6.0, 3.0);
+        let halo = point(
+            le_long * sin + en_travers * cos,
+            le_long * cos - en_travers * sin,
+        );
+        let images = (
+            uni([100, 100, 100]),
+            vec![panorama_du_sol(
+                scene.positions[1],
+                1.9,
+                move |est, nord| {
+                    let carre = (est - halo.est).powi(2) + (nord - halo.nord).powi(2);
+                    let niveau = 100.0 + 60.0 * (-carre / (2.0 * 0.6 * 0.6)).exp();
+                    [niveau.round() as u8; 3]
+                },
+            )],
+        );
+        let (_, montage) = rendre_scene(&peripherique, &photos, images, &cadre, true);
+        let teinte = montage.rendu.teinte.as_ref().expect("teinte permise");
+        // La précédente seule, floutée de 1 m : couleur / présence, halo au-dessus de 100 niveaux. Aucun bord du cadre
+        // à moins de 4 écarts-types du halo : son centre de gravité est exact.
+        let seule = teinte.texture_de_la_photo_seule(1).expect("photo seule");
+        let (largeur, hauteur, texels) = lire_grille(&peripherique, seule);
+        // 256 cases dans la longueur (30 m), le nombre proportionnel en travers (16 m)
+        assert_eq!((largeur, hauteur), (137, 256));
+        let halo_seul = centre_de_gravite(&texels, largeur, |t| {
+            if t[3] > 0.05 {
+                f64::from(t[0] / t[3] - 100.0 / 255.0).max(0.0)
+            } else {
+                0.0
+            }
+        });
+        assert!(
+            (halo_seul.0 - le_long).abs() < 0.1 && (halo_seul.1 - en_travers).abs() < 0.1,
+            "halo seul à {halo_seul:?} au lieu de ({le_long}, {en_travers})"
+        );
+        // L'écart (flou de 3 m) : négatif, au même endroit ; le bord du cadre, à 5 m (1,7 écart-type), en retranche
+        // le bout de la gaussienne et le centre de gravité s'en écarte de 0,4 m au plus
+        let ecart = teinte.texture_de_l_ecart(0).expect("grille de l'écart");
+        let (_, _, texels) = lire_grille(&peripherique, ecart);
+        let halo_ecart = centre_de_gravite(&texels, largeur, |t| f64::from(-t[0]).max(0.0));
+        assert!(
+            (halo_ecart.0 - le_long).abs() < 0.4 && (halo_ecart.1 - en_travers).abs() < 0.5,
+            "écart à {halo_ecart:?} au lieu de ({le_long}, {en_travers})"
+        );
+        assert!(
+            texels.iter().all(|t| t[0] < 1e-3),
+            "la voisine est plus claire : aucun écart positif"
+        );
+    }
+
+    /// Centre de gravité (mètres le long de l'axe, mètres à droite de l'axe) des poids `poids(texel)` d'une grille qui
+    /// couvre le cadre de 30 × 16 m ; `largeur` cases par ligne.
+    fn centre_de_gravite(
+        texels: &[[f32; 4]],
+        largeur: u32,
+        poids: impl Fn(&[f32; 4]) -> f64,
+    ) -> (f64, f64) {
+        let hauteur = texels.len() as u32 / largeur;
+        let (mut total, mut long_somme, mut travers_somme) = (0.0, 0.0, 0.0);
+        for (k, texel) in texels.iter().enumerate() {
+            let (i, j) = (f64::from(k as u32 % largeur), f64::from(k as u32 / largeur));
+            let p = poids(texel);
+            total += p;
+            long_somme += p * (0.5 - (j + 0.5) / f64::from(hauteur)) * 30.0;
+            travers_somme += p * ((i + 0.5) / f64::from(largeur) - 0.5) * 16.0;
+        }
+        assert!(total > 0.0, "un halo est mesuré");
+        (long_somme / total, travers_somme / total)
+    }
+
+    /// Lecture bilinéaire (bords prolongés) d'une grille `Rgba16Float` en (`u`, `v`), de 0 à 1 sur le cadre, puis
+    /// couleur / poids comme `ecart_de_teinte` de `dessus.wgsl`.
+    fn ecart_lu(texels: &[[f32; 4]], largeur: u32, u: f64, v: f64) -> [f64; 3] {
+        let hauteur = texels.len() as u32 / largeur;
+        let (x, y) = (
+            (u * f64::from(largeur) - 0.5).clamp(0.0, f64::from(largeur - 1)),
+            (v * f64::from(hauteur) - 0.5).clamp(0.0, f64::from(hauteur - 1)),
+        );
+        let (i, j) = (x.floor() as u32, y.floor() as u32);
+        let (tx, ty) = (x - f64::from(i), y - f64::from(j));
+        let texel =
+            |i: u32, j: u32| texels[(j.min(hauteur - 1) * largeur + i.min(largeur - 1)) as usize];
+        let mut somme = [0.0_f64; 4];
+        for (di, dj, poids) in [
+            (0, 0, (1.0 - tx) * (1.0 - ty)),
+            (1, 0, tx * (1.0 - ty)),
+            (0, 1, (1.0 - tx) * ty),
+            (1, 1, tx * ty),
+        ] {
+            for (total, valeur) in somme.iter_mut().zip(texel(i + di, j + dj)) {
+                *total += poids * f64::from(valeur);
+            }
+        }
+        if somme[3] > 1e-3 {
+            [0, 1, 2].map(|c| somme[c] / somme[3])
+        } else {
+            [0.0; 3]
+        }
+    }
+
+    #[test]
+    fn la_correction_est_lue_a_la_place_du_pixel_dans_la_grille_basse() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let cadre = cadre_oblique(35.0);
+        let scene = Scene::nouvelle(false, Contour::Ellipse, false);
+        let voisines = scene.voisines()[..1].to_vec();
+        let photos = photos_de(&scene, &voisines);
+        // Sol de la précédente plus clair, d'une luminosité qui monte avec l'est et le nord : l'écart varie sur le cadre
+        let images = || {
+            (
+                uni([100, 100, 100]),
+                vec![panorama_du_sol(scene.positions[1], 1.9, |est, nord| {
+                    [(130.0 + 3.0 * est + 2.0 * nord).round() as u8; 3]
+                })],
+            )
+        };
+        let (sans, _) = rendre_scene(&peripherique, &photos, images(), &cadre, false);
+        let (avec, montage) = rendre_scene(&peripherique, &photos, images(), &cadre, true);
+        let teinte = montage.rendu.teinte.as_ref().expect("teinte permise");
+        let ecart = teinte.texture_de_l_ecart(0).expect("grille de l'écart");
+        let (largeur, _, texels) = lire_grille(&peripherique, ecart);
+        let (mut comparees, mut plus_grand) = (0, 0.0_f64);
+        for y in 0..HAUTEUR {
+            for x in 0..LARGEUR {
+                let (u, v) = (
+                    (f64::from(x) + 0.5) / f64::from(LARGEUR),
+                    (f64::from(y) + 0.5) / f64::from(HAUTEUR),
+                );
+                // Pixel du cadre : à (15 − 30 v) m devant, (16 u − 8) m à droite ; au sol (est, nord)
+                let (le_long, en_travers) = (15.0 - 30.0 * v, 16.0 * u - 8.0);
+                let (sin, cos) = 35.0_f64.to_radians().sin_cos();
+                let sol = point(
+                    le_long * sin + en_travers * cos,
+                    le_long * cos - en_travers * sin,
+                );
+                if sol.est.hypot(sol.nord) > 9.0 || photos.source(sol) != Source::Voisine(0) {
+                    continue;
+                }
+                let attendu = ecart_lu(&texels, largeur, u, v).map(|e| e * 255.0);
+                let ajoute = ecart_de_couleur(pixel(&avec, x, y), pixel(&sans, x, y));
+                for (obtenu, attendu) in ajoute.into_iter().zip(attendu) {
+                    plus_grand = plus_grand.max((obtenu - attendu).abs());
+                }
+                comparees += 1;
+            }
+        }
+        assert!(comparees > 300, "{comparees} pixels de la voisine");
+        assert!(
+            plus_grand < 2.0,
+            "écart ajouté et écart de la grille diffèrent de {plus_grand} niveaux"
+        );
+    }
+
+    /// Durée moyenne et plus courte d'un rendu (`REPETITIONS` rendus après `CHAUFFE`), en attendant la fin du travail de
+    /// la carte graphique après chacun. Sur une scène de relief à deux voisines, contour relevé, caméras penchées.
+    fn mesurer_le_rendu(
+        peripherique: &(wgpu::Device, wgpu::Queue),
+        cadre: &Cadre,
+        teinte: bool,
+    ) -> (f64, f64) {
+        const CHAUFFE: usize = 5;
+        const REPETITIONS: usize = 30;
+        let (device, queue) = peripherique;
+        let scene = Scene::nouvelle(true, Contour::Releve(&CLIO_5_BLANCHE), true);
+        let voisines = scene.voisines();
+        let photos = photos_de(&scene, &voisines);
+        let bandes = || image(2048, 1024, |x, _| BANDES[(x / 256) as usize]);
+        let mut montage = monter(peripherique, (bandes(), vec![bandes(), bandes()]), teinte);
+        let entrees = entrees_de(&photos, cadre, &montage);
+        let mut durees = Vec::new();
+        for k in 0..CHAUFFE + REPETITIONS {
+            let debut = std::time::Instant::now();
+            montage
+                .rendu
+                .rendre(device, queue, &montage.panorama, &entrees);
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("fin du rendu");
+            if k >= CHAUFFE {
+                durees.push(debut.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        let plus_courte = durees.iter().copied().fold(f64::INFINITY, f64::min);
+        (
+            durees.iter().sum::<f64>() / durees.len() as f64,
+            plus_courte,
+        )
+    }
+
+    /// `cargo test -p appli --release mesure_du_rendu -- --ignored --nocapture`, seul (aucune autre commande).
+    #[test]
+    #[ignore = "mesure : à lancer seule, en --release"]
+    fn mesure_du_rendu_avec_et_sans_teinte() {
+        let Some(peripherique) = peripherique_avec(wgpu::Limits::default()) else {
+            println!("aucun adaptateur graphique");
+            return;
+        };
+        for (nom, haute_resolution) in [("normale", false), ("haute résolution", true)] {
+            let cadre = cadre(POSITION, 0.0, false, haute_resolution);
+            for teinte in [false, true] {
+                let (moyenne, plus_courte) = mesurer_le_rendu(&peripherique, &cadre, teinte);
+                println!(
+                    "MESURE {nom} {}×{} px, teinte {} : moyenne {moyenne:.2} ms, plus courte {plus_courte:.2} ms",
+                    cadre.largeur_px,
+                    cadre.hauteur_px,
+                    if teinte { "oui" } else { "non" },
+                );
+            }
+        }
     }
 
     #[test]

@@ -54,7 +54,7 @@ impl UniformePanorama {
     }
 }
 
-fn entree_texture(
+pub fn entree_texture(
     binding: u32,
     dimension: wgpu::TextureViewDimension,
 ) -> wgpu::BindGroupLayoutEntry {
