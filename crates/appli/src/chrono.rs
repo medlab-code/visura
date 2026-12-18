@@ -17,7 +17,7 @@ const FENETRE: Duration = Duration::from_secs(2);
 const DELAI_VIDAGE: Duration = Duration::from_secs(1);
 /// Longueur au plus du chemin affiché à l'écran (le début est abrégé en « … »).
 const LONGUEUR_CHEMIN_AFFICHE: usize = 48;
-const EN_TETE_CSV: &str = "t_s;intervalle_ms;calcul_ms;carte_ms;cache_carte;photo;animation";
+const EN_TETE_CSV: &str = "t_s;intervalle_ms;calcul_ms;carte_ms;cache_carte;photo;animation;attente_sd_ms;attente_hd_ms;prechargee";
 
 /// Une image mesurée.
 struct Image {
@@ -39,12 +39,87 @@ pub struct FinImage {
     pub photo: u64,
     /// Vrai si la vue de la photo est en mouvement.
     pub animation: bool,
+    /// Vrai quand l'image SD de la photo affichée est montrée (ni en chargement, ni en erreur).
+    pub sd_affichee: bool,
+    /// Vrai tant que des tuiles HD visibles manquent à la photo affichée.
+    pub hd_en_cours: bool,
+}
+
+/// Événements d'ouverture de photo à écrire sur une image ; champs vides sinon.
+#[derive(Default, Debug, PartialEq)]
+struct Evenements {
+    attente_sd_ms: Option<f32>,
+    attente_hd_ms: Option<f32>,
+    /// 1 : déjà prête, 0 : en cours de chargement, 2 : à demander.
+    prechargee: Option<u8>,
+}
+
+/// Suivi d'une ouverture de photo : demande, puis première image avec la SD, puis avec toute la HD visible.
+/// Une nouvelle demande abandonne la précédente ; chaque mesure n'est rendue qu'une fois.
+#[derive(Default)]
+struct Suivi {
+    /// Instant de la demande, tant que la photo n'est pas ouverte.
+    demande: Option<Instant>,
+    ouverte: Option<Ouverture>,
+}
+
+struct Ouverture {
+    generation: u64,
+    depuis: Instant,
+    sd_ecrite: bool,
+    /// Vrai dès qu'on a vu des tuiles HD manquer après la SD : sans HD à attendre, rien n'est mesuré.
+    hd_vue_en_cours: bool,
+}
+
+impl Suivi {
+    fn demander(&mut self, maintenant: Instant) {
+        self.demande = Some(maintenant);
+        self.ouverte = None;
+    }
+
+    /// La photo demandée est ouverte sous le numéro `generation`.
+    fn ouvrir(&mut self, generation: u64) {
+        self.ouverte = self.demande.take().map(|depuis| Ouverture {
+            generation,
+            depuis,
+            sd_ecrite: false,
+            hd_vue_en_cours: false,
+        });
+    }
+
+    /// Mesures à écrire pour l'image `maintenant`, où la photo de numéro `generation` est affichée.
+    fn observer(&mut self, maintenant: Instant, generation: u64, fin: &FinImage) -> Evenements {
+        let mut evenements = Evenements::default();
+        let Some(ouverture) = self.ouverte.as_mut().filter(|o| o.generation == generation) else {
+            return evenements;
+        };
+        let attente_ms = || {
+            maintenant
+                .saturating_duration_since(ouverture.depuis)
+                .as_secs_f32()
+                * 1000.0
+        };
+        if !ouverture.sd_ecrite && fin.sd_affichee {
+            ouverture.sd_ecrite = true;
+            evenements.attente_sd_ms = Some(attente_ms());
+        }
+        if ouverture.sd_ecrite && fin.hd_en_cours {
+            ouverture.hd_vue_en_cours = true;
+        } else if ouverture.hd_vue_en_cours && !fin.hd_en_cours {
+            evenements.attente_hd_ms = Some(attente_ms());
+            self.ouverte = None;
+        }
+        evenements
+    }
 }
 
 pub struct Chrono {
     debut: Instant,
     mesures: VecDeque<Image>,
     enregistrement: Option<Enregistrement>,
+    suivi: Suivi,
+    /// Précharge (voir `demander_ouverture`) de la demande faite pendant l'image en cours, à écrire sur sa ligne.
+    prechargee: Option<u8>,
 }
 
 impl Default for Chrono {
@@ -54,6 +129,8 @@ impl Default for Chrono {
             debut: Instant::now(),
             mesures: VecDeque::new(),
             enregistrement: None,
+            suivi: Suivi::default(),
+            prechargee: None,
         }
     }
 }
@@ -90,17 +167,34 @@ impl Chrono {
         }
     }
 
+    /// Note, pendant l'image en cours, la demande d'ouverture d'une photo. `prechargee` : 0 déjà prête, 1 en cours de
+    /// chargement, 2 à demander.
+    pub fn demander_ouverture(&mut self, prechargee: u8) {
+        if let Some(image) = self.mesures.back() {
+            self.suivi.demander(image.instant);
+            self.prechargee = Some(prechargee);
+        }
+    }
+
+    /// La photo demandée est ouverte sous le numéro `generation`.
+    pub fn photo_ouverte(&mut self, generation: u64) {
+        self.suivi.ouvrir(generation);
+    }
+
     /// Complète la dernière image notée et l'enregistre.
     pub fn terminer(&mut self, fin: &FinImage) {
         let Some(image) = self.mesures.back_mut() else {
             return;
         };
         image.carte_s = fin.carte_s;
+        let mut evenements = self.suivi.observer(image.instant, fin.photo, fin);
+        evenements.prechargee = self.prechargee.take();
         if let Some(enregistrement) = &mut self.enregistrement {
             let ligne = ligne_csv(
                 image.instant.saturating_duration_since(self.debut),
                 image,
                 fin,
+                &evenements,
             );
             enregistrement.ecrire(&ligne, image.instant);
         }
@@ -196,7 +290,12 @@ impl Enregistrement {
 }
 
 /// Ligne CSV d'une image : voir [`EN_TETE_CSV`]. Point décimal ; champ vide quand la valeur est inconnue.
-fn ligne_csv(depuis_le_lancement: Duration, image: &Image, fin: &FinImage) -> String {
+fn ligne_csv(
+    depuis_le_lancement: Duration,
+    image: &Image,
+    fin: &FinImage,
+    evenements: &Evenements,
+) -> String {
     let nombre = |valeur: Option<f32>| valeur.map_or(String::new(), |v| format!("{v:.3}"));
     let drapeau = |vrai: bool| u8::from(vrai).to_string();
     [
@@ -207,6 +306,11 @@ fn ligne_csv(depuis_le_lancement: Duration, image: &Image, fin: &FinImage) -> St
         fin.cache_carte.map_or(String::new(), drapeau),
         fin.photo.to_string(),
         drapeau(fin.animation),
+        nombre(evenements.attente_sd_ms),
+        nombre(evenements.attente_hd_ms),
+        evenements
+            .prechargee
+            .map_or(String::new(), |p| p.to_string()),
     ]
     .join(";")
 }
@@ -291,6 +395,8 @@ mod tests {
             cache_carte: Some(true),
             photo: 7,
             animation: true,
+            sd_affichee: false,
+            hd_en_cours: false,
         }
     }
 
@@ -316,8 +422,18 @@ mod tests {
         chrono.ajouter(debut, Some(0.004));
         chrono.ajouter(debut + Duration::from_millis(20), None);
         let image = chrono.mesures.back().expect("image");
-        let ligne = ligne_csv(Duration::from_millis(1500), image, &fin(Some(0.0006)));
-        assert_eq!(ligne, "1.500;20.000;;0.600;1;7;1");
+        let evenements = Evenements {
+            attente_sd_ms: Some(120.0),
+            attente_hd_ms: None,
+            prechargee: Some(2),
+        };
+        let ligne = ligne_csv(
+            Duration::from_millis(1500),
+            image,
+            &fin(Some(0.0006)),
+            &evenements,
+        );
+        assert_eq!(ligne, "1.500;20.000;;0.600;1;7;1;120.000;;2");
         assert_eq!(ligne.split(';').count(), EN_TETE_CSV.split(';').count());
     }
 
@@ -331,10 +447,106 @@ mod tests {
             cache_carte: None,
             photo: 0,
             animation: false,
+            sd_affichee: false,
+            hd_en_cours: false,
         };
         assert_eq!(
-            ligne_csv(Duration::ZERO, image, &sans_carte),
-            "0.000;;2.000;;;0;0"
+            ligne_csv(Duration::ZERO, image, &sans_carte, &Evenements::default()),
+            "0.000;;2.000;;;0;0;;;"
+        );
+    }
+
+    fn etat(sd_affichee: bool, hd_en_cours: bool) -> FinImage {
+        FinImage {
+            sd_affichee,
+            hd_en_cours,
+            ..fin(None)
+        }
+    }
+
+    fn apres(debut: Instant, ms: u64) -> Instant {
+        debut + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn le_suivi_mesure_la_sd_puis_la_hd_une_seule_fois() {
+        let debut = Instant::now();
+        let mut suivi = Suivi::default();
+        suivi.demander(debut);
+        suivi.ouvrir(3);
+        let attente = suivi.observer(apres(debut, 10), 3, &etat(false, false));
+        assert_eq!(attente, Evenements::default());
+        let sd = suivi.observer(apres(debut, 100), 3, &etat(true, true));
+        assert_eq!(sd.attente_sd_ms, Some(100.0));
+        assert_eq!(sd.attente_hd_ms, None);
+        assert_eq!(
+            suivi.observer(apres(debut, 150), 3, &etat(true, true)),
+            Evenements::default()
+        );
+        let hd = suivi.observer(apres(debut, 400), 3, &etat(true, false));
+        assert_eq!(hd.attente_sd_ms, None);
+        assert_eq!(hd.attente_hd_ms, Some(400.0));
+        assert_eq!(
+            suivi.observer(apres(debut, 500), 3, &etat(true, false)),
+            Evenements::default()
+        );
+    }
+
+    #[test]
+    fn sans_hd_a_attendre_seule_la_sd_est_mesuree() {
+        let debut = Instant::now();
+        let mut suivi = Suivi::default();
+        suivi.demander(debut);
+        suivi.ouvrir(1);
+        let sd = suivi.observer(apres(debut, 50), 1, &etat(true, false));
+        assert_eq!(sd.attente_sd_ms, Some(50.0));
+        assert_eq!(
+            suivi.observer(apres(debut, 80), 1, &etat(true, false)),
+            Evenements::default()
+        );
+    }
+
+    #[test]
+    fn une_demande_remplacee_est_abandonnee() {
+        let debut = Instant::now();
+        let mut suivi = Suivi::default();
+        suivi.demander(debut);
+        suivi.demander(apres(debut, 30));
+        suivi.ouvrir(2);
+        let sd = suivi.observer(apres(debut, 100), 2, &etat(true, false));
+        assert_eq!(sd.attente_sd_ms, Some(70.0));
+        // Une demande en cours retire le suivi de la photo précédente.
+        suivi.demander(apres(debut, 200));
+        assert_eq!(
+            suivi.observer(apres(debut, 210), 2, &etat(true, true)),
+            Evenements::default()
+        );
+    }
+
+    #[test]
+    fn une_autre_photo_affichee_n_est_pas_mesuree() {
+        let debut = Instant::now();
+        let mut suivi = Suivi::default();
+        suivi.demander(debut);
+        suivi.ouvrir(5);
+        assert_eq!(
+            suivi.observer(apres(debut, 10), 4, &etat(true, true)),
+            Evenements::default()
+        );
+    }
+
+    #[test]
+    fn le_chrono_ecrit_la_precharge_sur_l_image_de_la_demande() {
+        let debut = Instant::now();
+        let mut chrono = Chrono::default();
+        chrono.ajouter(debut, None);
+        chrono.demander_ouverture(1);
+        chrono.photo_ouverte(7);
+        chrono.terminer(&etat(true, false));
+        assert_eq!(chrono.prechargee, None);
+        assert_eq!(
+            chrono.suivi.ouverte.as_ref().map(|o| o.sd_ecrite),
+            Some(true)
         );
     }
 

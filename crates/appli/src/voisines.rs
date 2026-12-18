@@ -78,20 +78,101 @@ pub enum Voisine {
     EnCours(ChargementPhoto),
 }
 
+/// Sens de la marche : celui de la dernière ouverture de la photo suivante ou précédente.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Sens {
+    #[default]
+    Avant,
+    Arriere,
+}
+
+impl Sens {
+    fn inverse(self) -> Self {
+        match self {
+            Self::Avant => Self::Arriere,
+            Self::Arriere => Self::Avant,
+        }
+    }
+}
+
+/// Identifiant de la voisine de `photo` dans le sens `sens`.
+fn voisine_dans_le_sens(photo: &Photo, sens: Sens) -> Option<&str> {
+    let voisine = match sens {
+        Sens::Avant => &photo.suivante,
+        Sens::Arriere => &photo.precedente,
+    };
+    voisine.as_ref().map(|voisine| voisine.id.as_str())
+}
+
+/// Photos à préparer, dans l'ordre : la voisine immédiate dans le sens, celle de l'autre côté, puis celle à deux pas
+/// dans le sens (voisine de `voisine_dans_le_sens`, si sa fiche est connue). Sans doublon ni la photo courante.
+pub fn photos_a_preparer(
+    courante: &Photo,
+    sens: Sens,
+    voisine_dans_le_sens_fiche: Option<&Photo>,
+) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let candidates = [
+        voisine_dans_le_sens(courante, sens),
+        voisine_dans_le_sens(courante, sens.inverse()),
+        voisine_dans_le_sens_fiche.and_then(|fiche| voisine_dans_le_sens(fiche, sens)),
+    ];
+    for id in candidates.into_iter().flatten() {
+        if id != courante.id && !ids.iter().any(|present| present == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    ids
+}
+
+/// État d'un chargement gardé : le résultat d'un chargement fini n'est pas perdu.
+enum Etat {
+    EnCours(ChargementPhoto),
+    Prete(Box<PhotoPrete>),
+    Echec,
+}
+
+impl Etat {
+    /// Relève le résultat d'un chargement fini.
+    fn relever(&mut self) {
+        let Self::EnCours(tache) = self else { return };
+        match tache.relever() {
+            Some(Ok(photo)) => *self = Self::Prete(Box::new(photo)),
+            Some(Err(_)) => *self = Self::Echec,
+            None if !tache.en_cours() => *self = Self::Echec,
+            None => {}
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Voisines {
-    chargements: Vec<(String, ChargementPhoto)>,
+    chargements: Vec<(String, Etat)>,
 }
 
 impl Voisines {
-    /// Prépare les photos `ids` et oublie les autres. `lancer` démarre le chargement d'une photo.
+    /// Prépare les photos `ids` (lancées dans cet ordre) et oublie les autres. `lancer` démarre le chargement d'une photo.
     pub fn preparer(&mut self, ids: &[&str], lancer: impl Fn(&str) -> ChargementPhoto) {
         self.chargements
             .retain(|(id, _)| ids.contains(&id.as_str()));
         for &id in ids {
             if !self.chargements.iter().any(|(present, _)| present == id) {
-                self.chargements.push((id.to_owned(), lancer(id)));
+                self.chargements
+                    .push((id.to_owned(), Etat::EnCours(lancer(id))));
             }
+        }
+    }
+
+    /// Fiche de la voisine `id` si elle est prête, sans la retirer.
+    pub fn fiche(&mut self, id: &str) -> Option<&Photo> {
+        let (_, etat) = self
+            .chargements
+            .iter_mut()
+            .find(|(present, _)| present == id)?;
+        etat.relever();
+        match etat {
+            Etat::Prete(photo) => Some(&photo.fiche),
+            _ => None,
         }
     }
 
@@ -101,10 +182,12 @@ impl Voisines {
             .chargements
             .iter()
             .position(|(present, _)| present == id)?;
-        let (_, mut tache) = self.chargements.swap_remove(rang);
-        match tache.relever() {
-            Some(resultat) => resultat.ok().map(|photo| Voisine::Prete(Box::new(photo))),
-            None => tache.en_cours().then_some(Voisine::EnCours(tache)),
+        let (_, mut etat) = self.chargements.swap_remove(rang);
+        etat.relever();
+        match etat {
+            Etat::Prete(photo) => Some(Voisine::Prete(photo)),
+            Etat::EnCours(tache) => Some(Voisine::EnCours(tache)),
+            Etat::Echec => None,
         }
     }
 }
@@ -164,6 +247,77 @@ mod tests {
         connues.retenir(vec![fiche(FICHES_MAX)]);
         assert!(connues.trouver("0").is_none(), "vidée");
         assert!(connues.trouver(&FICHES_MAX.to_string()).is_some());
+    }
+
+    fn fiche_liee(id: &str, precedente: Option<&str>, suivante: Option<&str>) -> Photo {
+        let voisine = |id: &str| {
+            Some(services::panoramax::Voisine {
+                id: id.to_owned(),
+                position: geo::geodesie::LonLat {
+                    lon: 5.0,
+                    lat: 47.0,
+                },
+            })
+        };
+        Photo {
+            id: id.to_owned(),
+            precedente: precedente.and_then(voisine),
+            suivante: suivante.and_then(voisine),
+            ..fiche_a_360(None)
+        }
+    }
+
+    #[test]
+    fn en_marche_avant_la_photo_a_deux_pas_vient_apres_la_suivante() {
+        let courante = fiche_liee("c", Some("p"), Some("s"));
+        let suivante = fiche_liee("s", Some("c"), Some("ss"));
+        assert_eq!(
+            photos_a_preparer(&courante, Sens::Avant, Some(&suivante)),
+            ["s", "p", "ss"]
+        );
+    }
+
+    #[test]
+    fn en_marche_arriere_la_photo_a_deux_pas_vient_avant_la_precedente() {
+        let courante = fiche_liee("c", Some("p"), Some("s"));
+        let precedente = fiche_liee("p", Some("pp"), Some("c"));
+        assert_eq!(
+            photos_a_preparer(&courante, Sens::Arriere, Some(&precedente)),
+            ["p", "s", "pp"]
+        );
+    }
+
+    #[test]
+    fn sans_fiche_de_la_voisine_pas_de_photo_a_deux_pas() {
+        let courante = fiche_liee("c", Some("p"), Some("s"));
+        assert_eq!(photos_a_preparer(&courante, Sens::Avant, None), ["s", "p"]);
+    }
+
+    #[test]
+    fn en_fin_de_sequence_il_ne_reste_que_ce_qui_existe() {
+        let courante = fiche_liee("c", Some("p"), Some("s"));
+        let derniere = fiche_liee("s", Some("c"), None);
+        assert_eq!(
+            photos_a_preparer(&courante, Sens::Avant, Some(&derniere)),
+            ["s", "p"]
+        );
+        let seule = fiche_liee("c", None, None);
+        assert!(photos_a_preparer(&seule, Sens::Avant, None).is_empty());
+    }
+
+    #[test]
+    fn la_fiche_d_une_voisine_prete_se_lit_sans_la_retirer() {
+        let mut voisines = Voisines::default();
+        voisines.preparer(&["a"], |_| {
+            tache(Ok(PhotoPrete {
+                fiche: fiche_liee("a", None, Some("b")),
+                sd: None,
+            }))
+        });
+        assert_eq!(voisines.fiche("a").map(|f| f.id.as_str()), Some("a"));
+        assert_eq!(voisines.fiche("a").map(|f| f.id.as_str()), Some("a"));
+        assert!(matches!(voisines.prendre("a"), Some(Voisine::Prete(_))));
+        assert!(voisines.fiche("a").is_none());
     }
 
     #[test]

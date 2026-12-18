@@ -58,7 +58,9 @@ use telechargement::Telechargeur;
 use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
 use vignettes::Vignettes;
 use visionneuse::{ActionVisionneuse, Interrupteurs, Outils};
-use voisines::{ChargementPhoto, FichesConnues, PhotoPrete, Voisine, Voisines};
+use voisines::{
+    ChargementPhoto, FichesConnues, PhotoPrete, Sens, Voisine, Voisines, photos_a_preparer,
+};
 
 /// Identité de Visura pour les services web : dossier du cache disque et agent HTTP.
 const APPLICATION: Application = Application {
@@ -127,6 +129,8 @@ struct Visura {
     ouverture: Option<ChargementPhoto>,
     /// Photos précédente et suivante, préparées à l'avance.
     voisines: Voisines,
+    /// Sens de la marche : celui de la dernière ouverture de la photo suivante ou précédente.
+    sens: Sens,
     /// Photos alentour de la photo ouverte (numéro d'ouverture, résultat), pour la navigation au sol.
     recherche_alentours: Option<RechercheAlentours>,
     /// Numéro de la dernière ouverture dont les alentours ont été cherchés : une recherche par photo ouverte.
@@ -180,6 +184,7 @@ impl Visura {
             recherche: None,
             ouverture: None,
             voisines: Voisines::default(),
+            sens: Sens::default(),
             recherche_alentours: None,
             alentours_cherches: 0,
             alentours_affichee: None,
@@ -203,6 +208,9 @@ impl Visura {
         }));
         // La dernière demande l'emporte : le résultat de l'autre est ignoré.
         self.ouverture = None;
+        if let Some(chrono) = &mut self.chrono {
+            chrono.demander_ouverture(PRECHARGEE_A_DEMANDER);
+        }
         self.message = None;
     }
 
@@ -211,7 +219,15 @@ impl Visura {
         self.recherche = None;
         self.ouverture = None;
         self.message = None;
-        match self.voisines.prendre(id) {
+        let voisine = self.voisines.prendre(id);
+        if let Some(chrono) = &mut self.chrono {
+            chrono.demander_ouverture(match voisine {
+                Some(Voisine::Prete(_)) => 1,
+                Some(Voisine::EnCours(_)) => 0,
+                None => PRECHARGEE_A_DEMANDER,
+            });
+        }
+        match voisine {
             Some(Voisine::Prete(photo)) => self.ouvrir_photo(*photo),
             Some(Voisine::EnCours(chargement)) => self.ouverture = Some(chargement),
             None => {
@@ -221,19 +237,45 @@ impl Visura {
         }
     }
 
-    /// Prépare les photos voisines une fois que la photo courante est affichée.
-    fn preparer_voisines(&mut self, contexte: &Context) {
-        if let Some(photo) = self.photo.as_ref().filter(|photo| !photo.en_chargement()) {
-            let ids: Vec<&str> = [&photo.fiche.suivante, &photo.fiche.precedente]
-                .into_iter()
-                .flatten()
-                .map(|voisine| voisine.id.as_str())
-                .collect();
-            self.voisines.preparer(&ids, |id| {
-                let connue = self.fiches_connues.trouver(id);
-                voisines::charger(contexte, &self.client, id, connue)
-            });
+    /// Retient le sens de la marche quand `id` est la suivante ou la précédente de la photo affichée.
+    fn noter_sens(&mut self, id: &str) {
+        let Some(photo) = &self.photo else { return };
+        let est = |voisine: &Option<services::panoramax::Voisine>| {
+            voisine.as_ref().is_some_and(|voisine| voisine.id == id)
+        };
+        if est(&photo.fiche.suivante) {
+            self.sens = Sens::Avant;
+        } else if est(&photo.fiche.precedente) {
+            self.sens = Sens::Arriere;
         }
+    }
+
+    /// Prépare les photos voisines, et celle à deux pas dans le sens de la marche, une fois la photo courante affichée.
+    fn preparer_voisines(&mut self, contexte: &Context) {
+        let Some(courante) = self
+            .photo
+            .as_ref()
+            .filter(|photo| !photo.en_chargement())
+            .map(|photo| photo.fiche.clone())
+        else {
+            return;
+        };
+        let immediate = match self.sens {
+            Sens::Avant => &courante.suivante,
+            Sens::Arriere => &courante.precedente,
+        };
+        let fiche_immediate = immediate.as_ref().and_then(|voisine| {
+            self.voisines
+                .fiche(&voisine.id)
+                .cloned()
+                .or_else(|| self.fiches_connues.trouver(&voisine.id))
+        });
+        let ids = photos_a_preparer(&courante, self.sens, fiche_immediate.as_ref());
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        self.voisines.preparer(&ids, |id| {
+            let connue = self.fiches_connues.trouver(id);
+            voisines::charger(contexte, &self.client, id, connue)
+        });
     }
 
     /// Cherche une fois, quand la photo ouverte est affichée depuis `DELAI_ALENTOURS`, les photos proches (même
@@ -358,6 +400,9 @@ impl Visura {
         }
         self.photo = Some(photo);
         self.message = None;
+        if let Some(chrono) = &mut self.chrono {
+            chrono.photo_ouverte(self.generation);
+        }
     }
 
     fn lancer_vidage_cache(&mut self, contexte: &Context) {
@@ -529,6 +574,9 @@ impl Visura {
     }
 }
 
+/// Valeur de la colonne `prechargee` du chronomètre quand la photo n'était pas dans les voisines préparées.
+const PRECHARGEE_A_DEMANDER: u8 = 2;
+
 impl eframe::App for Visura {
     fn ui(&mut self, ui: &mut Ui, cadre: &mut eframe::Frame) {
         let contexte = ui.ctx().clone();
@@ -616,7 +664,10 @@ impl eframe::App for Visura {
             self.chercher_photo(&contexte, position, rayon_m);
         }
         match action_photo {
-            Some(ActionVisionneuse::Aller(id)) => self.ouvrir_par_id(&contexte, &id),
+            Some(ActionVisionneuse::Aller(id)) => {
+                self.noter_sens(&id);
+                self.ouvrir_par_id(&contexte, &id);
+            }
             Some(ActionVisionneuse::PleinEcran) => {
                 self.plein_ecran = !self.plein_ecran;
                 contexte.send_viewport_cmd(ViewportCommand::Fullscreen(self.plein_ecran));
@@ -634,6 +685,11 @@ impl eframe::App for Visura {
                 cache_carte: mesure_carte.map(|(_, reutilisees)| reutilisees),
                 photo: self.photo.as_ref().map_or(0, PhotoOuverte::generation),
                 animation: self.mouvement.en_cours(),
+                sd_affichee: self
+                    .photo
+                    .as_ref()
+                    .is_some_and(|p| !p.en_chargement() && p.erreur.is_none()),
+                hd_en_cours: self.photo.as_ref().is_some_and(PhotoOuverte::hd_en_cours),
             });
             afficher_chrono(&contexte, &chrono.texte());
         }
