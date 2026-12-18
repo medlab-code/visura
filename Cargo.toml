@@ -14,3 +14,7 @@ publish = false
 [profile.release]
 lto = "thin"
 strip = "symbols"
+
+# Débogage : seulement les numéros de ligne (messages de panique), pour un dossier `target/` bien plus petit.
+[profile.dev]
+debug = "line-tables-only"
