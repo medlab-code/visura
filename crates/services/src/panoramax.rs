@@ -400,7 +400,7 @@ pub fn mois_annee(iso: &str) -> String {
 }
 
 /// Distance approchée, en mètres, entre deux points proches.
-fn distance_m(a: LonLat, b: LonLat) -> f64 {
+pub fn distance_m(a: LonLat, b: LonLat) -> f64 {
     let dx = (b.lon - a.lon) * a.lat.to_radians().cos();
     let dy = b.lat - a.lat;
     dx.hypot(dy) * METRES_PAR_DEGRE

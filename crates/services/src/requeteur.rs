@@ -557,15 +557,40 @@ fn point_a_abscisse_l93(ligne: &[Point2], s_cible: f64) -> Point2 {
     *ligne.last().expect("ligne non vide")
 }
 
-/// Calcule le point à `decalage_m` mètres du PR le long de `ligne` (dans le sens des PR croissants).
-fn point_avec_decalage_sur_ligne(
+/// Cap (degrés depuis le nord, dans [0 ; 360[) de la tangente de `ligne` à l'abscisse curviligne `s`,
+/// pris dans le sens du tracé, ou dans le sens inverse si `inverse`. `None` si la ligne est dégénérée.
+fn cap_a_abscisse_l93(ligne: &[Point2], s: f64, inverse: bool) -> Option<f64> {
+    let mut cumulee = 0.0;
+    let mut segment_retenu = None;
+    for seg in ligne.windows(2) {
+        let len = distance_l93(seg[0], seg[1]);
+        if len > 1e-9 {
+            segment_retenu = Some((seg[0], seg[1]));
+            if cumulee + len >= s {
+                break;
+            }
+        }
+        cumulee += len;
+    }
+    let (a, b) = segment_retenu?;
+    let (dx, dy) = if inverse {
+        (a.x - b.x, a.y - b.y)
+    } else {
+        (b.x - a.x, b.y - a.y)
+    };
+    Some(dx.atan2(dy).to_degrees().rem_euclid(360.0))
+}
+
+/// Point à `decalage_m` mètres du PR le long de `ligne` (dans le sens des PR croissants), avec le cap
+/// de la route en ce point orienté vers les PR croissants.
+fn point_et_cap_sur_ligne(
     ligne: &[LonLat],
     pr_pos: LonLat,
     sens_pr_croissants_inverse: bool,
     decalage_m: f64,
-) -> LonLat {
+) -> (LonLat, Option<f64>) {
     if ligne.len() < 2 {
-        return pr_pos;
+        return (pr_pos, None);
     }
     let ligne_l93: Vec<Point2> = ligne.iter().copied().map(wgs84_vers_lambert93).collect();
     let pr_l93 = wgs84_vers_lambert93(pr_pos);
@@ -576,16 +601,30 @@ fn point_avec_decalage_sur_ligne(
         decalage_m
     };
     let s_cible = (s_pr + delta).clamp(0.0, longueur);
-    lambert93_vers_wgs84(point_a_abscisse_l93(&ligne_l93, s_cible))
+    let position = lambert93_vers_wgs84(point_a_abscisse_l93(&ligne_l93, s_cible));
+    let cap = cap_a_abscisse_l93(&ligne_l93, s_cible, sens_pr_croissants_inverse);
+    (position, cap)
 }
 
-/// Localise le point à `decalage_m` mètres après (ou avant si négatif) le PR le long de sa section.
-pub fn localiser_pr(client: &ClientWeb, pr: &PrRoute, decalage_m: f64) -> Result<LonLat, String> {
-    if decalage_m.abs() < 0.5 {
-        return Ok(pr.position);
-    }
+/// Calcule le point à `decalage_m` mètres du PR le long de `ligne` (dans le sens des PR croissants).
+#[cfg(test)]
+fn point_avec_decalage_sur_ligne(
+    ligne: &[LonLat],
+    pr_pos: LonLat,
+    sens_pr_croissants_inverse: bool,
+    decalage_m: f64,
+) -> LonLat {
+    point_et_cap_sur_ligne(ligne, pr_pos, sens_pr_croissants_inverse, decalage_m).0
+}
+
+/// Tracé de la section d'un PR, et `true` si ce tracé est orienté vers les PR décroissants.
+///
+/// Le tracé de la section n'a pas d'orientation garantie : on la déduit de l'ordre des PR de la
+/// section projetés sur le tracé (abscisse du PR croissante = abscisse curviligne croissante ou non).
+/// `None` si la section est inconnue ou sans tracé.
+fn tracer_section(client: &ClientWeb, pr: &PrRoute) -> Result<Option<(Vec<LonLat>, bool)>, String> {
     let Some(section_id) = pr.section.as_deref() else {
-        return Ok(pr.position);
+        return Ok(None);
     };
 
     let filtre_sec = format!("identifiant_de_section='{}'", echapper_cql(section_id));
@@ -599,7 +638,7 @@ pub fn localiser_pr(client: &ClientWeb, pr: &PrRoute, decalage_m: f64) -> Result
         .and_then(|f| f.geometry)
         .and_then(|g| extraire_polyligne(&g))
     else {
-        return Ok(pr.position);
+        return Ok(None);
     };
 
     let json_prs = requete_wfs_geojson(client, COUCHE_PR, &filtre_sec, None, 500, None)?;
@@ -615,13 +654,59 @@ pub fn localiser_pr(client: &ClientWeb, pr: &PrRoute, decalage_m: f64) -> Result
         .collect();
     avec_s.sort_by(|a, b| a.0.total_cmp(&b.0));
     let inverse = avec_s.len() >= 2 && avec_s.last().expect("len >= 2").1 < avec_s[0].1;
+    Ok(Some((ligne, inverse)))
+}
 
-    Ok(point_avec_decalage_sur_ligne(
-        &ligne,
-        pr.position,
-        inverse,
-        decalage_m,
-    ))
+/// Localise le point à `decalage_m` mètres après (ou avant si négatif) le PR le long de sa section.
+pub fn localiser_pr(client: &ClientWeb, pr: &PrRoute, decalage_m: f64) -> Result<LonLat, String> {
+    if decalage_m.abs() < 0.5 {
+        return Ok(pr.position);
+    }
+    Ok(match tracer_section(client, pr)? {
+        Some((ligne, inverse)) => {
+            point_et_cap_sur_ligne(&ligne, pr.position, inverse, decalage_m).0
+        }
+        None => pr.position,
+    })
+}
+
+/// Point localisé par route, PR et distance, avec le sens de la route.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PointPr {
+    pub position: LonLat,
+    /// Cap de la route au point (degrés depuis le nord), orienté vers les PR croissants ;
+    /// `None` si on ne peut pas le déterminer.
+    pub cap_pr_croissants_deg: Option<f64>,
+}
+
+/// Comme `localiser_pr` (même position), avec le cap de la route au point vers les PR croissants.
+pub fn localiser_pr_oriente(
+    client: &ClientWeb,
+    pr: &PrRoute,
+    decalage_m: f64,
+) -> Result<PointPr, String> {
+    Ok(match tracer_section(client, pr)? {
+        Some((ligne, inverse)) => {
+            let decalage = if decalage_m.abs() < 0.5 {
+                0.0
+            } else {
+                decalage_m
+            };
+            let (position, cap) = point_et_cap_sur_ligne(&ligne, pr.position, inverse, decalage);
+            PointPr {
+                position: if decalage == 0.0 {
+                    pr.position
+                } else {
+                    position
+                },
+                cap_pr_croissants_deg: cap,
+            }
+        }
+        None => PointPr {
+            position: pr.position,
+            cap_pr_croissants_deg: None,
+        },
+    })
 }
 
 #[cfg(test)]
@@ -735,5 +820,27 @@ mod tests {
         let inverse = point_avec_decalage_sur_ligne(&[p0, p1], pr, true, 200.0);
         let inverse_l93 = wgs84_vers_lambert93(inverse);
         assert!((inverse_l93.x - 850_200.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn cap_au_point_et_orientation_inversee() {
+        // Tracé orienté vers l'est puis vers le nord (coude à x = 850 500).
+        let l93 = |x: f64, y: f64| lambert93_vers_wgs84(Point2 { x, y });
+        let ligne = [
+            l93(850_000.0, 6_690_000.0),
+            l93(850_500.0, 6_690_000.0),
+            l93(850_500.0, 6_690_500.0),
+        ];
+        let pr = ligne[0];
+        let (_, cap) = point_et_cap_sur_ligne(&ligne, pr, false, 200.0);
+        assert!((cap.unwrap() - 90.0).abs() < 1e-6);
+        let (_, cap) = point_et_cap_sur_ligne(&ligne, pr, false, 700.0);
+        assert!(cap.unwrap().abs() < 1e-6);
+        // PR croissants dans le sens inverse du tracé : PR au bout, on remonte vers l'ouest.
+        let pr_fin = ligne[1];
+        let (_, cap) = point_et_cap_sur_ligne(&ligne, pr_fin, true, 200.0);
+        assert!((cap.unwrap() - 270.0).abs() < 1e-6);
+        // Tracé dégénéré : pas de cap.
+        assert_eq!(point_et_cap_sur_ligne(&ligne[..1], pr, false, 10.0).1, None);
     }
 }

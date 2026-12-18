@@ -3,12 +3,12 @@
 SPDX-FileCopyrightText: 2026 Cédric COCHART
 SPDX-License-Identifier: GPL-2.0-or-later
 -->
-<!-- Icône simplifiée pour 32 pixels et moins : douze graduations, droite de mesure continue, traits larges de 32 unités
+<!-- Icône simplifiée pour 32 pixels et moins : dix tirets sur la couronne, droite de mesure continue, traits larges de 32 unités
      (deux pixels entiers à 16 pixels). -->
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
 <defs><linearGradient id="vitesse" gradientUnits="userSpaceOnUse" x1="30" y1="0" x2="226" y2="0"><stop offset="0" stop-color="#2a9d8f"/><stop offset="0.5" stop-color="#e9c46a"/><stop offset="1" stop-color="#e63946"/></linearGradient></defs>
 <circle cx="128" cy="128" r="86" fill="none" stroke="url(#vitesse)" stroke-width="36"/>
-<g stroke="#ffffff" stroke-width="9"><line x1="230.0" y1="128.0" x2="206.0" y2="128.0"/><line x1="216.3" y1="77.0" x2="195.5" y2="89.0"/><line x1="179.0" y1="39.7" x2="167.0" y2="60.5"/><line x1="77.0" y1="39.7" x2="89.0" y2="60.5"/><line x1="39.7" y1="77.0" x2="60.5" y2="89.0"/><line x1="26.0" y1="128.0" x2="50.0" y2="128.0"/><line x1="39.7" y1="179.0" x2="60.5" y2="167.0"/><line x1="77.0" y1="216.3" x2="89.0" y2="195.5"/><line x1="179.0" y1="216.3" x2="167.0" y2="195.5"/><line x1="216.3" y1="179.0" x2="195.5" y2="167.0"/></g>
+<circle cx="128" cy="128" r="86" fill="none" stroke="#ffffff" stroke-width="9" stroke-dasharray="30 24.035" stroke-dashoffset="15.0"/>
 <path d="M 88 128 H 168" fill="none" stroke="#1e2a3a" stroke-width="52" stroke-linecap="round"/><path d="M 88 128 H 168" fill="none" stroke="#ffffff" stroke-width="32" stroke-linecap="round"/>
 <path d="M 128 0 V 96 M 128 160 V 256" fill="none" stroke="#ff2d55" stroke-width="32"/>
 </svg>

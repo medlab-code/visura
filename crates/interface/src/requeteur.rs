@@ -15,8 +15,8 @@ use eframe::egui::{
 use geo::geodesie::LonLat;
 use services::ClientWeb;
 use services::requeteur::{
-    PrRoute, SuggestionLieu, contour_commune, localiser_pr, normaliser_route, prs_de_route,
-    rechercher_lieux, routes_cote_dor,
+    PointPr, PrRoute, SuggestionLieu, contour_commune, localiser_pr_oriente, normaliser_route,
+    prs_de_route, rechercher_lieux, routes_cote_dor,
 };
 
 use crate::theme;
@@ -73,7 +73,9 @@ pub struct RequeteurGeo {
     prs_ouvertes: bool,
 
     champ_distance: String,
-    rx_loc: Option<mpsc::Receiver<Result<LonLat, String>>>,
+    rx_loc: Option<mpsc::Receiver<Result<PointPr, String>>>,
+    /// Dernier point localisé, gardé jusqu'à ce que `prendre_point_pr` le rende.
+    point_pr: Option<PointPr>,
     message_erreur: Option<String>,
 }
 
@@ -114,6 +116,7 @@ impl RequeteurGeo {
             prs_ouvertes: false,
             champ_distance: "0".to_owned(),
             rx_loc: None,
+            point_pr: None,
             message_erreur: None,
         }
     }
@@ -184,7 +187,7 @@ impl RequeteurGeo {
             match res {
                 Ok(liste) => {
                     self.routes_21 = Some(liste);
-                    self.appliquer_correspondance_exacte_route();
+                    self.appliquer_correspondance_exacte_route(ctx);
                     self.message_erreur = None;
                 }
                 Err(e) => self.message_erreur = Some(e),
@@ -211,18 +214,24 @@ impl RequeteurGeo {
         {
             self.rx_loc = None;
             match res {
-                Ok(position) => {
+                Ok(point) => {
                     actions.push(ActionRequeteur::Centrer {
-                        position,
+                        position: point.position,
                         zoom: 17.0,
                         marquer: true,
                         effacer_contour: true,
                     });
+                    self.point_pr = Some(point);
                     self.message_erreur = None;
                 }
                 Err(e) => self.message_erreur = Some(e),
             }
         }
+    }
+
+    /// Rend une fois le point localisé par route, PR et distance (avec le sens des PR croissants).
+    pub fn prendre_point_pr(&mut self) -> Option<PointPr> {
+        self.point_pr.take()
     }
 
     fn assurer_routes_chargees(&mut self, ctx: &Context) {
@@ -242,6 +251,12 @@ impl RequeteurGeo {
     fn selectionner_route(&mut self, ctx: &Context, route: String) {
         self.champ_route = route.clone();
         self.routes_ouvertes = false;
+        self.choisir_route(ctx, route);
+    }
+
+    /// Choisit la route et charge ses PR, sans toucher au texte du champ : pendant la frappe, le réécrire (« 1 » en
+    /// « D1 ») laisserait le curseur avant le chiffre tapé.
+    fn choisir_route(&mut self, ctx: &Context, route: String) {
         if self.route_choisie.as_deref() == Some(route.as_str()) {
             return;
         }
@@ -261,15 +276,15 @@ impl RequeteurGeo {
         });
     }
 
-    fn appliquer_correspondance_exacte_route(&mut self) {
+    /// Saisie tapée avant l'arrivée de la liste des routes : la route est choisie si elle existe, sans réécrire le
+    /// champ (la forme normalisée y est mise à la sortie du champ).
+    fn appliquer_correspondance_exacte_route(&mut self, ctx: &Context) {
         let norm = normaliser_route(&self.champ_route);
         if norm.is_empty() {
             return;
         }
-        if let Some(routes) = &self.routes_21
-            && routes.iter().any(|r| r == &norm)
-        {
-            self.champ_route = norm;
+        if self.routes_21.as_ref().is_some_and(|l| l.contains(&norm)) {
+            self.choisir_route(ctx, norm);
         }
     }
 
@@ -333,10 +348,11 @@ impl RequeteurGeo {
         let decalage_m = self.champ_distance.trim().parse::<f64>().unwrap_or(0.0);
         let (tx, rx) = mpsc::channel();
         self.rx_loc = Some(rx);
+        self.point_pr = None;
         let ctx_bg = ctx.clone();
         let client = Arc::clone(&self.client);
         std::thread::spawn(move || {
-            let _ = tx.send(localiser_pr(&client, &pr, decalage_m));
+            let _ = tx.send(localiser_pr_oriente(&client, &pr, decalage_m));
             ctx_bg.request_repaint();
         });
     }
@@ -442,7 +458,7 @@ impl RequeteurGeo {
                 self.routes_ouvertes = true;
                 let norm = normaliser_route(&self.champ_route);
                 if self.routes_21.as_ref().is_some_and(|l| l.contains(&norm)) {
-                    self.selectionner_route(ui.ctx(), norm);
+                    self.choisir_route(ui.ctx(), norm);
                 } else if self.route_choisie.as_deref() != Some(norm.as_str()) {
                     self.route_choisie = None;
                     self.prs_route.clear();

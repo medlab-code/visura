@@ -25,6 +25,7 @@ mod mouvement;
 mod navigation_sol;
 mod panneau_hauteur;
 mod photo;
+mod point_pr;
 mod preparation;
 mod rendu_photo;
 mod table_couches;
@@ -50,6 +51,7 @@ use services::cache::dossier_cache;
 use services::panoramax::{
     Photo, photo_la_plus_proche_du_compte, photos_autour_du_compte, photos_suivantes_de_la_sequence,
 };
+use services::requeteur::PointPr;
 use services::{Application, ClientWeb};
 
 use carte::{ActionCarte, Carte, Fond, Marqueur};
@@ -58,6 +60,7 @@ use lecteur::{Commande, Lecteur, choisir_pas};
 use mesure_hauteur::SessionHauteur;
 use mouvement::{Dosage, Mouvement};
 use photo::{Alentours, PhotoOuverte};
+use point_pr::{RAYON_POINT_PR_M, choisir_photo_au_point};
 use rendu_photo::RenduPhoto;
 use telechargement::Telechargeur;
 use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
@@ -133,6 +136,8 @@ struct Visura {
     limite_texture: u32,
     /// Photo cherchée par un clic sur la carte.
     recherche: Option<Tache<Result<Option<Photo>, String>>>,
+    /// La recherche en cours vient du requêteur (route, PR, distance) : la photo s'ouvre face à son cap.
+    recherche_point_pr: bool,
     /// Photo voisine demandée par son identifiant (identifiant, chargement).
     ouverture: Option<(String, ChargementPhoto)>,
     /// Photos précédente et suivante, préparées à l'avance.
@@ -196,6 +201,7 @@ impl Visura {
             generation: 0,
             limite_texture,
             recherche: None,
+            recherche_point_pr: false,
             ouverture: None,
             voisines: Voisines::default(),
             sens: Sens::default(),
@@ -223,9 +229,36 @@ impl Visura {
         self.recherche = Some(Tache::lancer(contexte, move || {
             photo_la_plus_proche_du_compte(&client, position, rayon_m, COMPTE_PAR_DEFAUT)
         }));
+        self.recherche_point_pr = false;
         // La dernière demande l'emporte : le résultat de l'autre est ignoré.
         self.ouverture = None;
         // Une autre photo demandée par l'utilisateur arrête la lecture.
+        self.lecteur = None;
+        if let Some(chrono) = &mut self.chrono {
+            chrono.demander_ouverture(PRECHARGEE_A_DEMANDER);
+        }
+        self.message = None;
+    }
+
+    /// Cherche la photo à ouvrir pour un point localisé par le requêteur ; la dernière demande l'emporte.
+    fn chercher_photo_au_point(&mut self, contexte: &Context, point: PointPr) {
+        let client = Arc::clone(&self.client);
+        self.recherche = Some(Tache::lancer(contexte, move || {
+            let photos = photos_autour_du_compte(
+                &client,
+                point.position,
+                RAYON_POINT_PR_M,
+                None,
+                LIMITE_ALENTOURS,
+                COMPTE_PAR_DEFAUT,
+            )?;
+            Ok(
+                choisir_photo_au_point(&photos, point.position, point.cap_pr_croissants_deg)
+                    .cloned(),
+            )
+        }));
+        self.recherche_point_pr = true;
+        self.ouverture = None;
         self.lecteur = None;
         if let Some(chrono) = &mut self.chrono {
             chrono.demander_ouverture(PRECHARGEE_A_DEMANDER);
@@ -511,8 +544,15 @@ impl Visura {
             && let Some(resultat) = tache.relever()
         {
             self.recherche = None;
+            let face_au_cap = std::mem::take(&mut self.recherche_point_pr);
             match resultat {
-                Ok(Some(fiche)) => self.ouvrir_photo(PhotoPrete { fiche, sd: None }),
+                Ok(Some(fiche)) => self.ouvrir_photo_selon(
+                    PhotoPrete { fiche, sd: None },
+                    face_au_cap || self.suivre_le_cap,
+                ),
+                Ok(None) if face_au_cap => {
+                    self.message = Some("Aucune photo à moins de 30 m de ce point.".to_owned());
+                }
                 Ok(None) => {
                     self.message = Some(
                         "Aucune photo à cet endroit : cliquez sur une ligne orange.".to_owned(),
@@ -536,7 +576,12 @@ impl Visura {
     }
 
     /// Affiche la photo, sauf hors de la Côte-d'Or : l'ancienne reste alors à l'écran. La direction absolue regardée est gardée, sauf si « Suivre le cap » est allumé : la photo s'ouvre alors face à son cap (tangage et zoom gardés).
-    fn ouvrir_photo(&mut self, PhotoPrete { fiche, sd }: PhotoPrete) {
+    fn ouvrir_photo(&mut self, prete: PhotoPrete) {
+        self.ouvrir_photo_selon(prete, self.suivre_le_cap);
+    }
+
+    /// Comme `ouvrir_photo`, avec le choix de s'ouvrir face au cap de la photo ou de garder la direction regardée.
+    fn ouvrir_photo_selon(&mut self, PhotoPrete { fiche, sd }: PhotoPrete, face_au_cap: bool) {
         if !self.territoire.contient(fiche.position) {
             self.lecteur = None;
             self.message = Some(MESSAGE_HORS_TERRITOIRE.to_owned());
@@ -544,7 +589,7 @@ impl Visura {
         }
         self.generation += 1;
         let regard = self.photo.as_ref().map(PhotoOuverte::regard);
-        let regard = if self.suivre_le_cap {
+        let regard = if face_au_cap {
             regard.map(|regard| regard.face_au_cap(&fiche))
         } else {
             regard
@@ -816,6 +861,9 @@ impl eframe::App for Visura {
             let barre = self.barre_flottante(ui, zone_carte);
             self.requeteur.afficher(&contexte, zone_carte, barre)
         };
+        if let Some(point) = self.requeteur.prendre_point_pr() {
+            self.chercher_photo_au_point(&contexte, point);
+        }
         for action in actions_requeteur {
             match action {
                 ActionRequeteur::Centrer {

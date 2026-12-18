@@ -8,10 +8,11 @@ SPDX-License-Identifier: GPL-2.0-or-later
 ## Icône
 
 - `icone.svg` : source retenue le 17/12/2026 (proposition « 6 Bord visé ») : réticule de la loupe de web-measures
-  (tige rouge du bord, droite de mesure, point de visée) dans une couronne graduée aux couleurs de Trajecta.
+  (tige rouge du bord, droite de mesure, point de visée) dans une couronne aux couleurs de Trajecta, tiretée en son milieu comme la route de son icône.
 - `icone-petite.svg` : version simplifiée pour 32 pixels et moins (barre des tâches, barre de titre).
 - `icone-256.png` (fenêtre) et `icone.ico` (`visura.exe`) : à régénérer après toute modification des SVG, depuis ce
   dossier, par `./generer-icones.sh` (ImageMagick et librsvg).
+  Puis relancer `tools/installer-bureau.sh` : le lanceur et la barre des tâches (Plasma) utilisent une copie de l'icône.
 
 ## Écran d'accueil et bandeau
 
