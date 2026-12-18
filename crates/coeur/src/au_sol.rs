@@ -23,6 +23,10 @@ pub const PART_ECART_PHOTO: f64 = 0.25;
 /// départ, à ajuster à l'essai).
 pub const ECART_LATERAL_ROUTE: f64 = 5.0;
 
+/// Écart le long de la route, au-delà duquel une photo d'une autre séquence n'est plus un autre passage au même endroit,
+/// en mètres (valeur de départ, à ajuster à l'essai).
+pub const ECART_LONGITUDINAL_PASSAGE: f64 = 10.0;
+
 /// Une rue qui part a une photo à moins de cette distance de l'axe de la route ; au-delà, c'est une rue parallèle,
 /// sans lien avec la nôtre, en mètres (valeur de départ, à ajuster à l'essai).
 const ECART_LATERAL_MAX_ENTREE: f64 = 12.0;
@@ -168,22 +172,35 @@ struct SurLaRoute {
     lateral: f64,
 }
 
+/// Position (le long de l'axe `axe`, latérale à droite de l'axe), en mètres, d'un point du sol.
+fn le_long_et_lateral(axe: f64, point: PointSol) -> (f64, f64) {
+    let (x, y) = point.plan();
+    let (le_long_x, le_long_y) = (axe.sin(), axe.cos());
+    (x * le_long_x + y * le_long_y, x * le_long_y - y * le_long_x)
+}
+
+/// Le point est sur la route d'axe `axe` (lacet de la route) : à moins de `ECART_LATERAL_ROUTE` de l'axe et de
+/// `ECART_LONGITUDINAL_PASSAGE` de la caméra le long de la route. C'est un autre passage au même endroit.
+pub fn sur_la_route(axe: f64, point: PointSol) -> bool {
+    let (le_long, lateral) = le_long_et_lateral(axe, point);
+    lateral.abs() <= ECART_LATERAL_ROUTE && le_long.abs() <= ECART_LONGITUDINAL_PASSAGE
+}
+
 /// Rues qui partent de la route d'axe `axe` (lacet de la route), d'après les photos `autres` d'autres séquences. Les
 /// photos à moins de `ECART_LATERAL_ROUTE` de l'axe sont la même route à une autre date : elles sont ignorées. Les
 /// autres sont regroupées par côté puis le long de l'axe (groupes séparés de plus de 10 m) : un groupe, une rue, si sa
 /// photo la plus proche de l'axe en est à moins de `ECART_LATERAL_MAX_ENTREE` (sinon c'est une rue parallèle). Le
 /// chevron mène à cette photo, à l'entrée de la rue.
 pub fn embranchements(axe: f64, autres: &[PointSol]) -> Vec<Embranchement> {
-    let (le_long_x, le_long_y) = (axe.sin(), axe.cos());
     let mut hors_route: Vec<SurLaRoute> = autres
         .iter()
         .enumerate()
-        .map(|(indice, p)| {
-            let (x, y) = p.plan();
+        .map(|(indice, &p)| {
+            let (le_long, lateral) = le_long_et_lateral(axe, p);
             SurLaRoute {
                 indice,
-                le_long: x * le_long_x + y * le_long_y,
-                lateral: x * le_long_y - y * le_long_x,
+                le_long,
+                lateral,
             }
         })
         .filter(|p| p.lateral.abs() > ECART_LATERAL_ROUTE)
@@ -312,6 +329,26 @@ mod tests {
         let candidates = [point(0.0, 20.0), point(0.0, -20.0)];
         assert_eq!(photo_visee(point(0.0, 5.0), &candidates), None);
         assert_eq!(photo_visee(point(0.0, 5.0), &[]), None);
+    }
+
+    #[test]
+    fn un_point_dans_l_axe_devant_ou_derriere_est_sur_la_route() {
+        assert!(sur_la_route(0.0, point(0.0, 6.0)));
+        assert!(sur_la_route(0.0, point(2.0, -6.0)));
+    }
+
+    #[test]
+    fn une_rue_parallele_ou_trop_loin_le_long_de_la_route_n_est_pas_sur_la_route() {
+        assert!(!sur_la_route(0.0, point(8.0, 0.0)));
+        assert!(!sur_la_route(0.0, point(0.0, 15.0)));
+        assert!(!sur_la_route(0.0, point(0.0, -15.0)));
+    }
+
+    #[test]
+    fn sur_la_route_suit_l_axe_oblique() {
+        // Axe à 90° (vers la droite) : « devant » du point est le long de la route.
+        assert!(sur_la_route(PI / 2.0, point(6.0, 1.0)));
+        assert!(!sur_la_route(PI / 2.0, point(1.0, 8.0)));
     }
 
     #[test]

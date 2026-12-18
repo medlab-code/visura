@@ -146,12 +146,12 @@ fn dans_polygone_convexe(polygone: &[Pos2], point: Pos2) -> bool {
 }
 
 /// Position d'un lieu vu depuis la photo ouverte.
-fn point_sol_de(photo: &PhotoOuverte, position: LonLat) -> PointSol {
+pub fn point_sol_de(photo: &PhotoOuverte, position: LonLat) -> PointSol {
     au_sol::point_sol_de(photo.fiche.position, photo.cap_photo(), position)
 }
 
 /// Lacet de la route : vers la photo suivante, à défaut à l'opposé de la précédente.
-fn axe_de_la_route(photo: &PhotoOuverte) -> Option<f64> {
+pub fn axe_de_la_route(photo: &PhotoOuverte) -> Option<f64> {
     let fiche = &photo.fiche;
     match (&fiche.suivante, &fiche.precedente) {
         (Some(suivante), _) => Some(point_sol_de(photo, suivante.position).lacet),

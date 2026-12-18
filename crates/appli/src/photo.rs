@@ -53,6 +53,8 @@ pub struct PhotoProche {
     pub id: String,
     pub position: LonLat,
     pub date: Option<String>,
+    pub sequence: Option<String>,
+    pub url_vignette: Option<String>,
 }
 
 /// Photos proches de la photo ouverte, rangées selon leur séquence ; vides tant que la recherche n'a pas répondu.
@@ -87,6 +89,8 @@ impl Alentours {
                 id: photo.id,
                 position: photo.position,
                 date: photo.date,
+                sequence: photo.sequence,
+                url_vignette: photo.url_vignette,
             });
         }
         alentours
@@ -438,6 +442,7 @@ pub mod essais {
             dimensions: None,
             url_sd: "http://127.0.0.1:9/sd.jpg".to_owned(),
             url_hd: Some("http://127.0.0.1:9/hd.jpg".to_owned()),
+            url_vignette: None,
             grille: None,
             precedente: None,
             suivante: None,

@@ -25,7 +25,8 @@ const REMBOURRAGE: f32 = 6.0;
 const HAUTEUR_MIN_ZONE: f32 = 230.0;
 /// Largeur de zone sous laquelle les commandes sont masquées.
 const LARGEUR_MIN_ZONE: f32 = 200.0;
-const RAYON_COINS: f32 = 10.0;
+/// Rayon des coins du panneau.
+pub const RAYON_COINS: f32 = 10.0;
 const RAYON_BOUSSOLE: f32 = 14.0;
 
 /// Ce que l'utilisateur demande à la vue, par une commande ou par le clavier.
@@ -125,9 +126,14 @@ pub struct Disposition {
     boutons: [(Ordre, Rect); 10],
 }
 
+/// La zone de la photo est assez grande pour des commandes posées dessus.
+pub fn zone_assez_grande(zone: Rect) -> bool {
+    zone.height() >= HAUTEUR_MIN_ZONE && zone.width() >= LARGEUR_MIN_ZONE
+}
+
 /// Emplacement des commandes dans la zone de la photo ; `None` si la zone est trop petite.
 pub fn disposition(zone: Rect) -> Option<Disposition> {
-    if zone.height() < HAUTEUR_MIN_ZONE || zone.width() < LARGEUR_MIN_ZONE {
+    if !zone_assez_grande(zone) {
         return None;
     }
     let largeur = 3.0 * COTE + 2.0 * ESPACE;

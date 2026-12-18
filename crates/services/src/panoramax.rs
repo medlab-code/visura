@@ -98,6 +98,8 @@ pub struct Photo {
     pub dimensions: Option<(u32, u32)>,
     pub url_sd: String,
     pub url_hd: Option<String>,
+    /// Vignette (asset `thumb`, 500 px de large), si la fiche en donne une.
+    pub url_vignette: Option<String>,
     pub grille: Option<GrilleTuiles>,
     pub precedente: Option<Voisine>,
     pub suivante: Option<Voisine>,
@@ -327,6 +329,7 @@ pub fn parser_photo(fiche: &Value) -> Result<Photo, String> {
         dimensions: dimensions(proprietes, grille.as_ref()),
         url_sd,
         url_hd: texte(fiche, &["assets", "hd", "href"]),
+        url_vignette: texte(fiche, &["assets", "thumb", "href"]),
         precedente: voisine(fiche, "prev"),
         suivante: voisine(fiche, "next"),
         grille,
@@ -362,6 +365,36 @@ pub fn date_lisible(iso: &str) -> String {
         (Some(annee), Some(mois), Some(jour), Some(heure), Some(minute)) => {
             format!("{jour}/{mois}/{annee} à {heure} h {minute}")
         }
+        _ => iso.to_owned(),
+    }
+}
+
+/// Mois et année (`juin 2025`, mois en minuscules) d'une date ISO 8601 ; la date reçue est rendue telle quelle si elle
+/// n'a pas la forme attendue.
+pub fn mois_annee(iso: &str) -> String {
+    const MOIS: [&str; 12] = [
+        "janvier",
+        "février",
+        "mars",
+        "avril",
+        "mai",
+        "juin",
+        "juillet",
+        "août",
+        "septembre",
+        "octobre",
+        "novembre",
+        "décembre",
+    ];
+    let chiffres = |debut: usize, fin: usize| {
+        iso.get(debut..fin)
+            .filter(|t| t.bytes().all(|c| c.is_ascii_digit()))
+    };
+    let mois = chiffres(5, 7)
+        .and_then(|m| m.parse::<usize>().ok())
+        .and_then(|m| MOIS.get(m.checked_sub(1)?));
+    match (chiffres(0, 4), mois) {
+        (Some(annee), Some(mois)) => format!("{mois} {annee}"),
         _ => iso.to_owned(),
     }
 }
@@ -587,7 +620,8 @@ mod tests {
       ],
       "assets": {
         "hd": {"href": "https://exemple.test/hd.jpg"},
-        "sd": {"href": "https://exemple.test/sd.jpg"}
+        "sd": {"href": "https://exemple.test/sd.jpg"},
+        "thumb": {"href": "https://exemple.test/vignette.jpg"}
       },
       "asset_templates": {"tiles": {"href": "https://exemple.test/tiles/{TileCol}_{TileRow}.jpg"}},
       "providers": [{"id": "0162d97a-90c8-491e-b4e3-57872d9e456f", "name": "PierreNT", "roles": ["producer"]}],
@@ -634,6 +668,10 @@ mod tests {
         assert_eq!(photo.precision_horizontale, Some(4.0));
         assert_eq!(photo.licence.as_deref(), Some("CC-BY-SA-4.0"));
         assert_eq!(photo.url_hd.as_deref(), Some("https://exemple.test/hd.jpg"));
+        assert_eq!(
+            photo.url_vignette.as_deref(),
+            Some("https://exemple.test/vignette.jpg")
+        );
         let grille = photo.grille.expect("grille de tuiles");
         assert_eq!((grille.colonnes, grille.lignes), (8, 4));
         assert_eq!((grille.largeur_tuile, grille.hauteur_tuile), (720, 720));
@@ -734,6 +772,22 @@ mod tests {
         assert_eq!(date_lisible("hier"), "hier");
         assert_eq!(date_lisible("2023-1x-03T16:52:10"), "2023-1x-03T16:52:10");
         assert_eq!(date_lisible("é"), "é");
+    }
+
+    #[test]
+    fn mois_et_annee_en_minuscules() {
+        assert_eq!(mois_annee("2025-06-14T10:00:00+02:00"), "juin 2025");
+        assert_eq!(mois_annee("2023-03-01T00:00:00Z"), "mars 2023");
+        assert_eq!(mois_annee("2024-12-31T23:59:59Z"), "décembre 2024");
+        assert_eq!(mois_annee("2024-02-10"), "février 2024");
+    }
+
+    #[test]
+    fn mois_et_annee_d_une_date_illisible_rendent_la_date() {
+        assert_eq!(mois_annee("hier"), "hier");
+        assert_eq!(mois_annee("2023-13-03T16:52:10"), "2023-13-03T16:52:10");
+        assert_eq!(mois_annee("2023-00-03T16:52:10"), "2023-00-03T16:52:10");
+        assert_eq!(mois_annee("é"), "é");
     }
 
     #[test]

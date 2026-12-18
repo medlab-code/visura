@@ -14,7 +14,9 @@ use eframe::egui_wgpu::Callback;
 use interface::theme;
 use services::panoramax::date_lisible;
 
+use crate::carte_dates;
 use crate::commandes_photo::{self, Ordre};
+use crate::dates;
 use crate::dessin_hauteur::{self, Cadre};
 use crate::loupe::Loupe;
 use crate::mesure_hauteur::SessionHauteur;
@@ -24,6 +26,7 @@ use crate::panneau_hauteur;
 use crate::photo::PhotoOuverte;
 use crate::rendu_photo::{Cible, RappelPhoto};
 use crate::telechargement::Telechargeur;
+use crate::vignettes::Vignettes;
 
 /// Hauteur réservée au bandeau d'informations sous l'image.
 const HAUTEUR_BANDEAU: f32 = 56.0;
@@ -47,6 +50,12 @@ pub struct Interrupteurs {
     pub suivre_le_cap: bool,
 }
 
+/// Ce que la visionneuse emprunte à l'application pour charger des images.
+pub struct Outils<'a> {
+    pub telechargeur: &'a Telechargeur,
+    pub vignettes: &'a mut Vignettes,
+}
+
 /// Mouvement de la vue, son dosage et l'état de la fenêtre, pour les gestes, les touches et les commandes.
 struct Navigation<'a> {
     mouvement: &'a mut Mouvement,
@@ -60,7 +69,7 @@ struct Navigation<'a> {
 pub fn afficher(
     ui: &mut Ui,
     photo: &mut PhotoOuverte,
-    telechargeur: &Telechargeur,
+    outils: Outils,
     hauteur: &mut SessionHauteur,
     mouvement: &mut Mouvement,
     dosage: Dosage,
@@ -81,7 +90,7 @@ pub fn afficher(
     #[cfg(test)]
     tests::noter_la_zone(ui, zone);
     let rapport = f64::from(zone.width() / zone.height());
-    photo.avancer(telechargeur, rapport);
+    photo.avancer(outils.telechargeur, rapport);
     let (cadre, trace) = cadre_et_trace(photo, zone, rapport, hauteur);
     let curseurs = dessin_hauteur::saisir(
         ui,
@@ -98,7 +107,11 @@ pub fn afficher(
         suivre_le_cap: interrupteurs.suivre_le_cap,
     };
     gerer_gestes(ui, photo, zone, &reponse, curseurs, &mut navigation);
-    let sur_commandes = commandes_photo::pointeur_dessus(ui, zone);
+    let dates = affichable(photo).then(|| dates::dates(photo)).flatten();
+    let sur_carte = dates
+        .as_ref()
+        .is_some_and(|dates| carte_dates::pointeur_dessus(ui, zone, dates));
+    let sur_commandes = commandes_photo::pointeur_dessus(ui, zone) || sur_carte;
     viser_au_clic(
         ui,
         photo,
@@ -121,6 +134,10 @@ pub fn afficher(
             rapport,
         };
         let a_ouvrir = navigation_sol::afficher(ui, photo, &projection, &reponse, sur_commandes);
+        action = action.or(a_ouvrir.map(ActionVisionneuse::Aller));
+    }
+    if let Some(dates) = &dates {
+        let a_ouvrir = carte_dates::afficher(ui, zone, dates, outils.vignettes);
         action = action.or(a_ouvrir.map(ActionVisionneuse::Aller));
     }
     action = action.or(commandes(ui, photo, zone, &mut navigation));
@@ -663,28 +680,35 @@ mod tests {
         }
     }
 
-    fn telechargeur(contexte: &Context) -> Telechargeur {
-        let client = std::sync::Arc::new(services::ClientWeb::new(
+    fn client_pour_essai() -> std::sync::Arc<services::ClientWeb> {
+        std::sync::Arc::new(services::ClientWeb::new(
             services::Application {
                 dossier_cache: "essai",
                 agent: "essai",
             },
             None,
-        ));
-        Telechargeur::new(client, contexte.clone())
+        ))
+    }
+
+    fn telechargeur(contexte: &Context) -> Telechargeur {
+        Telechargeur::new(client_pour_essai(), contexte.clone())
     }
 
     /// Dessine une image de la visionneuse avec `entree` ; retourne l'action demandée.
     fn une_image(photo: &mut PhotoOuverte, entree: RawInput) -> Option<ActionVisionneuse> {
         let contexte = Context::default();
         let telechargeur = telechargeur(&contexte);
+        let mut vignettes = Vignettes::new(client_pour_essai());
         let mut action = None;
         let mut sortie = contexte.run_ui(entree, |ui| {
             CentralPanel::default().show(ui, |ui| {
                 action = afficher(
                     ui,
                     photo,
-                    &telechargeur,
+                    Outils {
+                        telechargeur: &telechargeur,
+                        vignettes: &mut vignettes,
+                    },
                     &mut SessionHauteur::default(),
                     &mut Mouvement::default(),
                     Dosage::default(),
@@ -777,6 +801,7 @@ mod tests {
         photo: PhotoOuverte,
         hauteur: SessionHauteur,
         mouvement: Mouvement,
+        vignettes: Vignettes,
         temps: f64,
         /// Zone de la photo à la dernière image.
         zone: Rect,
@@ -793,6 +818,7 @@ mod tests {
                 photo: crate::photo::essais::photo_prete_pour_essai(Some(10.0)),
                 hauteur,
                 mouvement: Mouvement::default(),
+                vignettes: Vignettes::new(client_pour_essai()),
                 temps: 0.0,
                 zone: Rect::NOTHING,
                 zone_photo: Rect::NOTHING,
@@ -818,8 +844,12 @@ mod tests {
                 screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 600.0))),
                 ..RawInput::default()
             };
-            let (photo, hauteur, mouvement) =
-                (&mut self.photo, &mut self.hauteur, &mut self.mouvement);
+            let (photo, hauteur, mouvement, vignettes) = (
+                &mut self.photo,
+                &mut self.hauteur,
+                &mut self.mouvement,
+                &mut self.vignettes,
+            );
             let mut action = None;
             let mut zone = Rect::NOTHING;
             let mut sortie = self.contexte.run_ui(entree, |ui| {
@@ -833,7 +863,10 @@ mod tests {
                     action = afficher(
                         ui,
                         photo,
-                        &telechargeur,
+                        Outils {
+                            telechargeur: &telechargeur,
+                            vignettes,
+                        },
                         hauteur,
                         mouvement,
                         Dosage::default(),
@@ -1282,6 +1315,8 @@ mod tests {
             id: "autre".to_owned(),
             position: lieu(&banc.photo, 12.0_f64.atan2(15.0), 12.0_f64.hypot(15.0)),
             date: Some("2024-05-12T10:00:00Z".to_owned()),
+            sequence: None,
+            url_vignette: None,
         }];
         banc.image(Vec::new());
         let centre = banc.centre_du_chevron("autre");
@@ -1296,6 +1331,8 @@ mod tests {
             id: "autre".to_owned(),
             position: lieu(&banc.photo, 12.0_f64.atan2(15.0), 12.0_f64.hypot(15.0)),
             date: None,
+            sequence: None,
+            url_vignette: None,
         }];
         banc.hauteur.mesures.definir_active(true);
         banc.image(Vec::new());
@@ -1323,6 +1360,86 @@ mod tests {
         )];
         banc.image(Vec::new());
         assert!(banc.cliquer(bouton).is_none());
+    }
+
+    /// Banc au sol dont la photo a une date et un autre passage à 4 m devant, sur la route.
+    fn banc_avec_un_autre_passage() -> Banc {
+        let mut banc = banc_au_sol();
+        banc.photo.fiche.date = Some("2025-06-14T10:00:00Z".to_owned());
+        banc.photo.alentours.autres_sequences = vec![PhotoProche {
+            id: "avant".to_owned(),
+            position: lieu(&banc.photo, 0.0, 4.0),
+            date: Some("2023-03-01T10:00:00Z".to_owned()),
+            sequence: Some("autre".to_owned()),
+            url_vignette: None,
+        }];
+        banc.image(Vec::new());
+        banc
+    }
+
+    #[test]
+    fn un_clic_sur_la_carte_des_dates_puis_sur_une_vignette_ouvre_ce_passage() {
+        let mut banc = banc_avec_un_autre_passage();
+        let carte = carte_dates::point_de_la_carte(banc.zone_photo);
+        assert!(
+            banc.cliquer(carte).is_none(),
+            "la carte se déplie sans ouvrir de photo"
+        );
+        let vignette = carte_dates::centre_de_la_vignette(banc.zone_photo, 2, 0);
+        assert_eq!(
+            identifiant(banc.cliquer(vignette)).as_deref(),
+            Some("avant")
+        );
+        // La photo ouverte (rang 1) est bordée de bleu : la cliquer n'ouvre rien.
+        let ouverte = carte_dates::centre_de_la_vignette(banc.zone_photo, 2, 1);
+        assert!(banc.cliquer(ouverte).is_none());
+    }
+
+    #[test]
+    fn un_nouveau_clic_sur_la_carte_la_replie() {
+        let mut banc = banc_avec_un_autre_passage();
+        let carte = carte_dates::point_de_la_carte(banc.zone_photo);
+        banc.cliquer(carte);
+        banc.cliquer(carte);
+        // Repliée, la vignette n'existe plus : le clic tombe sur la photo (navigation au sol), pas sur le passage.
+        let vignette = carte_dates::centre_de_la_vignette(banc.zone_photo, 2, 0);
+        assert_ne!(
+            identifiant(banc.cliquer(vignette)).as_deref(),
+            Some("avant")
+        );
+    }
+
+    #[test]
+    fn un_clic_sur_la_carte_des_dates_ne_navigue_pas_au_sol() {
+        let mut banc = banc_avec_un_autre_passage();
+        let carte = carte_dates::point_de_la_carte(banc.zone_photo);
+        // Une photo de la séquence exactement au sol sous la carte : sans elle, le clic l'ouvrirait.
+        let (x, y) = depuis_ecran_pour_essai(&banc, carte);
+        let (lacet, tangage) = banc.photo.vue.direction(x, y, banc.projection().rapport);
+        let vise =
+            coeur::au_sol::point_vise(lacet, tangage).expect("le sol est visé sous la carte");
+        banc.photo.alentours.meme_sequence = vec![voisine_au_sol(
+            &banc.photo,
+            "dessous",
+            vise.lacet,
+            vise.distance,
+        )];
+        banc.image(Vec::new());
+        assert!(banc.cliquer(carte).is_none());
+    }
+
+    #[test]
+    fn sans_autre_passage_la_carte_ne_se_deplie_pas() {
+        let mut banc = banc_avec_un_autre_passage();
+        banc.photo.alentours.autres_sequences.clear();
+        banc.image(Vec::new());
+        let carte = carte_dates::point_de_la_carte(banc.zone_photo);
+        banc.cliquer(carte);
+        let vignette = carte_dates::centre_de_la_vignette(banc.zone_photo, 1, 0);
+        assert_ne!(
+            identifiant(banc.cliquer(vignette)).as_deref(),
+            Some("ouverte")
+        );
     }
 
     /// Position normalisée de la vue d'un point de la zone de la photo.

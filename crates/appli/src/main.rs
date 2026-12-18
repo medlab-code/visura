@@ -9,7 +9,9 @@
 mod a_propos;
 mod accueil;
 mod carte;
+mod carte_dates;
 mod commandes_photo;
+mod dates;
 mod dessin_hauteur;
 mod filaire;
 mod lectures;
@@ -25,6 +27,7 @@ mod table_couches;
 mod telechargement;
 mod territoire;
 mod trace_filaire;
+mod vignettes;
 mod visionneuse;
 mod voisines;
 
@@ -49,7 +52,8 @@ use photo::{Alentours, PhotoOuverte};
 use rendu_photo::RenduPhoto;
 use telechargement::Telechargeur;
 use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
-use visionneuse::{ActionVisionneuse, Interrupteurs};
+use vignettes::Vignettes;
+use visionneuse::{ActionVisionneuse, Interrupteurs, Outils};
 use voisines::{ChargementPhoto, FichesConnues, PhotoPrete, Voisine, Voisines};
 
 /// Identité de Visura pour les services web : dossier du cache disque et agent HTTP.
@@ -97,6 +101,8 @@ struct Visura {
     fond: Fond,
     territoire: Territoire,
     telechargeur: Telechargeur,
+    /// Vignettes des autres passages, pour la carte des dates.
+    vignettes: Vignettes,
     requeteur: RequeteurGeo,
     photo: Option<PhotoOuverte>,
     /// Mesures de hauteur et leurs lectures.
@@ -156,6 +162,7 @@ impl Visura {
             fond: Fond::PlanIgn,
             territoire: Territoire::new(Arc::clone(&client)),
             telechargeur: Telechargeur::new(Arc::clone(&client), contexte.clone()),
+            vignettes: Vignettes::new(Arc::clone(&client)),
             requeteur: RequeteurGeo::new(Arc::clone(&client)),
             photo: None,
             hauteur: SessionHauteur::default(),
@@ -487,7 +494,10 @@ impl Visura {
             Some(photo) => visionneuse::afficher(
                 ui,
                 photo,
-                &self.telechargeur,
+                Outils {
+                    telechargeur: &self.telechargeur,
+                    vignettes: &mut self.vignettes,
+                },
                 &mut self.hauteur,
                 &mut self.mouvement,
                 Dosage::default(),
