@@ -65,9 +65,16 @@ pub struct Loupe {
     sujet: SujetLoupe,
     /// Longueur (m) du point visé, sur la droite.
     h: f64,
+    /// Luminosité et contraste de la photo agrandie, comme ceux de la photo (facteurs, 1 = inchangé).
+    reglage: [f32; 2],
 }
 
 impl Loupe {
+    /// Applique à la photo agrandie la luminosité et le contraste de la visionneuse.
+    pub fn avec_reglage(self, reglage: [f32; 2]) -> Self {
+        Self { reglage, ..self }
+    }
+
     /// Loupe du curseur en cours de réglage ou de la droite en pivot, si la zone est assez grande et que le curseur est à l'écran.
     pub fn nouvelle(contexte: &Context, cadre: &Cadre, trace: &Trace) -> Option<Self> {
         let loupe = Self::placee(contexte, cadre, trace);
@@ -101,7 +108,12 @@ impl Loupe {
                 disque
             }
         };
-        Some(Self { disque, sujet, h })
+        Some(Self {
+            disque,
+            sujet,
+            h,
+            reglage: [1.0, 1.0],
+        })
     }
 
     /// Zone occupée, légende comprise : l'étiquette de valeur de la visionneuse ne s'y dessine pas.
@@ -147,6 +159,7 @@ impl Loupe {
             cible: Cible::Loupe,
             parametres: Parametres {
                 vue,
+                reglage: self.reglage,
                 ..photo.parametres(1.0, [DIAMETRE * pixels; 2])
             },
             table: photo.table(),

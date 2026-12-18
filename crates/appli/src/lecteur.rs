@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Lecteur de séquence : ouvre les photos l'une après l'autre, dans le sens de la marche ou à rebours, à une vitesse
-//! de 1 à 8 photos par seconde. Logique pure : l'instant est donné par l'appelant, l'ouverture des photos est dans
+//! de 1 à 16 photos par seconde. Logique pure : l'instant est donné par l'appelant, l'ouverture des photos est dans
 //! `main.rs` et le dessin dans `barre_lecture.rs`.
 
 use std::time::{Duration, Instant};
 
 use crate::voisines::{PHOTOS_DEVANT, Sens};
 
-/// Vitesses de lecture, en photos par seconde. Pas plus de 8 : au-delà, la charge du réseau devient trop forte.
-pub const VITESSES: [u32; 4] = [1, 2, 4, 8];
+/// Vitesses de lecture demandées, en photos par seconde. Aux grandes vitesses, les photos pas encore prêtes sont
+/// sautées (`choisir_pas`) : la charge du réseau reste bornée par la préparation des voisines, pas par la vitesse.
+pub const VITESSES: [u32; 5] = [1, 2, 4, 8, 16];
 
 /// Ce que l'utilisateur demande au lecteur.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -19,8 +20,10 @@ pub enum Commande {
     Lecture,
     /// Lire dans ce sens (lance la lecture, ou la reprend si elle est en pause).
     Sens(Sens),
-    /// Passer à la vitesse suivante (8× revient à 1×).
+    /// Badge de vitesse : le survoler ouvre le sélecteur ; le cliquer ne fait rien.
     Vitesse,
+    /// Lire à cette vitesse (photos par seconde), choisie dans le sélecteur.
+    ChoisirVitesse(u32),
     /// Arrêter : la barre de lecture disparaît.
     Arreter,
 }
@@ -61,9 +64,11 @@ impl Lecteur {
         Duration::from_secs_f64(1.0 / f64::from(self.vitesse()))
     }
 
-    /// Passe à la vitesse suivante ; après la dernière, revient à la première.
-    pub fn vitesse_suivante(&mut self) {
-        self.rang_vitesse = (self.rang_vitesse + 1) % VITESSES.len();
+    /// Lit à `vitesse` photos par seconde si elle fait partie de `VITESSES`.
+    pub fn choisir_vitesse(&mut self, vitesse: u32) {
+        if let Some(rang) = VITESSES.iter().position(|v| *v == vitesse) {
+            self.rang_vitesse = rang;
+        }
     }
 
     pub fn basculer_pause(&mut self) {
@@ -151,21 +156,14 @@ mod tests {
     }
 
     #[test]
-    fn la_vitesse_monte_jusqu_a_8_puis_revient_a_1() {
-        let depart = Instant::now();
-        let mut lecteur = Lecteur::nouveau(Sens::Arriere, depart);
-        let mut vues = vec![lecteur.vitesse()];
-        for _ in 0..4 {
-            lecteur.vitesse_suivante();
-            vues.push(lecteur.vitesse());
-        }
-        assert_eq!(vues, [1, 2, 4, 8, 1]);
-        for _ in 0..3 {
-            lecteur.vitesse_suivante();
-        }
-        lecteur.marquer_pas(depart);
-        assert_eq!(lecteur.intervalles_dus(apres(depart, 124)), 0);
-        assert_eq!(lecteur.intervalles_dus(apres(depart, 250)), 2);
+    fn la_vitesse_choisie_est_prise() {
+        let mut lecteur = Lecteur::nouveau(Sens::Avant, Instant::now());
+        assert_eq!(lecteur.vitesse(), 1);
+        lecteur.choisir_vitesse(16);
+        assert_eq!(lecteur.vitesse(), 16);
+        // Une vitesse hors de la liste ne change rien.
+        lecteur.choisir_vitesse(3);
+        assert_eq!(lecteur.vitesse(), 16);
     }
 
     #[test]

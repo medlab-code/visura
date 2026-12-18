@@ -45,6 +45,21 @@ impl Regard {
             ..self
         }
     }
+
+    /// Même tangage et même champ, mais dos au cap de la photo `fiche` : vers l'arrière du véhicule.
+    pub fn dos_au_cap(self, fiche: &Photo) -> Regard {
+        let face = self.face_au_cap(fiche);
+        Regard {
+            cap: face.cap + std::f64::consts::PI,
+            ..face
+        }
+    }
+}
+
+/// Vrai si la vue, de lacet `lacet` (radians, relatif au cap de la photo), regarde vers l'arrière du véhicule : à plus
+/// de 90° de son cap.
+pub fn regarde_vers_l_arriere(lacet: f64) -> bool {
+    normaliser_angle(lacet).abs() > std::f64::consts::FRAC_PI_2
 }
 
 /// Photo d'une autre séquence, proche de la photo ouverte.
@@ -258,6 +273,7 @@ impl PhotoOuverte {
             taille_pixels,
             projection: self.projection(),
             fond: FOND_NEUTRE,
+            reglage: [1.0, 1.0],
         }
     }
 
@@ -696,6 +712,30 @@ mod tests {
         };
         let proche = PhotoOuverte::ouvrir(essais::fiche_a_360(Some(10.0)), 4, 2048, Some(regard));
         assert!((proche.vue.lacet + 20.0_f64.to_radians()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn l_arriere_du_vehicule_est_a_plus_de_90_degres_du_cap() {
+        assert!(!regarde_vers_l_arriere(0.0));
+        assert!(!regarde_vers_l_arriere(80.0_f64.to_radians()));
+        assert!(!regarde_vers_l_arriere(-80.0_f64.to_radians()));
+        assert!(regarde_vers_l_arriere(100.0_f64.to_radians()));
+        assert!(regarde_vers_l_arriere(-170.0_f64.to_radians()));
+        assert!(regarde_vers_l_arriere(190.0_f64.to_radians()));
+        assert!(!regarde_vers_l_arriere(350.0_f64.to_radians()));
+    }
+
+    #[test]
+    fn dos_au_cap_ouvre_la_photo_a_360_vers_l_arriere() {
+        let regard = Regard {
+            cap: 2.0,
+            tangage: 0.2,
+            champ_vertical: 0.9,
+        };
+        let fiche = essais::fiche_a_360(Some(70.0));
+        let photo = PhotoOuverte::ouvrir(fiche.clone(), 1, 2048, Some(regard.dos_au_cap(&fiche)));
+        assert!((normaliser_angle(photo.vue.lacet).abs() - std::f64::consts::PI).abs() < 1e-9);
+        assert!((photo.vue.tangage - 0.2).abs() < 1e-12);
     }
 
     #[test]

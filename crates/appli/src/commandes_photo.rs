@@ -1,15 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Commandes posées sur la photo, en bas à droite : boussole, quarts de tour, demi-tour, zoom, plein écran,
-//! photo suivante ou précédente de la séquence (flèches haut et bas), en croix autour de la boussole,
-//! lecture ou pause de la séquence (à gauche de « Précédente »),
-//! et l'interrupteur « Suivre le cap » (témoin vert allumé), à droite de la flèche suivante.
+//! Commandes posées sur la photo, en bas à droite, dépliées en une grille de 3 × 3 (le zoom reste à la molette et aux touches + et −) :
+//!   demi-tour, photo suivante (flèche haut), « Suivre le cap » (témoin vert allumé) ;
+//!   quart de tour à gauche, boussole, quart de tour à droite ;
+//!   lecture ou pause, photo précédente (flèche bas).
+//! Un clic sur la boussole replie les commandes : il ne reste qu'elle, et un nouveau clic les déplie.
 //! Les icônes sont dessinées au pinceau : aucune police n'est nécessaire.
 
 use std::f32::consts::{PI, TAU};
 
-use coeur::vue::{CHAMP_MAX, CHAMP_MIN};
 use eframe::egui::{
     Color32, CursorIcon, Id, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2,
 };
@@ -22,6 +22,8 @@ const ESPACE: f32 = 4.0;
 const MARGE: f32 = 12.0;
 /// Marge entre le panneau et ses boutons.
 const REMBOURRAGE: f32 = 6.0;
+/// Bande ajoutée au-dessus de la boussole repliée pour le chevron « déplier » (valeur de départ, à ajuster à l'essai).
+const BANDE_CHEVRON: f32 = 12.0;
 /// Hauteur de zone sous laquelle les commandes sont masquées.
 const HAUTEUR_MIN_ZONE: f32 = 230.0;
 /// Largeur de zone sous laquelle les commandes sont masquées.
@@ -36,10 +38,15 @@ pub enum Ordre {
     QuartGauche,
     QuartDroite,
     DemiTour,
-    Nord,
+    /// Zoom avant : touches + et =, sans bouton.
     ZoomPlus,
+    /// Zoom arrière : touche −, sans bouton.
     ZoomMoins,
     PleinEcran,
+    /// Replier les commandes (clic sur la boussole dépliée : il ne reste qu'elle).
+    Replier,
+    /// Déplier les commandes (clic sur la boussole repliée).
+    Deplier,
     Suivante,
     Precedente,
     /// Interrupteur : chaque nouvelle photo s'ouvre face à son cap.
@@ -54,10 +61,11 @@ pub struct Etat {
     pub affichable: bool,
     pub a_360: bool,
     pub a_cap: bool,
-    pub champ_vertical: f64,
     /// Cap regardé, en radians depuis le nord.
     pub cap_regarde: f64,
     pub plein_ecran: bool,
+    /// Les commandes sont dépliées (sinon, seule la boussole est affichée).
+    pub depliees: bool,
     /// L'interrupteur « Suivre le cap » est allumé.
     pub suivre_le_cap: bool,
     /// La photo a une suivante dans la séquence.
@@ -83,6 +91,11 @@ impl Etat {
             } else {
                 "Plein écran (F11)"
             });
+        }
+        match ordre {
+            Ordre::Replier => return Ok("Replier les commandes"),
+            Ordre::Deplier => return Ok("Afficher les commandes"),
+            _ => {}
         }
         if ordre == Ordre::SuivreLeCap {
             return Ok(if self.suivre_le_cap {
@@ -113,39 +126,32 @@ impl Etat {
         if !self.affichable {
             return Err(SANS_PHOTO);
         }
-        let tourne = !matches!(ordre, Ordre::ZoomPlus | Ordre::ZoomMoins);
-        if tourne && !self.a_360 {
+        if !self.a_360 {
             return Err(NON_PANORAMIQUE);
         }
         match ordre {
-            Ordre::Nord if !self.a_cap => Err("Cette photo n'a pas de cap"),
-            Ordre::Nord => Ok("Regarder au nord"),
             Ordre::QuartGauche => Ok("Quart de tour à gauche (Maj + flèche gauche)"),
             Ordre::QuartDroite => Ok("Quart de tour à droite (Maj + flèche droite)"),
             Ordre::DemiTour => Ok("Regarder derrière (Maj + flèche bas)"),
-            Ordre::ZoomPlus if self.champ_vertical <= CHAMP_MIN * 1.0001 => {
-                Err("Zoom maximal atteint")
-            }
-            Ordre::ZoomPlus => Ok("Zoom avant (+)"),
-            Ordre::ZoomMoins if self.champ_vertical >= CHAMP_MAX * 0.9999 => {
-                Err("Zoom minimal atteint")
-            }
-            Ordre::ZoomMoins => Ok("Zoom arrière (−)"),
             Ordre::PleinEcran
+            | Ordre::Replier
+            | Ordre::Deplier
             | Ordre::SuivreLeCap
             | Ordre::Lecture
             | Ordre::Suivante
-            | Ordre::Precedente => {
-                unreachable!("traités plus haut")
+            | Ordre::Precedente
+            | Ordre::ZoomPlus
+            | Ordre::ZoomMoins => {
+                unreachable!("traités plus haut ou sans bouton")
             }
         }
     }
 }
 
-/// Emplacement du panneau et de chaque bouton.
+/// Emplacement des panneaux (fonds) et de chaque bouton.
 pub struct Disposition {
-    pub panneau: Rect,
-    boutons: [(Ordre, Rect); 11],
+    pub panneaux: Vec<Rect>,
+    boutons: Vec<(Ordre, Rect)>,
 }
 
 /// La zone de la photo est assez grande pour des commandes posées dessus.
@@ -153,49 +159,74 @@ pub fn zone_assez_grande(zone: Rect) -> bool {
     zone.height() >= HAUTEUR_MIN_ZONE && zone.width() >= LARGEUR_MIN_ZONE
 }
 
+/// Largeur d'un panneau de `colonnes` colonnes de boutons.
+fn largeur_panneau(colonnes: f32) -> f32 {
+    colonnes * COTE + (colonnes - 1.0) * ESPACE + 2.0 * REMBOURRAGE
+}
+
+/// Hauteur d'un panneau de `lignes` lignes de boutons.
+fn hauteur_panneau(lignes: f32) -> f32 {
+    largeur_panneau(lignes)
+}
+
+/// Largeur prise à droite de la zone par les commandes, marge comprise.
+pub fn largeur_occupee(depliees: bool) -> f32 {
+    let panneaux = if depliees {
+        largeur_panneau(3.0)
+    } else {
+        largeur_panneau(1.0)
+    };
+    MARGE + panneaux
+}
+
 /// Emplacement des commandes dans la zone de la photo ; `None` si la zone est trop petite.
-pub fn disposition(zone: Rect) -> Option<Disposition> {
+pub fn disposition(zone: Rect, depliees: bool) -> Option<Disposition> {
     if !zone_assez_grande(zone) {
         return None;
     }
-    let largeur = 3.0 * COTE + 2.0 * ESPACE;
-    let hauteur = 5.0 * COTE + 4.0 * ESPACE;
-    let panneau = Rect::from_min_size(
-        pos2(
-            zone.right() - MARGE - largeur - 2.0 * REMBOURRAGE,
-            zone.bottom() - MARGE - hauteur - 2.0 * REMBOURRAGE,
-        ),
-        vec2(largeur, hauteur) + Vec2::splat(2.0 * REMBOURRAGE),
+    let bas = zone.bottom() - MARGE;
+    let droite = zone.right() - MARGE;
+    if !depliees {
+        let cote = largeur_panneau(1.0);
+        let panneau = Rect::from_min_size(
+            pos2(droite - cote, bas - cote - BANDE_CHEVRON),
+            vec2(cote, cote + BANDE_CHEVRON),
+        );
+        return Some(Disposition {
+            panneaux: vec![panneau],
+            boutons: vec![(Ordre::Deplier, panneau.shrink(REMBOURRAGE))],
+        });
+    }
+    let grille = Rect::from_min_size(
+        pos2(droite - largeur_panneau(3.0), bas - hauteur_panneau(3.0)),
+        vec2(largeur_panneau(3.0), hauteur_panneau(3.0)),
     );
-    let haut = panneau.min + Vec2::splat(REMBOURRAGE);
+    let haut_grille = grille.min + Vec2::splat(REMBOURRAGE);
     let case = |colonne: f32, ligne: f32| {
         Rect::from_min_size(
-            haut + vec2(colonne * (COTE + ESPACE), ligne * (COTE + ESPACE)),
+            haut_grille + vec2(colonne * (COTE + ESPACE), ligne * (COTE + ESPACE)),
             Vec2::splat(COTE),
         )
     };
     Some(Disposition {
-        panneau,
-        boutons: [
-            (Ordre::PleinEcran, case(2.0, 0.0)),
-            (Ordre::ZoomPlus, case(1.0, 0.0)),
-            (Ordre::ZoomMoins, case(1.0, 1.0)),
-            (Ordre::DemiTour, case(0.0, 2.0)),
-            (Ordre::Suivante, case(1.0, 2.0)),
-            (Ordre::SuivreLeCap, case(2.0, 2.0)),
-            (Ordre::QuartGauche, case(0.0, 3.0)),
-            (Ordre::Nord, case(1.0, 3.0)),
-            (Ordre::QuartDroite, case(2.0, 3.0)),
-            (Ordre::Precedente, case(1.0, 4.0)),
-            (Ordre::Lecture, case(0.0, 4.0)),
+        panneaux: vec![grille],
+        boutons: vec![
+            (Ordre::DemiTour, case(0.0, 0.0)),
+            (Ordre::Suivante, case(1.0, 0.0)),
+            (Ordre::SuivreLeCap, case(2.0, 0.0)),
+            (Ordre::QuartGauche, case(0.0, 1.0)),
+            (Ordre::Replier, case(1.0, 1.0)),
+            (Ordre::QuartDroite, case(2.0, 1.0)),
+            (Ordre::Lecture, case(0.0, 2.0)),
+            (Ordre::Precedente, case(1.0, 2.0)),
         ],
     })
 }
 
 /// Centre du bouton d'un ordre, pour les essais.
 #[cfg(test)]
-pub fn centre_du_bouton(zone: Rect, ordre: Ordre) -> Option<Pos2> {
-    disposition(zone)?
+pub fn centre_du_bouton(zone: Rect, depliees: bool, ordre: Ordre) -> Option<Pos2> {
+    disposition(zone, depliees)?
         .boutons
         .iter()
         .find(|(autre, _)| *autre == ordre)
@@ -203,22 +234,22 @@ pub fn centre_du_bouton(zone: Rect, ordre: Ordre) -> Option<Pos2> {
 }
 
 /// Vrai si le pointeur est sur le panneau des commandes.
-pub fn pointeur_dessus(ui: &Ui, zone: Rect) -> bool {
+pub fn pointeur_dessus(ui: &Ui, zone: Rect, depliees: bool) -> bool {
     let position = ui.input(|i| i.pointer.interact_pos());
-    disposition(zone)
+    disposition(zone, depliees)
         .zip(position)
-        .is_some_and(|(disposition, position)| disposition.panneau.contains(position))
+        .is_some_and(|(disposition, position)| {
+            disposition.panneaux.iter().any(|p| p.contains(position))
+        })
 }
 
 /// Dessine les commandes ; retourne celle sur laquelle l'utilisateur vient de cliquer.
 pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Ordre> {
-    let disposition = disposition(zone)?;
+    let disposition = disposition(zone, etat.depliees)?;
     let peintre = ui.painter_at(zone);
-    peintre.rect_filled(
-        disposition.panneau,
-        RAYON_COINS,
-        Color32::from_black_alpha(150),
-    );
+    for panneau in &disposition.panneaux {
+        peintre.rect_filled(*panneau, RAYON_COINS, Color32::from_black_alpha(150));
+    }
     let mut demande = None;
     for (ordre, rect) in disposition.boutons {
         let aide = etat.aide(ordre);
@@ -247,18 +278,23 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Ordre> {
 fn dessiner_icone(peintre: &Painter, ordre: Ordre, centre: Pos2, couleur: Color32, etat: &Etat) {
     let trait_ = Stroke::new(2.0, couleur);
     match ordre {
-        Ordre::ZoomPlus => {
-            peintre.hline(centre.x - 7.0..=centre.x + 7.0, centre.y, trait_);
-            peintre.vline(centre.x, centre.y - 7.0..=centre.y + 7.0, trait_);
-        }
-        Ordre::ZoomMoins => {
-            peintre.hline(centre.x - 7.0..=centre.x + 7.0, centre.y, trait_);
-        }
+        // Le zoom n'a pas de bouton.
+        Ordre::ZoomPlus | Ordre::ZoomMoins => {}
         Ordre::PleinEcran => dessiner_coins(peintre, centre, trait_, etat.plein_ecran),
+        // Dépliée, la boussole seule ; repliée, un chevron vers le haut au-dessus d'elle, dans la bande ajoutée.
+        Ordre::Replier => dessiner_boussole(peintre, centre, couleur, etat),
+        Ordre::Deplier => {
+            dessiner_boussole(
+                peintre,
+                centre + vec2(0.0, BANDE_CHEVRON / 2.0),
+                couleur,
+                etat,
+            );
+            dessiner_chevron(peintre, centre - vec2(0.0, COTE / 2.0), -1.0, trait_);
+        }
         Ordre::QuartGauche => dessiner_quart_de_tour(peintre, centre, -1.0, trait_),
         Ordre::QuartDroite => dessiner_quart_de_tour(peintre, centre, 1.0, trait_),
         Ordre::DemiTour => dessiner_demi_tour(peintre, centre, trait_),
-        Ordre::Nord => dessiner_boussole(peintre, centre, couleur, etat),
         Ordre::Suivante => dessiner_fleche_droite(peintre, centre, -1.0, trait_),
         Ordre::Precedente => dessiner_fleche_droite(peintre, centre, 1.0, trait_),
         Ordre::SuivreLeCap => dessiner_route(peintre, centre, trait_, etat.suivre_le_cap),
@@ -303,8 +339,15 @@ fn dessiner_lecture(peintre: &Painter, centre: Pos2, couleur: Color32, en_cours:
     peintre.add(Shape::convex_polygon(points, couleur, Stroke::NONE));
 }
 
+/// Chevron large de 8 points ; `sens` vaut +1 pour une pointe vers le bas, -1 vers le haut.
+fn dessiner_chevron(peintre: &Painter, centre: Pos2, sens: f32, trait_: Stroke) {
+    let pointe = centre + vec2(0.0, sens * 3.0);
+    peintre.line_segment([pointe, centre + vec2(-4.0, -sens * 3.0)], trait_);
+    peintre.line_segment([pointe, centre + vec2(4.0, -sens * 3.0)], trait_);
+}
+
 /// Quatre coins aux bras tournés vers le centre ; l'inverse, près du centre, quand on est déjà en plein écran.
-fn dessiner_coins(peintre: &Painter, centre: Pos2, trait_: Stroke, plein_ecran: bool) {
+pub fn dessiner_coins(peintre: &Painter, centre: Pos2, trait_: Stroke, plein_ecran: bool) {
     let (ecart, bras) = if plein_ecran { (3.0, 5.0) } else { (8.0, -5.0) };
     for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
         let coin = centre + vec2(sx * ecart, sy * ecart);
@@ -314,7 +357,7 @@ fn dessiner_coins(peintre: &Painter, centre: Pos2, trait_: Stroke, plein_ecran: 
 }
 
 /// Points d'un arc de cercle, de l'angle `debut` à l'angle `fin` (radians, y vers le bas).
-fn arc(centre: Pos2, rayon: f32, debut: f32, fin: f32) -> Vec<Pos2> {
+pub fn arc(centre: Pos2, rayon: f32, debut: f32, fin: f32) -> Vec<Pos2> {
     const SEGMENTS: usize = 16;
     (0..=SEGMENTS)
         .map(|i| {
@@ -325,7 +368,7 @@ fn arc(centre: Pos2, rayon: f32, debut: f32, fin: f32) -> Vec<Pos2> {
 }
 
 /// Pointe de flèche au point `bout`, dirigée selon `direction` (non nulle).
-fn pointe(peintre: &Painter, bout: Pos2, direction: Vec2, trait_: Stroke) {
+pub fn pointe(peintre: &Painter, bout: Pos2, direction: Vec2, trait_: Stroke) {
     let direction = direction.normalized();
     for ecart in [-0.5_f32, 0.5] {
         let (sin, cos) = (PI - ecart).sin_cos();
@@ -420,12 +463,28 @@ mod tests {
     #[test]
     fn les_commandes_tiennent_dans_la_zone_et_ne_se_chevauchent_pas() {
         let zone = zone(800.0, 500.0);
-        let disposition = disposition(zone).expect("zone assez grande");
-        assert!(zone.contains_rect(disposition.panneau));
-        assert!((zone.right() - disposition.panneau.right() - MARGE).abs() < 1e-3);
-        assert!((zone.bottom() - disposition.panneau.bottom() - MARGE).abs() < 1e-3);
+        let disposition = disposition(zone, true).expect("zone assez grande");
+        assert_eq!(disposition.boutons.len(), 8);
+        for panneau in &disposition.panneaux {
+            assert!(zone.contains_rect(*panneau));
+        }
+        let droite = disposition
+            .panneaux
+            .iter()
+            .map(|p| p.right())
+            .fold(0.0, f32::max);
+        let bas = disposition
+            .panneaux
+            .iter()
+            .map(|p| p.bottom())
+            .fold(0.0, f32::max);
+        assert!((zone.right() - droite - MARGE).abs() < 1e-3);
+        assert!((zone.bottom() - bas - MARGE).abs() < 1e-3);
+        assert!(
+            (largeur_occupee(true) - (zone.right() - disposition.panneaux[0].left())).abs() < 1e-3
+        );
         for (i, (_, a)) in disposition.boutons.iter().enumerate() {
-            assert!(disposition.panneau.contains_rect(*a));
+            assert!(disposition.panneaux.iter().any(|p| p.contains_rect(*a)));
             assert!(a.width() >= 34.0 && a.height() >= 34.0);
             for (_, b) in &disposition.boutons[i + 1..] {
                 assert!(!a.intersects(*b));
@@ -434,9 +493,23 @@ mod tests {
     }
 
     #[test]
+    fn repliees_il_ne_reste_que_la_boussole_dans_le_coin() {
+        let zone = zone(800.0, 500.0);
+        let disposition = disposition(zone, false).expect("zone assez grande");
+        assert_eq!(disposition.panneaux.len(), 1);
+        assert_eq!(disposition.boutons.len(), 1);
+        assert_eq!(disposition.boutons[0].0, Ordre::Deplier);
+        assert!(disposition.panneaux[0].contains_rect(disposition.boutons[0].1));
+        assert!((zone.right() - disposition.panneaux[0].right() - MARGE).abs() < 1e-3);
+        assert!(largeur_occupee(false) < largeur_occupee(true));
+    }
+
+    #[test]
     fn les_commandes_sont_masquees_dans_une_zone_trop_petite() {
-        assert!(disposition(zone(800.0, 200.0)).is_none());
-        assert!(disposition(zone(150.0, 500.0)).is_none());
+        for depliees in [true, false] {
+            assert!(disposition(zone(800.0, 200.0), depliees).is_none());
+            assert!(disposition(zone(150.0, 500.0), depliees).is_none());
+        }
     }
 
     fn etat() -> Etat {
@@ -444,9 +517,9 @@ mod tests {
             affichable: true,
             a_360: true,
             a_cap: true,
-            champ_vertical: 60.0_f64.to_radians(),
             cap_regarde: 0.0,
             plein_ecran: false,
+            depliees: true,
             suivre_le_cap: false,
             a_suivante: true,
             a_precedente: true,
@@ -458,15 +531,7 @@ mod tests {
 
     #[test]
     fn les_commandes_sont_grisees_quand_elles_ne_peuvent_rien() {
-        assert!(etat().aide(Ordre::Nord).is_ok());
-        assert!(
-            Etat {
-                a_cap: false,
-                ..etat()
-            }
-            .aide(Ordre::Nord)
-            .is_err()
-        );
+        assert!(etat().aide(Ordre::QuartGauche).is_ok());
         assert!(
             Etat {
                 a_360: false,
@@ -475,20 +540,13 @@ mod tests {
             .aide(Ordre::DemiTour)
             .is_err()
         );
-        assert!(
-            Etat {
-                a_360: false,
-                ..etat()
-            }
-            .aide(Ordre::ZoomPlus)
-            .is_ok()
-        );
         let sans_photo = Etat {
             affichable: false,
             ..etat()
         };
-        assert!(sans_photo.aide(Ordre::ZoomMoins).is_err());
         assert!(sans_photo.aide(Ordre::PleinEcran).is_ok());
+        assert!(sans_photo.aide(Ordre::Replier).is_ok());
+        assert!(sans_photo.aide(Ordre::Deplier).is_ok());
         assert!(sans_photo.aide(Ordre::SuivreLeCap).is_ok());
         assert!(sans_photo.aide(Ordre::Suivante).is_ok());
         assert!(sans_photo.aide(Ordre::Precedente).is_ok());
@@ -511,15 +569,5 @@ mod tests {
             ..fin_de_sequence
         };
         assert!(en_pause.aide(Ordre::Lecture).is_ok());
-        let zoom_max = Etat {
-            champ_vertical: CHAMP_MIN,
-            ..etat()
-        };
-        assert!(zoom_max.aide(Ordre::ZoomPlus).is_err() && zoom_max.aide(Ordre::ZoomMoins).is_ok());
-        let zoom_min = Etat {
-            champ_vertical: CHAMP_MAX,
-            ..etat()
-        };
-        assert!(zoom_min.aide(Ordre::ZoomMoins).is_err() && zoom_min.aide(Ordre::ZoomPlus).is_ok());
     }
 }

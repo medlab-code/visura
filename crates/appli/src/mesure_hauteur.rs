@@ -435,6 +435,8 @@ pub struct Mesures {
     courante: Option<usize>,
     active: bool,
     historique: Vec<Instantane>,
+    /// États défaits par « Annuler », que « Refaire » rend ; vidée par toute nouvelle modification.
+    refaire: Vec<Instantane>,
     a_recalculer: bool,
 }
 
@@ -701,24 +703,70 @@ impl Mesures {
         !self.historique.is_empty()
     }
 
-    /// Défait le dernier geste.
+    /// Défait le dernier geste ; l'état quitté peut être rendu par `refaire`.
     pub fn annuler(&mut self) {
         let Some(avant) = self.historique.pop() else {
             return;
         };
-        self.mesures = avant.saisies.into_iter().map(Mesure::nouvelle).collect();
-        self.courante = avant.courante;
+        let quitte = self.instantane();
+        self.refaire.push(quitte);
+        self.restaurer(avant);
+    }
+
+    pub fn peut_refaire(&self) -> bool {
+        !self.refaire.is_empty()
+    }
+
+    /// Rend le dernier geste défait.
+    pub fn refaire(&mut self) {
+        let Some(apres) = self.refaire.pop() else {
+            return;
+        };
+        let quitte = self.instantane();
+        self.historique.push(quitte);
+        self.restaurer(apres);
+    }
+
+    /// Il y a au moins une mesure à effacer.
+    pub fn peut_tout_effacer(&self) -> bool {
+        !self.mesures.is_empty()
+    }
+
+    /// Supprime toutes les mesures ; l'effacement s'annule comme un geste.
+    pub fn tout_effacer(&mut self) {
+        if !self.peut_tout_effacer() {
+            return;
+        }
+        self.memoriser();
+        self.mesures.clear();
+        self.courante = None;
+    }
+
+    fn instantane(&self) -> Instantane {
+        Instantane {
+            saisies: self.mesures.iter().map(|m| m.saisie.clone()).collect(),
+            courante: self.courante,
+        }
+    }
+
+    fn restaurer(&mut self, instantane: Instantane) {
+        self.mesures = instantane
+            .saisies
+            .into_iter()
+            .map(Mesure::nouvelle)
+            .collect();
+        self.courante = instantane.courante;
         self.a_recalculer = true;
     }
 
+    /// Enregistre l'état avant une modification ; une nouvelle modification ferme la piste du « Refaire ».
     fn memoriser(&mut self) {
         if self.historique.len() == HISTORIQUE_MAX {
             self.historique.remove(0);
         }
-        self.historique.push(Instantane {
-            saisies: self.mesures.iter().map(|m| m.saisie.clone()).collect(),
-            courante: self.courante,
-        });
+        let avant = self.instantane();
+        self.historique.push(avant);
+        self.refaire.clear();
     }
 
     fn indice_ou_creer_courante(&mut self) -> usize {
@@ -2499,5 +2547,50 @@ mod tests {
             })
             .collect();
         assert_eq!(textes, ["4,00 m"]);
+    }
+
+    #[test]
+    fn annuler_puis_refaire_rend_l_etat() {
+        let [a, b, _] = photos();
+        let mut mesures = Mesures::default();
+        mesures.poser_visee(&a, viser_objet(&a, 0.0));
+        mesures.poser_visee(&b, viser_objet(&b, 0.0));
+        let complet = mesures.courante().unwrap().saisie.clone();
+        assert!(!mesures.peut_refaire());
+        mesures.annuler();
+        assert!(mesures.peut_refaire());
+        assert_eq!(mesures.courante().unwrap().saisie.visees.len(), 1);
+        mesures.refaire();
+        assert_eq!(mesures.courante().unwrap().saisie, complet);
+        assert!(!mesures.peut_refaire());
+        assert!(mesures.peut_annuler());
+    }
+
+    #[test]
+    fn une_modification_apres_annuler_vide_refaire() {
+        let [a, b, _] = photos();
+        let mut mesures = Mesures::default();
+        mesures.poser_visee(&a, viser_objet(&a, 0.0));
+        mesures.annuler();
+        assert!(mesures.peut_refaire());
+        mesures.poser_visee(&b, viser_objet(&b, 0.0));
+        assert!(!mesures.peut_refaire());
+    }
+
+    #[test]
+    fn tout_effacer_s_annule() {
+        let [a, _, _] = photos();
+        let mut mesures = Mesures::default();
+        assert!(!mesures.peut_tout_effacer());
+        mesures.poser_visee(&a, viser_objet(&a, 0.0));
+        let avant = mesures.courante().unwrap().saisie.clone();
+        assert!(mesures.peut_tout_effacer());
+        mesures.tout_effacer();
+        assert!(mesures.liste().is_empty());
+        assert!(!mesures.peut_tout_effacer());
+        mesures.annuler();
+        assert_eq!(mesures.courante().unwrap().saisie, avant);
+        mesures.refaire();
+        assert!(mesures.liste().is_empty());
     }
 }

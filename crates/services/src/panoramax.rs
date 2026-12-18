@@ -487,6 +487,24 @@ fn url_recherche(centre: LonLat, rayon_m: f64, sequence: Option<&str>, limite: u
     url
 }
 
+/// Réponse brute (GeoJSON) de la recherche des photos de la séquence `sequence` dans un carré de `rayon_m` mètres de
+/// demi-côté autour de `centre` ; erreur si l'identifiant de séquence est invalide.
+pub(crate) fn recherche_sequence_brute(
+    client: &ClientWeb,
+    centre: LonLat,
+    rayon_m: f64,
+    sequence: &str,
+    limite: usize,
+) -> Result<String, String> {
+    if !identifiant_valide(sequence) {
+        return Err(format!("identifiant de séquence invalide : {sequence}"));
+    }
+    json(
+        client,
+        &url_recherche(centre, rayon_m, Some(sequence), limite),
+    )
+}
+
 /// Un identifiant (UUID) ne porte que des chiffres hexadécimaux et des tirets : rien qui puisse changer une adresse.
 fn identifiant_valide(id: &str) -> bool {
     id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')

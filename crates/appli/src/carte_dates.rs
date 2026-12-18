@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use eframe::egui::{
     Align2, Color32, CursorIcon, FontId, Galley, Id, Painter, Pos2, Rect, Sense, Shape, Stroke,
-    StrokeKind, Ui, Vec2, pos2, vec2,
+    StrokeKind, Ui, Vec2, pos2, text::LayoutJob, vec2,
 };
+use interface::theme::famille_grasse;
 use services::panoramax::mois_annee;
 
 use crate::commandes_photo::{RAYON_COINS, zone_assez_grande};
@@ -19,6 +20,11 @@ use crate::vignettes::Vignettes;
 /// Marge entre la carte et le bord de la photo.
 const MARGE: f32 = 12.0;
 const HAUTEUR_CARTE: f32 = 28.0;
+/// Hauteur de la ligne du lieu, au-dessus de la carte.
+const HAUTEUR_LIEU: f32 = 22.0;
+/// Largeur maximale de l'étiquette du lieu, en part de la largeur de la photo ; au-delà, elle est coupée par « … »
+/// (valeur de départ, à ajuster à l'essai).
+const LARGEUR_MAX_LIEU: f32 = 0.45;
 /// Marge intérieure de la carte et de la rangée de vignettes.
 const REMBOURRAGE: f32 = 8.0;
 /// Espace entre la carte et la rangée, et entre deux vignettes.
@@ -34,7 +40,10 @@ const GRIS_ATTENTE: Color32 = Color32::from_gray(70);
 
 /// Emplacements de la carte et de la rangée de vignettes.
 struct Disposition {
+    /// Ligne de la date, sur toute la largeur de l'encart.
     carte: Rect,
+    /// Ligne du lieu, au-dessus de la carte ; `None` sans lieu.
+    lieu: Option<Rect>,
     /// Rangée dépliée, avec le nombre de vignettes qui y tiennent ; `None` si elle est repliée.
     rangee: Option<(Rect, usize)>,
 }
@@ -50,11 +59,20 @@ impl Disposition {
     }
 }
 
-/// Emplacements dans la zone de la photo, pour une carte de `largeur_carte` et `passages` passages ; `None` si la zone
-/// est trop petite. Quand toutes les vignettes ne tiennent pas, les plus récentes restent.
+impl Disposition {
+    /// Encart : la carte et, au-dessus, la ligne du lieu.
+    fn encart(&self) -> Rect {
+        self.lieu.map_or(self.carte, |lieu| self.carte.union(lieu))
+    }
+}
+
+/// Emplacements dans la zone de la photo, pour un encart de `largeur` (avec une ligne de lieu si `avec_lieu`) et
+/// `passages` passages ; `None` si la zone est trop petite. Quand toutes les vignettes ne tiennent pas, les plus
+/// récentes restent.
 fn disposition(
     zone: Rect,
-    largeur_carte: f32,
+    largeur: f32,
+    avec_lieu: bool,
     passages: usize,
     depliee: bool,
 ) -> Option<Disposition> {
@@ -63,8 +81,14 @@ fn disposition(
     }
     let carte = Rect::from_min_size(
         pos2(zone.left() + MARGE, zone.bottom() - MARGE - HAUTEUR_CARTE),
-        vec2(largeur_carte, HAUTEUR_CARTE),
+        vec2(largeur, HAUTEUR_CARTE),
     );
+    let lieu = avec_lieu.then(|| {
+        Rect::from_min_size(
+            carte.left_top() - vec2(0.0, HAUTEUR_LIEU),
+            vec2(largeur, HAUTEUR_LIEU),
+        )
+    });
     let rangee = depliee.then(|| {
         let place = zone.width() - 2.0 * MARGE - LARGEUR_RESERVEE - 2.0 * REMBOURRAGE;
         let tiennent = ((place + ESPACE) / (TAILLE_VIGNETTE.x + ESPACE))
@@ -75,13 +99,18 @@ fn disposition(
             visibles as f32 * (TAILLE_VIGNETTE.x + ESPACE) - ESPACE + 2.0 * REMBOURRAGE,
             TAILLE_VIGNETTE.y + HAUTEUR_DATE + 2.0 * REMBOURRAGE,
         );
-        let bas_gauche = pos2(carte.left(), carte.top() - ESPACE);
+        let haut_encart = lieu.map_or(carte.top(), |lieu| lieu.top());
+        let bas_gauche = pos2(carte.left(), haut_encart - ESPACE);
         (
             Rect::from_min_size(bas_gauche - vec2(0.0, taille.y), taille),
             visibles,
         )
     });
-    Some(Disposition { carte, rangee })
+    Some(Disposition {
+        carte,
+        lieu,
+        rangee,
+    })
 }
 
 fn id_etat() -> Id {
@@ -93,29 +122,61 @@ fn depliee(ui: &Ui) -> bool {
     ui.data(|d| d.get_temp(id_etat())).unwrap_or(false)
 }
 
-/// Texte de la carte, de la couleur voulue.
-fn texte(ui: &Ui, dates: &Dates, couleur: Color32) -> Arc<Galley> {
-    ui.painter()
-        .layout_no_wrap(dates.libelle.clone(), FontId::proportional(13.0), couleur)
+/// Textes de l'encart : la date et, si le lieu est connu, son étiquette.
+struct Textes {
+    date: Arc<Galley>,
+    lieu: Option<Arc<Galley>>,
 }
 
-/// Largeur de la carte : texte, marges et, si elle se déplie, la place de la flèche.
-fn largeur_carte(galley: &Galley, depliable: bool) -> f32 {
-    let fleche = if depliable { 18.0 } else { 0.0 };
-    galley.size().x + 2.0 * REMBOURRAGE + fleche
+/// Textes de l'encart, la date de la couleur voulue. L'étiquette du lieu, en gras sur une ligne, est coupée par « … »
+/// à `LARGEUR_MAX_LIEU` de la largeur de la zone.
+fn textes(ui: &Ui, zone: Rect, dates: &Dates, lieu: Option<&str>, couleur: Color32) -> Textes {
+    let date =
+        ui.painter()
+            .layout_no_wrap(dates.libelle.clone(), FontId::proportional(13.0), couleur);
+    let lieu = lieu.map(|texte| {
+        let police = FontId::new(13.0, famille_grasse());
+        let mut ligne = LayoutJob::simple_singleline(texte.to_owned(), police, Color32::WHITE);
+        ligne.wrap.max_width = zone.width() * LARGEUR_MAX_LIEU - 2.0 * REMBOURRAGE;
+        ligne.wrap.max_rows = 1;
+        ligne.wrap.break_anywhere = true;
+        ligne.wrap.overflow_character = Some('…');
+        ui.painter().layout_job(ligne)
+    });
+    Textes { date, lieu }
+}
+
+impl Textes {
+    /// Largeur de l'encart : la plus large des deux lignes, avec leurs marges et, si la carte se déplie, la place de la
+    /// flèche.
+    fn largeur(&self, depliable: bool) -> f32 {
+        let fleche = if depliable { 18.0 } else { 0.0 };
+        let date = self.date.size().x + 2.0 * REMBOURRAGE + fleche;
+        let lieu = self
+            .lieu
+            .as_ref()
+            .map_or(0.0, |lieu| lieu.size().x + 2.0 * REMBOURRAGE);
+        date.max(lieu)
+    }
+}
+
+/// Largeur de l'encart (date et lieu), pour que la barre de lecture le laisse libre.
+pub fn largeur_encart(ui: &Ui, zone: Rect, dates: &Dates, lieu: Option<&str>) -> f32 {
+    textes(ui, zone, dates, lieu, Color32::WHITE).largeur(dates.autres() > 0)
 }
 
 fn couleur_du_texte(depliable: bool) -> Color32 {
     Color32::from_white_alpha(if depliable { 255 } else { 120 })
 }
 
-/// Vrai si le pointeur est sur la carte ou sur la rangée de vignettes.
-pub fn pointeur_dessus(ui: &Ui, zone: Rect, dates: &Dates) -> bool {
+/// Vrai si le pointeur est sur l'encart ou sur la rangée de vignettes.
+pub fn pointeur_dessus(ui: &Ui, zone: Rect, dates: &Dates, lieu: Option<&str>) -> bool {
     let depliable = dates.autres() > 0;
-    let largeur = largeur_carte(&texte(ui, dates, Color32::WHITE), depliable);
+    let textes = textes(ui, zone, dates, lieu, Color32::WHITE);
     let disposition = disposition(
         zone,
-        largeur,
+        textes.largeur(depliable),
+        textes.lieu.is_some(),
         dates.passages.len(),
         depliable && depliee(ui),
     );
@@ -123,40 +184,59 @@ pub fn pointeur_dessus(ui: &Ui, zone: Rect, dates: &Dates) -> bool {
     disposition
         .zip(position)
         .is_some_and(|(disposition, position)| {
-            disposition.carte.contains(position)
+            disposition.encart().contains(position)
                 || disposition
                     .rangee
                     .is_some_and(|(rangee, _)| rangee.contains(position))
         })
 }
 
-/// Dessine la carte ; rend la photo à ouvrir si l'utilisateur vient de cliquer sur une vignette.
+/// Dessine l'encart ; rend la photo à ouvrir si l'utilisateur vient de cliquer sur une vignette.
 pub fn afficher(
     ui: &mut Ui,
     zone: Rect,
     dates: &Dates,
+    lieu: Option<&str>,
     vignettes: &mut Vignettes,
 ) -> Option<String> {
     let depliable = dates.autres() > 0;
-    let galley = texte(ui, dates, couleur_du_texte(depliable));
+    let textes = textes(ui, zone, dates, lieu, couleur_du_texte(depliable));
     let depliee = depliable && depliee(ui);
     let disposition = disposition(
         zone,
-        largeur_carte(&galley, depliable),
+        textes.largeur(depliable),
+        textes.lieu.is_some(),
         dates.passages.len(),
         depliee,
     )?;
     let peintre = ui.painter_at(zone);
-    if let Some((rangee, visibles)) = disposition.rangee {
-        let a_ouvrir = afficher_rangee(ui, &peintre, rangee, dates, visibles, vignettes);
-        afficher_carte(ui, &peintre, &disposition, galley, depliable, depliee);
-        return a_ouvrir;
+    let a_ouvrir = disposition.rangee.and_then(|(rangee, visibles)| {
+        afficher_rangee(ui, &peintre, rangee, dates, visibles, vignettes)
+    });
+    peintre.rect_filled(
+        disposition.encart(),
+        RAYON_COINS,
+        Color32::from_black_alpha(150),
+    );
+    if let (Some(rect), Some(galley), Some(texte)) = (disposition.lieu, textes.lieu, lieu) {
+        afficher_lieu(ui, &peintre, rect, galley, texte);
     }
-    afficher_carte(ui, &peintre, &disposition, galley, depliable, depliee);
-    None
+    afficher_carte(ui, &peintre, &disposition, textes.date, depliable, depliee);
+    a_ouvrir
 }
 
-/// Dessine la carte repliée ou dépliée ; un clic la replie ou la déplie.
+/// Dessine la ligne du lieu, le texte entier en infobulle ; clic et glisser ne doivent pas atteindre la photo dessous.
+fn afficher_lieu(ui: &Ui, peintre: &Painter, rect: Rect, galley: Arc<Galley>, texte: &str) {
+    ui.interact(rect, Id::unique("lieu_photo"), Sense::click_and_drag())
+        .on_hover_text(texte);
+    let position = pos2(
+        rect.left() + REMBOURRAGE,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    peintre.galley(position, galley, Color32::WHITE);
+}
+
+/// Dessine la ligne de la date, repliée ou dépliée ; un clic la replie ou la déplie.
 fn afficher_carte(
     ui: &Ui,
     peintre: &Painter,
@@ -182,7 +262,6 @@ fn afficher_carte(
             ui.data_mut(|d| d.insert_temp(id_etat(), !depliee));
         }
     }
-    peintre.rect_filled(carte, RAYON_COINS, Color32::from_black_alpha(150));
     let position = pos2(
         carte.left() + REMBOURRAGE,
         carte.center().y - galley.size().y / 2.0,
@@ -283,7 +362,7 @@ fn uv_recadre(image: Vec2, cible: Vec2) -> Rect {
 /// Un point de la carte repliée, pour les essais (le texte n'est pas mesuré).
 #[cfg(test)]
 pub fn point_de_la_carte(zone: Rect) -> Pos2 {
-    disposition(zone, 20.0, 2, false)
+    disposition(zone, 20.0, false, 2, false)
         .expect("zone assez grande")
         .carte
         .center()
@@ -292,7 +371,7 @@ pub fn point_de_la_carte(zone: Rect) -> Pos2 {
 /// Centre de la vignette de rang `rang` (parmi `passages`, tous visibles) de la rangée dépliée, pour les essais.
 #[cfg(test)]
 pub fn centre_de_la_vignette(zone: Rect, passages: usize, rang: usize) -> Pos2 {
-    let (rangee, _) = disposition(zone, 20.0, passages, true)
+    let (rangee, _) = disposition(zone, 20.0, false, passages, true)
         .and_then(|d| d.rangee)
         .expect("zone assez grande");
     Disposition::vignette(rangee, rang).center()
@@ -321,19 +400,30 @@ mod tests {
     #[test]
     fn la_rangee_garde_les_plus_recentes_quand_elle_ne_tient_pas() {
         let zone = Rect::from_min_size(Pos2::ZERO, vec2(500.0, 400.0));
-        let (_, visibles) = disposition(zone, 100.0, 12, true)
+        let (_, visibles) = disposition(zone, 100.0, false, 12, true)
             .and_then(|d| d.rangee)
             .expect("dépliée");
         assert!((1..12).contains(&visibles));
-        let (rangee, _) = disposition(zone, 100.0, 12, true)
+        let (rangee, _) = disposition(zone, 100.0, false, 12, true)
             .and_then(|d| d.rangee)
             .expect("dépliée");
         assert!(rangee.right() <= zone.right() - MARGE - LARGEUR_RESERVEE + 1e-3);
     }
 
     #[test]
+    fn la_rangee_reste_au_dessus_de_l_etiquette_du_lieu() {
+        let zone = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 500.0));
+        let d = disposition(zone, 200.0, true, 3, true).expect("zone assez grande");
+        let lieu = d.lieu.expect("lieu");
+        let (rangee, _) = d.rangee.expect("dépliée");
+        assert_eq!(lieu.bottom(), d.carte.top());
+        assert!(rangee.bottom() < lieu.top());
+        assert_eq!(d.encart().height(), HAUTEUR_LIEU + HAUTEUR_CARTE);
+    }
+
+    #[test]
     fn rien_n_est_dessine_dans_une_zone_trop_petite() {
         let zone = Rect::from_min_size(Pos2::ZERO, vec2(150.0, 150.0));
-        assert!(disposition(zone, 100.0, 3, true).is_none());
+        assert!(disposition(zone, 100.0, false, 3, true).is_none());
     }
 }

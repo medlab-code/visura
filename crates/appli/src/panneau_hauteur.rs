@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Bloc de la mesure de hauteur sous la barre de la photo : consigne d'étape, état de la photo, alertes de la
-//! triangulation, liste des mesures.
+//! Bloc de la mesure de hauteur, sous la carte : état de la photo, alertes de la triangulation, liste des mesures.
+//! La consigne d'étape est dans la barre en haut de la photo.
 
 use coeur::precision::texte_etat;
 use coeur::triangulation::{
@@ -18,8 +18,8 @@ use crate::mesure_hauteur::{Detail, Mesure, Mesures, est_inclinee};
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
 
-/// Hauteur maximale de la liste des mesures avant défilement.
-const HAUTEUR_LISTE_MAX: f32 = 160.0;
+/// Marge intérieure verticale du bloc, en points.
+const MARGE_VERTICALE: i8 = 8;
 /// Retrait (points) des lignes de détail sous une mesure.
 const RETRAIT_DETAIL: f32 = 16.0;
 
@@ -101,12 +101,13 @@ pub fn etat_de_la_photo(preparations: &Preparations, photo: &PhotoOuverte) -> St
     }
 }
 
-/// Affiche le bloc ; retourne la photo à ouvrir si l'utilisateur a cliqué sur une mesure de la liste.
+/// Affiche le bloc, avec défilement au-delà de `hauteur_max` points ; retourne la photo à ouvrir si l'utilisateur a cliqué sur une mesure de la liste.
 pub fn afficher(
     ui: &mut Ui,
     mesures: &mut Mesures,
     preparations: &mut Preparations,
     photo: &PhotoOuverte,
+    hauteur_max: f32,
 ) -> Option<String> {
     if !mesures.visible() {
         return None;
@@ -117,34 +118,50 @@ pub fn afficher(
     Frame::NONE
         .fill(fond)
         .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 8))
+        .inner_margin(Margin::symmetric(10, MARGE_VERTICALE))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.0;
-            entete(ui, mesures, preparations, &photo.fiche.id);
-            ui.add(
-                Label::new(
-                    RichText::new(etat_de_la_photo(preparations, photo))
-                        .small()
-                        .weak(),
-                )
-                .wrap(),
-            );
-            if let Some(mesure) = mesures.courante() {
-                let axe = mesure.axe_qui_compte(&photo.fiche.id);
-                if est_inclinee(axe) {
-                    ui.add(Label::new(RichText::new(information_inclinaison(axe)).small()).wrap());
-                }
-                for alerte in alertes(mesure) {
-                    theme::alerte(ui, COULEUR_VIGILANCE, &alerte);
-                }
-            }
-            if !mesures.liste().is_empty() {
-                ui.separator();
-                a_ouvrir = liste(ui, mesures);
-            }
+            ScrollArea::vertical()
+                .max_height((hauteur_max - 2.0 * f32::from(MARGE_VERTICALE)).max(0.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    a_ouvrir = contenu(ui, mesures, preparations, photo);
+                });
         });
     a_ouvrir
+}
+
+/// Contenu du bloc : en-tête, état de la photo, alertes et liste des mesures.
+fn contenu(
+    ui: &mut Ui,
+    mesures: &mut Mesures,
+    preparations: &mut Preparations,
+    photo: &PhotoOuverte,
+) -> Option<String> {
+    ui.spacing_mut().item_spacing.y = 4.0;
+    entete(ui, mesures, preparations, &photo.fiche.id);
+    ui.add(
+        Label::new(
+            RichText::new(etat_de_la_photo(preparations, photo))
+                .small()
+                .weak(),
+        )
+        .wrap(),
+    );
+    if let Some(mesure) = mesures.courante() {
+        let axe = mesure.axe_qui_compte(&photo.fiche.id);
+        if est_inclinee(axe) {
+            ui.add(Label::new(RichText::new(information_inclinaison(axe)).small()).wrap());
+        }
+        for alerte in alertes(mesure) {
+            theme::alerte(ui, COULEUR_VIGILANCE, &alerte);
+        }
+    }
+    if mesures.liste().is_empty() {
+        return None;
+    }
+    ui.separator();
+    liste(ui, mesures)
 }
 
 /// Ce que veut dire une droite inclinée de `axe` degrés pour la mesure.
@@ -156,16 +173,19 @@ fn information_inclinaison(axe: f64) -> String {
     )
 }
 
-/// Consigne, puis « Nouvelle mesure », « Ajouter un sommet », « Annuler », « Droite verticale » et « Sur un pont » sur
-/// une ligne.
+/// « Nouvelle mesure », « Ajouter un sommet », « Droite verticale » et « Sur un pont » sur une ligne (« Annuler » est
+/// dans la barre en haut de la photo).
 /// `photo` : identifiant de la photo affichée.
 fn entete(ui: &mut Ui, mesures: &mut Mesures, preparations: &mut Preparations, photo: &str) {
-    let texte = if mesures.active() {
-        consigne(mesures)
-    } else {
-        "Mesure arrêtée : les mesures faites restent affichées"
-    };
-    ui.add(Label::new(RichText::new(texte).strong()).wrap());
+    // La consigne de l'étape est affichée en haut de la photo (`visionneuse`).
+    if !mesures.active() {
+        ui.add(
+            Label::new(
+                RichText::new("Mesure arrêtée : les mesures faites restent affichées").strong(),
+            )
+            .wrap(),
+        );
+    }
     ui.horizontal_wrapped(|ui| {
         let vide = mesures.courante().is_none_or(Mesure::est_vide);
         if ui
@@ -177,14 +197,6 @@ fn entete(ui: &mut Ui, mesures: &mut Mesures, preparations: &mut Preparations, p
             mesures.nouvelle_mesure();
         }
         bouton_ajouter_un_sommet(ui, mesures);
-        if ui
-            .add_enabled(mesures.peut_annuler(), Button::new("Annuler"))
-            .on_hover_text("Défait le dernier geste (Ctrl+Z)")
-            .on_disabled_hover_text("Rien à annuler")
-            .clicked()
-        {
-            mesures.annuler();
-        }
         let axe = mesures
             .courante()
             .and_then(|m| m.calcul.verticale(photo))
@@ -241,38 +253,33 @@ fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
     let mut a_supprimer = None;
     let mut sommet_a_supprimer = None;
     let courante = mesures.indice_courante();
-    ScrollArea::vertical()
-        .max_height(HAUTEUR_LISTE_MAX)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            for (indice, mesure) in mesures.liste().iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let nom = RichText::new(&mesure.saisie.nom);
-                    if ui
-                        .add(Button::selectable(courante == Some(indice), nom))
-                        .on_hover_text("Rendre cette mesure courante et ouvrir sa photo")
-                        .clicked()
-                    {
-                        a_ouvrir = Some(indice);
-                    }
-                    ui.add(Label::new(mesure.resume()).wrap());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .small_button("×")
-                            .on_hover_text("Supprimer cette mesure")
-                            .clicked()
-                        {
-                            a_supprimer = Some(indice);
-                        }
-                    });
-                });
-                for detail in mesure.details() {
-                    if ligne_de_detail(ui, &detail) {
-                        sommet_a_supprimer = detail.sommet.map(|sommet| (indice, sommet));
-                    }
-                }
+    for (indice, mesure) in mesures.liste().iter().enumerate() {
+        ui.horizontal(|ui| {
+            let nom = RichText::new(&mesure.saisie.nom);
+            if ui
+                .add(Button::selectable(courante == Some(indice), nom))
+                .on_hover_text("Rendre cette mesure courante et ouvrir sa photo")
+                .clicked()
+            {
+                a_ouvrir = Some(indice);
             }
+            ui.add(Label::new(mesure.resume()).wrap());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Supprimer cette mesure")
+                    .clicked()
+                {
+                    a_supprimer = Some(indice);
+                }
+            });
         });
+        for detail in mesure.details() {
+            if ligne_de_detail(ui, &detail) {
+                sommet_a_supprimer = detail.sommet.map(|sommet| (indice, sommet));
+            }
+        }
+    }
     if let Some((mesure, sommet)) = sommet_a_supprimer {
         mesures.supprimer_sommet(mesure, sommet);
         return None;

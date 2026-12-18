@@ -9,6 +9,8 @@
 mod a_propos;
 mod accueil;
 mod barre_lecture;
+mod barre_photo;
+mod capture;
 mod carte;
 mod carte_dates;
 mod chrono;
@@ -19,6 +21,7 @@ mod dessin_hauteur;
 mod filaire;
 mod lecteur;
 mod lectures;
+mod lieu_photo;
 mod loupe;
 mod mesure_hauteur;
 mod mouvement;
@@ -27,6 +30,7 @@ mod panneau_hauteur;
 mod photo;
 mod point_pr;
 mod preparation;
+mod reglage_image;
 mod rendu_photo;
 mod table_couches;
 mod telechargement;
@@ -54,13 +58,16 @@ use services::panoramax::{
 use services::requeteur::PointPr;
 use services::{Application, ClientWeb};
 
+use capture::Capture;
 use carte::{ActionCarte, Carte, Fond, Marqueur};
 use chrono::{Chrono, FinImage};
 use lecteur::{Commande, Lecteur, choisir_pas};
+use lieu_photo::LieuxPhoto;
 use mesure_hauteur::SessionHauteur;
 use mouvement::{Dosage, Mouvement};
 use photo::{Alentours, PhotoOuverte};
 use point_pr::{RAYON_POINT_PR_M, choisir_photo_au_point};
+use reglage_image::{CLE_CONTRASTE, CLE_LUMINOSITE, ReglageImage};
 use rendu_photo::RenduPhoto;
 use telechargement::Telechargeur;
 use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
@@ -80,6 +87,9 @@ const APPLICATION: Application = Application {
 /// Part de la largeur de la fenêtre donnée à la carte à l'ouverture.
 const PART_CARTE: f32 = 0.4;
 const LARGEUR_MIN_CARTE: f32 = 280.0;
+/// Part maximale de la hauteur de la colonne de la carte prise par la liste des mesures, qui défile au-delà
+/// (valeur de départ, à ajuster à l'essai).
+const PART_MAX_LISTE: f32 = 0.45;
 /// Demi-côté du carré où l'on cherche les photos alentour, en mètres (valeur de départ, à ajuster à l'essai).
 /// Compte Panoramax dont on n'affiche et ne propose que les photos : « Département de la Côte-d'Or » (même défaut que
 /// `DEFAULT_PRODUCER` de `web-measures`), en attendant la boîte de filtres. `None` désactive tout filtrage.
@@ -121,13 +131,22 @@ struct Visura {
     /// Vignettes des autres passages, pour la carte des dates.
     vignettes: Vignettes,
     requeteur: RequeteurGeo,
+    /// Lieu des photos (route, PR, commune), cherché quand une photo reste affichée.
+    lieux: LieuxPhoto,
     photo: Option<PhotoOuverte>,
+    /// Photo ouverte à la fin de la séance précédente, à rouvrir à la première image.
+    a_rouvrir: Option<String>,
     /// Mesures de hauteur et leurs lectures.
     hauteur: SessionHauteur,
     /// Mouvement de la vue (élan, rotation animée, zoom), gardé d'une photo à l'autre.
     mouvement: Mouvement,
     /// La photo occupe toute la fenêtre : ni carte, ni barre flottante.
     plein_ecran: bool,
+    /// Commandes de la photo dépliées (sinon, seule la boussole) : préférence gardée d'une séance à l'autre.
+    commandes_depliees: bool,
+    /// Luminosité et contraste de la photo : préférences gardées d'une séance à l'autre.
+    reglage: ReglageImage,
+    capture: Capture,
     /// Interrupteur « Suivre le cap » : chaque nouvelle photo s'ouvre face à son cap, au lieu de garder la direction absolue regardée.
     suivre_le_cap: bool,
     /// Numéro de la dernière photo ouverte : sépare les téléchargements d'une photo de ceux de la précédente.
@@ -193,11 +212,34 @@ impl Visura {
             telechargeur: Telechargeur::new(Arc::clone(&client), contexte.clone()),
             vignettes: Vignettes::new(Arc::clone(&client)),
             requeteur: RequeteurGeo::new(Arc::clone(&client)),
+            lieux: LieuxPhoto::new(Arc::clone(&client)),
             photo: None,
+            a_rouvrir: creation
+                .storage
+                .and_then(|stockage| stockage.get_string(CLE_DERNIERE_PHOTO))
+                .filter(|id| !id.is_empty()),
             hauteur: SessionHauteur::default(),
             mouvement: Mouvement::default(),
             plein_ecran: false,
-            suivre_le_cap: false,
+            commandes_depliees: creation
+                .storage
+                .and_then(|stockage| stockage.get_string(CLE_COMMANDES_DEPLIEES))
+                .is_none_or(|valeur| valeur != "0"),
+            reglage: ReglageImage::lu(
+                creation
+                    .storage
+                    .and_then(|s| s.get_string(CLE_LUMINOSITE))
+                    .as_deref(),
+                creation
+                    .storage
+                    .and_then(|s| s.get_string(CLE_CONTRASTE))
+                    .as_deref(),
+            ),
+            capture: Capture::default(),
+            suivre_le_cap: creation
+                .storage
+                .and_then(|stockage| stockage.get_string(CLE_SUIVRE_LE_CAP))
+                .is_none_or(|valeur| valeur != "0"),
             generation: 0,
             limite_texture,
             recherche: None,
@@ -345,9 +387,9 @@ impl Visura {
                     .lire_dans_le_sens(sens);
                 self.sens = sens;
             }
-            (Commande::Vitesse, Some(lecteur)) => lecteur.vitesse_suivante(),
+            (Commande::ChoisirVitesse(vitesse), Some(lecteur)) => lecteur.choisir_vitesse(vitesse),
             (Commande::Arreter, _) => self.lecteur = None,
-            (Commande::Vitesse, None) => {}
+            (Commande::Vitesse, _) | (Commande::ChoisirVitesse(_), None) => {}
         }
     }
 
@@ -548,7 +590,11 @@ impl Visura {
             match resultat {
                 Ok(Some(fiche)) => self.ouvrir_photo_selon(
                     PhotoPrete { fiche, sd: None },
-                    face_au_cap || self.suivre_le_cap,
+                    if face_au_cap || self.suivre_le_cap {
+                        Orientation::FaceAuCap
+                    } else {
+                        Orientation::Garder
+                    },
                 ),
                 Ok(None) if face_au_cap => {
                     self.message = Some("Aucune photo à moins de 30 m de ce point.".to_owned());
@@ -576,12 +622,27 @@ impl Visura {
     }
 
     /// Affiche la photo, sauf hors de la Côte-d'Or : l'ancienne reste alors à l'écran. La direction absolue regardée est gardée, sauf si « Suivre le cap » est allumé : la photo s'ouvre alors face à son cap (tangage et zoom gardés).
+    /// Quand on regarde vers l'arrière du véhicule (clic au sol derrière, demi-tour), « Suivre le cap » ouvre la photo
+    /// dos à son cap : la vue suit la route vers l'arrière au lieu de se retourner vers l'avant.
     fn ouvrir_photo(&mut self, prete: PhotoPrete) {
-        self.ouvrir_photo_selon(prete, self.suivre_le_cap);
+        let vers_l_arriere = self
+            .photo
+            .as_ref()
+            .is_some_and(|photo| photo::regarde_vers_l_arriere(photo.vue.lacet));
+        let orientation = match (self.suivre_le_cap, vers_l_arriere) {
+            (false, _) => Orientation::Garder,
+            (true, false) => Orientation::FaceAuCap,
+            (true, true) => Orientation::DosAuCap,
+        };
+        self.ouvrir_photo_selon(prete, orientation);
     }
 
-    /// Comme `ouvrir_photo`, avec le choix de s'ouvrir face au cap de la photo ou de garder la direction regardée.
-    fn ouvrir_photo_selon(&mut self, PhotoPrete { fiche, sd }: PhotoPrete, face_au_cap: bool) {
+    /// Comme `ouvrir_photo`, avec le choix de l'orientation de la nouvelle photo.
+    fn ouvrir_photo_selon(
+        &mut self,
+        PhotoPrete { fiche, sd }: PhotoPrete,
+        orientation: Orientation,
+    ) {
         if !self.territoire.contient(fiche.position) {
             self.lecteur = None;
             self.message = Some(MESSAGE_HORS_TERRITOIRE.to_owned());
@@ -589,11 +650,11 @@ impl Visura {
         }
         self.generation += 1;
         let regard = self.photo.as_ref().map(PhotoOuverte::regard);
-        let regard = if face_au_cap {
-            regard.map(|regard| regard.face_au_cap(&fiche))
-        } else {
-            regard
-        };
+        let regard = regard.map(|regard| match orientation {
+            Orientation::Garder => regard,
+            Orientation::FaceAuCap => regard.face_au_cap(&fiche),
+            Orientation::DosAuCap => regard.dos_au_cap(&fiche),
+        });
         let ancien_lacet = self.photo.as_ref().map(|photo| photo.vue.lacet);
         self.carte.garder_visible(fiche.position);
         self.garder_photo_quittee();
@@ -757,6 +818,29 @@ impl Visura {
         }
     }
 
+    /// Liste des mesures de hauteur, en bas de la colonne de la carte, qui garde le reste ; retourne la photo à ouvrir
+    /// si l'utilisateur a cliqué sur une mesure. En plein écran, la colonne est masquée, donc la liste aussi.
+    fn liste_des_mesures(&mut self, ui: &mut Ui) -> Option<String> {
+        let photo = self
+            .photo
+            .as_ref()
+            .filter(|_| self.hauteur.mesures.visible())?;
+        let hauteur_max = ui.available_height() * PART_MAX_LISTE;
+        Panel::bottom("liste_mesures")
+            .resizable(false)
+            .frame(Frame::NONE)
+            .show(ui, |ui| {
+                panneau_hauteur::afficher(
+                    ui,
+                    &mut self.hauteur.mesures,
+                    &mut self.hauteur.preparations,
+                    photo,
+                    hauteur_max,
+                )
+            })
+            .inner
+    }
+
     /// Panneau de droite : message éventuel, puis photo ou consigne.
     fn panneau_photo(&mut self, ui: &mut Ui) -> Option<ActionVisionneuse> {
         if let Some(message) = &self.message {
@@ -769,6 +853,9 @@ impl Visura {
                 Outils {
                     telechargeur: &self.telechargeur,
                     vignettes: &mut self.vignettes,
+                    lieu: self.lieux.etiquette(&photo.fiche.id),
+                    reglage: &mut self.reglage,
+                    capture: &mut self.capture,
                 },
                 &mut self.hauteur,
                 &mut self.mouvement,
@@ -776,6 +863,7 @@ impl Visura {
                 Interrupteurs {
                     plein_ecran: self.plein_ecran,
                     suivre_le_cap: self.suivre_le_cap,
+                    commandes_depliees: self.commandes_depliees,
                     sens: self.sens,
                     lecteur: self.lecteur,
                 },
@@ -797,16 +885,55 @@ impl Visura {
 /// Délai minimal avant de revérifier si une photo est prête pour la lecture (valeur de départ, à ajuster à l'essai).
 const ATTENTE_IMAGE: Duration = Duration::from_millis(30);
 
+/// Clé de la préférence « commandes de la photo dépliées » (« 1 » ou « 0 ») dans le stockage de l'application.
+const CLE_COMMANDES_DEPLIEES: &str = "commandes_depliees";
+
+/// Orientation d'une photo qu'on ouvre.
+#[derive(Clone, Copy)]
+enum Orientation {
+    /// Garder la direction absolue regardée.
+    Garder,
+    /// Face au cap de la photo (vers l'avant du véhicule).
+    FaceAuCap,
+    /// Dos au cap de la photo (vers l'arrière du véhicule).
+    DosAuCap,
+}
+
+/// Clé de l'interrupteur « Suivre le cap » (« 1 » ou « 0 ») ; activé au premier lancement.
+const CLE_SUIVRE_LE_CAP: &str = "suivre_le_cap";
+
+/// Clé de l'identifiant de la dernière photo ouverte, rouverte au lancement suivant.
+const CLE_DERNIERE_PHOTO: &str = "derniere_photo";
+
 /// Valeur de la colonne `prechargee` du chronomètre quand la photo n'était pas dans les voisines préparées.
 const PRECHARGEE_A_DEMANDER: u8 = 2;
 
 impl eframe::App for Visura {
+    fn save(&mut self, stockage: &mut dyn eframe::Storage) {
+        stockage.set_string(
+            CLE_COMMANDES_DEPLIEES,
+            if self.commandes_depliees { "1" } else { "0" }.to_owned(),
+        );
+        stockage.set_string(CLE_LUMINOSITE, self.reglage.luminosite.to_string());
+        stockage.set_string(CLE_CONTRASTE, self.reglage.contraste.to_string());
+        stockage.set_string(
+            CLE_SUIVRE_LE_CAP,
+            if self.suivre_le_cap { "1" } else { "0" }.to_owned(),
+        );
+        if let Some(photo) = &self.photo {
+            stockage.set_string(CLE_DERNIERE_PHOTO, photo.fiche.id.clone());
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, cadre: &mut eframe::Frame) {
         let contexte = ui.ctx().clone();
         if let Some(chrono) = &mut self.chrono {
             chrono.ajouter(Instant::now(), cadre.info().cpu_usage);
         }
         self.territoire.avancer(&contexte);
+        if let Some(id) = self.a_rouvrir.take() {
+            self.ouvrir_par_id(&contexte, &id);
+        }
         self.relever_photos();
         self.relever_alentours();
         self.relever_paquet();
@@ -821,6 +948,7 @@ impl eframe::App for Visura {
         let mut action_carte = None;
         let marqueur = self.marqueur();
         let mut mesure_carte = None;
+        let mut a_ouvrir = None;
         let dessins = self
             .hauteur
             .mesures
@@ -833,6 +961,7 @@ impl eframe::App for Visura {
                 .min_size(LARGEUR_MIN_CARTE)
                 .frame(Frame::NONE)
                 .show(ui, |ui| {
+                    a_ouvrir = self.liste_des_mesures(ui);
                     let depart = Instant::now();
                     action_carte =
                         self.carte
@@ -887,6 +1016,9 @@ impl eframe::App for Visura {
             }
         }
 
+        if let Some(id) = a_ouvrir {
+            self.aller_a(&contexte, &id);
+        }
         if let Some(ActionCarte::Cliquer { position, rayon_m }) = action_carte {
             self.chercher_photo(&contexte, position, rayon_m);
         }
@@ -897,12 +1029,22 @@ impl eframe::App for Visura {
                 self.plein_ecran = !self.plein_ecran;
                 contexte.send_viewport_cmd(ViewportCommand::Fullscreen(self.plein_ecran));
             }
+            Some(ActionVisionneuse::BasculerCommandes) => {
+                self.commandes_depliees = !self.commandes_depliees;
+            }
             Some(ActionVisionneuse::SuivreLeCap) => self.suivre_le_cap = !self.suivre_le_cap,
             None => {}
         }
         self.avancer_lecteur(&contexte);
         self.preparer_voisines(&contexte);
         self.chercher_alentours(&contexte);
+        let fiche = self
+            .photo
+            .as_ref()
+            .filter(|photo| !photo.en_chargement())
+            .map(|photo| &photo.fiche);
+        let lecture_en_cours = self.lecteur.is_some_and(|lecteur| !lecteur.en_pause);
+        self.lieux.avancer(&contexte, fiche, lecture_en_cours);
         a_propos::fenetre(&contexte, &mut self.a_propos);
         accueil::afficher(&contexte, &mut self.accueil_ouvert);
         if let Some(chrono) = &mut self.chrono {

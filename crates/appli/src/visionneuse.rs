@@ -15,6 +15,8 @@ use interface::theme;
 use services::panoramax::date_lisible;
 
 use crate::barre_lecture;
+use crate::barre_photo::{self, Demande};
+use crate::capture::{self, Capture, Mode};
 use crate::carte_dates;
 use crate::commandes_photo::{self, Ordre};
 use crate::dates;
@@ -26,7 +28,8 @@ use crate::mouvement::{Dosage, FACTEUR_ZOOM_APPUI, Mouvement};
 use crate::navigation_sol::{self, Projection};
 use crate::panneau_hauteur;
 use crate::photo::PhotoOuverte;
-use crate::rendu_photo::{Cible, RappelPhoto};
+use crate::reglage_image::{self, ReglageImage};
+use crate::rendu_photo::{Cible, Parametres, RappelPhoto};
 use crate::telechargement::Telechargeur;
 use crate::vignettes::Vignettes;
 use crate::voisines::Sens;
@@ -44,6 +47,8 @@ pub enum ActionVisionneuse {
     PleinEcran,
     /// Basculer l'interrupteur « Suivre le cap ».
     SuivreLeCap,
+    /// Déplier ou replier les commandes posées sur la photo.
+    BasculerCommandes,
     /// Commande du lecteur de séquence (la barre de lecture, ⏯ ou Entrée).
     Lecteur(Commande),
 }
@@ -53,6 +58,8 @@ pub enum ActionVisionneuse {
 pub struct Interrupteurs {
     pub plein_ecran: bool,
     pub suivre_le_cap: bool,
+    /// Commandes de la photo dépliées (sinon, seule la boussole).
+    pub commandes_depliees: bool,
     /// Sens de la marche.
     pub sens: Sens,
     /// Lecture de la séquence, en cours ou en pause ; `None` si elle est arrêtée.
@@ -63,6 +70,12 @@ pub struct Interrupteurs {
 pub struct Outils<'a> {
     pub telechargeur: &'a Telechargeur,
     pub vignettes: &'a mut Vignettes,
+    /// Étiquette du lieu de la photo, une fois trouvée.
+    pub lieu: Option<&'a str>,
+    /// Luminosité et contraste de la photo.
+    pub reglage: &'a mut ReglageImage,
+    /// Captures de la photo.
+    pub capture: &'a mut Capture,
 }
 
 /// Mouvement de la vue, son dosage et l'état de la fenêtre, pour les gestes, les touches et les commandes.
@@ -72,6 +85,7 @@ struct Navigation<'a> {
     mesure_active: bool,
     plein_ecran: bool,
     suivre_le_cap: bool,
+    commandes_depliees: bool,
     /// Sens de la lecture en cours, sinon sens de la marche.
     sens: Sens,
     lecteur: Option<Lecteur>,
@@ -90,10 +104,7 @@ pub fn afficher(
     if orienter_a_l_arrivee(photo, hauteur) {
         mouvement.arreter();
     }
-    let mut action = barre_navigation(ui, photo, hauteur);
-    let a_ouvrir =
-        panneau_hauteur::afficher(ui, &mut hauteur.mesures, &mut hauteur.preparations, photo);
-    action = action.or(a_ouvrir.map(ActionVisionneuse::Aller));
+    let mut action = None;
     let taille = vec2(
         ui.available_width(),
         (ui.available_height() - HAUTEUR_BANDEAU).max(80.0),
@@ -117,6 +128,7 @@ pub fn afficher(
         mesure_active: hauteur.mesures.active(),
         plein_ecran: interrupteurs.plein_ecran,
         suivre_le_cap: interrupteurs.suivre_le_cap,
+        commandes_depliees: interrupteurs.commandes_depliees,
         sens: interrupteurs.lecteur.map_or(interrupteurs.sens, |l| l.sens),
         lecteur: interrupteurs.lecteur,
     };
@@ -124,9 +136,23 @@ pub fn afficher(
     let dates = affichable(photo).then(|| dates::dates(photo)).flatten();
     let sur_carte = dates
         .as_ref()
-        .is_some_and(|dates| carte_dates::pointeur_dessus(ui, zone, dates));
-    let sur_barre = navigation.lecteur.is_some() && barre_lecture::pointeur_dessus(ui, zone);
-    let sur_commandes = commandes_photo::pointeur_dessus(ui, zone) || sur_carte || sur_barre;
+        .is_some_and(|dates| carte_dates::pointeur_dessus(ui, zone, dates, outils.lieu));
+    let largeur_encart = dates.as_ref().map_or(0.0, |dates| {
+        carte_dates::largeur_encart(ui, zone, dates, outils.lieu)
+    });
+    let depliees = navigation.commandes_depliees;
+    let sur_barre = navigation.lecteur.is_some()
+        && barre_lecture::pointeur_dessus(ui, zone, depliees, largeur_encart);
+    let masque = outils.capture.masque();
+    let message = outils
+        .capture
+        .message()
+        .map(str::to_owned)
+        .or_else(|| message_du_haut(photo, hauteur));
+    let sur_commandes = commandes_photo::pointeur_dessus(ui, zone, depliees)
+        || barre_photo::pointeur_dessus(ui, zone, message.as_deref())
+        || sur_carte
+        || sur_barre;
     viser_au_clic(
         ui,
         photo,
@@ -138,11 +164,13 @@ pub fn afficher(
     // Les gestes ont pu changer la vue ou la mesure : le dessin suit dans la même image.
     hauteur.mesures.actualiser(&hauteur.preparations);
     let (cadre, trace) = cadre_et_trace(photo, zone, rapport, hauteur);
-    dessiner_photo(ui, photo, zone, rapport);
-    if let Some(cadre) = cadre {
-        dessiner_mesures(ui, photo, &cadre, trace.as_ref(), hauteur);
+    let facteurs = outils.reglage.facteurs();
+    dessiner_photo(ui, photo, zone, rapport, facteurs);
+    let image_seule = masque == Some(Mode::ImageSeule);
+    if let Some(cadre) = cadre.filter(|_| !image_seule) {
+        dessiner_mesures(ui, photo, &cadre, trace.as_ref(), hauteur, facteurs);
     }
-    if !hauteur.mesures.active() && affichable(photo) {
+    if !hauteur.mesures.active() && affichable(photo) && !image_seule {
         let projection = Projection {
             vue: photo.vue,
             zone,
@@ -151,21 +179,38 @@ pub fn afficher(
         let a_ouvrir = navigation_sol::afficher(ui, photo, &projection, &reponse, sur_commandes);
         action = action.or(a_ouvrir.map(ActionVisionneuse::Aller));
     }
-    if let Some(dates) = &dates {
-        let a_ouvrir = carte_dates::afficher(ui, zone, dates, outils.vignettes);
+    if let Some(dates) = dates.as_ref().filter(|_| !image_seule) {
+        let a_ouvrir = carte_dates::afficher(ui, zone, dates, outils.lieu, outils.vignettes);
         action = action.or(a_ouvrir.map(ActionVisionneuse::Aller));
     }
-    if let Some(lecteur) = &navigation.lecteur {
-        let commande = barre_lecture::afficher(ui, zone, lecteur);
-        action = action.or(commande.map(ActionVisionneuse::Lecteur));
+    // Pendant une capture, ni barres d'outils, ni grille de commandes, ni barre de lecture.
+    if masque.is_none() {
+        if let Some(lecteur) = &navigation.lecteur {
+            let commande = barre_lecture::afficher(ui, zone, lecteur, depliees, largeur_encart);
+            action = action.or(commande.map(ActionVisionneuse::Lecteur));
+        }
+        let barre = BarreDuHaut {
+            message: message.as_deref(),
+            plein_ecran: navigation.plein_ecran,
+            affichable: affichable(photo),
+        };
+        action = action.or(barre_du_haut(
+            ui,
+            photo,
+            zone,
+            &barre,
+            hauteur,
+            (&mut *outils.reglage, &mut *outils.capture),
+        ));
+        action = action.or(commandes(ui, photo, zone, &mut navigation));
     }
-    action = action.or(commandes(ui, photo, zone, &mut navigation));
     action = action.or(touches(ui, photo, hauteur, &mut navigation));
     // Les envois à la carte graphique se font par étapes : on redessine jusqu'au dernier.
     if navigation.mouvement.en_cours() || (affichable(photo) && photo.envois_en_attente()) {
         ui.ctx().request_repaint();
     }
     bandeau(ui, photo);
+    outils.capture.avancer(ui.ctx(), zone);
     action
 }
 
@@ -240,6 +285,7 @@ fn dessiner_mesures(
     cadre: &Cadre,
     trace: Option<&dessin_hauteur::Trace>,
     hauteur: &SessionHauteur,
+    reglage: [f32; 2],
 ) {
     let peintre = ui.painter_at(cadre.zone);
     let calage = hauteur.preparations.calage();
@@ -271,7 +317,8 @@ fn dessiner_mesures(
         dessin_hauteur::dessiner_croix(&peintre, cadre, visee.direction);
     }
     if let Some(trace) = trace {
-        let loupe = Loupe::nouvelle(ui.ctx(), cadre, trace);
+        let loupe =
+            Loupe::nouvelle(ui.ctx(), cadre, trace).map(|loupe| loupe.avec_reglage(reglage));
         dessin_hauteur::dessiner_droite(&peintre, ui.ctx(), trace, loupe.as_ref().map(Loupe::zone));
         if let Some(loupe) = loupe {
             loupe.dessiner(ui, photo, cadre, trace, &hauteur.mesures, calage);
@@ -279,42 +326,76 @@ fn dessiner_mesures(
     }
 }
 
-/// Boutons « Précédente » et « Suivante », grisés sans voisine.
-fn barre_navigation(
-    ui: &mut Ui,
+/// Message d'une ligne en haut de la photo : la consigne de la mesure, sinon « Haute définition en cours… ».
+fn message_du_haut(photo: &PhotoOuverte, hauteur: &SessionHauteur) -> Option<String> {
+    if hauteur.mesures.active() {
+        return Some(panneau_hauteur::consigne(&hauteur.mesures).to_owned());
+    }
+    photo
+        .hd_en_cours()
+        .then(|| "Haute définition en cours…".to_owned())
+}
+
+/// Ce que la barre du haut affiche en dehors des mesures.
+struct BarreDuHaut<'a> {
+    message: Option<&'a str>,
+    plein_ecran: bool,
+    /// La photo est affichée : on peut la capturer.
+    affichable: bool,
+}
+
+/// Barre d'outils en haut de la photo : mesure de hauteur, annuler, refaire, tout effacer, luminosité et contraste,
+/// capture, plein écran ; avec le panneau et le menu qui s'ouvrent sous elle.
+fn barre_du_haut(
+    ui: &Ui,
     photo: &PhotoOuverte,
+    zone: Rect,
+    barre: &BarreDuHaut,
     hauteur: &mut SessionHauteur,
+    (reglage, capture): (&mut ReglageImage, &mut Capture),
 ) -> Option<ActionVisionneuse> {
-    let mut action = None;
-    ui.horizontal(|ui| {
-        for (voisine, texte, aide) in [
-            (
-                photo.fiche.precedente.as_ref(),
-                "◀ Précédente",
-                "Photo précédente de la séquence",
-            ),
-            (
-                photo.fiche.suivante.as_ref(),
-                "Suivante ▶",
-                "Photo suivante de la séquence (barre d'espace)",
-            ),
-        ] {
-            let bouton = ui
-                .add_enabled(voisine.is_some(), eframe::egui::Button::new(texte))
-                .on_hover_text(aide)
-                .on_disabled_hover_text("Pas de photo voisine dans cette direction");
-            if bouton.clicked()
-                && let Some(voisine) = voisine
-            {
-                action = Some(ActionVisionneuse::Aller(voisine.id.clone()));
-            }
+    let mesures = &mut hauteur.mesures;
+    let etat = barre_photo::Etat {
+        hauteur_possible: peut_mesurer(photo),
+        hauteur_active: mesures.active(),
+        peut_annuler: mesures.peut_annuler(),
+        peut_refaire: mesures.peut_refaire(),
+        peut_tout_effacer: mesures.peut_tout_effacer(),
+        image_modifiee: reglage.modifie(),
+        capture_possible: barre.affichable,
+        plein_ecran: barre.plein_ecran,
+        message: barre.message,
+    };
+    let demande = barre_photo::afficher(ui, zone, &etat);
+    match demande {
+        Some(Demande::Hauteur) => mesures.definir_active(!mesures.active()),
+        Some(Demande::Annuler) => mesures.annuler(),
+        Some(Demande::Refaire) => mesures.refaire(),
+        Some(Demande::ToutEffacer) => mesures.tout_effacer(),
+        Some(Demande::Image) => {
+            reglage.ouvert = !reglage.ouvert;
+            capture.menu_ouvert = false;
         }
-        bouton_hauteur(ui, peut_mesurer(photo), hauteur);
-        if photo.hd_en_cours() {
-            theme::statut(ui, "Haute définition en cours…");
+        Some(Demande::Capture) => {
+            capture.menu_ouvert = !capture.menu_ouvert;
+            reglage.ouvert = false;
         }
-    });
-    action
+        Some(Demande::PleinEcran) => return Some(ActionVisionneuse::PleinEcran),
+        None => {}
+    }
+    // Panneaux ouverts sous le groupe de droite, alignés sur son bord droit.
+    if let Some(bouton) = barre_photo::rectangle_du_bouton(zone, Demande::Image)
+        && let Some(ancre) = barre_photo::coin_bas_droit_du_groupe(zone, Demande::Image)
+    {
+        reglage_image::afficher(ui, bouton, ancre, reglage);
+    }
+    if let Some(bouton) = barre_photo::rectangle_du_bouton(zone, Demande::Capture)
+        && let Some(ancre) = barre_photo::coin_bas_droit_du_groupe(zone, Demande::Capture)
+        && let Some(mode) = capture::afficher_menu(ui, bouton, ancre, capture)
+    {
+        capture.demander(mode, &photo.fiche.id);
+    }
+    None
 }
 
 /// Bouton « Hauteur » : active ou arrête la mesure ; grisé sans photo à 360° munie de son cap.
@@ -430,7 +511,7 @@ fn affichable(photo: &PhotoOuverte) -> bool {
     !photo.en_chargement() && photo.erreur.is_none()
 }
 
-fn dessiner_photo(ui: &Ui, photo: &PhotoOuverte, zone: Rect, rapport: f64) {
+fn dessiner_photo(ui: &Ui, photo: &PhotoOuverte, zone: Rect, rapport: f64, reglage: [f32; 2]) {
     let peintre = ui.painter_at(zone);
     peintre.rect_filled(zone, 0.0, Color32::from_gray(24));
     if let Some(erreur) = &photo.erreur {
@@ -456,7 +537,10 @@ fn dessiner_photo(ui: &Ui, photo: &PhotoOuverte, zone: Rect, rapport: f64) {
     let pixels = ui.ctx().pixels_per_point();
     let rappel = RappelPhoto {
         cible: Cible::Principale,
-        parametres: photo.parametres(rapport, [zone.width() * pixels, zone.height() * pixels]),
+        parametres: Parametres {
+            reglage,
+            ..photo.parametres(rapport, [zone.width() * pixels, zone.height() * pixels])
+        },
         table: photo.table(),
         envois: photo.envois(),
     };
@@ -536,6 +620,7 @@ fn executer(
     let mouvement = &mut *navigation.mouvement;
     match ordre {
         Ordre::PleinEcran => return Some(ActionVisionneuse::PleinEcran),
+        Ordre::Replier | Ordre::Deplier => return Some(ActionVisionneuse::BasculerCommandes),
         Ordre::SuivreLeCap => {
             // En l'allumant, la vue se tourne aussitôt vers le cap, comme les nouvelles photos le feront.
             if !navigation.suivre_le_cap && affichable(photo) && photo.est_a_360() {
@@ -565,10 +650,6 @@ fn executer(
         Ordre::QuartGauche => mouvement.tourner_de(vue, -FRAC_PI_2, &dosage),
         Ordre::QuartDroite => mouvement.tourner_de(vue, FRAC_PI_2, &dosage),
         Ordre::DemiTour => mouvement.tourner_de(vue, PI, &dosage),
-        Ordre::Nord if photo.fiche.cap.is_some() => {
-            mouvement.regarder_au_nord(vue, photo.cap_photo(), &dosage);
-        }
-        Ordre::Nord => {}
     }
     None
 }
@@ -584,9 +665,9 @@ fn commandes(
         affichable: affichable(photo),
         a_360: photo.est_a_360(),
         a_cap: photo.fiche.cap.is_some(),
-        champ_vertical: photo.vue.champ_vertical,
         cap_regarde: photo.cap_regarde(),
         plein_ecran: navigation.plein_ecran,
+        depliees: navigation.commandes_depliees,
         suivre_le_cap: navigation.suivre_le_cap,
         a_suivante: photo.fiche.suivante.is_some(),
         a_precedente: photo.fiche.precedente.is_some(),
@@ -600,7 +681,7 @@ fn commandes(
     commandes_photo::afficher(ui, zone, &etat).and_then(|ordre| executer(ordre, photo, navigation))
 }
 
-/// Touches (sauf pendant une saisie de texte) : Ctrl+Z défait un geste de la mesure ; ← et → tournent (voir
+/// Touches (sauf pendant une saisie de texte) : Ctrl+Z défait un geste de la mesure, Ctrl+Y ou Ctrl+Maj+Z le refait ; ← et → tournent (voir
 /// `gerer_gestes`), Maj + flèches, + et −, F11 et C donnent des ordres ; ↑ ou la barre d'espace passent à la photo
 /// suivante, ↓ à la précédente.
 fn touches(
@@ -612,8 +693,16 @@ fn touches(
     if ui.ctx().egui_wants_keyboard_input() {
         return None;
     }
-    if hauteur.mesures.visible() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
-        hauteur.mesures.annuler();
+    if hauteur.mesures.visible() {
+        let refaire = ui.input_mut(|i| {
+            i.consume_key(Modifiers::COMMAND, Key::Y)
+                || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+        });
+        if refaire {
+            hauteur.mesures.refaire();
+        } else if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
+            hauteur.mesures.annuler();
+        }
     }
     let mut action = None;
     for ordre in ui.input(|i| ordres_du_clavier(i, navigation.plein_ecran)) {
@@ -738,16 +827,27 @@ mod tests {
                     Outils {
                         telechargeur: &telechargeur,
                         vignettes: &mut vignettes,
+                        lieu: None,
+                        reglage: &mut ReglageImage::default(),
+                        capture: &mut Capture::default(),
                     },
                     &mut SessionHauteur::default(),
                     &mut Mouvement::default(),
                     Dosage::default(),
-                    Interrupteurs::default(),
+                    interrupteurs_depliees(),
                 );
             });
         });
         sortie.textures_delta.clear();
         action
+    }
+
+    /// Interrupteurs par défaut, commandes dépliées (comme au premier lancement).
+    fn interrupteurs_depliees() -> Interrupteurs {
+        Interrupteurs {
+            commandes_depliees: true,
+            ..Interrupteurs::default()
+        }
     }
 
     fn touche(key: Key) -> RawInput {
@@ -837,6 +937,7 @@ mod tests {
         zone: Rect,
         /// Zone exacte de la photo (sous la barre de navigation), notée par la visionneuse.
         zone_photo: Rect,
+        interrupteurs: Interrupteurs,
     }
 
     impl Banc {
@@ -852,6 +953,7 @@ mod tests {
                 temps: 0.0,
                 zone: Rect::NOTHING,
                 zone_photo: Rect::NOTHING,
+                interrupteurs: interrupteurs_depliees(),
             }
         }
 
@@ -880,6 +982,7 @@ mod tests {
                 &mut self.mouvement,
                 &mut self.vignettes,
             );
+            let interrupteurs = self.interrupteurs;
             let mut action = None;
             let mut zone = Rect::NOTHING;
             let mut sortie = self.contexte.run_ui(entree, |ui| {
@@ -896,11 +999,14 @@ mod tests {
                         Outils {
                             telechargeur: &telechargeur,
                             vignettes,
+                            lieu: None,
+                            reglage: &mut ReglageImage::default(),
+                            capture: &mut Capture::default(),
                         },
                         hauteur,
                         mouvement,
                         Dosage::default(),
-                        Interrupteurs::default(),
+                        interrupteurs,
                     );
                 });
             });
@@ -915,7 +1021,12 @@ mod tests {
 
         /// Centre à l'écran du bouton d'une commande (la zone exacte de la photo est celle de la dernière image).
         fn centre_commande(&self, ordre: Ordre) -> Pos2 {
-            commandes_photo::centre_du_bouton(self.zone, ordre).expect("commandes visibles")
+            commandes_photo::centre_du_bouton(self.zone, true, ordre).expect("commandes visibles")
+        }
+
+        /// Centre à l'écran d'un bouton de la barre d'outils du haut.
+        fn centre_barre(&self, demande: Demande) -> Pos2 {
+            barre_photo::centre_du_bouton(self.zone_photo, demande).expect("barre visible")
         }
     }
 
@@ -1164,8 +1275,8 @@ mod tests {
         let mut banc = Banc::nouveau();
         banc.image(Vec::new());
         banc.image(Vec::new());
-        let centre = banc.centre_commande(Ordre::ZoomPlus);
-        let champ = banc.photo.vue.champ_vertical;
+        let centre = banc.centre_commande(Ordre::QuartDroite);
+        let lacet = banc.photo.vue.lacet;
         banc.image(pointeur(centre, None));
         banc.image(pointeur(centre, Some(true)));
         banc.image(pointeur(centre, Some(false)));
@@ -1173,7 +1284,7 @@ mod tests {
         for _ in 0..20 {
             banc.image(Vec::new());
         }
-        assert!(banc.photo.vue.champ_vertical < champ, "le zoom a agi");
+        assert!(banc.photo.vue.lacet != lacet, "le quart de tour a agi");
     }
 
     #[test]
@@ -1181,12 +1292,111 @@ mod tests {
         let mut banc = Banc::nouveau();
         banc.image(Vec::new());
         banc.image(Vec::new());
-        let centre = banc.centre_commande(Ordre::PleinEcran);
+        let centre = banc.centre_barre(Demande::PleinEcran);
         banc.image(pointeur(centre, None));
         banc.image(pointeur(centre, Some(true)));
         let action = banc.image(pointeur(centre, Some(false)));
         assert!(matches!(action, Some(ActionVisionneuse::PleinEcran)));
         assert!(banc.hauteur.mesures.courante().is_none());
+    }
+
+    /// Clic complet sur `centre` ; retourne l'action de l'image du relâchement.
+    fn cliquer(banc: &mut Banc, centre: Pos2) -> Option<ActionVisionneuse> {
+        banc.image(pointeur(centre, None));
+        banc.image(pointeur(centre, Some(true)));
+        banc.image(pointeur(centre, Some(false)))
+    }
+
+    #[test]
+    fn la_barre_du_haut_annule_refait_et_efface_sans_viser() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        banc.hauteur
+            .mesures
+            .poser_visee(&banc.photo.fiche, viser_au_centre());
+        // Le panneau de la mesure change de hauteur : la zone de la photo se déplace, d'où une image d'attente.
+        let cliquer_barre = |banc: &mut Banc, demande| {
+            banc.image(Vec::new());
+            banc.image(Vec::new());
+            let centre = banc.centre_barre(demande);
+            cliquer(banc, centre);
+        };
+        cliquer_barre(&mut banc, Demande::ToutEffacer);
+        assert!(banc.hauteur.mesures.liste().is_empty(), "tout effacé");
+        cliquer_barre(&mut banc, Demande::Annuler);
+        assert_eq!(
+            banc.hauteur.mesures.courante().unwrap().saisie.visees.len(),
+            1
+        );
+        cliquer_barre(&mut banc, Demande::Refaire);
+        assert!(banc.hauteur.mesures.liste().is_empty(), "refait");
+        assert!(
+            banc.hauteur.mesures.courante().is_none(),
+            "aucune visée posée"
+        );
+    }
+
+    fn viser_au_centre() -> coeur::hauteur::Direction {
+        coeur::hauteur::Direction {
+            cap: 0.0,
+            elevation: 0.0,
+        }
+    }
+
+    #[test]
+    fn ctrl_y_et_ctrl_maj_z_refont() {
+        for (touche, modificateurs) in [
+            (Key::Y, Modifiers::COMMAND),
+            (Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
+        ] {
+            let mut banc = Banc::nouveau();
+            banc.hauteur
+                .mesures
+                .poser_visee(&banc.photo.fiche, viser_au_centre());
+            banc.hauteur.mesures.annuler();
+            assert!(banc.hauteur.mesures.peut_refaire());
+            let evenement = eframe::egui::Event::Key {
+                key: touche,
+                physical_key: Some(touche),
+                pressed: true,
+                repeat: false,
+                modifiers: modificateurs,
+            };
+            banc.image_avec(vec![evenement], modificateurs);
+            assert!(!banc.hauteur.mesures.peut_refaire(), "{touche:?}");
+            assert!(banc.hauteur.mesures.courante().is_some());
+        }
+    }
+
+    #[test]
+    fn replie_un_clic_sur_la_boussole_deplie_sans_regarder_au_nord() {
+        let mut banc = Banc::nouveau();
+        banc.interrupteurs.commandes_depliees = false;
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        banc.photo.vue.lacet = 1.0;
+        let centre = commandes_photo::centre_du_bouton(banc.zone, false, Ordre::Deplier).unwrap();
+        let action = cliquer(&mut banc, centre);
+        assert!(matches!(action, Some(ActionVisionneuse::BasculerCommandes)));
+        for _ in 0..20 {
+            banc.image(Vec::new());
+        }
+        assert!(
+            (banc.photo.vue.lacet - 1.0).abs() < 1e-6,
+            "la vue n'a pas tourné"
+        );
+        assert!(banc.hauteur.mesures.courante().is_none(), "aucune visée");
+    }
+
+    #[test]
+    fn deplie_la_case_replier_replie_les_commandes() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        let centre = banc.centre_commande(Ordre::Replier);
+        let action = cliquer(&mut banc, centre);
+        assert!(matches!(action, Some(ActionVisionneuse::BasculerCommandes)));
     }
 
     #[test]
@@ -1223,7 +1433,7 @@ mod tests {
         let mut banc = Banc::nouveau();
         banc.image(Vec::new());
         banc.image(Vec::new());
-        let centre = banc.centre_commande(Ordre::ZoomMoins);
+        let centre = banc.centre_commande(Ordre::QuartGauche);
         let lacet = banc.photo.vue.lacet;
         banc.image(pointeur(centre, None));
         banc.image(pointeur(centre, Some(true)));
@@ -1240,7 +1450,7 @@ mod tests {
         banc.photo.fiche.cap = None;
         banc.image(Vec::new());
         banc.image(Vec::new());
-        let centre = banc.centre_commande(Ordre::Nord);
+        let centre = banc.centre_commande(Ordre::Suivante);
         banc.image(pointeur(centre, None));
         banc.image(pointeur(centre, Some(true)));
         banc.image(pointeur(centre, Some(false)));
@@ -1375,7 +1585,7 @@ mod tests {
     #[test]
     fn un_clic_au_sol_sous_le_panneau_de_commandes_ne_navigue_pas() {
         let mut banc = banc_au_sol();
-        let bouton = commandes_photo::centre_du_bouton(banc.zone_photo, Ordre::ZoomPlus)
+        let bouton = commandes_photo::centre_du_bouton(banc.zone_photo, true, Ordre::QuartGauche)
             .expect("commandes visibles");
         // Une photo de la séquence exactement au sol sous le bouton : sans le panneau, le clic l'ouvrirait.
         let (x, y) = depuis_ecran_pour_essai(&banc, bouton);

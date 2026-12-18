@@ -27,6 +27,8 @@ struct Uniforme {
     droite: vec4<f32>,
     haut: vec4<f32>,
     avant: vec4<f32>,
+    // x : luminosité, y : contraste (facteurs, 1 = inchangé), appliqués à la photo seule
+    reglage: vec4<f32>,
     // couche de chaque tuile (ligne × colonnes + colonne), -1 si absente ; 4 entrées par vecteur
     table: array<vec4<i32>, 32>,
 }
@@ -103,6 +105,13 @@ fn couleur(normalisee: vec2<f32>) -> vec4<f32> {
     return couleur_plane(d);
 }
 
+// Comme le filtre CSS `brightness(l) contrast(c)` du site d'origine, dans cet ordre, chaque étape bornée à [0, 1] ;
+// les couleurs sont ici celles de l'écran (texture et cible sans conversion sRGB), comme dans le navigateur.
+fn regler(couleur: vec3<f32>) -> vec3<f32> {
+    let claire = clamp(couleur * u.reglage.x, vec3<f32>(0.0), vec3<f32>(1.0));
+    return clamp((claire - 0.5) * u.reglage.y + 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 // Un seul échantillon au centre du pixel quand la photo est agrandie ; sinon suréchantillonnage 2×2 : moyenne de
 // quatre points décalés d'un quart de pixel, pour limiter le scintillement.
 @fragment
@@ -111,7 +120,7 @@ fn fs_main(entree: Sortie) -> @location(0) vec4<f32> {
         discard;
     }
     if u.disque.y < 1.5 {
-        return vec4<f32>(couleur(entree.normalisee).rgb, 1.0);
+        return vec4<f32>(regler(couleur(entree.normalisee).rgb), 1.0);
     }
     let quart = u.taille.zw * 0.25;
     var somme = vec4<f32>(0.0);
@@ -119,5 +128,5 @@ fn fs_main(entree: Sortie) -> @location(0) vec4<f32> {
         let signe = vec2<f32>(select(-1.0, 1.0, (i & 1) == 1), select(-1.0, 1.0, (i & 2) == 2));
         somme += couleur(entree.normalisee + signe * quart);
     }
-    return vec4<f32>(somme.rgb / 4.0, 1.0);
+    return vec4<f32>(regler(somme.rgb / 4.0), 1.0);
 }

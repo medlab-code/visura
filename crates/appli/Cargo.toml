@@ -18,12 +18,17 @@ coeur = { path = "../coeur" }
 geo = { path = "../geo" }
 services = { path = "../services" }
 interface = { path = "../interface" }
-eframe = "=0.38.0"
+# « persistence » : préférences gardées d'une séance à l'autre (dossier de données propre à l'application).
+eframe = { version = "=0.38.0", features = ["persistence"] }
 # Déjà compilé par walkers : sert ici à afficher les SVG de l'écran d'accueil et du bandeau.
 egui_extras = { version = "=0.38.0", features = ["svg"] }
 walkers = "=0.68.0"
-# Décodage JPEG seul (déjà compilé par egui_extras, même version).
-image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
+# Décodage JPEG (déjà compilé par egui_extras, même version) et encodage PNG des captures.
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+# Dossier Images de l'utilisateur, pour les captures (déjà compilé par eframe, même version).
+dirs = "=7.0.0"
+# Copie de la capture dans le presse-papiers (déjà compilé par egui-winit, mêmes fonctions).
+arboard = { version = "=3.7.0", default-features = false, features = ["image-data"] }
 # Envoi des paramètres du shader à la carte graphique.
 bytemuck = { version = "=1.25.2", features = ["derive"] }
 

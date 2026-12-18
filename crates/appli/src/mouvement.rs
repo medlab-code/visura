@@ -137,7 +137,7 @@ impl Mouvement {
         }
     }
 
-    /// Une rotation animée (quart de tour, demi-tour, nord) est en cours.
+    /// Une rotation animée (quart de tour, demi-tour) est en cours.
     pub fn rotation_animee(&self) -> bool {
         self.rotation.is_some()
     }
@@ -200,13 +200,6 @@ impl Mouvement {
     pub fn tourner_de(&mut self, vue: Vue, angle: f64, dosage: &Dosage) {
         let (reste_lacet, reste_tangage) = self.rotation.map_or((0.0, 0.0), |r| r.reste());
         self.demarrer_rotation(vue, reste_lacet + angle, reste_tangage, dosage);
-    }
-
-    /// Rotation animée vers le nord (par le plus court chemin) et le tangage 0. `cap_photo` : cap du centre de la
-    /// photo, en radians.
-    pub fn regarder_au_nord(&mut self, vue: Vue, cap_photo: f64, dosage: &Dosage) {
-        let delta_lacet = normaliser_angle(-cap_photo - vue.lacet);
-        self.demarrer_rotation(vue, delta_lacet, -vue.tangage, dosage);
     }
 
     /// Durée : celle d'un quart de tour pour 90°, proportionnelle à la racine carrée de l'angle.
@@ -620,40 +613,6 @@ mod tests {
             (images as f64 * 0.01 - 0.40 * 2.0_f64.sqrt()).abs() < 0.02,
             "{images}"
         );
-    }
-
-    #[test]
-    fn le_nord_prend_le_plus_court_chemin_et_remet_le_tangage_a_zero() {
-        let cap_photo = 175.0_f64.to_radians();
-        // Cap regardé : 175° + 20° = 195° ; le nord (360°) est à 165° vers la droite.
-        let depart = vue(20.0, 30.0, 60.0);
-        let mut mouvement = Mouvement::default();
-        mouvement.regarder_au_nord(depart, cap_photo, &Dosage::default());
-        let milieu = mouvement.avancer(depart, 0.1, &Dosage::default(), 0.0, true);
-        // Le lacet augmente.
-        assert!(milieu.lacet > depart.lacet);
-        let fin = finir(&mut mouvement, milieu);
-        assert!(normaliser_angle(fin.lacet + cap_photo).abs() < 1e-9);
-        assert!(fin.tangage.abs() < 1e-12);
-        // Cap regardé 175° - 75° = 100° : le nord est à 100° vers la gauche.
-        let depart = vue(-75.0, 0.0, 60.0);
-        let mut mouvement = Mouvement::default();
-        mouvement.regarder_au_nord(depart, cap_photo, &Dosage::default());
-        let milieu = mouvement.avancer(depart, 0.1, &Dosage::default(), 0.0, true);
-        assert!(milieu.lacet < depart.lacet);
-        let fin = finir(&mut mouvement, milieu);
-        assert!(normaliser_angle(fin.lacet + cap_photo).abs() < 1e-9);
-    }
-
-    #[test]
-    fn le_nord_deja_regarde_ne_lance_rien() {
-        let mut mouvement = Mouvement::default();
-        mouvement.regarder_au_nord(
-            vue(-30.0, 0.0, 60.0),
-            30.0_f64.to_radians(),
-            &Dosage::default(),
-        );
-        assert!(!mouvement.en_cours());
     }
 
     #[test]

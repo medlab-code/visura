@@ -72,6 +72,8 @@ pub struct Parametres {
     pub projection: ProjectionImage,
     /// Couleur hors de l'image (photos planes).
     pub fond: [f32; 3],
+    /// Luminosité et contraste en facteurs (1 = inchangé) : voir `reglage_image`.
+    pub reglage: [f32; 2],
 }
 
 /// Ce que dessine un rappel : la photo de la visionneuse, ou celle de la loupe (disque, vue et taille à elle).
@@ -104,6 +106,7 @@ struct Uniforme {
     droite: [f32; 4],
     haut: [f32; 4],
     avant: [f32; 4],
+    reglage: [f32; 4],
     table: [[i32; 4]; ENTREES_MAX / 4],
 }
 
@@ -219,6 +222,7 @@ impl Uniforme {
             droite,
             haut,
             avant,
+            reglage: [parametres.reglage[0], parametres.reglage[1], 0.0, 0.0],
             table: groupes,
         }
     }
@@ -872,6 +876,7 @@ mod tests {
             taille_pixels: [LARGEUR as f32, HAUTEUR as f32],
             projection,
             fond: [0.2, 0.2, 0.2],
+            reglage: [1.0, 1.0],
         }
     }
 

@@ -203,7 +203,7 @@ fn extraire_anneaux_exterieurs(geom: &GeometrieGeoJson) -> Vec<Vec<LonLat>> {
     anneaux
 }
 
-fn extraire_ligne(valeur: &serde_json::Value) -> Option<Vec<LonLat>> {
+pub(crate) fn extraire_ligne(valeur: &serde_json::Value) -> Option<Vec<LonLat>> {
     let tableau = valeur.as_array()?;
     let mut points = Vec::with_capacity(tableau.len());
     for coord in tableau {
@@ -238,7 +238,7 @@ fn extraire_polyligne(geom: &GeometrieGeoJson) -> Option<Vec<LonLat>> {
     }
 }
 
-fn requete_wfs_geojson(
+pub(crate) fn requete_wfs_geojson(
     client: &ClientWeb,
     couche: &str,
     filtre: &str,
@@ -307,7 +307,7 @@ pub fn contour_commune(
     Ok((!anneaux.is_empty()).then_some(anneaux))
 }
 
-fn echapper_cql(texte: &str) -> String {
+pub(crate) fn echapper_cql(texte: &str) -> String {
     texte.replace('\'', "''")
 }
 
@@ -434,7 +434,7 @@ fn numero_pr(valeur: &serde_json::Value) -> Option<u32> {
 }
 
 /// Parse une collection GeoJSON de `BDTOPO_V3:point_de_repere` en privilégiant le côté droit (`D`).
-fn parser_prs_route(json: &str) -> Result<Vec<PrRoute>, String> {
+pub(crate) fn parser_prs_route(json: &str) -> Result<Vec<PrRoute>, String> {
     let collection: CollectionGeoJson =
         serde_json::from_str(json).map_err(|e| format!("PR BD TOPO illisibles : {e}"))?;
     let mut meilleurs: HashMap<u32, (u8, PrRoute)> = HashMap::new();
@@ -509,11 +509,11 @@ pub fn prs_de_route(client: &ClientWeb, route: &str) -> Result<Vec<PrRoute>, Str
     Ok(prs)
 }
 
-fn distance_l93(a: Point2, b: Point2) -> f64 {
+pub(crate) fn distance_l93(a: Point2, b: Point2) -> f64 {
     (b.x - a.x).hypot(b.y - a.y)
 }
 
-fn abscisse_projetee_l93(ligne: &[Point2], cible: Point2) -> (f64, f64) {
+pub(crate) fn abscisse_projetee_l93(ligne: &[Point2], cible: Point2) -> (f64, f64) {
     let mut cumulee = 0.0;
     let mut meilleure_dist2 = f64::INFINITY;
     let mut meilleure_s = 0.0;
@@ -541,7 +541,7 @@ fn abscisse_projetee_l93(ligne: &[Point2], cible: Point2) -> (f64, f64) {
     (meilleure_s, cumulee)
 }
 
-fn point_a_abscisse_l93(ligne: &[Point2], s_cible: f64) -> Point2 {
+pub(crate) fn point_a_abscisse_l93(ligne: &[Point2], s_cible: f64) -> Point2 {
     let mut cumulee = 0.0;
     for seg in ligne.windows(2) {
         let len = distance_l93(seg[0], seg[1]);
@@ -559,7 +559,7 @@ fn point_a_abscisse_l93(ligne: &[Point2], s_cible: f64) -> Point2 {
 
 /// Cap (degrés depuis le nord, dans [0 ; 360[) de la tangente de `ligne` à l'abscisse curviligne `s`,
 /// pris dans le sens du tracé, ou dans le sens inverse si `inverse`. `None` si la ligne est dégénérée.
-fn cap_a_abscisse_l93(ligne: &[Point2], s: f64, inverse: bool) -> Option<f64> {
+pub(crate) fn cap_a_abscisse_l93(ligne: &[Point2], s: f64, inverse: bool) -> Option<f64> {
     let mut cumulee = 0.0;
     let mut segment_retenu = None;
     for seg in ligne.windows(2) {
