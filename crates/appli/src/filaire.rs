@@ -143,8 +143,13 @@ impl Partage {
                 }
             };
             // Tracé préparé ici, une seule fois : le fil de l'interface n'a plus qu'à le placer à l'écran.
-            let resultat = tuile_filaire(&self.client, cle.z, cle.x, cle.y)
-                .map(|couches| TraceTuile::preparer(&couches, pas_de_simplification(cle.z)));
+            let resultat = tuile_filaire(&self.client, cle.z, cle.x, cle.y).map(|couches| {
+                TraceTuile::preparer(
+                    &couches,
+                    pas_de_simplification(cle.z),
+                    crate::COMPTE_PAR_DEFAUT,
+                )
+            });
             verrouiller(&self.etat).ranger(cle, resultat);
             self.contexte.request_repaint();
         }

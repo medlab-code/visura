@@ -8,7 +8,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use geo::geodesie::LonLat;
-use services::mvt::{CoucheMvt, GeometrieMvt};
+use services::mvt::{CoucheMvt, EntiteMvt, GeometrieMvt};
 
 /// Position en Mercator : le monde entier va de 0 à 1, x vers l'est et y vers le sud.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -60,12 +60,17 @@ pub struct TraceTuile {
 
 impl TraceTuile {
     /// Prépare les séquences et les photos d'une tuile. `pas` : écart en dessous duquel deux sommets se confondent ;
-    /// `None` garde tout.
-    pub fn preparer(couches: &[CoucheMvt], pas: Option<f64>) -> Self {
+    /// `None` garde tout. `compte` : seules les entités de ce compte (`account_id`) sont gardées ; sans filtre
+    /// (`None`), tout l'est.
+    pub fn preparer(couches: &[CoucheMvt], pas: Option<f64>, compte: Option<&str>) -> Self {
         let mut trace = Self::default();
         let mut simplifieur = pas.map(Simplifieur::new);
         for couche in couches {
-            for entite in &couche.entites {
+            for entite in couche
+                .entites
+                .iter()
+                .filter(|entite| entite_du_compte(entite, compte))
+            {
                 match (couche.nom.as_str(), &entite.geometrie) {
                     ("sequences", GeometrieMvt::Lignes(lignes)) => {
                         for ligne in lignes.iter().filter(|ligne| ligne.len() >= 2) {
@@ -87,6 +92,13 @@ impl TraceTuile {
         }
         trace
     }
+}
+
+/// Vrai si l'entité est du compte `compte` ; sans filtre (`None`), toute entité l'est. Avec un filtre, une entité sans
+/// `account_id` (grille vue de loin, par exemple) est écartée.
+fn entite_du_compte(entite: &EntiteMvt, compte: Option<&str>) -> bool {
+    compte
+        .is_none_or(|compte| entite.attributs.get("account_id").map(String::as_str) == Some(compte))
 }
 
 type Case = (i64, i64);
@@ -163,6 +175,45 @@ mod tests {
             simplifieur.ajouter(points(entree), &mut lignes);
         }
         lignes
+    }
+
+    fn entite(compte: Option<&str>) -> EntiteMvt {
+        EntiteMvt {
+            geometrie: GeometrieMvt::Points(Vec::new()),
+            attributs: compte
+                .map(|c| HashMap::from([("account_id".to_owned(), c.to_owned())]))
+                .unwrap_or_default(),
+        }
+    }
+
+    #[test]
+    fn filtre_des_entites_par_compte() {
+        assert!(entite_du_compte(&entite(Some("a")), Some("a")));
+        assert!(!entite_du_compte(&entite(Some("b")), Some("a")));
+        assert!(!entite_du_compte(&entite(None), Some("a")));
+        assert!(entite_du_compte(&entite(Some("b")), None));
+        assert!(entite_du_compte(&entite(None), None));
+    }
+
+    #[test]
+    fn la_tuile_ne_garde_que_les_photos_du_compte() {
+        let photo = |compte| {
+            let mut e = entite(Some(compte));
+            e.geometrie = GeometrieMvt::Points(vec![LonLat {
+                lon: 5.0,
+                lat: 47.0,
+            }]);
+            e
+        };
+        let couches = [CoucheMvt {
+            nom: "pictures".to_owned(),
+            entites: vec![photo("a"), photo("b")],
+        }];
+        assert_eq!(
+            TraceTuile::preparer(&couches, None, Some("a")).photos.len(),
+            1
+        );
+        assert_eq!(TraceTuile::preparer(&couches, None, None).photos.len(), 2);
     }
 
     #[test]

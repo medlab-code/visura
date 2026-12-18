@@ -426,6 +426,7 @@ pub mod essais {
             cap,
             date: None,
             producteur: None,
+            compte: None,
             appareil: None,
             precision_horizontale: None,
             cap_precis: None,

@@ -39,7 +39,7 @@ use geo::geodesie::LonLat;
 use interface::requeteur::{self, ActionRequeteur, RequeteurGeo};
 use interface::tache::Tache;
 use interface::theme;
-use services::panoramax::{Photo, photo_la_plus_proche, photos_autour};
+use services::panoramax::{Photo, photo_la_plus_proche_du_compte, photos_autour_du_compte};
 use services::{Application, ClientWeb};
 
 use carte::{ActionCarte, Carte, Fond, Marqueur};
@@ -62,6 +62,11 @@ const APPLICATION: Application = Application {
 const PART_CARTE: f32 = 0.4;
 const LARGEUR_MIN_CARTE: f32 = 280.0;
 /// Demi-côté du carré où l'on cherche les photos alentour, en mètres (valeur de départ, à ajuster à l'essai).
+/// Compte Panoramax dont on n'affiche et ne propose que les photos : « Département de la Côte-d'Or » (même défaut que
+/// `DEFAULT_PRODUCER` de `web-measures`), en attendant la boîte de filtres. `None` désactive tout filtrage.
+/// Le filtre est une constante : les tuiles du filaire préparées n'ont donc pas à être indexées par compte.
+pub const COMPTE_PAR_DEFAUT: Option<&str> = Some("8f943f10-a781-4e03-a18c-de035be6f6f8");
+
 const RAYON_ALENTOURS_M: f64 = 25.0;
 /// Nombre maximal de photos alentour demandées (valeur de départ, à ajuster à l'essai).
 const LIMITE_ALENTOURS: usize = 200;
@@ -178,7 +183,7 @@ impl Visura {
     fn chercher_photo(&mut self, contexte: &Context, position: LonLat, rayon_m: f64) {
         let client = Arc::clone(&self.client);
         self.recherche = Some(Tache::lancer(contexte, move || {
-            photo_la_plus_proche(&client, position, rayon_m)
+            photo_la_plus_proche_du_compte(&client, position, rayon_m, COMPTE_PAR_DEFAUT)
         }));
         // La dernière demande l'emporte : le résultat de l'autre est ignoré.
         self.ouverture = None;
@@ -242,21 +247,23 @@ impl Visura {
         self.recherche_alentours = Some(Tache::lancer(contexte, move || {
             // Chaque recherche peut échouer sans gêner l'autre : une erreur donne une liste vide.
             let de_la_sequence = fiche.sequence.as_deref().and_then(|sequence| {
-                photos_autour(
+                photos_autour_du_compte(
                     &client,
                     fiche.position,
                     RAYON_SEQUENCE_M,
                     Some(sequence),
                     LIMITE_SEQUENCE,
+                    COMPTE_PAR_DEFAUT,
                 )
                 .ok()
             });
-            let toutes = photos_autour(
+            let toutes = photos_autour_du_compte(
                 &client,
                 fiche.position,
                 RAYON_ALENTOURS_M,
                 None,
                 LIMITE_ALENTOURS,
+                COMPTE_PAR_DEFAUT,
             )
             .ok();
             let de_la_sequence = de_la_sequence.unwrap_or_default();

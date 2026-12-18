@@ -18,6 +18,8 @@ use crate::{ClientWeb, duree_attente_429};
 pub const URL_API: &str = "https://api.panoramax.xyz/api";
 /// Nombre de photos demandées à la recherche par emprise.
 const PHOTOS_PAR_RECHERCHE: usize = 50;
+/// Photos demandées à l'API quand on ne garde que celles d'un compte, tri fait après la réponse.
+const LIMITE_AVANT_TRI: usize = 500;
 /// Reprises d'une requête après une panne passagère (erreur réseau ou réponse 5xx).
 const REPRISES: usize = 2;
 const PAUSE_ENTRE_REPRISES: Duration = Duration::from_millis(300);
@@ -76,6 +78,8 @@ pub struct Photo {
     /// Date de prise de vue, au format ISO 8601 de l'API.
     pub date: Option<String>,
     pub producteur: Option<String>,
+    /// Identifiant (UUID) du compte producteur, tiré de `providers[].id` ; `None` si la fiche n'en donne pas.
+    pub compte: Option<String>,
     pub appareil: Option<String>,
     /// Précision horizontale du GPS, en mètres.
     pub precision_horizontale: Option<f64>,
@@ -262,6 +266,15 @@ fn producteur(fiche: &Value) -> Option<String> {
     })
 }
 
+/// Identifiant du compte producteur : le premier `providers[].id` de la fiche.
+fn compte(fiche: &Value) -> Option<String> {
+    fiche
+        .get("providers")?
+        .as_array()?
+        .iter()
+        .find_map(|fournisseur| texte(fournisseur, &["id"]))
+}
+
 /// Dimensions de l'image : celles de la grille de tuiles, sinon celles du capteur.
 fn dimensions(proprietes: &Value, grille: Option<&GrilleTuiles>) -> Option<(u32, u32)> {
     if let Some(g) = grille {
@@ -300,6 +313,7 @@ pub fn parser_photo(fiche: &Value) -> Result<Photo, String> {
         cap: nombre(proprietes, &["view:azimuth"]),
         date: texte(proprietes, &["datetimetz"]).or_else(|| texte(proprietes, &["datetime"])),
         producteur: producteur(fiche),
+        compte: compte(fiche),
         appareil: appareil(proprietes),
         precision_horizontale: nombre(proprietes, &["quality:horizontal_accuracy"]),
         cap_precis: cap_exif_precis(proprietes),
@@ -445,6 +459,18 @@ fn identifiant_valide(id: &str) -> bool {
     id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
 }
 
+/// Photos du compte `compte` (UUID entier) ; `None` garde toutes les photos. L'API de recherche ne sait pas filtrer
+/// par compte (`account_id` refusé dans `filter`) : le tri se fait ici.
+pub fn photos_du_compte(photos: Vec<Photo>, compte: Option<&str>) -> Vec<Photo> {
+    match compte {
+        Some(compte) => photos
+            .into_iter()
+            .filter(|photo| photo.compte.as_deref() == Some(compte))
+            .collect(),
+        None => photos,
+    }
+}
+
 /// Photos d'un carré de `rayon_m` mètres de demi-côté autour de `centre`, au plus `limite`, éventuellement d'une seule
 /// séquence (UUID entier).
 pub fn photos_autour(
@@ -454,13 +480,38 @@ pub fn photos_autour(
     sequence: Option<&str>,
     limite: usize,
 ) -> Result<Vec<Photo>, String> {
+    photos_autour_du_compte(client, centre, rayon_m, sequence, limite, None)
+}
+
+/// [`photos_autour`] limitée aux photos du compte `compte` (`None` : toutes). Le tri se faisant après la réponse, la
+/// recherche demande `LIMITE_AVANT_TRI` photos pour ne pas perdre celles du compte, puis garde `limite` au plus.
+pub fn photos_autour_du_compte(
+    client: &ClientWeb,
+    centre: LonLat,
+    rayon_m: f64,
+    sequence: Option<&str>,
+    limite: usize,
+    compte: Option<&str>,
+) -> Result<Vec<Photo>, String> {
+    if let Some(compte) = compte
+        && !identifiant_valide(compte)
+    {
+        return Err(format!("identifiant de compte invalide : {compte}"));
+    }
+    let demandees = if compte.is_some() {
+        limite.max(LIMITE_AVANT_TRI)
+    } else {
+        limite
+    };
     if let Some(sequence) = sequence
         && !identifiant_valide(sequence)
     {
         return Err(format!("identifiant de séquence invalide : {sequence}"));
     }
-    let url = url_recherche(centre, rayon_m, sequence, limite);
-    parser_recherche(&json(client, &url)?)
+    let url = url_recherche(centre, rayon_m, sequence, demandees);
+    let mut photos = photos_du_compte(parser_recherche(&json(client, &url)?)?, compte);
+    photos.truncate(limite);
+    Ok(photos)
 }
 
 /// Photo la plus proche de `position` dans un carré de `rayon_m` mètres de demi-côté ; `None` s'il n'y en a pas.
@@ -469,7 +520,24 @@ pub fn photo_la_plus_proche(
     position: LonLat,
     rayon_m: f64,
 ) -> Result<Option<Photo>, String> {
-    let photos = photos_autour(client, position, rayon_m, None, PHOTOS_PAR_RECHERCHE)?;
+    photo_la_plus_proche_du_compte(client, position, rayon_m, None)
+}
+
+/// [`photo_la_plus_proche`] parmi les photos du compte `compte` seulement (`None` : toutes).
+pub fn photo_la_plus_proche_du_compte(
+    client: &ClientWeb,
+    position: LonLat,
+    rayon_m: f64,
+    compte: Option<&str>,
+) -> Result<Option<Photo>, String> {
+    // Avec un compte, toutes les photos gardées après le tri sont comparées : les tronquer avant d'avoir cherché la
+    // plus proche pourrait l'écarter.
+    let limite = if compte.is_some() {
+        LIMITE_AVANT_TRI
+    } else {
+        PHOTOS_PAR_RECHERCHE
+    };
+    let photos = photos_autour_du_compte(client, position, rayon_m, None, limite, compte)?;
     Ok(photos.into_iter().min_by(|a, b| {
         distance_m(position, a.position).total_cmp(&distance_m(position, b.position))
     }))
@@ -522,7 +590,7 @@ mod tests {
         "sd": {"href": "https://exemple.test/sd.jpg"}
       },
       "asset_templates": {"tiles": {"href": "https://exemple.test/tiles/{TileCol}_{TileRow}.jpg"}},
-      "providers": [{"name": "PierreNT", "roles": ["producer"]}],
+      "providers": [{"id": "0162d97a-90c8-491e-b4e3-57872d9e456f", "name": "PierreNT", "roles": ["producer"]}],
       "properties": {
         "datetimetz": "2023-11-03T16:52:10+01:00",
         "datetime": "2023-11-03T15:52:10+00:00",
@@ -826,6 +894,35 @@ mod tests {
         };
         let erreur = photos_autour(&client, centre, 25.0, Some("a&b=c"), 20).unwrap_err();
         assert!(erreur.contains("séquence"), "{erreur}");
+    }
+
+    #[test]
+    fn le_compte_est_lu_dans_les_fournisseurs() {
+        let photo = parser_photo(&serde_json::from_str(PHOTO_360).unwrap()).unwrap();
+        assert_eq!(
+            photo.compte.as_deref(),
+            Some("0162d97a-90c8-491e-b4e3-57872d9e456f")
+        );
+    }
+
+    #[test]
+    fn tri_des_photos_par_compte() {
+        let photo = parser_photo(&serde_json::from_str(PHOTO_360).unwrap()).unwrap();
+        let autre = Photo {
+            compte: Some("autre".to_owned()),
+            ..photo.clone()
+        };
+        let sans_compte = Photo {
+            compte: None,
+            ..photo.clone()
+        };
+        let toutes = vec![photo.clone(), autre, sans_compte];
+        let compte = photo.compte.clone();
+        assert_eq!(
+            photos_du_compte(toutes.clone(), compte.as_deref()),
+            vec![photo]
+        );
+        assert_eq!(photos_du_compte(toutes.clone(), None), toutes);
     }
 
     #[test]
