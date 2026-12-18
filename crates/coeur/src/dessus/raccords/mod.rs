@@ -72,6 +72,11 @@ pub const LIMITE_VOISINE: Correction = {
 /// Correction maximale (degrés) du tangage et du roulis de la photo affichée : choix de Visura, la limite de 3° des réglettes
 /// (`REGLETTE_MAX`) et des voisines.
 pub const LIMITE_AFFICHEE: f64 = 3.0;
+/// Les mesures d'un même raccord se recouvrent et se trompent ensemble : elles valent bien moins que leur nombre. L'a priori
+/// sur l'inclinaison de la photo affichée est donc divisé par 10 (variance des mesures comptée 100 fois). Sans cela, le
+/// roulis commun aux trois photos, que les raccords voient mal, partait jusqu'à 4,4° sur une route droite : raccords beaux,
+/// largeurs fausses. Choix de Visura, étude D5 du 18/12/2026 (`docs/VUE-DU-DESSUS.md` § 3sexies).
+pub const RESSERREMENT_INCLINAISON: f64 = 10.0;
 
 /// Pourquoi le recalage n'est pas retenu.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -198,12 +203,12 @@ pub(crate) fn inconnues_libres(
         libres.push(Libre {
             photo: 0,
             inconnue: TANGAGE,
-            a_priori: SIGMA_ROUTE.tangage.min(sigma.tangage),
+            a_priori: SIGMA_ROUTE.tangage.min(sigma.tangage) / RESSERREMENT_INCLINAISON,
         });
         libres.push(Libre {
             photo: 0,
             inconnue: ROULIS,
-            a_priori: SIGMA_ROUTE.roulis.min(sigma.roulis),
+            a_priori: SIGMA_ROUTE.roulis.min(sigma.roulis) / RESSERREMENT_INCLINAISON,
         });
     }
     for photo in 1..=voisines {

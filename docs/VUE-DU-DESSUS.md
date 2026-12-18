@@ -15,7 +15,7 @@ découpage en lots, organisation du code, puis le détail du lot en cours.
 | D2 | Mesurer et régler | Outils « Longueur » et « Surface » de la carte (avec ou sans la vue), incertitude, réglettes de tangage et de roulis retenues par séquence |
 | D3 | Véhicule masqué | Contour du véhicule (relevés, puis lecture sur la séquence), photos précédente et suivante, choix de la photo la plus sûre, fondu des teintes |
 | D4 | Raccords et recalages | Corrélations (`rustfft`), ajustement à six paramètres, champ de déformation, tangage lu sur les raccords, hauteur lue entre photos, calage silencieux pour la largeur |
-| D5 | Compléments | Tangage lu sur les lignes, calage automatique sur l'orthophoto, export GeoTIFF ; ponts BD TOPO avec l'étape 5 ; calage manuel reporté |
+| D5 | Compléments | Export GeoTIFF ; étude du 18/12/2026 (§ 3sexies) : tangage lu sur les lignes et calage du site sur l'orthophoto déconseillés ; ponts BD TOPO avec l'étape 5 ; calage manuel reporté |
 
 ## 2. Organisation du code
 
@@ -454,7 +454,10 @@ partie les autres : 3,0 à 1,6 cm en ligne droite, 3,8 à 1,8 cm en virage ; chi
 
 **Non vérifié** : ville, autres producteurs (GoPro), sol sans LiDAR HD, nuit ou pluie ; durée en Rust.
 
-**Sous-lots** : D4a, calcul et incertitude ; D4b, application ; D4c, déformation légère.
+**Sous-lots** : D4a, calcul et incertitude ; D4b, application ; D4c, déformation légère, reportée aux finitions du portage (18/12/2026).
+
+**Corrigé ensuite** : le roulis lu partait trop loin sur quelques photos (§ 3sexies). Les chiffres d'inclinaison ci-dessus, les scènes
+de synthèse et les cas réels de D4a datent d'avant cette correction.
 
 ### D4a. Calcul des raccords (`coeur::dessus::raccords`, réalisé le 18/12/2026)
 
@@ -571,6 +574,62 @@ bord (trois photos, sans l'inclinaison), et rien de net sur les six cas réels. 
 (non mesurée), Windows. Essais automatiques : état et clé du recalage, délai, résultat périmé, panique, poses d'origine et en usage, demandes de tuiles avant
 et après décision, case cochée et décochée, bonne voisine corrigée, réglettes, incertitude recalée, textes.
 
+## 3sexies. Étude D5 : lignes, orthophoto, roulis (18/12/2026)
+
+Question de l'auteur : les compléments du site font-ils mieux ou moins bien que Visura aujourd'hui ? Banc hors ligne : 40 fenêtres de sept
+photos du CD21 (10 droites, 30 en virage), 200 photos ; les fonctions JavaScript du site sont exécutées telles quelles. Référence de
+l'inclinaison : ajustement de toute la fenêtre de sept photos. Ce n'est pas une vérité terrain (mêmes images, même relief), et le
+profil de campagne y est avantagé : il a été établi sur cette campagne.
+
+**Tangage lu sur les lignes : déconseillé.** Avec les filtres du site, les lignes ne répondent que sur 37 photos sur 200, et moins bien que
+les raccords, qui aboutissent sur les 200. Écart à la référence sur ces 37 photos, médiane et 90 % :
+
+| Méthode | Droit | Virage |
+|---|---|---|
+| Profil de campagne | 0,04° ; 0,21° | 0,09° ; 0,33° |
+| Raccords (D4) | 0,14° ; 0,25° | 0,08° ; 0,29° |
+| Lignes (site) | 0,28° ; 1,50° | 0,14° ; 0,86° |
+
+**Calage automatique sur l'orthophoto : celui du site est déconseillé** (le site l'a lui-même éteint : `positionOn = false`, `src/dessus.js`).
+Essai : des lieux photographiés lors de deux passages ; bien calés, les deux se superposent. Écart en travers entre les passages :
+
+| Méthode | Réponse | Écart |
+|---|---|---|
+| GPS seul | 14 lieux | 17 cm en médiane, 29 cm au pire |
+| Site (`orthoShift`) | 12 lieux | plus de 60 cm dans 5 lieux, jusqu'à 2 m |
+| Variante essayée | 6 lieux | 3 à 7 cm dans 5 lieux, 23 cm dans le dernier |
+
+La variante corrèle en deux dimensions la mosaïque des trois photos recalées, et ne répond que si le pic est haut (plus de 0,3) et bien
+séparé du second (plus de 0,08), soit environ 4 photos sur 10. Sur un lieu elle décale de 70 cm deux passages que le GPS place
+à 30 cm l'un de l'autre : l'orthophoto y est peut-être mal placée, ce que l'essai ne peut pas trancher. Elle n'est pas portée ; décision à
+prendre par l'auteur. Elle servirait surtout avec un mauvais GPS, cas non testé.
+
+**Défaut trouvé dans D4 : roulis faux sur quelques photos.** Sur une route droite, le roulis lu atteignait 4,4° pour une référence nulle : écart au
+bord bon, largeurs fausses d'environ 10 %. Cause : un roulis commun aux trois photos change peu les raccords, et les blocs, qui se
+recouvrent, sont comptés comme des mesures indépendantes ; l'a priori ne pesait presque plus rien. Correction : a priori de la
+photo affichée divisé par 10 (`RESSERREMENT_INCLINAISON`). Essai sur 110 photos (50 en ligne droite, 60 en virage), images SD comme dans l'application ;
+roulis et tangage : écart à la référence, 90 % et pire ; bord : médiane et pire.
+
+| A priori | Roulis, droit | Roulis, virage | Tangage, droit | Tangage, virage | Bord, droit | Bord, virage |
+|---|---|---|---|---|---|---|
+| Sans recalage | 0,69° ; 1,06° | 1,21° ; 1,62° | 0,22° ; 0,34° | 0,57° ; 0,59° | 6,2 ; 15,5 cm | 8,7 ; 23,5 cm |
+| D4 | 1,21° ; 3,24° | 1,51° ; 8,02° | 0,32° ; 0,59° | 0,65° ; 2,30° | 3,3 ; 6,1 cm | 3,3 ; 11,4 cm |
+| Divisé par 5 | 0,96° ; 2,19° | 1,33° ; 2,74° | 0,28° ; 0,76° | 0,48° ; 1,23° | 3,3 ; 5,7 cm | 3,3 ; 11,4 cm |
+| **Divisé par 10** | **0,77° ; 0,93°** | **0,91° ; 1,45°** | **0,21° ; 0,36°** | **0,46° ; 1,15°** | **3,3 ; 5,5 cm** | **3,2 ; 7,0 cm** |
+| Divisé par 20 | 0,68° ; 0,92° | 1,05° ; 1,54° | 0,22° ; 0,40° | 0,48° ; 0,97° | 3,3 ; 6,6 cm | 3,4 ; 10,9 cm |
+
+Diviser aussi les a priori des voisines n'apporte rien de net. Le réglage est choisi et jugé sur les mêmes photos ; les images HD donnent le même
+classement pour le roulis (pire en ligne droite : 4,40° avant, 0,69° après). En ligne droite, le roulis lu ne fait pas mieux que celui du profil : le
+gain du recalage y est dans les raccords, celui de l'inclinaison est en virage.
+
+Contrepartie : sur les scènes de synthèse, sans bruit, l'a priori serré retient 0,02 à 0,03° d'inclinaison et jusqu'à 0,05° de cap sur des
+corrections de 0,2 à 0,4° (tolérances des essais élargies en conséquence), bien moins que l'incertitude annoncée (0,2° en tangage). Vrai programme, 8 photos en
+SD et en HD : les 16 calculs sont retenus (15 avant), le roulis de la photo la plus fausse passe de −3,68° à −0,20° en HD et de 1,74° à −0,28°
+en SD ; son écart au bord remonte de 4,3 à 5,7 cm en SD, celui d'une photo voisine de 4,7 à 6,8 cm (8,9 cm sans recalage). Sur les cinq
+autres lieux, l'écart au bord change de 0,8 cm au plus.
+
+**Non vérifié** : ville, autres producteurs, sol sans LiDAR HD, GPS mauvais.
+
 ## 4. Constantes reprises du site
 
 | Constante | Valeur | Source dans le site |
@@ -624,7 +683,7 @@ et après décision, case cochée et décochée, bonne voisine corrigée, régle
 | Bande du contrôle, portée du dessin du contrôle | 1,2 m ; 13 m | banc de l'étude D4 (`bande`, `mesurer`) |
 | Paires de photos | au plus 13 m d'écart | banc de l'étude D4 (`ajuster`) |
 | A priori d'une voisine | 0,3 m, 0,3 m, 1°, 1°, 1 cm, 1° | `PRIOR` du banc (`JOIN_PRIOR`, `src/dessus-cv.js:614`, avec 0,5 cm en hauteur) |
-| A priori de la photo affichée | tangage 0,5°, roulis 1° (au plus l'incertitude de sa pose) | banc de l'étude D4 (`PM`) |
+| A priori de la photo affichée | tangage 0,5°, roulis 1° (au plus l'incertitude de sa pose), divisés par 10 | banc de l'étude D4 (`PM`) ; division : choix de Visura, étude D5 (§ 3sexies) |
 | Écart-type d'une mesure de bloc | 0,02 m | `JOIN_PRIOR`, `src/dessus-cv.js:614` ; banc |
 | Coupure robuste | 3 écarts (1,4826 × médiane + 5 mm), 6 passes, 16 mesures au moins | `alignJoin`, `src/dessus-cv.js:950-970` ; banc |
 | Limites des corrections d'une voisine | 1,2 m, 1,2 m, 3°, 3°, 12 cm, 3° | `LIM` du banc (`JOIN_LIMIT`, `src/dessus-cv.js:615`, 6 cm en hauteur) |

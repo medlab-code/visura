@@ -284,10 +284,10 @@ fn erreurs() -> [Correction; 3] {
 }
 
 /// Tolérances sur les corrections retrouvées, par inconnue (m ou degrés). Les scènes n'ont pas de bruit : le reste vient de
-/// l'échantillonnage des panoramas (0,18° par pixel, soit 3 cm de sol à 10 m) et de la quadrique du pic ; mesuré de 0,002 m
-/// et 0,007° au plus sur les scènes ci-dessous, tolérances trois fois plus larges : 1 cm (un tiers de pixel du dessin) en
-/// position, 0,02° en angle (3 mm à 8 m), 3 mm en hauteur.
-const TOLERANCES: Correction = [0.01, 0.01, 0.02, 0.02, 0.003, 0.02];
+/// l'échantillonnage des panoramas (0,18° par pixel, soit 3 cm de sol à 10 m), de la quadrique du pic, et surtout de l'a priori
+/// serré sur l'inclinaison de la photo affichée (`RESSERREMENT_INCLINAISON`), qui retient une part des corrections. Mesuré au
+/// plus : 8 mm le long, 4 mm en travers, 0,028° en tangage, 0,048° en cap, 4 mm en hauteur, 0,021° en roulis.
+const TOLERANCES: Correction = [0.015, 0.01, 0.05, 0.08, 0.006, 0.05];
 
 /// Les corrections trouvées sont les erreurs de départ, aux tolérances près. La photo affichée n'a que tangage et roulis.
 fn verifier_les_corrections(r: &Recalage, scene: &Scene) {
@@ -370,7 +370,7 @@ fn virage_en_relief() {
             (voisine.position.est - attendu.0).abs() < 0.01
                 && (voisine.position.nord - attendu.1).abs() < 0.01
         );
-        assert!((voisine.pose.cap - (prise.cap + vrai[LACET])).abs() < 0.02);
+        assert!((voisine.pose.cap - (prise.cap + vrai[LACET])).abs() < TOLERANCES[LACET]);
     }
 }
 
@@ -387,7 +387,7 @@ fn chaque_inconnue_a_son_signe() {
     for k in 1..3 {
         for q in 0..INCONNUES {
             // Chaque erreur est assez grande pour que son signe compte : plus que la tolérance
-            assert!(a[k][q] == 0.0 || a[k][q].abs() > 2.0 * TOLERANCES[q]);
+            assert!(a[k][q] == 0.0 || a[k][q].abs() > TOLERANCES[q]);
             assert!(
                 a[k][q] * r.corrections[k][q] >= 0.0,
                 "signe de l'inconnue {q} de la photo {k}"
@@ -673,7 +673,8 @@ fn les_poses_recalees_disent_l_inclinaison_lue_sur_les_raccords() {
 #[test]
 fn les_inconnues_libres_et_leurs_a_priori() {
     let pose = scene_pose_sure();
-    // Photo affichée libre : tangage et roulis, a priori de la route (0,5° et 1°) ou de la pose si elle est plus sûre
+    // Photo affichée libre : tangage et roulis, a priori de la route (0,5° et 1°) ou de la pose si elle est plus sûre (0,1° en
+    // tangage ici), divisé par 10 : les mesures qui se recouvrent ne doivent pas emporter le roulis
     let libres = inconnues_libres(&pose, 2, false);
     assert_eq!(libres.len(), 2 + 12);
     let affichee: Vec<(usize, f64)> = libres
@@ -681,7 +682,7 @@ fn les_inconnues_libres_et_leurs_a_priori() {
         .filter(|l| l.photo == 0)
         .map(|l| (l.inconnue, l.a_priori))
         .collect();
-    assert_eq!(affichee, vec![(TANGAGE, 0.1), (ROULIS, 1.0)]);
+    assert_eq!(affichee, vec![(TANGAGE, 0.1 / 10.0), (ROULIS, 1.0 / 10.0)]);
     // Voisines : les six, avec les a priori du banc
     for photo in 1..=2 {
         let a_priori: Vec<f64> = libres
