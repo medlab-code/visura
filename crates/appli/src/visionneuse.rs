@@ -12,7 +12,7 @@ use eframe::egui::{
 };
 use eframe::egui_wgpu::Callback;
 use interface::theme;
-use services::panoramax::{Photo, Voisine, date_lisible};
+use services::panoramax::date_lisible;
 
 use crate::commandes_photo::{self, Ordre};
 use crate::dessin_hauteur::{self, Cadre};
@@ -21,7 +21,7 @@ use crate::mesure_hauteur::SessionHauteur;
 use crate::mouvement::{Dosage, FACTEUR_ZOOM_APPUI, Mouvement};
 use crate::navigation_sol::{self, Projection};
 use crate::panneau_hauteur;
-use crate::photo::{PhotoOuverte, lacet_vers};
+use crate::photo::PhotoOuverte;
 use crate::rendu_photo::{Cible, RappelPhoto};
 use crate::telechargement::Telechargeur;
 
@@ -36,6 +36,15 @@ pub enum ActionVisionneuse {
     Aller(String),
     /// Passer en plein écran ou en sortir.
     PleinEcran,
+    /// Basculer l'interrupteur « Suivre le cap ».
+    SuivreLeCap,
+}
+
+/// Interrupteurs de l'application que la visionneuse affiche.
+#[derive(Clone, Copy, Default)]
+pub struct Interrupteurs {
+    pub plein_ecran: bool,
+    pub suivre_le_cap: bool,
 }
 
 /// Mouvement de la vue, son dosage et l'état de la fenêtre, pour les gestes, les touches et les commandes.
@@ -44,6 +53,7 @@ struct Navigation<'a> {
     dosage: Dosage,
     mesure_active: bool,
     plein_ecran: bool,
+    suivre_le_cap: bool,
 }
 
 /// Affiche la photo et ses commandes ; retourne la navigation demandée.
@@ -54,7 +64,7 @@ pub fn afficher(
     hauteur: &mut SessionHauteur,
     mouvement: &mut Mouvement,
     dosage: Dosage,
-    plein_ecran: bool,
+    interrupteurs: Interrupteurs,
 ) -> Option<ActionVisionneuse> {
     if orienter_a_l_arrivee(photo, hauteur) {
         mouvement.arreter();
@@ -84,7 +94,8 @@ pub fn afficher(
         mouvement,
         dosage,
         mesure_active: hauteur.mesures.active(),
-        plein_ecran,
+        plein_ecran: interrupteurs.plein_ecran,
+        suivre_le_cap: interrupteurs.suivre_le_cap,
     };
     gerer_gestes(ui, photo, zone, &reponse, curseurs, &mut navigation);
     let sur_commandes = commandes_photo::pointeur_dessus(ui, zone);
@@ -415,26 +426,6 @@ fn dessiner_photo(ui: &Ui, photo: &PhotoOuverte, zone: Rect, rapport: f64) {
     peintre.add(Callback::new_paint_callback(zone, rappel));
 }
 
-/// Voisine la plus proche de la direction regardée (`devant`) ou de la direction opposée, à moins de 90° ;
-/// `lacet_regarde` est le lacet de la vue dans la photo.
-fn voisine_dans_la_direction(fiche: &Photo, lacet_regarde: f64, devant: bool) -> Option<&Voisine> {
-    let cible = if devant {
-        lacet_regarde
-    } else {
-        lacet_regarde + PI
-    };
-    [fiche.precedente.as_ref(), fiche.suivante.as_ref()]
-        .into_iter()
-        .flatten()
-        .map(|voisine| {
-            let ecart = normaliser_angle(lacet_vers(fiche, voisine.position) - cible);
-            (voisine, ecart.abs())
-        })
-        .filter(|(_, ecart)| *ecart < FRAC_PI_2)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(voisine, _)| voisine)
-}
-
 /// Touche enfoncée à l'instant ; les répétitions d'une touche tenue ne comptent pas.
 fn vient_d_etre_enfoncee(entree: &eframe::egui::InputState, touche: Key) -> bool {
     entree.events.iter().any(|evenement| {
@@ -457,7 +448,7 @@ fn rotation_au_clavier(entree: &eframe::egui::InputState, rotation_animee: bool)
     )
 }
 
-/// Ordres des touches enfoncées à l'instant : Maj + flèches (quarts de tour, demi-tour), + et −, F11 et Échap.
+/// Ordres des touches enfoncées à l'instant : Maj + flèches (quarts de tour, demi-tour), + et −, F11, Échap et C (suivre le cap).
 fn ordres_du_clavier(entree: &eframe::egui::InputState, plein_ecran: bool) -> Vec<Ordre> {
     let m = entree.modifiers;
     if m.command || m.alt {
@@ -489,10 +480,13 @@ fn ordres_du_clavier(entree: &eframe::egui::InputState, plein_ecran: bool) -> Ve
     {
         ordres.push(Ordre::PleinEcran);
     }
+    if !m.shift && vient_d_etre_enfoncee(entree, Key::C) {
+        ordres.push(Ordre::SuivreLeCap);
+    }
     ordres
 }
 
-/// Exécute un ordre venu du clavier ou des commandes ; seul le plein écran est une action pour l'application.
+/// Exécute un ordre venu du clavier ou des commandes ; le plein écran, « Suivre le cap » et le changement de photo sont des actions pour l'application.
 fn executer(
     ordre: Ordre,
     photo: &PhotoOuverte,
@@ -502,6 +496,27 @@ fn executer(
     let mouvement = &mut *navigation.mouvement;
     match ordre {
         Ordre::PleinEcran => return Some(ActionVisionneuse::PleinEcran),
+        Ordre::SuivreLeCap => {
+            // En l'allumant, la vue se tourne aussitôt vers le cap, comme les nouvelles photos le feront.
+            if !navigation.suivre_le_cap && affichable(photo) && photo.est_a_360() {
+                mouvement.tourner_de(vue, -vue.lacet, &dosage);
+            }
+            return Some(ActionVisionneuse::SuivreLeCap);
+        }
+        Ordre::Suivante => {
+            return photo
+                .fiche
+                .suivante
+                .as_ref()
+                .map(|voisine| ActionVisionneuse::Aller(voisine.id.clone()));
+        }
+        Ordre::Precedente => {
+            return photo
+                .fiche
+                .precedente
+                .as_ref()
+                .map(|voisine| ActionVisionneuse::Aller(voisine.id.clone()));
+        }
         _ if !affichable(photo) => {}
         Ordre::ZoomPlus => mouvement.zoomer_de(FACTEUR_ZOOM_APPUI),
         Ordre::ZoomMoins => mouvement.zoomer_de(1.0 / FACTEUR_ZOOM_APPUI),
@@ -531,13 +546,16 @@ fn commandes(
         champ_vertical: photo.vue.champ_vertical,
         cap_regarde: photo.cap_regarde(),
         plein_ecran: navigation.plein_ecran,
+        suivre_le_cap: navigation.suivre_le_cap,
+        a_suivante: photo.fiche.suivante.is_some(),
+        a_precedente: photo.fiche.precedente.is_some(),
     };
     commandes_photo::afficher(ui, zone, &etat).and_then(|ordre| executer(ordre, photo, navigation))
 }
 
 /// Touches (sauf pendant une saisie de texte) : Ctrl+Z défait un geste de la mesure ; ← et → tournent (voir
-/// `gerer_gestes`), Maj + flèches, + et − et F11 donnent des ordres ; ↑ et ↓ avancent ou reculent dans la direction
-/// regardée ; la barre d'espace passe à la photo suivante.
+/// `gerer_gestes`), Maj + flèches, + et −, F11 et C donnent des ordres ; ↑ ou la barre d'espace passent à la photo
+/// suivante, ↓ à la précédente.
 fn touches(
     ui: &Ui,
     photo: &PhotoOuverte,
@@ -557,21 +575,21 @@ fn touches(
     action.or_else(|| voisine_au_clavier(ui, photo))
 }
 
-/// ↑ : voisine devant, ↓ : voisine derrière, espace : photo suivante.
+/// ↑ ou espace : photo suivante de la séquence ; ↓ : photo précédente, quelle que soit la direction regardée.
 fn voisine_au_clavier(ui: &Ui, photo: &PhotoOuverte) -> Option<ActionVisionneuse> {
-    let (avancer, reculer, suivante) = ui.input(|i| {
+    let (suivante, precedente) = ui.input(|i| {
         let m = i.modifiers;
         let libre = !m.shift && !m.command && !m.alt;
         (
-            libre && i.key_pressed(Key::ArrowUp),
+            (libre && i.key_pressed(Key::ArrowUp))
+                || (!m.command && !m.alt && i.key_pressed(Key::Space)),
             libre && i.key_pressed(Key::ArrowDown),
-            !m.command && !m.alt && i.key_pressed(Key::Space),
         )
     });
-    let voisine = if avancer || reculer {
-        voisine_dans_la_direction(&photo.fiche, photo.vue.lacet, avancer)
-    } else if suivante {
+    let voisine = if suivante {
         photo.fiche.suivante.as_ref()
+    } else if precedente {
+        photo.fiche.precedente.as_ref()
     } else {
         None
     };
@@ -620,6 +638,7 @@ mod tests {
     use coeur::au_sol::PointSol;
     use eframe::egui::{CentralPanel, Context, Id, Key, Pos2, RawInput, pos2};
     use geo::geodesie::LonLat;
+    use services::panoramax::Voisine;
 
     use super::*;
     use crate::navigation_sol::marques;
@@ -669,7 +688,7 @@ mod tests {
                     &mut SessionHauteur::default(),
                     &mut Mouvement::default(),
                     Dosage::default(),
-                    false,
+                    Interrupteurs::default(),
                 );
             });
         });
@@ -727,17 +746,18 @@ mod tests {
     }
 
     #[test]
-    fn haut_bas_et_espace_vont_aux_photos_voisines() {
+    fn haut_et_espace_vont_a_la_suivante_bas_a_la_precedente() {
+        // La suivante est derrière le regard : ↑ y va quand même.
         let mut photo = photo_avec_deux_voisines();
         let haut = identifiant(une_image(&mut photo, touche(Key::ArrowUp)));
-        assert_eq!(haut.as_deref(), Some("avant"), "↑ : la voisine devant");
+        assert_eq!(haut.as_deref(), Some("apres"), "↑ : la suivante");
         let bas = identifiant(une_image(&mut photo, touche(Key::ArrowDown)));
-        assert_eq!(bas.as_deref(), Some("apres"), "↓ : la voisine derrière");
+        assert_eq!(bas.as_deref(), Some("avant"), "↓ : la précédente");
         let espace = identifiant(une_image(&mut photo, touche(Key::Space)));
         assert_eq!(espace.as_deref(), Some("apres"));
-        // Sans voisine dans la direction : rien.
+        // Fin de séquence : rien.
         photo.fiche.suivante = None;
-        assert!(une_image(&mut photo, touche(Key::ArrowDown)).is_none());
+        assert!(une_image(&mut photo, touche(Key::ArrowUp)).is_none());
     }
 
     #[test]
@@ -749,56 +769,6 @@ mod tests {
                 "{fleche:?}"
             );
         }
-    }
-
-    #[test]
-    fn la_voisine_est_choisie_selon_la_direction_regardee() {
-        let photo = photo_avec_deux_voisines();
-        let lacet_vers_avant = lacet_vers(
-            &photo.fiche,
-            photo.fiche.precedente.as_ref().unwrap().position,
-        );
-        let choisie = |lacet: f64, devant: bool| {
-            voisine_dans_la_direction(&photo.fiche, lacet, devant).map(|v| v.id.as_str())
-        };
-        // Regard vers l'avant : ↑ prend la précédente (au nord), ↓ la suivante (au sud).
-        assert_eq!(choisie(lacet_vers_avant, true), Some("avant"));
-        assert_eq!(choisie(lacet_vers_avant, false), Some("apres"));
-        // Regard vers l'arrière : les rôles s'échangent.
-        assert_eq!(choisie(lacet_vers_avant + PI, true), Some("apres"));
-        assert_eq!(choisie(lacet_vers_avant + PI, false), Some("avant"));
-    }
-
-    #[test]
-    fn une_voisine_a_plus_de_90_degres_n_est_pas_choisie() {
-        let mut photo = photo_avec_deux_voisines();
-        photo.fiche.suivante = None;
-        let axe = lacet_vers(
-            &photo.fiche,
-            photo.fiche.precedente.as_ref().unwrap().position,
-        );
-        let choisie =
-            |lacet: f64, devant: bool| voisine_dans_la_direction(&photo.fiche, lacet, devant);
-        assert!(choisie(axe + FRAC_PI_2 - 0.01, true).is_some());
-        assert!(
-            choisie(axe + FRAC_PI_2 + 0.01, true).is_none(),
-            "regard sur le côté"
-        );
-        assert!(choisie(axe, false).is_none(), "rien derrière");
-    }
-
-    #[test]
-    fn la_voisine_la_plus_proche_de_la_direction_l_emporte() {
-        let mut photo = photo_avec_deux_voisines();
-        // Deux voisines devant : celle qui est le plus dans l'axe est choisie.
-        photo.fiche.suivante = Some(voisine_vers(&photo, 0.0001, 0.0001));
-        photo.fiche.suivante.as_mut().unwrap().id = "oblique".to_owned();
-        let axe = lacet_vers(
-            &photo.fiche,
-            photo.fiche.precedente.as_ref().unwrap().position,
-        );
-        let choisie = voisine_dans_la_direction(&photo.fiche, axe, true).map(|v| v.id.as_str());
-        assert_eq!(choisie, Some("avant"));
     }
 
     /// Images successives sur un même contexte, avec une photo qui a son image.
@@ -867,7 +837,7 @@ mod tests {
                         hauteur,
                         mouvement,
                         Dosage::default(),
-                        false,
+                        Interrupteurs::default(),
                     );
                 });
             });
@@ -1154,6 +1124,35 @@ mod tests {
         let action = banc.image(pointeur(centre, Some(false)));
         assert!(matches!(action, Some(ActionVisionneuse::PleinEcran)));
         assert!(banc.hauteur.mesures.courante().is_none());
+    }
+
+    #[test]
+    fn un_clic_sur_suivante_ou_precedente_change_de_photo() {
+        let mut banc = Banc::nouveau();
+        banc.photo = photo_avec_deux_voisines();
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        for (ordre, attendu) in [(Ordre::Suivante, "apres"), (Ordre::Precedente, "avant")] {
+            let centre = banc.centre_commande(ordre);
+            banc.image(pointeur(centre, None));
+            banc.image(pointeur(centre, Some(true)));
+            let action = banc.image(pointeur(centre, Some(false)));
+            assert_eq!(identifiant(action).as_deref(), Some(attendu));
+        }
+    }
+
+    #[test]
+    fn un_clic_sur_suivre_le_cap_bascule_l_interrupteur() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        let centre = banc.centre_commande(Ordre::SuivreLeCap);
+        banc.image(pointeur(centre, None));
+        banc.image(pointeur(centre, Some(true)));
+        let action = banc.image(pointeur(centre, Some(false)));
+        assert!(matches!(action, Some(ActionVisionneuse::SuivreLeCap)));
+        let action = banc.image(touche(Key::C).events);
+        assert!(matches!(action, Some(ActionVisionneuse::SuivreLeCap)));
     }
 
     #[test]

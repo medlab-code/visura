@@ -37,6 +37,16 @@ pub struct Regard {
     pub champ_vertical: f64,
 }
 
+impl Regard {
+    /// Même tangage et même champ, mais face au cap de la photo `fiche` (sans cap : supposée vers le nord).
+    pub fn face_au_cap(self, fiche: &Photo) -> Regard {
+        Regard {
+            cap: fiche.cap.unwrap_or(0.0).to_radians(),
+            ..self
+        }
+    }
+}
+
 /// Photo d'une autre séquence, proche de la photo ouverte.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhotoProche {
@@ -397,12 +407,6 @@ fn grille_utilisable(fiche: &Photo, limite_texture: u32) -> Option<Grille> {
     })
 }
 
-/// Cap de `vers` vu depuis la photo, en radians, ramené dans ]-π, π] (0 devant la photo, positif à droite).
-pub fn lacet_vers(photo: &Photo, vers: geo::geodesie::LonLat) -> f64 {
-    let cap_photo = photo.cap.unwrap_or(0.0).to_radians();
-    normaliser_angle(coeur::vue::azimut(photo.position, vers) - cap_photo)
-}
-
 /// Fiches de photo pour les essais.
 #[cfg(test)]
 pub mod essais {
@@ -672,6 +676,22 @@ mod tests {
         };
         let proche = PhotoOuverte::ouvrir(essais::fiche_a_360(Some(10.0)), 4, 2048, Some(regard));
         assert!((proche.vue.lacet + 20.0_f64.to_radians()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn face_au_cap_ouvre_la_photo_a_360_de_face_en_gardant_tangage_et_champ() {
+        let regard = Regard {
+            cap: 2.0,
+            tangage: 0.2,
+            champ_vertical: 0.9,
+        };
+        let fiche = essais::fiche_a_360(Some(70.0));
+        let face = regard.face_au_cap(&fiche);
+        assert_eq!((face.tangage, face.champ_vertical), (0.2, 0.9));
+        let photo = PhotoOuverte::ouvrir(fiche, 1, 2048, Some(face));
+        assert!(photo.vue.lacet.abs() < 1e-12);
+        assert!((photo.vue.tangage - 0.2).abs() < 1e-12);
+        assert!((photo.vue.champ_vertical - 0.9).abs() < 1e-12);
     }
 
     #[test]

@@ -49,8 +49,8 @@ use photo::{Alentours, PhotoOuverte};
 use rendu_photo::RenduPhoto;
 use telechargement::Telechargeur;
 use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
-use visionneuse::ActionVisionneuse;
-use voisines::{ChargementPhoto, PhotoPrete, Voisine, Voisines};
+use visionneuse::{ActionVisionneuse, Interrupteurs};
+use voisines::{ChargementPhoto, FichesConnues, PhotoPrete, Voisine, Voisines};
 
 /// Identité de Visura pour les services web : dossier du cache disque et agent HTTP.
 const APPLICATION: Application = Application {
@@ -70,10 +70,21 @@ const LIMITE_ALENTOURS: usize = 200;
 const RAYON_SEQUENCE_M: f64 = 80.0;
 /// Nombre maximal de photos de la séquence demandées (valeur de départ, à ajuster à l'essai).
 const LIMITE_SEQUENCE: usize = 100;
+/// Temps pendant lequel une photo doit rester affichée avant la recherche de ses alentours : une navigation rapide
+/// n'en lance aucune (valeur de départ, à ajuster à l'essai).
+const DELAI_ALENTOURS: Duration = Duration::from_millis(800);
 const DUREE_MESSAGE_CACHE: Duration = Duration::from_secs(4);
 
-/// Photos trouvées autour d'une photo, avec le numéro d'ouverture de cette photo.
-type RechercheAlentours = Tache<(u64, Alentours)>;
+/// Photos trouvées autour d'une photo : numéro d'ouverture de cette photo, alentours, et fiches complètes de sa séquence.
+type RechercheAlentours = Tache<(u64, Alentours, Vec<Photo>)>;
+
+/// Temps qu'il reste à attendre avant de chercher les alentours d'une photo affichée depuis `depuis` ; `None` si
+/// le délai est écoulé.
+fn reste_avant_recherche(depuis: Instant, maintenant: Instant) -> Option<Duration> {
+    DELAI_ALENTOURS
+        .checked_sub(maintenant.saturating_duration_since(depuis))
+        .filter(|reste| !reste.is_zero())
+}
 
 struct Visura {
     client: Arc<ClientWeb>,
@@ -89,6 +100,8 @@ struct Visura {
     mouvement: Mouvement,
     /// La photo occupe toute la fenêtre : ni carte, ni barre flottante.
     plein_ecran: bool,
+    /// Interrupteur « Suivre le cap » : chaque nouvelle photo s'ouvre face à son cap, au lieu de garder la direction absolue regardée.
+    suivre_le_cap: bool,
     /// Numéro de la dernière photo ouverte : sépare les téléchargements d'une photo de ceux de la précédente.
     generation: u64,
     /// Plus grande dimension de texture de la carte graphique.
@@ -103,6 +116,10 @@ struct Visura {
     recherche_alentours: Option<RechercheAlentours>,
     /// Numéro de la dernière ouverture dont les alentours ont été cherchés : une recherche par photo ouverte.
     alentours_cherches: u64,
+    /// Numéro d'ouverture de la photo affichée et instant où elle l'est devenue, pour différer la recherche alentour.
+    alentours_affichee: Option<(u64, Instant)>,
+    /// Fiches rendues par les recherches de séquence, pour ne pas les redemander au serveur.
+    fiches_connues: FichesConnues,
     /// Dernier refus ou dernière erreur, affiché au-dessus de la photo.
     message: Option<String>,
     /// Écran d'accueil affiché tant que l'utilisateur n'a pas cliqué sur « J'ai compris ».
@@ -139,6 +156,7 @@ impl Visura {
             hauteur: SessionHauteur::default(),
             mouvement: Mouvement::default(),
             plein_ecran: false,
+            suivre_le_cap: false,
             generation: 0,
             limite_texture,
             recherche: None,
@@ -146,6 +164,8 @@ impl Visura {
             voisines: Voisines::default(),
             recherche_alentours: None,
             alentours_cherches: 0,
+            alentours_affichee: None,
+            fiches_connues: FichesConnues::default(),
             message: None,
             accueil_ouvert: true,
             a_propos: false,
@@ -173,7 +193,10 @@ impl Visura {
         match self.voisines.prendre(id) {
             Some(Voisine::Prete(photo)) => self.ouvrir_photo(*photo),
             Some(Voisine::EnCours(chargement)) => self.ouverture = Some(chargement),
-            None => self.ouverture = Some(voisines::charger(contexte, &self.client, id)),
+            None => {
+                let connue = self.fiches_connues.trouver(id);
+                self.ouverture = Some(voisines::charger(contexte, &self.client, id, connue));
+            }
         }
     }
 
@@ -185,12 +208,15 @@ impl Visura {
                 .flatten()
                 .map(|voisine| voisine.id.as_str())
                 .collect();
-            self.voisines
-                .preparer(&ids, |id| voisines::charger(contexte, &self.client, id));
+            self.voisines.preparer(&ids, |id| {
+                let connue = self.fiches_connues.trouver(id);
+                voisines::charger(contexte, &self.client, id, connue)
+            });
         }
     }
 
-    /// Cherche une fois, quand la photo ouverte est affichée, les photos proches (même séquence ou non).
+    /// Cherche une fois, quand la photo ouverte est affichée depuis `DELAI_ALENTOURS`, les photos proches (même
+    /// séquence ou non).
     fn chercher_alentours(&mut self, contexte: &Context) {
         let Some(photo) = self.photo.as_ref().filter(|photo| {
             !photo.en_chargement() && photo.generation() != self.alentours_cherches
@@ -198,6 +224,18 @@ impl Visura {
             return;
         };
         let (generation, fiche) = (photo.generation(), photo.fiche.clone());
+        let depuis = match self.alentours_affichee {
+            Some((numero, instant)) if numero == generation => instant,
+            _ => {
+                let maintenant = Instant::now();
+                self.alentours_affichee = Some((generation, maintenant));
+                maintenant
+            }
+        };
+        if let Some(reste) = reste_avant_recherche(depuis, Instant::now()) {
+            contexte.request_repaint_after(reste);
+            return;
+        }
         self.alentours_cherches = generation;
         let client = Arc::clone(&self.client);
         // Une nouvelle recherche remplace la précédente, dont le résultat est alors ignoré.
@@ -221,14 +259,10 @@ impl Visura {
                 LIMITE_ALENTOURS,
             )
             .ok();
-            (
-                generation,
-                Alentours::trier(
-                    &fiche,
-                    de_la_sequence.unwrap_or_default(),
-                    toutes.unwrap_or_default(),
-                ),
-            )
+            let de_la_sequence = de_la_sequence.unwrap_or_default();
+            let alentours =
+                Alentours::trier(&fiche, de_la_sequence.clone(), toutes.unwrap_or_default());
+            (generation, alentours, de_la_sequence)
         }));
     }
 
@@ -239,10 +273,11 @@ impl Visura {
         let Some(tache) = &mut self.recherche_alentours else {
             return;
         };
-        let Some((generation, alentours)) = tache.relever() else {
+        let Some((generation, alentours, fiches)) = tache.relever() else {
             return;
         };
         self.recherche_alentours = None;
+        self.fiches_connues.retenir(fiches);
         if let Some(photo) = &mut self.photo
             && photo.generation() == generation
         {
@@ -277,7 +312,7 @@ impl Visura {
         }
     }
 
-    /// Affiche la photo, sauf hors de la Côte-d'Or : l'ancienne reste alors à l'écran. La direction regardée est gardée.
+    /// Affiche la photo, sauf hors de la Côte-d'Or : l'ancienne reste alors à l'écran. La direction absolue regardée est gardée, sauf si « Suivre le cap » est allumé : la photo s'ouvre alors face à son cap (tangage et zoom gardés).
     fn ouvrir_photo(&mut self, PhotoPrete { fiche, sd }: PhotoPrete) {
         if !self.territoire.contient(fiche.position) {
             self.message = Some(MESSAGE_HORS_TERRITOIRE.to_owned());
@@ -285,6 +320,11 @@ impl Visura {
         }
         self.generation += 1;
         let regard = self.photo.as_ref().map(PhotoOuverte::regard);
+        let regard = if self.suivre_le_cap {
+            regard.map(|regard| regard.face_au_cap(&fiche))
+        } else {
+            regard
+        };
         let ancien_lacet = self.photo.as_ref().map(|photo| photo.vue.lacet);
         self.carte.garder_visible(fiche.position);
         let photo =
@@ -444,7 +484,10 @@ impl Visura {
                 &mut self.hauteur,
                 &mut self.mouvement,
                 Dosage::default(),
-                self.plein_ecran,
+                Interrupteurs {
+                    plein_ecran: self.plein_ecran,
+                    suivre_le_cap: self.suivre_le_cap,
+                },
             ),
             None => {
                 ui.horizontal(|ui| visionneuse::bouton_hauteur(ui, false, &mut self.hauteur));
@@ -541,6 +584,7 @@ impl eframe::App for Visura {
                 self.plein_ecran = !self.plein_ecran;
                 contexte.send_viewport_cmd(ViewportCommand::Fullscreen(self.plein_ecran));
             }
+            Some(ActionVisionneuse::SuivreLeCap) => self.suivre_le_cap = !self.suivre_le_cap,
             None => {}
         }
         self.preparer_voisines(&contexte);
@@ -585,4 +629,17 @@ fn main() -> eframe::Result {
         options_fenetre(),
         Box::new(|creation| Ok(Box::new(Visura::new(creation)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_recherche_alentour_attend_que_la_photo_soit_affichee_depuis_un_moment() {
+        let debut = Instant::now();
+        assert_eq!(reste_avant_recherche(debut, debut), Some(DELAI_ALENTOURS));
+        assert!(reste_avant_recherche(debut, debut + DELAI_ALENTOURS / 2).is_some());
+        assert_eq!(reste_avant_recherche(debut, debut + DELAI_ALENTOURS), None);
+    }
 }

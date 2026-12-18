@@ -12,8 +12,8 @@ use std::time::Duration;
 use geo::geodesie::LonLat;
 use serde_json::Value;
 
-use crate::ClientWeb;
 use crate::mvt::{CoucheMvt, decoder_tuile_mvt};
+use crate::{ClientWeb, duree_attente_429};
 
 pub const URL_API: &str = "https://api.panoramax.xyz/api";
 /// Nombre de photos demandées à la recherche par emprise.
@@ -21,6 +21,10 @@ const PHOTOS_PAR_RECHERCHE: usize = 50;
 /// Reprises d'une requête après une panne passagère (erreur réseau ou réponse 5xx).
 const REPRISES: usize = 2;
 const PAUSE_ENTRE_REPRISES: Duration = Duration::from_millis(300);
+/// Écart minimal entre deux requêtes de l'API (recherches, tuiles) ; valeur de départ, à ajuster à l'essai.
+const ECART_API: Duration = Duration::from_millis(150);
+/// Nombre d'essais d'une requête refusée par « 429 », comptés à part des reprises sur erreur 5xx.
+const TENTATIVES_429: usize = 4;
 const METRES_PAR_DEGRE: f64 = 111_320.0;
 /// Champ de vision à partir duquel une photo est équirectangulaire (360°).
 const CHAMP_PANORAMIQUE_DEG: f64 = 359.0;
@@ -358,12 +362,36 @@ fn distance_m(a: LonLat, b: LonLat) -> f64 {
 /// Réponse d'une adresse : `None` pour « pas de contenu » ou « introuvable » (tuile vide). Un serveur trop lent n'est pas
 /// relancé : l'attente serait doublée pour rien.
 fn obtenir(client: &ClientWeb, url: &str) -> Result<Option<Vec<u8>>, String> {
+    let ecart = if url.starts_with(URL_API) {
+        ECART_API
+    } else {
+        Duration::ZERO
+    };
     let mut derniere_erreur = String::new();
-    for essai in 0..=REPRISES {
+    let mut essais_429 = 0;
+    let mut essai = 0;
+    while essai <= REPRISES {
         if essai > 0 {
             std::thread::sleep(PAUSE_ENTRE_REPRISES);
         }
+        essai += 1;
+        client.cadencer_panoramax(ecart);
         match client.http().get(url).send() {
+            Ok(reponse) if reponse.status().as_u16() == 429 => {
+                essais_429 += 1;
+                if essais_429 >= TENTATIVES_429 {
+                    return Err(
+                        "Panoramax limite le nombre de requêtes : réessayez dans quelques secondes."
+                            .to_owned(),
+                    );
+                }
+                let retry_after = reponse
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok());
+                client.repousser_panoramax(duree_attente_429(retry_after));
+                essai -= 1; // un 429 ne consomme pas les reprises sur erreur serveur
+            }
             Ok(reponse) if reponse.status().is_success() && reponse.status().as_u16() != 204 => {
                 match reponse.bytes() {
                     Ok(octets) => return Ok(Some(octets.to_vec())),

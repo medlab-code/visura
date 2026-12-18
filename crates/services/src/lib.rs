@@ -29,6 +29,7 @@ pub struct ClientWeb {
     http: reqwest::blocking::Client,
     cache: Option<PathBuf>,
     prochaine_alti: Mutex<Instant>,
+    prochaine_panoramax: Mutex<Instant>,
 }
 
 impl ClientWeb {
@@ -44,6 +45,7 @@ impl ClientWeb {
             http,
             cache,
             prochaine_alti: Mutex::new(Instant::now()),
+            prochaine_panoramax: Mutex::new(Instant::now()),
         }
     }
 
@@ -67,29 +69,90 @@ impl ClientWeb {
     }
 
     pub(crate) fn cadencer_altimetrie(&self, ecart: Duration) {
-        let attente = {
-            let mut garde = self
-                .prochaine_alti
-                .lock()
-                .unwrap_or_else(|err| err.into_inner());
-            let maintenant = Instant::now();
-            let cible = (*garde).max(maintenant);
-            *garde = cible + ecart;
-            cible.saturating_duration_since(maintenant)
-        };
-        if !attente.is_zero() {
-            std::thread::sleep(attente);
-        }
+        cadencer(&self.prochaine_alti, ecart);
     }
 
     pub(crate) fn repousser_altimetrie(&self, delai: Duration) {
-        let mut garde = self
-            .prochaine_alti
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        let reprise = Instant::now() + delai;
-        if *garde < reprise {
-            *garde = reprise;
-        }
+        repousser(&self.prochaine_alti, delai);
+    }
+
+    pub(crate) fn cadencer_panoramax(&self, ecart: Duration) {
+        cadencer(&self.prochaine_panoramax, ecart);
+    }
+
+    pub(crate) fn repousser_panoramax(&self, delai: Duration) {
+        repousser(&self.prochaine_panoramax, delai);
+    }
+}
+
+/// Attente par défaut après un « 429 » sans `Retry-After` (valeur de départ, à ajuster à l'essai).
+const ATTENTE_429_DEFAUT: Duration = Duration::from_secs(5);
+/// Marge ajoutée à l'attente demandée par le serveur (valeur de départ, à ajuster à l'essai).
+const MARGE_429: Duration = Duration::from_millis(200);
+
+/// Durée à attendre après un « 429 » : les secondes de `Retry-After`, ou la valeur par défaut, plus une marge.
+pub(crate) fn duree_attente_429(retry_after: Option<&str>) -> Duration {
+    let base = retry_after
+        .and_then(|valeur| valeur.trim().parse::<f64>().ok())
+        .filter(|&secondes| secondes.is_finite() && secondes > 0.0)
+        .map(Duration::from_secs_f64)
+        .unwrap_or(ATTENTE_429_DEFAUT);
+    base + MARGE_429
+}
+
+/// Attend l'échéance du service, puis la reporte de `ecart` pour l'appel suivant.
+fn cadencer(echeance: &Mutex<Instant>, ecart: Duration) {
+    let attente = {
+        let mut garde = echeance.lock().unwrap_or_else(|err| err.into_inner());
+        let maintenant = Instant::now();
+        let cible = (*garde).max(maintenant);
+        *garde = cible + ecart;
+        cible.saturating_duration_since(maintenant)
+    };
+    if !attente.is_zero() {
+        std::thread::sleep(attente);
+    }
+}
+
+/// Reporte l'échéance du service à maintenant + `delai`, si c'est plus tard que l'échéance actuelle.
+fn repousser(echeance: &Mutex<Instant>, delai: Duration) {
+    let mut garde = echeance.lock().unwrap_or_else(|err| err.into_inner());
+    let reprise = Instant::now() + delai;
+    if *garde < reprise {
+        *garde = reprise;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attente_429_respecte_retry_after_ou_defaut() {
+        assert_eq!(duree_attente_429(Some("4")), Duration::from_millis(4200));
+        assert_eq!(duree_attente_429(None), Duration::from_millis(5200));
+        assert_eq!(
+            duree_attente_429(Some("invalide")),
+            Duration::from_millis(5200)
+        );
+    }
+
+    #[test]
+    fn la_cadence_espace_deux_appels() {
+        let echeance = Mutex::new(Instant::now());
+        let ecart = Duration::from_millis(40);
+        let debut = Instant::now();
+        cadencer(&echeance, ecart);
+        cadencer(&echeance, ecart);
+        assert!(debut.elapsed() >= ecart);
+    }
+
+    #[test]
+    fn un_report_retarde_l_appel_suivant() {
+        let echeance = Mutex::new(Instant::now());
+        repousser(&echeance, Duration::from_millis(60));
+        let debut = Instant::now();
+        cadencer(&echeance, Duration::ZERO);
+        assert!(debut.elapsed() >= Duration::from_millis(50));
     }
 }

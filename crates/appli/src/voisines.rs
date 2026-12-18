@@ -3,6 +3,7 @@
 
 //! Photos voisines préparées à l'avance (fiche et image SD), pour passer à la photo suivante ou précédente sans attendre.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use eframe::egui::Context;
@@ -21,11 +22,49 @@ pub struct PhotoPrete {
 
 pub type ChargementPhoto = Tache<Result<PhotoPrete, String>>;
 
-/// Charge la fiche et l'image SD de la photo `id` (UUID entier) en tâche de fond.
-pub fn charger(contexte: &Context, client: &Arc<ClientWeb>, id: &str) -> ChargementPhoto {
+/// Nombre maximal de fiches gardées (valeur de départ, à ajuster à l'essai).
+const FICHES_MAX: usize = 300;
+
+/// Fiches déjà rendues par la recherche de la séquence : les rouvrir n'appelle plus le serveur.
+#[derive(Default)]
+pub struct FichesConnues {
+    fiches: HashMap<String, Photo>,
+}
+
+impl FichesConnues {
+    /// Garde `nouvelles` ; si la mémoire déborde, elle est vidée entièrement d'abord.
+    pub fn retenir(&mut self, nouvelles: Vec<Photo>) {
+        if self.fiches.len() + nouvelles.len() > FICHES_MAX {
+            self.fiches.clear();
+        }
+        for fiche in nouvelles.into_iter().take(FICHES_MAX) {
+            self.fiches.insert(fiche.id.clone(), fiche);
+        }
+    }
+
+    pub fn trouver(&self, id: &str) -> Option<Photo> {
+        self.fiches.get(id).cloned()
+    }
+}
+
+/// La fiche déjà connue, sinon celle que rend `demander` (appel au serveur).
+fn fiche_connue_ou_demandee(
+    connue: Option<Photo>,
+    demander: impl FnOnce() -> Result<Photo, String>,
+) -> Result<Photo, String> {
+    connue.map_or_else(demander, Ok)
+}
+
+/// Charge la fiche (sauf si `connue`) et l'image SD de la photo `id` (UUID entier) en tâche de fond.
+pub fn charger(
+    contexte: &Context,
+    client: &Arc<ClientWeb>,
+    id: &str,
+    connue: Option<Photo>,
+) -> ChargementPhoto {
     let (client, id) = (Arc::clone(client), id.to_owned());
     Tache::lancer(contexte, move || {
-        let fiche = photo_par_id(&client, &id)?;
+        let fiche = fiche_connue_ou_demandee(connue, || photo_par_id(&client, &id))?;
         let sd = octets(&client, &fiche.url_sd)
             .and_then(|octets| decoder(&octets, Contenu::Sd))
             .ok();
@@ -101,6 +140,30 @@ mod tests {
         assert!(voisines.prendre("a").is_none(), "oubliée");
         assert!(matches!(voisines.prendre("b"), Some(Voisine::Prete(_))));
         assert!(voisines.prendre("b").is_none(), "déjà prise");
+    }
+
+    #[test]
+    fn une_fiche_connue_n_est_pas_demandee() {
+        let connue = fiche_connue_ou_demandee(Some(fiche_a_360(None)), || {
+            panic!("la fiche connue ne doit pas être demandée")
+        });
+        assert!(connue.is_ok());
+        let demandee = fiche_connue_ou_demandee(None, || Err("demandée".to_owned()));
+        assert_eq!(demandee.err().as_deref(), Some("demandée"));
+    }
+
+    #[test]
+    fn la_memoire_des_fiches_est_videe_quand_elle_deborde() {
+        let fiche = |id: usize| Photo {
+            id: id.to_string(),
+            ..fiche_a_360(None)
+        };
+        let mut connues = FichesConnues::default();
+        connues.retenir((0..FICHES_MAX).map(fiche).collect());
+        assert!(connues.trouver("0").is_some());
+        connues.retenir(vec![fiche(FICHES_MAX)]);
+        assert!(connues.trouver("0").is_none(), "vidée");
+        assert!(connues.trouver(&FICHES_MAX.to_string()).is_some());
     }
 
     #[test]

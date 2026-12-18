@@ -12,7 +12,7 @@ use std::time::Duration;
 use geo::geodesie::LonLat;
 use serde::{Deserialize, Serialize};
 
-use crate::ClientWeb;
+use crate::{ClientWeb, duree_attente_429};
 
 const URL_ALTIMETRIE: &str = "https://data.geopf.fr/altimetrie/1.0/calcul/alti/rest/elevation.json";
 /// MNT LiDAR HD (grille 50 cm, publié département par département).
@@ -25,8 +25,6 @@ const TAILLE_LOT_GET: usize = 150;
 /// Quota IGN : 5 req/s par IP ; 220 ms entre requêtes reste sous ~4,5 req/s.
 const ECART_REQUETES: Duration = Duration::from_millis(220);
 const NB_TENTATIVES_429: usize = 4;
-const ATTENTE_429_DEFAUT: Duration = Duration::from_secs(5);
-const MARGE_429: Duration = Duration::from_millis(200);
 
 /// Source altimétrique effectivement utilisée pour la série de points.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,15 +94,6 @@ fn construire_requete_post(points: &[LonLat], ressource: &str) -> Result<String,
 fn url_altimetrie(points: &[LonLat], ressource: &str) -> String {
     let (lons, lats) = formater_lon_lat(points);
     format!("{URL_ALTIMETRIE}?lon={lons}&lat={lats}&resource={ressource}&zonly=true")
-}
-
-fn duree_attente_429(retry_after: Option<&str>) -> Duration {
-    let base = retry_after
-        .and_then(|valeur| valeur.trim().parse::<f64>().ok())
-        .filter(|&secondes| secondes.is_finite() && secondes > 0.0)
-        .map(Duration::from_secs_f64)
-        .unwrap_or(ATTENTE_429_DEFAUT);
-    base + MARGE_429
 }
 
 fn envoyer_requete_altimetrie(

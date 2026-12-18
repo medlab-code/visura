@@ -17,9 +17,14 @@ use crate::photo::PhotoOuverte;
 
 /// Taille du chevron d'un embranchement (valeur de départ, à ajuster à l'essai).
 const TAILLE_CHEVRON_EMBRANCHEMENT: f64 = 1.6;
-/// Rayon au sol du disque sous le pointeur, en part de la distance du point visé : sa largeur à l'écran reste à peu
-/// près constante (valeur de départ, à ajuster à l'essai).
-const PART_RAYON_DISQUE: f64 = 0.06;
+/// Distance, en mètres, à laquelle le disque sous le pointeur est dessiné en vraie perspective : plus loin, il garde
+/// cette forme et ne fait que rétrécir (valeur de départ, à ajuster à l'essai).
+const DISTANCE_REFERENCE_DISQUE: f64 = 5.0;
+/// Rayon au sol du disque à la distance de référence, en mètres (valeur de départ, à ajuster à l'essai).
+const RAYON_DISQUE: f64 = 0.3;
+/// Vitesse de rétrécissement du disque avec la distance : 0 le laisse constant, 1 suit la perspective (valeur de
+/// départ, à ajuster à l'essai).
+const EXPOSANT_RETRECISSEMENT: f64 = 0.5;
 /// Rayon du petit disque central, en part du rayon du disque (valeur de départ, à ajuster à l'essai).
 const PART_RAYON_CENTRE: f64 = 0.25;
 /// Nombre de côtés des disques dessinés.
@@ -223,29 +228,44 @@ fn photo_sous_le_pointeur<'a>(
     Some((candidates[indice].0, vise))
 }
 
-/// Rayon au sol du disque pour un point visé à `distance` mètres.
-fn rayon_disque(distance: f64) -> f64 {
-    PART_RAYON_DISQUE * distance
+/// Échelle à l'écran du disque visé à `distance` mètres, par rapport à son dessin à la distance de référence : 1 en
+/// deçà, puis de plus en plus petite.
+fn echelle_disque(distance: f64) -> f64 {
+    (DISTANCE_REFERENCE_DISQUE / distance.max(DISTANCE_REFERENCE_DISQUE))
+        .powf(EXPOSANT_RETRECISSEMENT)
 }
 
-/// Disque couché au sol sous le pointeur, avec son petit disque central.
+/// Disque sous le pointeur, avec son petit disque central : la forme d'un disque couché au sol à la distance de
+/// référence, dans la même direction, rétrécie selon la distance et posée sur le point visé.
 fn dessiner_disque(peintre: &Painter, projection: &Projection, centre: PointSol) {
-    let rayon = rayon_disque(centre.distance);
+    let reference = PointSol {
+        lacet: centre.lacet,
+        distance: DISTANCE_REFERENCE_DISQUE,
+    };
+    let (Some(origine), Some(cible)) = (projection.ecran(reference), projection.ecran(centre))
+    else {
+        return;
+    };
+    let echelle = echelle_disque(centre.distance) as f32;
     let disques = [
         (
-            rayon,
+            RAYON_DISQUE,
             Color32::from_white_alpha(35),
             Stroke::new(1.5, Color32::from_white_alpha(200)),
         ),
         (
-            rayon * PART_RAYON_CENTRE,
+            RAYON_DISQUE * PART_RAYON_CENTRE,
             Color32::from_white_alpha(110),
             Stroke::NONE,
         ),
     ];
     for (rayon, remplissage, trait_) in disques {
-        let cercle = au_sol::cercle(centre, rayon, COTES_DISQUE);
+        let cercle = au_sol::cercle(reference, rayon, COTES_DISQUE);
         if let Some(points) = projection.forme(&cercle) {
+            let points = points
+                .into_iter()
+                .map(|point| cible + (point - origine) * echelle)
+                .collect();
             peintre.add(polygone_convexe(points, remplissage, trait_));
         }
     }
@@ -307,8 +327,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn le_rayon_du_disque_double_quand_la_distance_double() {
-        assert!((rayon_disque(20.0) - 2.0 * rayon_disque(10.0)).abs() < 1e-9);
-        assert!((rayon_disque(10.0) - 0.6).abs() < 1e-9);
+    fn le_disque_retrecit_au_loin_sans_grossir_de_pres() {
+        assert_eq!(echelle_disque(1.0), 1.0);
+        assert_eq!(echelle_disque(DISTANCE_REFERENCE_DISQUE), 1.0);
+        assert!((echelle_disque(4.0 * DISTANCE_REFERENCE_DISQUE) - 0.5).abs() < 1e-9);
+        assert!(echelle_disque(80.0) < echelle_disque(40.0));
     }
 }

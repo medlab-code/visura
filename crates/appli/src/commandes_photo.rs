@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Commandes posées sur la photo, en bas à droite : boussole, quarts de tour, demi-tour, zoom et plein écran.
+//! Commandes posées sur la photo, en bas à droite : boussole, quarts de tour, demi-tour, zoom, plein écran,
+//! photo suivante ou précédente de la séquence (flèches haut et bas), en croix autour de la boussole,
+//! et l'interrupteur « Suivre le cap » (témoin vert allumé), à droite de la flèche suivante.
 //! Les icônes sont dessinées au pinceau : aucune police n'est nécessaire.
 
 use std::f32::consts::{PI, TAU};
@@ -36,6 +38,10 @@ pub enum Ordre {
     ZoomPlus,
     ZoomMoins,
     PleinEcran,
+    Suivante,
+    Precedente,
+    /// Interrupteur : chaque nouvelle photo s'ouvre face à son cap.
+    SuivreLeCap,
 }
 
 /// Ce que les commandes ont besoin de savoir de la photo et de la fenêtre.
@@ -48,6 +54,12 @@ pub struct Etat {
     /// Cap regardé, en radians depuis le nord.
     pub cap_regarde: f64,
     pub plein_ecran: bool,
+    /// L'interrupteur « Suivre le cap » est allumé.
+    pub suivre_le_cap: bool,
+    /// La photo a une suivante dans la séquence.
+    pub a_suivante: bool,
+    /// La photo a une précédente dans la séquence.
+    pub a_precedente: bool,
 }
 
 impl Etat {
@@ -61,6 +73,23 @@ impl Etat {
             } else {
                 "Plein écran (F11)"
             });
+        }
+        if ordre == Ordre::SuivreLeCap {
+            return Ok(if self.suivre_le_cap {
+                "Suivre le cap : chaque nouvelle photo s'ouvre face à sa direction de prise de vue (C) — activé"
+            } else {
+                "Suivre le cap : chaque nouvelle photo s'ouvre face à sa direction de prise de vue (C)"
+            });
+        }
+        // Passer à une autre photo reste possible pendant le chargement : on peut enchaîner.
+        match ordre {
+            Ordre::Suivante if !self.a_suivante => return Err("Dernière photo de la séquence"),
+            Ordre::Suivante => return Ok("Photo suivante (flèche haut ou espace)"),
+            Ordre::Precedente if !self.a_precedente => {
+                return Err("Première photo de la séquence");
+            }
+            Ordre::Precedente => return Ok("Photo précédente (flèche bas)"),
+            _ => {}
         }
         if !self.affichable {
             return Err(SANS_PHOTO);
@@ -83,7 +112,9 @@ impl Etat {
                 Err("Zoom minimal atteint")
             }
             Ordre::ZoomMoins => Ok("Zoom arrière (−)"),
-            Ordre::PleinEcran => unreachable!("traité plus haut"),
+            Ordre::PleinEcran | Ordre::SuivreLeCap | Ordre::Suivante | Ordre::Precedente => {
+                unreachable!("traités plus haut")
+            }
         }
     }
 }
@@ -91,7 +122,7 @@ impl Etat {
 /// Emplacement du panneau et de chaque bouton.
 pub struct Disposition {
     pub panneau: Rect,
-    boutons: [(Ordre, Rect); 7],
+    boutons: [(Ordre, Rect); 10],
 }
 
 /// Emplacement des commandes dans la zone de la photo ; `None` si la zone est trop petite.
@@ -118,13 +149,16 @@ pub fn disposition(zone: Rect) -> Option<Disposition> {
     Some(Disposition {
         panneau,
         boutons: [
-            (Ordre::PleinEcran, case(1.0, 0.0)),
-            (Ordre::ZoomPlus, case(1.0, 1.0)),
-            (Ordre::ZoomMoins, case(1.0, 2.0)),
-            (Ordre::DemiTour, case(1.0, 3.0)),
-            (Ordre::QuartGauche, case(0.0, 4.0)),
-            (Ordre::Nord, case(1.0, 4.0)),
-            (Ordre::QuartDroite, case(2.0, 4.0)),
+            (Ordre::PleinEcran, case(2.0, 0.0)),
+            (Ordre::ZoomPlus, case(1.0, 0.0)),
+            (Ordre::ZoomMoins, case(1.0, 1.0)),
+            (Ordre::DemiTour, case(0.0, 2.0)),
+            (Ordre::Suivante, case(1.0, 2.0)),
+            (Ordre::SuivreLeCap, case(2.0, 2.0)),
+            (Ordre::QuartGauche, case(0.0, 3.0)),
+            (Ordre::Nord, case(1.0, 3.0)),
+            (Ordre::QuartDroite, case(2.0, 3.0)),
+            (Ordre::Precedente, case(1.0, 4.0)),
         ],
     })
 }
@@ -196,6 +230,31 @@ fn dessiner_icone(peintre: &Painter, ordre: Ordre, centre: Pos2, couleur: Color3
         Ordre::QuartDroite => dessiner_quart_de_tour(peintre, centre, 1.0, trait_),
         Ordre::DemiTour => dessiner_demi_tour(peintre, centre, trait_),
         Ordre::Nord => dessiner_boussole(peintre, centre, couleur, etat),
+        Ordre::Suivante => dessiner_fleche_droite(peintre, centre, -1.0, trait_),
+        Ordre::Precedente => dessiner_fleche_droite(peintre, centre, 1.0, trait_),
+        Ordre::SuivreLeCap => dessiner_route(peintre, centre, trait_, etat.suivre_le_cap),
+    }
+}
+
+/// Route en perspective (deux bords qui convergent vers le haut, ligne centrale pointillée) ; le témoin, en haut à droite,
+/// est un disque vert quand l'interrupteur est allumé, un simple cercle quand il est éteint.
+fn dessiner_route(peintre: &Painter, centre: Pos2, trait_: Stroke, allume: bool) {
+    peintre.line_segment(
+        [centre + vec2(-9.0, 9.0), centre + vec2(-2.0, -8.0)],
+        trait_,
+    );
+    peintre.line_segment([centre + vec2(9.0, 9.0), centre + vec2(2.0, -8.0)], trait_);
+    for (haut, bas) in [(-5.0, -1.0), (3.0, 7.0)] {
+        peintre.line_segment(
+            [centre + vec2(0.0, haut), centre + vec2(0.0, bas)],
+            Stroke::new(1.5, trait_.color),
+        );
+    }
+    let temoin = centre + vec2(COTE / 2.0 - 6.0, -COTE / 2.0 + 6.0);
+    if allume {
+        peintre.circle_filled(temoin, 3.5, Color32::from_rgb(0x4c, 0xd9, 0x64));
+    } else {
+        peintre.circle_stroke(temoin, 3.5, Stroke::new(1.0, Color32::from_white_alpha(80)));
     }
 }
 
@@ -244,6 +303,13 @@ fn dessiner_quart_de_tour(peintre: &Painter, centre: Pos2, sens: f32, trait_: St
     let bout = points[points.len() - 1];
     peintre.add(Shape::line(points, trait_));
     pointe(peintre, bout, vec2(-sens * fin.sin(), fin.cos()), trait_);
+}
+
+/// Flèche droite verticale ; `sens` vaut -1 pour une pointe vers le haut, +1 vers le bas.
+fn dessiner_fleche_droite(peintre: &Painter, centre: Pos2, sens: f32, trait_: Stroke) {
+    let bout = centre + vec2(0.0, sens * 8.0);
+    peintre.line_segment([centre - vec2(0.0, sens * 8.0), bout], trait_);
+    pointe(peintre, bout, vec2(0.0, sens), trait_);
 }
 
 /// Flèche en U renversé : on avance, on fait demi-tour, on revient.
@@ -336,6 +402,9 @@ mod tests {
             champ_vertical: 60.0_f64.to_radians(),
             cap_regarde: 0.0,
             plein_ecran: false,
+            suivre_le_cap: false,
+            a_suivante: true,
+            a_precedente: true,
         }
     }
 
@@ -372,6 +441,16 @@ mod tests {
         };
         assert!(sans_photo.aide(Ordre::ZoomMoins).is_err());
         assert!(sans_photo.aide(Ordre::PleinEcran).is_ok());
+        assert!(sans_photo.aide(Ordre::SuivreLeCap).is_ok());
+        assert!(sans_photo.aide(Ordre::Suivante).is_ok());
+        assert!(sans_photo.aide(Ordre::Precedente).is_ok());
+        let sans_voisine = Etat {
+            a_suivante: false,
+            a_precedente: false,
+            ..etat()
+        };
+        assert!(sans_voisine.aide(Ordre::Suivante).is_err());
+        assert!(sans_voisine.aide(Ordre::Precedente).is_err());
         let zoom_max = Etat {
             champ_vertical: CHAMP_MIN,
             ..etat()
