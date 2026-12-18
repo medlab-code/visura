@@ -9,6 +9,7 @@
 mod a_propos;
 mod accueil;
 mod barre_lecture;
+mod barre_outils_carte;
 mod barre_photo;
 mod boite_infos;
 mod capture;
@@ -19,11 +20,13 @@ mod commandes_photo;
 mod couches_fixes;
 mod dates;
 mod dessin_hauteur;
+mod dessin_mesures_carte;
 mod filaire;
 mod lecteur;
 mod lectures;
 mod lieu_photo;
 mod loupe;
+mod mesure_carte;
 mod mesure_hauteur;
 mod mouvement;
 mod navigation_sol;
@@ -31,6 +34,7 @@ mod panneau_hauteur;
 mod photo;
 mod point_pr;
 mod preparation;
+mod reglage_dessus;
 mod reglage_image;
 mod rendu_dessus;
 mod rendu_photo;
@@ -49,8 +53,8 @@ use std::time::{Duration, Instant};
 use boite_infos::{Boite, Onglet};
 use coeur::dessus::cadre::DEMI_LONG;
 use eframe::egui::{
-    Align2, Area, Button, CentralPanel, Color32, Context, Frame, Id, Label, Order, Panel, RichText,
-    Ui, Vec2, ViewportCommand,
+    Align2, Area, Button, CentralPanel, Color32, Context, Frame, Id, Key, Label, Modifiers, Order,
+    Panel, RichText, Ui, Vec2, ViewportCommand,
 };
 use geo::geodesie::LonLat;
 use interface::requeteur::{self, ActionRequeteur, RequeteurGeo};
@@ -64,14 +68,17 @@ use services::requeteur::PointPr;
 use services::{Application, ClientWeb};
 
 use capture::Capture;
-use carte::{ActionCarte, Carte, Fond, Marqueur};
+use carte::{ActionCarte, Carte, Fond, Marqueur, Surimpressions};
 use chrono::{Chrono, FinImage};
+use dessin_mesures_carte::Mesurage;
 use lecteur::{Commande, Lecteur, choisir_pas};
 use lieu_photo::LieuxPhoto;
+use mesure_carte::{Clic, Issue, Outil, OutilsCarte};
 use mesure_hauteur::SessionHauteur;
 use mouvement::{Dosage, Mouvement};
 use photo::{Alentours, PhotoOuverte};
 use point_pr::{RAYON_POINT_PR_M, choisir_photo_au_point};
+use reglage_dessus::{CLE_REGLAGES_DESSUS, Reglages};
 use reglage_image::{CLE_CONTRASTE, CLE_LUMINOSITE, ReglageImage};
 use rendu_dessus::RenduDessus;
 use rendu_photo::RenduPhoto;
@@ -83,7 +90,7 @@ use voisines::{
     ChargementPhoto, FichesConnues, PhotoPrete, Sens, Voisine, Voisines, chaine_devant,
     photos_a_preparer,
 };
-use vue_dessus::VueDuDessus;
+use vue_dessus::{VueAffichee, VueDuDessus};
 
 /// Identité de Visura pour les services web : dossier du cache disque et agent HTTP.
 const APPLICATION: Application = Application {
@@ -149,6 +156,8 @@ struct Visura {
     a_rouvrir: Option<String>,
     /// Mesures de hauteur et leurs lectures.
     hauteur: SessionHauteur,
+    /// Outil de mesure de la carte (longueur, surface) et tracé en cours ; les mesures faites sont dans `hauteur.mesures`.
+    outils_carte: OutilsCarte,
     /// Mouvement de la vue (élan, rotation animée, zoom), gardé d'une photo à l'autre.
     mouvement: Mouvement,
     /// La photo occupe toute la fenêtre : ni carte, ni barre flottante.
@@ -225,6 +234,13 @@ impl Visura {
             .insert(rendu_photo);
         let (client, _) = ClientWeb::avec_cache_defaut(APPLICATION);
         let client = Arc::new(client);
+        let mut vue_dessus = VueDuDessus::default();
+        if let Some(texte) = creation
+            .storage
+            .and_then(|stockage| stockage.get_string(CLE_REGLAGES_DESSUS))
+        {
+            vue_dessus.reglages = Reglages::lire(&texte);
+        }
         Self {
             carte: Carte::new(contexte, Arc::clone(&client)),
             fond: Fond::PlanIgn,
@@ -239,6 +255,7 @@ impl Visura {
                 .and_then(|stockage| stockage.get_string(CLE_DERNIERE_PHOTO))
                 .filter(|id| !id.is_empty()),
             hauteur: SessionHauteur::default(),
+            outils_carte: OutilsCarte::default(),
             mouvement: Mouvement::default(),
             plein_ecran: false,
             fermer_hors_plein_ecran: false,
@@ -275,7 +292,7 @@ impl Visura {
                 .is_none_or(|valeur| valeur != "0"),
             generation: 0,
             limite_texture,
-            vue_dessus: VueDuDessus::default(),
+            vue_dessus,
             rendu_dessus,
             recherche: None,
             recherche_point_pr: false,
@@ -861,6 +878,74 @@ impl Visura {
         contexte.request_repaint();
     }
 
+    /// Échap abandonne le tracé de la mesure de la carte, ou éteint l'outil s'il n'y a pas de tracé. La touche est
+    /// consommée : elle ne quitte alors pas le plein écran ni ne ferme un panneau. Pas en plein écran (la carte est
+    /// masquée) ni pendant une saisie de texte.
+    fn abandonner_la_mesure_de_la_carte_si_echap(&mut self, contexte: &Context) {
+        if self.plein_ecran
+            || self.outils_carte.outil().is_none()
+            || contexte.text_edit_focused()
+            || !contexte.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            return;
+        }
+        self.outils_carte.abandonner();
+    }
+
+    /// Fiche déjà en mémoire de la photo `id` : la photo affichée, une voisine préparée ou une fiche de recherche. Aucune
+    /// requête.
+    fn fiche_en_memoire(&mut self, id: &str) -> Option<Photo> {
+        if let Some(photo) = self.photo.as_ref().filter(|photo| photo.fiche.id == id) {
+            return Some(photo.fiche.clone());
+        }
+        self.voisines
+            .fiche(id)
+            .cloned()
+            .or_else(|| self.fiches_connues.trouver(id))
+    }
+
+    /// Accélération latérale au passage de la photo de la vue, d'après les fiches déjà en mémoire (0 si l'une manque).
+    fn acceleration_de_la_vue(&mut self, vue: &VueAffichee) -> f64 {
+        let Some(photo) = self.fiche_en_memoire(&vue.photo) else {
+            return 0.0;
+        };
+        let precedente = photo
+            .precedente
+            .as_ref()
+            .and_then(|voisine| self.fiche_en_memoire(&voisine.id));
+        let suivante = photo
+            .suivante
+            .as_ref()
+            .and_then(|voisine| self.fiche_en_memoire(&voisine.id));
+        mesure_carte::acceleration(&photo, precedente.as_ref(), suivante.as_ref())
+    }
+
+    /// Clic de la carte avec un outil de mesure : pose un point ; une mesure terminée entre dans la liste (la première
+    /// ouvre l'onglet « Mesures »), une mesure trop petite est refusée.
+    fn poser_un_point_de_mesure(&mut self, clic: Clic) {
+        let vue = self.vue_dessus.vue_affichee();
+        let derniere_etape_d_une_longueur = self.outils_carte.outil() == Some(Outil::Longueur)
+            && self.outils_carte.trace().len() == 1;
+        let acceleration = match &vue {
+            Some(vue) if derniere_etape_d_une_longueur => self.acceleration_de_la_vue(vue),
+            _ => 0.0,
+        };
+        match self.outils_carte.poser(clic, vue.as_ref(), acceleration) {
+            Issue::EnCours => {}
+            Issue::TropPetite => {
+                let texte = "Mesure trop petite : ignorée".to_owned();
+                self.message_cache = Some((texte, Instant::now()));
+            }
+            Issue::Terminee(mesure) => {
+                let premiere = self.hauteur.mesures.nombre_total() == 0;
+                self.hauteur.mesures.ajouter_carte(mesure);
+                if premiere {
+                    self.boite.ouvrir(Onglet::Mesures);
+                }
+            }
+        }
+    }
+
     /// Marqueur de la photo affichée sur la carte, avec le cône de la vue.
     fn marqueur(&self) -> Option<Marqueur> {
         let photo = self.photo.as_ref()?;
@@ -886,6 +971,11 @@ impl Visura {
                     ui.horizontal_wrapped(|ui| {
                         self.selecteur_fond(ui);
                         self.menu(ui);
+                        if let Some(outil) =
+                            barre_outils_carte::afficher(ui, self.outils_carte.outil())
+                        {
+                            self.outils_carte.basculer(outil);
+                        }
                         self.etat(ui);
                     });
                 });
@@ -1080,6 +1170,7 @@ impl eframe::App for Visura {
             CLE_BOITE_REPLIEE,
             if self.boite.repliee { "1" } else { "0" }.to_owned(),
         );
+        stockage.set_string(CLE_REGLAGES_DESSUS, self.vue_dessus.reglages.texte());
         if let Some(photo) = &self.photo {
             stockage.set_string(CLE_DERNIERE_PHOTO, photo.fiche.id.clone());
         }
@@ -1091,6 +1182,7 @@ impl eframe::App for Visura {
             chrono.ajouter(Instant::now(), cadre.info().cpu_usage);
         }
         self.suivre_plein_ecran(&contexte);
+        self.abandonner_la_mesure_de_la_carte_si_echap(&contexte);
         self.territoire.avancer(&contexte);
         if let Some(id) = self.a_rouvrir.take() {
             self.ouvrir_par_id(&contexte, &id);
@@ -1108,8 +1200,10 @@ impl eframe::App for Visura {
         self.avancer_la_vue_du_dessus(&contexte, cadre);
         self.boite.suivre_la_mesure(
             self.hauteur.mesures.active(),
-            self.hauteur.mesures.liste().is_empty(),
+            self.hauteur.mesures.nombre_total() == 0,
         );
+        // La liste des mesures, si elle est affichée, dit quelle mesure de la carte est survolée.
+        self.hauteur.mesures.survoler_carte(None);
         let largeur_carte = (ui.available_width() * PART_CARTE).max(LARGEUR_MIN_CARTE);
         let mut action_carte = None;
         let marqueur = self.marqueur();
@@ -1133,9 +1227,17 @@ impl eframe::App for Visura {
                         ui,
                         self.fond,
                         &self.territoire,
-                        marqueur,
-                        &dessins,
-                        self.vue_dessus.sur_la_carte(),
+                        Surimpressions {
+                            marqueur,
+                            dessins: &dessins,
+                            vue_du_dessus: self.vue_dessus.sur_la_carte(),
+                            mesurage: Mesurage {
+                                outil: self.outils_carte.outil(),
+                                trace: self.outils_carte.trace(),
+                                mesures: self.hauteur.mesures.cartes(),
+                                en_evidence: self.hauteur.mesures.survol_carte(),
+                            },
+                        },
                     );
                     if self.chrono.is_some() {
                         mesure_carte = Some((
@@ -1190,8 +1292,15 @@ impl eframe::App for Visura {
         if let Some(id) = a_ouvrir {
             self.aller_a(&contexte, &id);
         }
-        if let Some(ActionCarte::Cliquer { position, rayon_m }) = action_carte {
-            self.chercher_photo(&contexte, position, rayon_m);
+        match action_carte {
+            Some(ActionCarte::Cliquer { position, rayon_m }) => {
+                self.chercher_photo(&contexte, position, rayon_m);
+            }
+            Some(ActionCarte::Poser(clic)) => self.poser_un_point_de_mesure(clic),
+            Some(ActionCarte::Abandonner) => {
+                self.outils_carte.abandonner();
+            }
+            None => {}
         }
         match action_photo {
             Some(ActionVisionneuse::Aller(id)) => self.aller_a(&contexte, &id),

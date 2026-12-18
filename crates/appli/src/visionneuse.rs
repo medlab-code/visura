@@ -753,7 +753,7 @@ fn touches(
     if ui.ctx().egui_wants_keyboard_input() {
         return None;
     }
-    if hauteur.mesures.visible() {
+    if hauteur.mesures.peut_annuler() || hauteur.mesures.peut_refaire() {
         let refaire = ui.input_mut(|i| {
             i.consume_key(Modifiers::COMMAND, Key::Y)
                 || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
@@ -1427,6 +1427,30 @@ mod tests {
             assert!(!banc.hauteur.mesures.peut_refaire(), "{touche:?}");
             assert!(banc.hauteur.mesures.courante().is_some());
         }
+    }
+
+    #[test]
+    fn ctrl_z_annule_une_mesure_de_la_carte_sans_mesure_de_hauteur() {
+        use crate::mesure_carte::{MesureCarte, Resultat};
+        let mut banc = Banc::nouveau();
+        banc.hauteur.mesures.ajouter_carte(MesureCarte {
+            nom: String::new(),
+            points: Vec::new(),
+            resultat: Resultat::Surface {
+                aire: 12.5,
+                perimetre: 15.0,
+            },
+            photo: None,
+        });
+        let evenement = eframe::egui::Event::Key {
+            key: Key::Z,
+            physical_key: Some(Key::Z),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        banc.image_avec(vec![evenement], Modifiers::COMMAND);
+        assert_eq!(banc.hauteur.mesures.nombre_total(), 0);
     }
 
     #[test]

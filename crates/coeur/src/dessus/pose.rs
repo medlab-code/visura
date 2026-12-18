@@ -260,7 +260,7 @@ pub fn sigma_hauteur(origine: OrigineHauteur, profil: Option<&Profil>) -> f64 {
 }
 
 /// Tangage retenu (degrés) : celui des réglettes, sinon celui du profil, sinon 0. Jamais la somme des deux.
-fn tangage_retenu(profil: Option<&Profil>, reglage: Reglage) -> f64 {
+pub fn tangage_retenu(profil: Option<&Profil>, reglage: Reglage) -> f64 {
     reglage
         .tangage_borne()
         .unwrap_or_else(|| profil.map_or(0.0, |p| p.tangage))

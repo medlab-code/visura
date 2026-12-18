@@ -78,7 +78,8 @@ Priorités fixées par l'auteur (17/12/2026) ; elles passent avant l'ordre des �
    retenues d'une séance à l'autre ; la mesure qui démarre ouvre « Informations », celle qui s'arrête « Mesures ».
    « Couche » et « Réglages » viendront avec le SIG. Sauvegarde automatique des mesures écartée par l'auteur :
    personne ne se sert de Visura avant la fin du portage ;
-3. vue du dessus ;
+3. vue du dessus. Fait (18/12/2026) : lot D1 (une photo vue du dessus, posée sur la carte) ; lot D2 : calcul (D2a) et interface
+   des mesures et des réglettes (D2b) ; suite : lots D3 et D4 (`docs/VUE-DU-DESSUS.md`) ;
 4. mesure en largeur (sur le site, elle attend le calage de la vue du dessus) ;
 5. import et export SIG ;
 6. le reste.

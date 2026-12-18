@@ -36,6 +36,7 @@ use services::panoramax::Photo;
 
 use crate::carte::DessinCarte;
 use crate::lectures::lire_sol_au_point;
+use crate::mesure_carte::MesureCarte;
 use crate::preparation::{Preparations, photo_visee};
 
 /// Début de la verticale tracée : sous le pied (m).
@@ -426,6 +427,8 @@ fn redresse(calage: &Calage, photo: &str, brute: Direction) -> Direction {
 struct Instantane {
     saisies: Vec<(Saisie, Option<SolAuPoint>)>,
     courante: Option<usize>,
+    /// Mesures de la carte : elles s'annulent, se refont et s'effacent avec les hauteurs.
+    cartes: Vec<MesureCarte>,
 }
 
 /// Les mesures de hauteur de la session.
@@ -438,6 +441,10 @@ pub struct Mesures {
     /// États défaits par « Annuler », que « Refaire » rend ; vidée par toute nouvelle modification.
     refaire: Vec<Instantane>,
     a_recalculer: bool,
+    /// Mesures terminées sur la carte (longueurs et surfaces), après les hauteurs dans la liste.
+    cartes: Vec<MesureCarte>,
+    /// Mesure de la carte survolée dans la liste, à mettre en évidence sur la carte.
+    survol_carte: Option<usize>,
 }
 
 impl Mesures {
@@ -459,6 +466,49 @@ impl Mesures {
 
     pub fn courante(&self) -> Option<&Mesure> {
         self.mesures.get(self.courante?)
+    }
+
+    /// Mesures de la carte, dans l'ordre où elles ont été faites.
+    pub fn cartes(&self) -> &[MesureCarte] {
+        &self.cartes
+    }
+
+    /// Nombre de mesures de la liste : hauteurs et mesures de la carte.
+    pub fn nombre_total(&self) -> usize {
+        self.mesures.len() + self.cartes.len()
+    }
+
+    /// Ajoute une mesure terminée sur la carte, nommée « Longueur n » ou « Surface n » (n : suite du plus grand numéro
+    /// du même genre). Le geste s'annule.
+    pub fn ajouter_carte(&mut self, mut mesure: MesureCarte) {
+        let genre = mesure.resultat.genre();
+        let numero = self
+            .cartes
+            .iter()
+            .filter_map(|m| m.nom.strip_prefix(genre)?.trim().parse::<usize>().ok())
+            .max()
+            .unwrap_or(0)
+            + 1;
+        mesure.nom = format!("{genre} {numero}");
+        self.memoriser();
+        self.cartes.push(mesure);
+    }
+
+    /// Supprime la mesure de la carte d'indice `indice`. Le geste s'annule.
+    pub fn supprimer_carte(&mut self, indice: usize) {
+        if indice >= self.cartes.len() {
+            return;
+        }
+        self.memoriser();
+        self.cartes.remove(indice);
+    }
+
+    pub fn survol_carte(&self) -> Option<usize> {
+        self.survol_carte
+    }
+
+    pub fn survoler_carte(&mut self, indice: Option<usize>) {
+        self.survol_carte = indice;
     }
 
     /// Il y a quelque chose à montrer : une mesure, ou la mesure est active.
@@ -729,16 +779,17 @@ impl Mesures {
 
     /// Il y a au moins une mesure à effacer.
     pub fn peut_tout_effacer(&self) -> bool {
-        !self.mesures.is_empty()
+        self.nombre_total() > 0
     }
 
-    /// Supprime toutes les mesures ; l'effacement s'annule comme un geste.
+    /// Supprime toutes les mesures, celles de la carte comprises ; l'effacement s'annule comme un geste.
     pub fn tout_effacer(&mut self) {
         if !self.peut_tout_effacer() {
             return;
         }
         self.memoriser();
         self.mesures.clear();
+        self.cartes.clear();
         self.courante = None;
     }
 
@@ -750,6 +801,7 @@ impl Mesures {
                 .map(|m| (m.saisie.clone(), m.sol_lu))
                 .collect(),
             courante: self.courante,
+            cartes: self.cartes.clone(),
         }
     }
 
@@ -763,6 +815,7 @@ impl Mesures {
             })
             .collect();
         self.courante = instantane.courante;
+        self.cartes = instantane.cartes;
         self.a_recalculer = true;
     }
 
@@ -1290,6 +1343,7 @@ mod tests {
     use coeur::verticales::Verticales;
 
     use super::*;
+    use crate::mesure_carte::Resultat as ResultatCarte;
     use crate::photo::essais::fiche_a_360;
 
     const ORIGINE: LonLat = LonLat {
@@ -2616,5 +2670,77 @@ mod tests {
         assert_eq!(mesures.courante().unwrap().saisie, avant);
         mesures.refaire();
         assert!(mesures.liste().is_empty());
+    }
+
+    fn longueur_de_la_carte() -> MesureCarte {
+        MesureCarte {
+            nom: String::new(),
+            points: Vec::new(),
+            resultat: ResultatCarte::Longueur {
+                metres: 4.0,
+                incertitude: None,
+            },
+            photo: None,
+        }
+    }
+
+    fn surface_de_la_carte() -> MesureCarte {
+        MesureCarte {
+            resultat: ResultatCarte::Surface {
+                aire: 6.0,
+                perimetre: 12.0,
+            },
+            ..longueur_de_la_carte()
+        }
+    }
+
+    #[test]
+    fn les_mesures_de_la_carte_sont_nommees_et_comptees_avec_les_hauteurs() {
+        let mut mesures = Mesures::default();
+        mesures.ajouter_carte(longueur_de_la_carte());
+        mesures.ajouter_carte(surface_de_la_carte());
+        mesures.ajouter_carte(longueur_de_la_carte());
+        let noms: Vec<_> = mesures.cartes().iter().map(|m| m.nom.as_str()).collect();
+        assert_eq!(noms, ["Longueur 1", "Surface 1", "Longueur 2"]);
+        assert_eq!(mesures.nombre_total(), 3);
+        mesures.supprimer_carte(0);
+        mesures.ajouter_carte(longueur_de_la_carte());
+        assert_eq!(mesures.cartes().last().unwrap().nom, "Longueur 3");
+        assert_eq!(mesures.nombre_total(), 3);
+    }
+
+    #[test]
+    fn tout_effacer_efface_aussi_les_mesures_de_la_carte_et_reste_actif_pour_elles_seules() {
+        let mut mesures = Mesures::default();
+        assert!(!mesures.peut_tout_effacer());
+        mesures.ajouter_carte(longueur_de_la_carte());
+        assert!(mesures.liste().is_empty());
+        assert!(mesures.peut_tout_effacer());
+        mesures.tout_effacer();
+        assert_eq!(mesures.nombre_total(), 0);
+        assert!(!mesures.peut_tout_effacer());
+    }
+
+    #[test]
+    fn annuler_et_refaire_rendent_les_mesures_de_la_carte() {
+        let [a, _, _] = photos();
+        let mut mesures = Mesures::default();
+        mesures.poser_visee(&a, viser_objet(&a, 0.0));
+        mesures.ajouter_carte(surface_de_la_carte());
+        mesures.tout_effacer();
+        assert_eq!(mesures.nombre_total(), 0);
+        // L'effacement s'annule : hauteur et mesure de la carte reviennent ensemble
+        mesures.annuler();
+        assert_eq!(mesures.liste().len(), 1);
+        assert_eq!(mesures.cartes().len(), 1);
+        // Annuler encore défait l'ajout de la mesure de la carte
+        mesures.annuler();
+        assert!(mesures.cartes().is_empty());
+        assert_eq!(mesures.liste().len(), 1);
+        mesures.refaire();
+        assert_eq!(mesures.cartes().len(), 1);
+        mesures.supprimer_carte(0);
+        mesures.annuler();
+        assert_eq!(mesures.cartes().len(), 1);
     }
 }

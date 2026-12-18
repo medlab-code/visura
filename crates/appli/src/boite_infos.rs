@@ -4,14 +4,18 @@
 //! Boîte d'informations sous la carte : quatre onglets (« Informations », « Mesures », « Photo », « Vue du dessus »), repliable. Elle suit
 //! la mesure de hauteur : l'onglet change tout seul quand la mesure démarre ou s'arrête.
 
-use eframe::egui::{Align, Button, Checkbox, Grid, Label, Layout, RichText, ScrollArea, Ui};
-use interface::theme::nombre;
+use coeur::dessus::pose::{REGLETTE_MAX, REGLETTE_MIN, REGLETTE_PAS};
+use eframe::egui::{
+    Align, Button, Checkbox, Event, Grid, Label, Layout, RichText, ScrollArea, Slider, Ui, Vec2,
+};
+use interface::theme::{nombre, nombre_signe};
 use services::panoramax::Photo;
 
 use crate::mesure_hauteur::Mesures;
 use crate::panneau_hauteur;
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
+use crate::reglage_dessus::{crans_de_molette, regler_par_crans, roulis_remis, tangage_remis};
 use crate::vue_dessus::{TEXTURE_HAUTE_RESOLUTION, VueDuDessus};
 
 /// Onglet de la boîte.
@@ -109,7 +113,7 @@ impl Boite {
         lieu: Option<&str>,
         (dessus, limite_texture): (&mut VueDuDessus, u32),
     ) -> Option<String> {
-        self.barre(ui, mesures.liste().len());
+        self.barre(ui, mesures.nombre_total());
         if self.repliee {
             return None;
         }
@@ -198,10 +202,10 @@ fn informations(
 }
 
 fn onglet_mesures(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
-    if mesures.liste().is_empty() {
+    if mesures.nombre_total() == 0 {
         texte_grise(
             ui,
-            "Aucune mesure. Le bouton « Hauteur » de la photo lance une mesure.",
+            "Aucune mesure. Le bouton « Hauteur » de la photo lance une mesure de hauteur ; les boutons « Longueur » et « Surface » de la carte, une mesure au sol.",
         );
         return None;
     }
@@ -296,12 +300,113 @@ fn onglet_dessus(
                 ("Relief", lignes.relief),
                 ("Hauteur", lignes.hauteur),
                 ("Inclinaison", lignes.inclinaison),
+                ("Part du dévers", lignes.part_du_devers),
             ] {
                 ui.label(libelle);
                 ui.add(Label::new(valeur).wrap());
                 ui.end_row();
             }
         });
+    if let Some(photo) = photo {
+        ui.separator();
+        reglettes(ui, dessus, &photo.fiche);
+    }
+}
+
+/// Pourquoi les réglettes sont grisées.
+const REGLETTES_GRISEES: &str = "Sans effet ici : l'inclinaison de la caméra vient des verticales de la photo, pas du profil ni du dévers";
+
+/// Réglettes de tangage et de roulis, retenues pour la séquence : la vue est refaite à chaque changement.
+fn reglettes(ui: &mut Ui, dessus: &mut VueDuDessus, fiche: &Photo) {
+    let Some(reglettes) = dessus.reglettes(fiche) else {
+        return;
+    };
+    let (reglage, grisees) = (reglettes.reglage, reglettes.grisees);
+    let mut nouveau = reglage;
+    Grid::new("reglettes_dessus").num_columns(3).show(ui, |ui| {
+        ui.label("Tangage");
+        let mut tangage = reglage.tangage.unwrap_or(reglettes.tangage_en_usage);
+        if reglette(ui, &mut tangage, grisees) {
+            nouveau.tangage = Some(tangage);
+        }
+        let remise = ui
+            .add_enabled(
+                !grisees && reglage.tangage.is_some(),
+                Button::new("Remettre"),
+            )
+            .on_hover_text("Revenir au tangage du profil de la caméra")
+            .on_disabled_hover_text(if grisees {
+                REGLETTES_GRISEES
+            } else {
+                "Le tangage est déjà celui du profil"
+            });
+        if remise.clicked() {
+            nouveau = tangage_remis(nouveau);
+        }
+        ui.end_row();
+        ui.label("Roulis");
+        let mut roulis = reglage.roulis;
+        if reglette(ui, &mut roulis, grisees) {
+            nouveau.roulis = roulis;
+        }
+        let remise = ui
+            .add_enabled(!grisees && reglage.roulis != 0.0, Button::new("Remettre"))
+            .on_hover_text("Remettre le roulis réglé à 0°")
+            .on_disabled_hover_text(if grisees {
+                REGLETTES_GRISEES
+            } else {
+                "Le roulis réglé est déjà nul"
+            });
+        if remise.clicked() {
+            nouveau = roulis_remis(nouveau);
+        }
+        ui.end_row();
+    });
+    if nouveau != reglage {
+        dessus.regler(fiche, nouveau);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Une réglette de −3 à +3°, au pas de 0,05° ; la molette la change d'un pas par cran sans faire défiler la boîte.
+/// Vrai si la valeur a changé.
+fn reglette(ui: &mut Ui, valeur: &mut f64, grisee: bool) -> bool {
+    let curseur = Slider::new(valeur, REGLETTE_MIN..=REGLETTE_MAX)
+        .step_by(REGLETTE_PAS)
+        .custom_formatter(|v, _| format!("{}°", nombre_signe(v, 2)))
+        .custom_parser(lire_les_degres);
+    let reponse = ui
+        .add_enabled(!grisee, curseur)
+        .on_disabled_hover_text(REGLETTES_GRISEES);
+    let mut change = reponse.changed();
+    if reponse.hovered() && !grisee {
+        let crans = ui.input_mut(|entree| {
+            let crans = crans_de_molette(&entree.events);
+            entree
+                .events
+                .retain(|evenement| !matches!(evenement, Event::MouseWheel { .. }));
+            // Même sans cran : le défilement fluide qui suit un cran ne doit pas faire glisser la boîte.
+            entree.smooth_scroll_delta = Vec2::ZERO;
+            crans
+        });
+        if crans != 0 {
+            *valeur = regler_par_crans(*valeur, crans);
+            change = true;
+        }
+    }
+    change
+}
+
+/// Valeur saisie dans une réglette : « −1,25 », « 1.25° » ou « +0,5 ».
+fn lire_les_degres(texte: &str) -> Option<f64> {
+    texte
+        .replace(',', ".")
+        .replace('−', "-")
+        .trim()
+        .trim_end_matches('°')
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// « 03/11/2023 16:52 » d'une date ISO 8601 (`2023-11-03T16:52:10+01:00`), à l'heure locale de la prise de vue que donne
@@ -436,6 +541,13 @@ mod tests {
         assert_eq!(Onglet::Mesures.titre(3), "Mesures 3");
         assert_eq!(Onglet::Photo.titre(3), "Photo");
         assert_eq!(Onglet::Dessus.titre(3), "Vue du dessus");
+    }
+
+    #[test]
+    fn les_degres_saisis_se_lisent_avec_la_virgule_et_le_signe_moins() {
+        assert_eq!(lire_les_degres("−1,25°"), Some(-1.25));
+        assert_eq!(lire_les_degres(" +0.5 "), Some(0.5));
+        assert_eq!(lire_les_degres("abc"), None);
     }
 
     #[test]

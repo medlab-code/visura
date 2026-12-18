@@ -170,6 +170,59 @@ pub fn acceleration_laterale(trois_points: [(PointLocal, f64); 3]) -> f64 {
     }
 }
 
+/// Jours écoulés entre le 1er janvier 1970 et le jour `an`-`mois`-`jour` du calendrier grégorien (algorithme de Howard
+/// Hinnant, `days_from_civil`).
+fn jours_depuis_1970(an: i64, mois: i64, jour: i64) -> i64 {
+    let an = if mois <= 2 { an - 1 } else { an };
+    let ere = an.div_euclid(400);
+    let annee_de_l_ere = an - ere * 400;
+    let mois_depuis_mars = (mois + 9) % 12;
+    let jour_de_l_annee = (153 * mois_depuis_mars + 2) / 5 + jour - 1;
+    let jour_de_l_ere =
+        annee_de_l_ere * 365 + annee_de_l_ere / 4 - annee_de_l_ere / 100 + jour_de_l_annee;
+    ere * 146_097 + jour_de_l_ere - 719_468
+}
+
+/// Instant (secondes depuis le 1er janvier 1970, UTC) d'une date ISO 8601 `AAAA-MM-JJThh:mm:ss[,fff]` suivie de `Z` ou
+/// de `±hh:mm` (`Date.parse` du site dans `lateralOf`) ; sans fuseau, la date est comptée en UTC. `None` si elle est
+/// illisible ou hors des bornes d'un calendrier.
+pub fn instant_iso(date: &str) -> Option<f64> {
+    let (jour, heure) = date.split_once('T')?;
+    let mut parties = jour.split('-');
+    let (an, mois, quantieme) = (
+        parties.next()?.parse::<i64>().ok()?,
+        parties.next()?.parse::<i64>().ok()?,
+        parties.next()?.parse::<i64>().ok()?,
+    );
+    let debut_du_fuseau = heure.find(['Z', '+', '-']).unwrap_or(heure.len());
+    let (horloge, fuseau) = heure.split_at(debut_du_fuseau);
+    let mut parties = horloge.split(':');
+    let (h, min, s) = (
+        parties.next()?.parse::<f64>().ok()?,
+        parties.next()?.parse::<f64>().ok()?,
+        parties.next()?.parse::<f64>().ok()?,
+    );
+    let valide = (1..=12).contains(&mois)
+        && (1..=31).contains(&quantieme)
+        && (0.0..24.0).contains(&h)
+        && (0.0..60.0).contains(&min)
+        && (0.0..61.0).contains(&s)
+        && parties.next().is_none();
+    if !valide {
+        return None;
+    }
+    let decalage = match fuseau {
+        "" | "Z" => 0.0,
+        _ => {
+            let signe = if fuseau.starts_with('-') { -1.0 } else { 1.0 };
+            let (dh, dmin) = fuseau[1..].split_once(':')?;
+            signe * (dh.parse::<f64>().ok()? * 3600.0 + dmin.parse::<f64>().ok()? * 60.0)
+        }
+    };
+    let jours = jours_depuis_1970(an, mois, quantieme) as f64;
+    Some(jours * 86_400.0 + h * 3600.0 + min * 60.0 + s - decalage)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,5 +467,44 @@ mod tests {
             acceleration_laterale(sur_un_cercle(5.0, 5.0, 20.0)),
             ACCELERATION_MAX
         );
+    }
+
+    #[test]
+    fn l_instant_iso_suit_le_calendrier_et_le_fuseau() {
+        assert_eq!(instant_iso("1970-01-01T00:00:00Z"), Some(0.0));
+        // 2023-11-03 16:52:10 à Paris (UTC+1) : 15:52:10 UTC, soit 1 699 026 730 s
+        assert_eq!(
+            instant_iso("2023-11-03T16:52:10+01:00"),
+            Some(1_699_026_730.0)
+        );
+        assert_eq!(
+            instant_iso("2023-11-03T15:52:10+00:00"),
+            Some(1_699_026_730.0)
+        );
+        assert_eq!(
+            instant_iso("2023-11-03T15:52:10.250Z"),
+            Some(1_699_026_730.25)
+        );
+        assert_eq!(
+            instant_iso("2023-11-03T10:52:10-05:00"),
+            Some(1_699_026_730.0)
+        );
+        // Sans fuseau : UTC. Année bissextile : le 29 février existe.
+        assert_eq!(instant_iso("2024-03-01T00:00:00"), Some(1_709_251_200.0));
+        assert_eq!(instant_iso("2024-02-29T00:00:00Z"), Some(1_709_164_800.0));
+    }
+
+    #[test]
+    fn un_instant_iso_illisible_est_refuse() {
+        for date in [
+            "",
+            "2023-11-03",
+            "2023-13-03T00:00:00Z",
+            "n'importe quoi",
+            "2023-11-03T25:00:00Z",
+            "2023-11-03T10:00Z",
+        ] {
+            assert_eq!(instant_iso(date), None, "{date}");
+        }
     }
 }

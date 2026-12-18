@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use eframe::egui::epaint::{Mesh, PathShape, Vertex};
 use eframe::egui::{
-    Align2, Color32, Context, FontId, Painter, PointerButton, Pos2, Rect, Shape, Stroke, TextStyle,
-    Ui, Vec2,
+    Align2, Color32, Context, CursorIcon, FontId, Order, Painter, PointerButton, Pos2, Rect,
+    Response, Shape, Stroke, TextStyle, Ui, Vec2,
 };
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use geo::territoire::{EMPRISE_COTE_DOR, EMPRISE_COTE_DOR_50KM};
@@ -25,7 +25,9 @@ use crate::APPLICATION;
 use crate::couches_fixes::{
     CacheCouches, CleCouches, Donnees, Ecran, FormesDecoupees, VueCarte, peindre, trianguler,
 };
+use crate::dessin_mesures_carte::{self, Mesurage, RAYON_FERMETURE_PX};
 use crate::filaire::Filaire;
+use crate::mesure_carte::{Clic, Outil};
 use crate::territoire::{Contour, Territoire};
 use crate::vue_dessus::VueSurCarte;
 
@@ -56,6 +58,20 @@ const MARGE_TEXTE_INCRUSTATION: f32 = 3.0;
 pub enum ActionCarte {
     /// Clic : cherche la photo la plus proche, à `rayon_m` mètres au plus.
     Cliquer { position: LonLat, rayon_m: f64 },
+    /// Clic avec un outil de mesure actif : pose un point.
+    Poser(Clic),
+    /// Clic droit avec un outil de mesure actif : abandonne le tracé, ou éteint l'outil.
+    Abandonner,
+}
+
+/// Ce que la carte dessine par-dessus le fond, de bas en haut : la vue du dessus, le repère de recherche, les dessins de
+/// la mesure de hauteur, les mesures de la carte et le marqueur de la photo (le filaire et le masque sont dessous).
+#[derive(Clone, Copy)]
+pub struct Surimpressions<'a> {
+    pub marqueur: Option<Marqueur>,
+    pub dessins: &'a [DessinCarte],
+    pub vue_du_dessus: Option<VueSurCarte>,
+    pub mesurage: Mesurage<'a>,
 }
 
 /// Fond de carte au choix de l'utilisateur.
@@ -225,8 +241,57 @@ fn rayon_de_clic(latitude: f64, zoom: f64) -> f64 {
     (RAYON_CLIC_PX * metres_par_point(latitude, zoom)).clamp(RAYON_CLIC_MIN_M, RAYON_CLIC_MAX_M)
 }
 
-fn projeter(projector: &Projector, p: LonLat) -> Pos2 {
+pub fn projeter(projector: &Projector, p: LonLat) -> Pos2 {
     projector.project(lon_lat(p.lon, p.lat)).to_pos2()
+}
+
+fn terre(projector: &Projector, p: Pos2) -> LonLat {
+    let position = projector.unproject(p.to_vec2());
+    LonLat {
+        lon: position.x(),
+        lat: position.y(),
+    }
+}
+
+/// Le pointeur est sur autre chose que la carte : la barre flottante, un menu, le requêteur. Un clic ne vise pas la carte.
+fn pointeur_hors_de_la_carte(contexte: &Context) -> bool {
+    contexte
+        .pointer_interact_pos()
+        .and_then(|position| contexte.layer_id_at(position))
+        .is_some_and(|couche| couche.order != Order::Background)
+}
+
+/// Action du clic sur la carte : chercher une photo, ou, avec un outil de mesure, poser un point ou abandonner le tracé.
+fn action_du_clic(
+    reponse: &Response,
+    projector: &Projector,
+    zoom: f64,
+    mesurage: &Mesurage,
+) -> Option<ActionCarte> {
+    if mesurage.outil.is_some() && reponse.clicked_by(PointerButton::Secondary) {
+        return Some(ActionCarte::Abandonner);
+    }
+    if !reponse.clicked_by(PointerButton::Primary) {
+        return None;
+    }
+    let pointeur = reponse.interact_pointer_pos()?;
+    let position = terre(projector, pointeur);
+    if mesurage.outil.is_none() {
+        return Some(ActionCarte::Cliquer {
+            position,
+            rayon_m: rayon_de_clic(position.lat, zoom),
+        });
+    }
+    let sur_premier_sommet = mesurage.outil == Some(Outil::Surface)
+        && mesurage.trace.len() >= 3
+        && mesurage.trace.first().is_some_and(|&premier| {
+            projeter(projector, premier).distance(pointeur) <= RAYON_FERMETURE_PX
+        });
+    Some(ActionCarte::Poser(Clic {
+        position,
+        double: reponse.double_clicked_by(PointerButton::Primary),
+        sur_premier_sommet,
+    }))
 }
 
 /// Vue du dessus : l'image texturée, posée sur ses quatre coins (quadrilatère : sur 30 m, l'écart à la projection Web
@@ -514,10 +579,14 @@ impl Carte {
         ui: &mut Ui,
         fond: Fond,
         territoire: &Territoire,
-        marqueur: Option<Marqueur>,
-        dessins: &[DessinCarte],
-        vue_du_dessus: Option<VueSurCarte>,
+        surimpressions: Surimpressions,
     ) -> Option<ActionCarte> {
+        let Surimpressions {
+            marqueur,
+            dessins,
+            vue_du_dessus,
+            mesurage,
+        } = surimpressions;
         self.ajuster_vue_ouverture(ui.available_size());
         let zoom = self.memoire.zoom();
         let sources = match fond {
@@ -583,6 +652,15 @@ impl Carte {
             for dessin in dessins {
                 dessiner_supplement(peintre, projector, dessin);
             }
+            let sur_la_carte = !pointeur_hors_de_la_carte(ui.ctx());
+            let pointeur = reponse
+                .hover_pos()
+                .filter(|_| sur_la_carte && mesurage.outil.is_some())
+                .map(|ecran| (ecran, terre(projector, ecran)));
+            if pointeur.is_some() {
+                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            }
+            dessin_mesures_carte::dessiner(peintre, projector, reponse.rect, &mesurage, pointeur);
             if let Some(marqueur) = marqueur {
                 dessiner_marqueur(peintre, projector, marqueur);
             }
@@ -594,18 +672,11 @@ impl Carte {
             {
                 recentrer = Some(position);
             }
-            if !reponse.clicked_by(PointerButton::Primary) {
-                return None;
+            if sur_la_carte {
+                action_du_clic(reponse, projector, zoom, &mesurage)
+            } else {
+                None
             }
-            let pointeur = reponse.interact_pointer_pos()?;
-            let position = projector.unproject(pointeur.to_vec2());
-            Some(ActionCarte::Cliquer {
-                position: LonLat {
-                    lon: position.x(),
-                    lat: position.y(),
-                },
-                rayon_m: rayon_de_clic(position.y(), zoom),
-            })
         });
         if let Some(position) = recentrer {
             self.memoire.center_at(lon_lat(position.lon, position.lat));

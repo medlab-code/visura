@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! État de la vue du dessus (conception : `docs/VUE-DU-DESSUS.md`) : interrupteur et cases, lecture du terrain en tâche
-//! de fond, pose de la caméra, clé du rendu. Aucun calcul ici : la pose, le terrain et le cadre viennent de
-//! `coeur::dessus`, le rendu de `rendu_dessus`. Rien n'est retenu d'une session à l'autre.
+//! de fond, pose de la caméra, réglettes, clé du rendu. Aucun calcul ici : la pose, le terrain et le cadre viennent de
+//! `coeur::dessus`, le rendu de `rendu_dessus`. Les réglettes sont retenues par séquence (`reglage_dessus`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use coeur::dessus::cadre::{Cadre, axe_de_la_route, cadre};
 use coeur::dessus::pose::{
-    Connu, OrigineHauteur, OrigineInclinaison, PoseDessus, RaisonSolPlat, Reglage, poser,
+    Connu, OrigineHauteur, OrigineInclinaison, PoseDessus, RaisonSolPlat, Reglage, part_du_devers,
+    poser, tangage_retenu,
 };
 use coeur::dessus::profils::{Profil, profil_de};
 use coeur::dessus::terrain::{Grille, TerrainDessus};
@@ -24,6 +25,7 @@ use services::panoramax::Photo;
 use crate::lectures::{est_a_360, lire_terrain_dessus};
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
+use crate::reglage_dessus::Reglages;
 use crate::rendu_dessus::Entrees;
 use crate::table_couches::ENTREES_MAX;
 
@@ -120,6 +122,25 @@ pub struct VueSurCarte {
     pub coins: [LonLat; 4],
 }
 
+/// La vue du dessus telle qu'elle est affichée sur la carte : sa photo (UUID entier), sa pose et son cadre, ceux du
+/// dernier rendu. Sert aux mesures de la carte.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VueAffichee {
+    pub photo: String,
+    pub pose: PoseDessus,
+    pub cadre: Cadre,
+}
+
+/// Ce que montrent les réglettes de l'onglet pour la photo affichée.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reglettes {
+    pub reglage: Reglage,
+    /// Tangage en usage (degrés) : celui des réglettes, sinon celui du profil, sinon 0.
+    pub tangage_en_usage: f64,
+    /// L'inclinaison vient des verticales de la photo : les réglettes n'ont pas d'effet.
+    pub grisees: bool,
+}
+
 /// Lignes de l'onglet « Vue du dessus ».
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lignes {
@@ -127,6 +148,8 @@ pub struct Lignes {
     pub relief: String,
     pub hauteur: String,
     pub inclinaison: String,
+    /// « +0,84° », ou « — » sans LiDAR HD.
+    pub part_du_devers: String,
 }
 
 #[derive(Default)]
@@ -147,6 +170,8 @@ pub struct VueDuDessus {
     cle_en_attente: Option<CleRendu>,
     dernier_rendu: Option<(CleRendu, Instant)>,
     texture: Option<TextureId>,
+    /// Réglettes de tangage et de roulis, retenues par séquence.
+    pub reglages: Reglages,
 }
 
 impl VueDuDessus {
@@ -299,7 +324,7 @@ impl VueDuDessus {
             route: self.terrain_de(&fiche.id).map(|t| &t.valeur.route),
             case_sol_plat: self.sol_plat,
             sur_un_pont: preparations.sur_un_pont(),
-            reglage: Reglage::default(),
+            reglage: self.reglages.de(&fiche.id, fiche.sequence.as_deref()),
         });
         let axe = axe_de_la_route(
             fiche.position,
@@ -393,6 +418,38 @@ impl VueDuDessus {
         })
     }
 
+    /// Vue affichée sur la carte, avec sa pose et son cadre : les mêmes que `sur_la_carte`.
+    pub fn vue_affichee(&self) -> Option<VueAffichee> {
+        self.sur_la_carte()?;
+        let (cle, _) = self.dernier_rendu.as_ref()?;
+        Some(VueAffichee {
+            photo: cle.photo.clone(),
+            pose: cle.pose,
+            cadre: cle.cadre,
+        })
+    }
+
+    /// Réglettes de la photo `fiche`, ou `None` si la vue n'a pas de scène pour elle.
+    pub fn reglettes(&self, fiche: &Photo) -> Option<Reglettes> {
+        let scene = self.scene.as_ref().filter(|s| s.photo == fiche.id)?;
+        let reglage = self.reglages.de(&fiche.id, fiche.sequence.as_deref());
+        Some(Reglettes {
+            reglage,
+            tangage_en_usage: tangage_retenu(scene.profil, reglage),
+            grisees: matches!(
+                scene.pose.origine_inclinaison,
+                OrigineInclinaison::Verticales | OrigineInclinaison::VerticalesElargies
+            ),
+        })
+    }
+
+    /// Retient le réglage des réglettes pour la séquence de `fiche` (pour la photo seule si elle n'a pas de séquence) :
+    /// la pose, donc la clé du rendu, change à l'image suivante.
+    pub fn regler(&mut self, fiche: &Photo, reglage: Reglage) {
+        self.reglages
+            .definir(&fiche.id, fiche.sequence.as_deref(), reglage);
+    }
+
     /// Texte de la ligne « Terrain ».
     fn texte_terrain(&self, scene: &Scene) -> String {
         let lecture_en_cours = self
@@ -414,6 +471,15 @@ impl VueDuDessus {
         }
     }
 
+    /// Texte de la ligne « Part du dévers » : le roulis dû au dévers du LiDAR HD, « — » sans lui.
+    fn texte_part_du_devers(&self, scene: &Scene) -> String {
+        let route = self.terrain_de(&scene.photo).map(|t| &t.valeur.route);
+        match part_du_devers(route, scene.pose.sol_plat) {
+            Some(degres) => format!("{}°", nombre_signe(degres, 2)),
+            None => "—".to_owned(),
+        }
+    }
+
     /// Lignes de l'onglet pour la photo `fiche`, ou `None` si la vue n'a pas de scène pour elle.
     pub fn lignes(&self, preparations: &Preparations, fiche: &Photo) -> Option<Lignes> {
         let scene = self.scene.as_ref().filter(|s| s.photo == fiche.id)?;
@@ -422,6 +488,7 @@ impl VueDuDessus {
             relief: texte_relief(preparations, fiche),
             hauteur: texte_hauteur(&scene.pose, scene.profil),
             inclinaison: texte_inclinaison(&scene.pose),
+            part_du_devers: self.texte_part_du_devers(scene),
         })
     }
 }
@@ -586,6 +653,50 @@ mod tests {
             decider(Some((&avant, depart)), &cle(4), apres_250_ms),
             Decision::Maintenant
         );
+    }
+
+    #[test]
+    fn un_reglage_change_la_pose_donc_la_cle_et_le_rendu_est_refait_tout_de_suite() {
+        let plan = coeur::dessus::terrain::PlanRoute {
+            pente: 0.0,
+            devers: 0.02,
+            niveau: 250.0,
+        };
+        let poser_avec = |reglage| {
+            poser(&Connu {
+                position: POSITION,
+                cap: 90.0,
+                verticales: None,
+                verticales_elargies: None,
+                profil: None,
+                hauteurs_sequence: &[],
+                hauteur_photo: None,
+                route: Some(&plan),
+                case_sol_plat: false,
+                sur_un_pont: false,
+                reglage,
+            })
+        };
+        let cle_avec = |reglage| CleRendu {
+            pose: poser_avec(reglage),
+            ..cle(3)
+        };
+        let (avant, maintenant) = (cle_avec(Reglage::default()), Instant::now());
+        for regle in [
+            Reglage {
+                tangage: Some(0.0),
+                roulis: 0.0,
+            },
+            Reglage {
+                tangage: None,
+                roulis: 0.5,
+            },
+        ] {
+            assert_eq!(
+                decider(Some((&avant, maintenant)), &cle_avec(regle), maintenant),
+                Decision::Maintenant
+            );
+        }
     }
 
     #[test]

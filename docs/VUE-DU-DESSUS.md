@@ -206,6 +206,24 @@ Plan validé par l'auteur le 18/12/2026 :
 - Écart au site : la hauteur d'une photo vérifiée vaut `RTK_SIGMA` (le site prend
   l'écart des mesures de la photo, `spread`, qui passe sous 0,1 m).
 
+**D2b (interface, 18/12/2026)** :
+
+- `mesure_carte` (état et logique, sans dessin), `barre_outils_carte` (boutons « Longueur » et « Surface » dans la
+  barre flottante de la carte), `dessin_mesures_carte` (style du site, demandé par l'auteur :
+  trait rouge, croix jaunes, étiquette sombre sans l'incertitude, tracé en cours en tirets, liseré jaune autour de la
+  carte), `reglage_dessus`
+  (réglages par séquence et pas de la molette). Une mesure garde ses points, son résultat figé au dernier clic et la photo
+  de la vue qui a donné l'incertitude (aucune photo si la vue est éteinte ou si un bout est hors de la vue : « sur le
+  fond de carte »). L'accélération latérale n'utilise que les fiches déjà en mémoire (photo affichée, voisines préparées,
+  fiches de recherche) : sinon 0, aucune requête.
+- Les mesures de la carte sont tenues par `Mesures` avec les hauteurs : elles s'annulent, se refont et s'effacent ensemble
+  (« Tout effacer » reste actif s'il n'y a qu'elles) ; le titre « Mesures n » les compte.
+- Réglettes retenues par séquence dans le stockage d'eframe (clé `reglages_dessus`, 200 séquences au plus, la plus
+  anciennement réglée oubliée d'abord) ; sans séquence, par photo pour la session. Grisées quand l'inclinaison vient des
+  verticales. Molette : un pas par cran (molette à crans seulement, pas le pavé tactile).
+- Échap abandonne le tracé, puis éteint l'outil ; il est consommé avant la visionneuse (plein écran) et ne vaut pas en
+  plein écran ni pendant une saisie de texte.
+
 ## 3ter. Révision de l'incertitude (18/12/2026)
 
 Le modèle du site compte 1° d'incertitude sur les deux axes de l'inclinaison, puis ne descend pas sous 5 % de la

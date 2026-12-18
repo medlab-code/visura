@@ -13,6 +13,7 @@ use coeur::triangulation::{
 use eframe::egui::{Align, Button, Label, Layout, RichText, Ui};
 use interface::theme::{self, COULEUR_VIGILANCE, nombre};
 
+use crate::mesure_carte::{INFOBULLE_INCERTITUDE, MesureCarte, Resultat};
 use crate::mesure_hauteur::{Detail, Mesure, Mesures, est_inclinee};
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
@@ -243,6 +244,12 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
             }
         }
     }
+    let (carte_a_supprimer, survol) = lignes_des_mesures_de_la_carte(ui, mesures.cartes());
+    mesures.survoler_carte(survol);
+    if let Some(indice) = carte_a_supprimer {
+        mesures.supprimer_carte(indice);
+        return None;
+    }
     if let Some((mesure, sommet)) = sommet_a_supprimer {
         mesures.supprimer_sommet(mesure, sommet);
         return None;
@@ -254,6 +261,43 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
     let indice = a_ouvrir?;
     mesures.choisir(indice);
     mesures.courante()?.photo_a_ouvrir().map(str::to_owned)
+}
+
+/// Une ligne par mesure de la carte : nom, résultat (avec l'infobulle de l'incertitude), « × ». Retourne la mesure dont
+/// le « × » est cliqué et celle que le pointeur survole.
+fn lignes_des_mesures_de_la_carte(
+    ui: &mut Ui,
+    cartes: &[MesureCarte],
+) -> (Option<usize>, Option<usize>) {
+    let (mut a_supprimer, mut survolee) = (None, None);
+    for (indice, mesure) in cartes.iter().enumerate() {
+        let ligne = ui.horizontal(|ui| {
+            ui.label(RichText::new(&mesure.nom).strong());
+            let texte = ui.add(Label::new(mesure.resultat.texte()).wrap());
+            if matches!(
+                mesure.resultat,
+                Resultat::Longueur {
+                    incertitude: Some(_),
+                    ..
+                }
+            ) {
+                texte.on_hover_text(INFOBULLE_INCERTITUDE);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Supprimer cette mesure")
+                    .clicked()
+                {
+                    a_supprimer = Some(indice);
+                }
+            });
+        });
+        if ligne.response.contains_pointer() {
+            survolee = Some(indice);
+        }
+    }
+    (a_supprimer, survolee)
 }
 
 /// Ligne en retrait d'un sommet, du curseur en attente ou d'un écart. Vrai si son « × » est cliqué.
