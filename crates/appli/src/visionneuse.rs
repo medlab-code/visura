@@ -1,23 +1,26 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Visionneuse de photo : gestes, flèches vers les photos voisines, touches, bandeau d'informations.
+//! Visionneuse de photo : gestes, commandes sur la photo, flèches vers les photos voisines, touches, bandeau
+//! d'informations.
 
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 use coeur::hauteur::Direction;
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{
-    Align2, Button, Color32, CursorIcon, FontId, Id, Key, Modifiers, Pos2, Rect, Sense, Shape,
-    Stroke, Ui, vec2,
+    Align2, Button, Color32, CursorIcon, Event, FontId, Id, Key, Modifiers, Pos2, Rect, Sense,
+    Shape, Stroke, Ui, vec2,
 };
 use eframe::egui_wgpu::Callback;
 use interface::theme;
-use services::panoramax::{Voisine, date_lisible};
+use services::panoramax::{Photo, Voisine, date_lisible};
 
+use crate::commandes_photo::{self, Ordre};
 use crate::dessin_hauteur::{self, Cadre};
 use crate::loupe::Loupe;
 use crate::mesure_hauteur::SessionHauteur;
+use crate::mouvement::{Dosage, FACTEUR_ZOOM_APPUI, Mouvement};
 use crate::panneau_hauteur;
 use crate::photo::{PhotoOuverte, lacet_vers};
 use crate::rendu_photo::{Cible, RappelPhoto};
@@ -38,6 +41,16 @@ const MARGE_FLECHE: f64 = 1.05;
 pub enum ActionVisionneuse {
     /// Ouvrir la photo d'identifiant donné (UUID entier).
     Aller(String),
+    /// Passer en plein écran ou en sortir.
+    PleinEcran,
+}
+
+/// Mouvement de la vue, son dosage et l'état de la fenêtre, pour les gestes, les touches et les commandes.
+struct Navigation<'a> {
+    mouvement: &'a mut Mouvement,
+    dosage: Dosage,
+    mesure_active: bool,
+    plein_ecran: bool,
 }
 
 /// Affiche la photo et ses commandes ; retourne la navigation demandée.
@@ -46,8 +59,13 @@ pub fn afficher(
     photo: &mut PhotoOuverte,
     telechargeur: &Telechargeur,
     hauteur: &mut SessionHauteur,
+    mouvement: &mut Mouvement,
+    dosage: Dosage,
+    plein_ecran: bool,
 ) -> Option<ActionVisionneuse> {
-    orienter_a_l_arrivee(photo, hauteur);
+    if orienter_a_l_arrivee(photo, hauteur) {
+        mouvement.arreter();
+    }
     let mut action = barre_navigation(ui, photo, hauteur);
     let a_ouvrir =
         panneau_hauteur::afficher(ui, &mut hauteur.mesures, &mut hauteur.preparations, photo);
@@ -67,8 +85,22 @@ pub fn afficher(
         &mut hauteur.mesures,
         hauteur.preparations.calage(),
     );
-    gerer_gestes(ui, photo, zone, &reponse, rapport, curseurs);
-    viser_au_clic(ui, photo, &reponse, cadre, curseurs, hauteur);
+    let mut navigation = Navigation {
+        mouvement,
+        dosage,
+        mesure_active: hauteur.mesures.active(),
+        plein_ecran,
+    };
+    gerer_gestes(ui, photo, zone, &reponse, curseurs, &mut navigation);
+    let sur_commandes = commandes_photo::pointeur_dessus(ui, zone);
+    viser_au_clic(
+        ui,
+        photo,
+        &reponse,
+        cadre,
+        curseurs || sur_commandes,
+        hauteur,
+    );
     // Les gestes ont pu changer la vue ou la mesure : le dessin suit dans la même image.
     hauteur.mesures.actualiser(&hauteur.preparations);
     let (cadre, trace) = cadre_et_trace(photo, zone, rapport, hauteur);
@@ -79,7 +111,11 @@ pub fn afficher(
     if !hauteur.mesures.active() {
         action = action.or(fleches_voisines(ui, photo, zone, rapport));
     }
-    action = action.or(touches(ui, photo, hauteur));
+    action = action.or(commandes(ui, photo, zone, &mut navigation));
+    action = action.or(touches(ui, photo, hauteur, &mut navigation));
+    if navigation.mouvement.en_cours() {
+        ui.ctx().request_repaint();
+    }
     bandeau(ui, photo);
     action
 }
@@ -109,13 +145,14 @@ fn peut_mesurer(photo: &PhotoOuverte) -> bool {
     photo.est_a_360() && photo.fiche.cap_de_mesure().is_some()
 }
 
-/// À l'arrivée sur une photo pendant une mesure, tourne la vue vers l'objet (le champ est gardé).
-fn orienter_a_l_arrivee(photo: &mut PhotoOuverte, hauteur: &mut SessionHauteur) {
+/// À l'arrivée sur une photo pendant une mesure, tourne la vue vers l'objet (le champ est gardé) ; vrai si la vue
+/// vient d'être orientée.
+fn orienter_a_l_arrivee(photo: &mut PhotoOuverte, hauteur: &mut SessionHauteur) -> bool {
     let (Some(direction), Some(cap)) = (
         hauteur.regard_a_l_arrivee(&photo.fiche),
         photo.fiche.cap_de_mesure(),
     ) else {
-        return;
+        return false;
     };
     photo.vue = Vue {
         lacet: normaliser_angle((direction.cap - cap).to_radians()),
@@ -125,6 +162,7 @@ fn orienter_a_l_arrivee(photo: &mut PhotoOuverte, hauteur: &mut SessionHauteur) 
             .clamp(-FRAC_PI_2, FRAC_PI_2),
         champ_vertical: photo.vue.champ_vertical,
     };
+    true
 }
 
 /// Un clic simple pendant la mesure vise le pied à l'endroit cliqué.
@@ -204,12 +242,12 @@ fn barre_navigation(
             (
                 photo.fiche.precedente.as_ref(),
                 "◀ Précédente",
-                "Photo précédente de la séquence (flèche gauche)",
+                "Photo précédente de la séquence",
             ),
             (
                 photo.fiche.suivante.as_ref(),
                 "Suivante ▶",
-                "Photo suivante de la séquence (flèche droite ou barre d'espace)",
+                "Photo suivante de la séquence (barre d'espace)",
             ),
         ] {
             let bouton = ui
@@ -249,18 +287,48 @@ pub fn bouton_hauteur(ui: &mut Ui, possible: bool, hauteur: &mut SessionHauteur)
     }
 }
 
-/// Glisser pour tourner, molette pour zoomer vers le curseur.
+/// Glisser pour tourner (avec élan au lâcher), molette pour zoomer vers le curseur, puis avance le mouvement en cours
+/// (élan, rotation au clavier, rotation animée, zoom des boutons).
 fn gerer_gestes(
     ui: &Ui,
     photo: &mut PhotoOuverte,
     zone: Rect,
     reponse: &eframe::egui::Response,
-    rapport: f64,
     curseurs: bool,
+    navigation: &mut Navigation,
 ) {
-    if photo.en_chargement() || photo.erreur.is_some() || curseurs {
+    if !affichable(photo) {
         return;
     }
+    if !curseurs {
+        glisser_et_molette(ui, photo, zone, reponse, navigation);
+    }
+    let saisie_de_texte = ui.ctx().egui_wants_keyboard_input();
+    let rotation_animee = navigation.mouvement.rotation_animee();
+    let (dt, rotation_clavier) = ui.input(|i| {
+        let sens = if saisie_de_texte {
+            0.0
+        } else {
+            rotation_au_clavier(i, rotation_animee)
+        };
+        (f64::from(i.stable_dt), sens)
+    });
+    photo.vue = navigation.mouvement.avancer(
+        photo.vue,
+        dt,
+        &navigation.dosage,
+        rotation_clavier,
+        photo.est_a_360(),
+    );
+}
+
+fn glisser_et_molette(
+    ui: &Ui,
+    photo: &mut PhotoOuverte,
+    zone: Rect,
+    reponse: &eframe::egui::Response,
+    navigation: &mut Navigation,
+) {
     if reponse.hovered() || reponse.dragged() {
         ui.ctx().set_cursor_icon(if reponse.dragged() {
             CursorIcon::Grabbing
@@ -268,24 +336,49 @@ fn gerer_gestes(
             CursorIcon::Grab
         });
     }
+    let hauteur_zone = f64::from(zone.height());
+    if reponse.is_pointer_button_down_on() {
+        navigation.mouvement.appuyer();
+    }
     if reponse.dragged() {
-        // La photo suit la souris : tirer vers la droite fait tourner la vue vers la gauche.
-        let par_point = f64::from(1.0 / zone.height()) * photo.vue.champ_vertical;
-        let delta = reponse.drag_delta();
-        photo.vue = photo.vue.tourner(
-            -f64::from(delta.x) * par_point,
-            f64::from(delta.y) * par_point,
+        // egui ne reconnaît un glisser qu'après quelques points : le chemin déjà fait depuis l'appui est rattrapé,
+        // pour que le point saisi reste sous la souris.
+        let delta = if reponse.drag_started() {
+            reponse.total_drag_delta().unwrap_or_default()
+        } else {
+            reponse.drag_delta()
+        };
+        photo.vue = navigation.mouvement.glisser(
+            photo.vue,
+            (f64::from(delta.x), f64::from(delta.y)),
+            hauteur_zone,
+            &navigation.dosage,
+        );
+    }
+    if reponse.drag_stopped() && photo.est_a_360() {
+        let vitesse = ui.input(|i| i.pointer.velocity());
+        navigation.mouvement.lacher(
+            photo.vue,
+            (f64::from(vitesse.x), f64::from(vitesse.y)),
+            hauteur_zone,
+            &navigation.dosage,
+            navigation.mesure_active,
         );
     }
     if reponse.hovered() {
         let molette = ui.input(|i| i.smooth_scroll_delta.y);
-        if let (true, Some(pointeur)) = (molette != 0.0, reponse.hover_pos()) {
-            let x = f64::from(2.0 * (pointeur.x - zone.left()) / zone.width() - 1.0);
-            let y = f64::from(1.0 - 2.0 * (pointeur.y - zone.top()) / zone.height());
-            let facteur = f64::from((molette * ZOOM_PAR_POINT).exp());
-            photo.vue = photo.vue.zoomer_vers(facteur, x, y, rapport);
+        // Zoom neutre, centré sur l'écran : la direction regardée ne bouge pas, où que soit le pointeur.
+        if molette != 0.0 {
+            let facteur =
+                (f64::from(molette * ZOOM_PAR_POINT) * navigation.dosage.zoom_molette).exp();
+            photo.vue = photo.vue.zoomer(facteur);
         }
     }
+}
+
+/// La photo est affichée : ni en chargement, ni en erreur.
+fn affichable(photo: &PhotoOuverte) -> bool {
+    !photo.en_chargement() && photo.erreur.is_none()
 }
 
 fn dessiner_photo(ui: &Ui, photo: &PhotoOuverte, zone: Rect, rapport: f64) {
@@ -400,12 +493,134 @@ fn dessiner_fleche(ui: &Ui, centre: Pos2, survolee: bool) {
     ));
 }
 
-/// Flèches gauche et droite du clavier, barre d'espace (photo suivante) et Ctrl+Z pour défaire un geste de la mesure,
-/// sauf pendant une saisie de texte.
+/// Voisine la plus proche de la direction regardée (`devant`) ou de la direction opposée, à moins de 90° ;
+/// `lacet_regarde` est le lacet de la vue dans la photo.
+fn voisine_dans_la_direction(fiche: &Photo, lacet_regarde: f64, devant: bool) -> Option<&Voisine> {
+    let cible = if devant {
+        lacet_regarde
+    } else {
+        lacet_regarde + PI
+    };
+    [fiche.precedente.as_ref(), fiche.suivante.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(|voisine| {
+            let ecart = normaliser_angle(lacet_vers(fiche, voisine.position) - cible);
+            (voisine, ecart.abs())
+        })
+        .filter(|(_, ecart)| *ecart < FRAC_PI_2)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(voisine, _)| voisine)
+}
+
+/// Touche enfoncée à l'instant ; les répétitions d'une touche tenue ne comptent pas.
+fn vient_d_etre_enfoncee(entree: &eframe::egui::InputState, touche: Key) -> bool {
+    entree.events.iter().any(|evenement| {
+        matches!(evenement, Event::Key { key, pressed: true, repeat: false, .. } if *key == touche)
+    })
+}
+
+/// Sens de rotation des touches ← et → tenues (sans Maj, Ctrl ni Alt) : -1, 0 ou +1. Pendant une rotation animée,
+/// seul un nouvel appui compte : relâcher Maj avant la flèche ne doit pas couper un quart de tour.
+fn rotation_au_clavier(entree: &eframe::egui::InputState, rotation_animee: bool) -> f64 {
+    let m = entree.modifiers;
+    let nouvel_appui = [Key::ArrowLeft, Key::ArrowRight]
+        .into_iter()
+        .any(|touche| vient_d_etre_enfoncee(entree, touche));
+    if m.shift || m.command || m.alt || (rotation_animee && !nouvel_appui) {
+        return 0.0;
+    }
+    f64::from(
+        i8::from(entree.key_down(Key::ArrowRight)) - i8::from(entree.key_down(Key::ArrowLeft)),
+    )
+}
+
+/// Ordres des touches enfoncées à l'instant : Maj + flèches (quarts de tour, demi-tour), + et −, F11 et Échap.
+fn ordres_du_clavier(entree: &eframe::egui::InputState, plein_ecran: bool) -> Vec<Ordre> {
+    let m = entree.modifiers;
+    if m.command || m.alt {
+        return Vec::new();
+    }
+    let mut ordres = Vec::new();
+    if m.shift {
+        for (touche, ordre) in [
+            (Key::ArrowLeft, Ordre::QuartGauche),
+            (Key::ArrowRight, Ordre::QuartDroite),
+            (Key::ArrowDown, Ordre::DemiTour),
+        ] {
+            if vient_d_etre_enfoncee(entree, touche) {
+                ordres.push(ordre);
+            }
+        }
+    }
+    if [Key::Plus, Key::Equals]
+        .into_iter()
+        .any(|touche| vient_d_etre_enfoncee(entree, touche))
+    {
+        ordres.push(Ordre::ZoomPlus);
+    }
+    if vient_d_etre_enfoncee(entree, Key::Minus) {
+        ordres.push(Ordre::ZoomMoins);
+    }
+    if vient_d_etre_enfoncee(entree, Key::F11)
+        || (plein_ecran && vient_d_etre_enfoncee(entree, Key::Escape))
+    {
+        ordres.push(Ordre::PleinEcran);
+    }
+    ordres
+}
+
+/// Exécute un ordre venu du clavier ou des commandes ; seul le plein écran est une action pour l'application.
+fn executer(
+    ordre: Ordre,
+    photo: &PhotoOuverte,
+    navigation: &mut Navigation,
+) -> Option<ActionVisionneuse> {
+    let (vue, dosage) = (photo.vue, navigation.dosage);
+    let mouvement = &mut *navigation.mouvement;
+    match ordre {
+        Ordre::PleinEcran => return Some(ActionVisionneuse::PleinEcran),
+        _ if !affichable(photo) => {}
+        Ordre::ZoomPlus => mouvement.zoomer_de(FACTEUR_ZOOM_APPUI),
+        Ordre::ZoomMoins => mouvement.zoomer_de(1.0 / FACTEUR_ZOOM_APPUI),
+        _ if !photo.est_a_360() => {}
+        Ordre::QuartGauche => mouvement.tourner_de(vue, -FRAC_PI_2, &dosage),
+        Ordre::QuartDroite => mouvement.tourner_de(vue, FRAC_PI_2, &dosage),
+        Ordre::DemiTour => mouvement.tourner_de(vue, PI, &dosage),
+        Ordre::Nord if photo.fiche.cap.is_some() => {
+            mouvement.regarder_au_nord(vue, photo.cap_photo(), &dosage);
+        }
+        Ordre::Nord => {}
+    }
+    None
+}
+
+/// Commandes posées sur la photo ; retourne l'action demandée.
+fn commandes(
+    ui: &Ui,
+    photo: &PhotoOuverte,
+    zone: Rect,
+    navigation: &mut Navigation,
+) -> Option<ActionVisionneuse> {
+    let etat = commandes_photo::Etat {
+        affichable: affichable(photo),
+        a_360: photo.est_a_360(),
+        a_cap: photo.fiche.cap.is_some(),
+        champ_vertical: photo.vue.champ_vertical,
+        cap_regarde: photo.cap_regarde(),
+        plein_ecran: navigation.plein_ecran,
+    };
+    commandes_photo::afficher(ui, zone, &etat).and_then(|ordre| executer(ordre, photo, navigation))
+}
+
+/// Touches (sauf pendant une saisie de texte) : Ctrl+Z défait un geste de la mesure ; ← et → tournent (voir
+/// `gerer_gestes`), Maj + flèches, + et − et F11 donnent des ordres ; ↑ et ↓ avancent ou reculent dans la direction
+/// regardée ; la barre d'espace passe à la photo suivante.
 fn touches(
     ui: &Ui,
     photo: &PhotoOuverte,
     hauteur: &mut SessionHauteur,
+    navigation: &mut Navigation,
 ) -> Option<ActionVisionneuse> {
     if ui.ctx().egui_wants_keyboard_input() {
         return None;
@@ -413,9 +628,27 @@ fn touches(
     if hauteur.mesures.visible() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
         hauteur.mesures.annuler();
     }
-    let voisine = if ui.input(|i| i.key_pressed(Key::ArrowLeft)) {
-        photo.fiche.precedente.as_ref()
-    } else if ui.input(|i| i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::Space)) {
+    let mut action = None;
+    for ordre in ui.input(|i| ordres_du_clavier(i, navigation.plein_ecran)) {
+        action = action.or(executer(ordre, photo, navigation));
+    }
+    action.or_else(|| voisine_au_clavier(ui, photo))
+}
+
+/// ↑ : voisine devant, ↓ : voisine derrière, espace : photo suivante.
+fn voisine_au_clavier(ui: &Ui, photo: &PhotoOuverte) -> Option<ActionVisionneuse> {
+    let (avancer, reculer, suivante) = ui.input(|i| {
+        let m = i.modifiers;
+        let libre = !m.shift && !m.command && !m.alt;
+        (
+            libre && i.key_pressed(Key::ArrowUp),
+            libre && i.key_pressed(Key::ArrowDown),
+            !m.command && !m.alt && i.key_pressed(Key::Space),
+        )
+    });
+    let voisine = if avancer || reculer {
+        voisine_dans_la_direction(&photo.fiche, photo.vue.lacet, avancer)
+    } else if suivante {
         photo.fiche.suivante.as_ref()
     } else {
         None
@@ -552,7 +785,15 @@ mod tests {
         let mut action = None;
         let mut sortie = contexte.run_ui(entree, |ui| {
             CentralPanel::default().show(ui, |ui| {
-                action = afficher(ui, photo, &telechargeur, &mut SessionHauteur::default());
+                action = afficher(
+                    ui,
+                    photo,
+                    &telechargeur,
+                    &mut SessionHauteur::default(),
+                    &mut Mouvement::default(),
+                    Dosage::default(),
+                    false,
+                );
             });
         });
         sortie.textures_delta.clear();
@@ -572,6 +813,16 @@ mod tests {
         }
     }
 
+    fn touche_avec_maj(key: Key) -> Vec<eframe::egui::Event> {
+        vec![eframe::egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::SHIFT,
+        }]
+    }
+
     #[test]
     fn la_visionneuse_se_dessine_en_chargement_et_en_erreur() {
         let mut photo = photo_pour_essai(Some(10.0));
@@ -581,27 +832,96 @@ mod tests {
         assert!(une_image(&mut photo, RawInput::default()).is_none());
     }
 
-    #[test]
-    fn les_fleches_du_clavier_vont_aux_photos_voisines() {
+    fn photo_avec_deux_voisines() -> PhotoOuverte {
         let mut photo = photo_pour_essai(Some(10.0));
+        // La précédente est au nord (devant la photo, cap 10°), la suivante au sud (derrière).
         photo.fiche.precedente = Some(voisine_vers(&photo, 0.0, 0.0001));
         photo.fiche.precedente.as_mut().unwrap().id = "avant".to_owned();
         photo.fiche.suivante = Some(voisine_vers(&photo, 0.0, -0.0001));
         photo.fiche.suivante.as_mut().unwrap().id = "apres".to_owned();
-        let Some(ActionVisionneuse::Aller(id)) = une_image(&mut photo, touche(Key::ArrowLeft))
-        else {
-            panic!("flèche gauche : photo précédente attendue");
-        };
-        assert_eq!(id, "avant");
-        for suivante in [Key::ArrowRight, Key::Space] {
-            let Some(ActionVisionneuse::Aller(id)) = une_image(&mut photo, touche(suivante)) else {
-                panic!("{suivante:?} : photo suivante attendue");
-            };
-            assert_eq!(id, "apres");
+        photo
+    }
+
+    fn identifiant(action: Option<ActionVisionneuse>) -> Option<String> {
+        match action {
+            Some(ActionVisionneuse::Aller(id)) => Some(id),
+            _ => None,
         }
-        // Sans voisine dans la direction demandée : rien.
+    }
+
+    #[test]
+    fn haut_bas_et_espace_vont_aux_photos_voisines() {
+        let mut photo = photo_avec_deux_voisines();
+        let haut = identifiant(une_image(&mut photo, touche(Key::ArrowUp)));
+        assert_eq!(haut.as_deref(), Some("avant"), "↑ : la voisine devant");
+        let bas = identifiant(une_image(&mut photo, touche(Key::ArrowDown)));
+        assert_eq!(bas.as_deref(), Some("apres"), "↓ : la voisine derrière");
+        let espace = identifiant(une_image(&mut photo, touche(Key::Space)));
+        assert_eq!(espace.as_deref(), Some("apres"));
+        // Sans voisine dans la direction : rien.
         photo.fiche.suivante = None;
-        assert!(une_image(&mut photo, touche(Key::ArrowRight)).is_none());
+        assert!(une_image(&mut photo, touche(Key::ArrowDown)).is_none());
+    }
+
+    #[test]
+    fn gauche_et_droite_ne_changent_plus_de_photo() {
+        let mut photo = photo_avec_deux_voisines();
+        for fleche in [Key::ArrowLeft, Key::ArrowRight] {
+            assert!(
+                une_image(&mut photo, touche(fleche)).is_none(),
+                "{fleche:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn la_voisine_est_choisie_selon_la_direction_regardee() {
+        let photo = photo_avec_deux_voisines();
+        let lacet_vers_avant = lacet_vers(
+            &photo.fiche,
+            photo.fiche.precedente.as_ref().unwrap().position,
+        );
+        let choisie = |lacet: f64, devant: bool| {
+            voisine_dans_la_direction(&photo.fiche, lacet, devant).map(|v| v.id.as_str())
+        };
+        // Regard vers l'avant : ↑ prend la précédente (au nord), ↓ la suivante (au sud).
+        assert_eq!(choisie(lacet_vers_avant, true), Some("avant"));
+        assert_eq!(choisie(lacet_vers_avant, false), Some("apres"));
+        // Regard vers l'arrière : les rôles s'échangent.
+        assert_eq!(choisie(lacet_vers_avant + PI, true), Some("apres"));
+        assert_eq!(choisie(lacet_vers_avant + PI, false), Some("avant"));
+    }
+
+    #[test]
+    fn une_voisine_a_plus_de_90_degres_n_est_pas_choisie() {
+        let mut photo = photo_avec_deux_voisines();
+        photo.fiche.suivante = None;
+        let axe = lacet_vers(
+            &photo.fiche,
+            photo.fiche.precedente.as_ref().unwrap().position,
+        );
+        let choisie =
+            |lacet: f64, devant: bool| voisine_dans_la_direction(&photo.fiche, lacet, devant);
+        assert!(choisie(axe + FRAC_PI_2 - 0.01, true).is_some());
+        assert!(
+            choisie(axe + FRAC_PI_2 + 0.01, true).is_none(),
+            "regard sur le côté"
+        );
+        assert!(choisie(axe, false).is_none(), "rien derrière");
+    }
+
+    #[test]
+    fn la_voisine_la_plus_proche_de_la_direction_l_emporte() {
+        let mut photo = photo_avec_deux_voisines();
+        // Deux voisines devant : celle qui est le plus dans l'axe est choisie.
+        photo.fiche.suivante = Some(voisine_vers(&photo, 0.0001, 0.0001));
+        photo.fiche.suivante.as_mut().unwrap().id = "oblique".to_owned();
+        let axe = lacet_vers(
+            &photo.fiche,
+            photo.fiche.precedente.as_ref().unwrap().position,
+        );
+        let choisie = voisine_dans_la_direction(&photo.fiche, axe, true).map(|v| v.id.as_str());
+        assert_eq!(choisie, Some("avant"));
     }
 
     /// Images successives sur un même contexte, avec une photo qui a son image.
@@ -609,7 +929,10 @@ mod tests {
         contexte: Context,
         photo: PhotoOuverte,
         hauteur: SessionHauteur,
+        mouvement: Mouvement,
         temps: f64,
+        /// Zone de la photo à la dernière image.
+        zone: Rect,
     }
 
     impl Banc {
@@ -620,26 +943,62 @@ mod tests {
                 contexte: Context::default(),
                 photo: crate::photo::essais::photo_prete_pour_essai(Some(10.0)),
                 hauteur,
+                mouvement: Mouvement::default(),
                 temps: 0.0,
+                zone: Rect::NOTHING,
             }
         }
 
-        fn image(&mut self, evenements: Vec<eframe::egui::Event>) {
+        fn image(&mut self, evenements: Vec<eframe::egui::Event>) -> Option<ActionVisionneuse> {
+            self.image_avec(evenements, Modifiers::NONE)
+        }
+
+        fn image_avec(
+            &mut self,
+            evenements: Vec<eframe::egui::Event>,
+            modifiers: Modifiers,
+        ) -> Option<ActionVisionneuse> {
             self.temps += 0.05;
             let telechargeur = telechargeur(&self.contexte);
+            let mut evenements = evenements;
+            evenements.insert(0, eframe::egui::Event::ModifiersChanged(modifiers));
             let entree = RawInput {
                 events: evenements,
                 time: Some(self.temps),
                 screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 600.0))),
                 ..RawInput::default()
             };
-            let (photo, hauteur) = (&mut self.photo, &mut self.hauteur);
+            let (photo, hauteur, mouvement) =
+                (&mut self.photo, &mut self.hauteur, &mut self.mouvement);
+            let mut action = None;
+            let mut zone = Rect::NOTHING;
             let mut sortie = self.contexte.run_ui(entree, |ui| {
                 CentralPanel::default().show(ui, |ui| {
-                    afficher(ui, photo, &telechargeur, hauteur);
+                    // La photo occupe le bas du panneau, moins le bandeau d'informations.
+                    let place = ui.max_rect();
+                    zone = Rect::from_min_max(
+                        place.min,
+                        pos2(place.right(), place.bottom() - HAUTEUR_BANDEAU),
+                    );
+                    action = afficher(
+                        ui,
+                        photo,
+                        &telechargeur,
+                        hauteur,
+                        mouvement,
+                        Dosage::default(),
+                        false,
+                    );
                 });
             });
+            self.zone = zone;
             sortie.textures_delta.clear();
+            action
+        }
+
+        /// Centre à l'écran du bouton d'une commande (la zone exacte de la photo est celle de la dernière image).
+        fn centre_commande(&self, ordre: Ordre) -> Pos2 {
+            commandes_photo::centre_du_bouton(self.zone, ordre).expect("commandes visibles")
         }
     }
 
@@ -682,6 +1041,80 @@ mod tests {
     }
 
     #[test]
+    fn le_glisser_compte_tout_le_chemin_depuis_l_appui() {
+        // Les premiers petits pas sont sous le seuil à partir duquel egui reconnaît un glisser.
+        let lacet_apres = |positions: &[f32]| {
+            let mut banc = Banc::nouveau();
+            banc.image(Vec::new());
+            banc.image(pointeur(pos2(400.0, 300.0), Some(true)));
+            for x in positions {
+                banc.image(pointeur(pos2(*x, 300.0), None));
+            }
+            banc.photo.vue.lacet
+        };
+        let petits_pas = lacet_apres(&[396.0, 392.0, 388.0]);
+        let d_un_coup = lacet_apres(&[388.0]);
+        assert!(d_un_coup > 0.01, "la vue a tourné");
+        assert!(
+            (petits_pas - d_un_coup).abs() < 1e-5,
+            "{petits_pas} au lieu de {d_un_coup}"
+        );
+    }
+
+    #[test]
+    fn un_glisser_vif_continue_sur_son_elan_sauf_pendant_une_mesure() {
+        for mesure in [false, true] {
+            let mut banc = Banc::nouveau();
+            banc.hauteur.mesures.definir_active(mesure);
+            banc.image(Vec::new());
+            banc.image(pointeur(pos2(500.0, 300.0), Some(true)));
+            for x in [460.0, 420.0, 380.0] {
+                banc.image(pointeur(pos2(x, 300.0), None));
+            }
+            banc.image(pointeur(pos2(340.0, 300.0), Some(false)));
+            let au_lacher = banc.photo.vue.lacet;
+            for _ in 0..5 {
+                banc.image(Vec::new());
+            }
+            let suite = banc.photo.vue.lacet - au_lacher;
+            assert_eq!(suite > 0.01, !mesure, "mesure : {mesure}, suite : {suite}");
+        }
+    }
+
+    #[test]
+    fn la_molette_zoome_sans_tourner_la_vue_ou_que_soit_le_pointeur() {
+        for (avant_arriere, pointeur) in [(120.0, pos2(700.0, 150.0)), (-120.0, pos2(60.0, 420.0))]
+        {
+            let mut banc = Banc::nouveau();
+            banc.hauteur.mesures.definir_active(false);
+            banc.image(Vec::new());
+            let depart = banc.photo.vue;
+            let mut evenements = pointeur_seul(pointeur);
+            evenements.push(eframe::egui::Event::MouseWheel {
+                unit: eframe::egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, avant_arriere),
+                phase: eframe::egui::TouchPhase::Move,
+                source: eframe::egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            });
+            banc.image(evenements);
+            for _ in 0..20 {
+                banc.image(pointeur_seul(pointeur));
+            }
+            let vue = banc.photo.vue;
+            assert_ne!(
+                vue.champ_vertical, depart.champ_vertical,
+                "le champ a changé"
+            );
+            assert_eq!((vue.lacet, vue.tangage), (depart.lacet, depart.tangage));
+        }
+    }
+
+    fn pointeur_seul(p: Pos2) -> Vec<eframe::egui::Event> {
+        pointeur(p, None)
+    }
+
+    #[test]
     fn sans_mesure_active_un_clic_ne_vise_pas() {
         let mut banc = Banc::nouveau();
         banc.hauteur.mesures.definir_active(false);
@@ -710,5 +1143,183 @@ mod tests {
             banc.hauteur.mesures.courante().unwrap().saisie.visees.len(),
             1
         );
+    }
+
+    fn touche_relachee(key: Key) -> Vec<eframe::egui::Event> {
+        vec![eframe::egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]
+    }
+
+    #[test]
+    fn la_fleche_gauche_tenue_tourne_la_vue_sans_changer_de_photo() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        let avant = banc.photo.vue.lacet;
+        assert!(banc.image(touche(Key::ArrowLeft).events).is_none());
+        for _ in 0..10 {
+            assert!(banc.image(Vec::new()).is_none());
+        }
+        assert!(
+            banc.photo.vue.lacet < avant - 0.1,
+            "la vue tourne vers la gauche"
+        );
+        banc.image(touche_relachee(Key::ArrowLeft));
+        for _ in 0..40 {
+            banc.image(Vec::new());
+        }
+        assert!(!banc.mouvement.en_cours(), "la rotation s'éteint");
+    }
+
+    #[test]
+    fn maj_fleche_gauche_fait_un_quart_de_tour_et_maj_bas_un_demi_tour() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        let depart = banc.photo.vue.lacet;
+        banc.image_avec(touche_avec_maj(Key::ArrowLeft), Modifiers::SHIFT);
+        assert!(banc.mouvement.en_cours());
+        banc.image(touche_relachee(Key::ArrowLeft));
+        for _ in 0..40 {
+            banc.image(Vec::new());
+        }
+        let ecart = normaliser_angle(banc.photo.vue.lacet - depart);
+        assert!((ecart + FRAC_PI_2).abs() < 1e-6, "{ecart}");
+        banc.image_avec(touche_avec_maj(Key::ArrowDown), Modifiers::SHIFT);
+        banc.image(touche_relachee(Key::ArrowDown));
+        for _ in 0..40 {
+            banc.image(Vec::new());
+        }
+        let ecart = normaliser_angle(banc.photo.vue.lacet - depart);
+        assert!((ecart.abs() - FRAC_PI_2).abs() < 1e-6, "{ecart}");
+    }
+
+    /// Maj + ← tenues pendant `images` images : le clavier répète la touche à chacune.
+    fn tenir_maj_gauche(banc: &mut Banc, images: usize) {
+        for _ in 0..images {
+            // egui marque lui-même comme répétition un appui sans relâchement.
+            banc.image_avec(touche_avec_maj(Key::ArrowLeft), Modifiers::SHIFT);
+        }
+    }
+
+    #[test]
+    fn maj_fleche_tenue_ne_fait_qu_un_quart_de_tour() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        let depart = banc.photo.vue.lacet;
+        tenir_maj_gauche(&mut banc, 30);
+        let ecart = normaliser_angle(banc.photo.vue.lacet - depart);
+        assert!((ecart + FRAC_PI_2).abs() < 1e-6, "{ecart}");
+    }
+
+    #[test]
+    fn relacher_maj_avant_la_fleche_ne_coupe_pas_le_quart_de_tour() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        let depart = banc.photo.vue.lacet;
+        tenir_maj_gauche(&mut banc, 2);
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        assert!(banc.mouvement.rotation_animee(), "toujours en route");
+        banc.image(touche_relachee(Key::ArrowLeft));
+        for _ in 0..20 {
+            banc.image(Vec::new());
+        }
+        let ecart = normaliser_angle(banc.photo.vue.lacet - depart);
+        assert!((ecart + FRAC_PI_2).abs() < 1e-6, "{ecart}");
+    }
+
+    #[test]
+    fn une_saisie_de_texte_garde_les_fleches_pour_elle() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        let depart = banc.photo.vue.lacet;
+        banc.contexte
+            .memory_mut(|m| m.request_focus(Id::unique("champ_de_texte")));
+        banc.image(touche(Key::ArrowRight).events);
+        assert_eq!(banc.photo.vue.lacet, depart);
+        assert!(!banc.mouvement.en_cours());
+    }
+
+    #[test]
+    fn plus_et_moins_zooment_et_f11_demande_le_plein_ecran() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        let champ = banc.photo.vue.champ_vertical;
+        banc.image(touche(Key::Plus).events);
+        for _ in 0..20 {
+            banc.image(Vec::new());
+        }
+        assert!((banc.photo.vue.champ_vertical * 1.5 / champ - 1.0).abs() < 1e-3);
+        banc.image(touche(Key::Minus).events);
+        for _ in 0..20 {
+            banc.image(Vec::new());
+        }
+        assert!((banc.photo.vue.champ_vertical / champ - 1.0).abs() < 1e-3);
+        let action = banc.image(touche(Key::F11).events);
+        assert!(matches!(action, Some(ActionVisionneuse::PleinEcran)));
+    }
+
+    #[test]
+    fn un_clic_sur_une_commande_ne_pose_pas_de_visee_et_agit() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        let centre = banc.centre_commande(Ordre::ZoomPlus);
+        let champ = banc.photo.vue.champ_vertical;
+        banc.image(pointeur(centre, None));
+        banc.image(pointeur(centre, Some(true)));
+        banc.image(pointeur(centre, Some(false)));
+        assert!(banc.hauteur.mesures.courante().is_none(), "aucune visée");
+        for _ in 0..20 {
+            banc.image(Vec::new());
+        }
+        assert!(banc.photo.vue.champ_vertical < champ, "le zoom a agi");
+    }
+
+    #[test]
+    fn un_clic_sur_le_plein_ecran_le_demande_sans_viser() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        let centre = banc.centre_commande(Ordre::PleinEcran);
+        banc.image(pointeur(centre, None));
+        banc.image(pointeur(centre, Some(true)));
+        let action = banc.image(pointeur(centre, Some(false)));
+        assert!(matches!(action, Some(ActionVisionneuse::PleinEcran)));
+        assert!(banc.hauteur.mesures.courante().is_none());
+    }
+
+    #[test]
+    fn un_glisser_parti_d_une_commande_ne_tourne_pas_la_photo() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        let centre = banc.centre_commande(Ordre::ZoomMoins);
+        let lacet = banc.photo.vue.lacet;
+        banc.image(pointeur(centre, None));
+        banc.image(pointeur(centre, Some(true)));
+        banc.image(pointeur(centre - vec2(40.0, 0.0), None));
+        banc.image(pointeur(centre - vec2(80.0, 0.0), None));
+        banc.image(pointeur(centre - vec2(80.0, 0.0), Some(false)));
+        assert_eq!(banc.photo.vue.lacet, lacet);
+        assert!(banc.hauteur.mesures.courante().is_none());
+    }
+
+    #[test]
+    fn un_clic_sur_une_commande_grisee_ne_vise_pas_non_plus() {
+        let mut banc = Banc::nouveau();
+        banc.photo.fiche.cap = None;
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        let centre = banc.centre_commande(Ordre::Nord);
+        banc.image(pointeur(centre, None));
+        banc.image(pointeur(centre, Some(true)));
+        banc.image(pointeur(centre, Some(false)));
+        assert!(banc.hauteur.mesures.courante().is_none());
+        assert!(!banc.mouvement.en_cours());
     }
 }

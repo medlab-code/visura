@@ -9,11 +9,13 @@
 mod a_propos;
 mod accueil;
 mod carte;
+mod commandes_photo;
 mod dessin_hauteur;
 mod filaire;
 mod lectures;
 mod loupe;
 mod mesure_hauteur;
+mod mouvement;
 mod panneau_hauteur;
 mod photo;
 mod preparation;
@@ -30,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{
     Area, Button, CentralPanel, Color32, Context, Frame, Id, Label, Order, Panel, RichText, Ui,
-    Vec2,
+    Vec2, ViewportCommand,
 };
 use geo::geodesie::LonLat;
 use interface::requeteur::{self, ActionRequeteur, RequeteurGeo};
@@ -41,6 +43,7 @@ use services::{Application, ClientWeb};
 
 use carte::{ActionCarte, Carte, Fond, Marqueur};
 use mesure_hauteur::SessionHauteur;
+use mouvement::{Dosage, Mouvement};
 use photo::PhotoOuverte;
 use rendu_photo::RenduPhoto;
 use telechargement::Telechargeur;
@@ -69,6 +72,10 @@ struct Visura {
     photo: Option<PhotoOuverte>,
     /// Mesures de hauteur et leurs lectures.
     hauteur: SessionHauteur,
+    /// Mouvement de la vue (élan, rotation animée, zoom), gardé d'une photo à l'autre.
+    mouvement: Mouvement,
+    /// La photo occupe toute la fenêtre : ni carte, ni barre flottante.
+    plein_ecran: bool,
     /// Numéro de la dernière photo ouverte : sépare les téléchargements d'une photo de ceux de la précédente.
     generation: u64,
     /// Plus grande dimension de texture de la carte graphique.
@@ -113,6 +120,8 @@ impl Visura {
             requeteur: RequeteurGeo::new(Arc::clone(&client)),
             photo: None,
             hauteur: SessionHauteur::default(),
+            mouvement: Mouvement::default(),
+            plein_ecran: false,
             generation: 0,
             limite_texture,
             recherche: None,
@@ -197,10 +206,15 @@ impl Visura {
         }
         self.generation += 1;
         let regard = self.photo.as_ref().map(PhotoOuverte::regard);
+        let ancien_lacet = self.photo.as_ref().map(|photo| photo.vue.lacet);
         self.carte.garder_visible(fiche.position);
-        self.photo = Some(
-            PhotoOuverte::ouvrir(fiche, self.generation, self.limite_texture, regard).avec_sd(sd),
-        );
+        let photo =
+            PhotoOuverte::ouvrir(fiche, self.generation, self.limite_texture, regard).avec_sd(sd);
+        if let Some(ancien_lacet) = ancien_lacet {
+            self.mouvement
+                .changer_de_photo(photo.vue.lacet - ancien_lacet);
+        }
+        self.photo = Some(photo);
         self.message = None;
     }
 
@@ -344,7 +358,15 @@ impl Visura {
             theme::alerte(ui, theme::COULEUR_DANGER, message);
         }
         match &mut self.photo {
-            Some(photo) => visionneuse::afficher(ui, photo, &self.telechargeur, &mut self.hauteur),
+            Some(photo) => visionneuse::afficher(
+                ui,
+                photo,
+                &self.telechargeur,
+                &mut self.hauteur,
+                &mut self.mouvement,
+                Dosage::default(),
+                self.plein_ecran,
+            ),
             None => {
                 ui.horizontal(|ui| visionneuse::bouton_hauteur(ui, false, &mut self.hauteur));
                 ui.centered_and_justified(|ui| {
@@ -378,28 +400,36 @@ impl eframe::App for Visura {
             .hauteur
             .mesures
             .dessins_carte(self.hauteur.preparations.calage());
-        Panel::left("carte")
-            .resizable(true)
-            .default_size(largeur_carte)
-            .min_size(LARGEUR_MIN_CARTE)
-            .frame(Frame::NONE)
-            .show(ui, |ui| {
-                action_carte =
-                    self.carte
-                        .afficher(ui, self.fond, &self.territoire, marqueur, &dessins);
-            });
+        // En plein écran, la carte n'est pas dessinée ; elle retrouve sa largeur en sortant.
+        if !self.plein_ecran {
+            Panel::left("carte")
+                .resizable(true)
+                .default_size(largeur_carte)
+                .min_size(LARGEUR_MIN_CARTE)
+                .frame(Frame::NONE)
+                .show(ui, |ui| {
+                    action_carte =
+                        self.carte
+                            .afficher(ui, self.fond, &self.territoire, marqueur, &dessins);
+                });
+        }
 
         let mut action_photo = None;
         CentralPanel::default().show(ui, |ui| {
             action_photo = self.panneau_photo(ui);
         });
 
-        let zone_carte = self
-            .carte
-            .derniere_zone()
-            .unwrap_or_else(|| contexte.content_rect());
-        let barre = self.barre_flottante(ui, zone_carte);
-        for action in self.requeteur.afficher(&contexte, zone_carte, barre) {
+        let actions_requeteur = if self.plein_ecran {
+            Vec::new()
+        } else {
+            let zone_carte = self
+                .carte
+                .derniere_zone()
+                .unwrap_or_else(|| contexte.content_rect());
+            let barre = self.barre_flottante(ui, zone_carte);
+            self.requeteur.afficher(&contexte, zone_carte, barre)
+        };
+        for action in actions_requeteur {
             match action {
                 ActionRequeteur::Centrer {
                     position,
@@ -425,8 +455,13 @@ impl eframe::App for Visura {
         if let Some(ActionCarte::Cliquer { position, rayon_m }) = action_carte {
             self.chercher_photo(&contexte, position, rayon_m);
         }
-        if let Some(ActionVisionneuse::Aller(id)) = action_photo {
-            self.ouvrir_par_id(&contexte, &id);
+        match action_photo {
+            Some(ActionVisionneuse::Aller(id)) => self.ouvrir_par_id(&contexte, &id),
+            Some(ActionVisionneuse::PleinEcran) => {
+                self.plein_ecran = !self.plein_ecran;
+                contexte.send_viewport_cmd(ViewportCommand::Fullscreen(self.plein_ecran));
+            }
+            None => {}
         }
         self.preparer_voisines(&contexte);
         a_propos::fenetre(&contexte, &mut self.a_propos);

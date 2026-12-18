@@ -136,33 +136,6 @@ impl Vue {
         }
     }
 
-    /// Vue de même champ, orientée pour que la position `(x, y)` de l'écran montre `direction` (lacet, tangage).
-    /// Le tangage est ramené dans ±90° : au-delà, la direction ne peut plus être tenue exactement.
-    pub fn orienter_pour(&self, direction: (f64, f64), x: f64, y: f64, rapport: f64) -> Self {
-        // Rayon de la position dans le repère de la caméra (avant = z), non normalisé.
-        let demi = self.demi_hauteur();
-        let (cx, cy, cz) = (x * rapport * demi, y * demi, 1.0_f64);
-        let norme = (cx * cx + cy * cy + cz * cz).sqrt();
-        let monde = vecteur(direction.0, direction.1);
-        // Hauteur du rayon dans le monde : cz·sin(tangage) + cy·cos(tangage) = a·sin(tangage + phi).
-        let a = cy.hypot(cz);
-        let phi = cy.atan2(cz);
-        let tangage = (monde[1] * norme / a).clamp(-1.0, 1.0).asin() - phi;
-        // Dans le plan horizontal, le rayon est à `atan2(cx, avant)` à droite du lacet de la vue.
-        let avant = cz * tangage.cos() - cy * tangage.sin();
-        Self {
-            lacet: normaliser_angle(direction.0 - cx.atan2(avant)),
-            tangage: tangage.clamp(-FRAC_PI_2, FRAC_PI_2),
-            champ_vertical: self.champ_vertical,
-        }
-    }
-
-    /// Vue zoomée qui garde sous la position `(x, y)` de l'écran la direction qui s'y trouvait (zoom vers le curseur).
-    pub fn zoomer_vers(&self, facteur: f64, x: f64, y: f64, rapport: f64) -> Self {
-        let direction = self.direction(x, y, rapport);
-        self.zoomer(facteur).orienter_pour(direction, x, y, rapport)
-    }
-
     /// Vue centrée qui montre en entier une photo plane de `champ_horizontal` (radians) et de `rapport_image`
     /// (largeur/hauteur), sur un écran de `rapport_ecran`.
     pub fn cadrer_plan(champ_horizontal: f64, rapport_image: f64, rapport_ecran: f64) -> Self {
@@ -364,26 +337,6 @@ mod tests {
         assert!(proches(v.zoomer(2.0).champ_vertical, deg(30.0)));
         assert!(proches(v.zoomer(100.0).champ_vertical, CHAMP_MIN));
         assert!(proches(v.zoomer(0.01).champ_vertical, CHAMP_MAX));
-    }
-
-    #[test]
-    fn zoom_vers_le_curseur_garde_la_direction_sous_le_curseur() {
-        for v in [
-            vue(10.0, 0.0, 70.0),
-            vue(-120.0, 35.0, 90.0),
-            vue(0.0, -50.0, 45.0),
-        ] {
-            for (x, y) in [(0.6, -0.4), (-0.9, 0.8), (0.0, 0.0)] {
-                let avant = v.direction(x, y, RAPPORT);
-                let zoome = v.zoomer_vers(1.8, x, y, RAPPORT);
-                assert!(zoome.champ_vertical < v.champ_vertical);
-                let apres = zoome.direction(x, y, RAPPORT);
-                assert!(
-                    proches(avant.0, apres.0) && proches(avant.1, apres.1),
-                    "{v:?} ({x}, {y}) : {avant:?} contre {apres:?}"
-                );
-            }
-        }
     }
 
     #[test]

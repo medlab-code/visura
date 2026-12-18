@@ -66,6 +66,19 @@ fichiers d'interface.
 
 Chaque étape donne une application utilisable ou un résultat vérifiable.
 
+Priorités fixées par l'auteur (17/12/2026) ; elles passent avant l'ordre des étapes 3 à 7 ci-dessous :
+
+1. visionneuse : mêmes fonctions que le site et meilleure navigation, inspirée de Google Street View. Lot A : se
+   déplacer, d'abord le dosage des mouvements (regarder sur les côtés et derrière), jugé fondamental par l'auteur, puis
+   les flèches au sol, le clic sur la route et le fondu entre photos ; lot B : lecteur de séquence et autres dates ;
+   lot C : luminosité et contraste, encart du lieu, refaire et tout effacer, captures ;
+2. interface plus proche du site : mini-carte et, dessous, une boîte pour les réglages et les informations (proposé :
+   y joindre une sauvegarde automatique simple des mesures, perdues aujourd'hui à la fermeture) ;
+3. vue du dessus ;
+4. mesure en largeur (sur le site, elle attend le calage de la vue du dessus) ;
+5. import et export SIG ;
+6. le reste.
+
 ### 0. Socle — fait (17/12/2026)
 
 Créer le dépôt, y extraire de Trajecta `geo`, `services` et `interface`, puis brancher Trajecta dessus.
