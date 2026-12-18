@@ -125,8 +125,8 @@ struct Visura {
     limite_texture: u32,
     /// Photo cherchée par un clic sur la carte.
     recherche: Option<Tache<Result<Option<Photo>, String>>>,
-    /// Photo voisine demandée par son identifiant.
-    ouverture: Option<ChargementPhoto>,
+    /// Photo voisine demandée par son identifiant (identifiant, chargement).
+    ouverture: Option<(String, ChargementPhoto)>,
     /// Photos précédente et suivante, préparées à l'avance.
     voisines: Voisines,
     /// Sens de la marche : celui de la dernière ouverture de la photo suivante ou précédente.
@@ -216,6 +216,14 @@ impl Visura {
 
     /// Ouvre la photo `id`, tout de suite si elle a été préparée.
     fn ouvrir_par_id(&mut self, contexte: &Context, id: &str) {
+        // Un nouvel appui pendant le chargement de cette même photo ne le relance pas.
+        if self
+            .ouverture
+            .as_ref()
+            .is_some_and(|(en_cours, _)| en_cours == id)
+        {
+            return;
+        }
         self.recherche = None;
         self.ouverture = None;
         self.message = None;
@@ -229,10 +237,13 @@ impl Visura {
         }
         match voisine {
             Some(Voisine::Prete(photo)) => self.ouvrir_photo(*photo),
-            Some(Voisine::EnCours(chargement)) => self.ouverture = Some(chargement),
+            Some(Voisine::EnCours(chargement)) => {
+                self.ouverture = Some((id.to_owned(), chargement))
+            }
             None => {
                 let connue = self.fiches_connues.trouver(id);
-                self.ouverture = Some(voisines::charger(contexte, &self.client, id, connue));
+                let chargement = voisines::charger(contexte, &self.client, id, connue);
+                self.ouverture = Some((id.to_owned(), chargement));
             }
         }
     }
@@ -252,6 +263,10 @@ impl Visura {
 
     /// Prépare les photos voisines, et celle à deux pas dans le sens de la marche, une fois la photo courante affichée.
     fn preparer_voisines(&mut self, contexte: &Context) {
+        // Pendant une ouverture, la photo affichée va être remplacée : préparer ses voisines relancerait celle qu'on ouvre.
+        if self.ouverture.is_some() {
+            return;
+        }
         let Some(courante) = self
             .photo
             .as_ref()
@@ -366,7 +381,7 @@ impl Visura {
                 Err(erreur) => self.message = Some(erreur),
             }
         }
-        if let Some(tache) = &mut self.ouverture
+        if let Some((_, tache)) = &mut self.ouverture
             && let Some(resultat) = tache.relever()
         {
             self.ouverture = None;
