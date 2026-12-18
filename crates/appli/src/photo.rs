@@ -7,7 +7,8 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use coeur::vue::{Vue, normaliser_angle};
-use services::panoramax::{Photo, Projection};
+use geo::geodesie::LonLat;
+use services::panoramax::{Photo, Projection, Voisine};
 
 use crate::rendu_photo::{
     COUCHES_MAX, Envoi, FileEnvois, Grille, Image, Parametres, ProjectionImage,
@@ -36,8 +37,56 @@ pub struct Regard {
     pub champ_vertical: f64,
 }
 
+/// Photo d'une autre séquence, proche de la photo ouverte.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PhotoProche {
+    pub id: String,
+    pub position: LonLat,
+    pub date: Option<String>,
+}
+
+/// Photos proches de la photo ouverte, rangées selon leur séquence ; vides tant que la recherche n'a pas répondu.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Alentours {
+    /// Photos de la même séquence, sans la photo ouverte.
+    pub meme_sequence: Vec<Voisine>,
+    pub autres_sequences: Vec<PhotoProche>,
+}
+
+impl Alentours {
+    /// Range les photos trouvées autour de `fiche` : `de_la_sequence` vient de la recherche dans sa séquence, `toutes`
+    /// de la recherche toutes séquences. La même séquence réunit les photos de la séquence des deux listes, sans doublon
+    /// ni `fiche` elle-même ; les autres séquences viennent de `toutes`.
+    pub fn trier(fiche: &Photo, de_la_sequence: Vec<Photo>, toutes: Vec<Photo>) -> Self {
+        let mut alentours = Self::default();
+        let mut deja_vues = HashSet::from([fiche.id.clone()]);
+        let meme_sequence = |photo: &Photo| photo.sequence == fiche.sequence;
+        let candidates = de_la_sequence
+            .into_iter()
+            .chain(toutes.iter().filter(|p| meme_sequence(p)).cloned());
+        for photo in candidates {
+            if deja_vues.insert(photo.id.clone()) {
+                alentours.meme_sequence.push(Voisine {
+                    id: photo.id,
+                    position: photo.position,
+                });
+            }
+        }
+        for photo in toutes.into_iter().filter(|p| !meme_sequence(p)) {
+            alentours.autres_sequences.push(PhotoProche {
+                id: photo.id,
+                position: photo.position,
+                date: photo.date,
+            });
+        }
+        alentours
+    }
+}
+
 pub struct PhotoOuverte {
     pub fiche: Photo,
+    /// Photos proches, pour la navigation au sol.
+    pub alentours: Alentours,
     pub vue: Vue,
     generation: u64,
     envois: FileEnvois,
@@ -91,6 +140,7 @@ impl PhotoOuverte {
         };
         Self {
             fiche,
+            alentours: Alentours::default(),
             vue,
             generation,
             envois: Arc::new(Mutex::new(envois)),
@@ -106,6 +156,11 @@ impl PhotoOuverte {
             echecs: HashSet::new(),
             erreur: None,
         }
+    }
+
+    /// Numéro de cette ouverture.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn envois(&self) -> FileEnvois {
@@ -814,5 +869,27 @@ mod tests {
             envois_en_attente(&photo)[0],
             Envoi::NouvellePhoto { grille: None, .. }
         ));
+    }
+
+    #[test]
+    fn les_alentours_separent_la_sequence_des_autres_sans_la_photo_ouverte() {
+        let fiche_de = |id: &str, sequence: &str| Photo {
+            id: id.to_owned(),
+            sequence: Some(sequence.to_owned()),
+            ..essais::fiche(Projection::Equirectangulaire, None)
+        };
+        let ouverte = fiche_de("1", "a");
+        let de_la_sequence = vec![fiche_de("1", "a"), fiche_de("2", "a"), fiche_de("4", "a")];
+        // « 2 » est dans les deux listes : comptée une fois.
+        let toutes = vec![fiche_de("1", "a"), fiche_de("2", "a"), fiche_de("3", "b")];
+        let alentours = Alentours::trier(&ouverte, de_la_sequence, toutes);
+        let ids = |liste: &[Voisine]| liste.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&alentours.meme_sequence), ["2", "4"]);
+        let autres: Vec<&str> = alentours
+            .autres_sequences
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(autres, ["3"]);
     }
 }

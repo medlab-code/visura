@@ -3,6 +3,7 @@
 
 //! Calculs de Visura, sans entrées-sorties.
 
+pub mod au_sol;
 pub mod calage;
 pub mod decodage;
 pub mod geoide;

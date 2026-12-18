@@ -16,6 +16,7 @@ mod lectures;
 mod loupe;
 mod mesure_hauteur;
 mod mouvement;
+mod navigation_sol;
 mod panneau_hauteur;
 mod photo;
 mod preparation;
@@ -38,13 +39,13 @@ use geo::geodesie::LonLat;
 use interface::requeteur::{self, ActionRequeteur, RequeteurGeo};
 use interface::tache::Tache;
 use interface::theme;
-use services::panoramax::{Photo, photo_la_plus_proche};
+use services::panoramax::{Photo, photo_la_plus_proche, photos_autour};
 use services::{Application, ClientWeb};
 
 use carte::{ActionCarte, Carte, Fond, Marqueur};
 use mesure_hauteur::SessionHauteur;
 use mouvement::{Dosage, Mouvement};
-use photo::PhotoOuverte;
+use photo::{Alentours, PhotoOuverte};
 use rendu_photo::RenduPhoto;
 use telechargement::Telechargeur;
 use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
@@ -60,7 +61,19 @@ const APPLICATION: Application = Application {
 /// Part de la largeur de la fenêtre donnée à la carte à l'ouverture.
 const PART_CARTE: f32 = 0.4;
 const LARGEUR_MIN_CARTE: f32 = 280.0;
+/// Demi-côté du carré où l'on cherche les photos alentour, en mètres (valeur de départ, à ajuster à l'essai).
+const RAYON_ALENTOURS_M: f64 = 25.0;
+/// Nombre maximal de photos alentour demandées (valeur de départ, à ajuster à l'essai).
+const LIMITE_ALENTOURS: usize = 200;
+/// Demi-côté du carré où l'on cherche les photos de la séquence ouverte, en mètres (valeur de départ, à ajuster à
+/// l'essai).
+const RAYON_SEQUENCE_M: f64 = 80.0;
+/// Nombre maximal de photos de la séquence demandées (valeur de départ, à ajuster à l'essai).
+const LIMITE_SEQUENCE: usize = 100;
 const DUREE_MESSAGE_CACHE: Duration = Duration::from_secs(4);
+
+/// Photos trouvées autour d'une photo, avec le numéro d'ouverture de cette photo.
+type RechercheAlentours = Tache<(u64, Alentours)>;
 
 struct Visura {
     client: Arc<ClientWeb>,
@@ -86,6 +99,10 @@ struct Visura {
     ouverture: Option<ChargementPhoto>,
     /// Photos précédente et suivante, préparées à l'avance.
     voisines: Voisines,
+    /// Photos alentour de la photo ouverte (numéro d'ouverture, résultat), pour la navigation au sol.
+    recherche_alentours: Option<RechercheAlentours>,
+    /// Numéro de la dernière ouverture dont les alentours ont été cherchés : une recherche par photo ouverte.
+    alentours_cherches: u64,
     /// Dernier refus ou dernière erreur, affiché au-dessus de la photo.
     message: Option<String>,
     /// Écran d'accueil affiché tant que l'utilisateur n'a pas cliqué sur « J'ai compris ».
@@ -127,6 +144,8 @@ impl Visura {
             recherche: None,
             ouverture: None,
             voisines: Voisines::default(),
+            recherche_alentours: None,
+            alentours_cherches: 0,
             message: None,
             accueil_ouvert: true,
             a_propos: false,
@@ -168,6 +187,66 @@ impl Visura {
                 .collect();
             self.voisines
                 .preparer(&ids, |id| voisines::charger(contexte, &self.client, id));
+        }
+    }
+
+    /// Cherche une fois, quand la photo ouverte est affichée, les photos proches (même séquence ou non).
+    fn chercher_alentours(&mut self, contexte: &Context) {
+        let Some(photo) = self.photo.as_ref().filter(|photo| {
+            !photo.en_chargement() && photo.generation() != self.alentours_cherches
+        }) else {
+            return;
+        };
+        let (generation, fiche) = (photo.generation(), photo.fiche.clone());
+        self.alentours_cherches = generation;
+        let client = Arc::clone(&self.client);
+        // Une nouvelle recherche remplace la précédente, dont le résultat est alors ignoré.
+        self.recherche_alentours = Some(Tache::lancer(contexte, move || {
+            // Chaque recherche peut échouer sans gêner l'autre : une erreur donne une liste vide.
+            let de_la_sequence = fiche.sequence.as_deref().and_then(|sequence| {
+                photos_autour(
+                    &client,
+                    fiche.position,
+                    RAYON_SEQUENCE_M,
+                    Some(sequence),
+                    LIMITE_SEQUENCE,
+                )
+                .ok()
+            });
+            let toutes = photos_autour(
+                &client,
+                fiche.position,
+                RAYON_ALENTOURS_M,
+                None,
+                LIMITE_ALENTOURS,
+            )
+            .ok();
+            (
+                generation,
+                Alentours::trier(
+                    &fiche,
+                    de_la_sequence.unwrap_or_default(),
+                    toutes.unwrap_or_default(),
+                ),
+            )
+        }));
+    }
+
+    /// Garde les photos alentour trouvées, si la photo ouverte est toujours celle pour laquelle on les cherchait ; si
+    /// les deux recherches ont échoué, elles sont vides et la navigation se limite à la photo précédente et à la
+    /// suivante.
+    fn relever_alentours(&mut self) {
+        let Some(tache) = &mut self.recherche_alentours else {
+            return;
+        };
+        let Some((generation, alentours)) = tache.relever() else {
+            return;
+        };
+        self.recherche_alentours = None;
+        if let Some(photo) = &mut self.photo
+            && photo.generation() == generation
+        {
+            photo.alentours = alentours;
         }
     }
 
@@ -386,6 +465,7 @@ impl eframe::App for Visura {
         let contexte = ui.ctx().clone();
         self.territoire.avancer(&contexte);
         self.relever_photos();
+        self.relever_alentours();
         self.relever_vidage_cache(&contexte);
         self.hauteur.avancer(
             &contexte,
@@ -464,6 +544,7 @@ impl eframe::App for Visura {
             None => {}
         }
         self.preparer_voisines(&contexte);
+        self.chercher_alentours(&contexte);
         a_propos::fenetre(&contexte, &mut self.a_propos);
         accueil::afficher(&contexte, &mut self.accueil_ouvert);
     }

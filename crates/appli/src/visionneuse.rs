@@ -1,16 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Visionneuse de photo : gestes, commandes sur la photo, flèches vers les photos voisines, touches, bandeau
-//! d'informations.
+//! Visionneuse de photo : gestes, commandes sur la photo, navigation au sol, touches, bandeau d'informations.
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use coeur::hauteur::Direction;
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{
-    Align2, Button, Color32, CursorIcon, Event, FontId, Id, Key, Modifiers, Pos2, Rect, Sense,
-    Shape, Stroke, Ui, vec2,
+    Align2, Button, Color32, CursorIcon, Event, FontId, Key, Modifiers, Rect, Sense, Ui, vec2,
 };
 use eframe::egui_wgpu::Callback;
 use interface::theme;
@@ -21,6 +19,7 @@ use crate::dessin_hauteur::{self, Cadre};
 use crate::loupe::Loupe;
 use crate::mesure_hauteur::SessionHauteur;
 use crate::mouvement::{Dosage, FACTEUR_ZOOM_APPUI, Mouvement};
+use crate::navigation_sol::{self, Projection};
 use crate::panneau_hauteur;
 use crate::photo::{PhotoOuverte, lacet_vers};
 use crate::rendu_photo::{Cible, RappelPhoto};
@@ -28,14 +27,8 @@ use crate::telechargement::Telechargeur;
 
 /// Hauteur réservée au bandeau d'informations sous l'image.
 const HAUTEUR_BANDEAU: f32 = 56.0;
-/// Les flèches vers les photos voisines sont posées un peu sous l'horizon (comme au sol).
-const TANGAGE_FLECHES: f64 = -0.17;
-/// Demi-côté de la zone cliquable d'une flèche, en points.
-const DEMI_COTE_FLECHE: f32 = 24.0;
 /// Zoom par point de molette (facteur = exp(point × ce coefficient)).
 const ZOOM_PAR_POINT: f32 = 0.0025;
-/// Marge hors de l'écran où une flèche reste dessinée (position normalisée).
-const MARGE_FLECHE: f64 = 1.05;
 
 /// Ce que l'utilisateur demande à l'application.
 pub enum ActionVisionneuse {
@@ -75,6 +68,8 @@ pub fn afficher(
         (ui.available_height() - HAUTEUR_BANDEAU).max(80.0),
     );
     let (zone, reponse) = ui.allocate_exact_size(taille, Sense::click_and_drag());
+    #[cfg(test)]
+    tests::noter_la_zone(ui, zone);
     let rapport = f64::from(zone.width() / zone.height());
     photo.avancer(telechargeur, rapport);
     let (cadre, trace) = cadre_et_trace(photo, zone, rapport, hauteur);
@@ -108,8 +103,14 @@ pub fn afficher(
     if let Some(cadre) = cadre {
         dessiner_mesures(ui, photo, &cadre, trace.as_ref(), hauteur);
     }
-    if !hauteur.mesures.active() {
-        action = action.or(fleches_voisines(ui, photo, zone, rapport));
+    if !hauteur.mesures.active() && affichable(photo) {
+        let projection = Projection {
+            vue: photo.vue,
+            zone,
+            rapport,
+        };
+        let a_ouvrir = navigation_sol::afficher(ui, photo, &projection, &reponse, sur_commandes);
+        action = action.or(a_ouvrir.map(ActionVisionneuse::Aller));
     }
     action = action.or(commandes(ui, photo, zone, &mut navigation));
     action = action.or(touches(ui, photo, hauteur, &mut navigation));
@@ -414,85 +415,6 @@ fn dessiner_photo(ui: &Ui, photo: &PhotoOuverte, zone: Rect, rapport: f64) {
     peintre.add(Callback::new_paint_callback(zone, rappel));
 }
 
-/// Position à l'écran, en points, d'une position normalisée de la vue.
-fn vers_ecran(zone: Rect, (x, y): (f64, f64)) -> Pos2 {
-    Pos2::new(
-        zone.left() + (x as f32 + 1.0) / 2.0 * zone.width(),
-        zone.top() + (1.0 - y as f32) / 2.0 * zone.height(),
-    )
-}
-
-/// Position à l'écran de la flèche vers `voisine` (dans sa direction réelle, un peu sous l'horizon) ; `None` si cette
-/// direction est hors de la vue ou derrière.
-fn position_fleche(
-    photo: &PhotoOuverte,
-    voisine: &Voisine,
-    zone: Rect,
-    rapport: f64,
-) -> Option<Pos2> {
-    let lacet = lacet_vers(&photo.fiche, voisine.position);
-    let position = photo.vue.position(lacet, TANGAGE_FLECHES, rapport)?;
-    (position.0.abs() <= MARGE_FLECHE && position.1.abs() <= MARGE_FLECHE)
-        .then(|| vers_ecran(zone, position))
-}
-
-/// Flèches posées dans la direction réelle des photos voisines, cliquables.
-fn fleches_voisines(
-    ui: &mut Ui,
-    photo: &PhotoOuverte,
-    zone: Rect,
-    rapport: f64,
-) -> Option<ActionVisionneuse> {
-    if photo.en_chargement() || photo.erreur.is_some() {
-        return None;
-    }
-    let mut action = None;
-    for (indice, voisine, nom) in [
-        (0, photo.fiche.precedente.as_ref(), "Photo précédente"),
-        (1, photo.fiche.suivante.as_ref(), "Photo suivante"),
-    ] {
-        let Some(voisine) = voisine else { continue };
-        let Some(centre) = position_fleche(photo, voisine, zone, rapport) else {
-            continue;
-        };
-        let rect =
-            Rect::from_center_size(centre, vec2(2.0 * DEMI_COTE_FLECHE, 2.0 * DEMI_COTE_FLECHE));
-        let reponse = ui
-            .interact(
-                rect.intersect(zone),
-                Id::unique("fleche_voisine").with(indice),
-                Sense::click(),
-            )
-            .on_hover_text(nom);
-        if reponse.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        dessiner_fleche(ui, centre, reponse.hovered());
-        if reponse.clicked() {
-            action = Some(ActionVisionneuse::Aller(voisine.id.clone()));
-        }
-    }
-    action
-}
-
-/// Chevron blanc bordé de sombre, pointé vers le haut de l'écran.
-fn dessiner_fleche(ui: &Ui, centre: Pos2, survolee: bool) {
-    let echelle = if survolee { 1.2 } else { 1.0 };
-    let points = [
-        vec2(0.0, -14.0),
-        vec2(16.0, 6.0),
-        vec2(0.0, -1.0),
-        vec2(-16.0, 6.0),
-    ]
-    .map(|p| centre + p * echelle);
-    let remplissage = Color32::from_white_alpha(if survolee { 255 } else { 215 });
-    ui.painter().add(Shape::convex_polygon(
-        points.to_vec(),
-        remplissage,
-        Stroke::new(1.5, Color32::from_black_alpha(190)),
-    ));
-}
-
 /// Voisine la plus proche de la direction regardée (`devant`) ou de la direction opposée, à moins de 90° ;
 /// `lacet_regarde` est le lacet de la vue dans la photo.
 fn voisine_dans_la_direction(fiche: &Photo, lacet_regarde: f64, devant: bool) -> Option<&Voisine> {
@@ -695,14 +617,22 @@ fn bandeau(ui: &mut Ui, photo: &PhotoOuverte) {
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::{CentralPanel, Context, Key, RawInput, pos2};
+    use coeur::au_sol::PointSol;
+    use eframe::egui::{CentralPanel, Context, Id, Key, Pos2, RawInput, pos2};
     use geo::geodesie::LonLat;
 
     use super::*;
+    use crate::navigation_sol::marques;
+    use crate::photo::PhotoProche;
     use crate::photo::essais::photo_pour_essai;
 
-    const ZONE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(600.0, 300.0));
-    const RAPPORT: f64 = 2.0;
+    const ZONE_ESSAI: &str = "zone_de_la_photo_pour_essai";
+
+    /// Note la zone de la photo, que seule la visionneuse connaît, pour que les essais y placent leurs clics.
+    pub(super) fn noter_la_zone(ui: &Ui, zone: Rect) {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(Id::NULL.with(ZONE_ESSAI), zone));
+    }
 
     fn voisine_vers(photo: &PhotoOuverte, d_lon: f64, d_lat: f64) -> Voisine {
         Voisine {
@@ -712,59 +642,6 @@ mod tests {
                 lat: photo.fiche.position.lat + d_lat,
             },
         }
-    }
-
-    #[test]
-    fn la_fleche_suit_la_direction_reelle_de_la_voisine() {
-        // Photo orientée plein nord (cap 0), vue vers l'avant.
-        let mut photo = photo_pour_essai(Some(0.0));
-        photo.vue.lacet = 0.0;
-        // Voisine plein nord : au milieu de l'écran, sous l'horizon.
-        let devant = position_fleche(&photo, &voisine_vers(&photo, 0.0, 0.0001), ZONE, RAPPORT)
-            .expect("visible");
-        assert!((devant.x - 300.0).abs() < 1.0, "{devant:?}");
-        assert!(devant.y > 150.0, "sous l'horizon : {devant:?}");
-        // Voisine à l'est : à droite de l'écran. À l'ouest : à gauche.
-        let est = position_fleche(&photo, &voisine_vers(&photo, 0.0001, 0.0001), ZONE, RAPPORT)
-            .expect("visible");
-        let ouest = position_fleche(
-            &photo,
-            &voisine_vers(&photo, -0.0001, 0.0001),
-            ZONE,
-            RAPPORT,
-        )
-        .expect("visible");
-        assert!(est.x > 300.0 && ouest.x < 300.0);
-        assert!((est.x - 300.0 - (300.0 - ouest.x)).abs() < 1.0);
-        // Voisine derrière la photo : hors de la vue.
-        assert!(
-            position_fleche(&photo, &voisine_vers(&photo, 0.0, -0.0001), ZONE, RAPPORT).is_none()
-        );
-    }
-
-    #[test]
-    fn la_fleche_tient_compte_du_cap_de_la_photo_et_de_la_vue() {
-        // Photo orientée à l'est : une voisine à l'est est devant, une voisine au nord-est est à gauche.
-        let mut photo = photo_pour_essai(Some(90.0));
-        let est = position_fleche(&photo, &voisine_vers(&photo, 0.0001, 0.0), ZONE, RAPPORT)
-            .expect("visible");
-        assert!((est.x - 300.0).abs() < 1.0);
-        let nord_est = position_fleche(
-            &photo,
-            &voisine_vers(&photo, 0.00015, 0.0001),
-            ZONE,
-            RAPPORT,
-        )
-        .expect("visible");
-        assert!(
-            nord_est.x < 300.0,
-            "au nord-est, donc à gauche d'une photo tournée vers l'est"
-        );
-        // Vue tournée de 36° vers la gauche : la voisine à l'est est alors à droite.
-        photo.vue.lacet = -std::f64::consts::FRAC_PI_2 * 0.4;
-        let tournee = position_fleche(&photo, &voisine_vers(&photo, 0.0001, 0.0), ZONE, RAPPORT)
-            .expect("visible");
-        assert!(tournee.x > 300.0);
     }
 
     fn telechargeur(contexte: &Context) -> Telechargeur {
@@ -933,6 +810,8 @@ mod tests {
         temps: f64,
         /// Zone de la photo à la dernière image.
         zone: Rect,
+        /// Zone exacte de la photo (sous la barre de navigation), notée par la visionneuse.
+        zone_photo: Rect,
     }
 
     impl Banc {
@@ -946,6 +825,7 @@ mod tests {
                 mouvement: Mouvement::default(),
                 temps: 0.0,
                 zone: Rect::NOTHING,
+                zone_photo: Rect::NOTHING,
             }
         }
 
@@ -992,6 +872,10 @@ mod tests {
                 });
             });
             self.zone = zone;
+            self.zone_photo = self
+                .contexte
+                .data(|d| d.get_temp(Id::NULL.with(ZONE_ESSAI)))
+                .unwrap_or(Rect::NOTHING);
             sortie.textures_delta.clear();
             action
         }
@@ -1122,27 +1006,6 @@ mod tests {
         banc.image(pointeur(pos2(400.0, 300.0), Some(true)));
         banc.image(pointeur(pos2(400.0, 300.0), Some(false)));
         assert!(banc.hauteur.mesures.courante().is_none());
-    }
-
-    #[test]
-    fn les_fleches_dans_l_image_sont_masquees_pendant_la_mesure() {
-        // Pendant la mesure, un clic sur l'emplacement d'une flèche vise au lieu de changer de photo.
-        let mut banc = Banc::nouveau();
-        banc.photo.fiche.suivante = Some(Voisine {
-            id: "apres".to_owned(),
-            position: LonLat {
-                lon: banc.photo.fiche.position.lon,
-                lat: banc.photo.fiche.position.lat + 0.0001,
-            },
-        });
-        banc.image(Vec::new());
-        let zone_y = 300.0;
-        banc.image(pointeur(pos2(400.0, zone_y), Some(true)));
-        banc.image(pointeur(pos2(400.0, zone_y), Some(false)));
-        assert_eq!(
-            banc.hauteur.mesures.courante().unwrap().saisie.visees.len(),
-            1
-        );
     }
 
     fn touche_relachee(key: Key) -> Vec<eframe::egui::Event> {
@@ -1321,5 +1184,154 @@ mod tests {
         banc.image(pointeur(centre, Some(false)));
         assert!(banc.hauteur.mesures.courante().is_none());
         assert!(!banc.mouvement.en_cours());
+    }
+
+    /// Lieu à `distance` mètres de la photo, dans la direction `lacet` (relative à son cap).
+    fn lieu(photo: &PhotoOuverte, lacet: f64, distance: f64) -> LonLat {
+        const METRES_PAR_DEGRE: f64 = 111_320.0;
+        let cap = photo.cap_photo() + lacet;
+        let depart = photo.fiche.position;
+        LonLat {
+            lon: depart.lon
+                + distance * cap.sin() / (METRES_PAR_DEGRE * depart.lat.to_radians().cos()),
+            lat: depart.lat + distance * cap.cos() / METRES_PAR_DEGRE,
+        }
+    }
+
+    fn voisine_au_sol(photo: &PhotoOuverte, id: &str, lacet: f64, distance: f64) -> Voisine {
+        Voisine {
+            id: id.to_owned(),
+            position: lieu(photo, lacet, distance),
+        }
+    }
+
+    /// Banc sans mesure, avec une photo suivante à 5 m devant.
+    fn banc_au_sol() -> Banc {
+        let mut banc = Banc::nouveau();
+        banc.hauteur.mesures.definir_active(false);
+        banc.photo.fiche.suivante = Some(voisine_au_sol(&banc.photo, "apres", 0.0, 5.0));
+        banc.image(Vec::new());
+        banc
+    }
+
+    impl Banc {
+        fn projection(&self) -> Projection {
+            Projection {
+                vue: self.photo.vue,
+                zone: self.zone_photo,
+                rapport: f64::from(self.zone_photo.width() / self.zone_photo.height()),
+            }
+        }
+
+        fn ecran_du_sol(&self, lacet: f64, distance: f64) -> Pos2 {
+            self.projection()
+                .ecran(PointSol { lacet, distance })
+                .expect("devant la caméra")
+        }
+
+        /// Clic simple en `p` ; retourne l'action demandée au relâchement.
+        fn cliquer(&mut self, p: Pos2) -> Option<ActionVisionneuse> {
+            self.image(pointeur(p, None));
+            assert!(self.image(pointeur(p, Some(true))).is_none());
+            self.image(pointeur(p, Some(false)))
+        }
+
+        /// Centre du premier bras du chevron de la photo `id`.
+        fn centre_du_chevron(&self, id: &str) -> Pos2 {
+            let marque = marques(&self.photo, &self.projection())
+                .into_iter()
+                .find(|m| m.id == id)
+                .expect("chevron visible");
+            let somme = [5, 0, 1, 4]
+                .iter()
+                .fold(Pos2::ZERO, |somme, &i| somme + marque.contour[i].to_vec2());
+            somme / 4.0
+        }
+    }
+
+    #[test]
+    fn un_clic_au_sol_devant_ouvre_la_photo_suivante() {
+        let mut banc = banc_au_sol();
+        let sol = banc.ecran_du_sol(0.0, 3.5);
+        let id = identifiant(banc.cliquer(sol));
+        assert_eq!(id.as_deref(), Some("apres"));
+    }
+
+    #[test]
+    fn un_clic_au_dessus_de_l_horizon_n_ouvre_rien() {
+        let mut banc = banc_au_sol();
+        let ciel = banc.zone_photo.center() - vec2(0.0, 60.0);
+        assert!(banc.cliquer(ciel).is_none());
+    }
+
+    #[test]
+    fn un_clic_au_sol_pendant_une_mesure_vise_sans_ouvrir_de_photo() {
+        let mut banc = banc_au_sol();
+        banc.hauteur.mesures.definir_active(true);
+        banc.image(Vec::new());
+        let sol = banc.ecran_du_sol(0.0, 3.5);
+        assert!(banc.cliquer(sol).is_none());
+        let courante = banc.hauteur.mesures.courante().expect("une mesure");
+        assert_eq!(courante.saisie.visees.len(), 1);
+    }
+
+    #[test]
+    fn un_clic_sur_un_embranchement_ouvre_la_photo_de_l_autre_sequence() {
+        let mut banc = banc_au_sol();
+        // Rue qui part à droite, à 15 m devant, à 12 m de l'axe de la route.
+        banc.photo.alentours.autres_sequences = vec![PhotoProche {
+            id: "autre".to_owned(),
+            position: lieu(&banc.photo, 12.0_f64.atan2(15.0), 12.0_f64.hypot(15.0)),
+            date: Some("2024-05-12T10:00:00Z".to_owned()),
+        }];
+        banc.image(Vec::new());
+        let centre = banc.centre_du_chevron("autre");
+        assert_eq!(identifiant(banc.cliquer(centre)).as_deref(), Some("autre"));
+    }
+
+    #[test]
+    fn les_chevrons_sont_masques_pendant_la_mesure() {
+        // Pendant la mesure, un clic sur l'emplacement d'un chevron d'embranchement vise au lieu de changer de photo.
+        let mut banc = banc_au_sol();
+        banc.photo.alentours.autres_sequences = vec![PhotoProche {
+            id: "autre".to_owned(),
+            position: lieu(&banc.photo, 12.0_f64.atan2(15.0), 12.0_f64.hypot(15.0)),
+            date: None,
+        }];
+        banc.hauteur.mesures.definir_active(true);
+        banc.image(Vec::new());
+        let centre = banc.centre_du_chevron("autre");
+        assert!(banc.cliquer(centre).is_none());
+        let courante = banc.hauteur.mesures.courante().expect("une mesure");
+        assert_eq!(courante.saisie.visees.len(), 1);
+    }
+
+    #[test]
+    fn un_clic_au_sol_sous_le_panneau_de_commandes_ne_navigue_pas() {
+        let mut banc = banc_au_sol();
+        let bouton = commandes_photo::centre_du_bouton(banc.zone_photo, Ordre::ZoomPlus)
+            .expect("commandes visibles");
+        // Une photo de la séquence exactement au sol sous le bouton : sans le panneau, le clic l'ouvrirait.
+        let (x, y) = depuis_ecran_pour_essai(&banc, bouton);
+        let (lacet, tangage) = banc.photo.vue.direction(x, y, banc.projection().rapport);
+        let vise =
+            coeur::au_sol::point_vise(lacet, tangage).expect("le sol est visé sous le bouton");
+        banc.photo.alentours.meme_sequence = vec![voisine_au_sol(
+            &banc.photo,
+            "dessous",
+            vise.lacet,
+            vise.distance,
+        )];
+        banc.image(Vec::new());
+        assert!(banc.cliquer(bouton).is_none());
+    }
+
+    /// Position normalisée de la vue d'un point de la zone de la photo.
+    fn depuis_ecran_pour_essai(banc: &Banc, point: Pos2) -> (f64, f64) {
+        let zone = banc.zone_photo;
+        (
+            f64::from((point.x - zone.left()) / zone.width() * 2.0 - 1.0),
+            f64::from(1.0 - (point.y - zone.top()) / zone.height() * 2.0),
+        )
     }
 }
