@@ -21,6 +21,9 @@ use services::cache::dossier_cache;
 use walkers::{Map, MapMemory, Projector, Style, StyledSources, lon_lat};
 
 use crate::APPLICATION;
+use crate::couches_fixes::{
+    CacheCouches, CleCouches, Donnees, Ecran, FormesDecoupees, VueCarte, peindre, trianguler,
+};
 use crate::filaire::Filaire;
 use crate::territoire::{Contour, Territoire};
 
@@ -127,6 +130,10 @@ pub struct Carte {
     vue_ouverture: bool,
     repere_recherche: Option<LonLat>,
     contour_recherche: Option<Vec<Vec<LonLat>>>,
+    /// Change à chaque remplacement du contour de recherche : sert de clé au cache des couches fixes.
+    version_contour_recherche: u64,
+    /// Filaire, masque et contours, déjà triangulés.
+    couches_fixes: CacheCouches,
     derniere_zone: Option<Rect>,
     /// Position à ramener dans la carte si elle en sort.
     a_garder_visible: Option<LonLat>,
@@ -249,23 +256,24 @@ fn anneau_a_l_ecran(projector: &Projector, anneau: &[LonLat]) -> Vec<Pos2> {
     points
 }
 
-/// Trace chaque anneau avec les deux traits donnés (le premier dessous : liseré).
-fn tracer_anneaux(
-    peintre: &Painter,
+/// Formes de chaque anneau avec les deux traits donnés (le premier dessous : liseré).
+fn formes_anneaux(
     projector: &Projector,
     anneaux: &[Vec<LonLat>],
     traits: [Stroke; 2],
-) {
+) -> Vec<Shape> {
+    let mut formes = Vec::new();
     for anneau in anneaux {
         let points = anneau_a_l_ecran(projector, anneau);
         for trait_ in traits {
-            peintre.add(Shape::Path(PathShape::closed_line(points.clone(), trait_)));
+            formes.push(Shape::Path(PathShape::closed_line(points.clone(), trait_)));
         }
     }
+    formes
 }
 
 /// Voile sur tout ce qui est hors de la Côte-d'Or, et son contour.
-fn dessiner_masque(peintre: &Painter, projector: &Projector, contour: &Contour) {
+fn formes_masque(projector: &Projector, contour: &Contour) -> Vec<Shape> {
     let voile = Color32::from_rgba_unmultiplied(0x1f, 0x1f, 0x1f, 200);
     let maillage = Mesh {
         vertices: contour
@@ -281,16 +289,49 @@ fn dessiner_masque(peintre: &Painter, projector: &Projector, contour: &Contour) 
         indices: contour.masque.indices.clone(),
         ..Mesh::default()
     };
-    peintre.add(Shape::mesh(maillage));
-    tracer_anneaux(
-        peintre,
+    let mut formes = vec![Shape::mesh(maillage)];
+    formes.extend(formes_anneaux(
         projector,
         &contour.anneaux,
         [
             Stroke::new(5.0, Color32::from_rgba_unmultiplied(255, 255, 255, 153)),
             Stroke::new(3.0, Color32::from_rgba_unmultiplied(0x00, 0x82, 0xc5, 217)),
         ],
-    );
+    ));
+    formes
+}
+
+/// Couches fixes, dans l'ordre de superposition : filaire, masque et contour du territoire, contour de recherche.
+fn formes_couches_fixes(
+    filaire: &Filaire,
+    territoire: &Territoire,
+    contour_recherche: Option<&Vec<Vec<LonLat>>>,
+    projector: &Projector,
+    zone: Rect,
+    decoupe: Rect,
+    zoom: f64,
+) -> Vec<FormesDecoupees> {
+    let mut groupes = filaire.formes(projector, zone, decoupe, zoom);
+    if let Some(contour) = territoire.contour() {
+        groupes.push(FormesDecoupees {
+            decoupe,
+            formes: formes_masque(projector, contour),
+        });
+    }
+    if let Some(anneaux) = contour_recherche {
+        groupes.push(FormesDecoupees {
+            decoupe,
+            formes: formes_anneaux(
+                projector,
+                anneaux,
+                [
+                    Stroke::new(4.0, Color32::from_rgba_unmultiplied(255, 255, 255, 204)),
+                    Stroke::new(2.0, Color32::from_rgb(0x39, 0x49, 0xab)),
+                ],
+            ),
+        });
+    }
+    groupes
 }
 
 fn afficher_attribution(ui: &Ui, zone: Rect, texte: &str) {
@@ -330,6 +371,8 @@ impl Carte {
             vue_ouverture: true,
             repere_recherche: None,
             contour_recherche: None,
+            version_contour_recherche: 0,
+            couches_fixes: CacheCouches::default(),
             derniere_zone: None,
             a_garder_visible: None,
             avertissement_cache,
@@ -366,6 +409,7 @@ impl Carte {
     ) {
         self.repere_recherche = point;
         self.contour_recherche = contour;
+        self.version_contour_recherche += 1;
     }
 
     pub fn definir_point_recherche(&mut self, point: Option<LonLat>) {
@@ -378,6 +422,11 @@ impl Carte {
 
     pub fn dossier_cache_tuiles(&self) -> Option<&std::path::Path> {
         self.cache.as_deref()
+    }
+
+    /// Vrai si la dernière image a réutilisé les couches fixes en cache (pour le chronomètre).
+    pub fn couches_fixes_reutilisees(&self) -> bool {
+        self.couches_fixes.reutilises()
     }
 
     /// Vrai si le serveur Panoramax ne fournit plus le filaire.
@@ -420,29 +469,40 @@ impl Carte {
             .double_click_to_zoom_out(false)
             .with_layer(sources, 1.0);
         let garder = self.a_garder_visible.take();
-        let (filaire, repere, contour_recherche) = (
+        let (filaire, repere, contour_recherche, couches_fixes, version_contour) = (
             &self.filaire,
             self.repere_recherche,
             &self.contour_recherche,
+            &mut self.couches_fixes,
+            self.version_contour_recherche,
         );
         let mut recentrer = None;
         let reponse = carte.show(ui, |ui, reponse, projector, _| {
             let peintre = ui.painter();
-            filaire.dessiner(peintre, projector, reponse.rect, zoom);
-            if let Some(contour) = territoire.contour() {
-                dessiner_masque(peintre, projector, contour);
-            }
-            if let Some(anneaux) = contour_recherche {
-                tracer_anneaux(
-                    peintre,
+            let (zone, decoupe) = (reponse.rect, peintre.clip_rect());
+            filaire.demander_visibles(projector, zone, zoom);
+            let cle = CleCouches {
+                vue: VueCarte::new(projector, zone, decoupe, zoom),
+                ecran: Ecran::du_contexte(ui.ctx()),
+                donnees: Donnees {
+                    version_filaire: filaire.version(),
+                    contour_territoire: territoire.contour().is_some(),
+                    version_contour_recherche: version_contour,
+                },
+            };
+            let maillages = couches_fixes.obtenir(cle, || {
+                let groupes = formes_couches_fixes(
+                    filaire,
+                    territoire,
+                    contour_recherche.as_ref(),
                     projector,
-                    anneaux,
-                    [
-                        Stroke::new(4.0, Color32::from_rgba_unmultiplied(255, 255, 255, 204)),
-                        Stroke::new(2.0, Color32::from_rgb(0x39, 0x49, 0xab)),
-                    ],
+                    zone,
+                    decoupe,
+                    zoom,
                 );
-            }
+                trianguler(ui.ctx(), groupes)
+            });
+            peindre(peintre, maillages);
             if let Some(repere) = repere {
                 let centre = projeter(projector, repere);
                 peintre.circle_filled(centre, 6.0, Color32::from_rgb(0x39, 0x49, 0xab));

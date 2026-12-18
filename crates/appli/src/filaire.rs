@@ -8,12 +8,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Color32, Context, Painter, Pos2, Rect, Shape, Stroke, vec2};
+use eframe::egui::epaint::CircleShape;
+use eframe::egui::{Color32, Context, Pos2, Rect, Shape, Stroke, vec2};
 use geo::geodesie::LonLat;
 use services::ClientWeb;
 use services::panoramax::tuile_filaire;
 use walkers::Projector;
 
+use crate::couches_fixes::FormesDecoupees;
 use crate::trace_filaire::{PointMercator, TraceTuile, en_mercator};
 
 const FILS: usize = 4;
@@ -54,7 +56,11 @@ struct Etat {
     echecs: HashMap<CleTuile, Instant>,
     /// Vrai si le dernier chargement a échoué.
     en_panne: bool,
+    /// Vrai si une tuile a été ajoutée à `attente` depuis le dernier réveil des fils.
+    travail_nouveau: bool,
     arret: bool,
+    /// Augmente à chaque changement de ce qui est dessiné : le cache de la carte s'en sert pour savoir s'il est périmé.
+    version: u64,
 }
 
 impl Etat {
@@ -72,12 +78,18 @@ impl Etat {
         }
         self.tuiles.insert(cle, None);
         self.attente.push(cle);
+        self.travail_nouveau = true;
         // File pleine : les plus anciennes demandes, devenues invisibles, sont abandonnées.
         while self.attente.len() > FILE_MAX {
             let ancienne = self.attente.remove(0);
             self.tuiles.remove(&ancienne);
         }
         None
+    }
+
+    /// Dit s'il y a du travail nouveau pour les fils depuis le dernier appel.
+    fn prendre_travail_nouveau(&mut self) -> bool {
+        std::mem::take(&mut self.travail_nouveau)
     }
 
     /// Plus proche tuile déjà chargée, à un zoom inférieur, qui recouvre `cle`.
@@ -93,6 +105,7 @@ impl Etat {
     }
 
     fn ranger(&mut self, cle: CleTuile, resultat: Result<TraceTuile, String>) {
+        self.version += 1;
         self.en_panne = resultat.is_err();
         match resultat {
             Ok(trace) => {
@@ -282,69 +295,110 @@ impl Filaire {
         etat.tuiles.retain(|_, entree| entree.is_none());
         etat.arrivees.clear();
         etat.echecs.clear();
+        etat.version += 1;
     }
 
-    /// Dessine ce qui est visible dans `zone` au zoom `zoom` de la carte. Une tuile qui manque est remplacée par la partie
-    /// correspondante d'une tuile moins détaillée déjà chargée.
-    pub fn dessiner(&self, peintre: &Painter, projector: &Projector, zone: Rect, zoom: f64) {
+    /// Version de ce qui est dessiné : change quand une tuile arrive ou échoue, et à la remise à zéro.
+    pub fn version(&self) -> u64 {
+        verrouiller(&self.partage.etat).version
+    }
+
+    /// Formes de ce qui est visible dans `zone` au zoom `zoom` de la carte, par rectangle de découpe (`decoupe` : celui du
+    /// peintre de la carte). Une tuile qui manque est remplacée par la partie correspondante d'une tuile moins détaillée
+    /// déjà chargée.
+    /// Demande les tuiles visibles qui manquent (ou dont le dernier échec est assez ancien pour un nouvel essai). À
+    /// appeler à chaque image : le dessin, lui, peut venir du cache des couches fixes et ne rien demander.
+    pub fn demander_visibles(&self, projector: &Projector, zone: Rect, zoom: f64) {
         if zoom < ZOOM_MIN_LIGNES {
             return;
         }
         let z = (zoom.floor() as u8).min(ZOOM_DONNEES_MAX);
+        let mut etat = verrouiller(&self.partage.etat);
+        for cle in tuiles_visibles(projector, zone, z) {
+            etat.consulter(cle);
+        }
+        let reveiller = etat.prendre_travail_nouveau();
+        drop(etat);
+        if reveiller {
+            self.partage.reveil.notify_all();
+        }
+    }
+
+    pub fn formes(
+        &self,
+        projector: &Projector,
+        zone: Rect,
+        decoupe: Rect,
+        zoom: f64,
+    ) -> Vec<FormesDecoupees> {
+        if zoom < ZOOM_MIN_LIGNES {
+            return Vec::new();
+        }
+        let z = (zoom.floor() as u8).min(ZOOM_DONNEES_MAX);
         let cadrage = Cadrage::new(projector, zone, zoom);
-        let traces: Vec<(Painter, Arc<TraceTuile>)> = {
+        let traces: Vec<(Rect, Arc<TraceTuile>)> = {
             let mut etat = verrouiller(&self.partage.etat);
             let prets = tuiles_visibles(projector, zone, z)
                 .into_iter()
                 .filter_map(|cle| match etat.consulter(cle) {
-                    Some(trace) => Some((peintre.clone(), trace)),
+                    Some(trace) => Some((decoupe, trace)),
                     None => {
-                        let cadre = rect_tuile(&cadrage, cle).intersect(peintre.clip_rect());
-                        Some((peintre.with_clip_rect(cadre), etat.remplacante(cle)?))
+                        let cadre = rect_tuile(&cadrage, cle).intersect(decoupe);
+                        Some((cadre, etat.remplacante(cle)?))
                     }
                 })
                 .collect();
+            let reveiller = etat.prendre_travail_nouveau();
             drop(etat);
-            self.partage.reveil.notify_all();
+            if reveiller {
+                self.partage.reveil.notify_all();
+            }
             prets
         };
         let trait_sequence = Stroke::new(largeur_trait(zoom), ORANGE);
-        for (peintre, trace) in &traces {
-            dessiner_lignes(peintre, &cadrage, trace, trait_sequence);
-        }
+        let mut groupes: Vec<FormesDecoupees> = traces
+            .iter()
+            .map(|(cadre, trace)| FormesDecoupees {
+                decoupe: *cadre,
+                formes: formes_lignes(*cadre, &cadrage, trace, trait_sequence),
+            })
+            .collect();
         if zoom >= ZOOM_MIN_POINTS {
-            let zone_utile = zone.expand(RAYON_POINT);
-            dessiner_photos(peintre, &cadrage, &traces, zone_utile);
+            groupes.push(FormesDecoupees {
+                decoupe,
+                formes: formes_photos(&cadrage, &traces, zone.expand(RAYON_POINT)),
+            });
         }
+        groupes
     }
 }
 
-/// Lignes d'une tuile qui touchent le cadre de `peintre`.
-fn dessiner_lignes(peintre: &Painter, cadrage: &Cadrage, trace: &TraceTuile, trait_ligne: Stroke) {
-    let cadre = peintre.clip_rect().expand(trait_ligne.width);
-    peintre.extend(
-        trace
-            .lignes
-            .iter()
-            .filter(|ligne| {
-                Rect::from_min_max(cadrage.placer(ligne.min), cadrage.placer(ligne.max))
-                    .intersects(cadre)
-            })
-            .map(|ligne| {
-                let points = ligne.sommets.iter().map(|&p| cadrage.placer(p)).collect();
-                Shape::line(points, trait_ligne)
-            }),
-    );
+/// Lignes d'une tuile qui touchent le rectangle de découpe `decoupe`.
+fn formes_lignes(
+    decoupe: Rect,
+    cadrage: &Cadrage,
+    trace: &TraceTuile,
+    trait_ligne: Stroke,
+) -> Vec<Shape> {
+    let cadre = decoupe.expand(trait_ligne.width);
+    trace
+        .lignes
+        .iter()
+        .filter(|ligne| {
+            Rect::from_min_max(cadrage.placer(ligne.min), cadrage.placer(ligne.max))
+                .intersects(cadre)
+        })
+        .map(|ligne| {
+            let points = ligne.sommets.iter().map(|&p| cadrage.placer(p)).collect();
+            Shape::line(points, trait_ligne)
+        })
+        .collect()
 }
 
 /// Points des photos ; ceux qui se superposent à l'écran ne sont dessinés qu'une fois.
-fn dessiner_photos(
-    peintre: &Painter,
-    cadrage: &Cadrage,
-    traces: &[(Painter, Arc<TraceTuile>)],
-    zone: Rect,
-) {
+fn formes_photos(cadrage: &Cadrage, traces: &[(Rect, Arc<TraceTuile>)], zone: Rect) -> Vec<Shape> {
     let mut occupees = HashSet::new();
+    let mut formes = Vec::new();
     for &photo in traces.iter().flat_map(|(_, trace)| &trace.photos) {
         let centre = cadrage.placer(photo);
         let case = (
@@ -352,14 +406,15 @@ fn dessiner_photos(
             (centre.y / ECART_POINTS) as i32,
         );
         if zone.contains(centre) && occupees.insert(case) {
-            peintre.circle(
-                centre,
-                RAYON_POINT,
-                ORANGE,
-                Stroke::new(0.7, BLANC_TRANSPARENT),
-            );
+            formes.push(Shape::Circle(CircleShape {
+                center: centre,
+                radius: RAYON_POINT,
+                fill: ORANGE,
+                stroke: Stroke::new(0.7, BLANC_TRANSPARENT),
+            }));
         }
     }
+    formes
 }
 
 #[cfg(test)]
@@ -380,6 +435,31 @@ mod tests {
         etat.ranger(cle(1), Ok(TraceTuile::default()));
         assert!(etat.consulter(cle(1)).is_some());
         assert!(etat.attente.is_empty());
+    }
+
+    #[test]
+    fn la_version_augmente_a_l_arrivee_ou_a_l_echec_d_une_tuile() {
+        let mut etat = Etat::default();
+        let v0 = etat.version;
+        etat.ranger(cle(1), Ok(TraceTuile::default()));
+        let v1 = etat.version;
+        assert!(v1 > v0, "tuile arrivée");
+        etat.ranger(cle(2), Err("panne".to_owned()));
+        assert!(etat.version > v1, "tuile échouée");
+    }
+
+    #[test]
+    fn les_fils_ne_sont_reveilles_que_pour_une_tuile_nouvelle() {
+        let mut etat = Etat::default();
+        assert!(!etat.prendre_travail_nouveau());
+        etat.consulter(cle(1));
+        assert!(etat.prendre_travail_nouveau());
+        etat.consulter(cle(1));
+        assert!(!etat.prendre_travail_nouveau(), "déjà demandée");
+        etat.consulter(cle(2));
+        etat.consulter(cle(3));
+        assert!(etat.prendre_travail_nouveau());
+        assert!(!etat.prendre_travail_nouveau());
     }
 
     #[test]

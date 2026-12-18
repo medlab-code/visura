@@ -10,7 +10,9 @@ mod a_propos;
 mod accueil;
 mod carte;
 mod carte_dates;
+mod chrono;
 mod commandes_photo;
+mod couches_fixes;
 mod dates;
 mod dessin_hauteur;
 mod filaire;
@@ -35,17 +37,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    Area, Button, CentralPanel, Color32, Context, Frame, Id, Label, Order, Panel, RichText, Ui,
-    Vec2, ViewportCommand,
+    Align2, Area, Button, CentralPanel, Color32, Context, Frame, Id, Label, Order, Panel, RichText,
+    Ui, Vec2, ViewportCommand,
 };
 use geo::geodesie::LonLat;
 use interface::requeteur::{self, ActionRequeteur, RequeteurGeo};
 use interface::tache::Tache;
 use interface::theme;
+use services::cache::dossier_cache;
 use services::panoramax::{Photo, photo_la_plus_proche_du_compte, photos_autour_du_compte};
 use services::{Application, ClientWeb};
 
 use carte::{ActionCarte, Carte, Fond, Marqueur};
+use chrono::{Chrono, FinImage};
 use mesure_hauteur::SessionHauteur;
 use mouvement::{Dosage, Mouvement};
 use photo::{Alentours, PhotoOuverte};
@@ -138,6 +142,8 @@ struct Visura {
     a_propos: bool,
     vidage_cache: Option<Tache<Result<(), String>>>,
     message_cache: Option<(String, Instant)>,
+    /// Chronomètre, présent seulement si `VISURA_CHRONO` est défini et non vide.
+    chrono: Option<Chrono>,
 }
 
 impl Visura {
@@ -183,6 +189,9 @@ impl Visura {
             a_propos: false,
             vidage_cache: None,
             message_cache: None,
+            chrono: std::env::var_os("VISURA_CHRONO")
+                .is_some_and(|v| !v.is_empty())
+                .then(chrono_enregistre),
             client,
         }
     }
@@ -521,8 +530,11 @@ impl Visura {
 }
 
 impl eframe::App for Visura {
-    fn ui(&mut self, ui: &mut Ui, _cadre: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, cadre: &mut eframe::Frame) {
         let contexte = ui.ctx().clone();
+        if let Some(chrono) = &mut self.chrono {
+            chrono.ajouter(Instant::now(), cadre.info().cpu_usage);
+        }
         self.territoire.avancer(&contexte);
         self.relever_photos();
         self.relever_alentours();
@@ -536,6 +548,7 @@ impl eframe::App for Visura {
         let largeur_carte = (ui.available_width() * PART_CARTE).max(LARGEUR_MIN_CARTE);
         let mut action_carte = None;
         let marqueur = self.marqueur();
+        let mut mesure_carte = None;
         let dessins = self
             .hauteur
             .mesures
@@ -548,9 +561,16 @@ impl eframe::App for Visura {
                 .min_size(LARGEUR_MIN_CARTE)
                 .frame(Frame::NONE)
                 .show(ui, |ui| {
+                    let depart = Instant::now();
                     action_carte =
                         self.carte
                             .afficher(ui, self.fond, &self.territoire, marqueur, &dessins);
+                    if self.chrono.is_some() {
+                        mesure_carte = Some((
+                            depart.elapsed().as_secs_f32(),
+                            self.carte.couches_fixes_reutilisees(),
+                        ));
+                    }
                 });
         }
 
@@ -608,7 +628,38 @@ impl eframe::App for Visura {
         self.chercher_alentours(&contexte);
         a_propos::fenetre(&contexte, &mut self.a_propos);
         accueil::afficher(&contexte, &mut self.accueil_ouvert);
+        if let Some(chrono) = &mut self.chrono {
+            chrono.terminer(&FinImage {
+                carte_s: mesure_carte.map(|(duree, _)| duree),
+                cache_carte: mesure_carte.map(|(_, reutilisees)| reutilisees),
+                photo: self.photo.as_ref().map_or(0, PhotoOuverte::generation),
+                animation: self.mouvement.en_cours(),
+            });
+            afficher_chrono(&contexte, &chrono.texte());
+        }
     }
+}
+
+/// Chronomètre qui enregistre dans le dossier de cache de l'application (`chrono`), sinon dans le dossier temporaire.
+fn chrono_enregistre() -> Chrono {
+    let dossier = dossier_cache(APPLICATION, "chrono").unwrap_or_else(|_| std::env::temp_dir());
+    Chrono::enregistrant_dans(&dossier)
+}
+
+/// Affiche le texte du chronomètre en bas à gauche : petit texte gris sur fond sombre.
+fn afficher_chrono(contexte: &Context, texte: &str) {
+    Area::new(Id::unique("chrono"))
+        .order(Order::Tooltip)
+        .anchor(Align2::LEFT_BOTTOM, Vec2::new(6.0, -6.0))
+        .interactable(false)
+        .show(contexte, |ui| {
+            Frame::NONE
+                .fill(Color32::from_black_alpha(190))
+                .inner_margin(4.0)
+                .show(ui, |ui| {
+                    ui.label(RichText::new(texte).small().color(Color32::GRAY));
+                });
+        });
 }
 
 /// Options de la fenêtre. Sous Windows, DX12 puis GL : le rendu Vulkan de certains pilotes est instable.

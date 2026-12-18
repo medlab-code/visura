@@ -31,6 +31,7 @@ pub enum Contenu {
     Tuile(u32, u32),
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct Demande {
     pub contenu: Contenu,
     pub url: String,
@@ -50,6 +51,22 @@ struct Etat {
     /// Téléchargements commencés : (génération, contenu).
     en_vol: HashSet<(u64, Contenu)>,
     arret: bool,
+}
+
+impl Etat {
+    /// Remplace la file par `demandes` (sans celles déjà en cours dans la même génération). Vrai si la génération ou
+    /// la file ont changé : sinon il n'y a rien de nouveau pour les fils.
+    fn remplacer_file(&mut self, generation: u64, demandes: Vec<Demande>) -> bool {
+        let en_vol = &self.en_vol;
+        let nouvelle: VecDeque<Demande> = demandes
+            .into_iter()
+            .filter(|d| !en_vol.contains(&(generation, d.contenu)))
+            .collect();
+        let change = generation != self.generation || nouvelle != self.file;
+        self.generation = generation;
+        self.file = nouvelle;
+        change
+    }
 }
 
 struct Partage {
@@ -90,15 +107,10 @@ impl Telechargeur {
     /// nouvelle photo) écarte aussi les téléchargements en cours : leurs résultats ne seront pas rendus. Ce qui est
     /// déjà en cours dans la même génération n'est pas redemandé.
     pub fn demander(&self, generation: u64, demandes: Vec<Demande>) {
-        let mut etat = verrouiller(&self.partage.etat);
-        etat.generation = generation;
-        let en_vol = etat.en_vol.clone();
-        etat.file = demandes
-            .into_iter()
-            .filter(|d| !en_vol.contains(&(generation, d.contenu)))
-            .collect();
-        drop(etat);
-        self.partage.reveil.notify_all();
+        let change = verrouiller(&self.partage.etat).remplacer_file(generation, demandes);
+        if change {
+            self.partage.reveil.notify_all();
+        }
     }
 
     /// Résultats arrivés depuis le dernier appel.
@@ -206,6 +218,36 @@ mod tests {
     fn des_octets_qui_ne_sont_pas_un_jpeg_donnent_une_erreur() {
         assert!(decoder(b"<html>erreur</html>", Contenu::Sd).is_err());
         assert!(decoder(&[], Contenu::Tuile(0, 0)).is_err());
+    }
+
+    fn demande(i: u32) -> Demande {
+        Demande {
+            contenu: Contenu::Tuile(i, 0),
+            url: format!("http://exemple/{i}"),
+        }
+    }
+
+    #[test]
+    fn une_demande_identique_ne_change_rien() {
+        let mut etat = Etat::default();
+        assert!(etat.remplacer_file(1, vec![demande(1), demande(2)]));
+        assert!(
+            !etat.remplacer_file(1, vec![demande(1), demande(2)]),
+            "même file"
+        );
+        assert!(etat.remplacer_file(1, vec![demande(2)]), "file différente");
+        assert!(etat.remplacer_file(2, vec![demande(2)]), "autre génération");
+        assert!(!etat.remplacer_file(2, vec![demande(2)]));
+    }
+
+    #[test]
+    fn une_demande_deja_en_vol_n_entre_pas_dans_la_file() {
+        let mut etat = Etat::default();
+        etat.remplacer_file(1, vec![demande(1)]);
+        etat.en_vol.insert((1, Contenu::Tuile(1, 0)));
+        assert!(etat.remplacer_file(1, vec![demande(1)]), "la file se vide");
+        assert!(etat.file.is_empty());
+        assert!(!etat.remplacer_file(1, vec![demande(1)]));
     }
 
     fn telechargeur() -> Telechargeur {

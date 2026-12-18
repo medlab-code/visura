@@ -142,7 +142,8 @@ pub fn afficher(
     }
     action = action.or(commandes(ui, photo, zone, &mut navigation));
     action = action.or(touches(ui, photo, hauteur, &mut navigation));
-    if navigation.mouvement.en_cours() {
+    // Les envois à la carte graphique se font par étapes : on redessine jusqu'au dernier.
+    if navigation.mouvement.en_cours() || (affichable(photo) && photo.envois_en_attente()) {
         ui.ctx().request_repaint();
     }
     bandeau(ui, photo);

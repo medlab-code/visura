@@ -181,6 +181,16 @@ impl PhotoOuverte {
         Arc::clone(&self.envois)
     }
 
+    /// Vrai tant que des envois attendent d'être appliqués à la carte graphique (ils le sont par étapes) : la
+    /// visionneuse doit alors redemander un dessin.
+    pub fn envois_en_attente(&self) -> bool {
+        !self
+            .envois
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+
     /// Direction regardée, en repère absolu.
     pub fn regard(&self) -> Regard {
         Regard {

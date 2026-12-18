@@ -20,8 +20,13 @@ struct Uniforme {
     grille: vec4<f32>,
     // couleur hors de l'image (plan)
     fond: vec4<f32>,
-    // x : 1 pour ne dessiner que le disque inscrit dans la zone (loupe), 0 pour la zone entière
+    // x : 1 pour ne dessiner que le disque inscrit dans la zone (loupe), 0 pour la zone entière ;
+    // y : échantillons par pixel (1 ou 4 : suréchantillonnage 2×2 seulement quand un texel est plus petit qu'un pixel)
     disque: vec4<f32>,
+    // axes de la caméra dans le repère de la photo, calculés une fois par image en Rust (`Uniforme::new`)
+    droite: vec4<f32>,
+    haut: vec4<f32>,
+    avant: vec4<f32>,
     // couche de chaque tuile (ligne × colonnes + colonne), -1 si absente ; 4 entrées par vecteur
     table: array<vec4<i32>, 32>,
 }
@@ -91,23 +96,22 @@ fn couleur_plane(d: vec3<f32>) -> vec4<f32> {
 }
 
 fn couleur(normalisee: vec2<f32>) -> vec4<f32> {
-    let lacet = u.vue.x;
-    let tangage = u.vue.y;
-    let droite = vec3<f32>(cos(lacet), 0.0, -sin(lacet));
-    let haut = vec3<f32>(-sin(tangage) * sin(lacet), cos(tangage), -sin(tangage) * cos(lacet));
-    let avant = vec3<f32>(sin(lacet) * cos(tangage), sin(tangage), cos(lacet) * cos(tangage));
-    let d = avant + droite * (normalisee.x * u.vue.w * u.vue.z) + haut * (normalisee.y * u.vue.z);
+    let d = u.avant.xyz + u.droite.xyz * (normalisee.x * u.vue.w * u.vue.z) + u.haut.xyz * (normalisee.y * u.vue.z);
     if u.image.x < 0.5 {
         return couleur_equirectangulaire(d);
     }
     return couleur_plane(d);
 }
 
-// Suréchantillonnage 2×2 : moyenne de quatre points décalés d'un quart de pixel, pour limiter le scintillement.
+// Un seul échantillon au centre du pixel quand la photo est agrandie ; sinon suréchantillonnage 2×2 : moyenne de
+// quatre points décalés d'un quart de pixel, pour limiter le scintillement.
 @fragment
 fn fs_main(entree: Sortie) -> @location(0) vec4<f32> {
     if u.disque.x > 0.5 && length(entree.normalisee) > 1.0 {
         discard;
+    }
+    if u.disque.y < 1.5 {
+        return vec4<f32>(couleur(entree.normalisee).rgb, 1.0);
     }
     let quart = u.taille.zw * 0.25;
     var somme = vec4<f32>(0.0);

@@ -101,11 +101,53 @@ struct Uniforme {
     grille: [f32; 4],
     fond: [f32; 4],
     disque: [f32; 4],
+    droite: [f32; 4],
+    haut: [f32; 4],
+    avant: [f32; 4],
     table: [[i32; 4]; ENTREES_MAX / 4],
 }
 
 // Limite des uniformes de la voie GL.
 const _: () = assert!(size_of::<Uniforme>() <= 16 * 1024);
+
+/// Axes de la caméra (droite, haut, avant) dans le repère de la photo, avec un quatrième composant nul.
+/// Mêmes formules que `Vue::axes` de `coeur::vue` (privée) : toute modification de l'une doit se retrouver dans l'autre.
+fn axes_de_la_vue(vue: &Vue) -> [[f32; 4]; 3] {
+    let (lacet, tangage) = (vue.lacet, vue.tangage);
+    let droite = [lacet.cos(), 0.0, -lacet.sin()];
+    let haut = [
+        -tangage.sin() * lacet.sin(),
+        tangage.cos(),
+        -tangage.sin() * lacet.cos(),
+    ];
+    let avant = [
+        lacet.sin() * tangage.cos(),
+        tangage.sin(),
+        lacet.cos() * tangage.cos(),
+    ];
+    [droite, haut, avant].map(|[x, y, z]| [x as f32, y as f32, z as f32, 0.0])
+}
+
+/// Échantillons par pixel dans le shader : 1 quand un texel de la photo couvre au moins un pixel de l'écran
+/// (grossissement : un point au centre suffit), 4 (2×2) sinon. Tailles angulaires au centre de l'écran.
+/// `largeur_texels` : largeur effective de la meilleure image présente (colonnes × largeur de tuile si la grille
+/// de tuiles est active, sinon largeur de la base).
+fn echantillons_par_pixel(
+    champ_vertical: f64,
+    hauteur_pixels: f32,
+    projection: ProjectionImage,
+    largeur_texels: u32,
+) -> u32 {
+    let pixel = 2.0 * (champ_vertical / 2.0).tan() / f64::from(hauteur_pixels.max(1.0));
+    let largeur_texels = f64::from(largeur_texels.max(1));
+    let texel = match projection {
+        ProjectionImage::Equirectangulaire => std::f64::consts::TAU / largeur_texels,
+        ProjectionImage::Plane { champ_horizontal } => {
+            2.0 * (champ_horizontal / 2.0).tan() / largeur_texels
+        }
+    };
+    if texel >= pixel { 1 } else { 4 }
+}
 
 impl Uniforme {
     fn new(
@@ -113,6 +155,7 @@ impl Uniforme {
         grille: Option<Grille>,
         table: &[i32; ENTREES_MAX],
         cible: Cible,
+        largeur_texels: u32,
     ) -> Self {
         let (projection, demi_largeur) = match parametres.projection {
             ProjectionImage::Equirectangulaire => (0.0, 0.0),
@@ -129,6 +172,13 @@ impl Uniforme {
         for (indice, couche) in table.iter().enumerate() {
             groupes[indice / 4][indice % 4] = *couche;
         }
+        let [droite, haut, avant] = axes_de_la_vue(&parametres.vue);
+        let echantillons = echantillons_par_pixel(
+            parametres.vue.champ_vertical,
+            hauteur,
+            parametres.projection,
+            largeur_texels,
+        );
         Self {
             vue: [
                 parametres.vue.lacet as f32,
@@ -160,7 +210,15 @@ impl Uniforme {
                 parametres.fond[2],
                 1.0,
             ],
-            disque: [f32::from(u8::from(cible == Cible::Loupe)), 0.0, 0.0, 0.0],
+            disque: [
+                f32::from(u8::from(cible == Cible::Loupe)),
+                echantillons as f32,
+                0.0,
+                0.0,
+            ],
+            droite,
+            haut,
+            avant,
             table: groupes,
         }
     }
@@ -174,6 +232,8 @@ pub struct RenduPhoto {
     /// Uniformes et groupes de liaison de chaque cible, dans l'ordre de `Cible::indice`.
     uniformes: [wgpu::Buffer; 2],
     base: wgpu::Texture,
+    /// Base de la photo précédente, gardée pour la réutiliser si la suivante a les mêmes dimensions.
+    reserve_base: Option<wgpu::Texture>,
     tuiles: wgpu::Texture,
     grille: Option<Grille>,
     groupes: [wgpu::BindGroup; 2],
@@ -195,6 +255,72 @@ fn entree_texture(
         },
         count: None,
     }
+}
+
+/// Octets d'images qu'on envoie à la carte graphique au plus par image affichée (valeur de départ, à ajuster à
+/// l'essai) : au-delà, le reste attend l'image suivante.
+const BUDGET_ENVOIS_PAR_IMAGE: usize = 12 * 1024 * 1024;
+
+impl Envoi {
+    /// Octets à envoyer à la carte graphique ; une nouvelle photo ne coûte rien (création de textures seulement).
+    fn octets(&self) -> usize {
+        match self {
+            Self::NouvellePhoto { .. } => 0,
+            Self::Base(image) | Self::Tuile { image, .. } => image.rgba.len(),
+        }
+    }
+}
+
+/// Nombre d'envois, pris dans l'ordre, à appliquer dans cette image d'après leur coût en octets : tous ceux qui
+/// tiennent dans `budget`, et au moins un envoi d'image (coût non nul) même s'il dépasse le budget. Les envois
+/// gratuits (coût nul) passent toujours ; on s'arrête au premier qui ne tient pas, pour garder l'ordre.
+fn nombre_a_appliquer(couts: &[usize], budget: usize) -> usize {
+    let mut total = 0;
+    for (indice, &cout) in couts.iter().enumerate() {
+        if cout > 0 && total > 0 && total + cout > budget {
+            return indice;
+        }
+        total += cout;
+    }
+    couts.len()
+}
+
+/// Retire de la file les envois à appliquer dans cette image (voir `nombre_a_appliquer`) ; le reste y demeure.
+fn prendre_envois(file: &mut Vec<Envoi>) -> Vec<Envoi> {
+    let couts: Vec<usize> = file.iter().map(Envoi::octets).collect();
+    let nombre = nombre_a_appliquer(&couts, BUDGET_ENVOIS_PAR_IMAGE);
+    file.drain(..nombre).collect()
+}
+
+/// Table des couches sans celles dont la tuile attend encore dans la file : leur couche contient une image
+/// périmée (la photo précédente, ou une tuile évincée), qu'on ne doit pas montrer.
+fn table_sans_envois_en_attente(table: &[i32; ENTREES_MAX], file: &[Envoi]) -> [i32; ENTREES_MAX] {
+    let mut visible = *table;
+    for envoi in file {
+        if let Envoi::Tuile { couche, .. } = envoi {
+            for entree in &mut visible {
+                if *entree == *couche as i32 {
+                    *entree = -1;
+                }
+            }
+        }
+    }
+    visible
+}
+
+/// Dimensions (largeur, hauteur, couches) de la texture des tuiles pour une photo : 1×1×1 sans grille.
+fn dimensions_tuiles(grille: Option<Grille>, couches: usize) -> [u32; 3] {
+    grille.map_or([1, 1, 1], |g| {
+        [g.largeur_tuile, g.hauteur_tuile, couches as u32]
+    })
+}
+
+fn dimensions(texture: &wgpu::Texture) -> [u32; 3] {
+    [
+        texture.width(),
+        texture.height(),
+        texture.depth_or_array_layers(),
+    ]
 }
 
 /// Texture RGBA de `largeur` × `hauteur` et `couches` couches (au moins 1).
@@ -334,6 +460,7 @@ impl RenduPhoto {
             echantillonneur,
             uniformes,
             base,
+            reserve_base: None,
             tuiles,
             grille: None,
             groupes,
@@ -395,24 +522,32 @@ impl RenduPhoto {
     fn appliquer(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, envoi: Envoi) {
         match envoi {
             Envoi::NouvellePhoto { grille, couches } => {
-                self.base = creer_texture(device, 1, 1, 1);
+                // Base 1×1 : jamais l'ancienne photo avec la nouvelle vue ; l'ancienne attend en réserve.
+                let ancienne = std::mem::replace(&mut self.base, creer_texture(device, 1, 1, 1));
+                if dimensions(&ancienne) != [1, 1, 1] {
+                    self.reserve_base = Some(ancienne);
+                }
                 self.grille = grille.filter(|g| {
                     g.largeur_tuile.max(g.hauteur_tuile) <= self.limite_texture
                         && g.colonnes * g.lignes <= ENTREES_MAX as u32
                         && (1..=COUCHES_MAX).contains(&couches)
                 });
-                self.tuiles = match self.grille {
-                    Some(g) => {
-                        creer_texture(device, g.largeur_tuile, g.hauteur_tuile, couches as u32)
-                    }
-                    None => creer_texture(device, 1, 1, 1),
-                };
+                // Mêmes dimensions : on garde la texture (la table des couches, -1 si absente, empêche de lire
+                // une couche de la photo précédente).
+                let voulues = dimensions_tuiles(self.grille, couches);
+                if dimensions(&self.tuiles) != voulues {
+                    self.tuiles = creer_texture(device, voulues[0], voulues[1], voulues[2]);
+                }
             }
             Envoi::Base(image) => {
                 if !dimensions_valides(&image, self.limite_texture) {
                     return;
                 }
-                self.base = creer_texture(device, image.largeur, image.hauteur, 1);
+                let voulues = [image.largeur, image.hauteur, 1];
+                self.base = match self.reserve_base.take() {
+                    Some(reserve) if dimensions(&reserve) == voulues => reserve,
+                    _ => creer_texture(device, image.largeur, image.hauteur, 1),
+                };
                 ecrire_texture(queue, &self.base, 0, &image);
             }
             Envoi::Tuile { couche, image } => {
@@ -455,7 +590,10 @@ impl RenduPhoto {
         parametres: &Parametres,
         table: &[i32; ENTREES_MAX],
     ) {
-        let mut uniforme = Uniforme::new(parametres, self.grille, table, cible);
+        let largeur_texels = self
+            .grille
+            .map_or(self.base.width(), |g| g.colonnes * g.largeur_tuile);
+        let mut uniforme = Uniforme::new(parametres, self.grille, table, cible, largeur_texels);
         uniforme.image[2] = self.base.width() as f32 / self.base.height() as f32;
         queue.write_buffer(
             &self.uniformes[cible.indice()],
@@ -501,13 +639,17 @@ impl CallbackTrait for RappelPhoto {
         if let Some(rendu) = ressources.get_mut::<RenduPhoto>() {
             match self.cible {
                 Cible::Principale => {
-                    let envois = std::mem::take(
-                        &mut *self.envois.lock().unwrap_or_else(PoisonError::into_inner),
-                    );
-                    rendu.mettre_a_jour(device, queue, envois, &self.parametres, &self.table);
+                    let mut file = self.envois.lock().unwrap_or_else(PoisonError::into_inner);
+                    let envois = prendre_envois(&mut file);
+                    let table = table_sans_envois_en_attente(&self.table, &file);
+                    drop(file);
+                    rendu.mettre_a_jour(device, queue, envois, &self.parametres, &table);
                 }
                 Cible::Loupe => {
-                    rendu.ecrire_parametres(queue, Cible::Loupe, &self.parametres, &self.table);
+                    let file = self.envois.lock().unwrap_or_else(PoisonError::into_inner);
+                    let table = table_sans_envois_en_attente(&self.table, &file);
+                    drop(file);
+                    rendu.ecrire_parametres(queue, Cible::Loupe, &self.parametres, &table);
                 }
             }
         }
@@ -1113,6 +1255,198 @@ mod tests {
                 .iter()
                 .all(|p| proche([p[0], p[1], p[2]], [51, 51, 51], 1))
         );
+    }
+
+    fn grille_16() -> Grille {
+        Grille {
+            largeur_tuile: 16,
+            hauteur_tuile: 16,
+            colonnes: 8,
+            lignes: 4,
+        }
+    }
+
+    fn tuile_d_octets(octets: usize) -> Envoi {
+        Envoi::Tuile {
+            couche: 0,
+            image: Arc::new(Image {
+                largeur: 1,
+                hauteur: 1,
+                rgba: vec![0; octets],
+            }),
+        }
+    }
+
+    #[test]
+    fn une_nouvelle_photo_de_meme_grille_garde_les_textures_et_ne_montre_pas_l_ancienne() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let mut rendu = RenduPhoto::new(&peripherique.0, FORMAT_TEXTURE);
+        let equirectangulaire = ProjectionImage::Equirectangulaire;
+        let dans_la_tuile = parametres(vue(22.5, -22.5, 20.0), equirectangulaire);
+        let rouge = Envoi::Tuile {
+            couche: 1,
+            image: image(16, 16, |_, _| [255, 0, 0]),
+        };
+        let mut premiere = grille_et_fond_gris();
+        premiere.push(rouge);
+        rendre(
+            &peripherique,
+            &mut rendu,
+            premiere,
+            &dans_la_tuile,
+            &table_avec_tuile_rouge(),
+        );
+        let (tuiles, base) = (rendu.tuiles.clone(), rendu.base.clone());
+        // Photo suivante, même grille : la tuile rouge de l'ancienne ne paraît pas (table vide : la base).
+        let seconde = vec![
+            Envoi::NouvellePhoto {
+                grille: Some(grille_16()),
+                couches: 2,
+            },
+            Envoi::Base(image(128, 64, |_, _| [50, 50, 50])),
+        ];
+        let pixels = rendre(
+            &peripherique,
+            &mut rendu,
+            seconde,
+            &dans_la_tuile,
+            &SANS_TABLE,
+        );
+        assert!(pixels.iter().all(|p| p[..3] == [50, 50, 50]));
+        assert_eq!(rendu.tuiles.clone(), tuiles, "texture des tuiles gardée");
+        assert_eq!(rendu.base.clone(), base, "base reprise de la réserve");
+        // Une nouvelle tuile s'affiche bien.
+        let verte = Envoi::Tuile {
+            couche: 1,
+            image: image(16, 16, |_, _| [0, 255, 0]),
+        };
+        let pixels = rendre(
+            &peripherique,
+            &mut rendu,
+            vec![verte],
+            &dans_la_tuile,
+            &table_avec_tuile_rouge(),
+        );
+        assert!(pixels.iter().all(|p| p[..3] == [0, 255, 0]));
+    }
+
+    #[test]
+    fn une_grille_ou_une_base_de_dimensions_differentes_donne_de_nouvelles_textures() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let mut rendu = RenduPhoto::new(&peripherique.0, FORMAT_TEXTURE);
+        let parametres = parametres(vue(0.0, 0.0, 20.0), ProjectionImage::Equirectangulaire);
+        rendre(
+            &peripherique,
+            &mut rendu,
+            grille_et_fond_gris(),
+            &parametres,
+            &SANS_TABLE,
+        );
+        let (tuiles, base) = (rendu.tuiles.clone(), rendu.base.clone());
+        let autre = vec![
+            Envoi::NouvellePhoto {
+                grille: Some(grille_16()),
+                couches: 3,
+            },
+            Envoi::Base(image(256, 128, |_, _| [50, 50, 50])),
+        ];
+        rendre(&peripherique, &mut rendu, autre, &parametres, &SANS_TABLE);
+        assert_ne!(rendu.tuiles.clone(), tuiles);
+        assert_ne!(rendu.base.clone(), base);
+    }
+
+    #[test]
+    fn les_dimensions_identiques_se_reconnaissent() {
+        assert_eq!(dimensions_tuiles(Some(grille_16()), 2), [16, 16, 2]);
+        assert_ne!(
+            dimensions_tuiles(Some(grille_16()), 2),
+            dimensions_tuiles(Some(grille_16()), 3)
+        );
+        assert_eq!(dimensions_tuiles(None, 0), [1, 1, 1]);
+    }
+
+    #[test]
+    fn les_envois_sont_etales_dans_l_ordre_selon_le_budget() {
+        // Tout tient.
+        assert_eq!(nombre_a_appliquer(&[4, 4, 4], 12), 3);
+        // Le troisième dépasse : il attend, et ceux d'après aussi (ordre gardé).
+        assert_eq!(nombre_a_appliquer(&[4, 4, 5, 1], 12), 2);
+        // Au moins un envoi d'image, même plus gros que le budget.
+        assert_eq!(nombre_a_appliquer(&[100, 1], 12), 1);
+        // Une nouvelle photo ne coûte rien : elle passe, et un envoi d'image la suit toujours.
+        assert_eq!(nombre_a_appliquer(&[0, 100, 1], 12), 2);
+        assert_eq!(nombre_a_appliquer(&[], 12), 0);
+    }
+
+    #[test]
+    fn la_file_garde_le_reste_des_envois_dans_l_ordre() {
+        let gros = BUDGET_ENVOIS_PAR_IMAGE / 2 + 1;
+        let mut file = vec![
+            Envoi::NouvellePhoto {
+                grille: None,
+                couches: 0,
+            },
+            tuile_d_octets(gros),
+            tuile_d_octets(gros),
+            tuile_d_octets(4),
+        ];
+        let pris = prendre_envois(&mut file);
+        assert_eq!(pris.len(), 2); // nouvelle photo (gratuite) et une tuile
+        assert_eq!(
+            file.iter().map(Envoi::octets).collect::<Vec<_>>(),
+            [gros, 4]
+        );
+        assert_eq!(prendre_envois(&mut file).len(), 2); // la grosse, puis la petite qui tient avec elle
+        assert!(file.is_empty());
+    }
+
+    #[test]
+    fn une_couche_en_attente_n_est_pas_montree() {
+        let mut table = SANS_TABLE;
+        table[0] = 0;
+        table[1] = 1;
+        let file = [tuile_d_octets(4)]; // tuile de la couche 0 pas encore envoyée
+        let visible = table_sans_envois_en_attente(&table, &file);
+        assert_eq!(visible[..3], [-1, 1, -1]);
+        assert_eq!(table_sans_envois_en_attente(&table, &[]), table);
+    }
+
+    #[test]
+    fn un_seul_echantillon_en_grossissement_quatre_en_reduction() {
+        let champ = degres(60.0);
+        let equi = ProjectionImage::Equirectangulaire;
+        // Écran de 1000 pixels pour 60° : un pixel = 0,0011 rad ; texel de 2π / 2048 = 0,0031 rad : grossissement.
+        assert_eq!(echantillons_par_pixel(champ, 1000.0, equi, 2048), 1);
+        // 2π / 16384 = 0,00038 rad : un texel plus petit qu'un pixel.
+        assert_eq!(echantillons_par_pixel(champ, 1000.0, equi, 16384), 4);
+        // Égalité : un seul.
+        let pixel = 2.0 * (champ / 2.0).tan() / 1000.0;
+        let largeur = (std::f64::consts::TAU / pixel).floor() as u32;
+        assert_eq!(echantillons_par_pixel(champ, 1000.0, equi, largeur), 1);
+        let plane = ProjectionImage::Plane {
+            champ_horizontal: degres(90.0),
+        };
+        // Plan : 2·tan(45°) / 800 = 0,0025 contre 0,0011 : grossissement ; 4000 texels : 0,0005, réduction.
+        assert_eq!(echantillons_par_pixel(champ, 1000.0, plane, 800), 1);
+        assert_eq!(echantillons_par_pixel(champ, 1000.0, plane, 4000), 4);
+    }
+
+    #[test]
+    fn les_axes_de_la_vue_sont_orthonormes_et_regardent_devant_au_lacet_nul() {
+        let [droite, haut, avant] = axes_de_la_vue(&vue(0.0, 0.0, 60.0));
+        assert_eq!(droite, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(haut, [0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(avant, [0.0, 0.0, 1.0, 0.0]);
+        let [d, h, a] = axes_de_la_vue(&vue(37.0, -20.0, 60.0));
+        let produit = |u: [f32; 4], v: [f32; 4]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+        assert!(
+            produit(d, h).abs() < 1e-6 && produit(d, a).abs() < 1e-6 && produit(h, a).abs() < 1e-6
+        );
+        assert!((produit(a, a) - 1.0).abs() < 1e-6);
     }
 
     fn vue_a_l_arriere() -> Vue {
