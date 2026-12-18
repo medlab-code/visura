@@ -22,7 +22,7 @@ découpage en lots, organisation du code, puis le détail du lot en cours.
 - `coeur::dessus` : calcul pur, sans réseau ni affichage, testé sur des scènes de synthèse. Un fichier par rôle :
   `pose` (hauteur et inclinaison retenues), `terrain` (grille, lissage, plan de la route sous le véhicule), `projection`
   (point du sol → pixel du panorama), `cadre` (emprise et orientation de l'image), `profils` (profils de campagne).
-  Le véhicule masqué (D3) ajoute `contour`, `source`, `voisine`, `tuiles` ; D4 ajoutera `raccords`.
+  Le véhicule masqué (D3) ajoute `contour`, `source`, `voisine`, `tuiles` ; D4 ajoute `raccords` (dossier : un fichier par rôle).
 - `appli` : `vue_dessus.rs` (état, tâches de fond, cache), `voisines_dessus.rs` (précédente et suivante du véhicule
   masqué), `panorama.rs` (textures et table d'un panorama, une par photo dessinée), `rendu_dessus.rs` et `dessus.wgsl`
   (rendu wgpu hors écran), le dessin sur la carte dans `carte.rs`, l'onglet dans `boite_infos.rs`. Aucun calcul dans
@@ -408,6 +408,133 @@ un groupe 2 dans `dessus.wgsl`.
   | normale, 1 092 × 2 048 px | 11,65 ms, 11,20 ms | 13,69 ms, 12,49 ms |
   | haute résolution, 2 185 × 4 096 px | 42,16 ms, 41,00 ms | 44,89 ms, 42,85 ms |
 
+## 3quinquies. Lot D4 : raccords et recalages (validé le 18/12/2026)
+
+Site : `docs/BIRDEYE.md` § 4.3, `alignJoin` et `blockShifts` de `src/dessus-cv.js`.
+
+**Étude (18/12/2026)** : 17 fenêtres de sept photos du CD21 (9 droites, 8 en virage), 51 photos affichées avec leurs deux
+voisines, relief LiDAR HD, contours relevés, images HD ; hors ligne, sur le cache de l'outil de calage du site. Écart mesuré par
+corrélation de blocs de 0,96 m sur les images redessinées après recalage, à 1,2 m au plus autour du véhicule (bord) et dessous,
+entre les deux voisines. Méthode du site reproduite dans le banc, pas exécutée telle quelle. Médianes, en cm :
+
+| Méthode | Bord, droit | Bord, virage | Dessous, droit | Dessous, virage |
+|---|---|---|---|---|
+| Sans recalage | 7,2 | 9,4 | 5,3 | 10,2 |
+| Site (chaque voisine seule) | 4,0 | 5,3 | 4,1 | 7,0 |
+| Trois photos ensemble | 3,0 | 3,7 | 3,0 | 8,4 |
+| **Trois photos, inclinaison de l'affichée comprise** | **2,8** | **3,2** | **3,0** | **4,2** |
+| Idem, cinq photos | 2,7 | 3,2 | 2,9 | 5,3 |
+| Trois photos, images SD seules (sans l'inclinaison) | 3,6 | 3,9 | 2,8 | 8,6 |
+
+La méthode du site refuse 38 raccords sur 102 ; la méthode retenue aboutit sur les 51 photos, améliore l'écart au bord sur
+toutes, et le pire reste à 5,3 cm. Écartés : poids supplémentaire des marquages et calage fin sur l'image entière (gain nul ou
+de 0,1 cm, trois fois plus long), photos à deux pas (deux fois plus long, peu de gain), hauteur de caméra lue (confondue avec la
+position des voisines : partie de 20 cm trop haut, elle le reste de 12 à 17 cm).
+
+**Méthode** (`coeur::dessus::raccords`) : les trois photos dessinées en gris sur le relief (3 cm), détail seul ; blocs de 1,44 m tous
+les 0,60 m cherchés à ±1,20 m par corrélation normée (FFT), sur les trois paires ; seules les directions où le pic est net comptent.
+Inconnues : tangage et roulis de l'affichée, et pour chaque voisine position, cap, tangage, roulis et hauteur (a priori 0,3 m, 1°, 1°,
+1°, 1 cm). Moindres carrés robustes, sur l'effet réel de chaque inconnue au sol, relief compris ; deux tours, images redessinées. La
+position et le cap de l'affichée ne bougent pas. La pose corrigée remplace l'ancienne partout : image, tuiles, choix de la photo,
+mesures. Gardé seulement si l'écart au bord baisse et si la correction reste plausible (limites du site).
+
+**Inclinaison lue**, comparée à l'ajustement de toute la fenêtre de sept photos (pas une vérité terrain : mêmes images, même
+relief), écart médian et à 90 % : tangage 0,13° et 0,26° en ligne droite, 0,12° et 0,37° en virage ; roulis 0,53° et 1,13° en ligne
+droite, 0,20° et 0,75° en virage (corrélation 0,92 : le penchement réel du véhicule est vu). Réglettes touchées : inclinaison imposée,
+seules les voisines bougent.
+
+**Images** : d'abord les SD, déjà en mémoire, puis un second recalage avec les tuiles HD que la vue a déjà demandées. Aucune requête de
+plus. Calcul en tâche de fond.
+
+**Quand** (décision de l'auteur) : dès que la vue du dessus est allumée, « Véhicule masqué » ou non, pour que les mesures profitent
+de l'inclinaison lue. L'image bouge alors légèrement une fois juste après son affichage, puis un peu à l'arrivée de la HD.
+
+**Déformation légère** (affichage seulement) : écarts restants lissés sur 0,8 m. Sur des blocs mis de côté, mais qui chevauchent en
+partie les autres : 3,0 à 1,6 cm en ligne droite, 3,8 à 1,8 cm en virage ; chiffres optimistes, à confirmer. Les mesures ne la suivent pas.
+
+**Non vérifié** : ville, autres producteurs (GoPro), sol sans LiDAR HD, nuit ou pluie ; durée en Rust.
+
+**Sous-lots** : D4a, calcul et incertitude ; D4b, application ; D4c, déformation légère.
+
+### D4a. Calcul des raccords (`coeur::dessus::raccords`, réalisé le 18/12/2026)
+
+L'application ne s'en sert pas encore (D4b). Un fichier par rôle : `gris` (panorama en gris fourni par l'appelant : image de base et
+tuiles HD, lecture bilinéaire, tuile HD si présente, base sinon, luminance 601), `camera` (pose corrigée de six inconnues, sol en
+grille ou plat, croisement rayon-relief, jacobienne par différences centrées), `dessin` (repère commun de 3 cm, ±12,5 m × ±6,5 m le long
+du cap de la photo affichée, gris, vu, sûr à 11 m, passe-haut), `blocs` (corrélation normée par FFT `rustfft` 6.4.1, deux signaux réels par
+FFT comme le site, pic sous-pixel, directions propres nettes), `ajustement` (moindres carrés robustes sur les trois paires, deux tours),
+`controle` (écart médian au bord du véhicule masqué), `mod` (`recaler`, `Recalage`, `Refus`, limites). Entrée : `Photos` (D3), les
+panoramas, un booléen « inclinaison imposée » (réglettes touchées : seules les voisines bougent, 12 inconnues, 6 avec une voisine).
+Sortie : poses corrigées de l'affichée et des voisines (`PoseDessus`), positions corrigées des voisines, écarts avant et après,
+nombre de mesures retenues, écart-type robuste des résidus, écarts restants (paire, point, direction, valeur) pour D4c, ou un `Refus`
+avec sa raison (pas assez de mesures, correction hors limites, pas de mesure au bord, écart non réduit).
+
+**Écarts à la conception**
+
+- Sens : tangage positif avant relevé, roulis positif penché à droite, lacet positif vers la droite, comme `PoseDessus::tangage_et_roulis` ;
+  l'inclinaison est comptée dans le repère du véhicule (le lacet l'emporte), comme le banc.
+- Le niveau du sol sous la caméra d'une voisine reste celui de la pose de départ : la hauteur corrigée (±12 cm) compense la position
+  déplacée de 1,2 m au plus (même choix que le banc). Hors du terrain de 31 × 31 points, l'altitude du bord est prise (celle de
+  `Grille::altitude`), le banc donnait « pas de sol ».
+- Écarts restants rendus = résidus de l'ajustement (blocs de 1,44 m tous les 0,60 m, toutes paires) et non les blocs fins de l'étude
+  (0,96 m tous les 0,24 m), qui coûteraient bien plus que la demi-seconde visée (non mesuré) ; D4c pourra demander une passe fine sur
+  les seules paires de la photo affichée.
+- L'écart au bord est mesuré avec les blocs fins du banc mais seulement dans la bande (centres de blocs à 1,2 m du véhicule masqué), pas
+  sur toute l'image : même médiane que le banc (mêmes blocs, gardés par leur centre), bien moins de blocs. Le pas de 8 px est gardé ; l'écart de départ se calcule en même
+  temps que l'ajustement (il n'en dépend pas) ; la FFT du contrôle a 96 points de côté au lieu de 128 (facteurs 2 et 3).
+- Pas de repli « décalage seul » du site : le banc l'a écarté (la méthode retenue aboutit sur les 51 photos).
+- Hauteur de la voisine : a priori de 1 cm (banc), 0,5 cm au site ; correction maximale de 12 cm (banc), 6 cm au site. Photo affichée :
+  correction maximale de 3° en tangage et en roulis (choix de Visura, comme les réglettes et les voisines).
+- Origine d'inclinaison « lue sur les raccords » (`OrigineInclinaison::Raccords`, texte dans `appli`). Pas de resserrement en sol plat
+  (origine et écarts-types inchangés).
+
+**Incertitude** (`incertitude.rs`) : pose recalée hors sol plat : tangage 0,2° (`RACCORD_PITCH_SIGMA`) ou celui de la pose s'il est plus
+petit ; roulis inchangé ; plus de terme de penchement en virage (le penchement est vu : corrélation de 0,92 du roulis lu). Mesure à
+cheval sur deux photos recalées (`erreur_de_mesure_recalee`) : formule d'une seule photo avec la pose de l'affichée (clics compris), plus
+en quadrature l'écart médian restant aux raccords (`Recalage::ecart_apres`) converti en écart-type : pour une loi normale la médiane de
+|x| vaut 0,6745 σ, donc σ = 1,4826 × médiane (une fois : un bout de chaque photo, décalés l'un de l'autre de cet écart). La position
+relative des photos n'y entre plus (elle vient d'être mesurée). Non recalées : `erreur_de_mesure_composee`, inchangée.
+
+**Tests** : scènes de synthèse (sol procédural à trois échelles et marquages, trois caméras à poses vraies connues, poses de départ
+fausses de 0,10 à 0,20 m et de 0,20 à 0,40°) : sol plat et en relief, ligne droite et virage de 30 m de rayon. Écart au bord de 19,5 à
+19,9 cm avant, 0,19 à 0,20 cm après ; corrections à 0,007° et 2 mm près (tolérances écrites : 1 cm, 0,02°, 3 mm, trois fois plus larges).
+Aussi : une seule voisine, inclinaison imposée, photo sans texture et sans recouvrement (refus), zone fausse écartée par la coupure,
+tuiles HD mêlées à une base à demi-résolution, signes de chaque inconnue (`camera`), jacobienne comparée aux formules du site et à une
+différence directe, incertitude. Mutations essayées (24 : signes, a priori, coupure, contrôle, FFT, conjugaison, bande, portée sûre, contour, lecture hors image,
+médiane, incertitude) : trois n'étaient pas détectées au premier essai (signe « à gauche » testé sur un cap aligné sur un axe, a priori,
+portée sûre) et une l'était par hasard (contour : le nadir sort de l'image) ; essais corrigés ou ajoutés, toutes détectées ensuite.
+Les scènes de synthèse ne peuvent pas vérifier les conventions de signe (le panorama et le calcul partagent `camera`) : c'est le rôle
+des essais de `camera`. Une scène complète dure
+environ 12 s en débogage (1,2 s en release, panoramas de synthèse compris).
+
+**Cas réels** (`cas_reels.rs`, essai ignoré, `VISURA_CAS_D4`) : 6 photos affichées du cache de l'étude (3 en ligne droite, 3 en virage), terrain
+rééchantillonné sur la grille de 31 × 31 de Visura (coins hors du couloir du banc remplis par le point connu le plus proche), mêmes poses de
+départ, même méthode « incl » du banc en Python (images HD, puis SD). Écart médian au bord avant et après, en cm :
+
+| Cas | Image | Visura | Banc | Mesures retenues (Visura, banc) | Durée de Visura |
+|---|---|---|---|---|---|
+| courbe1 | SD, HD | 14,6 → 3,2 ; 15,7 → 3,0 | 14,5 → 3,2 ; 15,6 → 2,9 | 425/437, 430/443 ; 425/438, 430/443 | 0,37 s ; 0,42 s |
+| courbe2 | SD, HD | 8,2 → 3,0 ; 9,0 → 3,1 | 8,3 → 3,1 ; 9,1 → 3,4 | 415/453, 357/395 ; 416/451, 359/397 | 0,38 s ; 0,44 s |
+| courbe3 | SD, HD | 19,6 → 5,1 ; 20,0 → 5,5 | 19,6 → 5,1 ; 20,1 → 5,7 | 580/609, 537/552 ; 576/613, 526/547 | 0,40 s ; 0,44 s |
+| droit1 | SD, HD | 7,4 → 2,8 ; 7,9 → 2,5 | 7,4 → 2,8 ; 7,8 → 2,9 | 241/266, 201/206 ; 245/269, 196/205 | 0,37 s ; 0,43 s |
+| droit2 | SD, HD | 9,8 → 1,7 ; 9,1 → 1,7 | 9,7 → 1,7 ; 9,1 → 1,7 | 350/381, 371/397 ; 353/384, 374/402 | 0,37 s ; 0,43 s |
+| droit3 | SD, HD | 5,8 → 2,5 ; 6,3 → 2,4 | 5,8 → 2,5 ; 6,3 → 2,3 | 439/460, 441/455 ; 448/465, 454/465 | 0,38 s ; 0,44 s |
+
+Les six cas sont retenus par `recaler`. Écarts au bord : identiques à 0,4 cm près (nuls pour la moitié des douze calculs). Corrections : écarts maximaux entre
+les deux programmes, sur les douze calculs, 2,3 cm en position, 0,09° en cap et en tangage, 0,5 cm en hauteur (1,1 cm en SD), 0,16° en
+roulis ; courbe1 en HD est identique au millième près. Ces écarts viennent de combinaisons mal contraintes (roulis et cap des voisines, position
+le long) que quelques blocs en plus ou en moins déplacent, sans effet sur l'écart au bord ; les sources de petites différences sont les images SD
+arrondies à 8 bits (le banc garde des flottants), les lignes du bord de bande (zéros au lieu de « hors image »), le contour en 32 bits, et les
+arrondis de la FFT. Le nombre de mesures retenues diffère de 1 à 2 % pour la même raison. Non chiffré plus finement.
+
+**Durée** (release, 16 cœurs, essai lancé seul, meilleure de trois, dessin des panoramas non compris) : 0,37 à 0,40 s en SD, 0,42 à
+0,44 s en HD. L'ajustement prend 0,24 à 0,26 s (l'écart de départ se calcule en même temps, en 0,13 s), puis l'écart d'arrivée 0,11 s ; trois fils
+pour les trois dessins et les trois paires. Moins de cœurs : plus long. Le banc Python met 1,1 à 1,3 s par cas pour l'ajustement
+seul.
+
+**Non vérifié** : le comportement sur une machine à quatre cœurs ou moins ; la ville, les autres producteurs, le sol sans LiDAR HD ;
+Windows (`rustfft` en Rust pur, `std::thread::scope`) ; l'application (D4b).
+
 ## 4. Constantes reprises du site
 
 | Constante | Valeur | Source dans le site |
@@ -450,3 +577,21 @@ un groupe 2 dans `dessus.wgsl`.
 | Portée de la corrélation du sol | 2 m | `GROUND_CORRELATION`, `src/dessus-terrain.js:59` |
 | Mesure nulle en deçà de | 0,05 m (ou m²) | `MIN_LENGTH`, `src/dessus.js:52` |
 | Bornes et pas des réglettes | ±3°, 0,05° | `ROLL_PITCH_LIMIT`, `src/dessus.js:652` ; `index.html:302` et `:305` |
+| Tangage lu sur les raccords, écart-type | 0,2° | `RACCORD_PITCH_SIGMA`, `py/web_pose.py:620` ; étude D4 du 18/12/2026 |
+| Écart-type d'une loi normale par médiane | 1,4826 | `1.4826 * médiane` de `alignJoin`, `src/dessus-cv.js` |
+| Dessin des raccords : pixel, zone, sûr | 3 cm ; ±12,5 m × ±6,5 m ; 11 m | `VIEW_RES`, `tools/ajustement_fenetre.py:106` ; banc de l'étude D4 (`A0`, `C0`, `rendre`) |
+| Passe-haut | moyenne de 3 px moins moyenne de 27 px (0,4 m) | `_highpass`, `tools/ajustement_fenetre.py:264` |
+| Blocs de l'ajustement : côté, pas, recherche | 48 px, 20 px, ±40 px | `BLOCK`, `BLOCK_STEP`, `SEARCH`, `src/dessus-cv.js:569` |
+| Score minimal du pic, part sûre du bloc | 0,4 ; 95 % | `MIN_NCC`, `tools/ajustement_fenetre.py:113` ; banc de l'étude D4 |
+| Pic net : courbure, décalage du sommet | < −0,02 ; ≤ 1,5 px | `blockShifts`, `src/dessus-cv.js` |
+| Blocs du contrôle : côté, pas, recherche, seuil, part sûre | 32 px, 8 px, ±30 px, 0,45, 90 % | banc de l'étude D4 (`mesurer`) |
+| Bande du contrôle, portée du dessin du contrôle | 1,2 m ; 13 m | banc de l'étude D4 (`bande`, `mesurer`) |
+| Paires de photos | au plus 13 m d'écart | banc de l'étude D4 (`ajuster`) |
+| A priori d'une voisine | 0,3 m, 0,3 m, 1°, 1°, 1 cm, 1° | `PRIOR` du banc (`JOIN_PRIOR`, `src/dessus-cv.js:614`, avec 0,5 cm en hauteur) |
+| A priori de la photo affichée | tangage 0,5°, roulis 1° (au plus l'incertitude de sa pose) | banc de l'étude D4 (`PM`) |
+| Écart-type d'une mesure de bloc | 0,02 m | `JOIN_PRIOR`, `src/dessus-cv.js:614` ; banc |
+| Coupure robuste | 3 écarts (1,4826 × médiane + 5 mm), 6 passes, 16 mesures au moins | `alignJoin`, `src/dessus-cv.js:950-970` ; banc |
+| Limites des corrections d'une voisine | 1,2 m, 1,2 m, 3°, 3°, 12 cm, 3° | `LIM` du banc (`JOIN_LIMIT`, `src/dessus-cv.js:615`, 6 cm en hauteur) |
+| Limite des corrections de la photo affichée | 3° en tangage et en roulis | choix de Visura |
+| Pas de la jacobienne | 2 cm, 2 cm, 0,05°, 0,05°, 1 cm, 0,05° | banc de l'étude D4 (`jac`) |
+| Tours de l'ajustement | 2 | banc de l'étude D4 (`ajuster`) |

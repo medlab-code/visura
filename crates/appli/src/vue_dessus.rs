@@ -759,6 +759,7 @@ fn texte_inclinaison(pose: &PoseDessus) -> String {
         OrigineInclinaison::Verticales => "verticales de la photo",
         OrigineInclinaison::VerticalesElargies => "verticales, seuil élargi",
         OrigineInclinaison::Route => "plan de la route",
+        OrigineInclinaison::Raccords => "lue sur les raccords",
         OrigineInclinaison::Profil => "profil de campagne",
         OrigineInclinaison::Niveau => "caméra de niveau",
     };

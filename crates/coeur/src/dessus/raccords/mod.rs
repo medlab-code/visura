@@ -1,0 +1,340 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Raccords : recaler la photo affichée et ses voisines les unes sur les autres (lot D4, `docs/VUE-DU-DESSUS.md` § 3quinquies).
+//!
+//! Les photos (la photo affichée et une ou deux voisines) sont dessinées en gris sur le sol, dans un repère commun de 3 cm
+//! par pixel ([`dessin`]). Les écarts entre leurs détails sont mesurés par corrélation de blocs ([`blocs`]). Un ajustement
+//! en moindres carrés robustes ([`ajustement`]) en tire le tangage et le roulis de la photo affichée, et pour chaque voisine
+//! sa position, son cap, son tangage, son roulis et sa hauteur : l'effet de chaque inconnue sur le sol est calculé avec le
+//! relief ([`camera`]). Le résultat n'est retenu que si l'écart au bord du véhicule masqué baisse et si la correction reste
+//! plausible ([`controle`]). La position et le cap de la photo affichée ne changent jamais.
+//!
+//! Panoramas en gris fournis par l'appelant ([`gris`]) : l'image de base et, s'il y en a, des tuiles HD. Aucune
+//! entrée-sortie.
+//!
+//! Méthode, constantes et mesures : étude D4 du 18/12/2026 (`docs/VUE-DU-DESSUS.md` § 3quinquies).
+
+pub mod ajustement;
+pub mod blocs;
+pub mod camera;
+#[cfg(test)]
+mod cas_reels;
+pub mod controle;
+pub mod dessin;
+#[cfg(test)]
+mod essais;
+pub mod gris;
+mod outils;
+
+use geo::geodesie::LonLat;
+
+use crate::dessus::pose::{OrigineInclinaison, PoseDessus, SIGMA_ROUTE, SIGMA_TANGAGE_RACCORDS};
+use crate::dessus::raccords::ajustement::{
+    Ajuste, EcartRestant, Entree, Libre, PeuDeMesures, ajuster,
+};
+use crate::dessus::raccords::camera::{
+    A_GAUCHE, Camera, Correction, HAUTEUR, INCONNUES, LACET, LE_LONG, ROULIS, Sol, TANGAGE,
+};
+use crate::dessus::raccords::controle::ecart_au_bord;
+use crate::dessus::raccords::dessin::Repere;
+use crate::dessus::raccords::gris::Panorama;
+use crate::dessus::raccords::outils::en_meme_temps;
+use crate::dessus::source::Photos;
+use crate::repere::{PointLocal, vers_geographique};
+
+/// Écart-type a priori de chaque inconnue d'une voisine (m ou degrés) : 0,3 m en position, 1° en cap, tangage et roulis, 1 cm
+/// en hauteur. `PRIOR` du banc de l'étude D4 du 18/12/2026, qui reprend `JOIN_PRIOR` du site (`src/dessus-cv.js:614`, 0,3 m,
+/// 0,3 m, 1°, 1°, 0,5 cm, 1°) avec 1 cm en hauteur : la hauteur de la caméra est celle du profil, confondue avec la position
+/// des voisines si on la laisse libre (étude D4).
+pub const A_PRIORI_VOISINE: Correction = {
+    let mut a_priori = [0.0; INCONNUES];
+    a_priori[LE_LONG] = 0.3;
+    a_priori[A_GAUCHE] = 0.3;
+    a_priori[TANGAGE] = 1.0;
+    a_priori[LACET] = 1.0;
+    a_priori[HAUTEUR] = 0.01;
+    a_priori[ROULIS] = 1.0;
+    a_priori
+};
+/// Correction maximale d'une voisine par inconnue : `LIM` du banc de l'étude D4 (celles de `JOIN_LIMIT` du site, 1,2 m,
+/// 1,2 m, 3°, 3°, 3°, avec 12 cm en hauteur au lieu de 6 cm).
+pub const LIMITE_VOISINE: Correction = {
+    let mut limite = [0.0; INCONNUES];
+    limite[LE_LONG] = 1.2;
+    limite[A_GAUCHE] = 1.2;
+    limite[TANGAGE] = 3.0;
+    limite[LACET] = 3.0;
+    limite[HAUTEUR] = 0.12;
+    limite[ROULIS] = 3.0;
+    limite
+};
+/// Correction maximale (degrés) du tangage et du roulis de la photo affichée : choix de Visura, la limite de 3° des réglettes
+/// (`REGLETTE_MAX`) et des voisines.
+pub const LIMITE_AFFICHEE: f64 = 3.0;
+
+/// Pourquoi le recalage n'est pas retenu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Refus {
+    /// Aucune voisine, ou un panorama de moins que de photos.
+    DonneesIncompletes,
+    /// Pas assez de mesures entre les photos (sans texture, sans recouvrement).
+    PeuDeMesures(PeuDeMesures),
+    /// Une correction dépasse sa limite : photo (0 : l'affichée), inconnue (indice de [`camera`]) et valeur.
+    CorrectionTropGrande {
+        photo: usize,
+        inconnue: usize,
+        valeur: f64,
+    },
+    /// Trop peu de mesures au bord du véhicule masqué pour juger l'écart.
+    BordSansMesures,
+    /// L'écart médian au bord (m) ne baisse pas.
+    EcartNonReduit { avant: f64, apres: f64 },
+}
+
+impl Refus {
+    /// Raison en français, pour l'affichage.
+    pub fn texte(&self) -> String {
+        match self {
+            Self::DonneesIncompletes => "aucune voisine, ou un panorama manque".to_owned(),
+            Self::PeuDeMesures(m) => format!(
+                "pas assez de mesures entre les photos ({} retenues sur {})",
+                m.retenues, m.faites
+            ),
+            Self::CorrectionTropGrande {
+                photo,
+                inconnue,
+                valeur,
+            } => {
+                format!("correction trop grande (photo {photo}, inconnue {inconnue} : {valeur:.2})")
+            }
+            Self::BordSansMesures => "pas assez de mesures au bord du véhicule".to_owned(),
+            Self::EcartNonReduit { avant, apres } => format!(
+                "l'écart au bord ne baisse pas ({:.1} cm avant, {:.1} cm après)",
+                avant * 100.0,
+                apres * 100.0
+            ),
+        }
+    }
+}
+
+/// Une voisine recalée.
+#[derive(Clone, Copy, Debug)]
+pub struct VoisineRecalee {
+    /// Position corrigée (m, est et nord depuis la caméra de la photo affichée).
+    pub position: PointLocal,
+    /// Pose corrigée : position, cap, hauteur, inclinaison.
+    pub pose: PoseDessus,
+}
+
+/// Recalage retenu.
+#[derive(Clone, Debug)]
+pub struct Recalage {
+    /// Pose corrigée de la photo affichée : sa position et son cap ne changent pas.
+    pub affichee: PoseDessus,
+    /// Poses et positions corrigées des voisines, dans l'ordre donné.
+    pub voisines: Vec<VoisineRecalee>,
+    /// Correction de chaque photo (0 : l'affichée), dans les unités de [`camera`].
+    pub corrections: Vec<Correction>,
+    /// Écart médian (m, valeur absolue) au bord du véhicule masqué, avant et après.
+    pub ecart_avant: f64,
+    pub ecart_apres: f64,
+    /// Mesures retenues par l'ajustement, et mesures faites.
+    pub mesures: usize,
+    pub mesures_faites: usize,
+    /// Écart-type robuste (m) des résidus de l'ajustement.
+    pub dispersion: f64,
+    /// Écarts qui restent après la correction, aux mesures retenues : de quoi lisser une déformation légère (D4c). La
+    /// valeur est le décalage du contenu de la seconde photo de la paire par rapport à la première.
+    pub ecarts_restants: Vec<EcartRestant>,
+}
+
+/// Inconnues libres : tangage et roulis de la photo affichée (sauf `inclinaison_imposee`, réglettes touchées), les six de
+/// chaque voisine.
+pub(crate) fn inconnues_libres(
+    affichee: &PoseDessus,
+    voisines: usize,
+    inclinaison_imposee: bool,
+) -> Vec<Libre> {
+    let mut libres = Vec::new();
+    if !inclinaison_imposee {
+        let sigma = affichee.sigma_inclinaison;
+        libres.push(Libre {
+            photo: 0,
+            inconnue: TANGAGE,
+            a_priori: SIGMA_ROUTE.tangage.min(sigma.tangage),
+        });
+        libres.push(Libre {
+            photo: 0,
+            inconnue: ROULIS,
+            a_priori: SIGMA_ROUTE.roulis.min(sigma.roulis),
+        });
+    }
+    for photo in 1..=voisines {
+        libres.extend((0..INCONNUES).map(|inconnue| Libre {
+            photo,
+            inconnue,
+            a_priori: A_PRIORI_VOISINE[inconnue],
+        }));
+    }
+    libres
+}
+
+/// Première correction qui dépasse sa limite, ou `None`.
+pub(crate) fn depassement(corrections: &[Correction]) -> Option<Refus> {
+    corrections
+        .iter()
+        .enumerate()
+        .find_map(|(photo, correction)| {
+            (0..INCONNUES).find_map(|inconnue| {
+                let limite = match photo {
+                    0 => LIMITE_AFFICHEE,
+                    _ => LIMITE_VOISINE[inconnue],
+                };
+                (correction[inconnue].abs() > limite).then_some(Refus::CorrectionTropGrande {
+                    photo,
+                    inconnue,
+                    valeur: correction[inconnue],
+                })
+            })
+        })
+}
+
+/// Pose corrigée d'une photo : la pose de la caméra corrigée de `d`, avec l'incertitude de l'inclinaison lue sur les
+/// raccords. Hors sol plat, l'origine devient [`OrigineInclinaison::Raccords`] et l'écart-type du tangage
+/// [`SIGMA_TANGAGE_RACCORDS`] (ou celui de la pose s'il est plus petit) ; celui du roulis reste celui de la pose. Sol plat :
+/// incertitude et origine inchangées, aucun resserrement.
+pub(crate) fn pose_recalee(
+    camera: &Camera,
+    d: &Correction,
+    origine_geographique: LonLat,
+) -> PoseDessus {
+    let vue = camera.vue(d);
+    let depart = camera.photo.pose;
+    let position = PointLocal {
+        est: vue.position[0],
+        nord: vue.position[1],
+    };
+    let mut pose = PoseDessus {
+        position: vers_geographique(position, origine_geographique),
+        ..vue.pose
+    };
+    if depart.sol_plat.is_none() {
+        pose.origine_inclinaison = OrigineInclinaison::Raccords;
+        pose.sigma_inclinaison.tangage =
+            SIGMA_TANGAGE_RACCORDS.min(depart.sigma_inclinaison.tangage);
+    }
+    pose
+}
+
+/// Ce que l'ajustement et le contrôle ont mesuré, avant de décider de retenir le recalage.
+pub(crate) struct Calcul {
+    ajuste: Ajuste,
+    ecart_avant: f64,
+    ecart_apres: f64,
+}
+
+/// Ajuste les poses et mesure l'écart au bord avant et après. `inclinaison_imposee` : voir [`recaler`].
+pub(crate) fn calculer(
+    photos: &Photos,
+    panoramas: &[&Panorama],
+    inclinaison_imposee: bool,
+) -> Result<Calcul, Refus> {
+    if photos.voisines.is_empty() || panoramas.len() != 1 + photos.voisines.len() {
+        return Err(Refus::DonneesIncompletes);
+    }
+    let entrees = entrees_de(photos, panoramas);
+    let repere = Repere::autour(&entrees[0].camera);
+    let libres = inconnues_libres(
+        photos.affichee.pose,
+        photos.voisines.len(),
+        inclinaison_imposee,
+    );
+    let voisines: Vec<usize> = (1..entrees.len()).collect();
+    let nulles = vec![[0.0; INCONNUES]; entrees.len()];
+    // L'écart de départ ne dépend pas de l'ajustement : calculé en même temps
+    let (ajuste, avant) = en_meme_temps(
+        || ajuster(&entrees, &libres, &repere),
+        || ecart_au_bord(&entrees, &voisines, &nulles, &repere),
+    );
+    let ajuste = ajuste.map_err(Refus::PeuDeMesures)?;
+    let apres = ecart_au_bord(&entrees, &voisines, &ajuste.corrections, &repere);
+    Ok(Calcul {
+        ecart_avant: avant.ok_or(Refus::BordSansMesures)?,
+        ecart_apres: apres.ok_or(Refus::BordSansMesures)?,
+        ajuste,
+    })
+}
+
+fn entrees_de<'a>(photos: &Photos<'a>, panoramas: &[&'a Panorama]) -> Vec<Entree<'a>> {
+    let sol = Sol::nouveau(photos.sol);
+    std::iter::once(&photos.affichee)
+        .chain(photos.voisines)
+        .zip(panoramas)
+        .map(|(photo, panorama)| Entree {
+            camera: Camera::nouvelle(*photo, sol),
+            panorama,
+        })
+        .collect()
+}
+
+/// Recale la photo affichée et ses voisines `photos.voisines`. `panoramas` : leurs images en gris, la photo affichée d'abord
+/// puis les voisines dans le même ordre. `inclinaison_imposee` : réglettes touchées à la main, le tangage et le roulis de la
+/// photo affichée ne bougent pas (seules les voisines sont ajustées). `photos.sol` : terrain autour de la photo affichée
+/// (altitudes absolues), `None` en sol plat.
+///
+/// Retenu seulement si les corrections restent dans leurs limites et si l'écart médian au bord du véhicule masqué baisse.
+/// Lent (de l'ordre de la demi-seconde) : à lancer dans un fil de fond.
+pub fn recaler(
+    photos: &Photos,
+    panoramas: &[&Panorama],
+    inclinaison_imposee: bool,
+) -> Result<Recalage, Refus> {
+    let Calcul {
+        ajuste,
+        ecart_avant,
+        ecart_apres,
+    } = calculer(photos, panoramas, inclinaison_imposee)?;
+    if let Some(refus) = depassement(&ajuste.corrections) {
+        return Err(refus);
+    }
+    if ecart_apres >= ecart_avant {
+        return Err(Refus::EcartNonReduit {
+            avant: ecart_avant,
+            apres: ecart_apres,
+        });
+    }
+    let entrees = entrees_de(photos, panoramas);
+    let origine = photos.affichee.pose.position;
+    let affichee = if inclinaison_imposee {
+        *photos.affichee.pose
+    } else {
+        PoseDessus {
+            position: origine,
+            ..pose_recalee(&entrees[0].camera, &ajuste.corrections[0], origine)
+        }
+    };
+    let voisines = (1..entrees.len())
+        .map(|k| {
+            let position = entrees[k].camera.vue(&ajuste.corrections[k]).position;
+            VoisineRecalee {
+                position: PointLocal {
+                    est: position[0],
+                    nord: position[1],
+                },
+                pose: pose_recalee(&entrees[k].camera, &ajuste.corrections[k], origine),
+            }
+        })
+        .collect();
+    Ok(Recalage {
+        affichee,
+        voisines,
+        corrections: ajuste.corrections,
+        ecart_avant,
+        ecart_apres,
+        mesures: ajuste.retenues,
+        mesures_faites: ajuste.faites,
+        dispersion: ajuste.dispersion,
+        ecarts_restants: ajuste.restes,
+    })
+}

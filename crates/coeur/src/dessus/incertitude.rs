@@ -6,7 +6,7 @@
 //!
 //! Porté de `web-measures` : `uncertainty`, `measureError`, `shownError` (`src/dessus-terrain.js`), `lateralOf` et `LEAN`
 //! (`src/dessus.js`), révisé d'après les mesures de référence (`docs/VUE-DU-DESSUS.md` § 3ter). Deux photos : [`erreur_de_mesure_composee`]
-//! (D3a) ; les raccords recalés (écart mesuré aux raccords, `seam` du site) viendront avec D4 : aucun recalage avant. Les
+//! (D3a) ; photos recalées sur leurs raccords (écart mesuré aux raccords, `seam` du site) : [`erreur_de_mesure_recalee`] (D4a). Les
 //! points sont en mètres (est, nord) depuis la caméra.
 
 use crate::dessus::cadre::{Cadre, DEMI_LONG, PIXEL};
@@ -22,6 +22,9 @@ pub const PRECISION_CLIC: f64 = PIXEL;
 /// Écarts-types dans l'incertitude affichée : environ 95 % des cas pour des erreurs gaussiennes (choix de Visura ; le
 /// site affiche un écart-type, au moins 5 % de la longueur).
 pub const ECARTS_TYPES_AFFICHES: f64 = 2.0;
+/// Écart-type d'une loi normale par médiane des écarts absolus : la médiane de |x| vaut 0,6745 σ, donc σ = 1,4826 × médiane
+/// (la constante de l'écart robuste de `alignJoin`, `src/dessus-cv.js`, et de l'ajustement des raccords).
+pub const ECART_TYPE_PAR_MEDIANE: f64 = 1.4826;
 /// Écart-type (m) de la position d'une photo par rapport à sa voisine quand les positions sont vérifiées :
 /// `relative_sigma`, `py/web_pose.py:367`.
 pub const POSITION_RELATIVE_VERIFIEE: f64 = 0.05;
@@ -88,7 +91,8 @@ pub fn incertitude(
 }
 
 /// Le véhicule penche-t-il en virage sans que l'inclinaison de la pose le sache ? Oui quand elle vient de la route ou
-/// d'un tablier supposé plan, non quand elle vient des verticales de la photo (`layerOf`, `src/dessus.js:985`).
+/// d'un tablier supposé plan, non quand elle vient des verticales de la photo (`layerOf`, `src/dessus.js:985`) ni des
+/// raccords : le penchement y est vu (corrélation de 0,92 du roulis lu avec celui de la fenêtre, étude D4 du 18/12/2026).
 fn inclinaison_sans_le_virage(pose: &PoseDessus) -> bool {
     match pose.origine_inclinaison {
         OrigineInclinaison::Route => true,
@@ -96,7 +100,9 @@ fn inclinaison_sans_le_virage(pose: &PoseDessus) -> bool {
             pose.sol_plat,
             Some(RaisonSolPlat::Case | RaisonSolPlat::SurUnPont)
         ),
-        OrigineInclinaison::Verticales | OrigineInclinaison::VerticalesElargies => false,
+        OrigineInclinaison::Verticales
+        | OrigineInclinaison::VerticalesElargies
+        | OrigineInclinaison::Raccords => false,
     }
 }
 
@@ -235,6 +241,77 @@ pub fn erreur_de_mesure_composee(
             .hypot(position_relative)
             .hypot(precision_des_deux_clics()),
     )
+}
+
+/// Incertitude (m) d'une distance entre `a` et `b` (mètres depuis la caméra de la photo affichée) quand les photos sont
+/// recalées sur leurs raccords ([`crate::dessus::raccords`]) : `ecart_restant` est l'écart médian (m, valeur absolue) qui
+/// reste aux raccords après le recalage.
+///
+/// - Deux bouts sur deux photos qui sont toutes deux recalées (inclinaison [`OrigineInclinaison::Raccords`]) : les deux points
+///   sont dans le repère de la photo affichée, qui est le leur. L'erreur est celle d'une seule photo, la photo affichée, avec
+///   sa pose (inclinaison, hauteur, sol, clics compris) ; la position relative des photos n'y compte plus, mesurée par les
+///   raccords. S'y ajoute en quadrature ce que les raccords n'ont pas supprimé : `ecart_restant` converti en écart-type,
+///   [`ECART_TYPE_PAR_MEDIANE`] fois la médiane (loi normale, une seule fois : un bout de chaque photo, décalés l'un de l'autre
+///   de cet écart).
+/// - Tous les autres cas, dont une photo non recalée ou sol plat : [`erreur_de_mesure_composee`], inchangée.
+///
+/// Le penchement en virage ne s'ajoute pas au roulis d'une pose recalée : il est vu dans les raccords.
+pub fn erreur_de_mesure_recalee(
+    a: PointLocal,
+    b: PointLocal,
+    photos: &Photos,
+    positions_verifiees: bool,
+    ecart_restant: f64,
+    cadre: &Cadre,
+    acceleration_laterale: f64,
+) -> Option<f64> {
+    if !dans_la_vue(a, cadre) || !dans_la_vue(b, cadre) {
+        return None;
+    }
+    let (source_a, source_b) = (photos.source(a), photos.source(b));
+    let (photo_a, photo_b) = (photos.photo(source_a), photos.photo(source_b));
+    let recalee =
+        |photo: &PhotoDessus| photo.pose.origine_inclinaison == OrigineInclinaison::Raccords;
+    if source_a == source_b || !recalee(photo_a) || !recalee(photo_b) {
+        return erreur_de_mesure_composee(
+            a,
+            b,
+            photos,
+            positions_verifiees,
+            cadre,
+            acceleration_laterale,
+        );
+    }
+    let affichee = &photos.affichee;
+    let depuis = |p: PointLocal| PointLocal {
+        est: p.est - affichee.position.est,
+        nord: p.nord - affichee.position.nord,
+    };
+    let sur_la_photo_affichee =
+        erreur_sur_une_photo(depuis(a), depuis(b), affichee.pose, acceleration_laterale);
+    Some(sur_la_photo_affichee.hypot(ECART_TYPE_PAR_MEDIANE * ecart_restant))
+}
+
+/// [`erreur_de_mesure_recalee`] affichée : [`ECARTS_TYPES_AFFICHES`] fois l'erreur.
+pub fn erreur_affichee_recalee(
+    a: PointLocal,
+    b: PointLocal,
+    photos: &Photos,
+    positions_verifiees: bool,
+    ecart_restant: f64,
+    cadre: &Cadre,
+    acceleration_laterale: f64,
+) -> Option<f64> {
+    erreur_de_mesure_recalee(
+        a,
+        b,
+        photos,
+        positions_verifiees,
+        ecart_restant,
+        cadre,
+        acceleration_laterale,
+    )
+    .map(|erreur| ECARTS_TYPES_AFFICHES * erreur)
 }
 
 /// [`erreur_de_mesure_composee`] affichée : [`ECARTS_TYPES_AFFICHES`] fois l'erreur.
@@ -724,6 +801,99 @@ mod tests {
         assert!(
             ((supposee.powi(2) - deux.powi(2)) - (0.3_f64.powi(2) - 0.05_f64.powi(2))).abs()
                 < 1e-12
+        );
+    }
+
+    /// Pose recalée sur les raccords : tangage à 0,2°, roulis à 1°, origine « raccords ».
+    fn pose_recalee_pour_l_essai() -> PoseDessus {
+        let mut pose = pose();
+        pose.origine_inclinaison = OrigineInclinaison::Raccords;
+        pose.sigma_inclinaison = SigmaInclinaison {
+            tangage: 0.2,
+            roulis: 1.0,
+        };
+        pose
+    }
+
+    #[test]
+    fn le_penchement_en_virage_ne_compte_plus_quand_l_inclinaison_vient_des_raccords() {
+        let (a, b) = (point(-1.0, 6.0), point(3.0, 7.0));
+        let route = pose();
+        let recalee = pose_recalee_pour_l_essai();
+        let avec = |pose: &PoseDessus, acceleration| {
+            erreur_de_mesure(a, b, pose, &vue(), acceleration).unwrap()
+        };
+        // Route : le virage élargit l'incertitude ; raccords : non
+        assert!(avec(&route, 4.0) > avec(&route, 0.0));
+        assert_eq!(avec(&recalee, 4.0), avec(&recalee, 0.0));
+        // Le roulis garde son écart-type de pose : même formule que la route en ligne droite
+        let sigma_route = PoseDessus {
+            sigma_inclinaison: recalee.sigma_inclinaison,
+            ..route
+        };
+        assert_eq!(avec(&recalee, 0.0), avec(&sigma_route, 0.0));
+    }
+
+    #[test]
+    fn deux_photos_recalees_se_mesurent_comme_la_photo_affichee_plus_l_ecart_restant() {
+        use crate::dessus::contour::{CLIO_5_BLANCHE, Contour};
+        use crate::dessus::source::{PhotoDessus, Source};
+        let recalee = pose_recalee_pour_l_essai();
+        let contour = Contour::Releve(&CLIO_5_BLANCHE);
+        let voisines = [PhotoDessus::nouvelle(point(0.0, -5.0), &recalee, &contour)];
+        let photos = deux_photos(&recalee, &contour, &voisines);
+        let (a, b) = (point(0.0, 9.0), point(0.0, 2.0));
+        assert_eq!(
+            (photos.source(a), photos.source(b)),
+            (Source::Affichee, Source::Voisine(0))
+        );
+        let restant = 0.02;
+        let obtenue = erreur_de_mesure_recalee(a, b, &photos, false, restant, &vue(), 3.0).unwrap();
+        // La photo affichée seule, clics compris, et 1,4826 × 2 cm en quadrature ; ni position relative ni virage
+        let seule = erreur_de_mesure(a, b, &recalee, &vue(), 3.0).unwrap();
+        let attendue = seule.hypot(ECART_TYPE_PAR_MEDIANE * restant);
+        assert!((obtenue - attendue).abs() < 1e-12, "{obtenue} {attendue}");
+        let sans_restant =
+            erreur_de_mesure_recalee(a, b, &photos, false, 0.0, &vue(), 3.0).unwrap();
+        assert!((sans_restant - seule).abs() < 1e-12);
+        // Mieux que sans recalage quand les positions ne sont pas vérifiées (0,3 m)
+        let route = pose();
+        let non_recalee = [PhotoDessus::nouvelle(point(0.0, -5.0), &route, &contour)];
+        let avant = deux_photos(&route, &contour, &non_recalee);
+        let sans = erreur_de_mesure_composee(a, b, &avant, false, &vue(), 3.0).unwrap();
+        assert!(obtenue < sans, "{obtenue} {sans}");
+        let affichee = erreur_affichee_recalee(a, b, &photos, false, restant, &vue(), 3.0).unwrap();
+        assert!((affichee - 2.0 * obtenue).abs() < 1e-12);
+        // Hors de la vue : rien
+        assert_eq!(
+            erreur_de_mesure_recalee(a, point(0.0, 15.5), &photos, false, restant, &vue(), 0.0),
+            None
+        );
+    }
+
+    #[test]
+    fn des_photos_non_recalees_gardent_la_formule_d_avant() {
+        use crate::dessus::contour::{CLIO_5_BLANCHE, Contour};
+        use crate::dessus::source::PhotoDessus;
+        let (a, b) = (point(0.0, 9.0), point(0.0, 2.0));
+        let contour = Contour::Releve(&CLIO_5_BLANCHE);
+        let route = pose();
+        let recalee = pose_recalee_pour_l_essai();
+        // Aucune des deux, ou une seule des deux recalée : inchangé, quel que soit l'écart restant
+        for (affichee, voisine) in [(&route, &route), (&recalee, &route), (&route, &recalee)] {
+            let voisines = [PhotoDessus::nouvelle(point(0.0, -5.0), voisine, &contour)];
+            let photos = deux_photos(affichee, &contour, &voisines);
+            let attendue = erreur_de_mesure_composee(a, b, &photos, true, &vue(), 2.0).unwrap();
+            let obtenue = erreur_de_mesure_recalee(a, b, &photos, true, 0.05, &vue(), 2.0).unwrap();
+            assert_eq!(obtenue, attendue);
+        }
+        // Deux bouts sur la même photo, même recalée : inchangé aussi
+        let voisines = [PhotoDessus::nouvelle(point(0.0, -5.0), &recalee, &contour)];
+        let photos = deux_photos(&recalee, &contour, &voisines);
+        let (c, d) = (point(-0.5, 8.0), point(0.5, 9.0));
+        assert_eq!(
+            erreur_de_mesure_recalee(c, d, &photos, true, 0.05, &vue(), 2.0),
+            erreur_de_mesure_composee(c, d, &photos, true, &vue(), 2.0)
         );
     }
 

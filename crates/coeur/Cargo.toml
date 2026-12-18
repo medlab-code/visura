@@ -17,3 +17,6 @@ jpeg-decoder = { version = "=0.3.2", default-features = false }
 
 # Lecture des profils de campagne (`dessus::profils`) et des fichiers d'essai.
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
+
+# Corrélation de blocs par FFT (`dessus::raccords::blocs`) : Rust pur, MIT ou Apache-2.0.
+rustfft = "=6.4.1"

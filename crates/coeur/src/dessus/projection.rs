@@ -79,6 +79,18 @@ impl Projection {
         (lacet / TAU + 0.5, 0.5 - tangage / PI)
     }
 
+    /// Direction vraie (est, nord, haut), unitaire, du pixel normalisé (`x`, `y`) du panorama : l'inverse de
+    /// [`Projection::pixel`] (la transposée de la matrice, qui est une rotation).
+    pub fn direction_vraie(&self, x: f64, y: f64) -> Vecteur {
+        let (lacet, tangage) = ((x - 0.5) * TAU, (0.5 - y) * PI);
+        let d = [
+            tangage.cos() * lacet.sin(),
+            tangage.sin(),
+            tangage.cos() * lacet.cos(),
+        ];
+        std::array::from_fn(|c| (0..3).map(|r| self.matrice[r][c] * d[r]).sum())
+    }
+
     /// Matrice pour le shader : trois lignes de quatre flottants (la quatrième colonne, nulle, complète la ligne).
     pub fn matrice_f32(&self) -> [[f32; 4]; 3] {
         std::array::from_fn(|r| {
@@ -180,6 +192,20 @@ mod tests {
                 "{est} {nord} : {e} {n}"
             );
             assert!((z - altitude).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn la_direction_vraie_d_un_pixel_est_l_inverse_de_pixel() {
+        let projection =
+            Projection::nouvelle(verticale_depuis_composantes(1.0, -2.0, 140.0), 140.0);
+        for v in [[3.0, 4.0, -2.0], [-7.0, 1.0, -1.5], [0.5, -9.0, 0.3]] {
+            let (x, y) = projection.pixel(v);
+            let d = projection.direction_vraie(x, y);
+            let norme = produit_scalaire(v, v).sqrt();
+            for k in 0..3 {
+                assert!((d[k] - v[k] / norme).abs() < 1e-12, "{v:?} {d:?}");
+            }
         }
     }
 

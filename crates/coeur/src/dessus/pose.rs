@@ -27,6 +27,10 @@ pub const SIGMA_ROUTE: SigmaInclinaison = SigmaInclinaison {
     tangage: 0.5,
     roulis: 1.0,
 };
+/// Incertitude (degrés) du tangage lu sur les raccords : `RACCORD_PITCH_SIGMA`, `py/web_pose.py:620` (provisoire :
+/// flèches de rabattement du 27/11/2026, tangage juste à 0,1 à 0,2°). Étude D4 du 18/12/2026 : écart médian de 0,13° à
+/// la lecture de toute la fenêtre, 0,26 à 0,37° à 90 %.
+pub const SIGMA_TANGAGE_RACCORDS: f64 = 0.2;
 /// Incertitude de l'inclinaison tirée de la route, tangage de fixation inconnu : `GROUND_SIGMA`, `src/dessus.js:57`.
 pub const SIGMA_ROUTE_SANS_TANGAGE: SigmaInclinaison = SigmaInclinaison::egale(1.0);
 /// Incertitude (degrés) de l'inclinaison sur un tablier supposé plan (sol plat) : `DECK_SIGMA`, `src/dessus.js:66`.
@@ -86,6 +90,8 @@ pub enum OrigineInclinaison {
     VerticalesElargies,
     /// Plan de la route sous le véhicule, avec le tangage et le roulis du profil s'il y en a un.
     Route,
+    /// Tangage et roulis corrigés d'après les raccords avec les photos voisines ([`crate::dessus::raccords`]).
+    Raccords,
     /// Tangage et roulis du profil de campagne seuls (sans LiDAR HD).
     Profil,
     /// Caméra de niveau (sans LiDAR HD ni profil).
