@@ -45,7 +45,9 @@ use interface::requeteur::{self, ActionRequeteur, RequeteurGeo};
 use interface::tache::Tache;
 use interface::theme;
 use services::cache::dossier_cache;
-use services::panoramax::{Photo, photo_la_plus_proche_du_compte, photos_autour_du_compte};
+use services::panoramax::{
+    Photo, photo_la_plus_proche_du_compte, photos_autour_du_compte, photos_suivantes_de_la_sequence,
+};
 use services::{Application, ClientWeb};
 
 use carte::{ActionCarte, Carte, Fond, Marqueur};
@@ -87,6 +89,8 @@ const RAYON_SEQUENCE_M: f64 = 80.0;
 const LIMITE_SEQUENCE: usize = 100;
 /// Temps pendant lequel une photo doit rester affichée avant la recherche de ses alentours : une navigation rapide
 /// n'en lance aucune (valeur de départ, à ajuster à l'essai).
+/// Nombre de fiches demandées d'un coup pour la séquence devant la photo (valeur de départ, à ajuster à l'essai).
+const TAILLE_PAQUET: usize = 50;
 const DELAI_ALENTOURS: Duration = Duration::from_millis(800);
 const DUREE_MESSAGE_CACHE: Duration = Duration::from_secs(4);
 
@@ -139,6 +143,10 @@ struct Visura {
     alentours_affichee: Option<(u64, Instant)>,
     /// Fiches rendues par les recherches de séquence, pour ne pas les redemander au serveur.
     fiches_connues: FichesConnues,
+    /// Paquet de fiches de la séquence demandé pour la navigation touche tenue : un seul à la fois.
+    paquet: Option<Tache<Vec<Photo>>>,
+    /// Identifiant de la photo pour laquelle un paquet a été demandé en dernier : une demande par photo de départ.
+    paquet_demande_pour: Option<String>,
     /// Dernier refus ou dernière erreur, affiché au-dessus de la photo.
     message: Option<String>,
     /// Écran d'accueil affiché tant que l'utilisateur n'a pas cliqué sur « J'ai compris ».
@@ -189,6 +197,8 @@ impl Visura {
             alentours_cherches: 0,
             alentours_affichee: None,
             fiches_connues: FichesConnues::default(),
+            paquet: None,
+            paquet_demande_pour: None,
             message: None,
             accueil_ouvert: true,
             a_propos: false,
@@ -275,22 +285,63 @@ impl Visura {
         else {
             return;
         };
-        let immediate = match self.sens {
-            Sens::Avant => &courante.suivante,
-            Sens::Arriere => &courante.precedente,
-        };
-        let fiche_immediate = immediate.as_ref().and_then(|voisine| {
+        let a_preparer = photos_a_preparer(&courante, self.sens, |id| {
             self.voisines
-                .fiche(&voisine.id)
+                .fiche(id)
                 .cloned()
-                .or_else(|| self.fiches_connues.trouver(&voisine.id))
+                .or_else(|| self.fiches_connues.trouver(id))
         });
-        let ids = photos_a_preparer(&courante, self.sens, fiche_immediate.as_ref());
-        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let ids: Vec<&str> = a_preparer.ids.iter().map(String::as_str).collect();
         self.voisines.preparer(&ids, |id| {
             let connue = self.fiches_connues.trouver(id);
             voisines::charger(contexte, &self.client, id, connue)
         });
+        if a_preparer.fiche_manquante.is_some() {
+            self.demander_paquet(contexte, &courante);
+        }
+    }
+
+    /// Demande en tâche de fond les fiches de la séquence autour de `courante` : les photos suivantes en marche avant
+    /// (un seul appel), la recherche de la séquence en marche arrière. Une seule demande à la fois, et une seule par
+    /// photo de départ : l'API n'est jamais rappelée en boucle.
+    fn demander_paquet(&mut self, contexte: &Context, courante: &Photo) {
+        let Some(sequence) = courante.sequence.clone() else {
+            return;
+        };
+        if self.paquet.is_some() || self.paquet_demande_pour.as_deref() == Some(&courante.id) {
+            return;
+        }
+        let (client, sens, depart) = (Arc::clone(&self.client), self.sens, courante.clone());
+        self.paquet_demande_pour = Some(courante.id.clone());
+        self.paquet = Some(Tache::lancer(contexte, move || {
+            let fiches = match (sens, &depart.date) {
+                (Sens::Avant, Some(date)) => {
+                    photos_suivantes_de_la_sequence(&client, &sequence, date, TAILLE_PAQUET)
+                }
+                (Sens::Avant, None) => Ok(Vec::new()),
+                (Sens::Arriere, _) => photos_autour_du_compte(
+                    &client,
+                    depart.position,
+                    RAYON_SEQUENCE_M,
+                    Some(&sequence),
+                    LIMITE_SEQUENCE,
+                    COMPTE_PAR_DEFAUT,
+                ),
+            };
+            // Un échec est ignoré : les fiches manquantes se demandent une à une, comme sans paquet.
+            fiches.unwrap_or_default()
+        }));
+    }
+
+    /// Garde les fiches du paquet arrivé.
+    fn relever_paquet(&mut self) {
+        let Some(tache) = &mut self.paquet else {
+            return;
+        };
+        if let Some(fiches) = tache.relever() {
+            self.paquet = None;
+            self.fiches_connues.retenir(fiches);
+        }
     }
 
     /// Cherche une fois, quand la photo ouverte est affichée depuis `DELAI_ALENTOURS`, les photos proches (même
@@ -407,6 +458,7 @@ impl Visura {
         };
         let ancien_lacet = self.photo.as_ref().map(|photo| photo.vue.lacet);
         self.carte.garder_visible(fiche.position);
+        self.garder_photo_quittee();
         let photo =
             PhotoOuverte::ouvrir(fiche, self.generation, self.limite_texture, regard).avec_sd(sd);
         if let Some(ancien_lacet) = ancien_lacet {
@@ -417,6 +469,19 @@ impl Visura {
         self.message = None;
         if let Some(chrono) = &mut self.chrono {
             chrono.photo_ouverte(self.generation);
+        }
+    }
+
+    /// Remet la photo affichée, avec sa SD, parmi les voisines prêtes : si elle est encore à préparer, elle n'est pas
+    /// retéléchargée.
+    fn garder_photo_quittee(&mut self) {
+        if let Some(ancienne) = &self.photo
+            && !ancienne.en_chargement()
+        {
+            let fiche = ancienne.fiche.clone();
+            let sd = ancienne.sd_gardee();
+            let id = fiche.id.clone();
+            self.voisines.garder(&id, PhotoPrete { fiche, sd });
         }
     }
 
@@ -601,6 +666,7 @@ impl eframe::App for Visura {
         self.territoire.avancer(&contexte);
         self.relever_photos();
         self.relever_alentours();
+        self.relever_paquet();
         self.relever_vidage_cache(&contexte);
         self.hauteur.avancer(
             &contexte,

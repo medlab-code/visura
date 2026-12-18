@@ -588,6 +588,41 @@ pub fn photo_par_id(client: &ClientWeb, id: &str) -> Result<Photo, String> {
         .ok_or_else(|| format!("photo {id} introuvable"))
 }
 
+/// Texte encodé pour une adresse : tout octet autre qu'une lettre, un chiffre, `-`, `.`, `_` ou `~` devient `%XX`.
+fn encoder_pour_adresse(texte: &str) -> String {
+    texte
+        .bytes()
+        .map(|octet| match octet {
+            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(octet).to_string()
+            }
+            _ => format!("%{octet:02X}"),
+        })
+        .collect()
+}
+
+/// Adresse de la page de `limite` photos de la séquence `sequence` prises strictement après `apres` (date ISO 8601 d'une
+/// photo, avec son décalage horaire). Même forme que le lien `next` rendu par l'API.
+fn url_photos_suivantes(sequence: &str, apres: &str, limite: usize) -> String {
+    let page = encoder_pour_adresse(&format!("ts>'{apres}'"));
+    format!("{URL_API}/collections/{sequence}/items?limit={limite}&page={page}")
+}
+
+/// Fiches des `limite` photos de la séquence `sequence` (UUID entier) prises après `apres` (champ `date` d'une photo),
+/// dans l'ordre de la prise de vue : un seul appel pour les voisines suivantes.
+pub fn photos_suivantes_de_la_sequence(
+    client: &ClientWeb,
+    sequence: &str,
+    apres: &str,
+    limite: usize,
+) -> Result<Vec<Photo>, String> {
+    if !identifiant_valide(sequence) {
+        return Err(format!("identifiant de séquence invalide : {sequence}"));
+    }
+    let url = url_photos_suivantes(sequence, apres, limite);
+    parser_recherche(&json(client, &url)?)
+}
+
 /// Couches « sequences » (lignes) et « pictures » (points) de la tuile vectorielle du filaire ; vide si la tuile
 /// n'a rien.
 pub fn tuile_filaire(client: &ClientWeb, z: u8, x: u32, y: u32) -> Result<Vec<CoucheMvt>, String> {
@@ -801,6 +836,38 @@ mod tests {
             lat: 47.0001,
         };
         assert!((distance_m(a, b) - 11.132).abs() < 0.01);
+    }
+
+    #[test]
+    fn l_adresse_des_photos_suivantes_est_encodee_comme_le_lien_next_de_l_api() {
+        assert_eq!(
+            url_photos_suivantes(
+                "3b1c8eb3-bc89-41c2-a83a-a0f21adb7641",
+                "2023-11-02T15:59:02+00:00",
+                50
+            ),
+            "https://api.panoramax.xyz/api/collections/3b1c8eb3-bc89-41c2-a83a-a0f21adb7641/items?limit=50&page=ts%3E%272023-11-02T15%3A59%3A02%2B00%3A00%27"
+        );
+    }
+
+    #[test]
+    fn une_page_d_items_s_analyse_comme_une_recherche() {
+        let json = format!(r#"{{"type": "FeatureCollection", "features": [{PHOTO_360}]}}"#);
+        let photos = parser_recherche(&json).unwrap();
+        assert_eq!(photos.len(), 1);
+        assert_eq!(photos[0].id, "db88d363-469a-4dcf-85f6-7090a1ac9215");
+    }
+
+    #[test]
+    fn une_sequence_invalide_est_refusee_sans_requete() {
+        let client = ClientWeb::new(
+            crate::Application {
+                dossier_cache: "test",
+                agent: "test",
+            },
+            None,
+        );
+        assert!(photos_suivantes_de_la_sequence(&client, "x/../y", "2023", 5).is_err());
     }
 
     #[test]

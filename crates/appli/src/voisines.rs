@@ -17,7 +17,7 @@ use crate::telechargement::{Contenu, decoder};
 /// Photo à ouvrir ; sans image SD, la visionneuse la télécharge elle-même.
 pub struct PhotoPrete {
     pub fiche: Photo,
-    pub sd: Option<Image>,
+    pub sd: Option<Arc<Image>>,
 }
 
 pub type ChargementPhoto = Tache<Result<PhotoPrete, String>>;
@@ -67,7 +67,8 @@ pub fn charger(
         let fiche = fiche_connue_ou_demandee(connue, || photo_par_id(&client, &id))?;
         let sd = octets(&client, &fiche.url_sd)
             .and_then(|octets| decoder(&octets, Contenu::Sd))
-            .ok();
+            .ok()
+            .map(Arc::new);
         Ok(PhotoPrete { fiche, sd })
     })
 }
@@ -104,25 +105,71 @@ fn voisine_dans_le_sens(photo: &Photo, sens: Sens) -> Option<&str> {
     voisine.as_ref().map(|voisine| voisine.id.as_str())
 }
 
-/// Photos à préparer, dans l'ordre : la voisine immédiate dans le sens, celle de l'autre côté, puis celle à deux pas
-/// dans le sens (voisine de `voisine_dans_le_sens`, si sa fiche est connue). Sans doublon ni la photo courante.
+/// Nombre de photos préparées devant la photo courante, dans le sens de la marche (valeur de départ, à ajuster à l'essai).
+const PHOTOS_DEVANT: usize = 3;
+
+/// Nombre maximal de chargements de voisines en même temps (valeur de départ, à ajuster à l'essai).
+const CHARGEMENTS_MAX: usize = 4;
+
+/// Photos à préparer, et photo devant dont la fiche manque.
+#[derive(Debug, PartialEq)]
+pub struct APreparer {
+    /// Identifiants dans l'ordre de préparation : devant 1, derrière 1, devant 2, devant 3.
+    pub ids: Vec<String>,
+    /// Première photo de la chaîne devant dont la fiche est inconnue : un paquet de fiches est à demander.
+    pub fiche_manquante: Option<String>,
+}
+
+/// Photos devant `courante` dans le sens `sens`, au plus `PHOTOS_DEVANT`, en suivant les liens des fiches que
+/// `chercher_fiche` connaît ; la chaîne s'arrête sur une fiche inconnue, signalée en second.
+fn chaine_devant(
+    courante: &Photo,
+    sens: Sens,
+    chercher_fiche: &mut impl FnMut(&str) -> Option<Photo>,
+) -> (Vec<String>, Option<String>) {
+    let mut devant = Vec::new();
+    let mut prochaine = voisine_dans_le_sens(courante, sens).map(str::to_owned);
+    while let Some(id) = prochaine.take() {
+        if devant.len() == PHOTOS_DEVANT || id == courante.id || devant.contains(&id) {
+            break;
+        }
+        match chercher_fiche(&id) {
+            Some(fiche) => prochaine = voisine_dans_le_sens(&fiche, sens).map(str::to_owned),
+            None => {
+                devant.push(id.clone());
+                return (devant, Some(id));
+            }
+        }
+        devant.push(id);
+    }
+    (devant, None)
+}
+
+/// Photos à préparer autour de `courante`, avec la fiche manquante de la chaîne devant. `chercher_fiche` rend la fiche
+/// d'une photo si elle est connue. Sans doublon ni la photo courante.
 pub fn photos_a_preparer(
     courante: &Photo,
     sens: Sens,
-    voisine_dans_le_sens_fiche: Option<&Photo>,
-) -> Vec<String> {
+    mut chercher_fiche: impl FnMut(&str) -> Option<Photo>,
+) -> APreparer {
+    let (devant, fiche_manquante) = chaine_devant(courante, sens, &mut chercher_fiche);
+    let derriere = voisine_dans_le_sens(courante, sens.inverse());
+    let ordre = devant
+        .first()
+        .map(String::as_str)
+        .into_iter()
+        .chain(derriere)
+        .chain(devant.iter().skip(1).map(String::as_str));
     let mut ids: Vec<String> = Vec::new();
-    let candidates = [
-        voisine_dans_le_sens(courante, sens),
-        voisine_dans_le_sens(courante, sens.inverse()),
-        voisine_dans_le_sens_fiche.and_then(|fiche| voisine_dans_le_sens(fiche, sens)),
-    ];
-    for id in candidates.into_iter().flatten() {
+    for id in ordre {
         if id != courante.id && !ids.iter().any(|present| present == id) {
             ids.push(id.to_owned());
         }
     }
-    ids
+    APreparer {
+        ids,
+        fiche_manquante,
+    }
 }
 
 /// État d'un chargement gardé : le résultat d'un chargement fini n'est pas perdu.
@@ -151,15 +198,35 @@ pub struct Voisines {
 }
 
 impl Voisines {
-    /// Prépare les photos `ids` (lancées dans cet ordre) et oublie les autres. `lancer` démarre le chargement d'une photo.
+    /// Prépare les photos `ids` (lancées dans cet ordre, `CHARGEMENTS_MAX` en même temps au plus) et oublie les
+    /// autres. `lancer` démarre le chargement d'une photo.
     pub fn preparer(&mut self, ids: &[&str], lancer: impl Fn(&str) -> ChargementPhoto) {
         self.chargements
             .retain(|(id, _)| ids.contains(&id.as_str()));
+        let mut en_cours = 0;
+        for (_, etat) in &mut self.chargements {
+            etat.relever();
+            en_cours += usize::from(matches!(etat, Etat::EnCours(_)));
+        }
         for &id in ids {
-            if !self.chargements.iter().any(|(present, _)| present == id) {
-                self.chargements
-                    .push((id.to_owned(), Etat::EnCours(lancer(id))));
+            if self.chargements.iter().any(|(present, _)| present == id) {
+                continue;
             }
+            if en_cours == CHARGEMENTS_MAX {
+                break;
+            }
+            en_cours += 1;
+            self.chargements
+                .push((id.to_owned(), Etat::EnCours(lancer(id))));
+        }
+    }
+
+    /// Garde la photo `id` déjà chargée (celle qu'on vient de quitter) comme voisine prête ; sans effet si `id` est
+    /// déjà préparée.
+    pub fn garder(&mut self, id: &str, photo: PhotoPrete) {
+        if !self.chargements.iter().any(|(present, _)| present == id) {
+            self.chargements
+                .push((id.to_owned(), Etat::Prete(Box::new(photo))));
         }
     }
 
@@ -267,42 +334,115 @@ mod tests {
         }
     }
 
-    #[test]
-    fn en_marche_avant_la_photo_a_deux_pas_vient_apres_la_suivante() {
-        let courante = fiche_liee("c", Some("p"), Some("s"));
-        let suivante = fiche_liee("s", Some("c"), Some("ss"));
-        assert_eq!(
-            photos_a_preparer(&courante, Sens::Avant, Some(&suivante)),
-            ["s", "p", "ss"]
-        );
+    /// Séquence de photos liées entre elles, dans l'ordre des `noms`.
+    fn sequence(noms: &[&str]) -> Vec<Photo> {
+        (0..noms.len())
+            .map(|i| {
+                let precedente = i.checked_sub(1).map(|j| noms[j]);
+                fiche_liee(noms[i], precedente, noms.get(i + 1).copied())
+            })
+            .collect()
+    }
+
+    /// Photos à préparer autour de `photos[courante]`, quand seules les `connues` premières fiches sont connues.
+    fn preparer(photos: &[Photo], courante: usize, sens: Sens, connues: usize) -> APreparer {
+        photos_a_preparer(&photos[courante], sens, |id| {
+            photos[..connues].iter().find(|p| p.id == id).cloned()
+        })
     }
 
     #[test]
-    fn en_marche_arriere_la_photo_a_deux_pas_vient_avant_la_precedente() {
-        let courante = fiche_liee("c", Some("p"), Some("s"));
-        let precedente = fiche_liee("p", Some("pp"), Some("c"));
-        assert_eq!(
-            photos_a_preparer(&courante, Sens::Arriere, Some(&precedente)),
-            ["p", "s", "pp"]
-        );
+    fn en_marche_avant_trois_photos_devant_et_une_derriere() {
+        let photos = sequence(&["a", "b", "c", "d", "e", "f"]);
+        let resultat = preparer(&photos, 2, Sens::Avant, 6);
+        assert_eq!(resultat.ids, ["d", "b", "e", "f"]);
+        assert_eq!(resultat.fiche_manquante, None);
     }
 
     #[test]
-    fn sans_fiche_de_la_voisine_pas_de_photo_a_deux_pas() {
-        let courante = fiche_liee("c", Some("p"), Some("s"));
-        assert_eq!(photos_a_preparer(&courante, Sens::Avant, None), ["s", "p"]);
+    fn en_marche_arriere_la_chaine_suit_les_precedentes() {
+        let photos = sequence(&["a", "b", "c", "d", "e", "f"]);
+        let resultat = preparer(&photos, 4, Sens::Arriere, 6);
+        assert_eq!(resultat.ids, ["d", "f", "c", "b"]);
+        assert_eq!(resultat.fiche_manquante, None);
+    }
+
+    #[test]
+    fn une_chaine_coupee_signale_la_premiere_fiche_manquante() {
+        let photos = sequence(&["a", "b", "c", "d", "e", "f"]);
+        // Fiches connues : a, b, c ; la courante est b, d'où c connue et d manquante.
+        let resultat = preparer(&photos, 1, Sens::Avant, 3);
+        assert_eq!(resultat.ids, ["c", "a", "d"]);
+        assert_eq!(resultat.fiche_manquante.as_deref(), Some("d"));
+        // Aucune fiche connue hors la courante : la voisine immédiate manque.
+        let resultat = preparer(&photos, 0, Sens::Avant, 1);
+        assert_eq!(resultat.ids, ["b"]);
+        assert_eq!(resultat.fiche_manquante.as_deref(), Some("b"));
     }
 
     #[test]
     fn en_fin_de_sequence_il_ne_reste_que_ce_qui_existe() {
-        let courante = fiche_liee("c", Some("p"), Some("s"));
-        let derniere = fiche_liee("s", Some("c"), None);
-        assert_eq!(
-            photos_a_preparer(&courante, Sens::Avant, Some(&derniere)),
-            ["s", "p"]
+        let photos = sequence(&["a", "b", "c"]);
+        let resultat = preparer(&photos, 1, Sens::Avant, 3);
+        assert_eq!(resultat.ids, ["c", "a"]);
+        assert_eq!(resultat.fiche_manquante, None);
+        let seule = sequence(&["a"]);
+        let resultat = preparer(&seule, 0, Sens::Avant, 1);
+        assert!(resultat.ids.is_empty());
+        assert_eq!(resultat.fiche_manquante, None);
+    }
+
+    #[test]
+    fn une_boucle_de_liens_ne_donne_ni_doublon_ni_la_courante() {
+        let a = fiche_liee("a", Some("b"), Some("b"));
+        let b = fiche_liee("b", Some("a"), Some("a"));
+        let resultat = photos_a_preparer(&a, Sens::Avant, |id| (id == "b").then(|| b.clone()));
+        assert_eq!(resultat.ids, ["b"]);
+    }
+
+    #[test]
+    fn une_photo_gardee_se_reprend_prete() {
+        let mut voisines = Voisines::default();
+        voisines.garder(
+            "a",
+            PhotoPrete {
+                fiche: fiche_liee("a", None, Some("b")),
+                sd: None,
+            },
         );
-        let seule = fiche_liee("c", None, None);
-        assert!(photos_a_preparer(&seule, Sens::Avant, None).is_empty());
+        voisines.preparer(&["a"], |_| panic!("la photo gardée ne se recharge pas"));
+        assert!(matches!(voisines.prendre("a"), Some(Voisine::Prete(_))));
+    }
+
+    #[test]
+    fn une_photo_gardee_hors_de_la_liste_est_oubliee() {
+        let mut voisines = Voisines::default();
+        voisines.garder(
+            "a",
+            PhotoPrete {
+                fiche: fiche_liee("a", None, None),
+                sd: None,
+            },
+        );
+        voisines.preparer(&["b"], |_| tache(Err("panne".to_owned())));
+        assert!(voisines.prendre("a").is_none());
+    }
+
+    #[test]
+    fn pas_plus_de_chargements_en_cours_que_le_maximum() {
+        let lances = RefCell::new(Vec::new());
+        let mut voisines = Voisines::default();
+        let ids = ["a", "b", "c", "d", "e", "f"];
+        voisines.preparer(&ids, |id| {
+            lances.borrow_mut().push(id.to_owned());
+            // Jamais fini pendant l'essai.
+            Tache::lancer(&Context::default(), || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                Err("lent".to_owned())
+            })
+        });
+        assert_eq!(lances.borrow().len(), CHARGEMENTS_MAX);
+        assert_eq!(*lances.borrow(), ["a", "b", "c", "d"]);
     }
 
     #[test]

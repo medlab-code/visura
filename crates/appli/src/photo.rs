@@ -108,7 +108,9 @@ pub struct PhotoOuverte {
     grille: Option<Grille>,
     limite_texture: u32,
     /// Image SD chargée avant l'ouverture, pas encore affichée.
-    sd_prete: Option<Image>,
+    sd_prete: Option<Arc<Image>>,
+    /// Image SD reçue, gardée pour reprendre la photo sans la retélécharger (pas la HD).
+    sd_gardee: Option<Arc<Image>>,
     sd_recue: bool,
     hd_entiere_recue: bool,
     /// Vrai tant que des images HD restent à charger pour la vue courante.
@@ -124,7 +126,7 @@ pub struct PhotoOuverte {
 
 impl PhotoOuverte {
     /// Donne l'image SD déjà chargée : elle s'affiche dès l'image suivante.
-    pub fn avec_sd(mut self, sd: Option<Image>) -> Self {
+    pub fn avec_sd(mut self, sd: Option<Arc<Image>>) -> Self {
         self.sd_prete = sd;
         self
     }
@@ -162,6 +164,7 @@ impl PhotoOuverte {
             grille,
             limite_texture,
             sd_prete: None,
+            sd_gardee: None,
             sd_recue: false,
             hd_entiere_recue: false,
             hd_manquante: false,
@@ -289,12 +292,7 @@ impl PhotoOuverte {
     pub fn avancer(&mut self, telechargeur: &Telechargeur, rapport: f64) {
         self.rapport = rapport;
         if let Some(image) = self.sd_prete.take() {
-            let resultat = Resultat {
-                generation: self.generation,
-                contenu: Contenu::Sd,
-                image: Ok(image),
-            };
-            self.recevoir(resultat, rapport);
+            self.accepter(Contenu::Sd, image, rapport);
         }
         for resultat in telechargeur.relever() {
             if resultat.generation == self.generation {
@@ -310,20 +308,26 @@ impl PhotoOuverte {
         telechargeur.demander(self.generation, demandes);
     }
 
+    /// Image SD reçue, à garder pour qu'une réouverture ne la retélécharge pas.
+    pub fn sd_gardee(&self) -> Option<Arc<Image>> {
+        self.sd_gardee.clone()
+    }
+
     fn recevoir(&mut self, resultat: Resultat, rapport_ecran: f64) {
-        let image = match resultat.image {
-            Ok(image) if image_valide(&image) => Arc::new(image),
-            Ok(_) => {
-                self.echec(resultat.contenu, "image vide".to_owned());
-                return;
-            }
-            Err(raison) => {
-                self.echec(resultat.contenu, raison);
-                return;
-            }
-        };
-        match resultat.contenu {
+        match resultat.image {
+            Ok(image) => self.accepter(resultat.contenu, Arc::new(image), rapport_ecran),
+            Err(raison) => self.echec(resultat.contenu, raison),
+        }
+    }
+
+    fn accepter(&mut self, contenu: Contenu, image: Arc<Image>, rapport_ecran: f64) {
+        if !image_valide(&image) {
+            self.echec(contenu, "image vide".to_owned());
+            return;
+        }
+        match contenu {
             Contenu::Sd => {
+                self.sd_gardee = Some(Arc::clone(&image));
                 self.sd_recue = true;
                 self.rapport_image = Some(f64::from(image.largeur) / f64::from(image.hauteur));
                 if !self.hd_entiere_recue {
@@ -343,7 +347,7 @@ impl PhotoOuverte {
                     return;
                 };
                 if image.largeur > grille.largeur_tuile || image.hauteur > grille.hauteur_tuile {
-                    self.echecs.insert(resultat.contenu);
+                    self.echecs.insert(contenu);
                     return;
                 }
                 let couche = table.attribuer((colonne, ligne));
