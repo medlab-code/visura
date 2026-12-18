@@ -10,6 +10,7 @@ mod a_propos;
 mod accueil;
 mod barre_lecture;
 mod barre_photo;
+mod boite_infos;
 mod capture;
 mod carte;
 mod carte_dates;
@@ -43,6 +44,7 @@ mod voisines;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use boite_infos::{Boite, Onglet};
 use eframe::egui::{
     Align2, Area, Button, CentralPanel, Color32, Context, Frame, Id, Label, Order, Panel, RichText,
     Ui, Vec2, ViewportCommand,
@@ -87,9 +89,13 @@ const APPLICATION: Application = Application {
 /// Part de la largeur de la fenêtre donnée à la carte à l'ouverture.
 const PART_CARTE: f32 = 0.4;
 const LARGEUR_MIN_CARTE: f32 = 280.0;
-/// Part maximale de la hauteur de la colonne de la carte prise par la liste des mesures, qui défile au-delà
-/// (valeur de départ, à ajuster à l'essai).
-const PART_MAX_LISTE: f32 = 0.45;
+/// Part de la hauteur de la colonne de la carte donnée à la boîte d'informations à l'ouverture (valeur de départ, à
+/// ajuster à l'essai).
+const PART_BOITE: f32 = 0.3;
+/// Hauteur minimale de la boîte d'informations dépliée, en points (valeur de départ, à ajuster à l'essai).
+const HAUTEUR_MIN_BOITE: f32 = 120.0;
+/// Hauteur laissée à la carte au minimum quand on agrandit la boîte, en points (valeur de départ, à ajuster à l'essai).
+const HAUTEUR_MIN_CARTE: f32 = 200.0;
 /// Demi-côté du carré où l'on cherche les photos alentour, en mètres (valeur de départ, à ajuster à l'essai).
 /// Compte Panoramax dont on n'affiche et ne propose que les photos : « Département de la Côte-d'Or » (même défaut que
 /// `DEFAULT_PRODUCER` de `web-measures`), en attendant la boîte de filtres. `None` désactive tout filtrage.
@@ -146,6 +152,8 @@ struct Visura {
     fermer_hors_plein_ecran: bool,
     /// Commandes de la photo dépliées (sinon, seule la boussole) : préférence gardée d'une séance à l'autre.
     commandes_depliees: bool,
+    /// Boîte d'informations sous la carte.
+    boite: Boite,
     /// Luminosité et contraste de la photo : préférences gardées d'une séance à l'autre.
     reglage: ReglageImage,
     capture: Capture,
@@ -224,6 +232,18 @@ impl Visura {
             mouvement: Mouvement::default(),
             plein_ecran: false,
             fermer_hors_plein_ecran: false,
+            boite: Boite::new(
+                creation
+                    .storage
+                    .and_then(|s| s.get_string(CLE_ONGLET))
+                    .map_or(Onglet::Informations, |chaine| {
+                        Onglet::depuis_chaine(&chaine)
+                    }),
+                creation
+                    .storage
+                    .and_then(|s| s.get_string(CLE_BOITE_REPLIEE))
+                    .is_some_and(|valeur| valeur == "1"),
+            ),
             commandes_depliees: creation
                 .storage
                 .and_then(|stockage| stockage.get_string(CLE_COMMANDES_DEPLIEES))
@@ -844,30 +864,40 @@ impl Visura {
         }
     }
 
-    /// Liste des mesures de hauteur, en bas de la colonne de la carte, qui garde le reste ; retourne la photo à ouvrir
-    /// si l'utilisateur a cliqué sur une mesure. En plein écran, la colonne est masquée, donc la liste aussi.
-    fn liste_des_mesures(&mut self, ui: &mut Ui) -> Option<String> {
-        let photo = self
+    /// Boîte d'informations, en bas de la colonne de la carte, qui garde le reste ; retourne la photo à ouvrir si
+    /// l'utilisateur a cliqué sur une mesure. En plein écran, la colonne est masquée, donc la boîte aussi.
+    fn boite_d_informations(&mut self, ui: &mut Ui) -> Option<String> {
+        let hauteur_colonne = ui.available_height();
+        // Repliée, la boîte garde la hauteur de sa barre d'onglets et un autre identifiant : la taille retenue de la
+        // boîte dépliée n'est pas écrasée.
+        let panneau = if self.boite.repliee {
+            Panel::bottom("boite_infos_repliee").resizable(false)
+        } else {
+            Panel::bottom("boite_infos")
+                .resizable(true)
+                .default_size(hauteur_colonne * PART_BOITE)
+                .min_size(HAUTEUR_MIN_BOITE)
+                .max_size((hauteur_colonne - HAUTEUR_MIN_CARTE).max(HAUTEUR_MIN_BOITE))
+        };
+        let lieu = self
             .photo
             .as_ref()
-            .filter(|_| self.hauteur.mesures.visible())?;
-        let hauteur_max = ui.available_height() * PART_MAX_LISTE;
-        Panel::bottom("liste_mesures")
-            .resizable(false)
-            .frame(Frame::NONE)
+            .and_then(|photo| self.lieux.etiquette(&photo.fiche.id));
+        panneau
+            .frame(Frame::side_top_panel(ui.style()))
             .show(ui, |ui| {
-                panneau_hauteur::afficher(
+                self.boite.afficher(
                     ui,
                     &mut self.hauteur.mesures,
                     &mut self.hauteur.preparations,
-                    photo,
-                    hauteur_max,
+                    self.photo.as_ref(),
+                    lieu,
                 )
             })
             .inner
     }
 
-    /// Panneau de droite : message éventuel, puis photo ou consigne.
+    /// Panneau de gauche : message éventuel, puis photo ou consigne.
     fn panneau_photo(&mut self, ui: &mut Ui) -> Option<ActionVisionneuse> {
         if let Some(message) = &self.message {
             theme::alerte(ui, theme::COULEUR_DANGER, message);
@@ -928,6 +958,12 @@ enum Orientation {
 /// Clé de l'interrupteur « Suivre le cap » (« 1 » ou « 0 ») ; activé au premier lancement.
 const CLE_SUIVRE_LE_CAP: &str = "suivre_le_cap";
 
+/// Clé de l'onglet de la boîte d'informations (voir `Onglet::en_chaine`).
+const CLE_ONGLET: &str = "onglet_boite";
+
+/// Clé de l'état replié de la boîte d'informations (« 1 » ou « 0 »).
+const CLE_BOITE_REPLIEE: &str = "boite_repliee";
+
 /// Clé de l'identifiant de la dernière photo ouverte, rouverte au lancement suivant.
 const CLE_DERNIERE_PHOTO: &str = "derniere_photo";
 
@@ -945,6 +981,11 @@ impl eframe::App for Visura {
         stockage.set_string(
             CLE_SUIVRE_LE_CAP,
             if self.suivre_le_cap { "1" } else { "0" }.to_owned(),
+        );
+        stockage.set_string(CLE_ONGLET, self.boite.onglet.en_chaine().to_owned());
+        stockage.set_string(
+            CLE_BOITE_REPLIEE,
+            if self.boite.repliee { "1" } else { "0" }.to_owned(),
         );
         if let Some(photo) = &self.photo {
             stockage.set_string(CLE_DERNIERE_PHOTO, photo.fiche.id.clone());
@@ -971,6 +1012,10 @@ impl eframe::App for Visura {
             self.photo.as_ref().map(|p| &p.fiche),
         );
 
+        self.boite.suivre_la_mesure(
+            self.hauteur.mesures.active(),
+            self.hauteur.mesures.liste().is_empty(),
+        );
         let largeur_carte = (ui.available_width() * PART_CARTE).max(LARGEUR_MIN_CARTE);
         let mut action_carte = None;
         let marqueur = self.marqueur();
@@ -982,13 +1027,13 @@ impl eframe::App for Visura {
             .dessins_carte(self.hauteur.preparations.calage());
         // En plein écran, la carte n'est pas dessinée ; elle retrouve sa largeur en sortant.
         if !self.plein_ecran {
-            Panel::left("carte")
+            Panel::right("colonne")
                 .resizable(true)
                 .default_size(largeur_carte)
                 .min_size(LARGEUR_MIN_CARTE)
                 .frame(Frame::NONE)
                 .show(ui, |ui| {
-                    a_ouvrir = self.liste_des_mesures(ui);
+                    a_ouvrir = self.boite_d_informations(ui);
                     let depart = Instant::now();
                     action_carte =
                         self.carte

@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Bloc de la mesure de hauteur, sous la carte : état de la photo, alertes de la triangulation, liste des mesures.
+//! Mesure de hauteur dans la boîte d'informations (`boite_infos`) : état de la photo, alertes de la triangulation, liste
+//! des mesures.
 //! La consigne d'étape est dans la barre en haut de la photo.
 
 use coeur::precision::texte_etat;
@@ -9,17 +10,13 @@ use coeur::triangulation::{
     ANGLE_FAIBLE, ECART_ALERTE, Methode, PRECISION_GPS_ALERTE, PRECISION_GPS_SUPPOSEE,
     Triangulation,
 };
-use eframe::egui::{
-    Align, Button, CornerRadius, Frame, Label, Layout, Margin, RichText, ScrollArea, Ui,
-};
+use eframe::egui::{Align, Button, Label, Layout, RichText, Ui};
 use interface::theme::{self, COULEUR_VIGILANCE, nombre};
 
 use crate::mesure_hauteur::{Detail, Mesure, Mesures, est_inclinee};
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
 
-/// Marge intérieure verticale du bloc, en points.
-const MARGE_VERTICALE: i8 = 8;
 /// Retrait (points) des lignes de détail sous une mesure.
 const RETRAIT_DETAIL: f32 = 16.0;
 
@@ -101,53 +98,8 @@ pub fn etat_de_la_photo(preparations: &Preparations, photo: &PhotoOuverte) -> St
     }
 }
 
-/// Affiche le bloc, avec défilement au-delà de `hauteur_max` points ; retourne la photo à ouvrir si l'utilisateur a cliqué sur une mesure de la liste.
-pub fn afficher(
-    ui: &mut Ui,
-    mesures: &mut Mesures,
-    preparations: &mut Preparations,
-    photo: &PhotoOuverte,
-    hauteur_max: f32,
-) -> Option<String> {
-    if !mesures.visible() {
-        return None;
-    }
-    let mut a_ouvrir = None;
-    let visuels = ui.visuals();
-    let fond = visuels.panel_fill.lerp_to_gamma(visuels.text_color(), 0.11);
-    Frame::NONE
-        .fill(fond)
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, MARGE_VERTICALE))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ScrollArea::vertical()
-                .max_height((hauteur_max - 2.0 * f32::from(MARGE_VERTICALE)).max(0.0))
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    a_ouvrir = contenu(ui, mesures, preparations, photo);
-                });
-        });
-    a_ouvrir
-}
-
-/// Contenu du bloc : commandes et alertes, puis liste des mesures.
-fn contenu(
-    ui: &mut Ui,
-    mesures: &mut Mesures,
-    preparations: &mut Preparations,
-    photo: &PhotoOuverte,
-) -> Option<String> {
-    commandes_et_alertes(ui, mesures, preparations, photo);
-    if mesures.liste().is_empty() {
-        return None;
-    }
-    ui.separator();
-    liste(ui, mesures)
-}
-
-/// Commandes de la mesure (« Nouvelle mesure », « Ajouter un sommet »…), état de la photo et alertes : le bloc sans la
-/// liste, que la visionneuse montre dans un panneau flottant quand la colonne de la carte est masquée.
+/// Commandes de la mesure (« Nouvelle mesure », « Ajouter un sommet »…), état de la photo et alertes : l'onglet « Informations » de la
+/// boîte ; la visionneuse les montre dans un panneau flottant quand la colonne de la carte est masquée.
 pub fn commandes_et_alertes(
     ui: &mut Ui,
     mesures: &mut Mesures,
@@ -259,7 +211,7 @@ fn bouton_ajouter_un_sommet(ui: &mut Ui, mesures: &mut Mesures) {
 }
 
 /// Liste des mesures ; retourne la photo à ouvrir après un clic sur une ligne.
-fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
+pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
     let mut a_ouvrir = None;
     let mut a_supprimer = None;
     let mut sommet_a_supprimer = None;

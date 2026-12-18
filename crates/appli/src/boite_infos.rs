@@ -1,0 +1,397 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Boîte d'informations sous la carte : trois onglets (« Informations », « Mesures », « Photo »), repliable. Elle suit
+//! la mesure de hauteur : l'onglet change tout seul quand la mesure démarre ou s'arrête.
+
+use eframe::egui::{Align, Button, Grid, Label, Layout, RichText, ScrollArea, Ui};
+use interface::theme::nombre;
+use services::panoramax::Photo;
+
+use crate::mesure_hauteur::Mesures;
+use crate::panneau_hauteur;
+use crate::photo::PhotoOuverte;
+use crate::preparation::Preparations;
+
+/// Onglet de la boîte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Onglet {
+    Informations,
+    Mesures,
+    Photo,
+}
+
+impl Onglet {
+    const TOUS: [Onglet; 3] = [Onglet::Informations, Onglet::Mesures, Onglet::Photo];
+
+    /// Chaîne courte du stockage de l'application.
+    pub fn en_chaine(self) -> &'static str {
+        match self {
+            Onglet::Informations => "informations",
+            Onglet::Mesures => "mesures",
+            Onglet::Photo => "photo",
+        }
+    }
+
+    /// Onglet de la chaîne du stockage ; « Informations » si elle est inconnue.
+    pub fn depuis_chaine(chaine: &str) -> Self {
+        match chaine {
+            "mesures" => Onglet::Mesures,
+            "photo" => Onglet::Photo,
+            _ => Onglet::Informations,
+        }
+    }
+
+    /// Titre de l'onglet ; « Mesures » porte le nombre de mesures faites, s'il y en a.
+    fn titre(self, nombre_de_mesures: usize) -> String {
+        match self {
+            Onglet::Informations => "Informations".to_owned(),
+            Onglet::Mesures if nombre_de_mesures > 0 => format!("Mesures {nombre_de_mesures}"),
+            Onglet::Mesures => "Mesures".to_owned(),
+            Onglet::Photo => "Photo".to_owned(),
+        }
+    }
+}
+
+/// État de la boîte : onglet choisi, repliée ou non.
+pub struct Boite {
+    pub onglet: Onglet,
+    pub repliee: bool,
+    /// La mesure de hauteur était active à l'image précédente.
+    mesure_active_avant: bool,
+}
+
+impl Boite {
+    pub fn new(onglet: Onglet, repliee: bool) -> Self {
+        Self {
+            onglet,
+            repliee,
+            mesure_active_avant: false,
+        }
+    }
+
+    /// À appeler à chaque image : la mesure qui démarre ouvre « Informations » (boîte dépliée) ; la mesure qui s'arrête
+    /// ouvre « Mesures » s'il y en a. Sans changement d'état, l'onglet choisi reste.
+    pub fn suivre_la_mesure(&mut self, active: bool, liste_vide: bool) {
+        if active && !self.mesure_active_avant {
+            self.onglet = Onglet::Informations;
+            self.repliee = false;
+        } else if !active && self.mesure_active_avant && !liste_vide {
+            self.onglet = Onglet::Mesures;
+        }
+        self.mesure_active_avant = active;
+    }
+
+    /// Barre d'onglets puis contenu de l'onglet (rien si la boîte est repliée) ; retourne la photo à ouvrir si
+    /// l'utilisateur a cliqué sur une mesure de la liste.
+    pub fn afficher(
+        &mut self,
+        ui: &mut Ui,
+        mesures: &mut Mesures,
+        preparations: &mut Preparations,
+        photo: Option<&PhotoOuverte>,
+        lieu: Option<&str>,
+    ) -> Option<String> {
+        self.barre(ui, mesures.liste().len());
+        if self.repliee {
+            return None;
+        }
+        ui.separator();
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| match self.onglet {
+                Onglet::Informations => {
+                    informations(ui, mesures, preparations, photo, lieu);
+                    None
+                }
+                Onglet::Mesures => onglet_mesures(ui, mesures),
+                Onglet::Photo => {
+                    onglet_photo(ui, photo);
+                    None
+                }
+            })
+            .inner
+    }
+
+    /// Onglets à gauche, bouton replier/déplier à droite ; un clic sur un onglet déplie la boîte.
+    fn barre(&mut self, ui: &mut Ui, nombre_de_mesures: usize) {
+        ui.horizontal(|ui| {
+            for onglet in Onglet::TOUS {
+                let titre = onglet.titre(nombre_de_mesures);
+                let choisi = !self.repliee && self.onglet == onglet;
+                if ui.add(Button::selectable(choisi, titre)).clicked() {
+                    self.onglet = onglet;
+                    self.repliee = false;
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (fleche, infobulle) = if self.repliee {
+                    ("⏶", "Déplier la boîte")
+                } else {
+                    ("⏷", "Replier la boîte")
+                };
+                if ui.small_button(fleche).on_hover_text(infobulle).clicked() {
+                    self.repliee = !self.repliee;
+                }
+            });
+        });
+    }
+}
+
+/// Texte grisé qui renvoie à l'action utile.
+fn texte_grise(ui: &mut Ui, texte: &str) {
+    ui.add(Label::new(RichText::new(texte).weak()).wrap());
+}
+
+/// Commandes et alertes de la mesure, lieu et producteur de la photo ouverte.
+fn informations(
+    ui: &mut Ui,
+    mesures: &mut Mesures,
+    preparations: &mut Preparations,
+    photo: Option<&PhotoOuverte>,
+    lieu: Option<&str>,
+) {
+    let Some(photo) = photo else {
+        texte_grise(
+            ui,
+            "Aucune photo ouverte : cliquez sur une ligne orange de la carte.",
+        );
+        return;
+    };
+    if mesures.visible() {
+        panneau_hauteur::commandes_et_alertes(ui, mesures, preparations, photo);
+        ui.separator();
+    }
+    Grid::new("informations_photo")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Lieu");
+            ui.add(Label::new(lieu.unwrap_or("recherche…")).wrap());
+            ui.end_row();
+            if let Some(producteur) = texte_producteur(&photo.fiche) {
+                ui.label("Producteur");
+                ui.add(Label::new(producteur).wrap());
+                ui.end_row();
+            }
+        });
+}
+
+fn onglet_mesures(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
+    if mesures.liste().is_empty() {
+        texte_grise(
+            ui,
+            "Aucune mesure. Le bouton « Hauteur » de la photo lance une mesure.",
+        );
+        return None;
+    }
+    panneau_hauteur::liste(ui, mesures)
+}
+
+/// Fiche de la photo ouverte, une ligne par valeur connue.
+fn onglet_photo(ui: &mut Ui, photo: Option<&PhotoOuverte>) {
+    let Some(photo) = photo else {
+        texte_grise(
+            ui,
+            "Aucune photo ouverte : cliquez sur une ligne orange de la carte.",
+        );
+        return;
+    };
+    let fiche = &photo.fiche;
+    let lignes = [
+        ("Date", fiche.date.as_deref().map(texte_date)),
+        ("Appareil", fiche.appareil.clone()),
+        ("Précision GPS", texte_precision(fiche)),
+        ("Cap", fiche.cap.map(|cap| texte_cap(cap, fiche.cap_precis))),
+        (
+            "Altitude GPS",
+            fiche
+                .altitude_ellipsoidale
+                .map(|altitude| format!("{} m", nombre(altitude, 1))),
+        ),
+        (
+            "Dimensions",
+            fiche.dimensions.map(|(l, h)| texte_dimensions(l, h)),
+        ),
+        ("Séquence", fiche.sequence.clone()),
+        ("Identifiant", Some(fiche.id.clone())),
+    ];
+    Grid::new("fiche_photo").num_columns(2).show(ui, |ui| {
+        for (libelle, valeur) in lignes {
+            let Some(valeur) = valeur else { continue };
+            ui.label(libelle);
+            // Libellé sélectionnable : l'identifiant et la séquence peuvent être copiés.
+            ui.add(Label::new(valeur).wrap().selectable(true));
+            ui.end_row();
+        }
+    });
+}
+
+/// « 03/11/2023 16:52 » d'une date ISO 8601 (`2023-11-03T16:52:10+01:00`), à l'heure locale de la prise de vue que donne
+/// la fiche ; « (UTC) » si l'heure est en temps universel (fiche sans heure locale). Rendue telle quelle si elle n'a
+/// pas la forme attendue.
+fn texte_date(iso: &str) -> String {
+    let morceau = |debut: usize, fin: usize| {
+        iso.get(debut..fin)
+            .filter(|texte| texte.bytes().all(|octet| octet.is_ascii_digit()))
+    };
+    let (Some(an), Some(mois), Some(jour), Some(heure), Some(minute)) = (
+        morceau(0, 4),
+        morceau(5, 7),
+        morceau(8, 10),
+        morceau(11, 13),
+        morceau(14, 16),
+    ) else {
+        return iso.to_owned();
+    };
+    let universel = iso.ends_with('Z') || iso.ends_with("+00:00");
+    let suffixe = if universel { " (UTC)" } else { "" };
+    format!("{jour}/{mois}/{an} {heure}:{minute}{suffixe}")
+}
+
+/// « Producteur (licence) », selon ce que la fiche donne.
+fn texte_producteur(fiche: &Photo) -> Option<String> {
+    match (&fiche.producteur, &fiche.licence) {
+        (Some(producteur), Some(licence)) => Some(format!("{producteur} ({licence})")),
+        (Some(texte), None) | (None, Some(texte)) => Some(texte.clone()),
+        (None, None) => None,
+    }
+}
+
+/// « ± 2,5 m (déclarée par l'appareil, corrigée (DGPS ou RTK)) » ; `None` si la fiche ne dit rien de la précision.
+fn texte_precision(fiche: &Photo) -> Option<String> {
+    let valeur = fiche.precision_horizontale.or(fiche.precision_declaree);
+    let mut precisions = Vec::new();
+    if fiche.precision_declaree.is_some() {
+        precisions.push("déclarée par l'appareil");
+    }
+    if fiche.correction_differentielle {
+        precisions.push("corrigée (DGPS ou RTK)");
+    }
+    let precisions = precisions.join(", ");
+    match (valeur, precisions.is_empty()) {
+        (Some(metres), true) => Some(format!("± {} m", nombre(metres, 1))),
+        (Some(metres), false) => Some(format!("± {} m ({precisions})", nombre(metres, 1))),
+        (None, false) => Some(precisions),
+        (None, true) => None,
+    }
+}
+
+/// « 123,45° (précis) » si le cap est connu au centième, sinon « 123° ».
+fn texte_cap(cap: f64, cap_precis: Option<f64>) -> String {
+    match cap_precis {
+        Some(precis) => format!("{}° (précis)", nombre(precis, 2)),
+        None => format!("{}°", nombre(cap, 0)),
+    }
+}
+
+/// « 5376 × 2688 px ».
+fn texte_dimensions(largeur: u32, hauteur: u32) -> String {
+    format!("{largeur} × {hauteur} px")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::photo::essais::fiche_a_360;
+
+    #[test]
+    fn la_mesure_qui_demarre_ouvre_informations_et_deplie() {
+        let mut boite = Boite::new(Onglet::Photo, true);
+        boite.suivre_la_mesure(true, true);
+        assert_eq!(boite.onglet, Onglet::Informations);
+        assert!(!boite.repliee);
+    }
+
+    #[test]
+    fn la_mesure_qui_s_arrete_ouvre_les_mesures_si_la_liste_n_est_pas_vide() {
+        let mut boite = Boite::new(Onglet::Informations, false);
+        boite.suivre_la_mesure(true, false);
+        boite.suivre_la_mesure(false, false);
+        assert_eq!(boite.onglet, Onglet::Mesures);
+    }
+
+    #[test]
+    fn la_mesure_qui_s_arrete_sans_mesure_laisse_l_onglet() {
+        let mut boite = Boite::new(Onglet::Informations, false);
+        boite.suivre_la_mesure(true, true);
+        boite.onglet = Onglet::Photo;
+        boite.suivre_la_mesure(false, true);
+        assert_eq!(boite.onglet, Onglet::Photo);
+    }
+
+    #[test]
+    fn sans_changement_d_etat_l_onglet_choisi_reste() {
+        let mut boite = Boite::new(Onglet::Informations, false);
+        boite.suivre_la_mesure(true, false);
+        boite.onglet = Onglet::Photo;
+        boite.suivre_la_mesure(true, false);
+        assert_eq!(boite.onglet, Onglet::Photo);
+        boite.onglet = Onglet::Informations;
+        boite.suivre_la_mesure(false, false);
+        boite.onglet = Onglet::Photo;
+        boite.suivre_la_mesure(false, false);
+        assert_eq!(boite.onglet, Onglet::Photo);
+    }
+
+    #[test]
+    fn l_onglet_fait_l_aller_retour_par_sa_chaine() {
+        for onglet in Onglet::TOUS {
+            assert_eq!(Onglet::depuis_chaine(onglet.en_chaine()), onglet);
+        }
+        assert_eq!(Onglet::depuis_chaine("inconnu"), Onglet::Informations);
+    }
+
+    #[test]
+    fn le_titre_des_mesures_porte_leur_nombre() {
+        assert_eq!(Onglet::Mesures.titre(0), "Mesures");
+        assert_eq!(Onglet::Mesures.titre(3), "Mesures 3");
+        assert_eq!(Onglet::Photo.titre(3), "Photo");
+    }
+
+    #[test]
+    fn la_date_donne_le_jour_et_l_heure_locale() {
+        assert_eq!(texte_date("2023-11-03T16:52:10+01:00"), "03/11/2023 16:52");
+        assert_eq!(
+            texte_date("2023-11-03T15:52:10+00:00"),
+            "03/11/2023 15:52 (UTC)"
+        );
+        assert_eq!(texte_date("2023-11"), "2023-11");
+    }
+
+    #[test]
+    fn la_precision_a_une_virgule_et_dit_son_origine() {
+        let mut fiche = fiche_a_360(Some(0.0));
+        fiche.precision_horizontale = Some(2.5);
+        fiche.precision_declaree = None;
+        fiche.correction_differentielle = false;
+        assert_eq!(texte_precision(&fiche).as_deref(), Some("± 2,5 m"));
+        fiche.precision_declaree = Some(2.5);
+        fiche.correction_differentielle = true;
+        assert_eq!(
+            texte_precision(&fiche).as_deref(),
+            Some("± 2,5 m (déclarée par l'appareil, corrigée (DGPS ou RTK))")
+        );
+        fiche.precision_horizontale = None;
+        fiche.precision_declaree = None;
+        fiche.correction_differentielle = false;
+        assert_eq!(texte_precision(&fiche), None);
+    }
+
+    #[test]
+    fn le_cap_precis_a_deux_decimales() {
+        assert_eq!(texte_cap(123.4, Some(123.45)), "123,45° (précis)");
+        assert_eq!(texte_cap(123.4, None), "123°");
+    }
+
+    #[test]
+    fn les_dimensions_et_le_producteur_se_lisent() {
+        assert_eq!(texte_dimensions(5376, 2688), "5376 × 2688 px");
+        let mut fiche = fiche_a_360(Some(0.0));
+        fiche.producteur = Some("Département".to_owned());
+        fiche.licence = Some("etalab-2.0".to_owned());
+        assert_eq!(
+            texte_producteur(&fiche).as_deref(),
+            Some("Département (etalab-2.0)")
+        );
+    }
+}

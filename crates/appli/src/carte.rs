@@ -478,7 +478,8 @@ impl Carte {
         );
         let mut recentrer = None;
         let reponse = carte.show(ui, |ui, reponse, projector, _| {
-            let peintre = ui.painter();
+            // Découpé à la carte : la découpe du panneau couvre aussi la boîte d'informations, en dessous.
+            let peintre = &ui.painter().with_clip_rect(reponse.rect);
             let (zone, decoupe) = (reponse.rect, peintre.clip_rect());
             filaire.demander_visibles(projector, zone, zoom);
             let cle = CleCouches {

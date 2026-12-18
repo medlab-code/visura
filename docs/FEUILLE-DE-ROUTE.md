@@ -3,7 +3,7 @@
 
 # Feuille de route
 
-Date : 17/12/2026. Statut de chaque étape : fait, en cours ou à faire.
+Date : 18/12/2026. Statut de chaque étape : fait, en cours ou à faire.
 
 ## Objet
 
@@ -72,8 +72,12 @@ Priorités fixées par l'auteur (17/12/2026) ; elles passent avant l'ordre des �
    déplacer, d'abord le dosage des mouvements (regarder sur les côtés et derrière), jugé fondamental par l'auteur, puis
    les flèches au sol, le clic sur la route et le fondu entre photos ; lot B : lecteur de séquence et autres dates ;
    lot C : luminosité et contraste, encart du lieu, refaire et tout effacer, captures ;
-2. interface plus proche du site : mini-carte et, dessous, une boîte pour les réglages et les informations (proposé :
-   y joindre une sauvegarde automatique simple des mesures, perdues aujourd'hui à la fermeture) ;
+2. interface plus proche du site : mini-carte et, dessous, une boîte pour les réglages et les informations. Fait
+   (18/12/2026) : colonne à droite comme sur le site, carte en haut et boîte à onglets « Informations » (commandes de
+   la mesure, lieu, producteur), « Mesures » et « Photo » (fiche de la photo) ; poignée réglable et boîte repliable,
+   retenues d'une séance à l'autre ; la mesure qui démarre ouvre « Informations », celle qui s'arrête « Mesures ».
+   « Couche » et « Réglages » viendront avec le SIG. Sauvegarde automatique des mesures écartée par l'auteur :
+   personne ne se sert de Visura avant la fin du portage ;
 3. vue du dessus ;
 4. mesure en largeur (sur le site, elle attend le calage de la vue du dessus) ;
 5. import et export SIG ;
