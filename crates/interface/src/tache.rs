@@ -7,6 +7,15 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use eframe::egui::Context;
 
+/// Redessine l'interface quand il est lâché, à la fin du fil (calcul fini ou paniqué).
+struct RedessinALaFin(Context);
+
+impl Drop for RedessinALaFin {
+    fn drop(&mut self) {
+        self.0.request_repaint();
+    }
+}
+
 /// Calcul lancé sur un fil à part. L'abandonner (la remplacer ou la jeter) ignore son résultat : le fil va au bout de
 /// son calcul, mais personne ne l'attend.
 pub struct Tache<T> {
@@ -20,9 +29,10 @@ impl<T: Send + 'static> Tache<T> {
         let (envoi, reception) = mpsc::channel();
         let contexte = contexte.clone();
         std::thread::spawn(move || {
+            // Redessine aussi quand le calcul panique : l'interface voit alors la tâche terminée sans résultat.
+            let _redessin = RedessinALaFin(contexte);
             // Sans récepteur (tâche abandonnée), l'envoi échoue : c'est voulu.
             let _ = envoi.send(calcul());
-            contexte.request_repaint();
         });
         Self {
             reception,
@@ -102,6 +112,17 @@ mod tests {
         // L'ancienne est lâchée : son résultat n'arrive jamais ici, même une fois son calcul fini.
         let _ = feu_vert.send(());
         assert_eq!(attendre(&mut courante), Some("nouvelle"));
+    }
+
+    #[test]
+    fn un_calcul_qui_panique_redessine_l_interface() {
+        let contexte = Context::default();
+        let (redessins, recu) = mpsc::channel();
+        contexte.set_request_repaint_callback(move |_| {
+            let _ = redessins.send(());
+        });
+        let _tache: Tache<u8> = Tache::lancer(&contexte, || panic!("essai"));
+        assert!(recu.recv_timeout(Duration::from_secs(5)).is_ok());
     }
 
     #[test]

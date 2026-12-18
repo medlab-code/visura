@@ -296,15 +296,20 @@ fn onglet_dessus(
     Grid::new("informations_dessus")
         .num_columns(2)
         .show(ui, |ui| {
-            for (libelle, valeur) in [
-                ("Terrain", lignes.terrain),
-                ("Relief", lignes.relief),
-                ("Hauteur", lignes.hauteur),
-                ("Inclinaison", lignes.inclinaison),
-                ("Part du dévers", lignes.part_du_devers),
+            for (libelle, valeur, aide) in [
+                ("Terrain", lignes.terrain, None),
+                ("Relief", lignes.relief, None),
+                ("Hauteur", lignes.hauteur, None),
+                ("Inclinaison", lignes.inclinaison, None),
+                ("Part du dévers", lignes.part_du_devers, None),
+                ("Raccords", lignes.raccords, Some(RACCORDS)),
             ] {
-                ui.label(libelle);
-                ui.add(Label::new(valeur).wrap());
+                let etiquette = ui.label(libelle);
+                let valeur = ui.add(Label::new(valeur).wrap());
+                if let Some(aide) = aide {
+                    etiquette.on_hover_text(aide);
+                    valeur.on_hover_text(aide);
+                }
                 ui.end_row();
             }
         });
@@ -313,6 +318,9 @@ fn onglet_dessus(
         reglettes(ui, dessus, &photo.fiche);
     }
 }
+
+/// Infobulle de la ligne « Raccords ».
+const RACCORDS: &str = "Les photos voisines servent à lire l'inclinaison du véhicule et à ajuster les raccords entre photos. En cas de refus, la vue garde les positions d'origine.";
 
 /// Infobulle de la case « Véhicule masqué » quand elle peut servir.
 const VEHICULE_MASQUE: &str =

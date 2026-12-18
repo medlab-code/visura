@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use coeur::dessus::cadre::{Cadre, axe_de_la_route, cadre};
 use coeur::dessus::contour::Contour;
-use coeur::dessus::incertitude::{erreur_affichee, erreur_affichee_composee};
+use coeur::dessus::incertitude::{
+    erreur_affichee, erreur_affichee_composee, erreur_affichee_recalee,
+};
 use coeur::dessus::pose::{
     Connu, OrigineHauteur, OrigineInclinaison, PoseDessus, RaisonSolPlat, Reglage, part_du_devers,
     poser, tangage_retenu,
@@ -30,9 +32,10 @@ use services::panoramax::Photo;
 use crate::lectures::{est_a_360, lire_terrain_dessus};
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
+use crate::raccords_dessus::{self, Avancement, PhotoARecaler, RaccordsDessus};
 use crate::reglage_dessus::Reglages;
 use crate::rendu_dessus::Entrees;
-use crate::rendu_photo::Envoi;
+use crate::rendu_photo::{Envoi, Image};
 use crate::table_couches::ENTREES_MAX;
 use crate::telechargement::{Cote, Resultat};
 use crate::voisines::Voisines;
@@ -72,13 +75,20 @@ struct TerrainCalcule {
 /// Ce qui est connu de la vue à cette image : pose, cadre et profil retenu.
 struct Scene {
     photo: String,
+    /// Pose en usage : celle du recalage retenu, sinon la pose d'origine.
     pose: PoseDessus,
+    /// Origine de l'inclinaison de la pose d'origine : les réglettes n'ont pas d'effet si elle vient des verticales, même
+    /// quand la pose recalée dit « lue sur les raccords ».
+    origine_inclinaison: OrigineInclinaison,
+    raccords: Avancement,
     cadre: Cadre,
     profil: Option<&'static Profil>,
     contour: Contour,
     /// Position vérifiée précise et LiDAR HD sous la photo : position relative de 0,05 m au lieu de 0,3 m entre photos
     /// (même condition que `relative_sigma`, `py/web_pose.py:367`).
     positions_verifiees: bool,
+    /// Écart médian (m) qui reste entre les photos recalées ; `None` si elles ne le sont pas.
+    ecart_restant: Option<f64>,
 }
 
 /// Ce qui, s'il change, demande un nouveau rendu.
@@ -177,6 +187,8 @@ struct Composition {
     /// Maillage du rendu ; `None` en sol plat.
     maillage: Option<Arc<Grille>>,
     positions_verifiees: bool,
+    /// Écart médian (m) qui reste entre les photos recalées ; `None` si elles ne le sont pas.
+    ecart_restant: Option<f64>,
 }
 
 /// La vue du dessus telle qu'elle est affichée sur la carte : sa photo (UUID entier), sa pose, son cadre et les photos
@@ -192,12 +204,14 @@ pub struct VueAffichee {
     pub voisines: Vec<VoisineAffichee>,
     pub maillage: Option<Arc<Grille>>,
     pub positions_verifiees: bool,
+    /// Écart médian (m) qui reste entre les photos recalées ; `None` si elles ne le sont pas.
+    pub ecart_restant: Option<f64>,
 }
 
 impl VueAffichee {
     /// Incertitude affichée (deux écarts-types, m) d'une longueur entre `a` et `b` (m depuis la caméra de la photo), avec
     /// l'accélération latérale `acceleration` ; `None` hors de la vue. Composée des photos du rendu si des voisines y
-    /// ont servi, celle de la photo seule sinon.
+    /// ont servi (avec l'écart restant entre elles si elles sont recalées), celle de la photo seule sinon.
     pub fn erreur_affichee(&self, a: PointLocal, b: PointLocal, acceleration: f64) -> Option<f64> {
         if self.voisines.is_empty() {
             return erreur_affichee(a, b, &self.pose, &self.cadre, acceleration);
@@ -212,14 +226,25 @@ impl VueAffichee {
             voisines: &voisines,
             sol: self.maillage.as_deref(),
         };
-        erreur_affichee_composee(
-            a,
-            b,
-            &photos,
-            self.positions_verifiees,
-            &self.cadre,
-            acceleration,
-        )
+        match self.ecart_restant {
+            Some(ecart_restant) => erreur_affichee_recalee(
+                a,
+                b,
+                &photos,
+                self.positions_verifiees,
+                ecart_restant,
+                &self.cadre,
+                acceleration,
+            ),
+            None => erreur_affichee_composee(
+                a,
+                b,
+                &photos,
+                self.positions_verifiees,
+                &self.cadre,
+                acceleration,
+            ),
+        }
     }
 }
 
@@ -242,6 +267,18 @@ pub struct Lignes {
     pub inclinaison: String,
     /// « +0,84° », ou « — » sans LiDAR HD.
     pub part_du_devers: String,
+    /// État du recalage des photos : « calcul… », « écart entre photos ramené de 7,2 à 2,8 cm »…
+    pub raccords: String,
+}
+
+/// Ce que la photo ouverte donne à la vue à cette image.
+struct DeLaPhoto<'a> {
+    fiche: &'a Photo,
+    cap: f64,
+    /// Image SD reçue de la photo affichée.
+    sd: Option<Arc<Image>>,
+    /// Tuiles reçues pour les voisines.
+    resultats: Vec<Resultat>,
 }
 
 #[derive(Default)]
@@ -253,6 +290,7 @@ pub struct VueDuDessus {
     /// Case « Véhicule masqué » : le sol caché par le véhicule vient des photos précédente et suivante.
     pub vehicule_masque: bool,
     voisines: VoisinesDessus,
+    raccords: RaccordsDessus,
     /// Grilles lues (`None` : terrain pas entièrement en LiDAR HD), de la plus ancienne à la plus récente.
     grilles: Vec<(String, Option<Grille>)>,
     lecture: Option<Lecture>,
@@ -282,6 +320,7 @@ impl VueDuDessus {
             self.cle_en_attente = None;
             self.dernier_rendu = None;
             self.composition_rendue = None;
+            self.raccords.abandonner();
         }
     }
 
@@ -307,12 +346,14 @@ impl VueDuDessus {
         self.scene = None;
         let Some(photo) = photo else {
             self.voisines = VoisinesDessus::default();
+            self.raccords.abandonner();
             return;
         };
         let resultats = photo.prendre_resultats_voisines();
         let cap = photo.fiche.cap_de_mesure();
         let (true, true, Some(cap)) = (self.allumee, possible(photo), cap) else {
             self.voisines = VoisinesDessus::default();
+            self.raccords.abandonner();
             photo.definir_demandes_voisines(Vec::new());
             return;
         };
@@ -321,13 +362,18 @@ impl VueDuDessus {
         self.relever_la_lecture();
         self.lire_le_terrain(contexte, client, fiche);
         self.calculer_le_terrain(&fiche.id, cap);
-        let scene = self.composer(
+        let de_la_photo = DeLaPhoto {
             fiche,
             cap,
+            sd: photo.sd_gardee(),
+            resultats,
+        };
+        let scene = self.composer(
+            contexte,
+            de_la_photo,
             preparations,
             chargees,
             limite_texture,
-            resultats,
         );
         self.scene = Some(scene);
         photo.definir_demandes_voisines(self.voisines.demandes().to_vec());
@@ -396,14 +442,15 @@ impl VueDuDessus {
 
     /// Vrai quand la lecture du terrain de la photo de la scène est finie : grille gardée (même absente) ou échec.
     pub fn terrain_lu(&self) -> bool {
-        let Some(scene) = &self.scene else {
-            return false;
-        };
-        self.grilles.iter().any(|(id, _)| *id == scene.photo)
-            || self
-                .echec
-                .as_ref()
-                .is_some_and(|(id, _)| *id == scene.photo)
+        self.scene
+            .as_ref()
+            .is_some_and(|scene| self.terrain_lu_de(&scene.photo))
+    }
+
+    /// Vrai quand la lecture du terrain de la photo `id` est finie : grille gardée (même absente) ou échec.
+    fn terrain_lu_de(&self, id: &str) -> bool {
+        self.grilles.iter().any(|(autre, _)| autre == id)
+            || self.echec.as_ref().is_some_and(|(autre, _)| autre == id)
     }
 
     /// Terrain de la photo `id`, s'il est entièrement en LiDAR HD et déjà lu.
@@ -415,13 +462,18 @@ impl VueDuDessus {
     /// du « Véhicule masqué » avec ce qui a posé la photo.
     fn composer(
         &mut self,
-        fiche: &Photo,
-        cap: f64,
+        contexte: &Context,
+        de_la_photo: DeLaPhoto,
         preparations: &Preparations,
         chargees: &mut Voisines,
         limite_texture: u32,
-        resultats: Vec<Resultat>,
     ) -> Scene {
+        let DeLaPhoto {
+            fiche,
+            cap,
+            sd,
+            resultats,
+        } = de_la_photo;
         let calage = preparations.calage().photos.get(&fiche.id);
         let verifiee = preparations.precision(fiche);
         let hauteur_photo = verifiee.and_then(|r| r.hauteur_camera);
@@ -478,9 +530,31 @@ impl VueDuDessus {
             limite_texture,
             resultats,
         );
+        let entree = raccords_dessus::entree(
+            self.terrain_lu_de(&fiche.id),
+            self.voisines.en_chargement(),
+            sd.map(|sd| PhotoARecaler {
+                id: fiche.id.clone(),
+                pose,
+                position: ORIGINE,
+                contour,
+                sd,
+            }),
+            self.voisines.a_recaler(),
+            terrain
+                .filter(|_| pose.sol_plat.is_none())
+                .map(|t| Arc::clone(&t.maillage)),
+            raccords_dessus::inclinaison_imposee(connu.reglage, &pose),
+        );
+        let raccords = self.raccords.avancer(contexte, Instant::now(), entree);
+        self.voisines.utiliser(&affichee, &raccords);
+        let recalage = raccords.recalage();
         Scene {
             photo: fiche.id.clone(),
-            pose,
+            pose: recalage.map_or(pose, |recalage| recalage.affichee),
+            origine_inclinaison: pose.origine_inclinaison,
+            ecart_restant: recalage.map(|recalage| recalage.ecart_apres),
+            raccords,
             cadre,
             profil,
             contour,
@@ -590,6 +664,7 @@ impl VueDuDessus {
                 .collect(),
             maillage,
             positions_verifiees: scene.positions_verifiees,
+            ecart_restant: scene.ecart_restant,
         })
     }
 
@@ -626,6 +701,7 @@ impl VueDuDessus {
             voisines: composition.voisines.clone(),
             maillage: composition.maillage.clone(),
             positions_verifiees: composition.positions_verifiees,
+            ecart_restant: composition.ecart_restant,
         })
     }
 
@@ -660,7 +736,7 @@ impl VueDuDessus {
             reglage,
             tangage_en_usage: tangage_retenu(scene.profil, reglage),
             grisees: matches!(
-                scene.pose.origine_inclinaison,
+                scene.origine_inclinaison,
                 OrigineInclinaison::Verticales | OrigineInclinaison::VerticalesElargies
             ),
         })
@@ -712,6 +788,7 @@ impl VueDuDessus {
             hauteur: texte_hauteur(&scene.pose, scene.profil),
             inclinaison: texte_inclinaison(&scene.pose),
             part_du_devers: self.texte_part_du_devers(scene),
+            raccords: scene.raccords.texte(),
         })
     }
 }
@@ -1093,6 +1170,7 @@ mod tests {
             },
             maillage: None,
             positions_verifiees: true,
+            ecart_restant: None,
         }
     }
 
@@ -1143,5 +1221,89 @@ mod tests {
         assert_eq!(vue.ligne_voisines(), None);
         vue.vehicule_masque = true;
         assert_eq!(vue.ligne_voisines(), None, "pas de scène : pas de ligne");
+    }
+
+    /// Vue composée d'une voisine, dont les poses ont cette origine d'inclinaison, avec cet écart restant.
+    fn vue_recalee(origine: OrigineInclinaison, ecart_restant: Option<f64>) -> VueAffichee {
+        let mut vue = vue_affichee(true);
+        vue.pose.origine_inclinaison = origine;
+        vue.voisines[0].pose.origine_inclinaison = origine;
+        VueAffichee {
+            ecart_restant,
+            ..vue
+        }
+    }
+
+    #[test]
+    fn l_incertitude_recalee_ne_sert_qu_avec_des_voisines_recalees() {
+        // Un bout sous le véhicule (la voisine le fournit), l'autre loin devant (la photo affichée)
+        let (a, b) = (
+            PointLocal {
+                est: -0.4,
+                nord: 1.0,
+            },
+            PointLocal {
+                est: 0.4,
+                nord: 9.0,
+            },
+        );
+        let recalee = vue_recalee(OrigineInclinaison::Raccords, Some(0.03));
+        let voisines: Vec<PhotoDessus> = recalee
+            .voisines
+            .iter()
+            .map(|v| PhotoDessus::nouvelle(v.position, &v.pose, &v.contour))
+            .collect();
+        let photos = Photos {
+            affichee: PhotoDessus::nouvelle(ORIGINE, &recalee.pose, &recalee.contour),
+            voisines: &voisines,
+            sol: None,
+        };
+        let attendue = erreur_affichee_recalee(a, b, &photos, true, 0.03, &recalee.cadre, 1.0);
+        assert!(attendue.is_some());
+        assert_eq!(recalee.erreur_affichee(a, b, 1.0), attendue);
+        // Sans recalage (pas d'écart restant), la composition d'avant
+        let non_recalee = vue_recalee(OrigineInclinaison::Raccords, None);
+        assert_ne!(non_recalee.erreur_affichee(a, b, 1.0), attendue);
+        // Photo seule : l'écart restant ne change rien, la pose en usage sert
+        let seule = VueAffichee {
+            ecart_restant: Some(0.03),
+            ..vue_affichee(false)
+        };
+        assert_eq!(
+            seule.erreur_affichee(a, b, 1.0),
+            vue_affichee(false).erreur_affichee(a, b, 1.0)
+        );
+    }
+
+    #[test]
+    fn les_reglettes_restent_grisees_selon_la_pose_d_origine_apres_un_recalage() {
+        let fiche = crate::photo::essais::fiche_a_360(Some(0.0));
+        let scene = |origine| Scene {
+            photo: fiche.id.clone(),
+            // Pose recalée : son origine est « lue sur les raccords »
+            pose: PoseDessus {
+                origine_inclinaison: OrigineInclinaison::Raccords,
+                ..pose()
+            },
+            origine_inclinaison: origine,
+            raccords: Avancement::SansVoisine,
+            cadre: cadre(POSITION, 90.0, false, false),
+            profil: None,
+            contour: Contour::Ellipse,
+            positions_verifiees: false,
+            ecart_restant: Some(0.03),
+        };
+        let avec = |origine| VueDuDessus {
+            scene: Some(scene(origine)),
+            ..VueDuDessus::default()
+        };
+        let grisees = |origine| avec(origine).reglettes(&fiche).expect("scène").grisees;
+        assert!(grisees(OrigineInclinaison::Verticales));
+        assert!(grisees(OrigineInclinaison::VerticalesElargies));
+        assert!(!grisees(OrigineInclinaison::Route));
+        assert!(!grisees(OrigineInclinaison::Raccords));
+        // La ligne d'inclinaison dit l'origine de la pose en usage
+        let lignes = texte_inclinaison(&avec(OrigineInclinaison::Route).scene.expect("scène").pose);
+        assert!(lignes.ends_with("(lue sur les raccords)"));
     }
 }

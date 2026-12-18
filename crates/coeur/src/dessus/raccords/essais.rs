@@ -583,6 +583,43 @@ fn les_limites_de_correction_sont_appliquees() {
 }
 
 #[test]
+fn les_refus_se_lisent_avec_photo_inconnue_unite_et_limite() {
+    let trop_grande = |photo, inconnue, valeur| Refus::CorrectionTropGrande {
+        photo,
+        inconnue,
+        valeur,
+    };
+    assert_eq!(
+        trop_grande(0, TANGAGE, 3.41).texte(),
+        "correction trop grande : tangage de la photo affichée, 3,41° (limite 3,00°)"
+    );
+    assert_eq!(
+        trop_grande(1, HAUTEUR, -0.134).texte(),
+        "correction trop grande : hauteur de la photo voisine, −13,4 cm (limite 12,0 cm)"
+    );
+    assert_eq!(
+        trop_grande(2, LE_LONG, 1.25).texte(),
+        "correction trop grande : position le long de la route de la photo voisine, 1,25 m (limite 1,20 m)"
+    );
+    let noms = [
+        (A_GAUCHE, "position en travers"),
+        (LACET, "cap"),
+        (ROULIS, "roulis"),
+    ];
+    for (inconnue, nom) in noms {
+        assert!(trop_grande(1, inconnue, 5.0).texte().contains(nom));
+    }
+    assert_eq!(
+        Refus::EcartNonReduit {
+            avant: 0.0724,
+            apres: 0.081
+        }
+        .texte(),
+        "l'écart au bord ne baisse pas (7,2 cm avant, 8,1 cm après)"
+    );
+}
+
+#[test]
 fn les_poses_recalees_disent_l_inclinaison_lue_sur_les_raccords() {
     let scene = en_ligne_droite(Monde::en_relief(), erreurs());
     let camera = Camera::nouvelle(scene.photo(0), scene.monde.sol());

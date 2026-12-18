@@ -105,16 +105,52 @@ impl Refus {
                 photo,
                 inconnue,
                 valeur,
-            } => {
-                format!("correction trop grande (photo {photo}, inconnue {inconnue} : {valeur:.2})")
-            }
+            } => texte_correction_trop_grande(*photo, *inconnue, *valeur),
             Self::BordSansMesures => "pas assez de mesures au bord du véhicule".to_owned(),
             Self::EcartNonReduit { avant, apres } => format!(
-                "l'écart au bord ne baisse pas ({:.1} cm avant, {:.1} cm après)",
-                avant * 100.0,
-                apres * 100.0
+                "l'écart au bord ne baisse pas ({} cm avant, {} cm après)",
+                en_francais(avant * 100.0, 1),
+                en_francais(apres * 100.0, 1)
             ),
         }
+    }
+}
+
+/// Nombre à `decimales` décimales, virgule décimale et vrai signe moins.
+fn en_francais(valeur: f64, decimales: usize) -> String {
+    format!("{valeur:.decimales$}")
+        .replace('.', ",")
+        .replace('-', "−")
+}
+
+/// « tangage de la photo affichée : 3,4° (limite 3,0°) » : l'inconnue et la photo, la valeur et la limite avec leur
+/// unité (m, cm pour la hauteur, degrés).
+fn texte_correction_trop_grande(photo: usize, inconnue: usize, valeur: f64) -> String {
+    let (nom, unite, echelle, decimales) = match inconnue {
+        LE_LONG => ("position le long de la route", " m", 1.0, 2),
+        A_GAUCHE => ("position en travers", " m", 1.0, 2),
+        TANGAGE => ("tangage", "°", 1.0, 2),
+        LACET => ("cap", "°", 1.0, 2),
+        HAUTEUR => ("hauteur", " cm", 100.0, 1),
+        _ => ("roulis", "°", 1.0, 2),
+    };
+    let de_la_photo = if photo == 0 {
+        "photo affichée"
+    } else {
+        "photo voisine"
+    };
+    format!(
+        "correction trop grande : {nom} de la {de_la_photo}, {}{unite} (limite {}{unite})",
+        en_francais(valeur * echelle, decimales),
+        en_francais(limite_de(photo, inconnue) * echelle, decimales)
+    )
+}
+
+/// Correction maximale d'une inconnue d'une photo (0 : l'affichée).
+fn limite_de(photo: usize, inconnue: usize) -> f64 {
+    match photo {
+        0 => LIMITE_AFFICHEE,
+        _ => LIMITE_VOISINE[inconnue],
     }
 }
 
@@ -187,15 +223,13 @@ pub(crate) fn depassement(corrections: &[Correction]) -> Option<Refus> {
         .enumerate()
         .find_map(|(photo, correction)| {
             (0..INCONNUES).find_map(|inconnue| {
-                let limite = match photo {
-                    0 => LIMITE_AFFICHEE,
-                    _ => LIMITE_VOISINE[inconnue],
-                };
-                (correction[inconnue].abs() > limite).then_some(Refus::CorrectionTropGrande {
-                    photo,
-                    inconnue,
-                    valeur: correction[inconnue],
-                })
+                (correction[inconnue].abs() > limite_de(photo, inconnue)).then_some(
+                    Refus::CorrectionTropGrande {
+                        photo,
+                        inconnue,
+                        valeur: correction[inconnue],
+                    },
+                )
             })
         })
 }

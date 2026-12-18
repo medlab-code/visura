@@ -458,7 +458,7 @@ partie les autres : 3,0 à 1,6 cm en ligne droite, 3,8 à 1,8 cm en virage ; chi
 
 ### D4a. Calcul des raccords (`coeur::dessus::raccords`, réalisé le 18/12/2026)
 
-L'application ne s'en sert pas encore (D4b). Un fichier par rôle : `gris` (panorama en gris fourni par l'appelant : image de base et
+L'application s'en sert depuis D4b. Un fichier par rôle : `gris` (panorama en gris fourni par l'appelant : image de base et
 tuiles HD, lecture bilinéaire, tuile HD si présente, base sinon, luminance 601), `camera` (pose corrigée de six inconnues, sol en
 grille ou plat, croisement rayon-relief, jacobienne par différences centrées), `dessin` (repère commun de 3 cm, ±12,5 m × ±6,5 m le long
 du cap de la photo affichée, gris, vu, sûr à 11 m, passe-haut), `blocs` (corrélation normée par FFT `rustfft` 6.4.1, deux signaux réels par
@@ -534,6 +534,42 @@ seul.
 
 **Non vérifié** : le comportement sur une machine à quatre cœurs ou moins ; la ville, les autres producteurs, le sol sans LiDAR HD ;
 Windows (`rustfft` en Rust pur, `std::thread::scope`) ; l'application (D4b).
+
+### D4b. Branchement dans l'application (`appli::raccords_dessus`, réalisé le 18/12/2026)
+
+**Fonctionnement.** Dès que la vue est allumée, « Véhicule masqué » cochée ou non, la photo affichée et ses voisines utilisables
+sont recalées en tâche de fond avec leurs images SD, déjà en mémoire (aucune requête de plus). Les poses corrigées remplacent
+les poses d'origine partout : image, tuiles, choix de la photo, mesures, ligne « Inclinaison ». Une clé décrit le problème
+(identifiants, poses et positions d'ORIGINE, inclinaison imposée ; le sol, relief ou plat, y est par `sol_plat` de la pose) : deux
+clés égales, même résultat, et le résultat ne change jamais la clé, donc pas de boucle. Les 8 derniers résultats, retenus ou refusés,
+sont gardés par clé : revenir sur une photo, cocher ou décocher la case ne recalcule rien. Une seule tâche à la fois ; un résultat
+arrivé pour une ancienne clé est gardé sous la sienne et n'est pas appliqué à la vue courante ; un calcul qui panique est gardé
+comme « interrompu » (pas de relance sans fin). Conversion en gris dans la tâche. Vue éteinte : tâche abandonnée.
+
+Départ : terrain de la photo lu (ou échec de lecture), aucune voisine en chargement, une voisine utilisée au moins, SD de la photo
+affichée là, et clé stable depuis 200 ms. Inclinaison imposée : réglettes touchées ET effet (la pose d'origine ne vient pas des
+verticales) ; la pose de la photo affichée reste alors celle des réglettes, origine et écarts-types compris (déjà ainsi dans
+`recaler`, essai `inclinaison_imposee_respectee`). Les voisines se posent toujours d'après la pose d'origine de la photo affichée.
+
+Voisines : tenues (fiche, SD, position, contour, pose d'origine) dès que la vue est allumée ; grille, table des couches, envois,
+échecs et tuiles utiles (`DessinVoisine`) seulement si la case est cochée. Les tuiles HD des voisines ne sont demandées qu'une fois
+le recalage décidé (retenu, refusé, interrompu, ou aucune voisine), avec les poses en usage : la photo affichée peut ainsi attendre
+quelques centaines de millisecondes ses tuiles de voisines (coût d'une demande en moins, pas de tuile de trop). Les réglettes
+restent grisées d'après la pose d'origine (la pose recalée dit « lue sur les raccords »). Les mesures utilisent l'incertitude
+recalée (`erreur_affichee_recalee`, avec `Recalage::ecart_apres`) quand des voisines ont servi et que les photos sont recalées,
+l'incertitude d'une photo seule avec la pose corrigée sinon. Ligne « Raccords » de l'onglet : « calcul… », « écart entre photos
+ramené de 7,2 à 2,8 cm », « non recalés : <raison> », « pas de photo voisine utilisable ». Textes des refus : photo, inconnue,
+valeur et limite.
+
+**Choix de Visura.** Délai de 200 ms sans changement de clé avant le calcul (pas de calcul pour les photos qu'on traverse, ni pendant
+qu'on tire une réglette) ; 8 résultats gardés ; une voisine qui charge fait attendre le recalage.
+
+**Écart au plan.** SD seules dans ce lot : pas de second recalage avec les tuiles HD. Dans l'étude, il n'apporte que 0,2 à 0,6 cm au
+bord (trois photos, sans l'inclinaison), et rien de net sur les six cas réels. Il reste possible ensuite.
+
+**Essai de l'auteur** dans l'application (Linux, 18/12/2026) : bon. **Non vérifié** : la durée réelle du recalage en tâche de fond
+(non mesurée), Windows. Essais automatiques : état et clé du recalage, délai, résultat périmé, panique, poses d'origine et en usage, demandes de tuiles avant
+et après décision, case cochée et décochée, bonne voisine corrigée, réglettes, incertitude recalée, textes.
 
 ## 4. Constantes reprises du site
 

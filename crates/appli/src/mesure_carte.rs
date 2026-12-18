@@ -317,6 +317,7 @@ mod tests {
             voisines: Vec::new(),
             maillage: None,
             positions_verifiees: false,
+            ecart_restant: None,
         }
     }
 

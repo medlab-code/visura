@@ -4,10 +4,13 @@
 //! Photos voisines de la vue du dessus (« Véhicule masqué », `docs/VUE-DU-DESSUS.md` § 3quater) : la précédente et la
 //! suivante de la photo affichée, qui fournissent le sol que le véhicule de la photo affichée cache.
 //!
-//! Pour chaque côté : identifiant, fiche, pose, position, contour, image SD, table des couches, file d'envois à la carte
-//! graphique, échecs et tuiles HD utiles. La fiche et la SD viennent de `Voisines` (déjà préparées : aucune requête
-//! nouvelle pour les SD) ; seules les tuiles HD utiles sont demandées, par le téléchargeur de la photo affichée. Aucun
-//! calcul ici : la pose, le contour, le choix de la photo et les tuiles utiles viennent de `coeur::dessus`.
+//! Dès que la vue du dessus est allumée, chaque côté utilisable est tenu : fiche, SD, position, contour et pose d'origine,
+//! de quoi recaler les photos (`raccords_dessus`). Si la case « Véhicule masqué » est cochée, il a aussi son dessin : table
+//! des couches, file d'envois à la carte graphique, échecs et tuiles HD utiles. Les poses en usage sont celles du recalage
+//! retenu, sinon celles d'origine ; les tuiles HD ne se demandent qu'une fois le recalage décidé. La fiche et la SD viennent
+//! de `Voisines` (déjà préparées : aucune requête nouvelle pour les SD) ; seules les tuiles HD utiles sont demandées, par le
+//! téléchargeur de la photo affichée. Aucun calcul ici : la pose, le contour, le choix de la photo et les tuiles utiles
+//! viennent de `coeur::dessus`.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -25,6 +28,7 @@ use services::panoramax::Photo;
 
 use crate::lectures::est_a_360;
 use crate::photo::{grille_utilisable, image_valide};
+use crate::raccords_dessus::{Avancement, PhotoARecaler};
 use crate::rendu_photo::{
     Envoi, Grille, Image, base_en_attente, prendre_envois, table_sans_envois_en_attente,
 };
@@ -36,6 +40,12 @@ use crate::voisines::Voisines;
 /// voisine (grille 16 × 8, 4 à 10 m de pas) ; la marge évite qu'une tuile en évince une autre, qui serait redemandée
 /// sans fin. On ne demande jamais plus de tuiles que de couches.
 pub const COUCHES_PAR_VOISINE: usize = 12;
+
+/// Position de la caméra de la photo affichée : l'origine du repère local de la vue.
+const ORIGINE: PointLocal = PointLocal {
+    est: 0.0,
+    nord: 0.0,
+};
 
 const COTES: [Cote; 2] = [Cote::Precedente, Cote::Suivante];
 
@@ -122,6 +132,7 @@ fn etat_du_cote(fiche: &Photo, cote: Cote, voisines: &mut Voisines) -> Etat {
 /// Ce que la vue du dessus sait de la photo affichée, pour poser ses voisines.
 pub struct Affichee<'a> {
     pub fiche: &'a Photo,
+    /// Pose d'origine, avant tout recalage : les voisines se posent toujours à partir d'elle.
     pub pose: &'a PoseDessus,
     /// Ce qui a posé la photo affichée : ses réglettes et sa route servent à poser les voisines.
     pub connu: &'a Connu<'a>,
@@ -142,29 +153,30 @@ impl Affichee<'_> {
     fn version_du_terrain(&self) -> Option<u64> {
         self.terrain.map(|(_, version)| version)
     }
-
-    fn photo_dessus(&self) -> PhotoDessus<'_> {
-        PhotoDessus::nouvelle(
-            PointLocal {
-                est: 0.0,
-                nord: 0.0,
-            },
-            self.pose,
-            &self.contour,
-        )
-    }
 }
 
-/// Une voisine qui sert : tout ce qu'il faut pour la poser, la demander et la dessiner.
+/// Une voisine qui sert : de quoi la recaler (fiche, SD, position, contour, pose d'origine) et, si la case « Véhicule
+/// masqué » est cochée, de quoi la demander et la dessiner.
 struct VoisineDessus {
     /// Numéro d'apparition, pour reconnaître une voisine sans comparer ses champs.
     numero: u64,
     fiche: Photo,
+    sd: Arc<Image>,
     cap: f64,
-    /// Position (m) depuis la photo affichée.
-    position: PointLocal,
     contour: Contour,
+    /// Position (m) depuis la photo affichée et pose posées d'après la pose d'origine de la photo affichée.
+    position_d_origine: PointLocal,
+    pose_d_origine: PoseDessus,
+    /// Position et pose en usage : celles du recalage retenu, sinon celles d'origine.
+    position: PointLocal,
     pose: PoseDessus,
+    /// Seulement si la case « Véhicule masqué » est cochée.
+    dessin: Option<DessinVoisine>,
+}
+
+/// Ce qui sert à dessiner une voisine : grille, table des couches, file d'envois à la carte graphique, échecs et tuiles
+/// HD utiles.
+struct DessinVoisine {
     grille: Option<Grille>,
     table: Option<TableCouches>,
     /// Envois à la carte graphique, dans l'ordre : nouvelle photo, SD, tuiles.
@@ -174,19 +186,9 @@ struct VoisineDessus {
 }
 
 impl VoisineDessus {
-    /// Voisine de fiche `fiche` et d'image SD `sd` ; sa pose et ses tuiles utiles sont à calculer.
-    fn nouvelle(
-        numero: u64,
-        fiche: &Photo,
-        sd: Arc<Image>,
-        affichee: &Affichee,
-        limite_texture: u32,
-    ) -> Self {
-        let cap = fiche.cap_de_mesure().unwrap_or(0.0);
-        let grille = grille_utilisable(fiche, limite_texture);
-        let couches = grille.map_or(0, |g| {
-            ((g.colonnes * g.lignes) as usize).min(COUCHES_PAR_VOISINE)
-        });
+    /// Voisine de fiche `fiche` et d'image SD `sd` ; sa pose est à calculer.
+    fn nouvelle(numero: u64, fiche: &Photo, sd: Arc<Image>, affichee: &Affichee) -> Self {
+        let position = vers_local(fiche.position, affichee.fiche.position);
         let profil = profil_de(
             &fiche.fournisseurs,
             fiche.sequence.as_deref(),
@@ -195,24 +197,27 @@ impl VoisineDessus {
         Self {
             numero,
             fiche: fiche.clone(),
-            cap,
-            position: vers_local(fiche.position, affichee.fiche.position),
+            sd,
+            cap: fiche.cap_de_mesure().unwrap_or(0.0),
             contour: Contour::choisir(&fiche.fournisseurs, profil),
+            position_d_origine: position,
+            pose_d_origine: *affichee.pose,
+            position,
             pose: *affichee.pose,
-            grille,
-            table: grille.map(|g| TableCouches::new(g.colonnes, g.lignes, couches)),
-            envois: vec![Envoi::NouvellePhoto { grille, couches }, Envoi::Base(sd)],
-            echecs: HashSet::new(),
-            utiles: Vec::new(),
+            dessin: None,
         }
     }
 
-    /// Pose d'après celle de la photo affichée et le plan de la route sous la voisine.
+    /// Pose d'origine d'après celle de la photo affichée et le plan de la route sous la voisine.
     fn poser(&mut self, affichee: &Affichee) {
-        let route = affichee
-            .terrain
-            .map(|(terrain, _)| terrain.route_en(self.position.est, self.position.nord, self.cap));
-        self.pose = poser_voisine(
+        let route = affichee.terrain.map(|(terrain, _)| {
+            terrain.route_en(
+                self.position_d_origine.est,
+                self.position_d_origine.nord,
+                self.cap,
+            )
+        });
+        self.pose_d_origine = poser_voisine(
             affichee.pose,
             affichee.connu,
             route.as_ref(),
@@ -223,6 +228,51 @@ impl VoisineDessus {
 
     fn photo_dessus(&self) -> PhotoDessus<'_> {
         PhotoDessus::nouvelle(self.position, &self.pose, &self.contour)
+    }
+
+    /// Photo pour le recalage : pose et position d'origine.
+    fn a_recaler(&self) -> PhotoARecaler {
+        PhotoARecaler {
+            id: self.fiche.id.clone(),
+            pose: self.pose_d_origine,
+            position: self.position_d_origine,
+            contour: self.contour,
+            sd: Arc::clone(&self.sd),
+        }
+    }
+
+    /// Demandes de tuiles, de la plus à la moins utile (ordre de colonne puis de ligne).
+    fn demandes(&mut self, cote: Cote) -> Vec<Demande> {
+        let (Some(dessin), Some(grille)) = (self.dessin.as_mut(), self.fiche.grille.as_ref())
+        else {
+            return Vec::new();
+        };
+        dessin.marquer_visibles();
+        dessin
+            .manquantes()
+            .into_iter()
+            .map(|(colonne, ligne)| Demande {
+                contenu: Contenu::TuileVoisine(cote, colonne, ligne),
+                url: grille.url(colonne, ligne),
+            })
+            .collect()
+    }
+}
+
+impl DessinVoisine {
+    /// Dessin d'une voisine de fiche `fiche` et d'image SD `sd`.
+    fn nouveau(fiche: &Photo, sd: Arc<Image>, limite_texture: u32) -> Self {
+        let grille = grille_utilisable(fiche, limite_texture);
+        let couches = grille.map_or(0, |g| {
+            ((g.colonnes * g.lignes) as usize).min(COUCHES_PAR_VOISINE)
+        });
+        Self {
+            grille,
+            table: grille.map(|g| TableCouches::new(g.colonnes, g.lignes, couches)),
+            envois: vec![Envoi::NouvellePhoto { grille, couches }, Envoi::Base(sd)],
+            echecs: HashSet::new(),
+            utiles: Vec::new(),
+        }
     }
 
     fn grille_de_tuiles(&self) -> Option<(u32, u32)> {
@@ -254,6 +304,12 @@ impl VoisineDessus {
         })
     }
 
+    fn marquer_visibles(&mut self) {
+        if let Some(table) = &mut self.table {
+            table.marquer_visibles(&self.utiles);
+        }
+    }
+
     /// Tuiles utiles que la voisine n'a pas encore et dont l'essai n'a pas échoué.
     fn manquantes(&self) -> Vec<Tuile> {
         let Some(table) = &self.table else {
@@ -263,23 +319,6 @@ impl VoisineDessus {
             .iter()
             .copied()
             .filter(|&tuile| !table.contient(tuile) && !self.echecs.contains(&tuile))
-            .collect()
-    }
-
-    /// Demandes de tuiles, de la plus à la moins utile (ordre de colonne puis de ligne).
-    fn demandes(&mut self, cote: Cote) -> Vec<Demande> {
-        let Some(grille) = self.fiche.grille.as_ref() else {
-            return Vec::new();
-        };
-        if let Some(table) = &mut self.table {
-            table.marquer_visibles(&self.utiles);
-        }
-        self.manquantes()
-            .into_iter()
-            .map(|(colonne, ligne)| Demande {
-                contenu: Contenu::TuileVoisine(cote, colonne, ligne),
-                url: grille.url(colonne, ligne),
-            })
             .collect()
     }
 
@@ -312,13 +351,22 @@ impl VoisineDessus {
     }
 }
 
-/// Ce qui change le calcul des tuiles utiles : la photo affichée (pose, cadre, terrain) et les voisines présentes.
+/// Ce qui change les poses d'origine : la photo affichée (pose d'origine, terrain) et les voisines présentes.
+#[derive(Clone, Debug, PartialEq)]
+struct ClePoses {
+    pose: PoseDessus,
+    terrain: Option<u64>,
+    voisines: [Option<u64>; 2],
+}
+
+/// Ce qui change le calcul des tuiles utiles : les poses en usage de la photo affichée et des voisines, le cadre, le
+/// terrain, et les voisines qui ont un dessin (numéro, position, pose).
 #[derive(Clone, Debug, PartialEq)]
 struct CleTuiles {
     pose: PoseDessus,
     cadre: Cadre,
     terrain: Option<u64>,
-    voisines: [Option<u64>; 2],
+    voisines: [Option<(u64, PointLocal, PoseDessus)>; 2],
 }
 
 /// Ce qui, dans une voisine, demande un nouveau rendu de la vue.
@@ -345,6 +393,7 @@ pub struct VoisinesDessus {
     etats: [Etat; 2],
     /// Dernier numéro attribué à une voisine.
     dernier_numero: u64,
+    cle_poses: Option<ClePoses>,
     cle_tuiles: Option<CleTuiles>,
     /// Photo affichée pour laquelle les voisines sont tenues : si elle change, elles sont reprises de zéro (leur position
     /// est relative à elle, leurs textures ne doivent rien montrer d'une autre photo).
@@ -364,11 +413,29 @@ impl VoisinesDessus {
         self.etats.iter().any(|etat| etat.peut_servir())
     }
 
-    /// Côtés dont une voisine est tenue (leurs ressources graphiques sont à garder).
+    /// Une voisine charge encore : le recalage attend.
+    pub fn en_chargement(&self) -> bool {
+        self.etats.contains(&Etat::EnChargement)
+    }
+
+    /// Voisines utilisables pour le recalage, précédente avant suivante : leur pose et leur position sont celles d'origine.
+    pub fn a_recaler(&self) -> Vec<PhotoARecaler> {
+        self.cotes
+            .iter()
+            .flatten()
+            .map(VoisineDessus::a_recaler)
+            .collect()
+    }
+
+    /// Côtés dont une voisine est dessinée (leurs ressources graphiques sont à garder).
     pub fn cotes_tenus(&self) -> Vec<Cote> {
         COTES
             .into_iter()
-            .filter(|&cote| self.cotes[rang(cote)].is_some())
+            .filter(|&cote| {
+                self.cotes[rang(cote)]
+                    .as_ref()
+                    .is_some_and(|voisine| voisine.dessin.is_some())
+            })
             .collect()
     }
 
@@ -377,20 +444,23 @@ impl VoisinesDessus {
         &self.demandes
     }
 
-    /// Des tuiles utiles manquent encore : la haute définition des voisines charge.
-    pub fn hd_en_cours(&self) -> bool {
+    /// Voisines tenues qui ont un dessin.
+    fn dessins(&self) -> impl Iterator<Item = (&VoisineDessus, &DessinVoisine)> {
         self.cotes
             .iter()
             .flatten()
-            .any(|voisine| !voisine.manquantes().is_empty())
+            .filter_map(|voisine| Some((voisine, voisine.dessin.as_ref()?)))
+    }
+
+    /// Des tuiles utiles manquent encore : la haute définition des voisines charge.
+    pub fn hd_en_cours(&self) -> bool {
+        self.dessins()
+            .any(|(_, dessin)| !dessin.manquantes().is_empty())
     }
 
     /// Des envois attendent d'être appliqués à la carte graphique (ils le sont par étapes).
     pub fn envois_en_attente(&self) -> bool {
-        self.cotes
-            .iter()
-            .flatten()
-            .any(|voisine| !voisine.envois.is_empty())
+        self.dessins().any(|(_, dessin)| !dessin.envois.is_empty())
     }
 
     /// Prend les envois à appliquer à cette image, côté par côté, avec le budget de la visionneuse (`prendre_envois`).
@@ -398,8 +468,8 @@ impl VoisinesDessus {
         COTES
             .into_iter()
             .filter_map(|cote| {
-                let voisine = self.cotes[rang(cote)].as_mut()?;
-                Some((cote, prendre_envois(&mut voisine.envois)))
+                let dessin = self.cotes[rang(cote)].as_mut()?.dessin.as_mut()?;
+                Some((cote, prendre_envois(&mut dessin.envois)))
             })
             .collect()
     }
@@ -409,32 +479,32 @@ impl VoisinesDessus {
         COTES
             .into_iter()
             .filter_map(|cote| {
-                let voisine = self.cotes[rang(cote)].as_ref().filter(|v| v.prete())?;
+                let voisine = self.cotes[rang(cote)].as_ref()?;
+                let dessin = voisine.dessin.as_ref().filter(|d| d.prete())?;
                 Some(Dessinable {
                     cote,
                     photo: voisine.photo_dessus(),
-                    table: voisine.table_visible(),
+                    table: dessin.table_visible(),
                 })
             })
             .collect()
     }
 
-    /// Clé de chaque voisine tenue, pour décider d'un nouveau rendu.
+    /// Clé de chaque voisine dessinée, pour décider d'un nouveau rendu.
     pub fn cles(&self) -> Vec<CleVoisine> {
-        self.cotes
-            .iter()
-            .flatten()
-            .map(|voisine| CleVoisine {
+        self.dessins()
+            .map(|(voisine, dessin)| CleVoisine {
                 id: voisine.fiche.id.clone(),
                 pose: voisine.pose,
                 position: voisine.position,
-                images_hd: voisine.images_hd(),
+                images_hd: dessin.images_hd(),
             })
             .collect()
     }
 
-    /// Met à jour les voisines : leur état, puis (si `voulues`) leur création, leur pose, leurs tuiles utiles et leurs
-    /// demandes. `affichee` est `None` sans vue du dessus possible. `resultats` : tuiles reçues des voisines.
+    /// Met à jour les voisines : leur état, leur création et leur pose d'origine dès que la vue est allumée ; leur partie
+    /// dessin (envois, tuiles) seulement si `voulues` (case « Véhicule masqué »). `affichee` est `None` sans vue du dessus
+    /// possible. `resultats` : tuiles reçues des voisines. À suivre de [`VoisinesDessus::utiliser`].
     pub fn mettre_a_jour(
         &mut self,
         voulues: bool,
@@ -448,39 +518,23 @@ impl VoisinesDessus {
             return;
         };
         if self.photo_affichee != affichee.fiche.id {
-            self.cotes = [None, None];
-            self.cle_tuiles = None;
-            self.photo_affichee.clone_from(&affichee.fiche.id);
+            *self = Self {
+                dernier_numero: self.dernier_numero,
+                photo_affichee: affichee.fiche.id.clone(),
+                ..Self::default()
+            };
         }
         self.etats = COTES.map(|cote| etat_du_cote(affichee.fiche, cote, voisines));
-        if !voulues {
-            self.cotes = [None, None];
-            self.cle_tuiles = None;
-            self.demandes.clear();
-            return;
-        }
         for cote in COTES {
-            self.tenir(cote, affichee, voisines, limite_texture);
+            self.tenir(cote, affichee, voisines);
         }
+        self.dessiner_si_voulu(voulues, limite_texture);
         self.recevoir(resultats);
-        self.recalculer_les_tuiles(affichee);
-        let mut demandes = Vec::new();
-        for cote in COTES {
-            if let Some(voisine) = self.cotes[rang(cote)].as_mut() {
-                demandes.extend(voisine.demandes(cote));
-            }
-        }
-        self.demandes = demandes;
+        self.poser_d_origine(affichee);
     }
 
     /// Crée la voisine du côté `cote` si elle sert et n'est pas déjà là ; la retire sinon.
-    fn tenir(
-        &mut self,
-        cote: Cote,
-        affichee: &Affichee,
-        voisines: &mut Voisines,
-        limite_texture: u32,
-    ) {
+    fn tenir(&mut self, cote: Cote, affichee: &Affichee, voisines: &mut Voisines) {
         let place = rang(cote);
         let lien = match cote {
             Cote::Precedente => &affichee.fiche.precedente,
@@ -511,8 +565,22 @@ impl VoisinesDessus {
             &prete.fiche,
             sd,
             affichee,
-            limite_texture,
         ));
+    }
+
+    /// Donne leur dessin aux voisines si la case est cochée, le leur retire sinon.
+    fn dessiner_si_voulu(&mut self, voulues: bool, limite_texture: u32) {
+        for voisine in self.cotes.iter_mut().flatten() {
+            if !voulues {
+                voisine.dessin = None;
+            } else if voisine.dessin.is_none() {
+                voisine.dessin = Some(DessinVoisine::nouveau(
+                    &voisine.fiche,
+                    Arc::clone(&voisine.sd),
+                    limite_texture,
+                ));
+            }
+        }
     }
 
     fn recevoir(&mut self, resultats: Vec<Resultat>) {
@@ -520,33 +588,85 @@ impl VoisinesDessus {
             let Contenu::TuileVoisine(cote, colonne, ligne) = resultat.contenu else {
                 continue;
             };
-            if let Some(voisine) = self.cotes[rang(cote)].as_mut() {
-                voisine.recevoir(colonne, ligne, resultat.image);
+            let dessin = self.cotes[rang(cote)]
+                .as_mut()
+                .and_then(|voisine| voisine.dessin.as_mut());
+            if let Some(dessin) = dessin {
+                dessin.recevoir(colonne, ligne, resultat.image);
             }
         }
     }
 
-    /// Pose les voisines et recalcule leurs tuiles utiles, seulement si la photo affichée, son cadre, son terrain ou
-    /// les voisines ont changé (le calcul prend quelques millisecondes).
-    fn recalculer_les_tuiles(&mut self, affichee: &Affichee) {
-        let cle = CleTuiles {
+    /// Pose les voisines d'après la pose d'origine de la photo affichée, seulement si elle, son terrain ou les voisines ont
+    /// changé.
+    fn poser_d_origine(&mut self, affichee: &Affichee) {
+        let cle = ClePoses {
             pose: *affichee.pose,
-            cadre: *affichee.cadre,
             terrain: affichee.version_du_terrain(),
             voisines: self.cotes.each_ref().map(|v| v.as_ref().map(|v| v.numero)),
         };
-        if self.cle_tuiles.as_ref() == Some(&cle) {
+        if self.cle_poses.as_ref() == Some(&cle) {
             return;
         }
         for voisine in self.cotes.iter_mut().flatten() {
             voisine.poser(affichee);
         }
-        let tenues: Vec<&mut VoisineDessus> = self.cotes.iter_mut().flatten().collect();
+        self.cle_poses = Some(cle);
+    }
+
+    /// Prend en usage les poses du recalage retenu, ou celles d'origine, puis calcule les tuiles utiles et leurs demandes.
+    /// Les tuiles ne se calculent qu'une fois le recalage décidé ([`Avancement::decide`]) : avant, aucune n'est demandée.
+    pub fn utiliser(&mut self, affichee: &Affichee, avancement: &Avancement) {
+        let recalage = avancement
+            .recalage()
+            .filter(|recalage| recalage.voisines.len() == self.cotes.iter().flatten().count());
+        let mut recalees = recalage.iter().flat_map(|recalage| &recalage.voisines);
+        for voisine in self.cotes.iter_mut().flatten() {
+            (voisine.pose, voisine.position) = match recalees.next() {
+                Some(recalee) => (recalee.pose, recalee.position),
+                None => (voisine.pose_d_origine, voisine.position_d_origine),
+            };
+        }
+        let pose = recalage.map_or(*affichee.pose, |recalage| recalage.affichee);
+        self.calculer_les_tuiles(affichee, &pose, avancement.decide());
+        self.demander_les_tuiles();
+    }
+
+    /// Recalcule les tuiles utiles avec les poses en usage, seulement si elles, le cadre, le terrain ou les voisines ont
+    /// changé (le calcul prend quelques millisecondes). Sans dessin, ou avant la décision du recalage, rien ne change.
+    fn calculer_les_tuiles(&mut self, affichee: &Affichee, pose: &PoseDessus, decide: bool) {
+        if self.dessins().next().is_none() {
+            self.cle_tuiles = None;
+            return;
+        }
+        if !decide {
+            return;
+        }
+        let cle = CleTuiles {
+            pose: *pose,
+            cadre: *affichee.cadre,
+            terrain: affichee.version_du_terrain(),
+            voisines: self.cotes.each_ref().map(|voisine| {
+                let voisine = voisine.as_ref().filter(|v| v.dessin.is_some())?;
+                Some((voisine.numero, voisine.position, voisine.pose))
+            }),
+        };
+        if self.cle_tuiles.as_ref() == Some(&cle) {
+            return;
+        }
+        let tenues: Vec<&mut VoisineDessus> = self
+            .cotes
+            .iter_mut()
+            .flatten()
+            .filter(|voisine| voisine.dessin.is_some())
+            .collect();
         let photos: Vec<PhotoDessus> = tenues.iter().map(|v| v.photo_dessus()).collect();
-        let grilles: Vec<Option<(u32, u32)>> =
-            tenues.iter().map(|v| v.grille_de_tuiles()).collect();
+        let grilles: Vec<Option<(u32, u32)>> = tenues
+            .iter()
+            .map(|v| v.dessin.as_ref().and_then(DessinVoisine::grille_de_tuiles))
+            .collect();
         let utiles = tuiles_utiles(
-            &affichee.photo_dessus(),
+            &PhotoDessus::nouvelle(ORIGINE, pose, &affichee.contour),
             &photos,
             affichee.maillage(),
             affichee.cadre,
@@ -554,9 +674,22 @@ impl VoisinesDessus {
         );
         for (voisine, mut tuiles) in tenues.into_iter().zip(utiles) {
             tuiles.truncate(COUCHES_PAR_VOISINE);
-            voisine.utiles = tuiles;
+            if let Some(dessin) = voisine.dessin.as_mut() {
+                dessin.utiles = tuiles;
+            }
         }
         self.cle_tuiles = Some(cle);
+    }
+
+    /// Demandes des tuiles utiles manquantes, côté par côté ; vides sans dessin.
+    fn demander_les_tuiles(&mut self) {
+        let mut demandes = Vec::new();
+        for cote in COTES {
+            if let Some(voisine) = self.cotes[rang(cote)].as_mut() {
+                demandes.extend(voisine.demandes(cote));
+            }
+        }
+        self.demandes = demandes;
     }
 }
 
@@ -564,12 +697,14 @@ impl VoisinesDessus {
 mod tests {
     use coeur::dessus::contour::PRODUCTEUR_CD21;
     use coeur::dessus::pose::{Reglage, poser};
+    use coeur::dessus::raccords::{Recalage, Refus, VoisineRecalee};
     use coeur::repere::vers_geographique;
     use geo::geodesie::LonLat;
     use services::panoramax::{Projection, Voisine as Lien};
 
     use super::*;
     use crate::photo::essais::fiche_a_360;
+    use crate::raccords_dessus::Issue;
     use crate::voisines::PhotoPrete;
 
     const CENTRE: LonLat = LonLat {
@@ -647,13 +782,30 @@ mod tests {
         }
     }
 
-    /// Met à jour `etat` avec la photo affichée `fiche` et renvoie les demandes.
+    /// Recalage décidé sans être retenu : les tuiles HD des voisines peuvent se demander.
+    fn decide() -> Avancement {
+        Avancement::Termine(Issue::Interrompu)
+    }
+
+    /// Met à jour `etat` avec la photo affichée `fiche`, le recalage décidé sans être retenu.
     fn avancer(
         etat: &mut VoisinesDessus,
         fiche: &Photo,
         voisines: &mut Voisines,
         voulues: bool,
         resultats: Vec<Resultat>,
+    ) {
+        avancer_avec(etat, fiche, voisines, voulues, resultats, &decide());
+    }
+
+    /// Met à jour `etat` avec la photo affichée `fiche` et l'avancement du recalage `avancement`.
+    fn avancer_avec(
+        etat: &mut VoisinesDessus,
+        fiche: &Photo,
+        voisines: &mut Voisines,
+        voulues: bool,
+        resultats: Vec<Resultat>,
+        avancement: &Avancement,
     ) {
         let connu = connu();
         let pose = poser(&connu);
@@ -667,6 +819,7 @@ mod tests {
             terrain: None,
         };
         etat.mettre_a_jour(voulues, Some(&affichee), voisines, 2048, resultats);
+        etat.utiliser(&affichee, avancement);
     }
 
     fn tuile_voisine(cote: Cote, colonne: u32, ligne: u32, valide: bool) -> Resultat {
@@ -949,5 +1102,168 @@ mod tests {
         let dessinee = dessinables.iter().find(|d| d.cote == cote).unwrap();
         assert!(dessinee.table.iter().all(|&couche| couche == -1));
         assert_eq!(etat.cles()[rang(cote)].images_hd, 1);
+    }
+
+    /// Recalage retenu qui déplace de 0,3 m vers l'est chaque voisine de `origine` et leur donne une hauteur de 2,5 m.
+    fn retenu_pour(origine: &[(PointLocal, PoseDessus)]) -> Avancement {
+        let voisines: Vec<VoisineRecalee> = origine
+            .iter()
+            .map(|(position, pose)| VoisineRecalee {
+                position: PointLocal {
+                    est: position.est + 0.3,
+                    ..*position
+                },
+                pose: PoseDessus {
+                    hauteur: 2.5,
+                    ..*pose
+                },
+            })
+            .collect();
+        Avancement::Termine(Issue::Retenu(Arc::new(Recalage {
+            affichee: PoseDessus {
+                hauteur: 2.6,
+                ..poser(&connu())
+            },
+            voisines,
+            corrections: Vec::new(),
+            ecart_avant: 0.07,
+            ecart_apres: 0.03,
+            mesures: 0,
+            mesures_faites: 0,
+            dispersion: 0.0,
+            ecarts_restants: Vec::new(),
+        })))
+    }
+
+    fn origines(etat: &VoisinesDessus) -> Vec<(PointLocal, PoseDessus)> {
+        etat.a_recaler()
+            .iter()
+            .map(|photo| (photo.position, photo.pose))
+            .collect()
+    }
+
+    #[test]
+    fn case_decochee_les_voisines_sont_tenues_pour_le_recalage_sans_dessin_ni_demande() {
+        let fiche = fiche_affichee();
+        let mut voisines = voisines_pretes(vec![
+            fiche_voisine("prec", -5.0),
+            fiche_voisine("suiv", 5.0),
+        ]);
+        let mut etat = VoisinesDessus::default();
+        avancer(&mut etat, &fiche, &mut voisines, false, Vec::new());
+        let ids: Vec<String> = etat.a_recaler().into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["prec", "suiv"]);
+        assert!(etat.demandes().is_empty());
+        assert!(etat.cles().is_empty());
+        assert!(etat.dessinables().is_empty());
+        assert!(etat.cotes_tenus().is_empty());
+        assert!(!etat.envois_en_attente());
+        assert!(etat.prendre_les_envois().is_empty());
+        // Cocher crée le dessin, sans repartir de zéro pour le recalage
+        let avant = origines(&etat);
+        avancer(&mut etat, &fiche, &mut voisines, true, Vec::new());
+        assert_eq!(etat.cotes_tenus(), [Cote::Precedente, Cote::Suivante]);
+        assert!(etat.envois_en_attente());
+        assert!(!etat.demandes().is_empty());
+        assert_eq!(origines(&etat), avant);
+        // Décocher retire le dessin et les demandes
+        avancer(&mut etat, &fiche, &mut voisines, false, Vec::new());
+        assert!(etat.cotes_tenus().is_empty() && etat.demandes().is_empty());
+        assert_eq!(etat.a_recaler().len(), 2);
+    }
+
+    #[test]
+    fn aucune_tuile_n_est_demandee_avant_la_decision_du_recalage() {
+        let fiche = fiche_affichee();
+        let mut voisines = voisines_pretes(vec![
+            fiche_voisine("prec", -5.0),
+            fiche_voisine("suiv", 5.0),
+        ]);
+        let mut etat = VoisinesDessus::default();
+        for attente in [Avancement::EnAttente, Avancement::Calcul] {
+            avancer_avec(&mut etat, &fiche, &mut voisines, true, Vec::new(), &attente);
+            assert!(etat.demandes().is_empty(), "{attente:?}");
+            assert!(!etat.hd_en_cours());
+            assert_eq!(etat.cotes_tenus().len(), 2, "la SD se dessine déjà");
+        }
+        // Retenu, refusé, interrompu : décidé
+        let retenu = retenu_pour(&origines(&etat));
+        let refuse = Avancement::Termine(Issue::Refuse(Refus::BordSansMesures));
+        for decidee in [retenu, refuse, decide()] {
+            let mut etat = VoisinesDessus::default();
+            avancer_avec(&mut etat, &fiche, &mut voisines, true, Vec::new(), &decidee);
+            assert!(!etat.demandes().is_empty(), "{decidee:?}");
+            assert!(etat.hd_en_cours());
+        }
+    }
+
+    #[test]
+    fn la_decision_apres_la_creation_demande_les_tuiles_avec_les_poses_en_usage() {
+        let fiche = fiche_affichee();
+        let mut voisines = voisines_pretes(vec![
+            fiche_voisine("prec", -5.0),
+            fiche_voisine("suiv", 5.0),
+        ]);
+        let mut etat = VoisinesDessus::default();
+        avancer_avec(
+            &mut etat,
+            &fiche,
+            &mut voisines,
+            true,
+            Vec::new(),
+            &Avancement::Calcul,
+        );
+        let retenu = retenu_pour(&origines(&etat));
+        avancer_avec(&mut etat, &fiche, &mut voisines, true, Vec::new(), &retenu);
+        assert!(!etat.demandes().is_empty());
+        assert!(etat.cles().iter().all(|cle| cle.pose.hauteur == 2.5));
+    }
+
+    #[test]
+    fn la_correction_va_a_la_bonne_voisine_et_les_poses_d_origine_restent() {
+        let mut fiche = fiche_affichee();
+        fiche.precedente = None;
+        let mut voisines = voisines_pretes(vec![fiche_voisine("suiv", 5.0)]);
+        let mut etat = VoisinesDessus::default();
+        avancer(&mut etat, &fiche, &mut voisines, true, Vec::new());
+        let avant = origines(&etat);
+        assert_eq!(avant.len(), 1);
+        let retenu = retenu_pour(&avant);
+        avancer_avec(&mut etat, &fiche, &mut voisines, true, Vec::new(), &retenu);
+        // La suivante, seule tenue, reçoit la correction : position décalée et hauteur 2,5 m
+        let cles = etat.cles();
+        assert_eq!(cles.len(), 1);
+        assert_eq!(cles[0].id, "suiv");
+        assert_eq!(cles[0].pose.hauteur, 2.5);
+        assert!((cles[0].position.est - avant[0].0.est - 0.3).abs() < 1e-12);
+        // Le recalage repart toujours de l'origine : rien n'a bougé pour lui, même répété
+        avancer_avec(&mut etat, &fiche, &mut voisines, true, Vec::new(), &retenu);
+        assert_eq!(origines(&etat), avant);
+        // Sans recalage retenu, les poses reviennent à celles d'origine
+        avancer(&mut etat, &fiche, &mut voisines, true, Vec::new());
+        assert_eq!(etat.cles()[0].pose, avant[0].1);
+        assert_eq!(etat.cles()[0].position, avant[0].0);
+    }
+
+    #[test]
+    fn un_recalage_pour_d_autres_voisines_est_ignore() {
+        let fiche = fiche_affichee();
+        let mut voisines = voisines_pretes(vec![
+            fiche_voisine("prec", -5.0),
+            fiche_voisine("suiv", 5.0),
+        ]);
+        let mut etat = VoisinesDessus::default();
+        avancer(&mut etat, &fiche, &mut voisines, true, Vec::new());
+        let avant = origines(&etat);
+        let pour_une_seule = retenu_pour(&avant[..1]);
+        avancer_avec(
+            &mut etat,
+            &fiche,
+            &mut voisines,
+            true,
+            Vec::new(),
+            &pour_une_seule,
+        );
+        assert!(etat.cles().iter().all(|cle| cle.pose.hauteur != 2.5));
     }
 }

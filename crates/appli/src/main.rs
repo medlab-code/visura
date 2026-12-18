@@ -35,6 +35,7 @@ mod panorama;
 mod photo;
 mod point_pr;
 mod preparation;
+mod raccords_dessus;
 mod reglage_dessus;
 mod reglage_image;
 mod rendu_dessus;
