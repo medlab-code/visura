@@ -32,6 +32,7 @@ mod photo;
 mod point_pr;
 mod preparation;
 mod reglage_image;
+mod rendu_dessus;
 mod rendu_photo;
 mod table_couches;
 mod telechargement;
@@ -40,11 +41,13 @@ mod trace_filaire;
 mod vignettes;
 mod visionneuse;
 mod voisines;
+mod vue_dessus;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use boite_infos::{Boite, Onglet};
+use coeur::dessus::cadre::DEMI_LONG;
 use eframe::egui::{
     Align2, Area, Button, CentralPanel, Color32, Context, Frame, Id, Label, Order, Panel, RichText,
     Ui, Vec2, ViewportCommand,
@@ -70,6 +73,7 @@ use mouvement::{Dosage, Mouvement};
 use photo::{Alentours, PhotoOuverte};
 use point_pr::{RAYON_POINT_PR_M, choisir_photo_au_point};
 use reglage_image::{CLE_CONTRASTE, CLE_LUMINOSITE, ReglageImage};
+use rendu_dessus::RenduDessus;
 use rendu_photo::RenduPhoto;
 use telechargement::Telechargeur;
 use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
@@ -79,6 +83,7 @@ use voisines::{
     ChargementPhoto, FichesConnues, PhotoPrete, Sens, Voisine, Voisines, chaine_devant,
     photos_a_preparer,
 };
+use vue_dessus::VueDuDessus;
 
 /// Identité de Visura pour les services web : dossier du cache disque et agent HTTP.
 const APPLICATION: Application = Application {
@@ -163,6 +168,9 @@ struct Visura {
     generation: u64,
     /// Plus grande dimension de texture de la carte graphique.
     limite_texture: u32,
+    /// Vue du dessus de la photo : état et rendu (la texture est posée sur la carte).
+    vue_dessus: VueDuDessus,
+    rendu_dessus: RenduDessus,
     /// Photo cherchée par un clic sur la carte.
     recherche: Option<Tache<Result<Option<Photo>, String>>>,
     /// La recherche en cours vient du requêteur (route, PR, distance) : la photo s'ouvre face à son cap.
@@ -208,11 +216,13 @@ impl Visura {
             .as_ref()
             .expect("eframe est compilé avec le rendu wgpu");
         let limite_texture = rendu.device.limits().max_texture_dimension_2d;
+        let rendu_photo = RenduPhoto::new(&rendu.device, rendu.target_format);
+        let rendu_dessus = RenduDessus::new(&rendu.device, rendu_photo.disposition_panorama());
         rendu
             .renderer
             .write()
             .callback_resources
-            .insert(RenduPhoto::new(&rendu.device, rendu.target_format));
+            .insert(rendu_photo);
         let (client, _) = ClientWeb::avec_cache_defaut(APPLICATION);
         let client = Arc::new(client);
         Self {
@@ -265,6 +275,8 @@ impl Visura {
                 .is_none_or(|valeur| valeur != "0"),
             generation: 0,
             limite_texture,
+            vue_dessus: VueDuDessus::default(),
+            rendu_dessus,
             recherche: None,
             recherche_point_pr: false,
             ouverture: None,
@@ -714,6 +726,9 @@ impl Visura {
         self.message = None;
         if let Some(chrono) = &mut self.chrono {
             chrono.photo_ouverte(self.generation);
+            if self.vue_dessus.allumee {
+                chrono.dessus_depart();
+            }
         }
     }
 
@@ -768,6 +783,82 @@ impl Visura {
                 contexte.request_repaint_after(DUREE_MESSAGE_CACHE - ecoule);
             }
         }
+    }
+
+    /// Allume ou éteint la vue du dessus. Allumée : la boîte s'ouvre sur son onglet et la carte se centre sur la photo, au
+    /// zoom où les 30 m de la vue tiennent dans la carte.
+    fn basculer_la_vue_du_dessus(&mut self) {
+        self.vue_dessus.basculer();
+        if let Some(chrono) = &mut self.chrono {
+            if self.vue_dessus.allumee {
+                chrono.dessus_depart();
+            } else {
+                chrono.dessus_arret();
+            }
+        }
+        if !self.vue_dessus.allumee {
+            return;
+        }
+        self.boite.ouvrir(Onglet::Dessus);
+        if let Some(photo) = &self.photo {
+            self.carte
+                .centrer_sur_largeur(photo.fiche.position, 2.0 * DEMI_LONG);
+        }
+    }
+
+    /// À chaque image : fait avancer la vue du dessus (préparation, terrain, pose), demande au téléchargeur les tuiles du
+    /// sol, puis la rend si quelque chose a changé.
+    fn avancer_la_vue_du_dessus(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        self.vue_dessus.avancer(
+            contexte,
+            &self.client,
+            self.photo.as_ref(),
+            &mut self.hauteur.preparations,
+            self.limite_texture,
+        );
+        if self.vue_dessus.terrain_lu()
+            && let Some(chrono) = &mut self.chrono
+        {
+            chrono.dessus_terrain();
+        }
+        let allumee = self.vue_dessus.allumee;
+        let Some(photo) = &mut self.photo else {
+            return;
+        };
+        photo.demander_le_sol(allumee && vue_dessus::possible(photo));
+        let (Some(wgpu), Some((table, images_hd))) =
+            (cadre.wgpu_render_state(), photo.panorama_pret())
+        else {
+            return;
+        };
+        let maintenant = Instant::now();
+        if !self.vue_dessus.doit_rendre(contexte, images_hd, maintenant) {
+            return;
+        }
+        let Some(entrees) = self.vue_dessus.entrees(&table) else {
+            return;
+        };
+        let (px, sol_complet) = (
+            [entrees.cadre.largeur_px, entrees.cadre.hauteur_px],
+            photo.sol_complet(),
+        );
+        let mut renderer = wgpu.renderer.write();
+        let Some(panorama) = renderer.callback_resources.get::<RenduPhoto>() else {
+            return;
+        };
+        self.rendu_dessus
+            .rendre(&wgpu.device, &wgpu.queue, panorama, &entrees);
+        if let Some(chrono) = &mut self.chrono {
+            // Durée sur la carte graphique : du `submit` au rappel de la file, qui se relève une fois par image.
+            let (fini, contexte) = (chrono.dessus_rendu(px, sol_complet), contexte.clone());
+            wgpu.queue.on_submitted_work_done(move || {
+                fini();
+                contexte.request_repaint();
+            });
+        }
+        let texture = self.rendu_dessus.enregistrer(&wgpu.device, &mut renderer);
+        self.vue_dessus.rendu_fait(texture, maintenant);
+        contexte.request_repaint();
     }
 
     /// Marqueur de la photo affichée sur la carte, avec le cône de la vue.
@@ -892,6 +983,7 @@ impl Visura {
                     &mut self.hauteur.preparations,
                     self.photo.as_ref(),
                     lieu,
+                    (&mut self.vue_dessus, self.limite_texture),
                 )
             })
             .inner
@@ -920,6 +1012,7 @@ impl Visura {
                     plein_ecran: self.plein_ecran,
                     suivre_le_cap: self.suivre_le_cap,
                     commandes_depliees: self.commandes_depliees,
+                    vue_du_dessus: self.vue_dessus.allumee,
                     sens: self.sens,
                     lecteur: self.lecteur,
                 },
@@ -1012,6 +1105,7 @@ impl eframe::App for Visura {
             self.photo.as_ref().map(|p| &p.fiche),
         );
 
+        self.avancer_la_vue_du_dessus(&contexte, cadre);
         self.boite.suivre_la_mesure(
             self.hauteur.mesures.active(),
             self.hauteur.mesures.liste().is_empty(),
@@ -1035,9 +1129,14 @@ impl eframe::App for Visura {
                 .show(ui, |ui| {
                     a_ouvrir = self.boite_d_informations(ui);
                     let depart = Instant::now();
-                    action_carte =
-                        self.carte
-                            .afficher(ui, self.fond, &self.territoire, marqueur, &dessins);
+                    action_carte = self.carte.afficher(
+                        ui,
+                        self.fond,
+                        &self.territoire,
+                        marqueur,
+                        &dessins,
+                        self.vue_dessus.sur_la_carte(),
+                    );
                     if self.chrono.is_some() {
                         mesure_carte = Some((
                             depart.elapsed().as_secs_f32(),
@@ -1105,6 +1204,7 @@ impl eframe::App for Visura {
                 self.commandes_depliees = !self.commandes_depliees;
             }
             Some(ActionVisionneuse::SuivreLeCap) => self.suivre_le_cap = !self.suivre_le_cap,
+            Some(ActionVisionneuse::VueDuDessus) => self.basculer_la_vue_du_dessus(),
             None => {}
         }
         self.avancer_lecteur(&contexte);

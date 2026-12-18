@@ -34,6 +34,7 @@ use crate::rendu_photo::{Cible, Parametres, RappelPhoto};
 use crate::telechargement::Telechargeur;
 use crate::vignettes::Vignettes;
 use crate::voisines::Sens;
+use crate::vue_dessus;
 
 /// Hauteur réservée au bandeau d'informations sous l'image.
 const HAUTEUR_BANDEAU: f32 = 56.0;
@@ -48,6 +49,8 @@ pub enum ActionVisionneuse {
     PleinEcran,
     /// Basculer l'interrupteur « Suivre le cap ».
     SuivreLeCap,
+    /// Allumer ou éteindre la vue du dessus.
+    VueDuDessus,
     /// Déplier ou replier les commandes posées sur la photo.
     BasculerCommandes,
     /// Commande du lecteur de séquence (la barre de lecture, ⏯ ou Entrée).
@@ -61,6 +64,8 @@ pub struct Interrupteurs {
     pub suivre_le_cap: bool,
     /// Commandes de la photo dépliées (sinon, seule la boussole).
     pub commandes_depliees: bool,
+    /// La vue du dessus est allumée.
+    pub vue_du_dessus: bool,
     /// Sens de la marche.
     pub sens: Sens,
     /// Lecture de la séquence, en cours ou en pause ; `None` si elle est arrêtée.
@@ -204,6 +209,7 @@ pub fn afficher(
             message: message.as_deref(),
             plein_ecran: navigation.plein_ecran,
             affichable: affichable(photo),
+            vue_du_dessus: interrupteurs.vue_du_dessus,
         };
         action = action.or(barre_du_haut(
             ui,
@@ -353,6 +359,8 @@ struct BarreDuHaut<'a> {
     plein_ecran: bool,
     /// La photo est affichée : on peut la capturer.
     affichable: bool,
+    /// La vue du dessus est allumée.
+    vue_du_dessus: bool,
 }
 
 /// Barre d'outils en haut de la photo : mesure de hauteur, annuler, refaire, tout effacer, luminosité et contraste,
@@ -372,6 +380,9 @@ fn barre_du_haut(
         peut_annuler: mesures.peut_annuler(),
         peut_refaire: mesures.peut_refaire(),
         peut_tout_effacer: mesures.peut_tout_effacer(),
+        // Allumée, la vue peut toujours être éteinte, même sur une photo qui ne s'y prête pas.
+        dessus_possible: vue_dessus::possible(photo) || barre.vue_du_dessus,
+        dessus_allume: barre.vue_du_dessus,
         image_modifiee: reglage.modifie(),
         capture_possible: barre.affichable,
         plein_ecran: barre.plein_ecran,
@@ -383,6 +394,7 @@ fn barre_du_haut(
         Some(Demande::Annuler) => mesures.annuler(),
         Some(Demande::Refaire) => mesures.refaire(),
         Some(Demande::ToutEffacer) => mesures.tout_effacer(),
+        Some(Demande::VueDuDessus) => return Some(ActionVisionneuse::VueDuDessus),
         Some(Demande::Image) => {
             reglage.ouvert = !reglage.ouvert;
             capture.menu_ouvert = false;

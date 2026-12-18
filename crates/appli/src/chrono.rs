@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Durée des mesures gardées : valeur de départ, à ajuster à l'essai.
@@ -17,7 +18,7 @@ const FENETRE: Duration = Duration::from_secs(2);
 const DELAI_VIDAGE: Duration = Duration::from_secs(1);
 /// Longueur au plus du chemin affiché à l'écran (le début est abrégé en « … »).
 const LONGUEUR_CHEMIN_AFFICHE: usize = 48;
-const EN_TETE_CSV: &str = "t_s;intervalle_ms;calcul_ms;carte_ms;cache_carte;photo;animation;attente_sd_ms;attente_hd_ms;prechargee";
+const EN_TETE_CSV: &str = "t_s;intervalle_ms;calcul_ms;carte_ms;cache_carte;photo;animation;attente_sd_ms;attente_hd_ms;prechargee;dessus_premiere_ms;dessus_terrain_ms;dessus_hd_ms;dessus_rendu_ms;dessus_px";
 
 /// Une image mesurée.
 struct Image {
@@ -52,6 +53,26 @@ struct Evenements {
     attente_hd_ms: Option<f32>,
     /// 1 : déjà prête, 0 : en cours de chargement, 2 : à demander.
     prechargee: Option<u8>,
+    dessus: MesuresDessus,
+    rendu_gpu: Option<RenduGpu>,
+}
+
+/// Mesures de la vue du dessus, en millisecondes depuis son départ (voir [`SuiviDessus`]).
+#[derive(Default, Debug, PartialEq)]
+struct MesuresDessus {
+    /// Premier rendu fait pour la photo.
+    premiere_ms: Option<f32>,
+    /// Terrain lu : succès, échec, ou trouvé dans le cache.
+    terrain_ms: Option<f32>,
+    /// Premier rendu fait alors que toutes les tuiles du sol demandées étaient présentes.
+    hd_ms: Option<f32>,
+}
+
+/// Durée d'un rendu de la vue du dessus sur la carte graphique, et taille de sa cible en pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RenduGpu {
+    ms: f32,
+    px: [u32; 2],
 }
 
 /// Suivi d'une ouverture de photo : demande, puis première image avec la SD, puis avec toute la HD visible.
@@ -113,6 +134,61 @@ impl Suivi {
     }
 }
 
+/// Suivi de la vue du dessus depuis son départ (allumage, ou nouvelle photo vue allumée). Un nouveau départ abandonne le
+/// précédent ; chaque mesure n'est rendue qu'une fois.
+#[derive(Default)]
+struct SuiviDessus {
+    depart: Option<Instant>,
+    terrain_ecrit: bool,
+    premiere_ecrite: bool,
+    hd_ecrite: bool,
+}
+
+impl SuiviDessus {
+    fn partir(&mut self, maintenant: Instant) {
+        *self = Self {
+            depart: Some(maintenant),
+            ..Self::default()
+        };
+    }
+
+    fn arreter(&mut self) {
+        *self = Self::default();
+    }
+
+    fn depuis_le_depart_ms(&self, maintenant: Instant) -> Option<f32> {
+        let depart = self.depart?;
+        Some(maintenant.saturating_duration_since(depart).as_secs_f32() * 1000.0)
+    }
+
+    /// Le terrain est lu (ou a échoué) à l'instant `maintenant`.
+    fn terrain_lu(&mut self, maintenant: Instant) -> Option<f32> {
+        if self.terrain_ecrit {
+            return None;
+        }
+        let ms = self.depuis_le_depart_ms(maintenant)?;
+        self.terrain_ecrit = true;
+        Some(ms)
+    }
+
+    /// Un rendu est fait à l'instant `maintenant` ; `sol_complet` : toutes les tuiles du sol demandées sont présentes.
+    fn rendu_fait(&mut self, maintenant: Instant, sol_complet: bool) -> MesuresDessus {
+        let mut mesures = MesuresDessus::default();
+        let Some(ms) = self.depuis_le_depart_ms(maintenant) else {
+            return mesures;
+        };
+        if !self.premiere_ecrite {
+            self.premiere_ecrite = true;
+            mesures.premiere_ms = Some(ms);
+        }
+        if sol_complet && !self.hd_ecrite {
+            self.hd_ecrite = true;
+            mesures.hd_ms = Some(ms);
+        }
+        mesures
+    }
+}
+
 pub struct Chrono {
     debut: Instant,
     mesures: VecDeque<Image>,
@@ -120,6 +196,11 @@ pub struct Chrono {
     suivi: Suivi,
     /// Précharge (voir `demander_ouverture`) de la demande faite pendant l'image en cours, à écrire sur sa ligne.
     prechargee: Option<u8>,
+    suivi_dessus: SuiviDessus,
+    /// Mesures de la vue du dessus faites pendant l'image en cours, à écrire sur sa ligne.
+    mesures_dessus: MesuresDessus,
+    /// Rendus terminés sur la carte graphique, pas encore écrits : le rappel de la carte arrive après l'image du rendu.
+    rendus_gpu: Arc<Mutex<VecDeque<RenduGpu>>>,
 }
 
 impl Default for Chrono {
@@ -131,6 +212,9 @@ impl Default for Chrono {
             enregistrement: None,
             suivi: Suivi::default(),
             prechargee: None,
+            suivi_dessus: SuiviDessus::default(),
+            mesures_dessus: MesuresDessus::default(),
+            rendus_gpu: Arc::default(),
         }
     }
 }
@@ -181,6 +265,51 @@ impl Chrono {
         self.suivi.ouvrir(generation);
     }
 
+    /// Départ des mesures de la vue du dessus : elle vient d'être allumée, ou une nouvelle photo s'ouvre vue allumée.
+    pub fn dessus_depart(&mut self) {
+        if let Some(image) = self.mesures.back() {
+            self.suivi_dessus.partir(image.instant);
+        }
+    }
+
+    /// La vue du dessus est éteinte : plus rien n'est mesuré.
+    pub fn dessus_arret(&mut self) {
+        self.suivi_dessus.arreter();
+    }
+
+    /// Le terrain de la photo est lu (succès, échec, ou trouvé dans le cache) ; à signaler à chaque image tant qu'il l'est.
+    pub fn dessus_terrain(&mut self) {
+        let Some(image) = self.mesures.back() else {
+            return;
+        };
+        if let Some(ms) = self.suivi_dessus.terrain_lu(image.instant) {
+            self.mesures_dessus.terrain_ms = Some(ms);
+        }
+    }
+
+    /// Un rendu de la vue du dessus vient d'être soumis à la carte graphique, sur une cible de `px` pixels (largeur,
+    /// hauteur) ; `sol_complet` : toutes les tuiles du sol demandées sont présentes. Retourne le rappel à donner à
+    /// `queue.on_submitted_work_done` : il note la durée depuis cet appel, écrite sur la première ligne suivant son arrivée.
+    pub fn dessus_rendu(
+        &mut self,
+        px: [u32; 2],
+        sol_complet: bool,
+    ) -> impl FnOnce() + Send + 'static {
+        if let Some(image) = self.mesures.back() {
+            let mesures = self.suivi_dessus.rendu_fait(image.instant, sol_complet);
+            self.mesures_dessus.premiere_ms = mesures.premiere_ms;
+            self.mesures_dessus.hd_ms = mesures.hd_ms;
+        }
+        let (soumis, rendus) = (Instant::now(), Arc::clone(&self.rendus_gpu));
+        move || {
+            let ms = soumis.elapsed().as_secs_f32() * 1000.0;
+            rendus
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push_back(RenduGpu { ms, px });
+        }
+    }
+
     /// Complète la dernière image notée et l'enregistre.
     pub fn terminer(&mut self, fin: &FinImage) {
         let Some(image) = self.mesures.back_mut() else {
@@ -189,6 +318,12 @@ impl Chrono {
         image.carte_s = fin.carte_s;
         let mut evenements = self.suivi.observer(image.instant, fin.photo, fin);
         evenements.prechargee = self.prechargee.take();
+        evenements.dessus = std::mem::take(&mut self.mesures_dessus);
+        evenements.rendu_gpu = self
+            .rendus_gpu
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front();
         if let Some(enregistrement) = &mut self.enregistrement {
             let ligne = ligne_csv(
                 image.instant.saturating_duration_since(self.debut),
@@ -311,6 +446,13 @@ fn ligne_csv(
         evenements
             .prechargee
             .map_or(String::new(), |p| p.to_string()),
+        nombre(evenements.dessus.premiere_ms),
+        nombre(evenements.dessus.terrain_ms),
+        nombre(evenements.dessus.hd_ms),
+        nombre(evenements.rendu_gpu.map(|r| r.ms)),
+        evenements
+            .rendu_gpu
+            .map_or(String::new(), |r| format!("{}x{}", r.px[0], r.px[1])),
     ]
     .join(";")
 }
@@ -426,6 +568,7 @@ mod tests {
             attente_sd_ms: Some(120.0),
             attente_hd_ms: None,
             prechargee: Some(2),
+            ..Evenements::default()
         };
         let ligne = ligne_csv(
             Duration::from_millis(1500),
@@ -433,7 +576,7 @@ mod tests {
             &fin(Some(0.0006)),
             &evenements,
         );
-        assert_eq!(ligne, "1.500;20.000;;0.600;1;7;1;120.000;;2");
+        assert_eq!(ligne, "1.500;20.000;;0.600;1;7;1;120.000;;2;;;;;");
         assert_eq!(ligne.split(';').count(), EN_TETE_CSV.split(';').count());
     }
 
@@ -452,7 +595,7 @@ mod tests {
         };
         assert_eq!(
             ligne_csv(Duration::ZERO, image, &sans_carte, &Evenements::default()),
-            "0.000;;2.000;;;0;0;;;"
+            "0.000;;2.000;;;0;0;;;;;;;;"
         );
     }
 
@@ -548,6 +691,102 @@ mod tests {
             chrono.suivi.ouverte.as_ref().map(|o| o.sd_ecrite),
             Some(true)
         );
+    }
+
+    #[test]
+    fn la_ligne_csv_donne_les_mesures_de_la_vue_du_dessus() {
+        let mut chrono = Chrono::default();
+        chrono.ajouter(Instant::now(), None);
+        let image = chrono.mesures.back().expect("image");
+        let evenements = Evenements {
+            dessus: MesuresDessus {
+                premiere_ms: Some(30.0),
+                terrain_ms: Some(10.0),
+                hd_ms: Some(900.0),
+            },
+            rendu_gpu: Some(RenduGpu {
+                ms: 2.5,
+                px: [1092, 2048],
+            }),
+            ..Evenements::default()
+        };
+        let ligne = ligne_csv(Duration::ZERO, image, &fin(None), &evenements);
+        assert!(
+            ligne.ends_with(";;30.000;10.000;900.000;2.500;1092x2048"),
+            "{ligne}"
+        );
+    }
+
+    #[test]
+    fn le_suivi_du_dessus_mesure_chaque_etape_une_seule_fois() {
+        let debut = Instant::now();
+        let mut suivi = SuiviDessus::default();
+        // Sans départ, rien n'est mesuré.
+        assert_eq!(suivi.terrain_lu(apres(debut, 5)), None);
+        assert_eq!(
+            suivi.rendu_fait(apres(debut, 5), true),
+            MesuresDessus::default()
+        );
+        suivi.partir(debut);
+        let premier = suivi.rendu_fait(apres(debut, 40), false);
+        assert_eq!(premier.premiere_ms, Some(40.0));
+        assert_eq!(premier.hd_ms, None);
+        assert_eq!(suivi.terrain_lu(apres(debut, 60)), Some(60.0));
+        assert_eq!(suivi.terrain_lu(apres(debut, 70)), None);
+        let complet = suivi.rendu_fait(apres(debut, 500), true);
+        assert_eq!(
+            complet,
+            MesuresDessus {
+                premiere_ms: None,
+                terrain_ms: None,
+                hd_ms: Some(500.0)
+            }
+        );
+        assert_eq!(
+            suivi.rendu_fait(apres(debut, 600), true),
+            MesuresDessus::default()
+        );
+    }
+
+    #[test]
+    fn un_nouveau_depart_du_dessus_abandonne_le_precedent() {
+        let debut = Instant::now();
+        let mut suivi = SuiviDessus::default();
+        suivi.partir(debut);
+        suivi.rendu_fait(apres(debut, 10), false);
+        suivi.partir(apres(debut, 100));
+        assert_eq!(suivi.terrain_lu(apres(debut, 130)), Some(30.0));
+        assert_eq!(
+            suivi.rendu_fait(apres(debut, 150), true),
+            MesuresDessus {
+                premiere_ms: Some(50.0),
+                terrain_ms: None,
+                hd_ms: Some(50.0)
+            }
+        );
+        suivi.arreter();
+        assert_eq!(
+            suivi.rendu_fait(apres(debut, 200), true),
+            MesuresDessus::default()
+        );
+    }
+
+    #[test]
+    fn le_chrono_ecrit_le_rendu_de_la_carte_sur_la_ligne_suivant_son_arrivee() {
+        let debut = Instant::now();
+        let mut chrono = Chrono::default();
+        chrono.ajouter(debut, None);
+        chrono.dessus_depart();
+        chrono.dessus_terrain();
+        let fini = chrono.dessus_rendu([1092, 2048], false);
+        assert_eq!(chrono.mesures_dessus.premiere_ms, Some(0.0));
+        assert_eq!(chrono.mesures_dessus.terrain_ms, Some(0.0));
+        chrono.terminer(&fin(None));
+        assert_eq!(chrono.mesures_dessus, MesuresDessus::default());
+        assert!(chrono.rendus_gpu.lock().expect("verrou").is_empty());
+        fini();
+        let rendu = chrono.rendus_gpu.lock().expect("verrou").front().copied();
+        assert_eq!(rendu.map(|r| r.px), Some([1092, 2048]));
     }
 
     #[test]

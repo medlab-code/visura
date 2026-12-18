@@ -17,7 +17,9 @@ use eframe::egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 use crate::table_couches::ENTREES_MAX;
 
 /// Couches du tableau de tuiles HD au plus.
-pub const COUCHES_MAX: usize = 48;
+/// 64 couches pour les tuiles du sol de la vue du dessus (moitié basse d'une grille de 16 × 8), plus celles que regarde
+/// la visionneuse (valeur de départ, à ajuster à l'essai).
+pub const COUCHES_MAX: usize = 80;
 const FORMAT_TEXTURE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Image décodée, en RGBA 8 bits par canal (valeurs brutes : egui travaille en espace gamma).
@@ -100,18 +102,51 @@ struct Uniforme {
     vue: [f32; 4],
     taille: [f32; 4],
     image: [f32; 4],
-    grille: [f32; 4],
     fond: [f32; 4],
     disque: [f32; 4],
     droite: [f32; 4],
     haut: [f32; 4],
     avant: [f32; 4],
     reglage: [f32; 4],
+}
+
+/// Contenu de l'uniforme de `panorama.wgsl` : tuiles HD présentes et leur table (voir le shader).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct UniformePanorama {
+    grille: [f32; 4],
+    presentes: [f32; 4],
     table: [[i32; 4]; ENTREES_MAX / 4],
 }
 
 // Limite des uniformes de la voie GL.
 const _: () = assert!(size_of::<Uniforme>() <= 16 * 1024);
+const _: () = assert!(size_of::<UniformePanorama>() <= 16 * 1024);
+
+impl UniformePanorama {
+    fn new(grille: Option<Grille>, table: &[i32; ENTREES_MAX]) -> Self {
+        let g = grille.unwrap_or(Grille {
+            largeur_tuile: 1,
+            hauteur_tuile: 1,
+            colonnes: 1,
+            lignes: 1,
+        });
+        let mut groupes = [[0; 4]; ENTREES_MAX / 4];
+        for (indice, couche) in table.iter().enumerate() {
+            groupes[indice / 4][indice % 4] = *couche;
+        }
+        Self {
+            grille: [
+                g.colonnes as f32,
+                g.lignes as f32,
+                g.largeur_tuile as f32,
+                g.hauteur_tuile as f32,
+            ],
+            presentes: [f32::from(u8::from(grille.is_some())), 0.0, 0.0, 0.0],
+            table: groupes,
+        }
+    }
+}
 
 /// Axes de la caméra (droite, haut, avant) dans le repère de la photo, avec un quatrième composant nul.
 /// Mêmes formules que `Vue::axes` de `coeur::vue` (privée) : toute modification de l'une doit se retrouver dans l'autre.
@@ -153,35 +188,13 @@ fn echantillons_par_pixel(
 }
 
 impl Uniforme {
-    fn new(
-        parametres: &Parametres,
-        grille: Option<Grille>,
-        table: &[i32; ENTREES_MAX],
-        cible: Cible,
-        largeur_texels: u32,
-    ) -> Self {
+    fn new(parametres: &Parametres, cible: Cible, echantillons: u32) -> Self {
         let (projection, demi_largeur) = match parametres.projection {
             ProjectionImage::Equirectangulaire => (0.0, 0.0),
             ProjectionImage::Plane { champ_horizontal } => (1.0, (champ_horizontal / 2.0).tan()),
         };
         let [largeur, hauteur] = parametres.taille_pixels;
-        let g = grille.unwrap_or(Grille {
-            largeur_tuile: 1,
-            hauteur_tuile: 1,
-            colonnes: 1,
-            lignes: 1,
-        });
-        let mut groupes = [[0; 4]; ENTREES_MAX / 4];
-        for (indice, couche) in table.iter().enumerate() {
-            groupes[indice / 4][indice % 4] = *couche;
-        }
         let [droite, haut, avant] = axes_de_la_vue(&parametres.vue);
-        let echantillons = echantillons_par_pixel(
-            parametres.vue.champ_vertical,
-            hauteur,
-            parametres.projection,
-            largeur_texels,
-        );
         Self {
             vue: [
                 parametres.vue.lacet as f32,
@@ -199,13 +212,7 @@ impl Uniforme {
                 projection,
                 demi_largeur as f32,
                 0.0, // rapport de l'image : rempli par `RenduPhoto`, qui connaît la texture de base
-                f32::from(u8::from(grille.is_some())),
-            ],
-            grille: [
-                g.colonnes as f32,
-                g.lignes as f32,
-                g.largeur_tuile as f32,
-                g.hauteur_tuile as f32,
+                0.0,
             ],
             fond: [
                 parametres.fond[0],
@@ -223,23 +230,26 @@ impl Uniforme {
             haut,
             avant,
             reglage: [parametres.reglage[0], parametres.reglage[1], 0.0, 0.0],
-            table: groupes,
         }
     }
 }
 
-/// Ressources graphiques de la visionneuse, rangées dans les ressources des rappels d'egui.
+/// Ressources graphiques de la visionneuse, rangées dans les ressources des rappels d'egui. Le groupe de liaison du
+/// panorama (base, tuiles, table des tuiles) est aussi prêté au rendu de la vue du dessus (`rendu_dessus`).
 pub struct RenduPhoto {
     pipeline: wgpu::RenderPipeline,
-    disposition: wgpu::BindGroupLayout,
+    /// Groupe 0 : le panorama (`panorama.wgsl`).
+    disposition_panorama: wgpu::BindGroupLayout,
     echantillonneur: wgpu::Sampler,
-    /// Uniformes et groupes de liaison de chaque cible, dans l'ordre de `Cible::indice`.
-    uniformes: [wgpu::Buffer; 2],
+    uniforme_panorama: wgpu::Buffer,
     base: wgpu::Texture,
     /// Base de la photo précédente, gardée pour la réutiliser si la suivante a les mêmes dimensions.
     reserve_base: Option<wgpu::Texture>,
     tuiles: wgpu::Texture,
     grille: Option<Grille>,
+    groupe_panorama: wgpu::BindGroup,
+    /// Uniformes et groupes de liaison (groupe 1) de chaque cible, dans l'ordre de `Cible::indice`.
+    uniformes: [wgpu::Buffer; 2],
     groupes: [wgpu::BindGroup; 2],
     /// Plus grande dimension de texture que la carte graphique accepte.
     limite_texture: u32,
@@ -259,6 +269,30 @@ fn entree_texture(
         },
         count: None,
     }
+}
+
+/// Entrée de groupe de liaison pour un uniforme lu par les étapes `etapes`.
+pub fn entree_uniforme(binding: u32, etapes: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: etapes,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+/// Tampon d'uniforme de `taille` octets.
+pub fn creer_uniforme(device: &wgpu::Device, taille: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("uniforme"),
+        size: taille as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 /// Octets d'images qu'on envoie à la carte graphique au plus par image affichée (valeur de départ, à ajuster à
@@ -298,7 +332,10 @@ fn prendre_envois(file: &mut Vec<Envoi>) -> Vec<Envoi> {
 
 /// Table des couches sans celles dont la tuile attend encore dans la file : leur couche contient une image
 /// périmée (la photo précédente, ou une tuile évincée), qu'on ne doit pas montrer.
-fn table_sans_envois_en_attente(table: &[i32; ENTREES_MAX], file: &[Envoi]) -> [i32; ENTREES_MAX] {
+pub fn table_sans_envois_en_attente(
+    table: &[i32; ENTREES_MAX],
+    file: &[Envoi],
+) -> [i32; ENTREES_MAX] {
     let mut visible = *table;
     for envoi in file {
         if let Envoi::Tuile { couche, .. } = envoi {
@@ -310,6 +347,13 @@ fn table_sans_envois_en_attente(table: &[i32; ENTREES_MAX], file: &[Envoi]) -> [
         }
     }
     visible
+}
+
+/// Vrai si la file porte encore une nouvelle photo ou une image de base : la carte graphique n'a pas encore le panorama de la
+/// photo ouverte.
+pub fn base_en_attente(file: &[Envoi]) -> bool {
+    file.iter()
+        .any(|envoi| matches!(envoi, Envoi::NouvellePhoto { .. } | Envoi::Base(_)))
 }
 
 /// Dimensions (largeur, hauteur, couches) de la texture des tuiles pour une photo : 1×1×1 sans grille.
@@ -376,34 +420,32 @@ impl RenduPhoto {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("photo"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("photo.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("panorama.wgsl"), include_str!("photo.wgsl")).into(),
+            ),
         });
+        let disposition_panorama =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("panorama"),
+                entries: &[
+                    entree_uniforme(0, wgpu::ShaderStages::FRAGMENT),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    entree_texture(2, wgpu::TextureViewDimension::D2),
+                    entree_texture(3, wgpu::TextureViewDimension::D2Array),
+                ],
+            });
         let disposition = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("photo"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                entree_texture(2, wgpu::TextureViewDimension::D2),
-                entree_texture(3, wgpu::TextureViewDimension::D2Array),
-            ],
+            entries: &[entree_uniforme(0, wgpu::ShaderStages::FRAGMENT)],
         });
         let agencement = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("photo"),
-            bind_group_layouts: &[Some(&disposition)],
+            bind_group_layouts: &[Some(&disposition_panorama), Some(&disposition)],
             immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -440,87 +482,107 @@ impl RenduPhoto {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let uniformes = [(); 2].map(|()| {
-            device.create_buffer(&wgpu::BufferDescriptor {
+        let uniforme_panorama = creer_uniforme(device, size_of::<UniformePanorama>());
+        let uniformes = [(); 2].map(|()| creer_uniforme(device, size_of::<Uniforme>()));
+        let groupes = uniformes.each_ref().map(|uniforme| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("photo"),
-                size: size_of::<Uniforme>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
+                layout: &disposition,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniforme.as_entire_binding(),
+                }],
             })
         });
         let base = creer_texture(device, 1, 1, 1);
         let tuiles = creer_texture(device, 1, 1, 1);
-        let groupes = Self::groupes(
+        let groupe_panorama = Self::creer_groupe_panorama(
             device,
-            &disposition,
-            &uniformes,
+            &disposition_panorama,
+            &uniforme_panorama,
             &echantillonneur,
             &base,
             &tuiles,
         );
         Self {
             pipeline,
-            disposition,
+            disposition_panorama,
             echantillonneur,
-            uniformes,
+            uniforme_panorama,
             base,
             reserve_base: None,
             tuiles,
             grille: None,
+            groupe_panorama,
+            uniformes,
             groupes,
             limite_texture: device.limits().max_texture_dimension_2d,
         }
     }
 
-    /// Groupes de liaison des deux cibles : mêmes textures, un uniforme chacune.
-    fn groupes(
+    /// Groupe de liaison du panorama : uniforme, échantillonneur, base et tuiles.
+    fn creer_groupe_panorama(
         device: &wgpu::Device,
         disposition: &wgpu::BindGroupLayout,
-        uniformes: &[wgpu::Buffer; 2],
+        uniforme: &wgpu::Buffer,
         echantillonneur: &wgpu::Sampler,
         base: &wgpu::Texture,
         tuiles: &wgpu::Texture,
-    ) -> [wgpu::BindGroup; 2] {
+    ) -> wgpu::BindGroup {
         let vue_base = base.create_view(&wgpu::TextureViewDescriptor::default());
         let vue_tuiles = tuiles.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        uniformes.each_ref().map(|uniforme| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("photo"),
-                layout: disposition,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: uniforme.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(echantillonneur),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&vue_base),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&vue_tuiles),
-                    },
-                ],
-            })
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("panorama"),
+            layout: disposition,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniforme.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(echantillonneur),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&vue_base),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&vue_tuiles),
+                },
+            ],
         })
     }
 
     fn reconstruire_groupe(&mut self, device: &wgpu::Device) {
-        self.groupes = Self::groupes(
+        self.groupe_panorama = Self::creer_groupe_panorama(
             device,
-            &self.disposition,
-            &self.uniformes,
+            &self.disposition_panorama,
+            &self.uniforme_panorama,
             &self.echantillonneur,
             &self.base,
             &self.tuiles,
         );
+    }
+
+    /// Disposition du groupe 0 des shaders qui lisent le panorama.
+    pub fn disposition_panorama(&self) -> &wgpu::BindGroupLayout {
+        &self.disposition_panorama
+    }
+
+    /// Groupe 0 des shaders qui lisent le panorama (base, tuiles et table) : à jour des textures reçues.
+    pub fn groupe_panorama(&self) -> &wgpu::BindGroup {
+        &self.groupe_panorama
+    }
+
+    /// Écrit la table des tuiles HD présentes, lue par `panorama.wgsl`. Tous les dessins d'une image lisent la même.
+    pub fn ecrire_panorama(&self, queue: &wgpu::Queue, table: &[i32; ENTREES_MAX]) {
+        let uniforme = UniformePanorama::new(self.grille, table);
+        queue.write_buffer(&self.uniforme_panorama, 0, bytemuck::bytes_of(&uniforme));
     }
 
     fn appliquer(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, envoi: Envoi) {
@@ -597,19 +659,27 @@ impl RenduPhoto {
         let largeur_texels = self
             .grille
             .map_or(self.base.width(), |g| g.colonnes * g.largeur_tuile);
-        let mut uniforme = Uniforme::new(parametres, self.grille, table, cible, largeur_texels);
+        let echantillons = echantillons_par_pixel(
+            parametres.vue.champ_vertical,
+            parametres.taille_pixels[1],
+            parametres.projection,
+            largeur_texels,
+        );
+        let mut uniforme = Uniforme::new(parametres, cible, echantillons);
         uniforme.image[2] = self.base.width() as f32 / self.base.height() as f32;
         queue.write_buffer(
             &self.uniformes[cible.indice()],
             0,
             bytemuck::bytes_of(&uniforme),
         );
+        self.ecrire_panorama(queue, table);
     }
 
     /// Dessine la photo de `cible` sur toute la zone du rendu en cours.
     pub fn dessiner(&self, passe: &mut wgpu::RenderPass<'_>, cible: Cible) {
         passe.set_pipeline(&self.pipeline);
-        passe.set_bind_group(0, &self.groupes[cible.indice()], &[]);
+        passe.set_bind_group(0, &self.groupe_panorama, &[]);
+        passe.set_bind_group(1, &self.groupes[cible.indice()], &[]);
         passe.draw(0..3, 0..1);
     }
 }

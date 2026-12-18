@@ -27,6 +27,7 @@ use crate::couches_fixes::{
 };
 use crate::filaire::Filaire;
 use crate::territoire::{Contour, Territoire};
+use crate::vue_dessus::VueSurCarte;
 
 /// Position de départ : centre de la Côte-d'Or (21).
 const LATITUDE_DEPART: f64 = 47.4655;
@@ -203,6 +204,17 @@ fn zoom_ouverture(taille: Vec2) -> f64 {
     departement_entier.max(sans_bande).log2()
 }
 
+/// Zoom le plus fort de la carte (limite de `walkers`) : à 47° de latitude, environ 0,3 cm par point d'écran.
+const ZOOM_MAX_CARTE: f64 = 26.0;
+
+/// Zoom où `metres` mètres occupent `points` points d'écran, à la latitude donnée.
+fn zoom_pour_metres(latitude: f64, metres: f64, points: f64) -> f64 {
+    let metres_par_point_au_zoom_0 = metres_par_point(latitude, 0.0);
+    (metres_par_point_au_zoom_0 * points / metres)
+        .log2()
+        .min(ZOOM_MAX_CARTE)
+}
+
 /// Mètres représentés par un point d'écran, à la latitude donnée, au zoom donné.
 fn metres_par_point(latitude: f64, zoom: f64) -> f64 {
     CIRCONFERENCE_TERRE_M * latitude.to_radians().cos() / (COTE_TUILE * 2.0_f64.powf(zoom))
@@ -215,6 +227,23 @@ fn rayon_de_clic(latitude: f64, zoom: f64) -> f64 {
 
 fn projeter(projector: &Projector, p: LonLat) -> Pos2 {
     projector.project(lon_lat(p.lon, p.lat)).to_pos2()
+}
+
+/// Vue du dessus : l'image texturée, posée sur ses quatre coins (quadrilatère : sur 30 m, l'écart à la projection Web
+/// Mercator exacte est bien inférieur au millimètre).
+fn dessiner_vue_du_dessus(peintre: &Painter, projector: &Projector, vue: VueSurCarte) {
+    let mut maillage = Mesh::with_texture(vue.texture);
+    // Coins dans l'ordre : haut-gauche, haut-droite, bas-droite, bas-gauche de l'image
+    let coins_de_l_image = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+    for (coin, (u, v)) in vue.coins.into_iter().zip(coins_de_l_image) {
+        maillage.vertices.push(Vertex {
+            pos: projeter(projector, coin),
+            uv: Pos2::new(u, v),
+            color: Color32::WHITE,
+        });
+    }
+    maillage.indices = vec![0, 1, 2, 0, 2, 3];
+    peintre.add(Shape::mesh(maillage));
 }
 
 /// Contour du cône de vue : le centre, puis l'arc de cercle de cap − demi-champ à cap + demi-champ (`cap` depuis le
@@ -426,6 +455,15 @@ impl Carte {
         let _ = self.memoire.set_zoom(zoom);
     }
 
+    /// Centre la carte sur `position`, au zoom où `metres` mètres tiennent dans le plus petit côté de la carte.
+    pub fn centrer_sur_largeur(&mut self, position: LonLat, metres: f64) {
+        let Some(zone) = self.derniere_zone else {
+            return;
+        };
+        let points = f64::from(zone.width().min(zone.height()));
+        self.centrer_sur(position, zoom_pour_metres(position.lat, metres, points));
+    }
+
     /// Ramène `position` dans la carte à la prochaine image si elle en sort.
     pub fn garder_visible(&mut self, position: LonLat) {
         self.a_garder_visible = Some(position);
@@ -478,6 +516,7 @@ impl Carte {
         territoire: &Territoire,
         marqueur: Option<Marqueur>,
         dessins: &[DessinCarte],
+        vue_du_dessus: Option<VueSurCarte>,
     ) -> Option<ActionCarte> {
         self.ajuster_vue_ouverture(ui.available_size());
         let zoom = self.memoire.zoom();
@@ -533,6 +572,9 @@ impl Carte {
                 trianguler(ui.ctx(), groupes)
             });
             peindre(peintre, maillages);
+            if let Some(vue) = vue_du_dessus {
+                dessiner_vue_du_dessus(peintre, projector, vue);
+            }
             if let Some(repere) = repere {
                 let centre = projeter(projector, repere);
                 peintre.circle_filled(centre, 6.0, Color32::from_rgb(0x39, 0x49, 0xab));
@@ -602,6 +644,22 @@ mod tests {
             metres_par_point(0.0, 10.0) * 47.0_f64.to_radians().cos(),
             1e-9
         ));
+    }
+
+    #[test]
+    fn trente_metres_tiennent_dans_la_carte_au_zoom_calcule() {
+        let zoom = zoom_pour_metres(47.0, 30.0, 400.0);
+        assert!(proches(400.0 * metres_par_point(47.0, zoom), 30.0, 1e-9));
+        // Une carte plus grande permet un zoom plus fort
+        assert!(zoom_pour_metres(47.0, 30.0, 800.0) > zoom);
+    }
+
+    #[test]
+    fn la_carte_zoome_au_dela_du_centimetre_par_point() {
+        assert!(metres_par_point(47.0, ZOOM_MAX_CARTE) < 0.01);
+        // Zoom 23,5 : un centimètre environ
+        assert!(metres_par_point(47.0, 23.5) < 0.011);
+        assert_eq!(zoom_pour_metres(47.0, 0.001, 400.0), ZOOM_MAX_CARTE);
     }
 
     #[test]

@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Boîte d'informations sous la carte : trois onglets (« Informations », « Mesures », « Photo »), repliable. Elle suit
+//! Boîte d'informations sous la carte : quatre onglets (« Informations », « Mesures », « Photo », « Vue du dessus »), repliable. Elle suit
 //! la mesure de hauteur : l'onglet change tout seul quand la mesure démarre ou s'arrête.
 
-use eframe::egui::{Align, Button, Grid, Label, Layout, RichText, ScrollArea, Ui};
+use eframe::egui::{Align, Button, Checkbox, Grid, Label, Layout, RichText, ScrollArea, Ui};
 use interface::theme::nombre;
 use services::panoramax::Photo;
 
@@ -12,6 +12,7 @@ use crate::mesure_hauteur::Mesures;
 use crate::panneau_hauteur;
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
+use crate::vue_dessus::{TEXTURE_HAUTE_RESOLUTION, VueDuDessus};
 
 /// Onglet de la boîte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,10 +20,16 @@ pub enum Onglet {
     Informations,
     Mesures,
     Photo,
+    Dessus,
 }
 
 impl Onglet {
-    const TOUS: [Onglet; 3] = [Onglet::Informations, Onglet::Mesures, Onglet::Photo];
+    const TOUS: [Onglet; 4] = [
+        Onglet::Informations,
+        Onglet::Mesures,
+        Onglet::Photo,
+        Onglet::Dessus,
+    ];
 
     /// Chaîne courte du stockage de l'application.
     pub fn en_chaine(self) -> &'static str {
@@ -30,6 +37,7 @@ impl Onglet {
             Onglet::Informations => "informations",
             Onglet::Mesures => "mesures",
             Onglet::Photo => "photo",
+            Onglet::Dessus => "dessus",
         }
     }
 
@@ -38,6 +46,7 @@ impl Onglet {
         match chaine {
             "mesures" => Onglet::Mesures,
             "photo" => Onglet::Photo,
+            "dessus" => Onglet::Dessus,
             _ => Onglet::Informations,
         }
     }
@@ -49,6 +58,7 @@ impl Onglet {
             Onglet::Mesures if nombre_de_mesures > 0 => format!("Mesures {nombre_de_mesures}"),
             Onglet::Mesures => "Mesures".to_owned(),
             Onglet::Photo => "Photo".to_owned(),
+            Onglet::Dessus => "Vue du dessus".to_owned(),
         }
     }
 }
@@ -82,6 +92,12 @@ impl Boite {
         self.mesure_active_avant = active;
     }
 
+    /// Ouvre l'onglet, boîte dépliée.
+    pub fn ouvrir(&mut self, onglet: Onglet) {
+        self.onglet = onglet;
+        self.repliee = false;
+    }
+
     /// Barre d'onglets puis contenu de l'onglet (rien si la boîte est repliée) ; retourne la photo à ouvrir si
     /// l'utilisateur a cliqué sur une mesure de la liste.
     pub fn afficher(
@@ -91,6 +107,7 @@ impl Boite {
         preparations: &mut Preparations,
         photo: Option<&PhotoOuverte>,
         lieu: Option<&str>,
+        (dessus, limite_texture): (&mut VueDuDessus, u32),
     ) -> Option<String> {
         self.barre(ui, mesures.liste().len());
         if self.repliee {
@@ -107,6 +124,10 @@ impl Boite {
                 Onglet::Mesures => onglet_mesures(ui, mesures),
                 Onglet::Photo => {
                     onglet_photo(ui, photo);
+                    None
+                }
+                Onglet::Dessus => {
+                    onglet_dessus(ui, dessus, preparations, photo, limite_texture);
                     None
                 }
             })
@@ -226,6 +247,63 @@ fn onglet_photo(ui: &mut Ui, photo: Option<&PhotoOuverte>) {
     });
 }
 
+/// Réglages de la vue du dessus, puis ses informations : terrain, relief, hauteur et inclinaison de la caméra.
+fn onglet_dessus(
+    ui: &mut Ui,
+    dessus: &mut VueDuDessus,
+    preparations: &Preparations,
+    photo: Option<&PhotoOuverte>,
+    limite_texture: u32,
+) {
+    if !dessus.allumee {
+        texte_grise(
+            ui,
+            "Vue du dessus éteinte : le bouton « Vue du dessus » de la photo l'allume.",
+        );
+        return;
+    }
+    let sur_un_pont = preparations.sur_un_pont();
+    // « Sur un pont » impose le sol plat : la case est alors cochée et grisée.
+    let mut sol_plat = dessus.sol_plat || sur_un_pont;
+    let reponse = ui
+        .add_enabled(!sur_un_pont, Checkbox::new(&mut sol_plat, "Sol plat"))
+        .on_hover_text("Suppose le sol plat, à la hauteur de la caméra, sans lire le LiDAR HD");
+    if reponse.changed() {
+        dessus.sol_plat = sol_plat;
+    }
+    ui.checkbox(&mut dessus.image_complete, "Image complète")
+        .on_hover_text("±15 m dans les deux sens, sans la découpe à ±8 m de l'axe de la route");
+    ui.add_enabled(
+        limite_texture >= TEXTURE_HAUTE_RESOLUTION,
+        Checkbox::new(&mut dessus.haute_resolution, "Haute résolution"),
+    )
+    .on_hover_text(if limite_texture >= TEXTURE_HAUTE_RESOLUTION {
+        "4 096 px pour 30 m au lieu de 2 048"
+    } else {
+        "La carte graphique n'accepte pas les images de 4 096 px"
+    });
+    ui.separator();
+    let lignes = photo.and_then(|photo| dessus.lignes(preparations, &photo.fiche));
+    let Some(lignes) = lignes else {
+        texte_grise(ui, "Aucune photo à 360° munie de son cap.");
+        return;
+    };
+    Grid::new("informations_dessus")
+        .num_columns(2)
+        .show(ui, |ui| {
+            for (libelle, valeur) in [
+                ("Terrain", lignes.terrain),
+                ("Relief", lignes.relief),
+                ("Hauteur", lignes.hauteur),
+                ("Inclinaison", lignes.inclinaison),
+            ] {
+                ui.label(libelle);
+                ui.add(Label::new(valeur).wrap());
+                ui.end_row();
+            }
+        });
+}
+
 /// « 03/11/2023 16:52 » d'une date ISO 8601 (`2023-11-03T16:52:10+01:00`), à l'heure locale de la prise de vue que donne
 /// la fiche ; « (UTC) » si l'heure est en temps universel (fiche sans heure locale). Rendue telle quelle si elle n'a
 /// pas la forme attendue.
@@ -339,6 +417,17 @@ mod tests {
             assert_eq!(Onglet::depuis_chaine(onglet.en_chaine()), onglet);
         }
         assert_eq!(Onglet::depuis_chaine("inconnu"), Onglet::Informations);
+        // Chaîne enregistrée par l'application pour cet onglet
+        assert_eq!(Onglet::Dessus.en_chaine(), "dessus");
+        assert_eq!(Onglet::depuis_chaine("dessus"), Onglet::Dessus);
+    }
+
+    #[test]
+    fn l_onglet_de_la_vue_du_dessus_s_ouvre_boite_depliee() {
+        let mut boite = Boite::new(Onglet::Photo, true);
+        boite.ouvrir(Onglet::Dessus);
+        assert_eq!(boite.onglet, Onglet::Dessus);
+        assert!(!boite.repliee);
     }
 
     #[test]
@@ -346,6 +435,7 @@ mod tests {
         assert_eq!(Onglet::Mesures.titre(0), "Mesures");
         assert_eq!(Onglet::Mesures.titre(3), "Mesures 3");
         assert_eq!(Onglet::Photo.titre(3), "Photo");
+        assert_eq!(Onglet::Dessus.titre(3), "Vue du dessus");
     }
 
     #[test]

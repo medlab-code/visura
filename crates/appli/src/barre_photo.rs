@@ -3,7 +3,7 @@
 
 //! Barre d'outils posée en haut de la photo, sans réserver de hauteur : à gauche la mesure de hauteur (activer,
 //! annuler, refaire, tout effacer), au centre un message d'une ligne (consigne de mesure, haute définition en cours),
-//! à droite la luminosité et le contraste, la capture et le plein écran. Même style que la grille de commandes ; les icônes sont dessinées au pinceau.
+//! à droite la vue du dessus, la luminosité et le contraste, la capture et le plein écran. Même style que la grille de commandes ; les icônes sont dessinées au pinceau.
 //! Dessin et clics seulement : l'état est dans `visionneuse` et `mesure_hauteur`.
 
 use std::f32::consts::FRAC_PI_4;
@@ -25,7 +25,12 @@ const REMBOURRAGE: f32 = 6.0;
 /// Marge entre la barre et le bord de la photo.
 const MARGE: f32 = 12.0;
 /// Boutons du groupe de droite.
-const BOUTONS_DROITE: [Demande; 3] = [Demande::Image, Demande::Capture, Demande::PleinEcran];
+const BOUTONS_DROITE: [Demande; 4] = [
+    Demande::VueDuDessus,
+    Demande::Image,
+    Demande::Capture,
+    Demande::PleinEcran,
+];
 /// Écart minimal entre le message et les groupes de boutons (valeur de départ, à ajuster à l'essai).
 const ECART_MESSAGE: f32 = 12.0;
 /// Largeur du message sous laquelle on ne l'affiche pas (valeur de départ, à ajuster à l'essai).
@@ -40,6 +45,8 @@ pub enum Demande {
     Annuler,
     Refaire,
     ToutEffacer,
+    /// Allume ou éteint la vue du dessus.
+    VueDuDessus,
     /// Ouvre ou ferme le panneau de luminosité et de contraste.
     Image,
     /// Ouvre ou ferme le menu des captures.
@@ -55,6 +62,9 @@ pub struct Etat<'a> {
     pub peut_annuler: bool,
     pub peut_refaire: bool,
     pub peut_tout_effacer: bool,
+    /// La vue du dessus est possible (photo à 360° munie de son cap), et allumée.
+    pub dessus_possible: bool,
+    pub dessus_allume: bool,
     /// La luminosité ou le contraste diffère de 100 %.
     pub image_modifiee: bool,
     /// Une photo est affichée : on peut la capturer.
@@ -83,6 +93,13 @@ impl Etat<'_> {
             Demande::Refaire => Ok("Refaire (Ctrl+Y)"),
             Demande::ToutEffacer if !self.peut_tout_effacer => Err("Aucune mesure à effacer"),
             Demande::ToutEffacer => Ok("Tout effacer (annulable)"),
+            Demande::VueDuDessus if !self.dessus_possible => {
+                Err("La vue du dessus demande une photo à 360° qui a son cap : ouvrez-en une")
+            }
+            Demande::VueDuDessus if self.dessus_allume => Ok("Éteindre la vue du dessus"),
+            Demande::VueDuDessus => {
+                Ok("Vue du dessus : le sol autour de la photo, posé sur la carte")
+            }
             Demande::Image if self.image_modifiee => {
                 Ok("Luminosité et contraste de la photo (modifiés)")
             }
@@ -281,6 +298,7 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Demande> {
             .on_hover_text(aide.unwrap_or_else(|raison| raison));
         let allume = match quoi {
             Demande::Hauteur => etat.hauteur_active && etat.hauteur_possible,
+            Demande::VueDuDessus => etat.dessus_allume && etat.dessus_possible,
             Demande::Image => etat.image_modifiee,
             _ => false,
         };
@@ -321,6 +339,7 @@ fn dessiner_icone(peintre: &Painter, demande: Demande, rect: Rect, couleur: Colo
         Demande::Annuler => dessiner_retour(peintre, centre, 1.0, trait_),
         Demande::Refaire => dessiner_retour(peintre, centre, -1.0, trait_),
         Demande::ToutEffacer => dessiner_corbeille(peintre, centre, trait_),
+        Demande::VueDuDessus => dessiner_faucon(peintre, centre, couleur),
         Demande::Image => dessiner_soleil(peintre, centre, trait_),
         Demande::Capture => dessiner_appareil(peintre, centre, trait_),
         Demande::PleinEcran => dessiner_coins(peintre, centre, trait_, etat.plein_ecran),
@@ -387,6 +406,48 @@ fn dessiner_corbeille(peintre: &Painter, centre: Pos2, trait_: Stroke) {
     }
 }
 
+/// Faucon vu de dessous, penché à 45°, comme le bouton de la vue du dessus du site (`Attente.icones.faucon`,
+/// `src/attente.js`). Coordonnées du dessin du site (carré de 24), en morceaux convexes : tête, corps, queue, ailes.
+fn dessiner_faucon(peintre: &Painter, centre: Pos2, couleur: Color32) {
+    const TETE: [[f32; 2]; 5] = [
+        [10.7, 6.2],
+        [11.0, 4.9],
+        [12.0, 4.0],
+        [13.0, 4.9],
+        [13.3, 6.2],
+    ];
+    const CORPS: [[f32; 2]; 4] = [[10.7, 6.2], [13.3, 6.2], [13.3, 16.0], [10.7, 16.0]];
+    const QUEUE: [[f32; 2]; 4] = [[10.7, 16.0], [13.3, 16.0], [15.3, 19.5], [8.7, 19.5]];
+    const AILE: [[f32; 2]; 7] = [
+        [13.3, 9.0],
+        [16.0, 8.7],
+        [19.0, 9.1],
+        [22.0, 10.5],
+        [19.0, 10.9],
+        [16.0, 12.0],
+        [13.3, 13.2],
+    ];
+    // Un point du dessin du site, centré, agrandi et tourné de 45° dans le sens horaire.
+    let placer = |[x, y]: [f32; 2]| centre + tourner(vec2(x - 12.0, y - 12.0));
+    let remplir = |points: &[[f32; 2]]| {
+        let points = points.iter().map(|&p| placer(p)).collect();
+        peintre.add(Shape::convex_polygon(points, couleur, Stroke::NONE));
+    };
+    remplir(&TETE);
+    remplir(&CORPS);
+    remplir(&QUEUE);
+    remplir(&AILE);
+    let aile_gauche: Vec<[f32; 2]> = AILE.iter().rev().map(|&[x, y]| [24.0 - x, y]).collect();
+    remplir(&aile_gauche);
+}
+
+/// Rotation de 45° dans le sens horaire à l'écran (y vers le bas) et agrandissement du dessin du site à l'icône.
+fn tourner(v: Vec2) -> Vec2 {
+    const ECHELLE: f32 = 0.95;
+    let (s, c) = FRAC_PI_4.sin_cos();
+    vec2(c * v.x - s * v.y, s * v.x + c * v.y) * ECHELLE
+}
+
 /// Soleil : un disque et huit rayons.
 fn dessiner_soleil(peintre: &Painter, centre: Pos2, trait_: Stroke) {
     peintre.circle_stroke(centre, 4.0, trait_);
@@ -430,6 +491,8 @@ mod tests {
             peut_annuler: true,
             peut_refaire: true,
             peut_tout_effacer: true,
+            dessus_possible: true,
+            dessus_allume: false,
             image_modifiee: false,
             capture_possible: true,
             plein_ecran: false,
@@ -459,7 +522,10 @@ mod tests {
     #[test]
     fn le_message_laisse_la_place_du_groupe_de_droite() {
         let disposition = disposition(zone(800.0)).expect("zone assez grande");
-        assert!(disposition.reserve_message >= MARGE + 3.0 * COTE + 2.0 * ESPACE);
+        assert!(
+            disposition.reserve_message
+                >= MARGE + BOUTONS_DROITE.len() as f32 * COTE + 2.0 * ESPACE
+        );
     }
 
     #[test]
@@ -497,10 +563,12 @@ mod tests {
             peut_refaire: false,
             peut_tout_effacer: false,
             capture_possible: false,
+            dessus_possible: false,
             ..etat()
         };
         for demande in [
             Demande::Hauteur,
+            Demande::VueDuDessus,
             Demande::Annuler,
             Demande::Refaire,
             Demande::ToutEffacer,

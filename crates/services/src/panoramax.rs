@@ -80,6 +80,8 @@ pub struct Photo {
     pub producteur: Option<String>,
     /// Identifiant (UUID) du compte producteur, tiré de `providers[].id` ; `None` si la fiche n'en donne pas.
     pub compte: Option<String>,
+    /// Identifiants de tous les `providers` de la fiche (à la racine ou dans `properties`), vide s'il n'y en a pas.
+    pub fournisseurs: Vec<String>,
     pub appareil: Option<String>,
     /// Précision horizontale du GPS, en mètres.
     pub precision_horizontale: Option<f64>,
@@ -277,6 +279,23 @@ fn compte(fiche: &Value) -> Option<String> {
         .find_map(|fournisseur| texte(fournisseur, &["id"]))
 }
 
+/// Identifiants des fournisseurs de la fiche : `providers` à la racine, sinon dans `properties` (comme `providers_of` de
+/// `py/web_profils.py` du site).
+fn fournisseurs(fiche: &Value) -> Vec<String> {
+    let liste = fiche
+        .get("providers")
+        .and_then(Value::as_array)
+        .or_else(|| fiche.get("properties")?.get("providers")?.as_array());
+    liste
+        .map(|fournisseurs| {
+            fournisseurs
+                .iter()
+                .filter_map(|fournisseur| texte(fournisseur, &["id"]))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Dimensions de l'image : celles de la grille de tuiles, sinon celles du capteur.
 fn dimensions(proprietes: &Value, grille: Option<&GrilleTuiles>) -> Option<(u32, u32)> {
     if let Some(g) = grille {
@@ -316,6 +335,7 @@ pub fn parser_photo(fiche: &Value) -> Result<Photo, String> {
         date: texte(proprietes, &["datetimetz"]).or_else(|| texte(proprietes, &["datetime"])),
         producteur: producteur(fiche),
         compte: compte(fiche),
+        fournisseurs: fournisseurs(fiche),
         appareil: appareil(proprietes),
         precision_horizontale: nombre(proprietes, &["quality:horizontal_accuracy"]),
         cap_precis: cap_exif_precis(proprietes),
@@ -1042,6 +1062,24 @@ mod tests {
             photo.compte.as_deref(),
             Some("0162d97a-90c8-491e-b4e3-57872d9e456f")
         );
+    }
+
+    #[test]
+    fn les_fournisseurs_sont_lus_a_la_racine_ou_dans_les_proprietes() {
+        let mut fiche: Value = serde_json::from_str(PHOTO_360).unwrap();
+        let photo = parser_photo(&fiche).unwrap();
+        assert_eq!(
+            photo.fournisseurs,
+            vec!["0162d97a-90c8-491e-b4e3-57872d9e456f".to_owned()]
+        );
+        let fournisseurs = fiche["providers"].take();
+        fiche["properties"]["providers"] = fournisseurs;
+        assert_eq!(
+            parser_photo(&fiche).unwrap().fournisseurs,
+            photo.fournisseurs
+        );
+        fiche["properties"]["providers"] = Value::Null;
+        assert!(parser_photo(&fiche).unwrap().fournisseurs.is_empty());
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! lui, vérification de la position GPS, altitude du sol en un point. Chacune s'exécute dans une tâche de fond
 //! (voir `preparation.rs`) ; ici, ni interface ni état : le réseau, puis les calculs de `coeur`.
 
+use coeur::dessus::terrain::{self, Grille};
 use coeur::geoide::altitude_ngf;
 use coeur::precision::{
     self, Depart, IssuePortion, NOMBRE_RECHERCHE_AUTRES, NOMBRE_VOISINES, PhotoVoisine,
@@ -136,6 +137,28 @@ pub fn lire_sol_au_point(client: &ClientWeb, point: LonLat) -> Result<Option<Sol
             incertitude,
         },
     }))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Terrain de la vue du dessus
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Grille de 51 × 51 points du LiDAR HD autour de la photo, en une seule requête d'altimétrie (un seul groupe : une seule
+/// source). `None` si le terrain n'est pas entièrement du LiDAR HD (RGE ALTI, point manquant) : la vue suppose alors le sol
+/// plat. Une erreur dit pourquoi le service n'a pas répondu.
+pub fn lire_terrain_dessus(client: &ClientWeb, centre: LonLat) -> Result<Option<Grille>, String> {
+    let groupes = [terrain::points_de_lecture(centre)];
+    let lus = altimetrie::altitudes_sol(client, &groupes)?;
+    Ok(grille_du_lidar_hd(&lus))
+}
+
+/// [`lire_terrain_dessus`] d'après les altitudes lues (un résultat par groupe).
+fn grille_du_lidar_hd(lus: &[ResultatAltimetrie]) -> Option<Grille> {
+    let [lu] = lus else { return None };
+    if lu.source != Some(SourceAltimetrie::LidarHd) {
+        return None;
+    }
+    Grille::depuis_lecture(&lu.altitudes_m)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -481,6 +504,25 @@ mod tests {
             altitudes_m: altitudes,
             source,
         }
+    }
+
+    #[test]
+    fn le_terrain_de_la_vue_n_est_garde_qu_en_lidar_hd_complet() {
+        let complete = vec![Some(300.0); terrain::COTE_LECTURE * terrain::COTE_LECTURE];
+        let grille = grille_du_lidar_hd(&[lu(complete.clone(), Some(SourceAltimetrie::LidarHd))]);
+        assert_eq!(grille.map(|g| g.cote()), Some(terrain::COTE_LECTURE));
+        // RGE ALTI : le sol est supposé plat
+        let rge = lu(complete.clone(), Some(SourceAltimetrie::RgeAlti));
+        assert_eq!(grille_du_lidar_hd(&[rge]), None);
+        // Un point manque
+        let mut troue = complete;
+        troue[10] = None;
+        assert_eq!(
+            grille_du_lidar_hd(&[lu(troue, Some(SourceAltimetrie::LidarHd))]),
+            None
+        );
+        // Pas exactement un groupe
+        assert_eq!(grille_du_lidar_hd(&[]), None);
     }
 
     #[test]

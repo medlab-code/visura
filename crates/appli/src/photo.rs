@@ -11,10 +11,12 @@ use geo::geodesie::LonLat;
 use services::panoramax::{Photo, Projection, Voisine};
 
 use crate::rendu_photo::{
-    COUCHES_MAX, Envoi, FileEnvois, Grille, Image, Parametres, ProjectionImage,
+    COUCHES_MAX, Envoi, FileEnvois, Grille, Image, Parametres, ProjectionImage, base_en_attente,
+    table_sans_envois_en_attente,
 };
 use crate::table_couches::{ENTREES_MAX, TableCouches};
 use crate::telechargement::{Contenu, Demande, Resultat, Telechargeur};
+use coeur::dessus::projection::lignes_de_tuiles_du_sol;
 
 /// Champ horizontal supposé d'une photo classique dont le champ est inconnu. Affichage seulement : aucune mesure ne
 /// doit s'y fier.
@@ -135,6 +137,9 @@ pub struct PhotoOuverte {
     /// Rapport largeur/hauteur de l'image SD (photos classiques), connu à son arrivée.
     rapport_image: Option<f64>,
     echecs: HashSet<Contenu>,
+    /// La vue du dessus est allumée : les tuiles HD du sol (moitié basse du panorama) sont demandées en plus de celles
+    /// que la vue regarde.
+    sol_demande: bool,
     /// Raison pour laquelle la photo ne peut pas être affichée.
     pub erreur: Option<String>,
 }
@@ -186,8 +191,40 @@ impl PhotoOuverte {
             rapport: RAPPORT_PAR_DEFAUT,
             rapport_image: None,
             echecs: HashSet::new(),
+            sol_demande: false,
             erreur: None,
         }
+    }
+
+    /// Demande (ou non) les tuiles HD du sol, que la vue du dessus lit : moitié basse du panorama, toutes les colonnes.
+    pub fn demander_le_sol(&mut self, voulu: bool) {
+        // Le sol vient d'être demandé : `hd_manquante`, calculé sans lui, ne vaut plus jusqu'au prochain `avancer`.
+        if voulu && !self.sol_demande {
+            self.hd_manquante = true;
+        }
+        self.sol_demande = voulu;
+    }
+
+    /// Une fois le panorama de la photo dans la carte graphique (sa base y est), la table des tuiles HD qui y sont et le
+    /// nombre d'images HD présentes (tuiles, ou image entière) ; `None` avant. C'est ce que lit la vue du dessus.
+    pub fn panorama_pret(&self) -> Option<([i32; ENTREES_MAX], usize)> {
+        if self.en_chargement() || self.erreur.is_some() {
+            return None;
+        }
+        let file = self.envois.lock().unwrap_or_else(PoisonError::into_inner);
+        if base_en_attente(&file) {
+            return None;
+        }
+        let table = table_sans_envois_en_attente(&self.table(), &file);
+        let images_hd = table.iter().filter(|&&couche| couche >= 0).count()
+            + usize::from(self.hd_entiere_recue);
+        Some((table, images_hd))
+    }
+
+    /// Vrai quand toutes les tuiles du sol demandées par la vue du dessus sont dans la carte graphique (celles qui ont
+    /// échoué ne sont plus attendues).
+    pub fn sol_complet(&self) -> bool {
+        self.sol_demande && self.sd_recue && !self.hd_manquante && !self.envois_en_attente()
     }
 
     /// Numéro de cette ouverture.
@@ -394,6 +431,11 @@ impl PhotoOuverte {
             let mut visibles = self
                 .vue
                 .tuiles_visibles(rapport, grille.colonnes, grille.lignes);
+            if self.sol_demande {
+                let sol = tuiles_du_sol(grille.colonnes, grille.lignes);
+                let en_plus: Vec<_> = sol.filter(|tuile| !visibles.contains(tuile)).collect();
+                visibles.extend(en_plus);
+            }
             visibles.truncate(table.capacite());
             table.marquer_visibles(&visibles);
             demandes.extend(
@@ -419,6 +461,12 @@ impl PhotoOuverte {
         }
         demandes
     }
+}
+
+/// Tuiles (colonne, ligne) du sol vu d'une caméra basse : les lignes de la moitié basse du panorama sous −7°, toutes les
+/// colonnes.
+fn tuiles_du_sol(colonnes: u32, lignes: u32) -> impl Iterator<Item = (u32, u32)> {
+    lignes_de_tuiles_du_sol(lignes).flat_map(move |ligne| (0..colonnes).map(move |c| (c, ligne)))
 }
 
 fn image_valide(image: &Image) -> bool {
@@ -461,6 +509,7 @@ pub mod essais {
             date: None,
             producteur: None,
             compte: None,
+            fournisseurs: Vec::new(),
             appareil: None,
             precision_horizontale: None,
             cap_precis: None,
@@ -799,6 +848,33 @@ mod tests {
                 champ_horizontal: 70.0_f64.to_radians()
             }
         );
+    }
+
+    #[test]
+    fn la_vue_du_dessus_demande_les_tuiles_du_sol_en_plus() {
+        let mut photo = essais::photo_pour_essai(Some(0.0));
+        photo.recevoir(resultat(Contenu::Sd, image_unie(64, 32)), 1.5);
+        let est_au_sol = |d: &Demande| matches!(d.contenu, Contenu::Tuile(_, ligne) if ligne >= 3);
+        let seules = photo.demandes(1.5);
+        // Grille de 8 colonnes sur 4 lignes : la vue regarde l'horizon, loin des lignes basses
+        let au_sol = |demandes: &[Demande]| demandes.iter().filter(|d| est_au_sol(d)).count();
+        assert!(au_sol(&seules) < 8, "{}", au_sol(&seules));
+        photo.demander_le_sol(true);
+        // Tout juste demandé, le sol n'est pas complet, même avant le prochain `avancer`
+        assert!(!photo.sol_complet());
+        let avec = photo.demandes(1.5);
+        // Lignes 2 et 3 du sol, toutes les colonnes : 16 tuiles, chacune une fois
+        for colonne in 0..8 {
+            for ligne in 2..4 {
+                let n = avec
+                    .iter()
+                    .filter(|d| d.contenu == Contenu::Tuile(colonne, ligne))
+                    .count();
+                assert_eq!(n, 1, "tuile ({colonne}, {ligne})");
+            }
+        }
+        photo.demander_le_sol(false);
+        assert!(au_sol(&photo.demandes(1.5)) < 8);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 pub mod au_sol;
 pub mod calage;
 pub mod decodage;
+pub mod dessus;
 pub mod geoide;
 pub mod hauteur;
 pub mod inclinaison;

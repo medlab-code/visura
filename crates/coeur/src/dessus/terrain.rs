@@ -1,0 +1,390 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Terrain de la vue du dessus : grille d'altitudes du LiDAR HD autour de la photo, lissage, plan de la route sous le
+//! véhicule.
+//!
+//! La grille est carrée, alignée est-nord, centrée sur la photo, au pas de [`PAS`]. Ses points se rangent par ligne,
+//! du sud au nord, et chaque ligne de l'ouest à l'est : le point `(i, j)` (i vers l'est, j vers le nord) est à
+//! l'indice `j × côté + i`. Les altitudes sont **absolues** (IGN69), partout : écart voulu avec le site, qui les prend
+//! relatives au centre de la grille (`docs/VUE-DU-DESSUS.md` § 3.3).
+//!
+//! Porté de `web-measures` (`src/dessus-terrain.js` : `terrainAt`, `groundSlopes`, `groundLevel`, `smoothTerrain`).
+
+use geo::geodesie::LonLat;
+
+use crate::repere::{PointLocal, vers_geographique};
+
+/// Pas de la grille (m) : `STEP`, `src/dessus-terrain.js`.
+pub const PAS: f64 = 1.0;
+/// Côté de la grille lue : ±25 m au pas de 1 m (`fetchGrid`, `docs/BIRDEYE.md` § 2).
+pub const COTE_LECTURE: usize = 51;
+/// Côté de la grille de la vue : ±15 m (`REACH`, `src/dessus.js:23`).
+pub const COTE_VUE: usize = 31;
+/// Lissage le long du cap (m, écart-type de la gaussienne) : `TERRAIN_SMOOTH`, `src/dessus-terrain.js`.
+pub const LISSAGE_LONG: f64 = 2.0;
+/// Lissage en travers pour le maillage (m) : `TERRAIN_SMOOTH_ACROSS`, `src/dessus-terrain.js` (bombement et caniveaux
+/// gardés).
+pub const LISSAGE_TRAVERS_MAILLAGE: f64 = 0.5;
+/// Lissage en travers pour le plan sous le véhicule et le niveau de la caméra (m) : lissage isotrope de `levelOf`.
+pub const LISSAGE_TRAVERS_PLAN: f64 = 2.0;
+/// Demi-longueur du plan sous le véhicule (m) : `groundSlopes`, `src/dessus-terrain.js`.
+const DEMI_LONG_PLAN: f64 = 2.5;
+/// Demi-largeur du plan sous le véhicule (m) : `groundSlopes`.
+const DEMI_LARGE_PLAN: f64 = 1.5;
+/// Pas des points du plan sous le véhicule (m) : `groundSlopes`.
+const PAS_PLAN: f64 = 0.5;
+/// Poids de la gaussienne sous lequel un point du noyau est ignoré : `smoothTerrain`.
+const POIDS_MIN: f64 = 1e-4;
+
+/// Points à lire pour la grille de [`COTE_LECTURE`] points de côté, dans l'ordre de rangement de la grille (du sud au
+/// nord, de l'ouest à l'est), centrée sur `centre`.
+pub fn points_de_lecture(centre: LonLat) -> Vec<LonLat> {
+    let demi = (COTE_LECTURE - 1) as f64 / 2.0;
+    (0..COTE_LECTURE)
+        .flat_map(|j| (0..COTE_LECTURE).map(move |i| (i, j)))
+        .map(|(i, j)| {
+            let local = PointLocal {
+                est: (i as f64 - demi) * PAS,
+                nord: (j as f64 - demi) * PAS,
+            };
+            vers_geographique(local, centre)
+        })
+        .collect()
+}
+
+/// Sommets du sol plat (m depuis la photo, altitude nulle) : les quatre coins de la vue, dans le même repère que
+/// [`Grille::sommets`].
+pub const SOMMETS_SOL_PLAT: [[f32; 3]; 4] = [
+    [-15.0, -15.0, 0.0],
+    [15.0, -15.0, 0.0],
+    [-15.0, 15.0, 0.0],
+    [15.0, 15.0, 0.0],
+];
+
+/// Plan de la route sous le véhicule, ajusté sur le terrain lissé.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanRoute {
+    /// Montée devant le véhicule (m/m).
+    pub pente: f64,
+    /// Montée vers la droite du véhicule (m/m).
+    pub devers: f64,
+    /// Altitude du plan sous la caméra (m, absolue) : la caméra est à ce niveau plus sa hauteur.
+    pub niveau: f64,
+}
+
+/// Grille carrée d'altitudes (m), de côté impair, centrée sur la photo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Grille {
+    cote: usize,
+    altitudes: Vec<f64>,
+}
+
+impl Grille {
+    /// `None` si le côté est pair ou ne correspond pas au nombre d'altitudes.
+    pub fn nouvelle(cote: usize, altitudes: Vec<f64>) -> Option<Self> {
+        (cote % 2 == 1 && altitudes.len() == cote * cote).then_some(Self { cote, altitudes })
+    }
+
+    /// Grille lue au LiDAR HD, dans l'ordre de [`points_de_lecture`] : `None` s'il manque un point (ou si leur nombre
+    /// est faux), car la vue alors suppose le sol plat.
+    pub fn depuis_lecture(altitudes: &[Option<f64>]) -> Option<Self> {
+        let toutes = altitudes.iter().copied().collect::<Option<Vec<f64>>>()?;
+        Self::nouvelle(COTE_LECTURE, toutes)
+    }
+
+    pub fn cote(&self) -> usize {
+        self.cote
+    }
+
+    pub fn altitudes(&self) -> &[f64] {
+        &self.altitudes
+    }
+
+    /// Sous-grille centrale de `cote` points de côté (impair, au plus celui de la grille).
+    pub fn centrale(&self, cote: usize) -> Self {
+        let decalage = (self.cote - cote) / 2;
+        let altitudes = (0..cote)
+            .flat_map(|j| (0..cote).map(move |i| (i, j)))
+            .map(|(i, j)| self.altitudes[(j + decalage) * self.cote + i + decalage])
+            .collect();
+        Self { cote, altitudes }
+    }
+
+    /// Sommets du maillage pour la carte graphique, dans l'ordre de rangement de la grille : (est, nord, altitude moins
+    /// `reference`), en mètres depuis le centre. Soustraire une référence garde la précision des flottants à 32 bits.
+    pub fn sommets(&self, reference: f64) -> Vec<[f32; 3]> {
+        let demi = (self.cote - 1) as f64 / 2.0;
+        self.altitudes
+            .iter()
+            .enumerate()
+            .map(|(k, z)| {
+                let est = ((k % self.cote) as f64 - demi) * PAS;
+                let nord = ((k / self.cote) as f64 - demi) * PAS;
+                [est as f32, nord as f32, (z - reference) as f32]
+            })
+            .collect()
+    }
+
+    /// Altitude (m) au point (`est`, `nord`) en mètres depuis le centre, par interpolation bilinéaire ; bornée au
+    /// bord de la grille (`terrainAt`).
+    pub fn altitude(&self, est: f64, nord: f64) -> f64 {
+        let n = self.cote;
+        let borne = (n - 1) as f64 - 0.001;
+        let demi = (n - 1) as f64 * PAS / 2.0;
+        let x = ((est + demi) / PAS).clamp(0.0, borne);
+        let y = ((nord + demi) / PAS).clamp(0.0, borne);
+        let (i, j) = (x.floor() as usize, y.floor() as usize);
+        let (u, v) = (x - i as f64, y - j as f64);
+        let z = |a: usize, b: usize| self.altitudes[b * n + a];
+        (z(i, j) * (1.0 - u) + z(i + 1, j) * u) * (1.0 - v)
+            + (z(i, j + 1) * (1.0 - u) + z(i + 1, j + 1) * u) * v
+    }
+
+    /// Plan moyen de la grille par moindres carrés : (altitude au centre, pente vers l'est, pente vers le nord).
+    /// Les coordonnées étant centrées sur une grille complète, les trois colonnes du système sont orthogonales et la
+    /// solution tient en trois rapports.
+    fn plan_moyen(&self) -> (f64, f64, f64) {
+        let demi = (self.cote - 1) as f64 / 2.0;
+        let (mut somme, mut sx, mut sy, mut xx) = (0.0, 0.0, 0.0, 0.0);
+        for (k, z) in self.altitudes.iter().enumerate() {
+            let x = (k % self.cote) as f64 - demi;
+            let y = (k / self.cote) as f64 - demi;
+            somme += z;
+            sx += x * z;
+            sy += y * z;
+            xx += x * x;
+        }
+        (somme / self.altitudes.len() as f64, sx / xx, sy / xx)
+    }
+
+    /// Grille lissée : le plan moyen est gardé tel quel, seuls les écarts au plan sont lissés (pas de biais au bord
+    /// de la grille), par une gaussienne allongée dans le sens du cap (`cap`, degrés) : `long` le long, `travers` en
+    /// travers (m). `smoothTerrain`.
+    pub fn lisser(&self, cap: f64, long: f64, travers: f64) -> Self {
+        let n = self.cote as isize;
+        let demi = (self.cote - 1) as f64 / 2.0;
+        let (moyenne, pente_x, pente_y) = self.plan_moyen();
+        let plan = |k: usize| {
+            let x = (k % self.cote) as f64 - demi;
+            let y = (k / self.cote) as f64 - demi;
+            moyenne + pente_x * x + pente_y * y
+        };
+        let ecarts: Vec<f64> = self
+            .altitudes
+            .iter()
+            .enumerate()
+            .map(|(k, z)| z - plan(k))
+            .collect();
+        let noyau = noyau_gaussien(cap, long, travers);
+        let altitudes = (0..self.altitudes.len())
+            .map(|k| {
+                let (i, j) = ((k % self.cote) as isize, (k / self.cote) as isize);
+                let (mut somme, mut poids) = (0.0, 0.0);
+                for &(di, dj, w) in &noyau {
+                    let (ii, jj) = (i + di, j + dj);
+                    if ii >= 0 && jj >= 0 && ii < n && jj < n {
+                        somme += ecarts[(jj * n + ii) as usize] * w;
+                        poids += w;
+                    }
+                }
+                somme / poids + plan(k)
+            })
+            .collect();
+        Self {
+            cote: self.cote,
+            altitudes,
+        }
+    }
+
+    /// Plan de la route sous la caméra (au centre de la grille), orienté selon le cap (`cap`, degrés) : ajusté sur
+    /// ±2,5 m en long et ±1,5 m en travers, au pas de 0,5 m, soit 11 × 7 points (`groundSlopes`, `groundLevel`). À
+    /// appeler sur la grille lissée à 2 m dans les deux sens.
+    pub fn plan_sous_le_vehicule(&self, cap: f64) -> PlanRoute {
+        let (sin, cos) = cap.to_radians().sin_cos();
+        let (mut en_long, mut en_travers, mut niveau) = (0.0, 0.0, 0.0);
+        let (mut aa, mut ss, mut nombre) = (0.0, 0.0, 0.0);
+        for a in pas_du_plan(DEMI_LONG_PLAN) {
+            for s in pas_du_plan(DEMI_LARGE_PLAN) {
+                // a vers l'avant (sin, cos), s vers la droite (cos, −sin)
+                let z = self.altitude(a * sin + s * cos, a * cos - s * sin);
+                en_long += a * z;
+                en_travers += s * z;
+                aa += a * a;
+                ss += s * s;
+                niveau += z;
+                nombre += 1.0;
+            }
+        }
+        PlanRoute {
+            pente: en_long / aa,
+            devers: en_travers / ss,
+            niveau: niveau / nombre,
+        }
+    }
+}
+
+/// Abscisses de −`demi` à +`demi` au pas de [`PAS_PLAN`].
+fn pas_du_plan(demi: f64) -> impl Iterator<Item = f64> {
+    let nombre = (2.0 * demi / PAS_PLAN).round() as i32;
+    (0..=nombre).map(move |k| -demi + k as f64 * PAS_PLAN)
+}
+
+/// Noyau gaussien (décalage est, décalage nord, poids) d'écarts-types `long` le long du cap et `travers` en travers.
+/// Rayon : 2,5 écarts-types du lissage le long du cap.
+fn noyau_gaussien(cap: f64, long: f64, travers: f64) -> Vec<(isize, isize, f64)> {
+    let (sin, cos) = cap.to_radians().sin_cos();
+    let rayon = (2.5 * long / PAS).ceil() as isize;
+    let mut noyau = Vec::new();
+    for dj in -rayon..=rayon {
+        for di in -rayon..=rayon {
+            let le_long = (di as f64 * sin + dj as f64 * cos) * PAS;
+            let en_travers = (di as f64 * cos - dj as f64 * sin) * PAS;
+            let w = (-0.5 * ((le_long / long).powi(2) + (en_travers / travers).powi(2))).exp();
+            if w > POIDS_MIN {
+                noyau.push((di, dj, w));
+            }
+        }
+    }
+    noyau
+}
+
+/// Terrain prêt pour la vue : maillage et plan de la route, tous deux en altitudes absolues.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerrainDessus {
+    /// Grille de la vue ([`COTE_VUE`] points), lissée à 2 m le long et 0,5 m en travers.
+    pub maillage: Grille,
+    /// Plan de la route sous le véhicule, sur la grille lissée à 2 m dans les deux sens.
+    pub route: PlanRoute,
+}
+
+impl TerrainDessus {
+    /// Terrain de la vue d'après la grille lue ([`COTE_LECTURE`] points) et le cap de la photo (degrés).
+    pub fn calculer(lecture: &Grille, cap: f64) -> Self {
+        let vue = lecture.centrale(COTE_VUE);
+        Self {
+            maillage: vue.lisser(cap, LISSAGE_LONG, LISSAGE_TRAVERS_MAILLAGE),
+            route: vue
+                .lisser(cap, LISSAGE_LONG, LISSAGE_TRAVERS_PLAN)
+                .plan_sous_le_vehicule(cap),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Grille de `cote` points sur le plan z = base + a × est + b × nord.
+    fn plan(cote: usize, base: f64, a: f64, b: f64) -> Grille {
+        let demi = (cote - 1) as f64 / 2.0;
+        let altitudes = (0..cote * cote)
+            .map(|k| base + a * ((k % cote) as f64 - demi) + b * ((k / cote) as f64 - demi))
+            .collect();
+        Grille::nouvelle(cote, altitudes).unwrap()
+    }
+
+    #[test]
+    fn les_points_de_lecture_vont_du_sud_ouest_au_nord_est() {
+        let centre = LonLat {
+            lon: 5.0,
+            lat: 47.0,
+        };
+        let points = points_de_lecture(centre);
+        assert_eq!(points.len(), COTE_LECTURE * COTE_LECTURE);
+        let milieu = points[COTE_LECTURE * COTE_LECTURE / 2];
+        assert!((milieu.lon - centre.lon).abs() < 1e-12 && (milieu.lat - centre.lat).abs() < 1e-12);
+        assert!(points[0].lon < centre.lon && points[0].lat < centre.lat);
+        assert!(points[1].lon > points[0].lon && points[1].lat == points[0].lat);
+        assert!(points[COTE_LECTURE].lat > points[0].lat);
+    }
+
+    #[test]
+    fn une_grille_incomplete_est_refusee() {
+        let mut lecture = vec![Some(1.0); COTE_LECTURE * COTE_LECTURE];
+        assert!(Grille::depuis_lecture(&lecture).is_some());
+        lecture[40] = None;
+        assert!(Grille::depuis_lecture(&lecture).is_none());
+        assert!(Grille::depuis_lecture(&[Some(1.0); 9]).is_none());
+    }
+
+    #[test]
+    fn la_grille_centrale_prend_le_milieu() {
+        let grande = plan(51, 100.0, 0.5, 2.0);
+        let petite = grande.centrale(31);
+        assert_eq!(petite.cote(), 31);
+        assert_eq!(petite, plan(31, 100.0, 0.5, 2.0));
+    }
+
+    #[test]
+    fn les_sommets_rangent_est_nord_et_altitude_relative() {
+        let grille = plan(31, 100.0, 0.5, 2.0);
+        let sommets = grille.sommets(100.0);
+        assert_eq!(sommets.len(), 31 * 31);
+        assert_eq!(
+            sommets[0],
+            [-15.0, -15.0, (-15.0 * 0.5 - 15.0 * 2.0) as f32]
+        );
+        assert_eq!(sommets[1][0], -14.0);
+        assert_eq!(sommets[31][1], -14.0);
+        assert_eq!(sommets[15 * 31 + 15], [0.0, 0.0, 0.0]);
+        // Les coins du sol plat sont ceux du maillage
+        assert_eq!(SOMMETS_SOL_PLAT[3][..2], sommets[31 * 31 - 1][..2]);
+    }
+
+    #[test]
+    fn l_altitude_est_bilineaire_et_bornee() {
+        let grille = plan(31, 100.0, 0.03, -0.02);
+        assert!((grille.altitude(0.0, 0.0) - 100.0).abs() < 1e-12);
+        assert!((grille.altitude(3.3, -7.7) - (100.0 + 0.03 * 3.3 + 0.02 * 7.7)).abs() < 1e-9);
+        // Au-delà du bord : valeur du bord (à 1 mm près : la borne est n − 1,001)
+        assert!((grille.altitude(40.0, 0.0) - grille.altitude(15.0, 0.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn le_lissage_garde_un_plan_exactement() {
+        let grille = plan(31, 123.456, 0.04, -0.07);
+        for (cap, long, travers) in [(0.0, 2.0, 0.5), (37.0, 2.0, 2.0), (200.0, 2.0, 0.5)] {
+            let lisse = grille.lisser(cap, long, travers);
+            for (a, b) in lisse.altitudes().iter().zip(grille.altitudes()) {
+                assert!((a - b).abs() < 1e-9, "cap {cap} : {a} contre {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn le_lissage_adoucit_un_pic_sans_deplacer_la_moyenne_du_plan() {
+        let mut grille = plan(31, 100.0, 0.0, 0.0);
+        let milieu = 15 * 31 + 15;
+        let mut altitudes = grille.altitudes().to_vec();
+        altitudes[milieu] += 1.0;
+        grille = Grille::nouvelle(31, altitudes).unwrap();
+        let lisse = grille.lisser(0.0, 2.0, 2.0);
+        assert!(lisse.altitudes()[milieu] < 100.3 && lisse.altitudes()[milieu] > 100.0);
+    }
+
+    #[test]
+    fn le_plan_et_le_niveau_sous_le_vehicule_d_un_plan_connu() {
+        // Cap est : l'avant monte de 3 % et la droite (le sud) de 2 %
+        let grille = plan(31, 100.0, 0.03, -0.02);
+        let route = grille.plan_sous_le_vehicule(90.0);
+        assert!((route.pente - 0.03).abs() < 1e-12);
+        assert!((route.devers - 0.02).abs() < 1e-12);
+        assert!((route.niveau - 100.0).abs() < 1e-12);
+        // Cap nord : l'avant descend de 2 %, la droite (l'est) monte de 3 %
+        let route = grille.plan_sous_le_vehicule(0.0);
+        assert!((route.pente + 0.02).abs() < 1e-12);
+        assert!((route.devers - 0.03).abs() < 1e-12);
+    }
+
+    #[test]
+    fn le_terrain_de_la_vue_d_un_plan_est_le_meme_plan() {
+        let lecture = plan(51, 250.0, 0.05, 0.01);
+        let terrain = TerrainDessus::calculer(&lecture, 45.0);
+        assert_eq!(terrain.maillage.cote(), COTE_VUE);
+        assert!((terrain.maillage.altitude(4.0, -6.0) - (250.0 + 0.2 - 0.06)).abs() < 1e-9);
+        assert!((terrain.route.niveau - 250.0).abs() < 1e-9);
+        // Cap nord-est : pente = (0,05 + 0,01) / √2
+        assert!((terrain.route.pente - 0.06 / 2.0_f64.sqrt()).abs() < 1e-9);
+    }
+}
