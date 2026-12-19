@@ -72,6 +72,10 @@ pub struct Interrupteurs {
     pub sens: Sens,
     /// Lecture de la séquence, en cours ou en pause ; `None` si elle est arrêtée.
     pub lecteur: Option<Lecteur>,
+    /// Photo dans la colonne, la carte étant en grand : ni outils, ni curseurs, ni visée ; la navigation reste.
+    pub reduite: bool,
+    /// Rotation des touches ← et → tenues dans la fenêtre de la carte détachée (voir [`ClavierDeLaCarte`]).
+    pub rotation_de_la_carte: f64,
 }
 
 /// Ce que la visionneuse emprunte à l'application pour charger des images.
@@ -97,6 +101,53 @@ struct Navigation<'a> {
     /// Sens de la lecture en cours, sinon sens de la marche.
     sens: Sens,
     lecteur: Option<Lecteur>,
+    rotation_de_la_carte: f64,
+}
+
+impl<'a> Navigation<'a> {
+    fn nouvelle(
+        mouvement: &'a mut Mouvement,
+        dosage: Dosage,
+        interrupteurs: Interrupteurs,
+        mesure_active: bool,
+    ) -> Self {
+        Self {
+            mouvement,
+            dosage,
+            mesure_active,
+            plein_ecran: interrupteurs.plein_ecran,
+            suivre_le_cap: interrupteurs.suivre_le_cap,
+            commandes_depliees: interrupteurs.commandes_depliees,
+            sens: interrupteurs.lecteur.map_or(interrupteurs.sens, |l| l.sens),
+            lecteur: interrupteurs.lecteur,
+            rotation_de_la_carte: interrupteurs.rotation_de_la_carte,
+        }
+    }
+}
+
+/// Ce que demandent les touches de la photo pressées dans la fenêtre de la carte détachée.
+#[derive(Default)]
+pub struct ClavierDeLaCarte {
+    pub action: Option<ActionVisionneuse>,
+    /// Rotation demandée (-1, 0 ou +1), à donner à la visionneuse par [`Interrupteurs`].
+    pub rotation: f64,
+}
+
+/// Lit dans la fenêtre de la carte (celle de `ui`) les mêmes touches que la visionneuse dans la sienne.
+pub fn clavier_de_la_carte(
+    ui: &Ui,
+    photo: &PhotoOuverte,
+    hauteur: &mut SessionHauteur,
+    mouvement: &mut Mouvement,
+    dosage: Dosage,
+    interrupteurs: Interrupteurs,
+) -> ClavierDeLaCarte {
+    let mesure_active = hauteur.mesures.outil_de_photo_actif();
+    let mut navigation = Navigation::nouvelle(mouvement, dosage, interrupteurs, mesure_active);
+    ClavierDeLaCarte {
+        rotation: rotation_demandee(ui, &navigation),
+        action: touches(ui, photo, hauteur, &mut navigation),
+    }
 }
 
 /// Affiche la photo et ses commandes ; retourne la navigation demandée.
@@ -112,6 +163,7 @@ pub fn afficher(
     if orienter_a_l_arrivee(photo, hauteur) {
         mouvement.arreter();
     }
+    let reduite = interrupteurs.reduite;
     let mut action = None;
     let taille = vec2(
         ui.available_width(),
@@ -125,7 +177,7 @@ pub fn afficher(
     if photo.resultats_voisines_en_attente() {
         ui.ctx().request_repaint();
     }
-    let (cadre, trace, trace_largeur) = cadre_et_traces(photo, zone, rapport, hauteur);
+    let (cadre, trace, trace_largeur) = cadre_et_traces(photo, zone, rapport, hauteur, !reduite);
     let curseur_de_hauteur = dessin_hauteur::saisir(
         ui,
         trace.as_ref(),
@@ -141,16 +193,12 @@ pub fn afficher(
         &mut hauteur.mesures,
     );
     let curseurs = curseur_de_hauteur || curseur_de_largeur;
-    let mut navigation = Navigation {
+    let mut navigation = Navigation::nouvelle(
         mouvement,
         dosage,
-        mesure_active: hauteur.mesures.outil_de_photo_actif(),
-        plein_ecran: interrupteurs.plein_ecran,
-        suivre_le_cap: interrupteurs.suivre_le_cap,
-        commandes_depliees: interrupteurs.commandes_depliees,
-        sens: interrupteurs.lecteur.map_or(interrupteurs.sens, |l| l.sens),
-        lecteur: interrupteurs.lecteur,
-    };
+        interrupteurs,
+        hauteur.mesures.outil_de_photo_actif(),
+    );
     gerer_gestes(ui, photo, zone, &reponse, curseurs, &mut navigation);
     let dates = affichable(photo).then(|| dates::dates(photo)).flatten();
     let sur_carte = dates
@@ -168,21 +216,21 @@ pub fn afficher(
         .message()
         .map(str::to_owned)
         .or_else(|| message_du_haut(photo, hauteur));
-    let sur_commandes = commandes_photo::pointeur_dessus(ui, zone, depliees)
+    let sur_outils = commandes_photo::pointeur_dessus(ui, zone, depliees)
         || barre_photo::pointeur_dessus(ui, zone, message.as_deref())
-        || sur_carte
         || sur_barre;
+    let sur_commandes = sur_carte || (sur_outils && !reduite);
     viser_au_clic(
         ui,
         photo,
         &reponse,
         cadre,
-        curseurs || sur_commandes,
+        curseurs || sur_commandes || reduite,
         hauteur,
     );
     // Les gestes ont pu changer la vue ou la mesure : le dessin suit dans la même image.
     hauteur.mesures.actualiser(&hauteur.preparations);
-    let (cadre, trace, trace_largeur) = cadre_et_traces(photo, zone, rapport, hauteur);
+    let (cadre, trace, trace_largeur) = cadre_et_traces(photo, zone, rapport, hauteur, !reduite);
     let facteurs = outils.reglage.facteurs();
     dessiner_photo(ui, photo, zone, rapport, facteurs);
     let image_seule = masque == Some(Mode::ImageSeule);
@@ -190,7 +238,8 @@ pub fn afficher(
         dessiner_mesures(ui, photo, &cadre, trace.as_ref(), hauteur, facteurs);
         dessiner_largeurs(ui, photo, &cadre, trace_largeur.as_ref(), hauteur, facteurs);
     }
-    if !hauteur.mesures.outil_de_photo_actif() && affichable(photo) && !image_seule {
+    let navigable = reduite || !hauteur.mesures.outil_de_photo_actif();
+    if navigable && affichable(photo) && !image_seule {
         let projection = Projection {
             vue: photo.vue,
             zone,
@@ -203,8 +252,8 @@ pub fn afficher(
         let a_ouvrir = carte_dates::afficher(ui, zone, dates, outils.lieu, outils.vignettes);
         action = action.or(a_ouvrir.map(ActionVisionneuse::Aller));
     }
-    // Pendant une capture, ni barres d'outils, ni grille de commandes, ni barre de lecture.
-    if masque.is_none() {
+    // Pendant une capture ou sur la petite photo, ni barres d'outils, ni grille de commandes, ni barre de lecture.
+    if masque.is_none() && !reduite {
         if let Some(lecteur) = &navigation.lecteur {
             let sens_possibles = (
                 photo.fiche.precedente.is_some(),
@@ -246,18 +295,22 @@ pub fn afficher(
 }
 
 /// Passage entre la photo et l'écran pour la vue actuelle, trace de la mesure de hauteur courante et trace de la droite
-/// de largeur en cours sur la photo.
+/// de largeur en cours sur la photo (aucune trace sans `avec_traces`).
 fn cadre_et_traces(
     photo: &PhotoOuverte,
     zone: Rect,
     rapport: f64,
     hauteur: &SessionHauteur,
+    avec_traces: bool,
 ) -> (
     Option<Cadre>,
     Option<dessin_hauteur::Trace>,
     Option<TraceLargeur>,
 ) {
     let cadre = Cadre::de_la_photo(photo, zone, rapport);
+    if !avec_traces {
+        return (cadre, None, None);
+    }
     let largeur_hd = dessin_hauteur::largeur_hd(photo.fiche.dimensions.map(|d| d.0));
     let trace = cadre.and_then(|cadre| {
         dessin_hauteur::trace_de_la_mesure_courante(
@@ -603,16 +656,8 @@ fn gerer_gestes(
     if !curseurs {
         glisser_et_molette(ui, photo, zone, reponse, navigation);
     }
-    let saisie_de_texte = ui.ctx().egui_wants_keyboard_input();
-    let rotation_animee = navigation.mouvement.rotation_animee();
-    let (dt, rotation_clavier) = ui.input(|i| {
-        let sens = if saisie_de_texte {
-            0.0
-        } else {
-            rotation_au_clavier(i, rotation_animee)
-        };
-        (f64::from(i.stable_dt), sens)
-    });
+    let rotation_clavier = rotation_demandee(ui, navigation) + navigation.rotation_de_la_carte;
+    let dt = ui.input(|i| f64::from(i.stable_dt));
     photo.vue = navigation.mouvement.avancer(
         photo.vue,
         dt,
@@ -620,6 +665,15 @@ fn gerer_gestes(
         rotation_clavier,
         photo.est_a_360(),
     );
+}
+
+/// Rotation des touches ← et → tenues dans la fenêtre de `ui`, nulle pendant une saisie de texte.
+fn rotation_demandee(ui: &Ui, navigation: &Navigation) -> f64 {
+    if ui.ctx().egui_wants_keyboard_input() {
+        return 0.0;
+    }
+    let animee = navigation.mouvement.rotation_animee();
+    ui.input(|i| rotation_au_clavier(i, animee))
 }
 
 fn glisser_et_molette(
@@ -1223,6 +1277,67 @@ mod tests {
         banc.image(pointeur(centre, Some(false)));
         let courante = banc.hauteur.mesures.courante().expect("une mesure");
         assert_eq!(courante.saisie.visees.len(), 1);
+    }
+
+    #[test]
+    fn la_petite_photo_tourne_mais_ne_pose_pas_de_visee() {
+        let mut banc = Banc::nouveau();
+        banc.interrupteurs.reduite = true;
+        let centre = pos2(400.0, 300.0);
+        banc.image(Vec::new());
+        banc.image(pointeur(centre, Some(true)));
+        banc.image(pointeur(centre, Some(false)));
+        assert!(banc.hauteur.mesures.courante().is_none(), "aucune visée");
+        let avant = banc.photo.vue.lacet;
+        banc.image(pointeur(centre, Some(true)));
+        banc.image(pointeur(pos2(340.0, 300.0), None));
+        banc.image(pointeur(pos2(300.0, 300.0), None));
+        assert_ne!(banc.photo.vue.lacet, avant, "la vue a tourné");
+    }
+
+    #[test]
+    fn les_touches_agissent_aussi_depuis_la_fenetre_de_la_carte() {
+        let photo = photo_avec_deux_voisines();
+        let lire = |photo: &PhotoOuverte, entree: RawInput| {
+            let mut clavier = ClavierDeLaCarte::default();
+            let mut sortie = Context::default().run_ui(entree, |ui| {
+                clavier = clavier_de_la_carte(
+                    ui,
+                    photo,
+                    &mut SessionHauteur::default(),
+                    &mut Mouvement::default(),
+                    Dosage::default(),
+                    interrupteurs_depliees(),
+                );
+            });
+            sortie.textures_delta.clear();
+            clavier
+        };
+        let haut = lire(&photo, touche(Key::ArrowUp));
+        assert_eq!(identifiant(haut.action).as_deref(), Some("apres"));
+        let gauche = lire(&photo, touche(Key::ArrowLeft));
+        assert!(gauche.action.is_none() && gauche.rotation == -1.0);
+        // La rotation lue là-bas tourne la photo de la fenêtre principale.
+        let mut banc = Banc::nouveau();
+        banc.photo.vue.lacet = 0.0;
+        banc.interrupteurs.rotation_de_la_carte = gauche.rotation;
+        for _ in 0..5 {
+            banc.image(Vec::new());
+        }
+        assert!(banc.photo.vue.lacet < 0.0, "{}", banc.photo.vue.lacet);
+    }
+
+    #[test]
+    fn la_petite_photo_n_a_pas_de_barre_d_outils() {
+        let mut banc = Banc::nouveau();
+        banc.interrupteurs.reduite = true;
+        banc.image(Vec::new());
+        let bouton = banc.centre_barre(Demande::PleinEcran);
+        banc.image(pointeur(bouton, Some(true)));
+        assert!(banc.image(pointeur(bouton, Some(false))).is_none());
+        // La touche, elle, agit toujours.
+        let action = banc.image(touche(Key::F11).events);
+        assert!(matches!(action, Some(ActionVisionneuse::PleinEcran)));
     }
 
     #[test]

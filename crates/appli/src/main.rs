@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Visura : carte IGN avec le filaire Panoramax à gauche, photo (360° ou classique) à droite.
+//! Visura : photo Panoramax (360° ou classique), carte IGN avec le filaire Panoramax et boîte d'informations.
 
 // Sous Windows, pas de fenêtre de console en version optimisée.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -22,7 +22,10 @@ mod dates;
 mod dessin_hauteur;
 mod dessin_largeur;
 mod dessin_mesures_carte;
+mod disposition;
+mod espace_carte;
 mod export_dessus;
+mod fenetre_carte;
 mod filaire;
 mod lecteur;
 mod lectures;
@@ -62,11 +65,11 @@ use std::time::{Duration, Instant};
 use boite_infos::{Boite, Onglet};
 use coeur::dessus::cadre::DEMI_LONG;
 use eframe::egui::{
-    Align2, Area, Button, CentralPanel, Color32, Context, Frame, Id, Key, Label, Modifiers, Order,
-    Panel, RichText, Ui, Vec2, ViewportCommand,
+    Align2, Area, CentralPanel, Color32, Context, Frame, Id, Key, Label, Modifiers, Order, Panel,
+    RichText, Ui, Vec2, ViewportCommand,
 };
 use geo::geodesie::LonLat;
-use interface::requeteur::{self, ActionRequeteur, RequeteurGeo};
+use interface::requeteur::RequeteurGeo;
 use interface::tache::Tache;
 use interface::theme;
 use services::cache::dossier_cache;
@@ -77,10 +80,11 @@ use services::requeteur::PointPr;
 use services::{Application, ClientWeb};
 
 use capture::Capture;
-use carte::{ActionCarte, Carte, Fond, Marqueur, Surimpressions};
+use carte::{ActionCarte, Carte, Fond};
 use chrono::{Chrono, FinImage};
-use dessin_mesures_carte::Mesurage;
+use disposition::{CLE_DISPOSITION, Disposition};
 use export_dessus::ExportDessus;
+use fenetre_carte::{CLE_FORMAT, FenetreCarte, Format};
 use lecteur::{Commande, Lecteur, choisir_pas};
 use lieu_photo::LieuxPhoto;
 use mesure_carte::{Clic, Issue, Outil, OutilsCarte};
@@ -95,7 +99,7 @@ use rendu_photo::RenduPhoto;
 use telechargement::Telechargeur;
 use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
 use vignettes::Vignettes;
-use visionneuse::{ActionVisionneuse, Interrupteurs, Outils};
+use visionneuse::{ActionVisionneuse, ClavierDeLaCarte, Interrupteurs, Outils};
 use voisines::{
     ChargementPhoto, FichesConnues, PhotoPrete, Sens, Voisine, Voisines, chaine_devant,
     photos_a_preparer,
@@ -108,16 +112,16 @@ const APPLICATION: Application = Application {
     agent: concat!("Visura/", env!("CARGO_PKG_VERSION")),
 };
 
-/// Part de la largeur de la fenêtre donnée à la carte à l'ouverture.
-const PART_CARTE: f32 = 0.25;
-const LARGEUR_MIN_CARTE: f32 = 280.0;
-/// Part de la hauteur de la colonne de la carte donnée à la boîte d'informations à l'ouverture (valeur de départ, à
+/// Part de la largeur de la fenêtre donnée à la colonne de droite à l'ouverture.
+const PART_COLONNE: f32 = 0.25;
+const LARGEUR_MIN_COLONNE: f32 = 280.0;
+/// Part de la hauteur de la colonne donnée à la boîte d'informations à l'ouverture (valeur de départ, à
 /// ajuster à l'essai).
 const PART_BOITE: f32 = 0.3;
 /// Hauteur minimale de la boîte d'informations dépliée, en points (valeur de départ, à ajuster à l'essai).
 const HAUTEUR_MIN_BOITE: f32 = 120.0;
-/// Hauteur laissée à la carte au minimum quand on agrandit la boîte, en points (valeur de départ, à ajuster à l'essai).
-const HAUTEUR_MIN_CARTE: f32 = 200.0;
+/// Hauteur laissée à la carte (ou à la photo, vues échangées) au minimum quand on agrandit la boîte, en points (valeur de départ, à ajuster à l'essai).
+const HAUTEUR_MIN_VUE: f32 = 200.0;
 /// Demi-côté du carré où l'on cherche les photos alentour, en mètres (valeur de départ, à ajuster à l'essai).
 /// Compte Panoramax dont on n'affiche et ne propose que les photos : « Département de la Côte-d'Or » (même défaut que
 /// `DEFAULT_PRODUCER` de `web-measures`), en attendant la boîte de filtres. `None` désactive tout filtrage.
@@ -176,7 +180,10 @@ struct Visura {
     fermer_hors_plein_ecran: bool,
     /// Commandes de la photo dépliées (sinon, seule la boussole) : préférence gardée d'une séance à l'autre.
     commandes_depliees: bool,
-    /// Boîte d'informations sous la carte.
+    /// Place de la carte et de la photo : préférence gardée d'une séance à l'autre.
+    disposition: Disposition,
+    fenetre_carte: FenetreCarte,
+    /// Boîte d'informations, en bas de la colonne.
     boite: Boite,
     /// Luminosité et contraste de la photo : préférences gardées d'une séance à l'autre.
     reglage: ReglageImage,
@@ -275,6 +282,19 @@ impl Visura {
             mouvement: Mouvement::default(),
             plein_ecran: false,
             fermer_hors_plein_ecran: false,
+            disposition: creation
+                .storage
+                .and_then(|s| s.get_string(CLE_DISPOSITION))
+                .map_or(Disposition::default(), |chaine| {
+                    Disposition::depuis_chaine(&chaine)
+                }),
+            fenetre_carte: FenetreCarte::new(
+                creation
+                    .storage
+                    .and_then(|s| s.get_string(CLE_FORMAT))
+                    .and_then(|texte| Format::lire(&texte))
+                    .unwrap_or_default(),
+            ),
             boite: Boite::new(
                 creation
                     .storage
@@ -928,10 +948,11 @@ impl Visura {
     }
 
     /// Échap abandonne le tracé de la mesure de la carte, ou éteint l'outil s'il n'y a pas de tracé. La touche est
-    /// consommée : elle ne quitte alors pas le plein écran ni ne ferme un panneau. Pas en plein écran (la carte est
-    /// masquée) ni pendant une saisie de texte.
+    /// consommée : elle ne quitte alors pas le plein écran ni ne ferme un panneau. Ni quand le plein écran masque la carte,
+    /// ni pendant une saisie de texte. `contexte` : celui de la fenêtre dont on lit les touches.
     fn abandonner_la_mesure_de_la_carte_si_echap(&mut self, contexte: &Context) {
-        if self.plein_ecran
+        let carte_masquee = self.plein_ecran && self.disposition != Disposition::Detachee;
+        if carte_masquee
             || self.outils_carte.outil().is_none()
             || contexte.text_edit_focused()
             || !contexte.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
@@ -1013,98 +1034,12 @@ impl Visura {
         }
     }
 
-    /// Marqueur de la photo affichée sur la carte, avec le cône de la vue ; aucun en mode « Véhicule masqué ».
-    fn marqueur(&self) -> Option<Marqueur> {
-        if self.vue_dessus.masque_le_vehicule() {
-            return None;
-        }
-        let photo = self.photo.as_ref()?;
-        Some(Marqueur {
-            position: photo.fiche.position,
-            cap: photo.cap_regarde(),
-            champ_horizontal: photo.champ_horizontal(),
-        })
+    /// La carte est en grand et la photo dans la colonne ; jamais en plein écran, réservé à la photo.
+    fn vues_echangees(&self) -> bool {
+        !self.plein_ecran && self.disposition == Disposition::Echangee
     }
 
-    /// Barre d'outils en haut à gauche de la carte : fonds, menu et état.
-    fn barre_flottante(&mut self, ui: &Ui, zone_carte: eframe::egui::Rect) -> eframe::egui::Rect {
-        let marge = requeteur::MARGE_CARTE;
-        let cadre = Frame::window(ui.style());
-        let largeur_contenu =
-            (zone_carte.width() - 2.0 * marge - cadre.total_margin().sum().x).max(0.0);
-        Area::new(Id::unique("barre_flottante"))
-            .order(Order::Middle)
-            .fixed_pos(zone_carte.min + Vec2::splat(marge))
-            .show(ui.ctx(), |ui| {
-                cadre.show(ui, |ui| {
-                    ui.set_max_width(largeur_contenu);
-                    ui.horizontal_wrapped(|ui| {
-                        selecteur_fond::afficher(ui, &mut self.fond);
-                        self.menu(ui);
-                        if let Some(outil) =
-                            barre_outils_carte::afficher(ui, self.outils_carte.outil())
-                        {
-                            self.outils_carte.basculer(outil);
-                        }
-                        self.etat(ui);
-                    });
-                });
-            })
-            .response
-            .rect
-    }
-
-    /// Menu « hamburger » : thème, vidage du cache et fenêtre « À propos ».
-    fn menu(&mut self, ui: &mut Ui) {
-        use eframe::egui::containers::menu::MenuButton;
-        // Bouton sans texte : les trois barres sont dessinées par-dessus.
-        let bouton = Button::new("").min_size(eframe::egui::vec2(34.0, 0.0));
-        let (reponse, _) = MenuButton::from_button(bouton).ui(ui, |ui| {
-            theme::choix_jour_nuit(ui);
-            ui.separator();
-            let libre = self.vidage_cache.is_none();
-            if ui
-                .add_enabled(libre, Button::new("Vider le cache"))
-                .on_hover_text("Supprimer les tuiles et données IGN mises en cache")
-                .clicked()
-            {
-                self.lancer_vidage_cache(ui.ctx());
-                ui.close();
-            }
-            if ui.button("À propos").clicked() {
-                self.a_propos = true;
-                ui.close();
-            }
-        });
-        theme::icone_menu(ui, reponse.rect);
-        reponse.on_hover_text("Menu");
-    }
-
-    /// Consigne, recherche en cours, vidage du cache et avertissement du cache.
-    fn etat(&self, ui: &mut Ui) {
-        if self.recherche.is_some() || self.ouverture.is_some() {
-            theme::statut(ui, "Recherche de la photo…");
-        } else if self.vidage_cache.is_some() {
-            theme::statut(ui, "Vidage du cache…");
-        } else if let Some((texte, _)) = &self.message_cache {
-            theme::statut(ui, texte);
-        } else if self.photo.is_none() {
-            theme::statut(ui, "Cliquez sur une ligne orange");
-        }
-        if self.carte.filaire_en_panne() {
-            ui.colored_label(theme::COULEUR_VIGILANCE, "⚠ Panoramax ne répond pas")
-                .on_hover_text(
-                    "Les lignes orange peuvent être incomplètes et les photos ne pas s'ouvrir. \
-                     Nouvel essai automatique toutes les dix secondes.",
-                );
-        }
-        if let Some(avertissement) = &self.carte.avertissement_cache {
-            ui.colored_label(theme::COULEUR_VIGILANCE, "⚠ Cache disque inactif")
-                .on_hover_text(avertissement);
-        }
-    }
-
-    /// Boîte d'informations, en bas de la colonne de la carte, qui garde le reste ; retourne la photo à ouvrir si
+    /// Boîte d'informations, en bas de la colonne, dont la carte ou la photo garde le reste ; retourne la photo à ouvrir si
     /// l'utilisateur a cliqué sur une mesure. En plein écran, la colonne est masquée, donc la boîte aussi.
     fn boite_d_informations(&mut self, ui: &mut Ui) -> Option<String> {
         let hauteur_colonne = ui.available_height();
@@ -1117,33 +1052,73 @@ impl Visura {
                 .resizable(true)
                 .default_size(hauteur_colonne * PART_BOITE)
                 .min_size(HAUTEUR_MIN_BOITE)
-                .max_size((hauteur_colonne - HAUTEUR_MIN_CARTE).max(HAUTEUR_MIN_BOITE))
+                .max_size((hauteur_colonne - HAUTEUR_MIN_VUE).max(HAUTEUR_MIN_BOITE))
         };
-        let lieu = self
-            .photo
-            .as_ref()
-            .and_then(|photo| self.lieux.etiquette(&photo.fiche.id));
         panneau
             .frame(Frame::side_top_panel(ui.style()))
+            .show(ui, |ui| self.contenu_de_la_boite(ui))
+            .inner
+    }
+
+    /// Colonne quand la carte est détachée : de quoi la ramener, puis la boîte sur toute la hauteur.
+    fn colonne_sans_carte(&mut self, ui: &mut Ui) -> Option<String> {
+        Frame::side_top_panel(ui.style())
             .show(ui, |ui| {
-                self.boite.afficher(
-                    ui,
-                    &mut self.hauteur.mesures,
-                    &mut self.hauteur.preparations,
-                    self.photo.as_ref(),
-                    lieu,
-                    (
-                        &mut self.vue_dessus,
-                        self.limite_texture,
-                        &mut self.export_dessus,
-                    ),
-                )
+                ui.horizontal(|ui| {
+                    theme::note(ui, "Carte dans sa propre fenêtre");
+                    if ui.button("Remettre la carte ici").clicked() {
+                        self.disposition = Disposition::Normale;
+                        ui.ctx().request_repaint();
+                    }
+                });
+                ui.separator();
+                self.contenu_de_la_boite(ui)
             })
             .inner
     }
 
-    /// Panneau de gauche : message éventuel, puis photo ou consigne.
-    fn panneau_photo(&mut self, ui: &mut Ui) -> Option<ActionVisionneuse> {
+    fn contenu_de_la_boite(&mut self, ui: &mut Ui) -> Option<String> {
+        let lieu = self
+            .photo
+            .as_ref()
+            .and_then(|photo| self.lieux.etiquette(&photo.fiche.id));
+        self.boite.afficher(
+            ui,
+            &mut self.hauteur.mesures,
+            &mut self.hauteur.preparations,
+            self.photo.as_ref(),
+            lieu,
+            (
+                &mut self.vue_dessus,
+                self.limite_texture,
+                &mut self.export_dessus,
+            ),
+        )
+    }
+
+    fn interrupteurs(&self) -> Interrupteurs {
+        Interrupteurs {
+            plein_ecran: self.plein_ecran,
+            suivre_le_cap: self.suivre_le_cap,
+            commandes_depliees: self.commandes_depliees,
+            vue_du_dessus: self.vue_dessus.allumee,
+            sens: self.sens,
+            lecteur: self.lecteur,
+            reduite: self.vues_echangees(),
+            rotation_de_la_carte: 0.0,
+        }
+    }
+
+    /// Panneau de la photo, en grand ou dans la colonne : message éventuel, puis photo ou consigne.
+    fn panneau_photo(
+        &mut self,
+        ui: &mut Ui,
+        rotation_de_la_carte: f64,
+    ) -> Option<ActionVisionneuse> {
+        let interrupteurs = Interrupteurs {
+            rotation_de_la_carte,
+            ..self.interrupteurs()
+        };
         if let Some(message) = &self.message {
             theme::alerte(ui, theme::COULEUR_DANGER, message);
         }
@@ -1161,20 +1136,15 @@ impl Visura {
                 &mut self.hauteur,
                 &mut self.mouvement,
                 Dosage::default(),
-                Interrupteurs {
-                    plein_ecran: self.plein_ecran,
-                    suivre_le_cap: self.suivre_le_cap,
-                    commandes_depliees: self.commandes_depliees,
-                    vue_du_dessus: self.vue_dessus.allumee,
-                    sens: self.sens,
-                    lecteur: self.lecteur,
-                },
+                interrupteurs,
             ),
             None => {
-                ui.horizontal(|ui| {
-                    visionneuse::bouton_hauteur(ui, false, &mut self.hauteur);
-                    visionneuse::bouton_largeur(ui, false, &mut self.hauteur);
-                });
+                if !interrupteurs.reduite {
+                    ui.horizontal(|ui| {
+                        visionneuse::bouton_hauteur(ui, false, &mut self.hauteur);
+                        visionneuse::bouton_largeur(ui, false, &mut self.hauteur);
+                    });
+                }
                 ui.centered_and_justified(|ui| {
                     ui.add(
                         Label::new(RichText::new("Cliquez sur une ligne orange de la carte pour afficher une photo Panoramax.").color(Color32::GRAY))
@@ -1231,6 +1201,8 @@ impl eframe::App for Visura {
             CLE_SUIVRE_LE_CAP,
             if self.suivre_le_cap { "1" } else { "0" }.to_owned(),
         );
+        stockage.set_string(CLE_DISPOSITION, self.disposition.en_chaine().to_owned());
+        stockage.set_string(CLE_FORMAT, self.fenetre_carte.format.texte());
         stockage.set_string(CLE_ONGLET, self.boite.onglet.en_chaine().to_owned());
         stockage.set_string(
             CLE_BOITE_REPLIEE,
@@ -1271,91 +1243,52 @@ impl eframe::App for Visura {
         );
         // La liste des mesures, si elle est affichée, dit quelle mesure de la carte est survolée.
         self.hauteur.mesures.survoler_carte(None);
-        let largeur_carte = (ui.available_width() * PART_CARTE).max(LARGEUR_MIN_CARTE);
-        let mut action_carte = None;
-        let marqueur = self.marqueur();
-        let mut mesure_carte = None;
-        let mut a_ouvrir = None;
-        let dessins = self
-            .hauteur
-            .mesures
-            .dessins_carte(self.hauteur.preparations.calage());
-        // En plein écran, la carte n'est pas dessinée ; elle retrouve sa largeur en sortant.
+        // En plein écran, la photo est seule ; la colonne retrouve sa largeur en sortant.
+        // Choix figé pour l'image : un clic sur un bouton de disposition ne compte qu'à la suivante.
+        let echangees = self.vues_echangees();
+        let detachee = self.disposition == Disposition::Detachee;
+        let largeur_colonne = (ui.available_width() * PART_COLONNE).max(LARGEUR_MIN_COLONNE);
+        let (mut a_ouvrir, mut action_photo, mut carte) = (None, None, None);
         if !self.plein_ecran {
             Panel::right("colonne")
                 .resizable(true)
-                .default_size(largeur_carte)
-                .min_size(LARGEUR_MIN_CARTE)
+                .default_size(largeur_colonne)
+                .min_size(LARGEUR_MIN_COLONNE)
                 .frame(Frame::NONE)
                 .show(ui, |ui| {
+                    if detachee {
+                        a_ouvrir = self.colonne_sans_carte(ui);
+                        return;
+                    }
                     a_ouvrir = self.boite_d_informations(ui);
-                    let depart = Instant::now();
-                    action_carte = self.carte.afficher(
-                        ui,
-                        self.fond,
-                        &self.territoire,
-                        Surimpressions {
-                            marqueur,
-                            dessins: &dessins,
-                            vue_du_dessus: self.vue_dessus.sur_la_carte(),
-                            mesurage: Mesurage {
-                                outil: self.outils_carte.outil(),
-                                trace: self.outils_carte.trace(),
-                                mesures: self.hauteur.mesures.cartes(),
-                                en_evidence: self.hauteur.mesures.survol_carte(),
-                                largeurs: self.hauteur.mesures.largeurs(),
-                                droite: self.hauteur.mesures.droite_de_la_carte(),
-                            },
-                        },
-                    );
-                    if self.chrono.is_some() {
-                        mesure_carte = Some((
-                            depart.elapsed().as_secs_f32(),
-                            self.carte.couches_fixes_reutilisees(),
-                        ));
+                    if echangees {
+                        let cadre = Frame::central_panel(ui.style());
+                        action_photo = cadre.show(ui, |ui| self.panneau_photo(ui, 0.0)).inner;
+                    } else {
+                        carte = Some(self.afficher_la_carte(ui));
                     }
                 });
         }
-
-        let mut action_photo = None;
-        CentralPanel::default().show(ui, |ui| {
-            action_photo = self.panneau_photo(ui);
-        });
-
-        let actions_requeteur = if self.plein_ecran {
-            Vec::new()
+        // Après la boîte, qui dit quelle mesure mettre en évidence sur la carte, et avant la photo, que ses touches tournent.
+        let mut clavier = ClavierDeLaCarte::default();
+        if detachee {
+            let (affichee, touches) = self.afficher_la_fenetre_de_la_carte(&contexte);
+            carte = Some(affichee);
+            clavier = touches;
         } else {
-            let zone_carte = self
-                .carte
-                .derniere_zone()
-                .unwrap_or_else(|| contexte.content_rect());
-            let barre = self.barre_flottante(ui, zone_carte);
-            self.requeteur.afficher(&contexte, zone_carte, barre)
-        };
+            self.fenetre_carte.fermer();
+        }
+        if echangees {
+            CentralPanel::default()
+                .frame(Frame::NONE)
+                .show(ui, |ui| carte = Some(self.afficher_la_carte(ui)));
+        } else {
+            CentralPanel::default().show(ui, |ui| {
+                action_photo = self.panneau_photo(ui, clavier.rotation);
+            });
+        }
         if let Some(point) = self.requeteur.prendre_point_pr() {
             self.chercher_photo_au_point(&contexte, point);
-        }
-        for action in actions_requeteur {
-            match action {
-                ActionRequeteur::Centrer {
-                    position,
-                    zoom,
-                    marquer,
-                    effacer_contour,
-                } => {
-                    self.carte.centrer_sur(position, zoom);
-                    let point = marquer.then_some(position);
-                    if effacer_contour {
-                        self.carte.definir_repere_recherche(point, None);
-                    } else {
-                        self.carte.definir_point_recherche(point);
-                    }
-                }
-                ActionRequeteur::ContourCommune(anneaux) => {
-                    self.carte.definir_repere_recherche(None, Some(anneaux));
-                }
-                ActionRequeteur::EffacerRepere => self.carte.definir_repere_recherche(None, None),
-            }
         }
 
         if let Some(id) = a_ouvrir {
@@ -1364,7 +1297,7 @@ impl eframe::App for Visura {
         if self.export_dessus.prendre_la_demande() {
             self.lancer_l_export_du_dessus(&contexte, cadre);
         }
-        match action_carte {
+        match carte.as_ref().and_then(|carte| carte.action) {
             Some(ActionCarte::Cliquer { position, rayon_m }) => {
                 self.chercher_photo(&contexte, position, rayon_m);
             }
@@ -1374,7 +1307,7 @@ impl eframe::App for Visura {
             }
             None => {}
         }
-        match action_photo {
+        match action_photo.or(clavier.action) {
             Some(ActionVisionneuse::Aller(id)) => self.aller_a(&contexte, &id),
             Some(ActionVisionneuse::Lecteur(commande)) => self.commander_lecteur(commande),
             Some(ActionVisionneuse::PleinEcran) => {
@@ -1402,8 +1335,8 @@ impl eframe::App for Visura {
         accueil::afficher(&contexte, &mut self.accueil_ouvert);
         if let Some(chrono) = &mut self.chrono {
             chrono.terminer(&FinImage {
-                carte_s: mesure_carte.map(|(duree, _)| duree),
-                cache_carte: mesure_carte.map(|(_, reutilisees)| reutilisees),
+                carte_s: carte.as_ref().map(|carte| carte.duree_s),
+                cache_carte: carte.map(|_| self.carte.couches_fixes_reutilisees()),
                 photo: self.photo.as_ref().map_or(0, PhotoOuverte::generation),
                 animation: self.mouvement.en_cours(),
                 sd_affichee: self
@@ -1439,6 +1372,12 @@ fn afficher_chrono(contexte: &Context, texte: &str) {
         });
 }
 
+/// Icône des fenêtres de Visura.
+fn icone() -> eframe::egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icone-256.png"))
+        .expect("l'icône intégrée au programme est un PNG valide")
+}
+
 /// Options de la fenêtre. Sous Windows, DX12 puis GL : le rendu Vulkan de certains pilotes est instable.
 fn options_fenetre() -> eframe::NativeOptions {
     #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
@@ -1455,13 +1394,11 @@ fn options_fenetre() -> eframe::NativeOptions {
             );
         wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
     }
-    let icone = eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icone-256.png"))
-        .expect("l'icône intégrée au programme est un PNG valide");
     eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Visura")
             .with_app_id("visura")
-            .with_icon(icone)
+            .with_icon(icone())
             .with_maximized(true),
         wgpu_options,
         ..Default::default()

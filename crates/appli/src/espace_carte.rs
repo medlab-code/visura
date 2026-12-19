@@ -1,0 +1,224 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Espace de la carte : la carte, sa barre d'outils et le requêteur, dessinés ensemble là où la disposition les place.
+
+use std::time::Instant;
+
+use eframe::egui::{Area, Button, Frame, Id, Order, Rect, Ui, Vec2};
+use interface::requeteur::{self, ActionRequeteur};
+use interface::theme;
+
+use crate::Visura;
+use crate::barre_outils_carte;
+use crate::barre_photo::{self, Demande};
+use crate::carte::{ActionCarte, Marqueur, Surimpressions};
+use crate::dessin_mesures_carte::Mesurage;
+use crate::disposition::{self, Disposition};
+use crate::selecteur_fond;
+use crate::vue_dessus;
+
+/// Ce que rend l'espace de la carte à chaque image.
+pub struct CarteAffichee {
+    pub action: Option<ActionCarte>,
+    /// Durée du dessin de la carte seule, en secondes (pour le chronomètre).
+    pub duree_s: f32,
+}
+
+impl Visura {
+    /// Dessine la carte dans toute la place de `ui`, puis sa barre d'outils et le requêteur par-dessus.
+    pub fn afficher_la_carte(&mut self, ui: &mut Ui) -> CarteAffichee {
+        let dessins = self
+            .hauteur
+            .mesures
+            .dessins_carte(self.hauteur.preparations.calage());
+        let marqueur = self.marqueur();
+        let depart = Instant::now();
+        let action = self.carte.afficher(
+            ui,
+            self.fond,
+            &self.territoire,
+            Surimpressions {
+                marqueur,
+                dessins: &dessins,
+                vue_du_dessus: self.vue_dessus.sur_la_carte(),
+                mesurage: Mesurage {
+                    outil: self.outils_carte.outil(),
+                    trace: self.outils_carte.trace(),
+                    mesures: self.hauteur.mesures.cartes(),
+                    en_evidence: self.hauteur.mesures.survol_carte(),
+                    largeurs: self.hauteur.mesures.largeurs(),
+                    droite: self.hauteur.mesures.droite_de_la_carte(),
+                },
+            },
+        );
+        let duree_s = depart.elapsed().as_secs_f32();
+        let zone = self
+            .carte
+            .derniere_zone()
+            .unwrap_or_else(|| ui.ctx().content_rect());
+        let barre = self.barre_flottante(ui, zone);
+        for action in self.requeteur.afficher(ui.ctx(), zone, barre) {
+            self.suivre_le_requeteur(action);
+        }
+        CarteAffichee { action, duree_s }
+    }
+
+    fn suivre_le_requeteur(&mut self, action: ActionRequeteur) {
+        match action {
+            ActionRequeteur::Centrer {
+                position,
+                zoom,
+                marquer,
+                effacer_contour,
+            } => {
+                self.carte.centrer_sur(position, zoom);
+                let point = marquer.then_some(position);
+                if effacer_contour {
+                    self.carte.definir_repere_recherche(point, None);
+                } else {
+                    self.carte.definir_point_recherche(point);
+                }
+            }
+            ActionRequeteur::ContourCommune(anneaux) => {
+                self.carte.definir_repere_recherche(None, Some(anneaux));
+            }
+            ActionRequeteur::EffacerRepere => self.carte.definir_repere_recherche(None, None),
+        }
+    }
+
+    /// Marqueur de la photo affichée sur la carte, avec le cône de la vue ; aucun en mode « Véhicule masqué ».
+    fn marqueur(&self) -> Option<Marqueur> {
+        if self.vue_dessus.masque_le_vehicule() {
+            return None;
+        }
+        let photo = self.photo.as_ref()?;
+        Some(Marqueur {
+            position: photo.fiche.position,
+            cap: photo.cap_regarde(),
+            champ_horizontal: photo.champ_horizontal(),
+        })
+    }
+
+    /// Barre d'outils en haut à gauche de la carte : fonds, menu et état.
+    fn barre_flottante(&mut self, ui: &Ui, zone_carte: Rect) -> Rect {
+        let marge = requeteur::MARGE_CARTE;
+        let cadre = Frame::window(ui.style());
+        let largeur_contenu =
+            (zone_carte.width() - 2.0 * marge - cadre.total_margin().sum().x).max(0.0);
+        Area::new(Id::unique("barre_flottante"))
+            .order(Order::Middle)
+            .fixed_pos(zone_carte.min + Vec2::splat(marge))
+            .show(ui.ctx(), |ui| {
+                cadre.show(ui, |ui| {
+                    ui.set_max_width(largeur_contenu);
+                    ui.horizontal_wrapped(|ui| {
+                        selecteur_fond::afficher(ui, &mut self.fond);
+                        self.menu(ui);
+                        if disposition::bouton_echange(ui, self.disposition) {
+                            self.disposition = self.disposition.echangee();
+                            ui.ctx().request_repaint();
+                        }
+                        if disposition::bouton_detacher(ui, self.disposition) {
+                            self.disposition = self.disposition.detachee();
+                            // Seule dans la colonne, la boîte s'ouvre.
+                            self.boite.repliee &= self.disposition != Disposition::Detachee;
+                            ui.ctx().request_repaint();
+                        }
+                        if let Some(outil) =
+                            barre_outils_carte::afficher(ui, self.outils_carte.outil())
+                        {
+                            self.outils_carte.basculer(outil);
+                        }
+                        if self.disposition != Disposition::Normale {
+                            self.outils_repris_de_la_photo(ui);
+                        }
+                        self.etat(ui);
+                    });
+                });
+            })
+            .response
+            .rect
+    }
+
+    /// Menu « hamburger » : thème, vidage du cache et fenêtre « À propos ».
+    fn menu(&mut self, ui: &mut Ui) {
+        use eframe::egui::containers::menu::MenuButton;
+        // Bouton sans texte : les trois barres sont dessinées par-dessus.
+        let bouton = Button::new("").min_size(eframe::egui::vec2(34.0, 0.0));
+        let (reponse, _) = MenuButton::from_button(bouton).ui(ui, |ui| {
+            theme::choix_jour_nuit(ui);
+            ui.separator();
+            let libre = self.vidage_cache.is_none();
+            if ui
+                .add_enabled(libre, Button::new("Vider le cache"))
+                .on_hover_text("Supprimer les tuiles et données IGN mises en cache")
+                .clicked()
+            {
+                self.lancer_vidage_cache(ui.ctx());
+                ui.close();
+            }
+            if ui.button("À propos").clicked() {
+                self.a_propos = true;
+                ui.close();
+            }
+        });
+        theme::icone_menu(ui, reponse.rect);
+        reponse.on_hover_text("Menu");
+    }
+
+    /// Consigne, recherche en cours, vidage du cache et avertissement du cache.
+    fn etat(&self, ui: &mut Ui) {
+        if self.recherche.is_some() || self.ouverture.is_some() {
+            theme::statut(ui, "Recherche de la photo…");
+        } else if self.vidage_cache.is_some() {
+            theme::statut(ui, "Vidage du cache…");
+        } else if let Some((texte, _)) = &self.message_cache {
+            theme::statut(ui, texte);
+        } else if self.photo.is_none() {
+            theme::statut(ui, "Cliquez sur une ligne orange");
+        }
+        if self.carte.filaire_en_panne() {
+            ui.colored_label(theme::COULEUR_VIGILANCE, "⚠ Panoramax ne répond pas")
+                .on_hover_text(
+                    "Les lignes orange peuvent être incomplètes et les photos ne pas s'ouvrir. \
+                     Nouvel essai automatique toutes les dix secondes.",
+                );
+        }
+        if let Some(avertissement) = &self.carte.avertissement_cache {
+            ui.colored_label(theme::COULEUR_VIGILANCE, "⚠ Cache disque inactif")
+                .on_hover_text(avertissement);
+        }
+    }
+
+    /// Vue du dessus, annuler, refaire et tout effacer : repris sur la carte en grand (la petite photo n'a pas sa barre)
+    /// et sur la carte détachée (la barre de la photo est sur l'autre écran).
+    fn outils_repris_de_la_photo(&mut self, ui: &mut Ui) {
+        let mesures = &mut self.hauteur.mesures;
+        let etat = barre_photo::Etat {
+            peut_annuler: mesures.peut_annuler(),
+            peut_refaire: mesures.peut_refaire(),
+            peut_tout_effacer: mesures.peut_tout_effacer(),
+            // Allumée, la vue peut toujours être éteinte, même sur une photo qui ne s'y prête pas.
+            dessus_possible: self.vue_dessus.allumee
+                || self.photo.as_ref().is_some_and(vue_dessus::possible),
+            dessus_allume: self.vue_dessus.allumee,
+            ..barre_photo::Etat::default()
+        };
+        match barre_photo::afficher_en_ligne(ui, &etat, &OUTILS_REPRIS) {
+            Some(Demande::VueDuDessus) => self.basculer_la_vue_du_dessus(),
+            Some(Demande::Annuler) => mesures.annuler(),
+            Some(Demande::Refaire) => mesures.refaire(),
+            Some(Demande::ToutEffacer) => mesures.tout_effacer(),
+            _ => {}
+        }
+    }
+}
+
+/// Boutons de la barre de la photo que la carte en grand ou détachée reprend.
+const OUTILS_REPRIS: [Demande; 4] = [
+    Demande::VueDuDessus,
+    Demande::Annuler,
+    Demande::Refaire,
+    Demande::ToutEffacer,
+];

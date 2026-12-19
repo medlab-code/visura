@@ -3,7 +3,7 @@
 
 # Feuille de route
 
-Date : 18/12/2026. Statut de chaque étape : fait, en cours ou à faire.
+Date : 19/12/2026. Statut de chaque étape : fait, en cours ou à faire.
 
 ## Objet
 
@@ -24,7 +24,7 @@ Cibles : Linux et Windows.
 - **Site `web-measures`** : gelé (corrections graves seulement) et laissé en ligne. Il sert hors Côte-d'Or, et son code
   Python est la référence des calculs pendant le portage.
 - **Abandonné** : le fond OpenFreeMap. Les fonds de carte sont ceux de l'IGN.
-- **Reporté** : carte détachée, calage manuel sur l'orthophoto, import GeoPackage (SQLite est en C : compilation sous
+- **Reporté** : calage manuel sur l'orthophoto, import GeoPackage (SQLite est en C : compilation sous
   Windows à vérifier avant).
 
 ## Architecture
@@ -82,8 +82,32 @@ Priorités fixées par l'auteur (17/12/2026) ; elles passent avant l'ordre des �
    des mesures et des réglettes (D2b) ; lot D3 : calcul du véhicule masqué (D3a) puis chargement, rendu et case (D3b), puis teinte des voisines (D3c) ; lot D4 : recalage
    des photos (D4a, D4b) ; lot D5 : export GeoTIFF (`docs/VUE-DU-DESSUS.md`) ; aux finitions : déformation légère (D4c) et teintes ;
 4. mesure en largeur (`docs/LARGEUR.md`). Fait (19/12/2026) : étude de précision, lots L1 (calcul) et L2 (outil) ; L3 (seconde photo) selon les essais ;
-5. import et export SIG ;
+5. import et export SIG (reporté par l'auteur le 19/12/2026 : pas ce jour-là) ;
 6. le reste.
+
+Fait aussi (19/12/2026) : fond « Orthophoto + » par défaut, liste des fonds ouverte au survol. Ses couches sont dans la
+crate commune `interface` (`ortho_plus`), utilisée par Trajecta.
+
+Fait aussi (19/12/2026) : carte et photo échangées d'un clic (`disposition`), carte détachée dans sa propre fenêtre
+(`fenetre_carte`), disposition et taille de la fenêtre retenues. Essayé par l'auteur sous Linux, sur un seul écran.
+
+**À rappeler à l'auteur** : essayer la carte détachée sur un poste à plusieurs écrans. Vérifier surtout que la photo reste
+fluide quand la fenêtre de la carte est recouverte ou réduite, et l'inverse : les deux fenêtres se dessinent dans la même
+image, l'une pourrait donc ralentir l'autre.
+
+### À faire avant ou après le SIG (noté le 19/12/2026)
+
+Dans l'ordre conseillé ; l'auteur n'a pas encore choisi :
+
+1. **Vérifier la mesure en largeur** : mesurer deux ou trois largeurs connues, une d'environ 5 m et une de 8 à 10 m.
+   Aucune n'a encore été comparée à une valeur réelle. L'écart dira si la seconde photo (lot L3) est utile.
+2. **Finitions de la vue du dessus** : petits défauts de raccord sur le marquage au sol (déformation légère, lot D4c) et
+   écarts de teinte entre photos (piste à l'étape 7). Calcul délicat : passer en effort high avant de commencer.
+3. **Ménage des caches du poste de l'auteur** : environ 53 Go dans `~/.cache/web-measures/ajustement-fenetre` et 1,6 Go
+   dans `~/.cache/trajecta-rendus`. Rien ne presse (225 Go libres). Regarder leur contenu avec l'auteur avant toute
+   suppression.
+
+Non mesuré : la fluidité de la carte en ville à fort zoom avec « Orthophoto + ».
 
 ### 0. Socle — fait (17/12/2026)
 
@@ -199,7 +223,7 @@ Découpage du calage et de la précision (17/12/2026) :
 
 Dossier de travail, reprise des fichiers du site, exports GeoJSON et CSV, capture HD.
 
-### 4. Vue du dessus — faite (19/12/2026), sauf finitions et largeur
+### 4. Vue du dessus et largeur — faites (19/12/2026), sauf finitions et contrôle des largeurs
 
 Shader, raccords, masquage du véhicule, longueurs, surfaces et largeur.
 

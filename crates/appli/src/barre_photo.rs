@@ -35,6 +35,8 @@ const BOUTONS_DROITE: [Demande; 4] = [
 const ECART_MESSAGE: f32 = 12.0;
 /// Largeur du message sous laquelle on ne l'affiche pas (valeur de départ, à ajuster à l'essai).
 const LARGEUR_MESSAGE_MIN: f32 = 120.0;
+/// Fond de la pastille de la carte : celui de ses outils de mesure (`barre_outils_carte`).
+const FOND_EN_LIGNE: Color32 = Color32::from_rgb(52, 53, 57);
 const BLEU_ACTIF: Color32 = Color32::from_rgba_premultiplied(34, 76, 144, 150);
 
 /// Ce que l'utilisateur demande par la barre.
@@ -57,6 +59,7 @@ pub enum Demande {
 }
 
 /// Ce que la barre a besoin de savoir.
+#[derive(Default)]
 pub struct Etat<'a> {
     /// La mesure de hauteur est possible (photo à 360° munie de son cap).
     pub hauteur_possible: bool,
@@ -303,32 +306,65 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Demande> {
     separateur(&peintre, &disposition);
     let mut demande = None;
     for (quoi, rect) in disposition.boutons {
-        let aide = etat.aide(quoi);
-        let actif = aide.is_ok();
-        let reponse = ui
-            .interact(
-                rect,
-                Id::unique(("barre_photo", quoi)),
-                Sense::click_and_drag(),
-            )
-            .on_hover_text(aide.unwrap_or_else(|raison| raison));
-        let allume = match quoi {
-            Demande::Hauteur => etat.hauteur_active && etat.hauteur_possible,
-            Demande::Largeur => etat.largeur_active && etat.largeur_possible,
-            Demande::VueDuDessus => etat.dessus_allume && etat.dessus_possible,
-            Demande::Image => etat.image_modifiee,
-            _ => false,
-        };
-        if allume {
-            peintre.rect_filled(rect, 6.0, BLEU_ACTIF);
+        if bouton(
+            ui,
+            &peintre,
+            Id::unique(("barre_photo", quoi)),
+            quoi,
+            rect,
+            etat,
+        ) {
+            demande = Some(quoi);
         }
-        if reponse.hovered() && actif {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            peintre.rect_filled(rect, 6.0, Color32::from_white_alpha(45));
-        }
-        let couleur = Color32::from_white_alpha(if actif { 235 } else { 80 });
-        dessiner_icone(&peintre, quoi, rect, couleur, etat);
-        if reponse.clicked() && actif {
+    }
+    demande
+}
+
+/// Un bouton de la barre, dessiné et sensible dans `rect` ; vrai s'il peut agir et vient d'être cliqué.
+fn bouton(ui: &Ui, peintre: &Painter, id: Id, quoi: Demande, rect: Rect, etat: &Etat) -> bool {
+    let aide = etat.aide(quoi);
+    let actif = aide.is_ok();
+    let reponse = ui
+        .interact(rect, id, Sense::click_and_drag())
+        .on_hover_text(aide.unwrap_or_else(|raison| raison));
+    let allume = match quoi {
+        Demande::Hauteur => etat.hauteur_active && etat.hauteur_possible,
+        Demande::Largeur => etat.largeur_active && etat.largeur_possible,
+        Demande::VueDuDessus => etat.dessus_allume && etat.dessus_possible,
+        Demande::Image => etat.image_modifiee,
+        _ => false,
+    };
+    if allume {
+        peintre.rect_filled(rect, 6.0, BLEU_ACTIF);
+    }
+    if reponse.hovered() && actif {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        peintre.rect_filled(rect, 6.0, Color32::from_white_alpha(45));
+    }
+    let couleur = Color32::from_white_alpha(if actif { 235 } else { 80 });
+    dessiner_icone(peintre, quoi, rect, couleur, etat);
+    reponse.clicked() && actif
+}
+
+/// Quelques boutons de la barre, dans une pastille posée à la suite des éléments de `ui` ; retourne celui sur lequel
+/// l'utilisateur vient de cliquer.
+pub fn afficher_en_ligne(ui: &mut Ui, etat: &Etat, demandes: &[Demande]) -> Option<Demande> {
+    let taille = vec2(COTE * demandes.len() as f32, COTE);
+    let (fond, _) = ui.allocate_exact_size(taille, Sense::hover());
+    let peintre = ui.painter();
+    peintre.rect_filled(fond, RAYON_COINS, FOND_EN_LIGNE);
+    let mut demande = None;
+    for (rang, &quoi) in demandes.iter().enumerate() {
+        let coin = fond.min + vec2(rang as f32 * COTE, 0.0);
+        let rect = Rect::from_min_size(coin, Vec2::splat(COTE)).shrink(2.0);
+        if bouton(
+            ui,
+            peintre,
+            Id::unique(("barre_carte", quoi)),
+            quoi,
+            rect,
+            etat,
+        ) {
             demande = Some(quoi);
         }
     }
