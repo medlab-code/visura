@@ -54,6 +54,9 @@ const TOUR_MAX: f64 = 45.0;
 /// Pas (m) de l'échantillonnage qui cherche le point de la droite le plus proche d'une direction : choix de Visura
 /// (la droite fait 24 m, le minimum de l'angle y est unique à ce pas près).
 const PAS_DE_RECHERCHE: f64 = 0.25;
+/// Demi-longueur (m) sur laquelle se mesure l'angle d'un pixel de l'image HD : choix de Visura (le pixel fait quelques
+/// millimètres, la mesure est faite sur 10 cm).
+const PAS_DU_PIXEL: f64 = 0.05;
 /// Largeur (m) de l'intervalle au-dessous de laquelle l'affinage s'arrête : le dixième de millimètre, choix de Visura.
 const PRECISION_DE_RECHERCHE: f64 = 1e-4;
 /// Distance horizontale maximale (m) où un bord est relu au sol : choix de Visura (bout de la droite, 12 m, à la butée
@@ -158,6 +161,22 @@ impl Droite {
         }
     }
 
+    /// Rotation (degrés, ]−180, 180]) de la droite par rapport à la perpendiculaire à la route de cap `cap_de_la_route` :
+    /// positive dans le sens de [`Droite::tournee`].
+    pub fn rotation(&self, cap_de_la_route: f64) -> f64 {
+        ecart_d_angle(cap_de_la_route - self.cap)
+    }
+
+    /// Droite tournée autour de son point à `decalage` m pour que sa rotation par rapport à la route de cap
+    /// `cap_de_la_route` soit `voulue` degrés, bornée à ±[`ROTATION_MAX`] : [`Droite::tournee`] ne borne que l'angle d'un
+    /// appel, pas le cumul des rotations.
+    pub fn tournee_a(&self, voulue: f64, cap_de_la_route: f64, decalage: f64) -> Self {
+        let voulue = voulue.clamp(-ROTATION_MAX, ROTATION_MAX);
+        // Le chemin à parcourir peut atteindre 2 × ROTATION_MAX : deux appels, de moins de ROTATION_MAX chacun.
+        let moitie = (voulue - self.rotation(cap_de_la_route)) / 2.0;
+        self.tournee(moitie, decalage).tournee(moitie, decalage)
+    }
+
     /// Droite avancée de `x` m le long de son cap (arrière si négatif), sans la tourner.
     pub fn avancee(&self, x: f64) -> Self {
         let (sin, cos) = self.cap.to_radians().sin_cos();
@@ -254,12 +273,9 @@ impl<'a> PhotoPosee<'a> {
         (bas + haut) / 2.0
     }
 
-    /// Décalage (m) sur la droite du bord de route vu dans la direction brute `brute` : le rayon est suivi jusqu'au sol, puis
-    /// ramené sur la droite le long de la route, à laquelle le bord est parallèle. Sert à relire un bord gardé par sa place
-    /// dans l'image quand la pose change : le point du sol n'est alors plus sur la droite, et le point le plus proche à
-    /// l'écran ([`PhotoPosee::decalage_de_la_direction`], lecture du site) ne serait plus sur le même bord. `None` si le
-    /// rayon ne rejoint pas le sol à [`PORTEE_AU_SOL`] ou si le bord tombe hors de la droite.
-    pub fn decalage_du_bord(&self, droite: &Droite, brute: Direction) -> Option<f64> {
+    /// Point du sol (m, est et nord depuis la caméra) où le rayon de direction brute `brute` le touche, à
+    /// [`PORTEE_AU_SOL`] au plus ; `None` si le rayon ne rejoint pas le sol.
+    fn point_au_sol(&self, brute: Direction) -> Option<PointLocal> {
         let (cap, elevation) = redresser(self.pose.verticale_vraie, brute.cap, brute.elevation);
         // Même condition que `vers_le_sol` : relief et niveau connus, sinon sol plat à l'altitude 0
         let (relief, niveau) = match (self.relief, self.pose.niveau_sol) {
@@ -269,10 +285,55 @@ impl<'a> PhotoPosee<'a> {
         let camera = [0.0, 0.0, niveau + self.pose.hauteur];
         let [est, nord, _] =
             Sol::nouveau(relief).croiser(camera, direction(cap, elevation), PORTEE_AU_SOL)?;
+        Some(PointLocal { est, nord })
+    }
+
+    /// Décalage (m) sur la droite du bord de route vu dans la direction brute `brute` : le rayon est suivi jusqu'au sol, puis
+    /// ramené sur la droite le long de la route, à laquelle le bord est parallèle. Sert à relire un bord gardé par sa place
+    /// dans l'image quand la pose change : le point du sol n'est alors plus sur la droite, et le point le plus proche à
+    /// l'écran ([`PhotoPosee::decalage_de_la_direction`], lecture du site) ne serait plus sur le même bord. `None` si le
+    /// rayon ne rejoint pas le sol à [`PORTEE_AU_SOL`] ou si le bord tombe hors de la droite.
+    pub fn decalage_du_bord(&self, droite: &Droite, brute: Direction) -> Option<f64> {
+        let sol = self.point_au_sol(brute)?;
         let centre = self.point_local(droite, 0.0);
         let (sin, cos) = droite.cap.to_radians().sin_cos();
-        let decalage = (est - centre.est) * cos - (nord - centre.nord) * sin;
+        let decalage = (sol.est - centre.est) * cos - (sol.nord - centre.nord) * sin;
         (decalage.abs() <= DEMI_LONGUEUR).then_some(decalage)
+    }
+
+    /// Distance (m) dont il faut avancer la droite le long de son cap (arrière si négatif) pour que son point à `decalage`
+    /// m soit sur le rayon de direction brute `brute` : le glissement de la droite en profondeur. `None` si le rayon ne
+    /// rejoint pas le sol à [`PORTEE_AU_SOL`].
+    pub fn avance_vers_la_direction(
+        &self,
+        droite: &Droite,
+        decalage: f64,
+        brute: Direction,
+    ) -> Option<f64> {
+        let sol = self.point_au_sol(brute)?;
+        let point = self.point_local(droite, decalage);
+        let (sin, cos) = droite.cap.to_radians().sin_cos();
+        Some((sol.est - point.est) * sin + (sol.nord - point.nord) * cos)
+    }
+
+    /// Longueur (m) qu'un pixel de l'image HD (`largeur_hd` pixels pour 360°) représente le long de la droite au décalage
+    /// `decalage` m : le pas d'un cran de molette sur une poignée. Mesurée sur [`PAS_DU_PIXEL`] m de part et d'autre du
+    /// décalage, ramené dans la droite.
+    pub fn metres_par_pixel_hd(&self, droite: &Droite, decalage: f64, largeur_hd: f64) -> f64 {
+        let (a, b) = (
+            (decalage - PAS_DU_PIXEL).max(-DEMI_LONGUEUR),
+            (decalage + PAS_DU_PIXEL).min(DEMI_LONGUEUR),
+        );
+        let vecteur = |x: f64| {
+            let brute = self.direction_du_decalage(droite, x);
+            direction(brute.cap, brute.elevation)
+        };
+        let (u, v) = (vecteur(a), vecteur(b));
+        let sinus = produit_vectoriel(u, v);
+        let angle = produit_scalaire(sinus, sinus)
+            .sqrt()
+            .atan2(produit_scalaire(u, v));
+        (b - a) / angle * std::f64::consts::TAU / largeur_hd
     }
 
     /// Incertitude affichée (m, deux écarts-types) de la largeur entre les décalages `a` et `b` de la droite, lus dans cette
@@ -820,5 +881,77 @@ mod tests {
         assert_eq!(bord(90.0, -7.3), None);
         // 1,93 m de côté sous 45°
         proche(bord(90.0, -45.0).unwrap(), HAUTEUR, 1e-5, "à droite");
+    }
+
+    #[test]
+    fn la_droite_est_avancee_pour_passer_sous_le_pointeur() {
+        let photo_pose = pose(30.0, 0.5, -1.0);
+        let relief = relief_en_pente(0.02, -0.03);
+        for relief in [None, Some(&relief)] {
+            let photo = PhotoPosee::nouvelle(&photo_pose, relief);
+            let droite = droite_devant(30.0, 6.0);
+            for avance in [-1.5, 0.0, 2.0] {
+                let pointee = photo.direction_du_decalage(&droite.avancee(avance), 2.0);
+                let trouvee = photo
+                    .avance_vers_la_direction(&droite, 2.0, pointee)
+                    .expect("au sol");
+                proche(trouvee, avance, 2e-3, &format!("avance de {avance} m"));
+            }
+        }
+        // Au-dessus de l'horizon : pas de sol
+        let photo = PhotoPosee::nouvelle(&photo_pose, None);
+        let ciel = Direction {
+            cap: 30.0,
+            elevation: 5.0,
+        };
+        assert_eq!(
+            photo.avance_vers_la_direction(&droite_devant(30.0, 6.0), 0.0, ciel),
+            None
+        );
+    }
+
+    #[test]
+    fn la_rotation_voulue_est_atteinte_et_son_cumul_est_borne() {
+        let droite = droite_devant(75.0, 5.0);
+        // Route de cap 75° : la droite perpendiculaire à elle n'est pas tournée.
+        proche(droite.rotation(75.0), 0.0, 1e-9, "départ");
+        let a = droite.tournee_a(20.0, 75.0, 0.0);
+        proche(a.rotation(75.0), 20.0, 1e-9, "20°");
+        // Un second appel ne cumule pas : il vise la rotation, pas un angle de plus.
+        let b = a.tournee_a(20.0, 75.0, 0.0);
+        proche(b.rotation(75.0), 20.0, 1e-9, "toujours 20°");
+        // Borne à ±45° d'un côté comme de l'autre, même en passant d'une borne à l'autre (90° de chemin).
+        let haute = a.tournee_a(300.0, 75.0, 0.0);
+        proche(haute.rotation(75.0), 45.0, 1e-9, "borne haute");
+        let basse = haute.tournee_a(-300.0, 75.0, 0.0);
+        proche(basse.rotation(75.0), -45.0, 1e-9, "borne basse");
+        let retour = basse.tournee_a(0.0, 75.0, 0.0);
+        proche(retour.rotation(75.0), 0.0, 1e-9, "retour");
+        // Le pivot garde son décalage.
+        let pivot = |d: &Droite| vers_local(d.point(2.0), position());
+        let tournee = droite.tournee_a(-30.0, 75.0, 2.0);
+        proche(pivot(&tournee).est, pivot(&droite).est, 1e-6, "pivot est");
+        proche(
+            pivot(&tournee).nord,
+            pivot(&droite).nord,
+            1e-6,
+            "pivot nord",
+        );
+    }
+
+    #[test]
+    fn un_pixel_hd_vaut_quelques_millimetres_le_long_de_la_droite() {
+        // Sol plat, caméra à H, droite à d : d(angle)/dx = hypot(d, H) / (x² + d² + H²) au décalage x.
+        let photo_pose = pose(40.0, 0.0, 0.0);
+        let photo = PhotoPosee::nouvelle(&photo_pose, None);
+        let droite = droite_devant(40.0, 5.0);
+        for x in [-6.0, 0.0, 3.0, 12.0] {
+            let attendu_rad_par_m = 5.0_f64.hypot(HAUTEUR) / (x * x + 25.0 + HAUTEUR * HAUTEUR);
+            let attendu = std::f64::consts::TAU / 5760.0 / attendu_rad_par_m;
+            let trouve = photo.metres_par_pixel_hd(&droite, x, 5760.0);
+            proche(trouve, attendu, 5e-3 * attendu, &format!("décalage {x}"));
+        }
+        // Au bout de la droite, la mesure reste dans la droite.
+        assert!(photo.metres_par_pixel_hd(&droite, DEMI_LONGUEUR, 5760.0) > 0.0);
     }
 }

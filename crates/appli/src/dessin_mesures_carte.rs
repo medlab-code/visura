@@ -16,13 +16,18 @@ use interface::theme::nombre;
 use walkers::Projector;
 
 use crate::carte::projeter;
+use crate::dessin_hauteur::{EPAISSEUR_CURSEUR, trait_de_curseur};
 use crate::mesure_carte::{MesureCarte, Outil, Resultat};
+use crate::mesure_largeur::{DroiteDeLaCarte, Largeur};
 
 /// Trait d'une mesure et tracé en cours (`ROUGE` du site).
 const ROUGE: Color32 = Color32::from_rgb(0xe5, 0x39, 0x35);
 /// Croix des points et liseré de la carte (`JAUNE` du site).
 const JAUNE: Color32 = Color32::from_rgb(0xff, 0xeb, 0x00);
 const EPAISSEUR: f32 = 3.0;
+/// Droite de largeur en cours, plus fine que la largeur entre ses bords.
+const EPAISSEUR_DROITE: f32 = 1.5;
+const VERT: Color32 = Color32::from_rgb(0x39, 0xff, 0x14);
 /// Mesure survolée dans la liste.
 const EPAISSEUR_EVIDENCE: f32 = 5.0;
 const EPAISSEUR_TRACE: f32 = 2.0;
@@ -58,6 +63,10 @@ pub struct Mesurage<'a> {
     pub mesures: &'a [MesureCarte],
     /// Mesure survolée dans la liste.
     pub en_evidence: Option<usize>,
+    /// Largeurs mesurées sur la photo : un trait entre leurs deux bords.
+    pub largeurs: &'a [Largeur],
+    /// Droite de largeur en cours, sur toute sa longueur.
+    pub droite: Option<DroiteDeLaCarte>,
 }
 
 /// Mesures terminées, puis, avec un outil actif, tracé en cours jusqu'au pointeur (`pointeur` : sa place à l'écran et
@@ -72,6 +81,22 @@ pub fn dessiner(
     for (indice, mesure) in mesurage.mesures.iter().enumerate() {
         let en_evidence = mesurage.en_evidence == Some(indice);
         dessiner_mesure(peintre, projector, mesure, en_evidence);
+    }
+    for largeur in mesurage.largeurs {
+        let bords = largeur.bords_sur_la_carte().map(|p| projeter(projector, p));
+        let trait_ = Stroke::new(EPAISSEUR, couleur_de_la_droite(largeur.calee));
+        peintre.line_segment(bords, trait_);
+        dessiner_curseurs(peintre, bords);
+        dessiner_etiquette(peintre, &bords, largeur.etiquette());
+    }
+    if let Some(droite) = mesurage.droite {
+        let bouts = droite.bouts.map(|p| projeter(projector, p));
+        let trait_ = Stroke::new(EPAISSEUR_DROITE, couleur_de_la_droite(droite.calee));
+        peintre.line_segment(bouts, trait_);
+        // Ceux d'une largeur de la liste sont déjà dessinés avec elle.
+        if droite.proposee {
+            dessiner_curseurs(peintre, droite.bords.map(|p| projeter(projector, p)));
+        }
     }
     if let Some(outil) = mesurage.outil {
         dessiner_trace(peintre, projector, outil, mesurage.trace, pointeur);
@@ -104,15 +129,38 @@ fn dessiner_mesure(
     for &point in &points {
         dessiner_croix(peintre, point);
     }
+    dessiner_etiquette(peintre, &points, mesure.resultat.etiquette());
+}
+
+/// Une largeur est verte si sa photo est calée, rouge sinon, comme sur la photo, que l'outil soit actif ou non.
+fn couleur_de_la_droite(calee: bool) -> Color32 {
+    if calee { VERT } else { ROUGE }
+}
+
+/// Curseurs rouges à point blanc aux deux bords d'une largeur, perpendiculaires à elle, comme sur la photo.
+fn dessiner_curseurs(peintre: &Painter, bords: [Pos2; 2]) {
+    for bouts in traits_des_curseurs(bords) {
+        trait_de_curseur(peintre, bouts, EPAISSEUR_CURSEUR, ROUGE);
+    }
+}
+
+/// Bouts des deux curseurs, de la taille d'une croix : l'étiquette les évite de même.
+fn traits_des_curseurs([a, b]: [Pos2; 2]) -> [[Pos2; 2]; 2] {
+    let demi = (b - a).normalized().rot90() * DEMI_CROIX;
+    [a, b].map(|bord| [bord - demi, bord + demi])
+}
+
+/// Étiquette sombre : à côté du trait pour deux points, au-dessus du centre sinon.
+fn dessiner_etiquette(peintre: &Painter, points: &[Pos2], etiquette: String) {
     let galerie = peintre.layout_no_wrap(
-        mesure.resultat.etiquette(),
+        etiquette,
         FontId::proportional(POLICE_ETIQUETTE),
         Color32::WHITE,
     );
     let taille = galerie.size() + vec2(12.0, 4.0);
     let centre = match points[..] {
         [a, b] => centre_a_cote_du_trait(a, b, taille),
-        _ => centre_des_points(&points) - vec2(0.0, ECART_SURFACE),
+        _ => centre_des_points(points) - vec2(0.0, ECART_SURFACE),
     };
     let fond = Rect::from_center_size(centre, taille);
     // rgba(32, 33, 36, 0,85) du site
@@ -244,6 +292,16 @@ mod tests {
         // Trait vertical : à droite
         let centre = centre_a_cote_du_trait(pos2(0.0, 0.0), pos2(0.0, 300.0), taille);
         assert_eq!(centre, pos2(35.0, 150.0));
+    }
+
+    #[test]
+    fn les_curseurs_sont_centres_sur_les_bords_et_perpendiculaires_a_la_largeur() {
+        let bords = [pos2(10.0, 20.0), pos2(40.0, 60.0)];
+        for ([a, b], bord) in traits_des_curseurs(bords).into_iter().zip(bords) {
+            assert!((a + (b - a) / 2.0).distance(bord) < 1e-3);
+            assert!((b - a).dot(bords[1] - bords[0]).abs() < 1e-2);
+            assert!((a.distance(b) - 2.0 * DEMI_CROIX).abs() < 1e-3);
+        }
     }
 
     #[test]

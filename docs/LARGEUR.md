@@ -83,3 +83,45 @@ Non vérifié :
   sens de `PoseDessus::tangage_et_roulis`) ; le roulis « −3,5° » du document suit donc le signe contraire de Visura ;
 - la valeur de l'écart minimal entre bords (0,10 m) n'est qu'une constante, appliquée par l'appelant ;
 - aucune comparaison avec des bords relevés sur place.
+
+## 5. L2, outil (réalisé le 19/12/2026)
+
+Fonctionnement :
+
+- `vue_dessus.rs` : un drapeau `demander_le_calage` (posé à chaque image par `main.rs` quand l'outil est actif) fait avancer
+  la scène sans l'afficher, après 0,7 s d'affichage (`ATTENTE_PREPARATION`, celle de la hauteur). Ni rendu, ni carte, ni
+  demande de tuiles HD des voisines. `photo_calee()` donne photo, pose, maillage et état : en cours, calée, non calée.
+- `mesure_largeur.rs` : état, gestes et annulation (portés par `Mesures`, avec les hauteurs et les mesures de la carte). La
+  largeur entre dans la liste au premier bord déplacé ; un réglage depuis une autre photo la rattache à celle-ci ; une pose ou un
+  relief qui change relit les bords (`decalage_du_bord`) sans geste d'annulation.
+- `dessin_largeur.rs` : projection, gestes, dessin, loupe (`loupe.rs` est devenu générique : `Loupe`, `Visee`, `Traits` ;
+  `LoupeHauteur` sert la hauteur). La loupe agrandit l'écran (même perspective, autour du point visé) au lieu de recentrer la
+  vue : une ligne y garde son inclinaison. `panneau_largeur.rs` : panneau, liste. Bouton « ↔ » dans la barre de la
+  photo, « ↔ Largeur » près de « ↕ Hauteur » sans photo. Carte : trait entre les bords (vert si calée, rouge sinon), curseurs rouges
+  à ses bouts, et droite fine en cours.
+- `coeur/largeur.rs` : ajouts pour les gestes (`avance_vers_la_direction`, `metres_par_pixel_hd`, `Droite::rotation`,
+  `Droite::tournee_a`), avec tests.
+
+Écarts au site et choix de Visura :
+
+- exclusion avec la hauteur seulement : la hauteur n'étant pas exclusive avec les outils de la carte, la largeur ne l'est pas
+  non plus ; pas de traitement particulier d'Échap (la hauteur n'en a pas) ;
+- profondeur : la droite glisse le long de son cap (`avancee`), puis la rotation par rapport à la route est réappliquée au cap
+  de la route du nouvel endroit ; butées de `bornes_de_la_distance` ;
+- rotation : pivot à 0 m ; glisser vers la droite de l'écran = sens horaire (valeur négative) ; 0,1° par point, Alt : ×0,1 ;
+  la valeur est absolue (±45° par rapport à la route), donc le cumul est borné ;
+- molette : un pixel HD par cran, signe suivant le sens du décalage à l'écran ; les crans proches (0,3 s) forment un geste, et
+  la photo ne zoome pas pendant ce temps (egui étale le défilement sur plusieurs images) ; poignée tenue, la molette l'écarte
+  du pointeur et le glisser garde cet écart ;
+- la droite proposée, tant qu'on n'y touche pas, suit la photo affichée ; les directions gardées pour relire les bords sont
+  celles des poignées, pas du pointeur ;
+- la rotation affichée est celle par rapport au cap de la route de la photo affichée : après un changement de photo en virage,
+  elle peut afficher une petite rotation qui n'est pas un geste.
+
+Non vérifié :
+
+- essayé à l'écran par l'auteur le 19/12/2026 (loupe, molette, carte), mais aucune largeur comparée à une valeur connue ;
+- `EtatCalage` n'attend pas `preparations.en_cours` ; l'état « en cours » doit finir (terrain lu ou échec, raccords décidés,
+  voisine prête ou en échec) mais la fin n'est pas essayée sur de vraies photos ;
+- le test de vue du dessus s'appuie sur des scènes construites à la main (pas de `avancer` complet : il lit le réseau) ;
+- « la visionneuse ne tourne pas pendant le geste » est établi par la valeur rendue de `saisir`, pas dans la visionneuse.

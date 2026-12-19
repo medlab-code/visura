@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Barre d'outils posée en haut de la photo, sans réserver de hauteur : à gauche la mesure de hauteur (activer,
+//! Barre d'outils posée en haut de la photo, sans réserver de hauteur : à gauche les mesures de hauteur et de largeur (activer,
 //! annuler, refaire, tout effacer), au centre un message d'une ligne (consigne de mesure, haute définition en cours),
 //! à droite la vue du dessus, la luminosité et le contraste, la capture et le plein écran. Même style que la grille de commandes ; les icônes sont dessinées au pinceau.
 //! Dessin et clics seulement : l'état est dans `visionneuse` et `mesure_hauteur`.
@@ -42,6 +42,8 @@ const BLEU_ACTIF: Color32 = Color32::from_rgba_premultiplied(34, 76, 144, 150);
 pub enum Demande {
     /// Active ou arrête la mesure de hauteur.
     Hauteur,
+    /// Active ou arrête la mesure de largeur.
+    Largeur,
     Annuler,
     Refaire,
     ToutEffacer,
@@ -59,6 +61,9 @@ pub struct Etat<'a> {
     /// La mesure de hauteur est possible (photo à 360° munie de son cap).
     pub hauteur_possible: bool,
     pub hauteur_active: bool,
+    /// La mesure de largeur est possible (photo à 360° munie de son cap).
+    pub largeur_possible: bool,
+    pub largeur_active: bool,
     pub peut_annuler: bool,
     pub peut_refaire: bool,
     pub peut_tout_effacer: bool,
@@ -87,6 +92,15 @@ impl Etat<'_> {
             Demande::Hauteur => {
                 Ok("Mesurer la hauteur d'un objet : cliquez à son pied depuis deux photos")
             }
+            Demande::Largeur if !self.largeur_possible => {
+                Err("La mesure de largeur demande une photo à 360° qui a son cap : ouvrez-en une")
+            }
+            Demande::Largeur if self.largeur_active => {
+                Ok("Arrêter la mesure de largeur (les largeurs faites restent affichées)")
+            }
+            Demande::Largeur => Ok(
+                "Mesurer la largeur de la route : réglez les deux bords sur la droite posée au sol",
+            ),
             Demande::Annuler if !self.peut_annuler => Err("Rien à annuler"),
             Demande::Annuler => Ok("Annuler (Ctrl+Z)"),
             Demande::Refaire if !self.peut_refaire => Err("Rien à refaire"),
@@ -137,17 +151,19 @@ fn disposition(zone: Rect) -> Option<Disposition> {
         return None;
     }
     let haut_gauche = zone.min + vec2(MARGE, MARGE);
-    let gauche = groupe(haut_gauche, &[LARGEUR_HAUTEUR, COTE, COTE, COTE]);
+    let gauche = groupe(haut_gauche, &[LARGEUR_HAUTEUR, COTE, COTE, COTE, COTE]);
     let x_hauteur = gauche.left() + REMBOURRAGE;
     let y = gauche.top() + REMBOURRAGE;
     let case = |x: f32, largeur: f32| Rect::from_min_size(pos2(x, y), vec2(largeur, COTE));
-    let apres_hauteur = x_hauteur + LARGEUR_HAUTEUR + ESPACE;
     let pas = COTE + ESPACE;
+    let x_largeur = x_hauteur + LARGEUR_HAUTEUR + ESPACE;
+    let apres_largeur = x_largeur + pas;
     let mut boutons = vec![
         (Demande::Hauteur, case(x_hauteur, LARGEUR_HAUTEUR)),
-        (Demande::Annuler, case(apres_hauteur, COTE)),
-        (Demande::Refaire, case(apres_hauteur + pas, COTE)),
-        (Demande::ToutEffacer, case(apres_hauteur + 2.0 * pas, COTE)),
+        (Demande::Largeur, case(x_largeur, COTE)),
+        (Demande::Annuler, case(apres_largeur, COTE)),
+        (Demande::Refaire, case(apres_largeur + pas, COTE)),
+        (Demande::ToutEffacer, case(apres_largeur + 2.0 * pas, COTE)),
     ];
     let mut groupes = vec![gauche];
     let largeur_droite = groupe(Pos2::ZERO, &[COTE; BOUTONS_DROITE.len()]).width();
@@ -298,6 +314,7 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Demande> {
             .on_hover_text(aide.unwrap_or_else(|raison| raison));
         let allume = match quoi {
             Demande::Hauteur => etat.hauteur_active && etat.hauteur_possible,
+            Demande::Largeur => etat.largeur_active && etat.largeur_possible,
             Demande::VueDuDessus => etat.dessus_allume && etat.dessus_possible,
             Demande::Image => etat.image_modifiee,
             _ => false,
@@ -318,15 +335,15 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Demande> {
     demande
 }
 
-/// Trait vertical entre « Hauteur » et les boutons d'annulation.
+/// Trait vertical entre les boutons de mesure (« Hauteur », « ↔ ») et ceux d'annulation.
 fn separateur(peintre: &Painter, disposition: &Disposition) {
-    let Some((_, hauteur)) = disposition.boutons.first() else {
+    let Some((_, largeur)) = disposition.boutons.get(1) else {
         return;
     };
-    let x = hauteur.right() + ESPACE / 2.0;
+    let x = largeur.right() + ESPACE / 2.0;
     peintre.vline(
         x,
-        hauteur.top() + 4.0..=hauteur.bottom() - 4.0,
+        largeur.top() + 4.0..=largeur.bottom() - 4.0,
         Stroke::new(1.0, Color32::from_white_alpha(70)),
     );
 }
@@ -336,6 +353,7 @@ fn dessiner_icone(peintre: &Painter, demande: Demande, rect: Rect, couleur: Colo
     let trait_ = Stroke::new(2.0, couleur);
     match demande {
         Demande::Hauteur => dessiner_hauteur(peintre, rect, couleur),
+        Demande::Largeur => dessiner_largeur(peintre, centre, trait_),
         Demande::Annuler => dessiner_retour(peintre, centre, 1.0, trait_),
         Demande::Refaire => dessiner_retour(peintre, centre, -1.0, trait_),
         Demande::ToutEffacer => dessiner_corbeille(peintre, centre, trait_),
@@ -362,6 +380,15 @@ fn dessiner_hauteur(peintre: &Painter, rect: Rect, couleur: Color32) {
         FontId::proportional(14.0),
         couleur,
     );
+}
+
+/// Double flèche horizontale.
+fn dessiner_largeur(peintre: &Painter, centre: Pos2, trait_: Stroke) {
+    for sens in [-1.0, 1.0] {
+        let bout = centre + vec2(sens * 10.0, 0.0);
+        peintre.line_segment([centre, bout], trait_);
+        pointe(peintre, bout, vec2(sens, 0.0), trait_);
+    }
 }
 
 /// Flèche courbe qui revient en arrière ; `sens` vaut +1 pour annuler (pointe à gauche), -1 pour refaire (pointe à
@@ -488,6 +515,8 @@ mod tests {
         Etat {
             hauteur_possible: true,
             hauteur_active: false,
+            largeur_possible: true,
+            largeur_active: false,
             peut_annuler: true,
             peut_refaire: true,
             peut_tout_effacer: true,
@@ -504,7 +533,7 @@ mod tests {
     fn la_barre_tient_dans_la_zone_sans_chevaucher() {
         let zone = zone(800.0);
         let disposition = disposition(zone).expect("zone assez grande");
-        assert_eq!(disposition.boutons.len(), 4 + BOUTONS_DROITE.len());
+        assert_eq!(disposition.boutons.len(), 5 + BOUTONS_DROITE.len());
         for fond in &disposition.groupes {
             assert!(zone.contains_rect(*fond));
             assert!((fond.top() - zone.top() - MARGE).abs() < 1e-3);
@@ -559,6 +588,7 @@ mod tests {
         assert!(etat().aide(Demande::Annuler).is_ok());
         let rien = Etat {
             hauteur_possible: false,
+            largeur_possible: false,
             peut_annuler: false,
             peut_refaire: false,
             peut_tout_effacer: false,
@@ -568,6 +598,7 @@ mod tests {
         };
         for demande in [
             Demande::Hauteur,
+            Demande::Largeur,
             Demande::VueDuDessus,
             Demande::Annuler,
             Demande::Refaire,

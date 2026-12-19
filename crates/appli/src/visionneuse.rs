@@ -22,12 +22,14 @@ use crate::carte_dates;
 use crate::commandes_photo::{self, Ordre};
 use crate::dates;
 use crate::dessin_hauteur::{self, Cadre};
+use crate::dessin_largeur::{self, LoupeLargeur, TraceLargeur};
 use crate::lecteur::{Commande, Lecteur};
-use crate::loupe::Loupe;
+use crate::loupe::LoupeHauteur;
 use crate::mesure_hauteur::SessionHauteur;
 use crate::mouvement::{Dosage, FACTEUR_ZOOM_APPUI, Mouvement};
 use crate::navigation_sol::{self, Projection};
 use crate::panneau_hauteur;
+use crate::panneau_largeur;
 use crate::photo::PhotoOuverte;
 use crate::reglage_image::{self, ReglageImage};
 use crate::rendu_photo::{Cible, Parametres, RappelPhoto};
@@ -123,18 +125,26 @@ pub fn afficher(
     if photo.resultats_voisines_en_attente() {
         ui.ctx().request_repaint();
     }
-    let (cadre, trace) = cadre_et_trace(photo, zone, rapport, hauteur);
-    let curseurs = dessin_hauteur::saisir(
+    let (cadre, trace, trace_largeur) = cadre_et_traces(photo, zone, rapport, hauteur);
+    let curseur_de_hauteur = dessin_hauteur::saisir(
         ui,
         trace.as_ref(),
         reponse.contains_pointer(),
         &mut hauteur.mesures,
         hauteur.preparations.calage(),
     );
+    let curseur_de_largeur = dessin_largeur::saisir(
+        ui,
+        trace_largeur.as_ref(),
+        cadre.as_ref(),
+        reponse.contains_pointer(),
+        &mut hauteur.mesures,
+    );
+    let curseurs = curseur_de_hauteur || curseur_de_largeur;
     let mut navigation = Navigation {
         mouvement,
         dosage,
-        mesure_active: hauteur.mesures.active(),
+        mesure_active: hauteur.mesures.outil_de_photo_actif(),
         plein_ecran: interrupteurs.plein_ecran,
         suivre_le_cap: interrupteurs.suivre_le_cap,
         commandes_depliees: interrupteurs.commandes_depliees,
@@ -172,14 +182,15 @@ pub fn afficher(
     );
     // Les gestes ont pu changer la vue ou la mesure : le dessin suit dans la même image.
     hauteur.mesures.actualiser(&hauteur.preparations);
-    let (cadre, trace) = cadre_et_trace(photo, zone, rapport, hauteur);
+    let (cadre, trace, trace_largeur) = cadre_et_traces(photo, zone, rapport, hauteur);
     let facteurs = outils.reglage.facteurs();
     dessiner_photo(ui, photo, zone, rapport, facteurs);
     let image_seule = masque == Some(Mode::ImageSeule);
     if let Some(cadre) = cadre.filter(|_| !image_seule) {
         dessiner_mesures(ui, photo, &cadre, trace.as_ref(), hauteur, facteurs);
+        dessiner_largeurs(ui, photo, &cadre, trace_largeur.as_ref(), hauteur, facteurs);
     }
-    if !hauteur.mesures.active() && affichable(photo) && !image_seule {
+    if !hauteur.mesures.outil_de_photo_actif() && affichable(photo) && !image_seule {
         let projection = Projection {
             vue: photo.vue,
             zone,
@@ -234,24 +245,34 @@ pub fn afficher(
     action
 }
 
-/// Passage entre la photo et l'écran pour la vue actuelle, et trace de la mesure courante sur la photo.
-fn cadre_et_trace(
+/// Passage entre la photo et l'écran pour la vue actuelle, trace de la mesure de hauteur courante et trace de la droite
+/// de largeur en cours sur la photo.
+fn cadre_et_traces(
     photo: &PhotoOuverte,
     zone: Rect,
     rapport: f64,
     hauteur: &SessionHauteur,
-) -> (Option<Cadre>, Option<dessin_hauteur::Trace>) {
+) -> (
+    Option<Cadre>,
+    Option<dessin_hauteur::Trace>,
+    Option<TraceLargeur>,
+) {
     let cadre = Cadre::de_la_photo(photo, zone, rapport);
+    let largeur_hd = dessin_hauteur::largeur_hd(photo.fiche.dimensions.map(|d| d.0));
     let trace = cadre.and_then(|cadre| {
         dessin_hauteur::trace_de_la_mesure_courante(
             &cadre,
             &hauteur.mesures,
             &hauteur.preparations,
             &photo.fiche.id,
-            dessin_hauteur::largeur_hd(photo.fiche.dimensions.map(|d| d.0)),
+            largeur_hd,
         )
     });
-    (cadre, trace)
+    let trace_largeur = cadre.and_then(|cadre| {
+        let apercu = hauteur.mesures.apercu(largeur_hd)?;
+        Some(TraceLargeur::nouvelle(&cadre, &apercu)).filter(|t| t.photo() == photo.fiche.id)
+    });
+    (cadre, trace, trace_largeur)
 }
 
 /// La mesure de hauteur demande une photo à 360° qui a son cap.
@@ -337,11 +358,48 @@ fn dessiner_mesures(
         dessin_hauteur::dessiner_croix(&peintre, cadre, visee.direction);
     }
     if let Some(trace) = trace {
-        let loupe =
-            Loupe::nouvelle(ui.ctx(), cadre, trace).map(|loupe| loupe.avec_reglage(reglage));
-        dessin_hauteur::dessiner_droite(&peintre, ui.ctx(), trace, loupe.as_ref().map(Loupe::zone));
+        let contexte = (photo, &hauteur.mesures, calage);
+        let loupe = LoupeHauteur::nouvelle(ui.ctx(), cadre, trace, photo)
+            .map(|loupe| loupe.avec_reglage(reglage));
+        dessin_hauteur::dessiner_droite(
+            &peintre,
+            ui.ctx(),
+            trace,
+            loupe.as_ref().map(LoupeHauteur::zone),
+        );
         if let Some(loupe) = loupe {
-            loupe.dessiner(ui, photo, cadre, trace, &hauteur.mesures, calage);
+            loupe.dessiner(ui, cadre, trace, contexte);
+        }
+    }
+}
+
+/// Dessins de la largeur : les largeurs faites sur cette photo, la droite en cours, ses poignées et la loupe d'une poignée.
+fn dessiner_largeurs(
+    ui: &Ui,
+    photo: &PhotoOuverte,
+    cadre: &Cadre,
+    trace: Option<&TraceLargeur>,
+    hauteur: &SessionHauteur,
+    reglage: [f32; 2],
+) {
+    let peintre = ui.painter_at(cadre.zone);
+    let fixes = hauteur.mesures.fixes_sur(&photo.fiche.id);
+    dessin_largeur::dessiner_fixes(&peintre, cadre, &fixes);
+    if !hauteur.mesures.largeur_active() {
+        return;
+    }
+    let largeur_hd = dessin_hauteur::largeur_hd(photo.fiche.dimensions.map(|d| d.0));
+    let loupe = LoupeLargeur::nouvelle(ui.ctx(), cadre, trace, largeur_hd)
+        .map(|loupe| loupe.avec_reglage(reglage));
+    if let Some(trace) = trace {
+        dessin_largeur::dessiner(
+            &peintre,
+            ui.ctx(),
+            trace,
+            loupe.as_ref().map(LoupeLargeur::zone),
+        );
+        if let Some(loupe) = &loupe {
+            loupe.dessiner(ui, photo, cadre, trace);
         }
     }
 }
@@ -350,6 +408,13 @@ fn dessiner_mesures(
 fn message_du_haut(photo: &PhotoOuverte, hauteur: &SessionHauteur) -> Option<String> {
     if hauteur.mesures.active() {
         return Some(panneau_hauteur::consigne(&hauteur.mesures).to_owned());
+    }
+    if hauteur.mesures.largeur_active() {
+        return Some(if peut_mesurer(photo) {
+            panneau_largeur::consigne(&hauteur.mesures).to_owned()
+        } else {
+            "La mesure de largeur demande une photo à 360° qui a son cap".to_owned()
+        });
     }
     photo
         .hd_en_cours()
@@ -380,6 +445,8 @@ fn barre_du_haut(
     let etat = barre_photo::Etat {
         hauteur_possible: peut_mesurer(photo),
         hauteur_active: mesures.active(),
+        largeur_possible: peut_mesurer(photo),
+        largeur_active: mesures.largeur_active(),
         peut_annuler: mesures.peut_annuler(),
         peut_refaire: mesures.peut_refaire(),
         peut_tout_effacer: mesures.peut_tout_effacer(),
@@ -394,6 +461,7 @@ fn barre_du_haut(
     let demande = barre_photo::afficher(ui, zone, &etat);
     match demande {
         Some(Demande::Hauteur) => mesures.definir_active(!mesures.active()),
+        Some(Demande::Largeur) => mesures.definir_largeur_active(!mesures.largeur_active()),
         Some(Demande::Annuler) => mesures.annuler(),
         Some(Demande::Refaire) => mesures.refaire(),
         Some(Demande::ToutEffacer) => mesures.tout_effacer(),
@@ -424,6 +492,9 @@ fn barre_du_haut(
     // Colonne de la carte masquée : les commandes de la mesure sont dans un panneau sous le groupe de gauche.
     if barre.plein_ecran && hauteur.mesures.active() {
         panneau_flottant_hauteur(ui, photo, zone, hauteur);
+    }
+    if barre.plein_ecran && hauteur.mesures.largeur_active() {
+        panneau_flottant_largeur(ui, zone, hauteur);
     }
     None
 }
@@ -461,6 +532,23 @@ fn panneau_flottant_hauteur(
         });
 }
 
+/// Panneau flottant des commandes de largeur, sous le groupe de gauche de la barre du haut, comme celui de la hauteur.
+fn panneau_flottant_largeur(ui: &Ui, zone: Rect, hauteur: &mut SessionHauteur) {
+    let Some(groupe) = barre_photo::rectangle_du_groupe(zone, Demande::Largeur) else {
+        return;
+    };
+    Area::new(Id::unique("panneau_flottant_largeur"))
+        .order(Order::Foreground)
+        .fixed_pos(groupe.left_bottom() + vec2(0.0, ECART_PANNEAU_HAUTEUR))
+        .sense(Sense::click_and_drag())
+        .show(ui.ctx(), |ui| {
+            Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(LARGEUR_PANNEAU_HAUTEUR);
+                panneau_largeur::commandes_et_bilan(ui, &mut hauteur.mesures);
+            });
+        });
+}
+
 /// Bouton « Hauteur » : active ou arrête la mesure ; grisé sans photo à 360° munie de son cap.
 pub fn bouton_hauteur(ui: &mut Ui, possible: bool, hauteur: &mut SessionHauteur) {
     let active = hauteur.mesures.active();
@@ -477,6 +565,25 @@ pub fn bouton_hauteur(ui: &mut Ui, possible: bool, hauteur: &mut SessionHauteur)
         );
     if reponse.clicked() {
         hauteur.mesures.definir_active(!active);
+    }
+}
+
+/// Bouton « ↔ Largeur » : active ou arrête la mesure de largeur ; grisé sans photo à 360° munie de son cap.
+pub fn bouton_largeur(ui: &mut Ui, possible: bool, hauteur: &mut SessionHauteur) {
+    let active = hauteur.mesures.largeur_active();
+    let bouton = Button::selectable(active && possible, "↔ Largeur");
+    let reponse = ui
+        .add_enabled(possible, bouton)
+        .on_hover_text(if active {
+            "Arrêter la mesure de largeur (les largeurs faites restent affichées)"
+        } else {
+            "Mesurer la largeur de la route : réglez les deux bords sur la droite posée au sol"
+        })
+        .on_disabled_hover_text(
+            "La mesure de largeur demande une photo à 360° qui a son cap : ouvrez-en une",
+        );
+    if reponse.clicked() {
+        hauteur.mesures.definir_largeur_active(!active);
     }
 }
 

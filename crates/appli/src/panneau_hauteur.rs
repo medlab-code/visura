@@ -15,6 +15,7 @@ use interface::theme::{self, COULEUR_VIGILANCE, nombre};
 
 use crate::mesure_carte::{INFOBULLE_INCERTITUDE, MesureCarte, Resultat};
 use crate::mesure_hauteur::{Detail, Mesure, Mesures, est_inclinee};
+use crate::panneau_largeur;
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
 
@@ -244,6 +245,7 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
             }
         }
     }
+    let largeur_a_ouvrir = panneau_largeur::liste(ui, mesures);
     let (carte_a_supprimer, survol) = lignes_des_mesures_de_la_carte(ui, mesures.cartes());
     mesures.survoler_carte(survol);
     if let Some(indice) = carte_a_supprimer {
@@ -257,6 +259,9 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
     if let Some(indice) = a_supprimer {
         mesures.supprimer(indice);
         return None;
+    }
+    if largeur_a_ouvrir.is_some() {
+        return largeur_a_ouvrir;
     }
     let indice = a_ouvrir?;
     mesures.choisir(indice);

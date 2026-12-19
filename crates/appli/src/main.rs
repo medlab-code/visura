@@ -20,6 +20,7 @@ mod commandes_photo;
 mod couches_fixes;
 mod dates;
 mod dessin_hauteur;
+mod dessin_largeur;
 mod dessin_mesures_carte;
 mod export_dessus;
 mod filaire;
@@ -29,9 +30,11 @@ mod lieu_photo;
 mod loupe;
 mod mesure_carte;
 mod mesure_hauteur;
+mod mesure_largeur;
 mod mouvement;
 mod navigation_sol;
 mod panneau_hauteur;
+mod panneau_largeur;
 mod panorama;
 mod photo;
 mod point_pr;
@@ -839,6 +842,8 @@ impl Visura {
     /// À chaque image : fait avancer la vue du dessus (préparation, terrain, pose), demande au téléchargeur les tuiles du
     /// sol, puis la rend si quelque chose a changé.
     fn avancer_la_vue_du_dessus(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        self.vue_dessus
+            .demander_le_calage(self.hauteur.mesures.largeur_active());
         self.vue_dessus.avancer(
             contexte,
             &self.client,
@@ -849,7 +854,9 @@ impl Visura {
         );
         self.rendu_dessus
             .liberer_sauf(&self.vue_dessus.cotes_des_voisines());
-        if self.vue_dessus.terrain_lu()
+        self.suivre_la_photo_pour_la_largeur();
+        if self.vue_dessus.allumee
+            && self.vue_dessus.terrain_lu()
             && let Some(chrono) = &mut self.chrono
         {
             chrono.dessus_terrain();
@@ -933,6 +940,19 @@ impl Visura {
         self.outils_carte.abandonner();
     }
 
+    /// Donne à l'outil de largeur la photo affichée, sa pose et l'accélération latérale ; sans photo, il l'oublie.
+    fn suivre_la_photo_pour_la_largeur(&mut self) {
+        let Some(fiche) = self.photo.as_ref().map(|photo| photo.fiche.clone()) else {
+            self.hauteur.mesures.oublier_la_photo();
+            return;
+        };
+        let acceleration = self.acceleration_de_la_photo(&fiche.id);
+        let posee = self.vue_dessus.photo_calee();
+        self.hauteur
+            .mesures
+            .suivre_la_photo(&fiche, posee, acceleration);
+    }
+
     /// Fiche déjà en mémoire de la photo `id` : la photo affichée, une voisine préparée ou une fiche de recherche. Aucune
     /// requête.
     fn fiche_en_memoire(&mut self, id: &str) -> Option<Photo> {
@@ -947,7 +967,12 @@ impl Visura {
 
     /// Accélération latérale au passage de la photo de la vue, d'après les fiches déjà en mémoire (0 si l'une manque).
     fn acceleration_de_la_vue(&mut self, vue: &VueAffichee) -> f64 {
-        let Some(photo) = self.fiche_en_memoire(&vue.photo) else {
+        self.acceleration_de_la_photo(&vue.photo)
+    }
+
+    /// Accélération latérale au passage de la photo `id`, d'après les fiches déjà en mémoire (0 si l'une manque).
+    fn acceleration_de_la_photo(&mut self, id: &str) -> f64 {
+        let Some(photo) = self.fiche_en_memoire(id) else {
             return 0.0;
         };
         let precedente = photo
@@ -987,8 +1012,11 @@ impl Visura {
         }
     }
 
-    /// Marqueur de la photo affichée sur la carte, avec le cône de la vue.
+    /// Marqueur de la photo affichée sur la carte, avec le cône de la vue ; aucun en mode « Véhicule masqué ».
     fn marqueur(&self) -> Option<Marqueur> {
+        if self.vue_dessus.masque_le_vehicule() {
+            return None;
+        }
         let photo = self.photo.as_ref()?;
         Some(Marqueur {
             position: photo.fiche.position,
@@ -1153,7 +1181,10 @@ impl Visura {
                 },
             ),
             None => {
-                ui.horizontal(|ui| visionneuse::bouton_hauteur(ui, false, &mut self.hauteur));
+                ui.horizontal(|ui| {
+                    visionneuse::bouton_hauteur(ui, false, &mut self.hauteur);
+                    visionneuse::bouton_largeur(ui, false, &mut self.hauteur);
+                });
                 ui.centered_and_justified(|ui| {
                     ui.add(
                         Label::new(RichText::new("Cliquez sur une ligne orange de la carte pour afficher une photo Panoramax.").color(Color32::GRAY))
@@ -1245,7 +1276,7 @@ impl eframe::App for Visura {
 
         self.avancer_la_vue_du_dessus(&contexte, cadre);
         self.boite.suivre_la_mesure(
-            self.hauteur.mesures.active(),
+            self.hauteur.mesures.outil_de_photo_actif(),
             self.hauteur.mesures.nombre_total() == 0,
         );
         // La liste des mesures, si elle est affichée, dit quelle mesure de la carte est survolée.
@@ -1282,6 +1313,8 @@ impl eframe::App for Visura {
                                 trace: self.outils_carte.trace(),
                                 mesures: self.hauteur.mesures.cartes(),
                                 en_evidence: self.hauteur.mesures.survol_carte(),
+                                largeurs: self.hauteur.mesures.largeurs(),
+                                droite: self.hauteur.mesures.droite_de_la_carte(),
                             },
                         },
                     );

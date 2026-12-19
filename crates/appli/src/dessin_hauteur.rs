@@ -30,20 +30,20 @@ pub(crate) const VERT: Color32 = Color32::from_rgb(0x39, 0xff, 0x14);
 pub(crate) const ROUGE: Color32 = Color32::from_rgb(0xff, 0x1f, 0x3d);
 pub(crate) const EPAISSEUR_DROITE: f32 = 2.5;
 /// Épaisseur de la droite survolée ou en cours de pivot.
-const EPAISSEUR_DROITE_SURVOL: f32 = 4.0;
+pub(crate) const EPAISSEUR_DROITE_SURVOL: f32 = 4.0;
 /// Degrés dont la droite s'incline par point de glissement horizontal : la même douceur où qu'on la saisisse, car on ne
 /// l'incline que de quelques degrés (100 points pour 1°).
 const DEGRES_PAR_POINT: f64 = 0.01;
-const LONGUEUR_CURSEUR: f32 = 28.0;
-const EPAISSEUR_CURSEUR: f32 = 3.0;
+pub(crate) const LONGUEUR_CURSEUR: f32 = 28.0;
+pub(crate) const EPAISSEUR_CURSEUR: f32 = 3.0;
 pub(crate) const EPAISSEUR_CURSEUR_SURVOL: f32 = 5.0;
 pub(crate) const RAYON_POINT: f32 = 1.5;
 /// Durée (s) pendant laquelle la loupe reste après le dernier cran de molette si le pointeur ne s'éloigne pas.
-const DUREE_LOUPE_MOLETTE: f64 = 1.5;
+pub(crate) const DUREE_LOUPE_MOLETTE: f64 = 1.5;
 /// Portée de la saisie d'un curseur : distance du pointeur à son trait (px).
-const SAISIE_PX: f32 = 8.0;
+pub(crate) const SAISIE_PX: f32 = 8.0;
 /// Délai sans nouveau cran de molette avant d'enregistrer la hauteur (s).
-const ATTENTE_MOLETTE: f64 = 0.3;
+pub(crate) const ATTENTE_MOLETTE: f64 = 0.3;
 /// Défilement (points) d'un cran de molette entier ; en deçà (pavé tactile), des fractions de cran.
 const POINTS_PAR_CRAN: f32 = 40.0;
 /// Largeur de l'image HD (pixels) supposée quand la fiche ne la donne pas.
@@ -322,7 +322,7 @@ fn points_de_la_droite(cadre: &Cadre, calage: &Calage, verticale: &Verticale) ->
 }
 
 /// Paramètre (0 à 1) du point de `[a, b]` le plus proche de `p`, et distance de `p` à ce point.
-fn projeter_sur_segment(p: Pos2, a: Pos2, b: Pos2) -> (f32, f32) {
+pub(crate) fn projeter_sur_segment(p: Pos2, a: Pos2, b: Pos2) -> (f32, f32) {
     let ab = b - a;
     let longueur2 = ab.length_sq();
     let t = if longueur2 > 0.0 {
@@ -344,6 +344,8 @@ struct Reglage {
     hauteurs: Hauteurs,
     /// Hauteur du curseur au début du geste.
     depart: f64,
+    /// Écart (m) du curseur au pointeur qui le tient : ce que la molette a ajouté pendant le glisser.
+    ecart: f64,
     /// Instant du dernier cran de molette ; `None` : réglage à la souris.
     molette: Option<f64>,
 }
@@ -477,7 +479,7 @@ fn crans(unite: MouseWheelUnit, delta: f32) -> f64 {
 }
 
 /// Crans de molette reçus pendant cette image.
-fn crans_de_l_image(ui: &Ui) -> f64 {
+pub(crate) fn crans_de_l_image(ui: &Ui) -> f64 {
     ui.input(|i| {
         i.raw
             .events
@@ -536,6 +538,7 @@ pub fn saisir(
         occupe = true;
         if maintenu {
             suivre_la_souris(&mut reglage, trace, pointeur);
+            affiner_a_la_molette(&mut reglage, trace, pointeur, defilement);
         } else if let Some(fini) = reglage.take() {
             enregistrer(mesures, calage, &fini, contexte);
         }
@@ -654,6 +657,7 @@ fn nouveau_reglage(trace: &Trace, curseur: Curseur, molette: Option<f64>) -> Opt
         photo: trace.photo.clone(),
         curseur,
         depart: hauteurs.de(curseur)?,
+        ecart: 0.0,
         hauteurs,
         molette,
     })
@@ -664,7 +668,24 @@ fn suivre_la_souris(reglage: &mut Option<Reglage>, trace: &Trace, pointeur: Opti
         return;
     };
     if let Some(h) = trace.hauteur_au_pointeur(p) {
-        r.hauteurs = r.hauteurs.avec(r.curseur, h);
+        r.hauteurs = r.hauteurs.avec(r.curseur, h + r.ecart);
+    }
+}
+
+/// Crans de molette reçus pendant qu'on tient le curseur : il s'écarte d'autant du pointeur, et garde cet écart si le
+/// glisser continue.
+fn affiner_a_la_molette(
+    reglage: &mut Option<Reglage>,
+    trace: &Trace,
+    pointeur: Option<Pos2>,
+    crans: f64,
+) {
+    let (Some(r), Some(p), true) = (reglage.as_mut(), pointeur, crans != 0.0) else {
+        return;
+    };
+    r.hauteurs = r.hauteurs.decale(r.curseur, crans * trace.metres_par_cran);
+    if let (Some(h), Some(au_pointeur)) = (r.hauteurs.de(r.curseur), trace.hauteur_au_pointeur(p)) {
+        r.ecart = h - au_pointeur;
     }
 }
 
@@ -724,15 +745,25 @@ fn trace_de_la_droite(painter: &Painter, points: &[Option<Pos2>], epaisseur: f32
 
 /// Un morceau de la droite verte, avec son ombre.
 pub(crate) fn tracer_morceau(painter: &Painter, morceau: Vec<Pos2>, epaisseur: f32) {
+    tracer_morceau_en(painter, morceau, epaisseur, VERT);
+}
+
+/// Un morceau de droite de la couleur `couleur`, avec son ombre.
+pub(crate) fn tracer_morceau_en(
+    painter: &Painter,
+    morceau: Vec<Pos2>,
+    epaisseur: f32,
+    couleur: Color32,
+) {
     painter.add(Shape::line(
         morceau.clone(),
         Stroke::new(epaisseur + 2.0, Color32::from_black_alpha(110)),
     ));
-    painter.add(Shape::line(morceau, Stroke::new(epaisseur, VERT)));
+    painter.add(Shape::line(morceau, Stroke::new(epaisseur, couleur)));
 }
 
 /// Suites de points consécutifs visibles.
-fn morceaux_visibles(points: impl Iterator<Item = Option<Pos2>>) -> Vec<Vec<Pos2>> {
+pub(crate) fn morceaux_visibles(points: impl Iterator<Item = Option<Pos2>>) -> Vec<Vec<Pos2>> {
     let mut morceaux: Vec<Vec<Pos2>> = Vec::new();
     let mut courant: Vec<Pos2> = Vec::new();
     for point in points {
@@ -766,7 +797,12 @@ fn dessiner_curseur(painter: &Painter, trace: &Trace, h: f64, actif: bool, atten
     trait_de_curseur(painter, [a, b], epaisseur, couleur);
 }
 
-fn trait_de_curseur(painter: &Painter, [a, b]: [Pos2; 2], epaisseur: f32, couleur: Color32) {
+pub(crate) fn trait_de_curseur(
+    painter: &Painter,
+    [a, b]: [Pos2; 2],
+    epaisseur: f32,
+    couleur: Color32,
+) {
     painter.line_segment(
         [a, b],
         Stroke::new(epaisseur + 2.0, Color32::from_black_alpha(110)),
@@ -800,7 +836,7 @@ pub(crate) fn etiquettes(hauteurs: &Hauteurs, regle: Option<Curseur>) -> Vec<(Cu
 }
 
 /// La zone d'une étiquette est libre : ni sous la loupe (`masque`), ni sur une étiquette déjà placée.
-fn zone_libre(zone: Rect, masque: Option<Rect>, placees: &[Rect]) -> bool {
+pub(crate) fn zone_libre(zone: Rect, masque: Option<Rect>, placees: &[Rect]) -> bool {
     !masque.is_some_and(|m| m.intersects(zone)) && !placees.iter().any(|p| p.intersects(zone))
 }
 
@@ -817,24 +853,41 @@ fn etiquette(
     let Some([_, bout]) = trace.trait_du_curseur(h) else {
         return;
     };
+    etiquette_a(
+        painter,
+        (bout + vec2(10.0, 0.0), Align2::LEFT_CENTER),
+        texte,
+        masque,
+        placees,
+    );
+}
+
+/// Texte blanc ombré posé en `ancre` de `place`, s'il ne touche ni le masque ni une étiquette déjà placée ; la zone
+/// prise s'ajoute alors à `placees`.
+pub(crate) fn etiquette_a(
+    painter: &Painter,
+    (place, ancre): (Pos2, Align2),
+    texte: &str,
+    masque: Option<Rect>,
+    placees: &mut Vec<Rect>,
+) {
     let police = FontId::proportional(14.0);
-    let place = bout + vec2(10.0, 0.0);
     let taille = painter
         .layout_no_wrap(texte.to_owned(), police.clone(), Color32::WHITE)
         .size();
-    let zone = Rect::from_min_size(place - vec2(0.0, taille.y / 2.0), taille);
+    let zone = ancre.anchor_size(place, taille);
     if !zone_libre(zone, masque, placees) {
         return;
     }
     placees.push(zone);
     painter.text(
         place + vec2(1.0, 1.0),
-        Align2::LEFT_CENTER,
+        ancre,
         texte,
         police.clone(),
         Color32::BLACK,
     );
-    painter.text(place, Align2::LEFT_CENTER, texte, police, Color32::WHITE);
+    painter.text(place, ancre, texte, police, Color32::WHITE);
 }
 
 /// Mesure faite ou à l'arrêt : droite du pied au plus haut sommet et curseurs fixes au pied et à chaque sommet
@@ -1258,6 +1311,38 @@ mod tests {
             0.5,
         );
         assert!(reglage_en_cours(&contexte).is_none());
+    }
+
+    #[test]
+    fn la_molette_affine_un_curseur_tenu_et_le_glisser_garde_l_ecart() {
+        let (trace, mut mesures) = trace_d_essai(Some(3.0));
+        let contexte = Context::default();
+        let (bas, haut) = (
+            trace.position_a(3.0).unwrap(),
+            trace.position_a(4.0).unwrap(),
+        );
+        let hauteur = |contexte: &Context| reglage_en_cours(contexte).unwrap().hauteurs.sommets[0];
+        let appui = evenement_pointeur(bas, Some(true));
+        une_image(&contexte, &trace, &mut mesures, appui, 0.0);
+        let tenu = hauteur(&contexte);
+        let mut cran = evenement_pointeur(bas, None);
+        cran.push(Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0.0, 5.0),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+        assert!(une_image(&contexte, &trace, &mut mesures, cran, 0.1));
+        let ajout = 5.0 * trace.metres_par_cran;
+        assert!((hauteur(&contexte) - tenu - ajout).abs() < 1e-9);
+        // Souris immobile : le curseur reste où la molette l'a mis.
+        une_image(&contexte, &trace, &mut mesures, Vec::new(), 0.2);
+        assert!((hauteur(&contexte) - tenu - ajout).abs() < 1e-9);
+        let suite = evenement_pointeur(haut, None);
+        une_image(&contexte, &trace, &mut mesures, suite, 0.3);
+        let attendue = trace.hauteur_au_pointeur(haut).unwrap() + ajout;
+        assert!((hauteur(&contexte) - attendue).abs() < 1e-9);
     }
 
     #[test]
@@ -1864,7 +1949,7 @@ mod tests {
         let mut sortie = contexte.run_ui(RawInput::default(), |ui| {
             ui.ctx().fonts_mut(|f| {
                 let police = FontId::proportional(14.0);
-                for signe in "↕◀▶×±⚠".chars() {
+                for signe in "↕↔◀▶×±⚠".chars() {
                     assert!(f.has_glyph(&police, signe), "{signe}");
                 }
             });

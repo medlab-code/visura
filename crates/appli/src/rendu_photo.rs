@@ -71,6 +71,9 @@ pub struct Parametres {
     pub vue: Vue,
     /// Largeur / hauteur de la zone d'affichage.
     pub rapport: f64,
+    /// Place du centre de la zone dans le plan de l'image (droite, haut), à une unité de la caméra : (0, 0) pour la
+    /// visionneuse ; la loupe montre un extrait de la même perspective, hors de son centre.
+    pub decentrage: [f64; 2],
     /// Taille de la zone d'affichage en pixels.
     pub taille_pixels: [f32; 2],
     pub projection: ProjectionImage,
@@ -159,6 +162,9 @@ impl Uniforme {
         };
         let [largeur, hauteur] = parametres.taille_pixels;
         let [droite, haut, avant] = axes_de_la_vue(&parametres.vue);
+        let [vers_la_droite, vers_le_haut] = parametres.decentrage.map(|d| d as f32);
+        let avant =
+            std::array::from_fn(|i| avant[i] + droite[i] * vers_la_droite + haut[i] * vers_le_haut);
         Self {
             vue: [
                 parametres.vue.lacet as f32,
@@ -668,6 +674,7 @@ mod tests {
         Parametres {
             vue,
             rapport: RAPPORT,
+            decentrage: [0.0, 0.0],
             taille_pixels: [LARGEUR as f32, HAUTEUR as f32],
             projection,
             fond: [0.2, 0.2, 0.2],
@@ -1249,5 +1256,68 @@ mod tests {
 
     fn vue_a_l_arriere() -> Vue {
         vue(180.0, 0.0, 60.0)
+    }
+
+    /// Un extrait décentré à l'échelle de la photo, posé là où il a été pris, se confond avec elle : même perspective.
+    #[test]
+    fn un_extrait_decentre_montre_la_meme_perspective() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let mut rendu = RenduPhoto::new(&peripherique.0, FORMAT_TEXTURE);
+        let principale = parametres(vue(30.0, -20.0, 80.0), ProjectionImage::Equirectangulaire);
+        let seule = rendre(
+            &peripherique,
+            &mut rendu,
+            vec![Envoi::Base(bandes())],
+            &principale,
+            &SANS_TABLE,
+        );
+        let par_pixel = 2.0 * (principale.vue.champ_vertical / 2.0).tan() / f64::from(HAUTEUR);
+        // Carré de 32 pixels au bord droit de l'image, centre en (LARGEUR − 24, 40).
+        let (x, y) = (LARGEUR as f32 - 24.0, 40.0);
+        let extrait = Parametres {
+            vue: Vue {
+                champ_vertical: 2.0 * (16.0 * par_pixel).atan(),
+                ..principale.vue
+            },
+            rapport: 1.0,
+            decentrage: [
+                (f64::from(x) - f64::from(LARGEUR) / 2.0) * par_pixel,
+                (f64::from(HAUTEUR) / 2.0 - f64::from(y)) * par_pixel,
+            ],
+            taille_pixels: [32.0, 32.0],
+            ..principale
+        };
+        let avec = rendre_avec_loupe(
+            &peripherique,
+            &mut rendu,
+            Vec::new(),
+            &principale,
+            &SANS_TABLE,
+            Some((&extrait, [x - 16.0, y - 16.0, 32.0, 32.0])),
+        );
+        let differents = (0..HAUTEUR)
+            .flat_map(|y| (0..LARGEUR).map(move |x| (x, y)))
+            .filter(|&(x, y)| pixel(&avec, x, y) != pixel(&seule, x, y))
+            .count();
+        // Arrondis sur la limite de deux bandes seulement
+        assert!(differents <= 8, "{differents} pixels diffèrent");
+        let sans_decentrage = Parametres {
+            decentrage: [0.0, 0.0],
+            ..extrait
+        };
+        let autre = rendre_avec_loupe(
+            &peripherique,
+            &mut rendu,
+            Vec::new(),
+            &principale,
+            &SANS_TABLE,
+            Some((&sans_decentrage, [x - 16.0, y - 16.0, 32.0, 32.0])),
+        );
+        let differents = (0..32)
+            .filter(|i| pixel(&autre, LARGEUR - 40 + i, 40) != pixel(&seule, LARGEUR - 40 + i, 40))
+            .count();
+        assert!(differents > 8, "l'essai distingue le décentrage");
     }
 }

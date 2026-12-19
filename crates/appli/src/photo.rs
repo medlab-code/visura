@@ -333,6 +333,7 @@ impl PhotoOuverte {
         Parametres {
             vue: self.vue,
             rapport,
+            decentrage: [0.0, 0.0],
             taille_pixels,
             projection: self.projection(),
             fond: FOND_NEUTRE,

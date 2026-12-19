@@ -37,6 +37,7 @@ use services::panoramax::Photo;
 use crate::carte::DessinCarte;
 use crate::lectures::lire_sol_au_point;
 use crate::mesure_carte::MesureCarte;
+use crate::mesure_largeur::{EtatLargeur, InstantaneLargeur};
 use crate::preparation::{Preparations, photo_visee};
 
 /// Début de la verticale tracée : sous le pied (m).
@@ -73,7 +74,7 @@ const TRACE_DISTANCE_MAX: f64 = 100.0;
 /// le prolongement du trait.
 const TRACE_MARGE: f64 = 1.15;
 /// Délai d'affichage d'une photo avant de lancer ses lectures : on ne prépare pas les photos qu'on ne fait que traverser.
-const ATTENTE_PREPARATION: Duration = Duration::from_millis(700);
+pub const ATTENTE_PREPARATION: Duration = Duration::from_millis(700);
 /// Un échec réseau est relancé par un nouvel appel : redessiner au bout de ce délai.
 const RELANCE_LECTURES: Duration = Duration::from_secs(10);
 /// Longueur (m) du trait de la carte pour une visée sans point triangulé.
@@ -429,6 +430,8 @@ struct Instantane {
     courante: Option<usize>,
     /// Mesures de la carte : elles s'annulent, se refont et s'effacent avec les hauteurs.
     cartes: Vec<MesureCarte>,
+    /// Largeurs et droite proposée : elles s'annulent, se refont et s'effacent avec les hauteurs.
+    largeur: InstantaneLargeur,
 }
 
 /// Les mesures de hauteur de la session.
@@ -445,6 +448,8 @@ pub struct Mesures {
     cartes: Vec<MesureCarte>,
     /// Mesure de la carte survolée dans la liste, à mettre en évidence sur la carte.
     survol_carte: Option<usize>,
+    /// Outil de largeur et ses mesures (`mesure_largeur`).
+    pub(crate) largeur: EtatLargeur,
 }
 
 impl Mesures {
@@ -452,8 +457,12 @@ impl Mesures {
         self.active
     }
 
+    /// Lance ou arrête la mesure de hauteur ; la lancer arrête l'outil de largeur.
     pub fn definir_active(&mut self, active: bool) {
         self.active = active;
+        if active {
+            self.largeur.arreter();
+        }
     }
 
     pub fn liste(&self) -> &[Mesure] {
@@ -473,9 +482,9 @@ impl Mesures {
         &self.cartes
     }
 
-    /// Nombre de mesures de la liste : hauteurs et mesures de la carte.
+    /// Nombre de mesures de la liste : hauteurs, largeurs et mesures de la carte.
     pub fn nombre_total(&self) -> usize {
-        self.mesures.len() + self.cartes.len()
+        self.mesures.len() + self.largeur.nombre() + self.cartes.len()
     }
 
     /// Ajoute une mesure terminée sur la carte, nommée « Longueur n » ou « Surface n » (n : suite du plus grand numéro
@@ -790,6 +799,7 @@ impl Mesures {
         self.memoriser();
         self.mesures.clear();
         self.cartes.clear();
+        self.largeur.effacer();
         self.courante = None;
     }
 
@@ -802,6 +812,7 @@ impl Mesures {
                 .collect(),
             courante: self.courante,
             cartes: self.cartes.clone(),
+            largeur: self.largeur.instantane(),
         }
     }
 
@@ -816,11 +827,12 @@ impl Mesures {
             .collect();
         self.courante = instantane.courante;
         self.cartes = instantane.cartes;
+        self.largeur.restaurer(instantane.largeur);
         self.a_recalculer = true;
     }
 
     /// Enregistre l'état avant une modification ; une nouvelle modification ferme la piste du « Refaire ».
-    fn memoriser(&mut self) {
+    pub(crate) fn memoriser(&mut self) {
         if self.historique.len() == HISTORIQUE_MAX {
             self.historique.remove(0);
         }

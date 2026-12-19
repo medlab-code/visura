@@ -14,6 +14,7 @@ use services::panoramax::Photo;
 use crate::export_dessus::ExportDessus;
 use crate::mesure_hauteur::Mesures;
 use crate::panneau_hauteur;
+use crate::panneau_largeur;
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
 use crate::reglage_dessus::{crans_de_molette, regler_par_crans, roulis_remis, tangage_remis};
@@ -188,6 +189,10 @@ fn informations(
         panneau_hauteur::commandes_et_alertes(ui, mesures, preparations, photo);
         ui.separator();
     }
+    if mesures.largeur_visible() {
+        panneau_largeur::commandes_et_bilan(ui, mesures);
+        ui.separator();
+    }
     Grid::new("informations_photo")
         .num_columns(2)
         .show(ui, |ui| {
@@ -206,7 +211,7 @@ fn onglet_mesures(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
     if mesures.nombre_total() == 0 {
         texte_grise(
             ui,
-            "Aucune mesure. Le bouton « Hauteur » de la photo lance une mesure de hauteur ; les boutons « Longueur » et « Surface » de la carte, une mesure au sol.",
+            "Aucune mesure. Les boutons « Hauteur » et « ↔ » de la photo lancent une mesure de hauteur ou de largeur ; les boutons « Longueur » et « Surface » de la carte, une mesure au sol.",
         );
         return None;
     }

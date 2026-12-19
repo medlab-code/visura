@@ -30,6 +30,7 @@ use services::ClientWeb;
 use services::panoramax::Photo;
 
 use crate::lectures::{est_a_360, lire_terrain_dessus};
+use crate::mesure_hauteur::ATTENTE_PREPARATION;
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
 use crate::raccords_dessus::{self, Avancement, PhotoARecaler, RaccordsDessus};
@@ -271,6 +272,48 @@ pub struct Lignes {
     pub raccords: String,
 }
 
+/// Où en est le calage de la photo affichée pour mesurer dessus (pose, relief, inclinaison).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EtatCalage {
+    /// Le terrain n'est pas lu, ou les raccords avec les photos voisines ne sont pas décidés : la pose peut encore changer.
+    EnCours,
+    /// L'inclinaison vient de la route, des verticales de la photo ou des raccords.
+    Calee,
+    /// L'inclinaison ne vient ni de la route, ni des verticales, ni des raccords (profil de campagne, caméra de niveau).
+    NonCalee,
+}
+
+/// État du calage d'après le terrain (lu, ou sa lecture échouée), la décision des raccords et l'origine de l'inclinaison
+/// de la pose en usage.
+fn etat_du_calage(
+    terrain_lu: bool,
+    raccords_decides: bool,
+    origine: OrigineInclinaison,
+) -> EtatCalage {
+    if !(terrain_lu && raccords_decides) {
+        return EtatCalage::EnCours;
+    }
+    match origine {
+        OrigineInclinaison::Verticales
+        | OrigineInclinaison::VerticalesElargies
+        | OrigineInclinaison::Route
+        | OrigineInclinaison::Raccords => EtatCalage::Calee,
+        OrigineInclinaison::Profil | OrigineInclinaison::Niveau => EtatCalage::NonCalee,
+    }
+}
+
+/// La photo affichée telle que la scène la pose, avec ou sans vue du dessus allumée : de quoi mesurer dessus.
+#[derive(Clone, Debug)]
+pub struct PhotoCalee {
+    /// Identifiant (UUID entier) de la photo.
+    pub photo: String,
+    /// Pose en usage : celle du recalage retenu, sinon la pose d'origine.
+    pub pose: PoseDessus,
+    /// Maillage du terrain ; `None` en sol plat.
+    pub maillage: Option<Arc<Grille>>,
+    pub etat: EtatCalage,
+}
+
 /// Ce que la photo ouverte donne à la vue à cette image.
 struct DeLaPhoto<'a> {
     fiche: &'a Photo,
@@ -289,6 +332,12 @@ pub struct VueDuDessus {
     pub haute_resolution: bool,
     /// Case « Véhicule masqué » : le sol caché par le véhicule vient des photos précédente et suivante.
     pub vehicule_masque: bool,
+    /// Un outil de mesure demande le calage de la photo affichée, vue éteinte : la scène avance (préparation, terrain,
+    /// pose, voisines déjà en mémoire, recalage) mais rien n'est rendu, rien n'est posé sur la carte et aucune tuile HD
+    /// n'est demandée. Posé à chaque image par l'application.
+    calage_demande: bool,
+    /// Photo affichée et depuis quand : le calage demandé seul n'avance qu'après [`ATTENTE_PREPARATION`].
+    affichee_depuis: Option<(String, Instant)>,
     voisines: VoisinesDessus,
     raccords: RaccordsDessus,
     /// Grilles lues (`None` : terrain pas entièrement en LiDAR HD), de la plus ancienne à la plus récente.
@@ -310,18 +359,67 @@ pub struct VueDuDessus {
 }
 
 impl VueDuDessus {
-    /// Allume ou éteint la vue. Éteinte, plus rien n'est lu ni calculé et rien ne reste sur la carte.
+    /// Allume ou éteint la vue. Éteinte, rien ne reste sur la carte, et plus rien n'est lu ni calculé, sauf le calage que
+    /// demande un outil de mesure ([`VueDuDessus::demander_le_calage`]) : il ne se perd pas.
     pub fn basculer(&mut self) {
         self.allumee = !self.allumee;
-        if !self.allumee {
+        if self.allumee {
+            return;
+        }
+        self.scene = None;
+        self.cle_en_attente = None;
+        self.dernier_rendu = None;
+        self.composition_rendue = None;
+        if !self.calage_demande {
             self.lecture = None;
             self.echec = None;
-            self.scene = None;
-            self.cle_en_attente = None;
-            self.dernier_rendu = None;
-            self.composition_rendue = None;
             self.raccords.abandonner();
         }
+    }
+
+    /// Un outil de mesure demande (ou ne demande plus) le calage de la photo affichée : à poser à chaque image, avant
+    /// [`VueDuDessus::avancer`].
+    pub fn demander_le_calage(&mut self, demande: bool) {
+        self.calage_demande = demande;
+    }
+
+    /// Mode « Véhicule masqué » actif : vue allumée et case cochée. Les voisines ont leur dessin et demandent leurs tuiles
+    /// HD ; la carte ne dessine pas le marqueur de la photo, qui cacherait l'endroit dégagé.
+    pub fn masque_le_vehicule(&self) -> bool {
+        self.allumee && self.vehicule_masque
+    }
+
+    /// La scène avance-t-elle pour cette photo ? Toujours vue allumée ; vue éteinte, seulement si le calage est demandé
+    /// et que la photo est affichée depuis [`ATTENTE_PREPARATION`] : on ne lit rien en traversant les photos.
+    fn doit_avancer(&mut self, contexte: &Context, id: &str) -> bool {
+        let depuis = match &self.affichee_depuis {
+            Some((affichee, depuis)) if affichee == id => *depuis,
+            _ => {
+                let maintenant = Instant::now();
+                self.affichee_depuis = Some((id.to_owned(), maintenant));
+                maintenant
+            }
+        };
+        if self.allumee {
+            return true;
+        }
+        if !self.calage_demande {
+            return false;
+        }
+        match reste_a_attendre(depuis.elapsed()) {
+            Some(reste) => {
+                contexte.request_repaint_after(reste);
+                false
+            }
+            None => true,
+        }
+    }
+
+    /// Ni scène, ni voisines, ni demande de tuiles : la vue n'a rien à faire pour cette image.
+    fn mettre_au_repos(&mut self, photo: &mut PhotoOuverte) {
+        self.voisines = VoisinesDessus::default();
+        self.raccords.abandonner();
+        photo.definir_demandes_voisines(Vec::new());
     }
 
     /// « Haute résolution » effectivement rendue : cochée, et acceptée par la carte graphique.
@@ -330,7 +428,8 @@ impl VueDuDessus {
     }
 
     /// À chaque image : lance la préparation de la photo et la lecture du terrain, relève leurs résultats, puis pose la
-    /// caméra. Éteinte, ou sans photo utilisable, la vue n'a pas de scène.
+    /// caméra. Éteinte (sauf calage demandé, après [`ATTENTE_PREPARATION`] d'affichage), ou sans photo utilisable, la vue
+    /// n'a pas de scène.
     ///
     /// `chargees` : les photos voisines déjà préparées (fiche et SD). Les tuiles HD que reçoivent les voisines viennent de
     /// `photo`, qui reçoit en échange les demandes de tuiles des voisines (vides si la vue ou la case est éteinte).
@@ -347,16 +446,19 @@ impl VueDuDessus {
         let Some(photo) = photo else {
             self.voisines = VoisinesDessus::default();
             self.raccords.abandonner();
+            self.affichee_depuis = None;
             return;
         };
         let resultats = photo.prendre_resultats_voisines();
         let cap = photo.fiche.cap_de_mesure();
-        let (true, true, Some(cap)) = (self.allumee, possible(photo), cap) else {
-            self.voisines = VoisinesDessus::default();
-            self.raccords.abandonner();
-            photo.definir_demandes_voisines(Vec::new());
+        let (true, Some(cap)) = (possible(photo), cap) else {
+            self.mettre_au_repos(photo);
             return;
         };
+        if !self.doit_avancer(contexte, &photo.fiche.id) {
+            self.mettre_au_repos(photo);
+            return;
+        }
         let fiche = &photo.fiche;
         preparations.preparer(contexte, client, fiche);
         self.relever_la_lecture();
@@ -524,7 +626,7 @@ impl VueDuDessus {
             terrain: terrain.map(|t| (&t.valeur, t.version)),
         };
         self.voisines.mettre_a_jour(
-            self.vehicule_masque,
+            self.masque_le_vehicule(),
             Some(&affichee),
             chargees,
             limite_texture,
@@ -571,7 +673,7 @@ impl VueDuDessus {
         images_hd: usize,
         maintenant: Instant,
     ) -> bool {
-        let Some(scene) = self.scene.as_ref() else {
+        let Some(scene) = self.scene.as_ref().filter(|_| self.allumee) else {
             return false;
         };
         let cle = CleRendu {
@@ -633,6 +735,27 @@ impl VueDuDessus {
             cadre: &scene.cadre,
             table,
             tables_voisines,
+        })
+    }
+
+    /// La photo de la scène, posée, avec l'état de son calage ; `None` sans scène (photo qui ne se prête pas à la vue,
+    /// calage demandé depuis moins de [`ATTENTE_PREPARATION`]). L'état n'est jamais « en cours » sans fin : le terrain
+    /// est lu ou sa lecture a échoué, et les raccords sont décidés dès qu'il n'y a pas de voisine utilisable, que leur
+    /// chargement est fini (ou a échoué) et que le calcul est terminé.
+    pub fn photo_calee(&self) -> Option<PhotoCalee> {
+        let scene = self.scene.as_ref()?;
+        Some(PhotoCalee {
+            photo: scene.photo.clone(),
+            pose: scene.pose,
+            maillage: self
+                .terrain_de(&scene.photo)
+                .filter(|_| scene.pose.sol_plat.is_none())
+                .map(|t| Arc::clone(&t.maillage)),
+            etat: etat_du_calage(
+                self.terrain_lu_de(&scene.photo),
+                scene.raccords.decide(),
+                scene.pose.origine_inclinaison,
+            ),
         })
     }
 
@@ -793,6 +916,13 @@ impl VueDuDessus {
     }
 }
 
+/// Durée qu'il reste à attendre après `ecoule` d'affichage avant de lire quoi que ce soit ; `None` si elle est écoulée.
+fn reste_a_attendre(ecoule: Duration) -> Option<Duration> {
+    ATTENTE_PREPARATION
+        .checked_sub(ecoule)
+        .filter(|reste| !reste.is_zero())
+}
+
 fn texte_raison(raison: RaisonSolPlat) -> &'static str {
     match raison {
         RaisonSolPlat::Case => "case « Sol plat » cochée",
@@ -816,6 +946,16 @@ fn texte_relief(preparations: &Preparations, fiche: &Photo) -> String {
     }
 }
 
+/// Hauteur de la caméra de la pose de la photo `fiche`, comme la ligne « Hauteur » de l'onglet.
+pub fn texte_hauteur_de_la_photo(pose: &PoseDessus, fiche: &Photo) -> String {
+    let profil = profil_de(
+        &fiche.fournisseurs,
+        fiche.sequence.as_deref(),
+        fiche.date.as_deref(),
+    );
+    texte_hauteur(pose, profil)
+}
+
 /// « 2,07 m (CD21 2025, Renault Captur bleu) » ou « 2,00 m (supposée) ».
 fn texte_hauteur(pose: &PoseDessus, profil: Option<&Profil>) -> String {
     let origine = match (pose.origine_hauteur, profil) {
@@ -830,7 +970,7 @@ fn texte_hauteur(pose: &PoseDessus, profil: Option<&Profil>) -> String {
 
 /// « tangage +1,2° ± 0,5°, roulis −0,5° ± 1,0° (plan de la route) » (écarts-types) : le tangage est positif avant relevé, le roulis positif
 /// véhicule penché à droite.
-fn texte_inclinaison(pose: &PoseDessus) -> String {
+pub fn texte_inclinaison(pose: &PoseDessus) -> String {
     let (tangage, roulis) = pose.tangage_et_roulis();
     let origine = match pose.origine_inclinaison {
         OrigineInclinaison::Verticales => "verticales de la photo",
@@ -1305,5 +1445,167 @@ mod tests {
         // La ligne d'inclinaison dit l'origine de la pose en usage
         let lignes = texte_inclinaison(&avec(OrigineInclinaison::Route).scene.expect("scène").pose);
         assert!(lignes.ends_with("(lue sur les raccords)"));
+    }
+
+    fn scene_d_essai(photo: &str, raccords: Avancement, origine: OrigineInclinaison) -> Scene {
+        Scene {
+            photo: photo.to_owned(),
+            pose: PoseDessus {
+                origine_inclinaison: origine,
+                ..pose()
+            },
+            origine_inclinaison: origine,
+            raccords,
+            cadre: cadre(POSITION, 90.0, false, false),
+            profil: None,
+            contour: Contour::Ellipse,
+            positions_verifiees: false,
+            ecart_restant: None,
+        }
+    }
+
+    #[test]
+    fn le_calage_est_en_cours_tant_que_le_terrain_ou_les_raccords_ne_sont_pas_decides() {
+        for origine in [OrigineInclinaison::Route, OrigineInclinaison::Niveau] {
+            assert_eq!(etat_du_calage(false, true, origine), EtatCalage::EnCours);
+            assert_eq!(etat_du_calage(true, false, origine), EtatCalage::EnCours);
+            assert_eq!(etat_du_calage(false, false, origine), EtatCalage::EnCours);
+        }
+    }
+
+    #[test]
+    fn le_calage_fini_est_cale_ou_non_selon_l_origine_de_l_inclinaison() {
+        for origine in [
+            OrigineInclinaison::Verticales,
+            OrigineInclinaison::VerticalesElargies,
+            OrigineInclinaison::Route,
+            OrigineInclinaison::Raccords,
+        ] {
+            assert_eq!(etat_du_calage(true, true, origine), EtatCalage::Calee);
+        }
+        for origine in [OrigineInclinaison::Profil, OrigineInclinaison::Niveau] {
+            assert_eq!(etat_du_calage(true, true, origine), EtatCalage::NonCalee);
+        }
+    }
+
+    #[test]
+    fn la_photo_calee_n_existe_qu_avec_une_scene_et_suit_le_terrain_et_les_raccords() {
+        let mut vue = VueDuDessus::default();
+        assert!(vue.photo_calee().is_none());
+        vue.scene = Some(scene_d_essai(
+            "a",
+            Avancement::SansVoisine,
+            OrigineInclinaison::Route,
+        ));
+        // Terrain pas lu : en cours
+        let calee = vue.photo_calee().expect("scène");
+        assert_eq!(calee.photo, "a");
+        assert_eq!(calee.etat, EtatCalage::EnCours);
+        // Lecture échouée : terminal, l'inclinaison de la pose décide
+        vue.echec = Some(("a".to_owned(), "panne".to_owned()));
+        assert_eq!(vue.photo_calee().expect("scène").etat, EtatCalage::Calee);
+        assert!(vue.photo_calee().expect("scène").maillage.is_none());
+        // Pas de voisine utilisable, terrain lu en sol plat : terminal aussi, non calée sans inclinaison de la route
+        vue.scene = Some(scene_d_essai(
+            "a",
+            Avancement::SansVoisine,
+            OrigineInclinaison::Niveau,
+        ));
+        assert_eq!(vue.photo_calee().expect("scène").etat, EtatCalage::NonCalee);
+        // Raccords encore en cours : la pose peut changer
+        vue.scene = Some(scene_d_essai(
+            "a",
+            Avancement::EnAttente,
+            OrigineInclinaison::Route,
+        ));
+        assert_eq!(vue.photo_calee().expect("scène").etat, EtatCalage::EnCours);
+        // Terrain d'une autre photo : pas lu pour celle-ci
+        vue.echec = Some(("b".to_owned(), "panne".to_owned()));
+        vue.scene = Some(scene_d_essai(
+            "a",
+            Avancement::SansVoisine,
+            OrigineInclinaison::Route,
+        ));
+        assert_eq!(vue.photo_calee().expect("scène").etat, EtatCalage::EnCours);
+    }
+
+    #[test]
+    fn le_calage_seul_attend_l_affichage_avant_d_avancer() {
+        let contexte = Context::default();
+        let mut vue = VueDuDessus::default();
+        // Ni vue ni demande : rien n'avance
+        assert!(!vue.doit_avancer(&contexte, "a"));
+        // Demande seule : on attend la durée d'affichage
+        vue.demander_le_calage(true);
+        assert!(!vue.doit_avancer(&contexte, "a"));
+        vue.affichee_depuis = Some((
+            "a".to_owned(),
+            Instant::now() - ATTENTE_PREPARATION - Duration::from_millis(5),
+        ));
+        assert!(vue.doit_avancer(&contexte, "a"));
+        // Une autre photo repart de zéro
+        assert!(!vue.doit_avancer(&contexte, "b"));
+        // La vue allumée n'attend pas
+        vue.allumee = true;
+        vue.affichee_depuis = None;
+        assert!(vue.doit_avancer(&contexte, "c"));
+        vue.demander_le_calage(false);
+        assert!(vue.doit_avancer(&contexte, "c"));
+    }
+
+    #[test]
+    fn le_delai_d_attente_est_celui_de_la_mesure_de_hauteur() {
+        assert_eq!(reste_a_attendre(Duration::ZERO), Some(ATTENTE_PREPARATION));
+        assert_eq!(reste_a_attendre(ATTENTE_PREPARATION), None);
+        assert_eq!(reste_a_attendre(ATTENTE_PREPARATION * 2), None);
+        assert_eq!(ATTENTE_PREPARATION, Duration::from_millis(700));
+    }
+
+    #[test]
+    fn le_calage_seul_ne_rend_rien_et_ne_demande_pas_de_tuiles_hd() {
+        let mut vue = VueDuDessus {
+            scene: Some(scene_d_essai(
+                "a",
+                Avancement::SansVoisine,
+                OrigineInclinaison::Route,
+            )),
+            vehicule_masque: true,
+            ..VueDuDessus::default()
+        };
+        vue.demander_le_calage(true);
+        // Vue éteinte, même case « Véhicule masqué » cochée : pas de dessin des voisines (donc pas de tuiles HD), pas de rendu
+        assert!(!vue.masque_le_vehicule());
+        let contexte = Context::default();
+        assert!(!vue.doit_rendre(&contexte, 0, Instant::now()));
+        assert!(vue.photo_calee().is_some(), "le calage reste disponible");
+        vue.allumee = true;
+        assert!(vue.masque_le_vehicule());
+        vue.vehicule_masque = false;
+        assert!(!vue.masque_le_vehicule());
+        assert!(vue.doit_rendre(&contexte, 0, Instant::now()));
+    }
+
+    #[test]
+    fn eteindre_la_vue_garde_le_calage_demande_et_le_perd_sinon() {
+        let mut vue = VueDuDessus::default();
+        vue.demander_le_calage(true);
+        vue.basculer();
+        vue.echec = Some(("a".to_owned(), "panne".to_owned()));
+        vue.scene = Some(scene_d_essai(
+            "a",
+            Avancement::SansVoisine,
+            OrigineInclinaison::Route,
+        ));
+        vue.basculer();
+        assert!(!vue.allumee);
+        assert!(
+            vue.scene.is_none(),
+            "la scène est refaite à l'image suivante"
+        );
+        assert!(vue.echec.is_some(), "le calage demandé garde ce qui est lu");
+        vue.basculer();
+        vue.demander_le_calage(false);
+        vue.basculer();
+        assert!(vue.echec.is_none());
     }
 }

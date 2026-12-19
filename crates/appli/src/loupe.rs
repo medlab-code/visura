@@ -1,19 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Loupe ronde pendant le réglage d'un curseur de hauteur (glisser ou molette), comme `src/loupe.js` du site, et
-//! pendant le pivot de la droite (centrée alors sur le point saisi, sans trait de curseur).
+//! Loupe ronde pendant le réglage d'un curseur (glisser ou molette), comme `src/loupe.js` du site : curseur de hauteur
+//! (et pivot de la droite, centrée alors sur le point saisi, sans trait de curseur) ou poignée d'un bord de largeur.
 //!
-//! La loupe est un second `Cadre` : une `Vue` centrée sur la direction du curseur, de petit champ, dans un carré de
-//! 180 points dont la carte graphique ne dessine que le disque (`Cible::Loupe`). La droite verte et le trait du
-//! curseur s'y tracent avec la même géométrie que dans la visionneuse (`Trace`, `direction_brute_a`), découpés au
-//! disque par le calcul. Affichage seulement : aucune mesure ne s'appuie sur ce fichier.
+//! La loupe agrandit ce qui est à l'écran : la même perspective que la visionneuse, autour du point visé, dans un carré de
+//! 180 points dont la carte graphique ne dessine que le disque (`Cible::Loupe`). Une vue recentrée sur la direction visée
+//! changerait l'inclinaison des lignes loin du centre de l'écran. Ce qu'elle vise ([`Visee`]) et ce qu'elle trace
+//! par-dessus ([`Traits`]) viennent de l'outil : ici, la géométrie du disque, sa place, son agrandissement et son dessin
+//! sont communs ; [`LoupeHauteur`] donne à la loupe ce que la hauteur montre. Affichage seulement : aucune mesure ne
+//! s'appuie sur ce fichier.
 
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::TAU;
 
 use coeur::calage::Calage;
 use coeur::hauteur::Direction;
-use coeur::vue::{Vue, normaliser_angle};
+use coeur::vue::Vue;
 use eframe::egui::{Align2, Color32, Context, FontId, Id, Painter, Pos2, Rect, Stroke, Ui, vec2};
 use eframe::egui_wgpu::Callback;
 use interface::theme::{nombre, nombre_signe};
@@ -22,7 +24,7 @@ use crate::dessin_hauteur::{
     Cadre, Curseur, EPAISSEUR_CURSEUR_SURVOL, EPAISSEUR_DROITE, Hauteurs, RAYON_POINT, ROUGE,
     SujetLoupe, Trace, hauteurs_affichees, largeur_hd, sujet_de_la_loupe, tracer_morceau,
 };
-use crate::mesure_hauteur::{Mesures, direction_brute_a, est_inclinee};
+use crate::mesure_hauteur::{Mesures, est_inclinee};
 use crate::photo::PhotoOuverte;
 use crate::rendu_photo::{Cible, Parametres, RappelPhoto};
 
@@ -37,7 +39,7 @@ const ECART: f32 = 30.0;
 /// Hauteur sous le disque (points) : vide de 4 et légende de 22.
 const HAUTEUR_LEGENDE: f32 = 26.0;
 /// Longueur du trait du curseur dans la loupe (points), et rayon du vide autour du point visé.
-const LONGUEUR_TRAIT: f32 = 56.0;
+pub(crate) const LONGUEUR_TRAIT: f32 = 56.0;
 const VIDE_VISEE: f32 = 9.0;
 
 /// Côté du curseur où se tient la loupe.
@@ -59,12 +61,31 @@ fn id_memoire() -> Id {
     Id::unique("loupe_hauteur")
 }
 
+/// Ce que la loupe vise : sa place à l'écran dans la visionneuse, et si elle est réglée à la
+/// molette (le disque est alors posé et ne bouge plus pendant la série de crans).
+pub struct Visee {
+    pub ecran: Pos2,
+    pub molette: bool,
+}
+
+/// Ce que la loupe trace par-dessus la photo agrandie, en points de l'écran de la loupe ([`Loupe::cadre`]).
+pub struct Traits {
+    /// Points de la droite, découpée au disque et au vide autour du point visé.
+    pub droite: Vec<Option<Pos2>>,
+    /// Trait du curseur, avec son vide autour du point visé ; `None` : pas de trait.
+    pub curseur: Option<[Pos2; 2]>,
+    /// Point blanc au centre, sans trait de curseur (le pivot de la droite).
+    pub point: bool,
+    /// Texte sous le disque.
+    pub legende: Option<String>,
+}
+
 /// Loupe à dessiner pendant cette image.
 pub struct Loupe {
     disque: Rect,
-    sujet: SujetLoupe,
-    /// Longueur (m) du point visé, sur la droite.
-    h: f64,
+    /// Point de l'écran montré au centre du disque.
+    vise: Pos2,
+    agrandissement: f64,
     /// Luminosité et contraste de la photo agrandie, comme ceux de la photo (facteurs, 1 = inchangé).
     reglage: [f32; 2],
 }
@@ -75,24 +96,22 @@ impl Loupe {
         Self { reglage, ..self }
     }
 
-    /// Loupe du curseur en cours de réglage ou de la droite en pivot, si la zone est assez grande et que le curseur est à l'écran.
-    pub fn nouvelle(contexte: &Context, cadre: &Cadre, trace: &Trace) -> Option<Self> {
-        let loupe = Self::placee(contexte, cadre, trace);
+    /// Loupe de ce qui est visé, si la zone est assez grande et que la visée est à l'écran ; sans visée, la mémoire du
+    /// côté choisi est effacée. `largeur_hd` : pixels de l'image HD pour 360°.
+    pub fn nouvelle(
+        contexte: &Context,
+        cadre: &Cadre,
+        visee: Option<Visee>,
+        largeur_hd: f64,
+    ) -> Option<Self> {
+        let loupe = visee.and_then(|visee| Self::placee(contexte, cadre, &visee, largeur_hd));
         if loupe.is_none() {
             contexte.data_mut(|d| d.insert_temp(id_memoire(), None::<Memoire>));
         }
         loupe
     }
 
-    fn placee(contexte: &Context, cadre: &Cadre, trace: &Trace) -> Option<Self> {
-        let sujet = sujet_de_la_loupe(contexte, trace)?;
-        let (h, molette) = match sujet {
-            SujetLoupe::Curseur { curseur, molette } => {
-                (hauteurs_affichees(contexte, trace).de(curseur)?, molette)
-            }
-            SujetLoupe::Droite { h } => (h, false),
-        };
-        let visee = trace.position_a(h)?;
+    fn placee(contexte: &Context, cadre: &Cadre, visee: &Visee, largeur_hd: f64) -> Option<Self> {
         let memoire = contexte
             .data(|d| d.get_temp::<Option<Memoire>>(id_memoire()))
             .flatten();
@@ -100,18 +119,22 @@ impl Loupe {
             .and_then(|m| m.fixe)
             .filter(|r| cadre.zone.contains_rect(encombrement(*r)));
         let disque = match fixe {
-            Some(fixe) if molette => fixe,
+            Some(fixe) if visee.molette => fixe,
             _ => {
-                let (disque, cote) = placer(visee, cadre.zone, memoire.map(|m| m.cote))?;
-                let fixe = molette.then_some(disque);
+                let (disque, cote) = placer(visee.ecran, cadre.zone, memoire.map(|m| m.cote))?;
+                let fixe = visee.molette.then_some(disque);
                 contexte.data_mut(|d| d.insert_temp(id_memoire(), Some(Memoire { cote, fixe })));
                 disque
             }
         };
         Some(Self {
             disque,
-            sujet,
-            h,
+            vise: visee.ecran,
+            agrandissement: agrandissement(
+                echelle_en(cadre, visee.ecran),
+                f64::from(contexte.pixels_per_point()),
+                largeur_hd,
+            ),
             reglage: [1.0, 1.0],
         })
     }
@@ -121,27 +144,132 @@ impl Loupe {
         encombrement(self.disque)
     }
 
+    /// Cadre de la loupe : celui de la visionneuse, agrandi autour du point visé, qui passe au centre du disque.
+    pub fn cadre(&self, cadre: &Cadre) -> Cadre {
+        let facteur = self.agrandissement as f32;
+        let coin = self.disque.center() + (cadre.zone.min - self.vise) * facteur;
+        Cadre {
+            zone: Rect::from_min_size(coin, cadre.zone.size() * facteur),
+            ..*cadre
+        }
+    }
+
+    /// Même extrait pour la carte graphique : champ vertical (radians) du disque et place de son centre dans le plan de
+    /// l'image, à une unité de la caméra (voir [`Parametres::decentrage`]).
+    fn extrait(&self, cadre: &Cadre) -> (f64, [f64; 2]) {
+        let hauteur = f64::from(cadre.zone.height());
+        let par_point = 2.0 * (cadre.vue.champ_vertical / 2.0).tan() / hauteur;
+        let ecart = self.vise - cadre.zone.center();
+        let demi = f64::from(DIAMETRE) / 2.0 / self.agrandissement * par_point;
+        (
+            2.0 * demi.atan(),
+            [
+                f64::from(ecart.x) * par_point,
+                f64::from(-ecart.y) * par_point,
+            ],
+        )
+    }
+
     /// Dessine la photo agrandie, la droite, le trait du curseur, l'anneau et la légende.
+    pub fn dessiner(&self, ui: &Ui, photo: &PhotoOuverte, cadre: &Cadre, traits: &Traits) {
+        let contexte = ui.ctx();
+        let peintre = ui.painter_at(cadre.zone);
+        let pixels = contexte.pixels_per_point();
+        let (champ_vertical, decentrage) = self.extrait(cadre);
+        let rappel = RappelPhoto {
+            cible: Cible::Loupe,
+            parametres: Parametres {
+                vue: Vue {
+                    champ_vertical,
+                    ..cadre.vue
+                },
+                decentrage,
+                reglage: self.reglage,
+                ..photo.parametres(1.0, [DIAMETRE * pixels; 2])
+            },
+            table: photo.table(),
+            envois: photo.envois(),
+        };
+        peintre.add(Callback::new_paint_callback(self.disque, rappel));
+        let centre = self.disque.center();
+        let rayon = DIAMETRE / 2.0;
+        for morceau in morceaux_du_disque(&traits.droite, centre, rayon, VIDE_VISEE) {
+            tracer_morceau(&peintre, morceau, EPAISSEUR_DROITE);
+        }
+        if let Some(bouts) = traits.curseur {
+            trait_avec_vide(&peintre, bouts);
+        }
+        if traits.point {
+            peintre.circle_filled(centre, RAYON_POINT, Color32::WHITE);
+        }
+        anneau(&peintre, centre, rayon);
+        if let Some(texte) = &traits.legende {
+            dessiner_legende(&peintre, self.disque, texte);
+        }
+    }
+}
+
+/// Loupe d'un curseur de hauteur ou du pivot de la droite : ce qu'elle vise et ce qu'elle trace viennent de la mesure.
+pub struct LoupeHauteur {
+    loupe: Loupe,
+    sujet: SujetLoupe,
+    /// Longueur (m) du point visé, sur la droite.
+    h: f64,
+}
+
+impl LoupeHauteur {
+    /// Loupe du curseur en cours de réglage ou de la droite en pivot, si la zone est assez grande et que le curseur est à
+    /// l'écran.
+    pub fn nouvelle(
+        contexte: &Context,
+        cadre: &Cadre,
+        trace: &Trace,
+        photo: &PhotoOuverte,
+    ) -> Option<Self> {
+        let sujet = sujet_de_la_loupe(contexte, trace);
+        let point_vise = sujet.and_then(|sujet| match sujet {
+            SujetLoupe::Curseur { curseur, molette } => {
+                Some((hauteurs_affichees(contexte, trace).de(curseur)?, molette))
+            }
+            SujetLoupe::Droite { h } => Some((h, false)),
+        });
+        let visee = point_vise.and_then(|(h, molette)| {
+            Some(Visee {
+                ecran: trace.position_a(h)?,
+                molette,
+            })
+        });
+        let largeur = largeur_hd(photo.fiche.dimensions.map(|d| d.0));
+        let loupe = Loupe::nouvelle(contexte, cadre, visee, largeur)?;
+        Some(Self {
+            loupe,
+            sujet: sujet?,
+            h: point_vise?.0,
+        })
+    }
+
+    /// Applique à la photo agrandie la luminosité et le contraste de la visionneuse.
+    pub fn avec_reglage(self, reglage: [f32; 2]) -> Self {
+        Self {
+            loupe: self.loupe.avec_reglage(reglage),
+            ..self
+        }
+    }
+
+    /// Zone occupée, légende comprise : l'étiquette de valeur de la visionneuse ne s'y dessine pas.
+    pub fn zone(&self) -> Rect {
+        self.loupe.zone()
+    }
+
+    /// Dessine la loupe : la droite, le trait du curseur (ou le point du pivot) et la légende.
     pub fn dessiner(
         &self,
         ui: &Ui,
-        photo: &PhotoOuverte,
         cadre: &Cadre,
         trace: &Trace,
-        mesures: &Mesures,
-        calage: &Calage,
+        (photo, mesures, calage): (&PhotoOuverte, &Mesures, &Calage),
     ) {
-        let contexte = ui.ctx();
-        let h = self.h;
-        let Some(vue) = vue_de_la_loupe(contexte, cadre, trace, h, photo, mesures, calage) else {
-            return;
-        };
-        let cadre_loupe = Cadre {
-            vue,
-            zone: self.disque,
-            rapport: 1.0,
-            ..*cadre
-        };
+        let cadre_loupe = self.loupe.cadre(cadre);
         let Some(trace_loupe) = mesures.courante().and_then(|m| {
             Trace::nouvelle(
                 &cadre_loupe,
@@ -153,40 +281,21 @@ impl Loupe {
         }) else {
             return;
         };
-        let peintre = ui.painter_at(cadre.zone);
-        let pixels = contexte.pixels_per_point();
-        let rappel = RappelPhoto {
-            cible: Cible::Loupe,
-            parametres: Parametres {
-                vue,
-                reglage: self.reglage,
-                ..photo.parametres(1.0, [DIAMETRE * pixels; 2])
-            },
-            table: photo.table(),
-            envois: photo.envois(),
+        let (curseur, point, legende) = match self.sujet {
+            SujetLoupe::Curseur { curseur, .. } => (
+                trace_loupe.trait_de_longueur(self.h, LONGUEUR_TRAIT),
+                false,
+                legende(&hauteurs_affichees(ui.ctx(), trace), curseur),
+            ),
+            SujetLoupe::Droite { .. } => (None, true, Some(legende_inclinaison(trace.axe()))),
         };
-        peintre.add(Callback::new_paint_callback(self.disque, rappel));
-        let centre = self.disque.center();
-        let rayon = DIAMETRE / 2.0;
-        for morceau in morceaux_du_disque(trace_loupe.points(), centre, rayon, VIDE_VISEE) {
-            tracer_morceau(&peintre, morceau, EPAISSEUR_DROITE);
-        }
-        let texte = match self.sujet {
-            SujetLoupe::Curseur { curseur, .. } => {
-                if let Some(bouts) = trace_loupe.trait_de_longueur(h, LONGUEUR_TRAIT) {
-                    trait_avec_vide(&peintre, bouts);
-                }
-                legende(&hauteurs_affichees(contexte, trace), curseur)
-            }
-            SujetLoupe::Droite { .. } => {
-                peintre.circle_filled(centre, RAYON_POINT, Color32::WHITE);
-                Some(legende_inclinaison(trace.axe()))
-            }
+        let traits = Traits {
+            droite: trace_loupe.points().to_vec(),
+            curseur,
+            point,
+            legende,
         };
-        anneau(&peintre, centre, rayon);
-        if let Some(texte) = texte {
-            dessiner_legende(&peintre, self.disque, &texte);
-        }
+        self.loupe.dessiner(ui, photo, cadre, &traits);
     }
 }
 
@@ -254,38 +363,12 @@ fn echelle_en(cadre: &Cadre, point: Pos2) -> f64 {
     (echelle(vec2(0.5, 0.0)) + echelle(vec2(0.0, 0.5))) / 2.0
 }
 
-/// Champ vertical (radians) de la loupe pour une photo qui s'affiche à `echelle` points par radian au point visé :
-/// agrandissement ×3, sans que le pixel natif de la photo HD (`largeur_hd` pixels pour 360°) dépasse `TEXEL_MAX`
-/// pixels physiques (`pixels_par_point` par point), et jamais moins de ×1.
-fn champ_de_la_loupe(echelle: f64, pixels_par_point: f64, largeur_hd: f64) -> f64 {
+/// Agrandissement de la loupe pour une photo qui s'affiche à `echelle` points par radian au point visé : ×3, sans que le
+/// pixel natif de la photo HD (`largeur_hd` pixels pour 360°) dépasse `TEXEL_MAX` pixels physiques (`pixels_par_point` par
+/// point), et jamais moins de ×1.
+fn agrandissement(echelle: f64, pixels_par_point: f64, largeur_hd: f64) -> f64 {
     let texels_par_radian = largeur_hd / TAU;
-    let agrandissement =
-        (TEXEL_MAX * texels_par_radian / (echelle * pixels_par_point)).clamp(1.0, AGRANDISSEMENT);
-    2.0 * (f64::from(DIAMETRE) / 2.0 / (echelle * agrandissement)).atan()
-}
-
-/// Vue de la loupe : centrée sur la direction du curseur à la hauteur `h`.
-fn vue_de_la_loupe(
-    contexte: &Context,
-    cadre: &Cadre,
-    trace: &Trace,
-    h: f64,
-    photo: &PhotoOuverte,
-    mesures: &Mesures,
-    calage: &Calage,
-) -> Option<Vue> {
-    let verticale = mesures.courante()?.calcul.verticale(&photo.fiche.id)?;
-    let direction = direction_brute_a(calage, verticale, h);
-    let echelle = echelle_en(cadre, trace.position_a(h)?);
-    let largeur = largeur_hd(photo.fiche.dimensions.map(|d| d.0));
-    Some(Vue {
-        lacet: normaliser_angle((direction.cap - cadre.cap_mesure).to_radians()),
-        tangage: direction
-            .elevation
-            .to_radians()
-            .clamp(-FRAC_PI_2, FRAC_PI_2),
-        champ_vertical: champ_de_la_loupe(echelle, f64::from(contexte.pixels_per_point()), largeur),
-    })
+    (TEXEL_MAX * texels_par_radian / (echelle * pixels_par_point)).clamp(1.0, AGRANDISSEMENT)
 }
 
 /// Intervalle du paramètre `t` (0 à 1) où le segment `[a, b]` est dans le disque, s'il y entre.
@@ -429,31 +512,21 @@ mod tests {
         }
     }
 
-    /// Cadre de la loupe pour un point visé de la visionneuse, construit comme `Loupe::dessiner`.
-    fn cadre_de_la_loupe(
-        cadre: &Cadre,
-        point: Pos2,
-        pixels_par_point: f64,
-        largeur_hd: f64,
-    ) -> Cadre {
-        let direction = cadre.depuis_ecran(point);
-        let champ = champ_de_la_loupe(echelle_en(cadre, point), pixels_par_point, largeur_hd);
-        Cadre {
-            vue: Vue {
-                lacet: normaliser_angle((direction.cap - cadre.cap_mesure).to_radians()),
-                tangage: direction.elevation.to_radians(),
-                champ_vertical: champ,
-            },
-            zone: Rect::from_min_size(pos2(0.0, 0.0), vec2(DIAMETRE, DIAMETRE)),
-            rapport: 1.0,
-            ..*cadre
+    fn loupe_en(cadre: &Cadre, point: Pos2, largeur_hd: f64) -> Loupe {
+        Loupe {
+            disque: Rect::from_min_size(pos2(500.0, 40.0), vec2(DIAMETRE, DIAMETRE)),
+            vise: point,
+            agrandissement: agrandissement(echelle_en(cadre, point), 1.0, largeur_hd),
+            reglage: [1.0, 1.0],
         }
     }
 
-    fn rapport_des_echelles(cadre: &Cadre, point: Pos2, largeur_hd: f64) -> f64 {
-        let loupe = cadre_de_la_loupe(cadre, point, 1.0, largeur_hd);
-        echelle_en(&loupe, loupe.zone.center()) / echelle_en(cadre, point)
-    }
+    const POINTS_VISES: [Pos2; 4] = [
+        pos2(400.0, 225.0),
+        pos2(40.0, 60.0),
+        pos2(780.0, 400.0),
+        pos2(700.0, 30.0),
+    ];
 
     #[test]
     fn l_echelle_au_centre_est_celle_de_la_perspective() {
@@ -463,19 +536,48 @@ mod tests {
     }
 
     #[test]
-    fn la_loupe_agrandit_trois_fois_au_point_vise_centre_et_bord() {
+    fn la_loupe_agrandit_l_ecran_trois_fois_sans_tourner_les_lignes() {
         for champ in [70.0, 100.0] {
-            let c = cadre(champ, 20.0, -5.0);
-            for point in [
-                ZONE.center(),
-                pos2(40.0, 60.0),
-                pos2(780.0, 400.0),
-                pos2(700.0, 30.0),
-            ] {
-                let rapport = rapport_des_echelles(&c, point, 1e6);
+            let c = cadre(champ, 20.0, -25.0);
+            for point in POINTS_VISES {
+                let loupe = loupe_en(&c, point, 1e6);
+                let agrandi = loupe.cadre(&c);
+                for ecart in [vec2(0.0, 0.0), vec2(20.0, 0.0), vec2(-9.0, 14.0)] {
+                    let place = agrandi.vers_ecran(c.depuis_ecran(point + ecart)).unwrap();
+                    let attendue = loupe.disque.center() + ecart * 3.0;
+                    assert!(
+                        (place - attendue).length() < 0.02,
+                        "champ {champ}, {point:?} + {ecart:?} : {place:?}, attendu {attendue:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn la_photo_agrandie_et_les_traits_montrent_la_meme_chose() {
+        let c = cadre(80.0, 20.0, -25.0);
+        for point in POINTS_VISES {
+            let loupe = loupe_en(&c, point, 1e6);
+            let (champ, [x0, y0]) = loupe.extrait(&c);
+            let demi = (champ / 2.0).tan();
+            let demi_photo = (c.vue.champ_vertical / 2.0).tan();
+            // Bord droit et bord haut du disque : dans la carte graphique, puis par le cadre des traits.
+            for (nx, ny) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (-0.6, 0.8)] {
+                let (x, y) = (x0 + nx * demi, y0 + ny * demi);
+                let (lacet, tangage) =
+                    c.vue
+                        .direction(x / (c.rapport * demi_photo), y / demi_photo, c.rapport);
+                let direction = Direction {
+                    cap: lacet.to_degrees(),
+                    elevation: tangage.to_degrees(),
+                };
+                let place = loupe.cadre(&c).vers_ecran(direction).unwrap();
+                let attendue =
+                    loupe.disque.center() + vec2(nx as f32, -ny as f32) * (DIAMETRE / 2.0);
                 assert!(
-                    (rapport - 3.0).abs() < 1e-3,
-                    "champ {champ}, {point:?} : ×{rapport}"
+                    (place - attendue).length() < 0.02,
+                    "{place:?}, {attendue:?}"
                 );
             }
         }
@@ -483,25 +585,14 @@ mod tests {
 
     #[test]
     fn le_plafond_du_pixel_natif_borne_l_agrandissement() {
-        let c = cadre(70.0, 0.0, 0.0);
-        let echelle = echelle_en(&c, ZONE.center());
-        // 2 × l'échelle à l'écran en texels par radian : plafond à 1,5 × 2 = ×3 exactement ; à 1,2 fois : ×1,8.
-        let largeur = 1.2 * echelle * TAU / TEXEL_MAX;
-        let champ = champ_de_la_loupe(echelle, 1.0, largeur);
-        let agrandissement = f64::from(DIAMETRE) / 2.0 / (champ / 2.0).tan() / echelle;
-        assert!((agrandissement - 1.2).abs() < 1e-9, "×{agrandissement}");
-        let champ = champ_de_la_loupe(echelle, 1.0, 100.0 * echelle * TAU / TEXEL_MAX);
-        let agrandissement = f64::from(DIAMETRE) / 2.0 / (champ / 2.0).tan() / echelle;
-        assert!((agrandissement - 3.0).abs() < 1e-9, "×{agrandissement}");
-        // Photo très pauvre en pixels : plancher ×1, la photo n'est jamais rétrécie.
-        let champ = champ_de_la_loupe(echelle, 1.0, 100.0);
-        let agrandissement = f64::from(DIAMETRE) / 2.0 / (champ / 2.0).tan() / echelle;
-        assert!((agrandissement - 1.0).abs() < 1e-9, "×{agrandissement}");
-        // Écran à 2 pixels par point : le pixel natif pèse plus, le plafond joue plus tôt.
-        let largeur = 3.0 * echelle * TAU / TEXEL_MAX;
-        assert!(
-            champ_de_la_loupe(echelle, 2.0, largeur) > champ_de_la_loupe(echelle, 1.0, largeur)
-        );
+        let echelle = echelle_en(&cadre(70.0, 0.0, 0.0), ZONE.center());
+        let largeur = |fois: f64| fois * echelle * TAU / TEXEL_MAX;
+        assert!((agrandissement(echelle, 1.0, largeur(1.2)) - 1.2).abs() < 1e-9);
+        assert_eq!(agrandissement(echelle, 1.0, largeur(100.0)), 3.0);
+        // Photo très pauvre en pixels : la photo n'est jamais rétrécie.
+        assert_eq!(agrandissement(echelle, 1.0, 100.0), 1.0);
+        // Écran à 2 pixels par point : le plafond joue plus tôt.
+        assert!((agrandissement(echelle, 2.0, largeur(3.0)) - 1.5).abs() < 1e-9);
     }
 
     #[test]
