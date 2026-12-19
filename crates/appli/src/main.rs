@@ -42,6 +42,7 @@ mod panorama;
 mod photo;
 mod point_pr;
 mod preparation;
+mod profil;
 mod raccords_dessus;
 mod reglage_dessus;
 mod reglage_image;
@@ -92,6 +93,7 @@ use mesure_hauteur::SessionHauteur;
 use mouvement::{Dosage, Mouvement};
 use photo::{Alentours, PhotoOuverte};
 use point_pr::{RAYON_POINT_PR_M, choisir_photo_au_point};
+use profil::{CLE_PROFIL, PhotoDuProfil, Preferences, ProfilEnTravers};
 use reglage_dessus::{CLE_REGLAGES_DESSUS, Reglages};
 use reglage_image::{CLE_CONTRASTE, CLE_LUMINOSITE, ReglageImage};
 use rendu_dessus::RenduDessus;
@@ -197,6 +199,8 @@ struct Visura {
     /// Vue du dessus de la photo : état et rendu (la texture est posée sur la carte).
     vue_dessus: VueDuDessus,
     rendu_dessus: RenduDessus,
+    /// Profil en travers de la photo : fenêtre flottante et tracé sur la carte.
+    profil: ProfilEnTravers,
     /// Photo cherchée par un clic sur la carte.
     recherche: Option<Tache<Result<Option<Photo>, String>>>,
     /// La recherche en cours vient du requêteur (route, PR, distance) : la photo s'ouvre face à son cap.
@@ -330,6 +334,12 @@ impl Visura {
             limite_texture,
             vue_dessus,
             rendu_dessus,
+            profil: ProfilEnTravers::new(
+                creation
+                    .storage
+                    .and_then(|s| s.get_string(CLE_PROFIL))
+                    .map_or(Preferences::default(), |texte| Preferences::lire(&texte)),
+            ),
             recherche: None,
             recherche_point_pr: false,
             ouverture: None,
@@ -860,6 +870,22 @@ impl Visura {
         }
     }
 
+    pub fn basculer_le_profil(&mut self) {
+        self.profil
+            .basculer(self.photo.as_ref().map(|photo| &photo.fiche));
+    }
+
+    /// Fenêtre du profil en travers, par-dessus la photo ou la carte.
+    fn fenetre_du_profil(&mut self, contexte: &Context) {
+        let photo = self.photo.as_ref().map(|photo| PhotoDuProfil {
+            id: &photo.fiche.id,
+            lieu: self.lieux.etiquette(&photo.fiche.id),
+        });
+        if profil::afficher(contexte, &mut self.profil, photo) {
+            self.basculer_le_profil();
+        }
+    }
+
     /// À chaque image : fait avancer la vue du dessus (préparation, terrain, pose), demande au téléchargeur les tuiles du
     /// sol, puis la rend si quelque chose a changé.
     fn avancer_la_vue_du_dessus(&mut self, contexte: &Context, cadre: &eframe::Frame) {
@@ -1102,6 +1128,7 @@ impl Visura {
             suivre_le_cap: self.suivre_le_cap,
             commandes_depliees: self.commandes_depliees,
             vue_du_dessus: self.vue_dessus.allumee,
+            profil: self.profil.ouvert(),
             sens: self.sens,
             lecteur: self.lecteur,
             reduite: self.vues_echangees(),
@@ -1209,6 +1236,7 @@ impl eframe::App for Visura {
             if self.boite.repliee { "1" } else { "0" }.to_owned(),
         );
         stockage.set_string(CLE_REGLAGES_DESSUS, self.vue_dessus.reglages.texte());
+        stockage.set_string(CLE_PROFIL, self.profil.preferences.texte());
         if let Some(photo) = &self.photo {
             stockage.set_string(CLE_DERNIERE_PHOTO, photo.fiche.id.clone());
         }
@@ -1237,6 +1265,13 @@ impl eframe::App for Visura {
         );
 
         self.avancer_la_vue_du_dessus(&contexte, cadre);
+        self.profil.avancer(
+            &contexte,
+            &self.client,
+            self.photo.as_ref().map(|photo| &photo.fiche),
+            &mut self.hauteur.preparations,
+            self.lecteur.is_some_and(|lecteur| !lecteur.en_pause),
+        );
         self.boite.suivre_la_mesure(
             self.hauteur.mesures.outil_de_photo_actif(),
             self.hauteur.mesures.nombre_total() == 0,
@@ -1318,6 +1353,7 @@ impl eframe::App for Visura {
                 self.commandes_depliees = !self.commandes_depliees;
             }
             Some(ActionVisionneuse::SuivreLeCap) => self.suivre_le_cap = !self.suivre_le_cap,
+            Some(ActionVisionneuse::Profil) => self.basculer_le_profil(),
             Some(ActionVisionneuse::VueDuDessus) => self.basculer_la_vue_du_dessus(),
             None => {}
         }
@@ -1331,6 +1367,9 @@ impl eframe::App for Visura {
             .map(|photo| &photo.fiche);
         let lecture_en_cours = self.lecteur.is_some_and(|lecteur| !lecteur.en_pause);
         self.lieux.avancer(&contexte, fiche, lecture_en_cours);
+        if self.profil.ouvert() && !self.plein_ecran {
+            self.fenetre_du_profil(&contexte);
+        }
         a_propos::fenetre(&contexte, &mut self.a_propos);
         accueil::afficher(&contexte, &mut self.accueil_ouvert);
         if let Some(chrono) = &mut self.chrono {

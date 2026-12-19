@@ -42,6 +42,7 @@ impl Visura {
                 marqueur,
                 dessins: &dessins,
                 vue_du_dessus: self.vue_dessus.sur_la_carte(),
+                profil: self.profil.sur_la_carte(),
                 mesurage: Mesurage {
                     outil: self.outils_carte.outil(),
                     trace: self.outils_carte.trace(),
@@ -191,7 +192,7 @@ impl Visura {
         }
     }
 
-    /// Vue du dessus, annuler, refaire et tout effacer : repris sur la carte en grand (la petite photo n'a pas sa barre)
+    /// Profil, vue du dessus, annuler, refaire et tout effacer : repris sur la carte en grand (la petite photo n'a pas sa barre)
     /// et sur la carte détachée (la barre de la photo est sur l'autre écran).
     fn outils_repris_de_la_photo(&mut self, ui: &mut Ui) {
         let mesures = &mut self.hauteur.mesures;
@@ -199,6 +200,9 @@ impl Visura {
             peut_annuler: mesures.peut_annuler(),
             peut_refaire: mesures.peut_refaire(),
             peut_tout_effacer: mesures.peut_tout_effacer(),
+            // Ouverte, la fenêtre peut toujours être fermée.
+            profil_possible: self.photo.is_some() || self.profil.ouvert(),
+            profil_ouvert: self.profil.ouvert(),
             // Allumée, la vue peut toujours être éteinte, même sur une photo qui ne s'y prête pas.
             dessus_possible: self.vue_dessus.allumee
                 || self.photo.as_ref().is_some_and(vue_dessus::possible),
@@ -206,6 +210,7 @@ impl Visura {
             ..barre_photo::Etat::default()
         };
         match barre_photo::afficher_en_ligne(ui, &etat, &OUTILS_REPRIS) {
+            Some(Demande::Profil) => self.basculer_le_profil(),
             Some(Demande::VueDuDessus) => self.basculer_la_vue_du_dessus(),
             Some(Demande::Annuler) => mesures.annuler(),
             Some(Demande::Refaire) => mesures.refaire(),
@@ -216,7 +221,8 @@ impl Visura {
 }
 
 /// Boutons de la barre de la photo que la carte en grand ou détachée reprend.
-const OUTILS_REPRIS: [Demande; 4] = [
+const OUTILS_REPRIS: [Demande; 5] = [
+    Demande::Profil,
     Demande::VueDuDessus,
     Demande::Annuler,
     Demande::Refaire,

@@ -1118,7 +1118,8 @@ impl SessionHauteur {
     }
 }
 
-fn hauteur_camera(preparations: &Preparations, photo: &Photo) -> f64 {
+/// Hauteur de la caméra au-dessus du sol (m) : celle de la position vérifiée, sinon une valeur courante.
+pub fn hauteur_camera(preparations: &Preparations, photo: &Photo) -> f64 {
     preparations
         .precision(photo)
         .and_then(|r| r.hauteur_camera)

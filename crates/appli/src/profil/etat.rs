@@ -1,0 +1,354 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! État du profil en travers : photos lues, lecture en cours et profil calculé de la photo affichée.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use coeur::profil::{Profil, calculer};
+use eframe::egui::Context;
+use interface::tache::Tache;
+use services::ClientWeb;
+use services::panoramax::Photo;
+
+use super::coupe::{Coupe, Etendue};
+use super::dessin::SceneGardee;
+use super::lecture::{self, Echec, Releve};
+use super::preferences::Preferences;
+use super::scene::{Resultat, Sujet};
+use super::trace::{SurLaCarte, Trace};
+use crate::mesure_hauteur::hauteur_camera;
+use crate::preparation::Preparations;
+
+/// Temps pendant lequel une nouvelle photo doit rester affichée avant la lecture de son terrain, fenêtre ouverte : une
+/// navigation rapide ne lance aucune requête.
+const ATTENTE_LECTURE: Duration = Duration::from_millis(800);
+/// Photos dont le terrain lu est gardé en mémoire.
+const RELEVES_GARDES: usize = 10;
+
+/// Profil de la photo affichée, pour les préférences du moment.
+pub struct Calcule {
+    /// Ce dont il dépend.
+    photo: String,
+    preferences: Preferences,
+    pub profil: Profil,
+    pub coupes: Vec<Coupe>,
+    pub etendue: Etendue,
+    pub trace: Trace,
+}
+
+/// Point du graphique survolé.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Survol {
+    /// Abscisse sur le travers de la photo (m), si le terrain y est lu.
+    pub abscisse: Option<f64>,
+    pub resultat: Option<Resultat>,
+}
+
+/// Où en est la photo affichée.
+pub enum Etape<'a> {
+    Lecture,
+    Echec(&'a Echec),
+    Pret(Sujet<'a>),
+}
+
+pub struct ProfilEnTravers {
+    ouvert: bool,
+    pub agrandi: bool,
+    pub legende_ouverte: bool,
+    pub preferences: Preferences,
+    pub survol: Option<Survol>,
+    pub scene: SceneGardee,
+    /// Photo affichée et instant à partir duquel la lire.
+    affichee: Option<(String, Instant)>,
+    lecture: Option<(String, Tache<Result<Releve, Echec>>)>,
+    echec: Option<(String, Echec)>,
+    /// Les plus récents à la fin.
+    releves: VecDeque<Releve>,
+    calcule: Option<Calcule>,
+    version: u64,
+    hauteur_camera: f64,
+}
+
+impl ProfilEnTravers {
+    pub fn new(preferences: Preferences) -> Self {
+        Self {
+            ouvert: false,
+            agrandi: false,
+            legende_ouverte: false,
+            preferences,
+            survol: None,
+            scene: SceneGardee::default(),
+            affichee: None,
+            lecture: None,
+            echec: None,
+            releves: VecDeque::new(),
+            calcule: None,
+            version: 0,
+            hauteur_camera: 0.0,
+        }
+    }
+
+    pub fn ouvert(&self) -> bool {
+        self.ouvert
+    }
+
+    /// Ouvre la fenêtre et lit aussitôt le terrain de `photo`, ou la ferme et abandonne la lecture.
+    pub fn basculer(&mut self, photo: Option<&Photo>) {
+        self.ouvert = !self.ouvert;
+        self.lecture = None;
+        self.survol = None;
+        self.echec = None;
+        self.affichee = photo.map(|photo| (photo.id.clone(), Instant::now()));
+    }
+
+    /// Relance la lecture qui a échoué.
+    pub fn reessayer(&mut self) {
+        self.echec = None;
+    }
+
+    /// À chaque image : relève la lecture arrivée, lance celle de la photo affichée quand il est temps, et tient le profil
+    /// calculé à jour. `en_lecture` : la séquence défile, aucune lecture n'est lancée.
+    pub fn avancer(
+        &mut self,
+        contexte: &Context,
+        client: &Arc<ClientWeb>,
+        photo: Option<&Photo>,
+        preparations: &mut Preparations,
+        en_lecture: bool,
+    ) {
+        self.relever(preparations);
+        let Some(photo) = photo.filter(|_| self.ouvert) else {
+            self.calcule = None;
+            return;
+        };
+        if !en_lecture {
+            self.lire_si_besoin(contexte, client, photo, preparations);
+        }
+        self.hauteur_camera = hauteur_camera(preparations, photo);
+        self.calculer_si_besoin(&photo.id);
+    }
+
+    fn relever(&mut self, preparations: &mut Preparations) {
+        let Some((id, tache)) = &mut self.lecture else {
+            return;
+        };
+        let resultat = match tache.relever() {
+            Some(resultat) => resultat,
+            None if tache.en_cours() => return,
+            None => Err(Echec::definitif("Le calcul du profil a échoué")),
+        };
+        let id = std::mem::take(id);
+        self.lecture = None;
+        match resultat {
+            Ok(releve) => {
+                preparations.retenir_la_position(&releve.photo, &releve.position);
+                if self.releves.len() >= RELEVES_GARDES {
+                    self.releves.pop_front();
+                }
+                self.releves.push_back(releve);
+            }
+            Err(echec) => self.echec = Some((id, echec)),
+        }
+    }
+
+    fn releve(&self, id: &str) -> Option<&Releve> {
+        self.releves.iter().find(|r| r.photo.id == id)
+    }
+
+    fn lire_si_besoin(
+        &mut self,
+        contexte: &Context,
+        client: &Arc<ClientWeb>,
+        photo: &Photo,
+        preparations: &Preparations,
+    ) {
+        let maintenant = Instant::now();
+        let des = match &self.affichee {
+            Some((id, des)) if *id == photo.id => *des,
+            _ => {
+                let des = maintenant + ATTENTE_LECTURE;
+                self.affichee = Some((photo.id.clone(), des));
+                des
+            }
+        };
+        let concerne = |id: &String| *id == photo.id;
+        let deja = self.releve(&photo.id).is_some()
+            || self.lecture.as_ref().is_some_and(|(id, _)| concerne(id))
+            || self.echec.as_ref().is_some_and(|(id, _)| concerne(id));
+        if deja {
+            return;
+        }
+        if let Some(reste) = des.checked_duration_since(maintenant)
+            && !reste.is_zero()
+        {
+            contexte.request_repaint_after(reste);
+            return;
+        }
+        let (client, a_lire) = (Arc::clone(client), photo.clone());
+        let position = preparations.precision(photo).cloned();
+        self.echec = None;
+        self.lecture = Some((
+            photo.id.clone(),
+            Tache::lancer(contexte, move || lecture::lire(&client, a_lire, position)),
+        ));
+    }
+
+    fn calculer_si_besoin(&mut self, id: &str) {
+        let a_jour = self
+            .calcule
+            .as_ref()
+            .is_some_and(|c| c.photo == id && c.preferences == self.preferences);
+        if a_jour {
+            return;
+        }
+        self.calcule = None;
+        self.version += 1;
+        let Some(releve) = self.releve(id) else {
+            return;
+        };
+        self.calcule = calculer_le_releve(releve, &self.preferences);
+        if self.calcule.is_none() && self.echec.is_none() {
+            let echec = Echec::definitif("Pas d'altitude de l'IGN sous la route à cet endroit");
+            self.echec = Some((id.to_owned(), echec));
+        }
+    }
+
+    /// Où en est la photo `id` ; la lecture en attente compte comme en cours.
+    pub fn etape(&self, id: &str) -> Etape<'_> {
+        if let Some(sujet) = self.sujet(id) {
+            return Etape::Pret(sujet);
+        }
+        match &self.echec {
+            Some((de, echec)) if de == id => Etape::Echec(echec),
+            _ => Etape::Lecture,
+        }
+    }
+
+    fn sujet(&self, id: &str) -> Option<Sujet<'_>> {
+        let calcule = self.calcule.as_ref().filter(|c| c.photo == id)?;
+        let releve = self.releve(id)?;
+        Some(Sujet {
+            profil: &calcule.profil,
+            coupes: &calcule.coupes,
+            etendue: &calcule.etendue,
+            origine: releve.lecture.origine,
+            hauteur_camera: self.hauteur_camera,
+            carrefour: releve.route.carrefour_proche(),
+            abords_de_pont: releve.route.abords_de_pont,
+            preferences: &calcule.preferences,
+        })
+    }
+
+    /// Numéro du profil calculé, pour ne recomposer son graphique que s'il change.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Nom de la route de la photo `id`, d'après la BD TOPO.
+    pub fn nom_de_la_route(&self, id: &str) -> Option<&str> {
+        self.releve(id)?.route.nom.as_deref()
+    }
+
+    /// Tracé de la carte : le profil calculé, fenêtre ouverte, et le point survolé sur le graphique.
+    pub fn sur_la_carte(&self) -> Option<SurLaCarte<'_>> {
+        Some(SurLaCarte {
+            trace: &self.calcule.as_ref()?.trace,
+            survol: self.survol.and_then(|s| s.abscisse),
+        })
+    }
+}
+
+/// Profil d'un relevé ; `None` sans terrain sous la photo. L'étendue vient du profil automatique avec tous ses travers.
+pub fn calculer_le_releve(releve: &Releve, preferences: &Preferences) -> Option<Calcule> {
+    let zone = preferences.zone;
+    let complet = Preferences {
+        zone,
+        ..Preferences::default()
+    };
+    let automatique = calculer(&releve.lecture, &releve.terrain, &complet.reglages())?;
+    let etendue = Etendue::new(&Coupe::toutes(&automatique), zone)?;
+    let profil = calculer(&releve.lecture, &releve.terrain, &preferences.reglages())?;
+    let coupes = Coupe::toutes(&profil);
+    let trace = Trace::new(releve, &profil, &coupes, &etendue, preferences);
+    Some(Calcule {
+        photo: releve.photo.id.clone(),
+        preferences: preferences.clone(),
+        profil,
+        coupes,
+        etendue,
+        trace,
+    })
+}
+
+#[cfg(test)]
+impl ProfilEnTravers {
+    /// Essais : fenêtre ouverte sur un profil déjà calculé, et identifiant de sa photo.
+    pub fn pret(preferences: Preferences) -> (Self, String) {
+        let releve = super::essais::releve_en_remblai();
+        let photo = releve.photo.clone();
+        let mut profil = Self::new(preferences);
+        profil.releves.push_back(releve);
+        profil.basculer(Some(&photo));
+        profil.calculer_si_besoin(&photo.id);
+        (profil, photo.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profil::essais::releve_en_remblai;
+
+    fn avec_releve() -> ProfilEnTravers {
+        let mut profil = ProfilEnTravers::new(Preferences::default());
+        profil.releves.push_back(releve_en_remblai());
+        profil
+    }
+
+    #[test]
+    fn un_profil_deja_lu_se_calcule_sans_requete_et_suit_la_reglette() {
+        let mut etat = avec_releve();
+        let photo = releve_en_remblai().photo;
+        etat.basculer(Some(&photo));
+        etat.calculer_si_besoin(&photo.id);
+        let premiere = etat.version();
+        etat.calculer_si_besoin(&photo.id);
+        assert_eq!(etat.version(), premiere, "rien n'a changé");
+        let Etape::Pret(sujet) = etat.etape(&photo.id) else {
+            panic!("profil attendu");
+        };
+        let portee = sujet.etendue.droite - sujet.etendue.gauche;
+        assert!((portee - 20.0).abs() < 1e-9);
+        etat.preferences.zone = 20.0;
+        etat.calculer_si_besoin(&photo.id);
+        let Etape::Pret(sujet) = etat.etape(&photo.id) else {
+            panic!("profil attendu");
+        };
+        assert!((sujet.etendue.droite - sujet.etendue.gauche - 40.0).abs() < 1e-9);
+        assert!(etat.sur_la_carte().is_some());
+    }
+
+    #[test]
+    fn une_autre_photo_n_affiche_pas_le_profil_de_la_precedente() {
+        let mut etat = avec_releve();
+        let photo = releve_en_remblai().photo;
+        etat.basculer(Some(&photo));
+        etat.calculer_si_besoin(&photo.id);
+        etat.calculer_si_besoin("autre");
+        assert!(matches!(etat.etape("autre"), Etape::Lecture));
+        assert!(etat.sur_la_carte().is_none());
+    }
+
+    #[test]
+    fn un_echec_vaut_pour_sa_photo_et_se_relance() {
+        let mut etat = ProfilEnTravers::new(Preferences::default());
+        etat.echec = Some(("a".to_owned(), Echec::definitif("pas de route")));
+        assert!(matches!(etat.etape("a"), Etape::Echec(_)));
+        assert!(matches!(etat.etape("b"), Etape::Lecture));
+        etat.reessayer();
+        assert!(matches!(etat.etape("a"), Etape::Lecture));
+    }
+}

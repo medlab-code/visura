@@ -51,6 +51,8 @@ pub enum ActionVisionneuse {
     PleinEcran,
     /// Basculer l'interrupteur « Suivre le cap ».
     SuivreLeCap,
+    /// Ouvrir ou fermer le profil en travers.
+    Profil,
     /// Allumer ou éteindre la vue du dessus.
     VueDuDessus,
     /// Déplier ou replier les commandes posées sur la photo.
@@ -68,6 +70,8 @@ pub struct Interrupteurs {
     pub commandes_depliees: bool,
     /// La vue du dessus est allumée.
     pub vue_du_dessus: bool,
+    /// La fenêtre du profil en travers est ouverte.
+    pub profil: bool,
     /// Sens de la marche.
     pub sens: Sens,
     /// Lecture de la séquence, en cours ou en pause ; `None` si elle est arrêtée.
@@ -273,6 +277,7 @@ pub fn afficher(
             plein_ecran: navigation.plein_ecran,
             affichable: affichable(photo),
             vue_du_dessus: interrupteurs.vue_du_dessus,
+            profil: interrupteurs.profil,
         };
         action = action.or(barre_du_haut(
             ui,
@@ -482,6 +487,8 @@ struct BarreDuHaut<'a> {
     affichable: bool,
     /// La vue du dessus est allumée.
     vue_du_dessus: bool,
+    /// La fenêtre du profil en travers est ouverte.
+    profil: bool,
 }
 
 /// Barre d'outils en haut de la photo : mesure de hauteur, annuler, refaire, tout effacer, luminosité et contraste,
@@ -503,6 +510,8 @@ fn barre_du_haut(
         peut_annuler: mesures.peut_annuler(),
         peut_refaire: mesures.peut_refaire(),
         peut_tout_effacer: mesures.peut_tout_effacer(),
+        profil_possible: true,
+        profil_ouvert: barre.profil,
         // Allumée, la vue peut toujours être éteinte, même sur une photo qui ne s'y prête pas.
         dessus_possible: vue_dessus::possible(photo) || barre.vue_du_dessus,
         dessus_allume: barre.vue_du_dessus,
@@ -518,6 +527,7 @@ fn barre_du_haut(
         Some(Demande::Annuler) => mesures.annuler(),
         Some(Demande::Refaire) => mesures.refaire(),
         Some(Demande::ToutEffacer) => mesures.tout_effacer(),
+        Some(Demande::Profil) => return Some(ActionVisionneuse::Profil),
         Some(Demande::VueDuDessus) => return Some(ActionVisionneuse::VueDuDessus),
         Some(Demande::Image) => {
             reglage.ouvert = !reglage.ouvert;

@@ -310,6 +310,15 @@ impl Preparations {
             .or_else(|| self.photos.get(&photo.id)?.resultat.as_ref())
     }
 
+    /// Garde pour sa séquence une position vérifiée ailleurs (profil en travers) ; provisoire, elle reste à refaire.
+    pub fn retenir_la_position(&mut self, photo: &Photo, resultat: &Resultat) {
+        if let Some(sequence) = &photo.sequence
+            && !resultat.provisoire
+        {
+            garder_la_sequence(&mut self.sequences, sequence, resultat.clone());
+        }
+    }
+
     /// Une lecture de la photo est-elle en cours ?
     pub fn en_cours(&self, id: &str) -> bool {
         self.photos

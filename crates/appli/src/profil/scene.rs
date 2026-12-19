@@ -1,0 +1,1197 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Graphique du profil en travers, en lignes, surfaces et textes : sans interface, pour servir aussi à l'image et au PDF.
+//! Reprend le graphique de `web-measures` (`src/profil.js`). Les positions sont en points, depuis le coin haut gauche.
+
+use coeur::profil::{
+    Carrefour, Cote, Devers, NaturePente, Origine, OrigineBord, ParCote, Pente, Profil,
+};
+use interface::theme::nombre;
+
+use super::coupe::{Coupe, Etendue};
+use super::etiquettes::{self, Boite, Etiquette, Obstacles, Placement, Semis};
+use super::preferences::{Element, Preferences};
+
+pub type Point = (f32, f32);
+
+/// Couleur d'un élément : sa valeur dépend du thème et du support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Encre {
+    Texte,
+    Discret,
+    Grille,
+    Sol,
+    Terre,
+    Plateforme,
+    Chute,
+    Talus,
+    Camera,
+    Vigilance,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Police {
+    pub taille: f32,
+    pub grasse: bool,
+}
+
+impl Police {
+    /// Graduations et précisions.
+    pub const LEGERE: Self = Self {
+        taille: 12.0,
+        grasse: false,
+    };
+    /// Ce que le graphique mesure.
+    pub const FORTE: Self = Self {
+        taille: 13.0,
+        grasse: true,
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Debut,
+    Milieu,
+    Fin,
+}
+
+/// Ligne de texte d'une étiquette.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ligne {
+    pub texte: String,
+    pub police: Police,
+    pub encre: Encre,
+}
+
+impl Ligne {
+    fn forte(texte: impl Into<String>, encre: Encre) -> Self {
+        Self {
+            texte: texte.into(),
+            police: Police::FORTE,
+            encre,
+        }
+    }
+
+    fn legere(texte: impl Into<String>) -> Self {
+        Self {
+            texte: texte.into(),
+            police: Police::LEGERE,
+            encre: Encre::Discret,
+        }
+    }
+}
+
+/// Texte posé : `place` est le milieu de sa hauteur.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Texte {
+    pub ligne: Ligne,
+    pub place: Point,
+    pub align: Align,
+    /// Sur un fond uni, pour rester lisible par-dessus les tracés.
+    pub sur_fond: bool,
+}
+
+/// Résultat dessiné que le survol met en évidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resultat {
+    pub element: Element,
+    pub cote: Cote,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Forme {
+    Trait {
+        points: Vec<Point>,
+        epaisseur: f32,
+        encre: Encre,
+        /// Longueurs d'un tiret et d'un vide ; trait plein sinon.
+        tirets: Option<(f32, f32)>,
+        resultat: Option<Resultat>,
+    },
+    /// De la ligne jusqu'à la hauteur `bas`.
+    Surface {
+        ligne: Vec<Point>,
+        bas: f32,
+        encre: Encre,
+    },
+    Triangle([Point; 3], Encre),
+    Disque {
+        centre: Point,
+        rayon: f32,
+        encre: Encre,
+    },
+    Encadre(Boite, Encre),
+}
+
+impl Forme {
+    fn plein(points: Vec<Point>, epaisseur: f32, encre: Encre) -> Self {
+        Self::Trait {
+            points,
+            epaisseur,
+            encre,
+            tirets: None,
+            resultat: None,
+        }
+    }
+
+    fn en_tirets(points: Vec<Point>, epaisseur: f32, encre: Encre, tirets: (f32, f32)) -> Self {
+        Self::Trait {
+            points,
+            epaisseur,
+            encre,
+            tirets: Some(tirets),
+            resultat: None,
+        }
+    }
+}
+
+/// Profil à dessiner, avec ce que l'utilisateur veut en voir.
+#[derive(Clone, Copy)]
+pub struct Sujet<'a> {
+    pub profil: &'a Profil,
+    pub coupes: &'a [Coupe],
+    pub etendue: &'a Etendue,
+    pub origine: Origine,
+    /// Hauteur de la caméra au-dessus de la plateforme (m).
+    pub hauteur_camera: f64,
+    pub carrefour: Option<&'a Carrefour>,
+    pub abords_de_pont: bool,
+    pub preferences: &'a Preferences,
+}
+
+impl Sujet<'_> {
+    pub fn photo(&self) -> Option<&Coupe> {
+        self.coupe(0.0)
+    }
+
+    pub fn coupe(&self, le_long: f64) -> Option<&Coupe> {
+        self.coupes.iter().find(|c| c.le_long == le_long)
+    }
+
+    /// Ce profil a-t-il de quoi dessiner l'élément, qu'il soit masqué ou non ?
+    pub fn contient(&self, element: Element) -> bool {
+        let cotes = Cote::TOUS.map(|cote| self.profil.cotes.du(cote));
+        let photo = self.photo();
+        match element {
+            Element::Chute => cotes.iter().any(|c| c.chute.is_some()),
+            Element::Talus => cotes.iter().any(|c| c.talus.is_some()),
+            Element::Devers => self.profil.devers.is_some_and(|d| d != Devers::Indetermine),
+            Element::Largeur => self.profil.largeur.is_some(),
+            Element::Plateforme | Element::Bords => {
+                photo.is_some_and(|c| c.bords != ParCote::default())
+            }
+            Element::Separateur => photo.is_some_and(|c| c.separateur.is_some()),
+            Element::Camera => true,
+        }
+    }
+
+    /// À dessiner : présent et non masqué.
+    pub fn montre(&self, element: Element) -> bool {
+        self.preferences.montre(element) && self.contient(element)
+    }
+}
+
+/// Marges autour du cadre du graphique.
+const MARGE_GAUCHE: f32 = 44.0;
+const MARGE_DROITE: f32 = 14.0;
+/// Noms des bords et source.
+const MARGE_HAUT: f32 = 42.0;
+/// Graduations et sens.
+const MARGE_BAS: f32 = 36.0;
+/// Clé de lecture : longueur d'un échantillon, écarts et hauteur d'une rangée.
+const ECHANTILLON: f32 = 22.0;
+const ECART_MOT: f32 = 5.0;
+const ECART_CLE: f32 = 14.0;
+const RANGEE_CLE: f32 = 18.0;
+/// Cadre le plus petit que l'on dessine.
+const LARGEUR_MIN: f32 = 160.0;
+const HAUTEUR_MIN: f32 = 60.0;
+
+/// Terre montrée sous le point le plus bas (m) : beaucoup si la place est libre, peu sinon.
+const TERRE: f64 = 1.0;
+const TERRE_MIN: f64 = 0.3;
+/// Ciel au-dessus du point le plus haut (m).
+const CIEL: f64 = 0.3;
+/// Place gardée sous la chaussée pour sa largeur et son dévers.
+const SOUS_LA_CHAUSSEE: f32 = 52.0;
+/// Écart minimal entre deux graduations en distance.
+const ECART_GRADUATIONS: f32 = 40.0;
+/// Hauteur de la pointe de la flèche de chute.
+const POINTE: f32 = 8.0;
+/// Deux lignes de texte au-dessus du cadre.
+const LIGNES_DU_HAUT: [f32; 2] = [13.0, 28.0];
+
+/// Correspondance entre le terrain et le graphique, à la même échelle en distance et en hauteur.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cadre {
+    pub boite: Boite,
+    /// Abscisse du bord gauche et altitude du bord bas (m).
+    pub debut: f64,
+    pub fond: f64,
+    /// Points d'écran par mètre.
+    pub echelle: f64,
+}
+
+impl Cadre {
+    fn new(boite: Boite, etendue: &Etendue, hauteur_camera: Option<f64>) -> Self {
+        let (largeur, hauteur) = (
+            f64::from(boite.droite - boite.gauche),
+            f64::from(boite.bas - boite.haut),
+        );
+        let haut = etendue.haut.max(hauteur_camera.unwrap_or(0.0)) + CIEL;
+        let portee = etendue.droite - etendue.gauche;
+        let echelle_jusqu_a = |fond: f64| (largeur / portee).min(hauteur / (haut - fond));
+        let mut fond = etendue.bas - TERRE;
+        let mut echelle = echelle_jusqu_a(fond);
+        if etendue.haut - fond > hauteur / echelle / 2.0 {
+            fond = etendue.bas - TERRE_MIN;
+            echelle = echelle_jusqu_a(fond);
+        }
+        // Baisser le fond réduit l'échelle : quelques pas suffisent.
+        for _ in 0..8 {
+            if (etendue.plateforme_bas - fond) * echelle >= f64::from(SOUS_LA_CHAUSSEE) {
+                break;
+            }
+            fond = etendue.plateforme_bas - f64::from(SOUS_LA_CHAUSSEE) / echelle;
+            echelle = echelle_jusqu_a(fond);
+        }
+        let milieu = (etendue.gauche + etendue.droite) / 2.0;
+        Self {
+            boite,
+            debut: milieu - largeur / echelle / 2.0,
+            fond: etendue.zero + fond,
+            echelle,
+        }
+    }
+
+    pub fn x(&self, abscisse: f64) -> f32 {
+        self.boite.gauche + ((abscisse - self.debut) * self.echelle) as f32
+    }
+
+    pub fn y(&self, altitude: f64) -> f32 {
+        self.boite.bas - ((altitude - self.fond) * self.echelle) as f32
+    }
+
+    /// Abscisse (m) sous la position `x` du graphique.
+    pub fn abscisse(&self, x: f32) -> f64 {
+        self.debut + f64::from(x - self.boite.gauche) / self.echelle
+    }
+
+    fn point(&self, (abscisse, altitude): (f64, f64)) -> Point {
+        (self.x(abscisse), self.y(altitude))
+    }
+
+    fn ligne(&self, points: &[(f64, f64)]) -> Vec<Point> {
+        points.iter().map(|&p| self.point(p)).collect()
+    }
+}
+
+/// Graphique prêt à peindre.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scene {
+    pub cadre: Cadre,
+    pub formes: Vec<Forme>,
+    pub textes: Vec<Texte>,
+}
+
+/// Largeur d'un texte, d'après le support.
+pub type Mesure<'a> = &'a dyn Fn(&str, Police) -> f32;
+
+/// Compose le graphique dans la place donnée (largeur, hauteur) ; `None` si elle est trop petite.
+pub fn composer(sujet: &Sujet, (largeur, hauteur): (f32, f32), mesurer: Mesure) -> Option<Scene> {
+    let photo = sujet.photo()?;
+    let hauteur_cle = hauteur_de_la_cle(sujet, largeur, mesurer);
+    let boite = Boite {
+        gauche: MARGE_GAUCHE,
+        haut: MARGE_HAUT,
+        droite: largeur - MARGE_DROITE,
+        bas: hauteur - MARGE_BAS - hauteur_cle,
+    };
+    if boite.droite - boite.gauche < LARGEUR_MIN || boite.bas - boite.haut < HAUTEUR_MIN {
+        return None;
+    }
+    let camera = (sujet.origine == Origine::Camera).then_some(sujet.hauteur_camera);
+    let mut atelier = Atelier {
+        sujet,
+        photo,
+        cadre: Cadre::new(boite, sujet.etendue, camera),
+        largeur,
+        mesurer,
+        formes: Vec::new(),
+        textes: Vec::new(),
+        etiquettes: Vec::new(),
+        boites: Vec::new(),
+        traces: Semis::default(),
+        courbes: Semis::default(),
+    };
+    atelier.grille(hauteur - hauteur_cle);
+    atelier.terrain();
+    atelier.talus();
+    atelier.plateforme();
+    atelier.bords();
+    atelier.separateur();
+    atelier.camera();
+    atelier.chutes();
+    atelier.source();
+    atelier.avertissements();
+    atelier.cle(hauteur - hauteur_cle);
+    Some(atelier.finir())
+}
+
+/// Scène en construction.
+struct Atelier<'a> {
+    sujet: &'a Sujet<'a>,
+    photo: &'a Coupe,
+    cadre: Cadre,
+    largeur: f32,
+    mesurer: Mesure<'a>,
+    formes: Vec<Forme>,
+    textes: Vec<Texte>,
+    etiquettes: Vec<Etiquette>,
+    /// Textes fixes, que les étiquettes évitent.
+    boites: Vec<Boite>,
+    traces: Semis,
+    courbes: Semis,
+}
+
+impl Atelier<'_> {
+    fn montre(&self, element: Element) -> bool {
+        self.sujet.montre(element)
+    }
+
+    fn visible(&self, coupe: &Coupe) -> Vec<(f64, f64)> {
+        coupe.entre(self.sujet.etendue.gauche, self.sujet.etendue.droite)
+    }
+
+    fn largeur_du_texte(&self, ligne: &Ligne) -> f32 {
+        (self.mesurer)(&ligne.texte, ligne.police)
+    }
+
+    /// Ajoute une forme que les étiquettes évitent.
+    fn tracer(&mut self, forme: Forme) {
+        if let Forme::Trait { points, .. } = &forme {
+            self.traces.ajouter(points);
+        }
+        self.formes.push(forme);
+    }
+
+    fn ecrire(&mut self, ligne: Ligne, place: Point, align: Align) {
+        self.textes.push(Texte {
+            ligne,
+            place,
+            align,
+            sur_fond: false,
+        });
+    }
+
+    fn grille(&mut self, bas: f32) {
+        let Cadre { boite, echelle, .. } = self.cadre;
+        let etendue = self.sujet.etendue;
+        let pas = [2.0, 5.0, 10.0]
+            .into_iter()
+            .find(|pas| (pas * echelle) as f32 >= ECART_GRADUATIONS)
+            .unwrap_or(20.0);
+        for k in (etendue.gauche / pas).ceil() as i32..=(etendue.droite / pas).floor() as i32 {
+            let abscisse = f64::from(k) * pas;
+            let x = self.cadre.x(abscisse);
+            self.formes.push(Forme::plein(
+                vec![(x, boite.haut), (x, boite.bas)],
+                1.0,
+                Encre::Grille,
+            ));
+            let texte = format!("{} m", nombre(abscisse.abs(), 0));
+            self.ecrire(Ligne::legere(texte), (x, boite.bas + 10.0), Align::Milieu);
+        }
+        let hauteur = f64::from(boite.bas - boite.haut) / echelle;
+        let pas = [0.25, 0.5, 1.0, 2.0, 5.0]
+            .into_iter()
+            .find(|pas| hauteur / pas <= 7.0)
+            .unwrap_or(10.0);
+        let fond = self.cadre.fond - etendue.zero;
+        for k in (fond / pas).ceil() as i32..=((fond + hauteur) / pas).floor() as i32 {
+            let relative = f64::from(k) * pas;
+            let y = self.cadre.y(etendue.zero + relative);
+            let points = vec![(boite.gauche, y), (boite.droite, y)];
+            self.formes.push(if k == 0 {
+                Forme::en_tirets(points, 1.0, Encre::Discret, (4.0, 3.0))
+            } else {
+                Forme::plein(points, 1.0, Encre::Grille)
+            });
+            let signe = if k > 0 { "+" } else { "" };
+            let texte = format!("{signe}{}", nombre(relative, if pas < 1.0 { 2 } else { 0 }));
+            self.ecrire(Ligne::legere(texte), (boite.gauche - 6.0, y), Align::Fin);
+        }
+        let y = bas - 9.0;
+        let origine = match self.sujet.origine {
+            Origine::Camera => "distance à la caméra",
+            Origine::Axe => "distance à l'axe de la route",
+        };
+        for (texte, x, align) in [
+            ("← gauche", boite.gauche, Align::Debut),
+            (origine, (boite.gauche + boite.droite) / 2.0, Align::Milieu),
+            ("droite →", boite.droite, Align::Fin),
+        ] {
+            self.ecrire(Ligne::legere(texte), (x, y), align);
+        }
+    }
+
+    /// Travers où un résultat dessiné a été mesuré, s'il n'est pas celui de la photo.
+    fn travers_de_mesure(&self, cote: Cote) -> Vec<f64> {
+        let resultat = self.sujet.profil.cotes.du(cote);
+        let chute = resultat.chute.filter(|_| self.montre(Element::Chute));
+        let talus = resultat.talus.filter(|_| self.montre(Element::Talus));
+        let mut sortie: Vec<f64> = [chute.map(|c| c.le_long), talus.map(|t| t.le_long)]
+            .into_iter()
+            .flatten()
+            .filter(|&le_long| le_long != 0.0)
+            .collect();
+        sortie.dedup();
+        sortie
+    }
+
+    fn terrain(&mut self) {
+        let sujet = self.sujet;
+        let mesures: Vec<(Cote, f64)> = Cote::TOUS
+            .into_iter()
+            .flat_map(|cote| {
+                self.travers_de_mesure(cote)
+                    .into_iter()
+                    .map(move |le_long| (cote, le_long))
+            })
+            .collect();
+        for coupe in sujet.coupes.iter().filter(|c| c.le_long != 0.0) {
+            let points = self.cadre.ligne(&self.visible(coupe));
+            self.courbes.ajouter(&points);
+            let mesure = mesures.iter().any(|&(_, le_long)| le_long == coupe.le_long);
+            self.tracer(if mesure {
+                Forme::plein(points, 1.5, Encre::Discret)
+            } else {
+                Forme::en_tirets(points, 1.0, Encre::Discret, (3.0, 3.0))
+            });
+        }
+        for (cote, le_long) in mesures {
+            self.nommer_le_travers(cote, le_long);
+        }
+        let sol = self.cadre.ligne(&self.visible(self.photo));
+        self.courbes.ajouter(&sol);
+        self.formes.push(Forme::Surface {
+            ligne: sol.clone(),
+            bas: self.cadre.boite.bas,
+            encre: Encre::Terre,
+        });
+        self.tracer(Forme::plein(sol, 2.5, Encre::Sol));
+    }
+
+    /// « travers à +5 m », au bout du travers, du côté mesuré.
+    fn nommer_le_travers(&mut self, cote: Cote, le_long: f64) {
+        let Some(points) = self.sujet.coupe(le_long).map(|c| self.visible(c)) else {
+            return;
+        };
+        let (bout, align) = match cote {
+            Cote::Gauche => (points.first(), Align::Debut),
+            Cote::Droit => (points.last(), Align::Fin),
+        };
+        let Some(&bout) = bout else { return };
+        let ancre = self.cadre.point(bout);
+        self.etiquettes.push(Etiquette {
+            lignes: vec![Ligne::legere(nom_du_travers(le_long))],
+            ancre,
+            depart: (ancre.0 - 2.0 * cote.signe() as f32, ancre.1 - 11.0),
+            align,
+            placement: Placement::Contre,
+            au_dessus: false,
+            priorite: 4,
+            liaison: Encre::Discret,
+        });
+    }
+
+    fn talus(&mut self) {
+        if !self.montre(Element::Talus) {
+            return;
+        }
+        for cote in Cote::TOUS {
+            let Some(talus) = self.sujet.profil.cotes.du(cote).talus else {
+                continue;
+            };
+            let Some(bord) = self.sujet.coupe(talus.le_long).and_then(|c| c.bord(cote)) else {
+                continue;
+            };
+            let parties = talus.parties.map_or(vec![talus.pente], Vec::from);
+            for pente in parties {
+                let [haut, pied] = [pente.haut, pente.pied].map(|p| {
+                    self.cadre
+                        .point((bord + cote.signe() * p.distance, p.altitude))
+                });
+                self.tracer(Forme::Trait {
+                    points: vec![haut, pied],
+                    epaisseur: 5.0,
+                    encre: Encre::Talus,
+                    tirets: None,
+                    resultat: Some(Resultat {
+                        element: Element::Talus,
+                        cote,
+                    }),
+                });
+                let recale = if talus.manuel { " (recalé)" } else { "" };
+                let milieu = ((haut.0 + pied.0) / 2.0, (haut.1 + pied.1) / 2.0);
+                self.etiquettes.push(Etiquette {
+                    lignes: vec![Ligne::forte(
+                        format!("{}{recale}", nom_de_la_pente(&pente)),
+                        Encre::Talus,
+                    )],
+                    ancre: milieu,
+                    depart: (milieu.0, milieu.1 - 14.0),
+                    align: Align::Milieu,
+                    placement: Placement::Rangee,
+                    au_dessus: false,
+                    priorite: 2,
+                    liaison: Encre::Talus,
+                });
+            }
+        }
+    }
+
+    /// Bande grise entre les bords, et au-dessous sa largeur et son dévers.
+    fn plateforme(&mut self) {
+        let (gauche, droite) = self.photo.plateforme();
+        let points = self.cadre.ligne(&self.photo.entre(gauche, droite));
+        if droite <= gauche || points.len() < 2 {
+            return;
+        }
+        let plus_bas = points.iter().fold(0.0_f32, |bas, p| bas.max(p.1));
+        if self.montre(Element::Plateforme) {
+            self.tracer(Forme::plein(points, 5.5, Encre::Plateforme));
+        }
+        let mut lignes = Vec::new();
+        if let Some(largeur) = self.sujet.profil.largeur
+            && self.montre(Element::Largeur)
+        {
+            let texte = format!("plateforme {} m", nombre(largeur.valeur, 1));
+            lignes.push(Ligne::forte(texte, Encre::Texte));
+        }
+        if let Some(devers) = self.sujet.profil.devers.and_then(nom_du_devers)
+            && self.montre(Element::Devers)
+        {
+            lignes.push(Ligne::forte(devers, Encre::Texte));
+        }
+        if lignes.is_empty() {
+            return;
+        }
+        let milieu = (gauche + droite) / 2.0;
+        let altitude = self.photo.altitude(milieu);
+        let ancre = self
+            .cadre
+            .point((milieu, altitude.unwrap_or(self.sujet.etendue.zero)));
+        self.etiquettes.push(Etiquette {
+            lignes,
+            ancre,
+            depart: (ancre.0, plus_bas + 20.0),
+            align: Align::Milieu,
+            placement: Placement::Contre,
+            au_dessus: false,
+            priorite: 3,
+            liaison: Encre::Discret,
+        });
+    }
+
+    /// Trait de chaque bord, son nom et d'où il vient, au-dessus du cadre.
+    fn bords(&mut self) {
+        if !self.montre(Element::Bords) {
+            return;
+        }
+        for cote in Cote::TOUS {
+            let (Some(bord), Some(abscisse)) = (self.photo.bords.du(cote), self.photo.bord(cote))
+            else {
+                continue;
+            };
+            let (nom, precision) = nom_du_bord(bord.origine);
+            let lignes = [Ligne::forte(nom, Encre::Texte), Ligne::legere(precision)];
+            let x = self.cadre.x(abscisse);
+            let haut = self.cadre.boite.haut;
+            let pied = self
+                .photo
+                .altitude(abscisse)
+                .map_or(self.cadre.boite.bas, |z| self.cadre.y(z));
+            let points = vec![(x, haut - 6.0), (x, pied)];
+            self.tracer(if est_mesure(bord.origine) {
+                Forme::plein(points, 1.2, Encre::Texte)
+            } else {
+                Forme::en_tirets(points, 1.2, Encre::Texte, (9.0, 5.0))
+            });
+            // Nom vers l'extérieur, sauf s'il sortait du graphique.
+            let large = lignes
+                .iter()
+                .map(|l| self.largeur_du_texte(l))
+                .fold(0.0, f32::max)
+                + 8.0;
+            let vers_la_gauche = match cote {
+                Cote::Gauche => x - large > 2.0,
+                Cote::Droit => x + large > self.largeur - 2.0,
+            };
+            let (x, align) = if vers_la_gauche {
+                (x - 4.0, Align::Fin)
+            } else {
+                (x + 4.0, Align::Debut)
+            };
+            let boite = Boite::du_texte((x, LIGNES_DU_HAUT[0]), align, large, 2);
+            self.boites.push(boite);
+            for (ligne, y) in lignes.into_iter().zip(LIGNES_DU_HAUT) {
+                self.ecrire(ligne, (x, y), align);
+            }
+        }
+    }
+
+    fn separateur(&mut self) {
+        let Some(separateur) = self
+            .photo
+            .separateur
+            .filter(|_| self.montre(Element::Separateur))
+        else {
+            return;
+        };
+        let milieu = (separateur.debut + separateur.fin) / 2.0;
+        let altitude = self
+            .photo
+            .altitude(milieu)
+            .unwrap_or(self.sujet.etendue.zero);
+        let (x, y) = self.cadre.point((milieu, altitude));
+        self.tracer(Forme::plein(
+            vec![(x, y - 2.0), (x, y - 18.0)],
+            3.0,
+            Encre::Texte,
+        ));
+        self.etiquettes.push(Etiquette {
+            lignes: vec![Ligne::legere("séparateur de chaussée")],
+            ancre: (x, y - 10.0),
+            depart: (x, y - 28.0),
+            align: Align::Milieu,
+            placement: Placement::Rangee,
+            au_dessus: true,
+            priorite: 5,
+            liaison: Encre::Discret,
+        });
+    }
+
+    /// Point bleu : la caméra à sa hauteur, sinon l'axe de la route posé sur la plateforme.
+    fn camera(&mut self) {
+        if !self.montre(Element::Camera) {
+            return;
+        }
+        let zero = self.sujet.etendue.zero;
+        let (nom, centre) = match self.sujet.origine {
+            Origine::Camera => {
+                let centre = self.cadre.point((0.0, zero + self.sujet.hauteur_camera));
+                let pied = self.cadre.point((0.0, zero));
+                self.tracer(Forme::en_tirets(
+                    vec![pied, centre],
+                    1.2,
+                    Encre::Discret,
+                    (2.0, 3.0),
+                ));
+                ("caméra", centre)
+            }
+            Origine::Axe => {
+                let (x, y) = self.cadre.point((0.0, zero));
+                ("axe", (x, y - 8.0))
+            }
+        };
+        self.traces.ajouter(&[centre]);
+        self.formes.push(Forme::Disque {
+            centre,
+            rayon: 5.0,
+            encre: Encre::Camera,
+        });
+        self.etiquettes.push(Etiquette {
+            lignes: vec![Ligne::legere(nom)],
+            ancre: centre,
+            depart: (centre.0 + 9.0, centre.1),
+            align: Align::Debut,
+            placement: Placement::Contre,
+            au_dessus: true,
+            priorite: 5,
+            liaison: Encre::Discret,
+        });
+    }
+
+    /// Niveau du bord prolongé jusqu'au point le plus bas, et flèche de la chute.
+    fn chutes(&mut self) {
+        if !self.montre(Element::Chute) {
+            return;
+        }
+        for cote in Cote::TOUS {
+            let Some(chute) = self.sujet.profil.cotes.du(cote).chute else {
+                continue;
+            };
+            let Some((bord, haut)) = self.sujet.coupe(chute.le_long).and_then(|c| {
+                let bord = c.bord(cote)?;
+                Some((bord, c.altitude(bord)?))
+            }) else {
+                continue;
+            };
+            let pied = bord + cote.signe() * chute.distance;
+            let depart = self.cadre.point((bord, haut));
+            let coude = self.cadre.point((pied, haut));
+            let bout = self.cadre.point((pied, haut - chute.hauteur));
+            self.tracer(Forme::en_tirets(
+                vec![depart, coude],
+                1.2,
+                Encre::Chute,
+                (4.0, 3.0),
+            ));
+            self.tracer(Forme::Trait {
+                points: vec![coude, (bout.0, (bout.1 - POINTE).max(coude.1))],
+                epaisseur: 2.0,
+                encre: Encre::Chute,
+                tirets: None,
+                resultat: Some(Resultat {
+                    element: Element::Chute,
+                    cote,
+                }),
+            });
+            let epaule = bout.1 - POINTE;
+            self.formes.push(Forme::Triangle(
+                [bout, (bout.0 - 4.0, epaule), (bout.0 + 4.0, epaule)],
+                Encre::Chute,
+            ));
+            let au_moins = if chute.au_moins { "≥ " } else { "" };
+            let texte = format!("chute {au_moins}{} m", nombre(chute.hauteur, 1));
+            let milieu = (bout.0, (coude.1 + bout.1) / 2.0);
+            self.etiquettes.push(Etiquette {
+                lignes: vec![Ligne::forte(texte, Encre::Chute)],
+                ancre: milieu,
+                depart: (milieu.0, milieu.1 - 14.0),
+                align: Align::Milieu,
+                placement: Placement::Rangee,
+                au_dessus: false,
+                priorite: 1,
+                liaison: Encre::Chute,
+            });
+        }
+    }
+
+    /// Modèle de terrain et incertitude des hauteurs, en haut, à la place libre la plus proche du milieu de la chaussée.
+    fn source(&mut self) {
+        let profil = self.sujet.profil;
+        let lignes = [
+            Ligne::forte(format!("Mesure {}", profil.source.nom()), Encre::Texte),
+            Ligne::legere(format!(
+                "hauteurs à ±{} m",
+                nombre(profil.incertitude_hauteur, 1)
+            )),
+        ];
+        let largeur = lignes
+            .iter()
+            .map(|l| self.largeur_du_texte(l))
+            .fold(0.0, f32::max)
+            + 8.0;
+        let (gauche, droite) = self.photo.plateforme();
+        let milieu = self.cadre.x((gauche + droite) / 2.0);
+        let boite = |x: f32| Boite::du_texte((x, LIGNES_DU_HAUT[0]), Align::Milieu, largeur, 2);
+        let place = (0..(self.largeur / 10.0) as i32)
+            .flat_map(|k| [milieu - 10.0 * k as f32, milieu + 10.0 * k as f32])
+            .find(|&x| {
+                let boite = boite(x);
+                boite.gauche >= 2.0
+                    && boite.droite <= self.largeur - 2.0
+                    && !self.boites.iter().any(|b| b.touche(&boite))
+            });
+        // Sans place, elle reste dite dans la légende.
+        let Some(x) = place else { return };
+        self.boites.push(boite(x));
+        for (ligne, y) in lignes.into_iter().zip(LIGNES_DU_HAUT) {
+            self.ecrire(ligne, (x, y), Align::Milieu);
+        }
+    }
+
+    /// Ce qui rend le profil peu sûr, dans le coin haut droit du cadre.
+    fn avertissements(&mut self) {
+        let textes = [
+            self.sujet.carrefour.map(|_| "Carrefour : bords peu sûrs"),
+            self.sujet
+                .abords_de_pont
+                .then_some("Abords d'un pont : relief peut-être faux"),
+        ];
+        let mut droite = self.cadre.boite.droite - 2.0;
+        for texte in textes.into_iter().flatten() {
+            let ligne = Ligne::forte(format!("⚠ {texte}"), Encre::Vigilance);
+            let largeur = self.largeur_du_texte(&ligne) + 14.0;
+            let boite = Boite {
+                gauche: droite - largeur,
+                haut: self.cadre.boite.haut + 2.0,
+                droite,
+                bas: self.cadre.boite.haut + 24.0,
+            };
+            self.formes.push(Forme::Encadre(boite, Encre::Vigilance));
+            let place = (droite - largeur / 2.0, (boite.haut + boite.bas) / 2.0);
+            self.ecrire(ligne, place, Align::Milieu);
+            self.boites.push(boite);
+            droite = boite.gauche - 6.0;
+        }
+    }
+
+    /// Un échantillon et un mot par élément dessiné, sous le graphique.
+    fn cle(&mut self, haut: f32) {
+        let mots: Vec<_> = mots_de_la_cle(self.sujet)
+            .into_iter()
+            .filter(|mot| mot.montre)
+            .collect();
+        let places = places_de_la_cle(&mots, self.largeur, self.mesurer);
+        for (mot, (x, rangee)) in mots.into_iter().zip(places) {
+            let y = haut + (rangee as f32 + 0.5) * RANGEE_CLE;
+            self.formes.push(Forme::Trait {
+                points: vec![(x, y), (x + ECHANTILLON, y)],
+                epaisseur: mot.epaisseur,
+                encre: mot.encre,
+                tirets: mot.tirets,
+                resultat: None,
+            });
+            self.ecrire(
+                Ligne::legere(mot.texte),
+                (x + ECHANTILLON + ECART_MOT, y),
+                Align::Debut,
+            );
+        }
+    }
+
+    /// Place les étiquettes, les dernières, entre tout ce qui est dessiné.
+    fn finir(self) -> Scene {
+        let Self {
+            cadre,
+            mesurer,
+            mut formes,
+            mut textes,
+            etiquettes,
+            boites,
+            traces,
+            courbes,
+            ..
+        } = self;
+        let obstacles = Obstacles {
+            cadre: cadre.boite,
+            traces,
+            courbes,
+            boites,
+        };
+        let largeur = |lignes: &[Ligne]| {
+            lignes
+                .iter()
+                .map(|l| mesurer(&l.texte, l.police))
+                .fold(0.0, f32::max)
+        };
+        for posee in etiquettes::placer(etiquettes, obstacles, largeur) {
+            if let Some(&bout) = posee.liaison.last() {
+                formes.push(Forme::plein(
+                    posee.liaison.clone(),
+                    1.0,
+                    posee.etiquette.liaison,
+                ));
+                formes.push(Forme::Disque {
+                    centre: bout,
+                    rayon: 2.5,
+                    encre: posee.etiquette.liaison,
+                });
+            }
+            let (x, y) = posee.place;
+            for (rang, ligne) in posee.etiquette.lignes.into_iter().enumerate() {
+                textes.push(Texte {
+                    ligne,
+                    place: (x, y + rang as f32 * etiquettes::INTERLIGNE),
+                    align: posee.align,
+                    sur_fond: true,
+                });
+            }
+        }
+        Scene {
+            cadre,
+            formes,
+            textes,
+        }
+    }
+}
+
+/// Échantillon de la clé de lecture.
+struct Mot {
+    texte: String,
+    montre: bool,
+    encre: Encre,
+    epaisseur: f32,
+    tirets: Option<(f32, f32)>,
+}
+
+/// Éléments que ce profil contient, masqués ou non.
+fn mots_de_la_cle(sujet: &Sujet) -> Vec<Mot> {
+    let montre = |element| sujet.preferences.montre(element);
+    let mot = |texte: &str, montre, encre, epaisseur, tirets| Mot {
+        texte: texte.to_owned(),
+        montre,
+        encre,
+        epaisseur,
+        tirets,
+    };
+    let mut mots = vec![mot("terrain de la photo", true, Encre::Sol, 2.5, None)];
+    if let Some(texte) = nom_des_voisins(sujet) {
+        mots.push(mot(&texte, true, Encre::Discret, 1.0, Some((3.0, 3.0))));
+    }
+    if sujet.contient(Element::Plateforme) {
+        let dessinee = montre(Element::Plateforme);
+        mots.push(mot("plateforme", dessinee, Encre::Plateforme, 5.5, None));
+    }
+    let bords: Vec<bool> = sujet.photo().map_or(Vec::new(), |photo| {
+        Cote::TOUS
+            .iter()
+            .filter_map(|&cote| photo.bords.du(cote).map(|b| est_mesure(b.origine)))
+            .collect()
+    });
+    for (mesure, nom, tirets) in [
+        (true, "bord mesuré", None),
+        (false, "bord supposé", Some((9.0, 5.0))),
+    ] {
+        if bords.contains(&mesure) {
+            let dessines = montre(Element::Bords);
+            mots.push(mot(nom, dessines, Encre::Texte, 1.2, tirets));
+        }
+    }
+    for (element, nom, encre, epaisseur) in [
+        (Element::Separateur, "séparateur", Encre::Texte, 3.0),
+        (Element::Chute, "chute", Encre::Chute, 2.0),
+        (Element::Talus, "talus", Encre::Talus, 5.0),
+    ] {
+        if sujet.contient(element) {
+            mots.push(mot(nom, montre(element), encre, epaisseur, None));
+        }
+    }
+    mots
+}
+
+/// « travers à ±5 et 10 m », d'après les travers retenus ; `None` sans voisin.
+pub fn nom_des_voisins(sujet: &Sujet) -> Option<String> {
+    let mut distances: Vec<f64> = sujet
+        .coupes
+        .iter()
+        .map(|c| c.le_long.abs())
+        .filter(|&d| d > 0.0)
+        .collect();
+    distances.sort_by(f64::total_cmp);
+    distances.dedup();
+    let distances: Vec<String> = distances.iter().map(|&d| nombre(d, 0)).collect();
+    (!distances.is_empty()).then(|| format!("travers à ±{} m", distances.join(" et ")))
+}
+
+/// Début et rangée de chaque mot.
+fn places_de_la_cle(mots: &[Mot], largeur: f32, mesurer: Mesure) -> Vec<(f32, usize)> {
+    let (mut x, mut rangee) = (MARGE_GAUCHE, 0);
+    mots.iter()
+        .map(|mot| {
+            let place = ECHANTILLON + ECART_MOT + mesurer(&mot.texte, Police::LEGERE);
+            if x > MARGE_GAUCHE && x + place > largeur - MARGE_DROITE {
+                (x, rangee) = (MARGE_GAUCHE, rangee + 1);
+            }
+            let debut = x;
+            x += place + ECART_CLE;
+            (debut, rangee)
+        })
+        .collect()
+}
+
+/// Comptée avec les éléments masqués : cocher une case ne change pas la place du graphique.
+fn hauteur_de_la_cle(sujet: &Sujet, largeur: f32, mesurer: Mesure) -> f32 {
+    let places = places_de_la_cle(&mots_de_la_cle(sujet), largeur, mesurer);
+    places
+        .last()
+        .map_or(0.0, |&(_, rangee)| (rangee + 1) as f32 * RANGEE_CLE)
+}
+
+pub fn nom_du_travers(le_long: f64) -> String {
+    let signe = if le_long > 0.0 { "+" } else { "−" };
+    format!("travers à {signe}{} m", nombre(le_long.abs(), 0))
+}
+
+/// « talus 45 % », « paroi 150 % », ou « paroi » seule : le modèle de terrain adoucit un mur, son pourcentage serait faux.
+fn nom_de_la_pente(pente: &Pente) -> String {
+    let pourcentage = nombre(100.0 * pente.valeur(), 0);
+    match pente.nature() {
+        NaturePente::Talus => format!("talus {pourcentage} %"),
+        NaturePente::Paroi => format!("paroi {pourcentage} %"),
+        NaturePente::ParoiVerticale => "paroi".to_owned(),
+    }
+}
+
+/// Le bord a été lu sur ce travers, ou placé par l'utilisateur ; sinon, c'est une hypothèse.
+fn est_mesure(origine: OrigineBord) -> bool {
+    matches!(origine, OrigineBord::Relief | OrigineBord::Manuel)
+}
+
+fn nom_du_bord(origine: OrigineBord) -> (&'static str, &'static str) {
+    match origine {
+        OrigineBord::Relief => ("bord", "rupture de pente"),
+        OrigineBord::Voisins => ("bord supposé", "travers voisins"),
+        OrigineBord::LargeurType => ("bord supposé", "largeur type"),
+        OrigineBord::Manuel => ("bord", "réglé"),
+    }
+}
+
+/// Dévers arrondi au point : l'écart entre travers n'autorise pas mieux.
+pub fn valeur_du_devers(pente: f64) -> String {
+    if pente.abs() < 0.5 {
+        "moins de 1 %".to_owned()
+    } else {
+        format!("{} %", nombre(pente.abs(), 0))
+    }
+}
+
+/// En bref sur le graphique ; `None` s'il n'est pas déterminé.
+fn nom_du_devers(devers: Devers) -> Option<String> {
+    let fleche = |pente: f64| match pente {
+        p if p.abs() < 0.5 => "",
+        p if p > 0.0 => " →",
+        _ => " ←",
+    };
+    let valeur = valeur_du_devers;
+    match devers {
+        Devers::Unique(pente) => Some(format!("dévers {}{}", valeur(pente), fleche(pente))),
+        Devers::Toit(pente) => Some(format!("toit {}", valeur(pente))),
+        Devers::ParMoitie { gauche, droite } => Some(format!(
+            "dévers{} {} | {}{}",
+            fleche(gauche),
+            valeur(gauche),
+            valeur(droite),
+            fleche(droite)
+        )),
+        Devers::Indetermine => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profil::essais::{Cas, largeur_approchee};
+
+    const TAILLE: (f32, f32) = (1100.0, 360.0);
+
+    fn composee(cas: &Cas) -> Scene {
+        composer(&cas.sujet(), TAILLE, &largeur_approchee).expect("assez de place")
+    }
+
+    fn contient(scene: &Scene, debut: &str) -> bool {
+        scene
+            .textes
+            .iter()
+            .any(|t| t.ligne.texte.starts_with(debut))
+    }
+
+    #[test]
+    fn le_graphique_dit_tout_ce_que_le_profil_contient() {
+        let scene = composee(&Cas::en_remblai());
+        for debut in [
+            "chute ",
+            "talus ",
+            "plateforme ",
+            "bord",
+            "caméra",
+            "Mesure LiDAR HD",
+            "hauteurs à ±0,2 m",
+            "← gauche",
+            "droite →",
+            "distance à la caméra",
+            "terrain de la photo",
+            "travers à ±5 et 10 m",
+        ] {
+            assert!(contient(&scene, debut), "« {debut} » manque");
+        }
+    }
+
+    #[test]
+    fn l_echelle_est_la_meme_en_distance_et_en_hauteur() {
+        let cadre = composee(&Cas::en_remblai()).cadre;
+        let (a, b) = (cadre.point((0.0, 100.0)), cadre.point((1.0, 101.0)));
+        assert!(((b.0 - a.0) - (a.1 - b.1)).abs() < 1e-3);
+        assert!((cadre.abscisse(cadre.x(3.25)) - 3.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn masquer_un_element_le_retire_sans_deplacer_le_graphique() {
+        let mut cas = Cas::en_remblai();
+        let complet = composee(&cas);
+        for element in Element::TOUS {
+            cas.preferences.montrer(element, false);
+        }
+        cas.preferences.coupes_voisines = [false; 2];
+        cas.recalculer();
+        let epure = composee(&cas);
+        assert_eq!(epure.cadre.echelle, complet.cadre.echelle);
+        assert_eq!(epure.cadre.debut, complet.cadre.debut);
+        for debut in ["chute ", "talus ", "plateforme ", "bord", "caméra"] {
+            assert!(!contient(&epure, debut), "« {debut} » reste");
+        }
+    }
+
+    #[test]
+    fn les_etiquettes_ne_se_recouvrent_pas() {
+        let scene = composee(&Cas::en_remblai());
+        let boites: Vec<Boite> = scene
+            .textes
+            .iter()
+            .map(|t| {
+                let largeur = largeur_approchee(&t.ligne.texte, t.ligne.police);
+                let boite = Boite::du_texte(t.place, t.align, largeur, 1);
+                // Deux lignes d'une même étiquette se touchent.
+                Boite {
+                    haut: boite.haut + 1.0,
+                    bas: boite.bas - 1.0,
+                    ..boite
+                }
+            })
+            .collect();
+        for (i, a) in boites.iter().enumerate() {
+            for (j, b) in boites.iter().enumerate().skip(i + 1) {
+                assert!(
+                    !a.touche(b),
+                    "« {} » sur « {} »",
+                    scene.textes[i].ligne.texte,
+                    scene.textes[j].ligne.texte
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn un_carrefour_proche_est_signale() {
+        let mut cas = Cas::en_remblai();
+        assert!(!contient(&composee(&cas), "⚠"));
+        cas.carrefour = Some(Carrefour {
+            distance: 8.0,
+            voies: vec!["D16".to_owned()],
+        });
+        assert!(contient(&composee(&cas), "⚠ Carrefour"));
+    }
+
+    #[test]
+    fn sans_place_rien_n_est_dessine() {
+        let cas = Cas::en_remblai();
+        for taille in [(100.0, 360.0), (1100.0, 90.0), (0.0, 0.0)] {
+            assert_eq!(composer(&cas.sujet(), taille, &largeur_approchee), None);
+        }
+    }
+
+    #[test]
+    fn le_devers_dit_son_sens_et_ne_s_invente_pas() {
+        assert_eq!(
+            nom_du_devers(Devers::Unique(2.6)).as_deref(),
+            Some("dévers 3 % →")
+        );
+        assert_eq!(
+            nom_du_devers(Devers::Toit(2.0)).as_deref(),
+            Some("toit 2 %")
+        );
+        let moities = Devers::ParMoitie {
+            gauche: -2.0,
+            droite: 0.2,
+        };
+        assert_eq!(
+            nom_du_devers(moities).as_deref(),
+            Some("dévers ← 2 % | moins de 1 %")
+        );
+        assert_eq!(nom_du_devers(Devers::Indetermine), None);
+    }
+}

@@ -29,6 +29,7 @@ use crate::couches_fixes::{
 use crate::dessin_mesures_carte::{self, Mesurage, RAYON_FERMETURE_PX};
 use crate::filaire::Filaire;
 use crate::mesure_carte::{Clic, Outil};
+use crate::profil::SurLaCarte;
 use crate::territoire::{Contour, Territoire};
 use crate::vue_dessus::VueSurCarte;
 
@@ -65,13 +66,14 @@ pub enum ActionCarte {
     Abandonner,
 }
 
-/// Ce que la carte dessine par-dessus le fond, de bas en haut : la vue du dessus, le repère de recherche, les dessins de
+/// Ce que la carte dessine par-dessus le fond, de bas en haut : la vue du dessus, le profil en travers, le repère de recherche, les dessins de
 /// la mesure de hauteur, les mesures de la carte et le marqueur de la photo (le filaire et le masque sont dessous).
 #[derive(Clone, Copy)]
 pub struct Surimpressions<'a> {
     pub marqueur: Option<Marqueur>,
     pub dessins: &'a [DessinCarte],
     pub vue_du_dessus: Option<VueSurCarte>,
+    pub profil: Option<SurLaCarte<'a>>,
     pub mesurage: Mesurage<'a>,
 }
 
@@ -599,6 +601,7 @@ impl Carte {
             marqueur,
             dessins,
             vue_du_dessus,
+            profil,
             mesurage,
         } = surimpressions;
         self.ajuster_vue_ouverture(ui.available_size());
@@ -689,6 +692,9 @@ impl Carte {
             }
             if let Some(vue) = vue_du_dessus {
                 dessiner_vue_du_dessus(peintre, projector, vue);
+            }
+            if let Some(profil) = profil {
+                profil.dessiner(peintre, projector);
             }
             if let Some(repere) = repere {
                 let centre = projeter(projector, repere);

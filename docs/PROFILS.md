@@ -158,11 +158,16 @@ coeur/src/profil/bord.rs         bord, bombement, marches, séparateur, médiane
 coeur/src/profil/chute.rs        chute, talus, rupture en deux pentes, talus recalé
 coeur/src/profil/plateforme.rs   dévers de la plateforme
 coeur/src/profil/long.rs         profil en long, pente, cassure (P4) ; ouvrages.rs (P5)
-appli/src/profil/etat.rs         lecture en tâche de fond, réglages, bords recalés
+appli/src/profil/lecture.rs      route, position et terrain d'une photo, lus en tâche de fond
+appli/src/profil/etat.rs         photos lues, profil calculé, réglages, bords recalés (P3)
+appli/src/profil/preferences.rs  distance, coupes et éléments masqués, retenus d'une séance à l'autre
+appli/src/profil/coupe.rs        travers entier et étendue du graphique
 appli/src/profil/scene.rs        éléments à dessiner, sans egui : lignes, surfaces, textes
 appli/src/profil/etiquettes.rs   placement des textes
 appli/src/profil/dessin.rs       peinture de la scène dans egui, survol
-appli/src/profil/panneau.rs      commandes, options, légende
+appli/src/profil/legende.rs      résultats et lecture du graphique, en clair
+appli/src/profil/fenetre.rs      fenêtre flottante : commandes, options, légende
+appli/src/profil/trace.rs        tracé sur la carte
 appli/src/profil/curseurs.rs     curseurs de la carte
 ```
 
@@ -187,7 +192,7 @@ au site, pas l'exactitude.
 | Lot | Contenu | À essayer |
 |---|---|---|
 | P1, fait | Lecture et calcul du travers, cas de référence | rien à l'écran ; comparaison avec le site ci-dessous |
-| P2 | Graphique en travers, panneau, options, tracé sur la carte, survol | ouvrir un profil, changer distance et coupes |
+| P2, à essayer | Graphique en travers, fenêtre, options, tracé sur la carte, survol | ouvrir un profil, changer distance et coupes |
 | P3 | Curseurs des bords et accotements, poignées du talus, annuler | régler les bords sur la vue du dessus |
 | P4 | Profil en long, pente, cassure, carrefours ; eau sur le travers | une route en pente, un carrefour |
 | P5 | Ponts, creux, tunnels, photo sur un tablier | un pont relevé en RTK |
@@ -204,6 +209,14 @@ image.
 La lecture est prête dans `services` (`voirie::troncons_autour`, `altimetrie::altitudes_du_modele`) ; son appel en tâche de
 fond vient avec le bouton, en P2. Le profil sur un pont est refusé jusqu'à P5 ; ses abords sont signalés.
 
+**Choix faits en P2**, à revoir à l'essai :
+
+- l'étendue du graphique vient du profil automatique avec tous ses travers : elle ne dépend que de la réglette, une case
+  cochée ne déplace rien ; elle contient tout ce qui est mesuré sur chaque travers, donc un peu plus que la réglette ;
+- « dévers » est réservé à la route ; le talus s'appelle « talus » ou « paroi » sur le graphique ;
+- fenêtre ouverte, le profil suit la photo affichée depuis 0,8 s ; rien n'est lu pendant la lecture d'une séquence, et les
+  dix dernières photos lues restent en mémoire.
+
 La hauteur de chute des ponts (fiche du pont, `py/web_ponts.py`) vient après P7, avec sa propre étude.
 
 À vérifier avant d'ajouter une dépendance, sous Linux et Windows : PDF vectoriel avec police intégrée et QR code (P6),
@@ -211,8 +224,8 @@ lecture COPC et LAZ en Rust pur (P7).
 
 ## 7. Choix de l'auteur (19/12/2026)
 
-1. **Place du graphique** : panneau réglable en bas de la grande zone, la photo ou la carte restant visible au-dessus ;
-   travers et long côte à côte si la largeur le permet. Choisi sur maquette, contre une fenêtre flottante.
+1. **Place du graphique** : fenêtre flottante, déplaçable et redimensionnable, comme sur le site. Décidé à l'essai de P2 :
+   le panneau en bas de la grande zone, choisi d'abord sur maquette, ne convenait pas sous la visionneuse.
 2. **Bords réglables aussi sur le graphique** : oui.
 3. **Terrain lu une seule fois, jusqu'à 30 m** : oui.
 4. **Incertitudes à deux écarts-types** : oui.

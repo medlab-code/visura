@@ -1,0 +1,285 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Fenêtre flottante du profil en travers : commandes, graphique et légende.
+
+use eframe::egui::containers::menu::{MenuButton, MenuConfig};
+use eframe::egui::{
+    Align, Button, Context, Frame, Id, Label, Layout, PopupCloseBehavior, RichText, ScrollArea,
+    Sense, Slider, Ui, Vec2, Window, pos2, vec2,
+};
+use interface::theme;
+
+use super::dessin;
+use super::etat::{Etape, ProfilEnTravers, Survol};
+use super::legende;
+use super::preferences::{COUPES_VOISINES, Element, PAS_ZONE, ZONES};
+use super::scene::Sujet;
+
+/// Taille à la première ouverture (valeur de départ, à ajuster à l'essai) : egui retient ensuite taille et place.
+const TAILLE: Vec2 = vec2(780.0, 460.0);
+const TAILLE_MIN: Vec2 = vec2(420.0, 260.0);
+/// Écart aux bords de l'application, à la première ouverture et agrandie.
+const MARGE: f32 = 24.0;
+/// Place réservée à la barre de titre.
+const HAUTEUR_TITRE: f32 = 40.0;
+/// Largeur de la légende : part de la fenêtre, et bornes.
+const PART_LEGENDE: f32 = 0.28;
+const LARGEUR_LEGENDE: std::ops::RangeInclusive<f32> = 240.0..=380.0;
+const ECART: f32 = 8.0;
+
+/// Photo dont la fenêtre montre le profil.
+pub struct PhotoDuProfil<'a> {
+    pub id: &'a str,
+    /// Route, PR et commune, quand ils sont connus.
+    pub lieu: Option<&'a str>,
+}
+
+/// Dessine la fenêtre, déplaçable par son titre et redimensionnable ; vrai s'il faut la fermer.
+pub fn afficher(
+    contexte: &Context,
+    profil: &mut ProfilEnTravers,
+    photo: Option<PhotoDuProfil>,
+) -> bool {
+    let place = contexte.content_rect().shrink(MARGE);
+    let mut ouverte = true;
+    let fenetre = Window::new(titre(profil, photo.as_ref()))
+        .open(&mut ouverte)
+        .collapsible(false);
+    // Agrandie, la fenêtre a un autre identifiant : la taille et la place choisies sont retrouvées ensuite.
+    let fenetre = if profil.agrandi {
+        let cadre = Frame::window(&contexte.global_style()).total_margin().sum();
+        let titre = vec2(0.0, HAUTEUR_TITRE);
+        fenetre
+            .id(Id::unique("profil_agrandi"))
+            .fixed_pos(place.min)
+            .fixed_size(place.size() - cadre - titre)
+    } else {
+        let depart = pos2(place.left(), place.bottom() - TAILLE.y - HAUTEUR_TITRE);
+        fenetre
+            .id(Id::unique("profil"))
+            .default_pos(depart.max(place.min))
+            .default_size(TAILLE.min(place.size()))
+            .min_size(TAILLE_MIN)
+            .resizable(true)
+    };
+    fenetre.show(contexte, |ui| {
+        commandes(ui, profil, photo.as_ref());
+        contenu(ui, profil, photo.as_ref());
+    });
+    !ouverte
+}
+
+/// Réglette, options, légende et agrandissement.
+fn commandes(ui: &mut Ui, profil: &mut ProfilEnTravers, photo: Option<&PhotoDuProfil>) {
+    ui.horizontal(|ui| {
+        ui.label("Jusqu'à");
+        ui.add(
+            Slider::new(&mut profil.preferences.zone, ZONES)
+                .step_by(PAS_ZONE)
+                .fixed_decimals(0)
+                .suffix(" m"),
+        )
+        .on_hover_text(
+            "Distance examinée de part et d'autre du milieu de la chaussée, sans relire le terrain",
+        );
+        options(ui, profil, photo);
+        ui.toggle_value(&mut profil.legende_ouverte, "Légende")
+            .on_hover_text("Résultats en clair et lecture du graphique");
+        ui.toggle_value(&mut profil.agrandi, "Agrandir")
+            .on_hover_text("Donner au graphique presque toute la place");
+    });
+}
+
+fn titre(profil: &ProfilEnTravers, photo: Option<&PhotoDuProfil>) -> String {
+    let lieu = photo.and_then(|p| p.lieu.or_else(|| profil.nom_de_la_route(p.id)));
+    match lieu {
+        Some(lieu) => format!("Profil en travers · {lieu}"),
+        None => "Profil en travers".to_owned(),
+    }
+}
+
+/// Menu des coupes et des éléments ; un élément que ce profil ne contient pas est grisé.
+fn options(ui: &mut Ui, profil: &mut ProfilEnTravers, photo: Option<&PhotoDuProfil>) {
+    let presents = match photo.map(|p| profil.etape(p.id)) {
+        Some(Etape::Pret(sujet)) => Element::TOUS.map(|element| sujet.contient(element)),
+        _ => [false; Element::TOUS.len()],
+    };
+    let preferences = &mut profil.preferences;
+    let au_clic_dehors = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+    MenuButton::from_button(Button::new("Options"))
+        .config(au_clic_dehors)
+        .ui(ui, |ui| {
+            theme::note(ui, "Coupes voisines, devant et derrière");
+            for (distance, retenue) in COUPES_VOISINES.iter().zip(&mut preferences.coupes_voisines)
+            {
+                ui.checkbox(retenue, format!("À {distance:.0} m"))
+                    .on_hover_text(
+                        "Décochée, elle ne compte plus dans la chute, le talus ni le dévers",
+                    );
+            }
+            ui.separator();
+            theme::note(ui, "Éléments du graphique");
+            for (element, present) in Element::TOUS.into_iter().zip(presents) {
+                let mut montre = preferences.montre(element);
+                let case = ui.add_enabled(
+                    present,
+                    eframe::egui::Checkbox::new(&mut montre, element.libelle()),
+                );
+                if case
+                    .on_disabled_hover_text("Ce profil n'en contient pas")
+                    .changed()
+                {
+                    preferences.montrer(element, montre);
+                }
+            }
+        });
+}
+
+/// Graphique, ou ce qui l'empêche d'être là.
+fn contenu(ui: &mut Ui, profil: &mut ProfilEnTravers, photo: Option<&PhotoDuProfil>) {
+    let Some(photo) = photo else {
+        centrer(ui, |ui| {
+            theme::statut(ui, "Ouvrez une photo pour voir son profil")
+        });
+        changer_le_survol(ui, profil, None);
+        return;
+    };
+    // Sorti le temps du dessin, qui lit le reste de l'état.
+    let mut scene = std::mem::take(&mut profil.scene);
+    let (mut survol, mut reessayer) = (None, false);
+    match profil.etape(photo.id) {
+        Etape::Pret(sujet) => {
+            let legende = profil.legende_ouverte;
+            let version = profil.version();
+            let precedent = profil.survol;
+            survol = graphique_et_legende(ui, &sujet, (legende, precedent), |ui, place| {
+                dessin::afficher(ui, place, &sujet, version, &mut scene)
+            });
+        }
+        Etape::Lecture => centrer(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                theme::statut(ui, "Lecture de la route et du terrain…");
+            });
+        }),
+        Etape::Echec(echec) => centrer(ui, |ui| {
+            theme::alerte(ui, theme::COULEUR_VIGILANCE, &echec.raison);
+            reessayer = echec.relancable && ui.button("Réessayer").clicked();
+        }),
+    }
+    profil.scene = scene;
+    if reessayer {
+        profil.reessayer();
+    }
+    changer_le_survol(ui, profil, survol);
+}
+
+/// La carte, dessinée avant la fenêtre, montre le point survolé à l'image suivante.
+fn changer_le_survol(ui: &Ui, profil: &mut ProfilEnTravers, survol: Option<Survol>) {
+    if profil.survol != survol {
+        profil.survol = survol;
+        ui.ctx().request_repaint();
+    }
+}
+
+fn centrer(ui: &mut Ui, contenu: impl FnOnce(&mut Ui)) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(ui.available_height() * 0.35);
+        contenu(ui);
+    });
+}
+
+fn graphique_et_legende(
+    ui: &mut Ui,
+    sujet: &Sujet,
+    (legende, survol): (bool, Option<Survol>),
+    dessiner: impl FnOnce(&Ui, &eframe::egui::Response) -> Option<Survol>,
+) -> Option<Survol> {
+    let taille = ui.available_size();
+    let largeur_legende = if legende {
+        (taille.x * PART_LEGENDE).clamp(*LARGEUR_LEGENDE.start(), *LARGEUR_LEGENDE.end())
+    } else {
+        0.0
+    };
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = ECART;
+        let largeur = (taille.x - largeur_legende - ECART).max(0.0);
+        let place = ui.allocate_response(vec2(largeur, taille.y), Sense::hover());
+        let survole = dessiner(ui, &place);
+        if legende {
+            ui.allocate_ui_with_layout(
+                vec2(largeur_legende, taille.y),
+                Layout::top_down(Align::Min),
+                |ui| legende_en_clair(ui, sujet, survol),
+            );
+        }
+        survole
+    })
+    .inner
+}
+
+fn legende_en_clair(ui: &mut Ui, sujet: &Sujet, survol: Option<Survol>) {
+    ScrollArea::vertical()
+        .id_salt("legende_profil")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let en_evidence = survol.and_then(|s| s.resultat).map(|r| r.cote);
+            for ligne in legende::resultats(sujet) {
+                let mut texte = RichText::new(format!("{} : {}", ligne.titre, ligne.texte));
+                if ligne.vigilance {
+                    texte = texte.color(theme::texte_colore(ui, theme::COULEUR_VIGILANCE));
+                }
+                if ligne.cote.is_some() && ligne.cote == en_evidence {
+                    texte = texte.background_color(ui.visuals().widgets.hovered.weak_bg_fill);
+                }
+                ui.add(Label::new(texte).wrap());
+            }
+            ui.separator();
+            for ligne in legende::lecture(sujet) {
+                theme::note(ui, &ligne);
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Pos2, RawInput, Rect};
+
+    use super::*;
+    use crate::profil::etat::ProfilEnTravers;
+    use crate::profil::preferences::Preferences;
+
+    /// Un contenu plus grand que sa place élargirait la fenêtre à chaque image.
+    #[test]
+    fn la_fenetre_garde_sa_taille_d_une_image_a_l_autre() {
+        let contexte = Context::default();
+        theme::appliquer(&contexte);
+        for (legende, agrandi) in [(false, false), (true, false), (true, true)] {
+            let (mut profil, photo) = ProfilEnTravers::pret(Preferences::default());
+            (profil.legende_ouverte, profil.agrandi) = (legende, agrandi);
+            let id = Id::unique(if agrandi { "profil_agrandi" } else { "profil" });
+            let tailles: Vec<Vec2> = (0..12)
+                .map(|image| {
+                    let entree = RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))),
+                        time: Some(f64::from(image)),
+                        ..RawInput::default()
+                    };
+                    let mut sortie = contexte.run_ui(entree, |ui| {
+                        let photo = PhotoDuProfil {
+                            id: &photo,
+                            lieu: None,
+                        };
+                        assert!(!afficher(ui.ctx(), &mut profil, Some(photo)));
+                    });
+                    sortie.textures_delta.clear();
+                    let rect = contexte.memory(|m| m.area_rect(id)).expect("fenêtre");
+                    assert!(contexte.content_rect().contains_rect(rect), "{rect:?}");
+                    rect.size()
+                })
+                .collect();
+            assert!((tailles[4] - tailles[11]).length() < 0.5, "{tailles:?}");
+        }
+    }
+}

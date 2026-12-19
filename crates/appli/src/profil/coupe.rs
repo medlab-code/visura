@@ -1,0 +1,213 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Travers entier, de gauche à droite, tel que le graphique et la carte le montrent, et l'étendue à montrer.
+
+use coeur::profil::{Bord, COUPES, Cote, ParCote, Profil, Separateur};
+
+/// Terrain montré au moins au-delà de chaque bord (m).
+const MARGE_BORD: f64 = 1.0;
+const EPS: f64 = 1e-6;
+
+/// Travers entier : abscisses en mètres depuis l'origine, positives à droite.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Coupe {
+    /// Distance devant la photo (m).
+    pub le_long: f64,
+    /// Terrain (abscisse, altitude), de gauche à droite.
+    pub points: Vec<(f64, f64)>,
+    pub bords: ParCote<Option<Bord>>,
+    pub separateur: Option<Separateur>,
+}
+
+impl Coupe {
+    /// Travers situé à `le_long` mètres devant la photo ; `None` s'il n'a pas été lu ou pas retenu.
+    pub fn du_profil(profil: &Profil, le_long: f64) -> Option<Self> {
+        let [gauche, droit] = Cote::TOUS.map(|cote| profil.demi(le_long, cote));
+        let mut points = Vec::new();
+        if let Some(demi) = gauche {
+            points.extend(demi.points.iter().rev().map(|&(d, z)| (-d, z)));
+        }
+        if let Some(demi) = droit {
+            // L'origine est commune aux deux moitiés.
+            let deja = points.last().is_some_and(|&(x, _)| x > -EPS);
+            points.extend(
+                demi.points
+                    .iter()
+                    .copied()
+                    .filter(|&(d, _)| !deja || d > EPS),
+            );
+        }
+        let separateur = droit.and_then(|d| d.separateur).or_else(|| {
+            let s = gauche?.separateur?;
+            Some(Separateur {
+                debut: -s.fin,
+                fin: -s.debut,
+                ..s
+            })
+        });
+        (points.len() > 1).then(|| Self {
+            le_long,
+            points,
+            bords: ParCote {
+                gauche: gauche.map(|d| d.bord),
+                droit: droit.map(|d| d.bord),
+            },
+            separateur,
+        })
+    }
+
+    /// Tous les travers retenus d'un profil.
+    pub fn toutes(profil: &Profil) -> Vec<Self> {
+        COUPES
+            .into_iter()
+            .filter_map(|le_long| Self::du_profil(profil, le_long))
+            .collect()
+    }
+
+    /// Altitude du terrain à l'abscisse `x`, interpolée ; `None` hors du terrain lu.
+    pub fn altitude(&self, x: f64) -> Option<f64> {
+        let k = self.points.partition_point(|p| p.0 < x - EPS);
+        let &(xb, zb) = self.points.get(k)?;
+        if (xb - x).abs() <= EPS {
+            return Some(zb);
+        }
+        let &(xa, za) = self.points.get(k.checked_sub(1)?)?;
+        Some(za + (zb - za) * (x - xa) / (xb - xa))
+    }
+
+    /// Terrain entre deux abscisses, coupé exactement à elles quand il va jusque-là.
+    pub fn entre(&self, debut: f64, fin: f64) -> Vec<(f64, f64)> {
+        let bout = |x: f64| self.altitude(x).map(|z| (x, z));
+        let dedans = self
+            .points
+            .iter()
+            .copied()
+            .filter(|&(x, _)| x > debut + EPS && x < fin - EPS);
+        bout(debut)
+            .into_iter()
+            .chain(dedans)
+            .chain(bout(fin))
+            .collect()
+    }
+
+    /// Abscisse du bord d'un côté.
+    pub fn bord(&self, cote: Cote) -> Option<f64> {
+        self.bords.du(cote).map(|b| cote.signe() * b.distance)
+    }
+
+    /// Abscisses de la plateforme ; un bord inconnu est mis à l'origine.
+    pub fn plateforme(&self) -> (f64, f64) {
+        let [gauche, droit] = Cote::TOUS.map(|cote| self.bord(cote).unwrap_or(0.0));
+        (gauche, droit)
+    }
+}
+
+/// Ce que le graphique doit montrer. Tirée du profil automatique avec tous ses travers, elle ne dépend que de la distance
+/// examinée : cocher une case ou régler un bord ne déplace pas le graphique.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Etendue {
+    /// Abscisses (m).
+    pub gauche: f64,
+    pub droite: f64,
+    /// Altitude de la plateforme sous l'origine : la hauteur 0 du graphique.
+    pub zero: f64,
+    /// Hauteurs du terrain par rapport à ce zéro (m).
+    pub bas: f64,
+    pub haut: f64,
+    /// Point le plus bas de la plateforme, par rapport au zéro (m).
+    pub plateforme_bas: f64,
+}
+
+impl Etendue {
+    /// `zone` mètres de part et d'autre du milieu de la chaussée de chaque travers : tout ce qui y est mesuré tient dans le
+    /// graphique. `None` sans terrain sous la photo.
+    pub fn new(coupes: &[Coupe], zone: f64) -> Option<Self> {
+        let photo = coupes.iter().find(|c| c.le_long == 0.0)?;
+        let zero = photo.altitude(0.0)?;
+        let (a, b) = photo.plateforme();
+        let (gauche, droite) = coupes
+            .iter()
+            .map(|coupe| {
+                let (a, b) = coupe.plateforme();
+                let milieu = (a + b) / 2.0;
+                let portee = zone.max((b - a) / 2.0 + MARGE_BORD);
+                (milieu - portee, milieu + portee)
+            })
+            .fold((0.0_f64, 0.0_f64), |(gauche, droite), (g, d)| {
+                (gauche.min(g), droite.max(d))
+            });
+        let bornes = |points: &mut dyn Iterator<Item = (f64, f64)>| {
+            points.fold((0.0_f64, 0.0_f64), |(bas, haut), (_, z)| {
+                (bas.min(z - zero), haut.max(z - zero))
+            })
+        };
+        let (bas, haut) = bornes(&mut coupes.iter().flat_map(|c| c.entre(gauche, droite)));
+        let (plateforme_bas, _) = bornes(&mut photo.entre(a, b).into_iter());
+        Some(Self {
+            gauche,
+            droite,
+            zero,
+            bas,
+            haut,
+            plateforme_bas,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use coeur::profil::OrigineBord;
+
+    use super::*;
+    use crate::profil::essais::profil_en_remblai;
+
+    #[test]
+    fn le_travers_va_de_gauche_a_droite_sans_doubler_l_origine() {
+        let coupe = Coupe::du_profil(&profil_en_remblai(), 0.0).expect("travers");
+        assert!(coupe.points.windows(2).all(|p| p[0].0 < p[1].0));
+        assert_eq!(coupe.points.iter().filter(|p| p.0 == 0.0).count(), 1);
+        let (gauche, droite) = coupe.plateforme();
+        assert!(gauche < 0.0 && droite > 0.0);
+    }
+
+    #[test]
+    fn l_etendue_contient_ce_qui_est_mesure_sur_chaque_travers() {
+        let coupe = |le_long: f64, droit: f64| {
+            let bord = |distance| {
+                Some(Bord {
+                    distance,
+                    origine: OrigineBord::Relief,
+                })
+            };
+            Coupe {
+                le_long,
+                points: vec![(-30.0, 5.0), (30.0, 5.0)],
+                bords: ParCote {
+                    gauche: bord(3.0),
+                    droit: bord(droit),
+                },
+                separateur: None,
+            }
+        };
+        let etendue = Etendue::new(&[coupe(0.0, 3.0), coupe(5.0, 6.0)], 10.0).expect("terrain");
+        assert_eq!((etendue.gauche, etendue.droite), (-10.0, 11.5));
+    }
+
+    #[test]
+    fn le_terrain_est_coupe_exactement_aux_abscisses_demandees() {
+        let coupe = Coupe {
+            le_long: 0.0,
+            points: vec![(-1.0, 0.0), (0.0, 1.0), (1.0, 3.0)],
+            bords: ParCote::default(),
+            separateur: None,
+        };
+        assert_eq!(
+            coupe.entre(-0.5, 0.25),
+            [(-0.5, 0.5), (0.0, 1.0), (0.25, 1.5)]
+        );
+        assert_eq!(coupe.altitude(1.2), None);
+        assert_eq!(coupe.altitude(-1.0), Some(0.0));
+        assert_eq!(coupe.entre(-5.0, 0.0), [(-1.0, 0.0), (0.0, 1.0)]);
+    }
+}

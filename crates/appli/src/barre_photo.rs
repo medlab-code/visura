@@ -3,7 +3,7 @@
 
 //! Barre d'outils posée en haut de la photo, sans réserver de hauteur : à gauche les mesures de hauteur et de largeur (activer,
 //! annuler, refaire, tout effacer), au centre un message d'une ligne (consigne de mesure, haute définition en cours),
-//! à droite la vue du dessus, la luminosité et le contraste, la capture et le plein écran. Même style que la grille de commandes ; les icônes sont dessinées au pinceau.
+//! à droite le profil en travers, la vue du dessus, la luminosité et le contraste, la capture et le plein écran. Même style que la grille de commandes ; les icônes sont dessinées au pinceau.
 //! Dessin et clics seulement : l'état est dans `visionneuse` et `mesure_hauteur`.
 
 use std::f32::consts::FRAC_PI_4;
@@ -25,7 +25,8 @@ const REMBOURRAGE: f32 = 6.0;
 /// Marge entre la barre et le bord de la photo.
 const MARGE: f32 = 12.0;
 /// Boutons du groupe de droite.
-const BOUTONS_DROITE: [Demande; 4] = [
+const BOUTONS_DROITE: [Demande; 5] = [
+    Demande::Profil,
     Demande::VueDuDessus,
     Demande::Image,
     Demande::Capture,
@@ -49,6 +50,8 @@ pub enum Demande {
     Annuler,
     Refaire,
     ToutEffacer,
+    /// Ouvre ou ferme le profil en travers.
+    Profil,
     /// Allume ou éteint la vue du dessus.
     VueDuDessus,
     /// Ouvre ou ferme le panneau de luminosité et de contraste.
@@ -70,6 +73,9 @@ pub struct Etat<'a> {
     pub peut_annuler: bool,
     pub peut_refaire: bool,
     pub peut_tout_effacer: bool,
+    /// Une photo est affichée : son profil en travers peut être lu ; et la fenêtre du profil est ouverte.
+    pub profil_possible: bool,
+    pub profil_ouvert: bool,
     /// La vue du dessus est possible (photo à 360° munie de son cap), et allumée.
     pub dessus_possible: bool,
     pub dessus_allume: bool,
@@ -110,6 +116,13 @@ impl Etat<'_> {
             Demande::Refaire => Ok("Refaire (Ctrl+Y)"),
             Demande::ToutEffacer if !self.peut_tout_effacer => Err("Aucune mesure à effacer"),
             Demande::ToutEffacer => Ok("Tout effacer (annulable)"),
+            Demande::Profil if !self.profil_possible => {
+                Err("Le profil en travers demande une photo : ouvrez-en une")
+            }
+            Demande::Profil if self.profil_ouvert => Ok("Fermer le profil en travers"),
+            Demande::Profil => {
+                Ok("Profil en travers : chute, talus et dévers de la route sous la photo")
+            }
             Demande::VueDuDessus if !self.dessus_possible => {
                 Err("La vue du dessus demande une photo à 360° qui a son cap : ouvrez-en une")
             }
@@ -330,6 +343,7 @@ fn bouton(ui: &Ui, peintre: &Painter, id: Id, quoi: Demande, rect: Rect, etat: &
     let allume = match quoi {
         Demande::Hauteur => etat.hauteur_active && etat.hauteur_possible,
         Demande::Largeur => etat.largeur_active && etat.largeur_possible,
+        Demande::Profil => etat.profil_ouvert && etat.profil_possible,
         Demande::VueDuDessus => etat.dessus_allume && etat.dessus_possible,
         Demande::Image => etat.image_modifiee,
         _ => false,
@@ -393,6 +407,7 @@ fn dessiner_icone(peintre: &Painter, demande: Demande, rect: Rect, couleur: Colo
         Demande::Annuler => dessiner_retour(peintre, centre, 1.0, trait_),
         Demande::Refaire => dessiner_retour(peintre, centre, -1.0, trait_),
         Demande::ToutEffacer => dessiner_corbeille(peintre, centre, trait_),
+        Demande::Profil => dessiner_profil(peintre, centre, trait_),
         Demande::VueDuDessus => dessiner_faucon(peintre, centre, couleur),
         Demande::Image => dessiner_soleil(peintre, centre, trait_),
         Demande::Capture => dessiner_appareil(peintre, centre, trait_),
@@ -467,6 +482,15 @@ fn dessiner_corbeille(peintre: &Painter, centre: Pos2, trait_: Stroke) {
             Stroke::new(1.5, trait_.color),
         );
     }
+}
+
+/// Route en travers : talus qui monte à gauche, chaussée épaisse, talus qui descend à droite.
+fn dessiner_profil(peintre: &Painter, centre: Pos2, trait_: Stroke) {
+    let terrain = [(-11.0, -6.0), (-6.0, 0.0), (5.0, 0.0), (11.0, 7.0)];
+    let terrain = terrain.map(|(x, y)| centre + vec2(x, y));
+    peintre.add(Shape::line(terrain.to_vec(), trait_));
+    let chaussee = Stroke::new(2.0 * trait_.width, trait_.color);
+    peintre.line_segment([terrain[1], terrain[2]], chaussee);
 }
 
 /// Faucon vu de dessous, penché à 45°, comme le bouton de la vue du dessus du site (`Attente.icones.faucon`,
@@ -556,6 +580,8 @@ mod tests {
             peut_annuler: true,
             peut_refaire: true,
             peut_tout_effacer: true,
+            profil_possible: true,
+            profil_ouvert: false,
             dessus_possible: true,
             dessus_allume: false,
             image_modifiee: false,
@@ -629,12 +655,14 @@ mod tests {
             peut_refaire: false,
             peut_tout_effacer: false,
             capture_possible: false,
+            profil_possible: false,
             dessus_possible: false,
             ..etat()
         };
         for demande in [
             Demande::Hauteur,
             Demande::Largeur,
+            Demande::Profil,
             Demande::VueDuDessus,
             Demande::Annuler,
             Demande::Refaire,
