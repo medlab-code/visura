@@ -12,6 +12,7 @@ use interface::theme::nombre;
 use super::coupe::{Coupe, Etendue};
 use super::etiquettes::{self, Boite, Etiquette, Obstacles, Placement, Semis};
 use super::preferences::{Element, Preferences};
+use super::recalage::{Curseur, Poignee, Recalage, Reperes};
 
 pub type Point = (f32, f32);
 
@@ -24,6 +25,7 @@ pub enum Encre {
     Sol,
     Terre,
     Plateforme,
+    Accotement,
     Chute,
     Talus,
     Camera,
@@ -158,9 +160,29 @@ pub struct Sujet<'a> {
     pub carrefour: Option<&'a Carrefour>,
     pub abords_de_pont: bool,
     pub preferences: &'a Preferences,
+    pub recalage: &'a Recalage,
 }
 
-impl Sujet<'_> {
+impl<'a> Sujet<'a> {
+    pub fn reperes(&self) -> Reperes<'a> {
+        Reperes {
+            profil: self.profil,
+            coupes: self.coupes,
+            recalage: self.recalage,
+        }
+    }
+
+    /// Altitude du terrain sous un curseur, sur le travers où il est réglé.
+    pub fn altitude_de(&self, curseur: &Curseur) -> Option<f64> {
+        let coupe = match curseur.poignee {
+            Poignee::Bord(_) | Poignee::Accotement(_) => self.photo(),
+            Poignee::HautDuTalus(cote) | Poignee::PiedDuTalus(cote) => {
+                self.coupe(self.profil.cotes.du(cote).talus?.le_long)
+            }
+        };
+        coupe?.altitude(curseur.abscisse)
+    }
+
     pub fn photo(&self) -> Option<&Coupe> {
         self.coupe(0.0)
     }
@@ -178,7 +200,7 @@ impl Sujet<'_> {
             Element::Talus => cotes.iter().any(|c| c.talus.is_some()),
             Element::Devers => self.profil.devers.is_some_and(|d| d != Devers::Indetermine),
             Element::Largeur => self.profil.largeur.is_some(),
-            Element::Plateforme | Element::Bords => {
+            Element::Plateforme | Element::Bords | Element::Accotements => {
                 photo.is_some_and(|c| c.bords != ParCote::default())
             }
             Element::Separateur => photo.is_some_and(|c| c.separateur.is_some()),
@@ -219,6 +241,8 @@ const SOUS_LA_CHAUSSEE: f32 = 52.0;
 const ECART_GRADUATIONS: f32 = 40.0;
 /// Hauteur de la pointe de la flèche de chute.
 const POINTE: f32 = 8.0;
+/// Flèche de la largeur d'un accotement, sous les avertissements du haut du cadre.
+const HAUTEUR_FLECHE: f32 = 36.0;
 /// Deux lignes de texte au-dessus du cadre.
 const LIGNES_DU_HAUT: [f32; 2] = [13.0, 28.0];
 
@@ -330,6 +354,7 @@ pub fn composer(sujet: &Sujet, (largeur, hauteur): (f32, f32), mesurer: Mesure) 
     atelier.talus();
     atelier.plateforme();
     atelier.bords();
+    atelier.accotements();
     atelier.separateur();
     atelier.camera();
     atelier.chutes();
@@ -639,6 +664,54 @@ impl Atelier<'_> {
             for (ligne, y) in lignes.into_iter().zip(LIGNES_DU_HAUT) {
                 self.ecrire(ligne, (x, y), align);
             }
+        }
+    }
+
+    /// Trait vert à la largeur de chaque accotement, et sa flèche depuis le bord : un repère, il n'entre dans aucun calcul.
+    fn accotements(&mut self) {
+        if !self.montre(Element::Accotements) {
+            return;
+        }
+        let Boite {
+            gauche,
+            haut,
+            droite,
+            bas,
+        } = self.cadre.boite;
+        let y = haut + HAUTEUR_FLECHE;
+        for cote in Cote::TOUS {
+            let Some(bord) = self.photo.bord(cote) else {
+                continue;
+            };
+            let largeur = self.sujet.recalage.accotement(cote);
+            let abscisse = bord + cote.signe() * largeur;
+            let (depart, x) = (self.cadre.x(bord), self.cadre.x(abscisse));
+            if !(gauche..=droite).contains(&x) {
+                continue;
+            }
+            let sol = self.photo.altitude(abscisse);
+            let pied = sol.map_or(bas, |z| self.cadre.y(z));
+            let trait_ = |points| Forme::plein(points, 1.5, Encre::Accotement);
+            self.tracer(trait_(vec![(x, y - 8.0), (x, pied)]));
+            self.tracer(trait_(vec![(depart, y), (x, y)]));
+            // Vers l'intérieur de la flèche à chaque bout
+            let dedans = (x - depart).signum() * ((x - depart).abs() / 2.0).min(6.0);
+            for (bout, recul) in [(depart, dedans), (x, -dedans)] {
+                let pointe = [(bout, y), (bout + recul, y - 3.0), (bout + recul, y + 3.0)];
+                self.formes.push(Forme::Triangle(pointe, Encre::Accotement));
+            }
+            let milieu = f32::midpoint(depart, x);
+            let texte = format!("accotement {} m", nombre(largeur, 2));
+            self.etiquettes.push(Etiquette {
+                lignes: vec![Ligne::forte(texte, Encre::Accotement)],
+                ancre: (milieu, y),
+                depart: (milieu, y + 12.0),
+                align: Align::Milieu,
+                placement: Placement::Contre,
+                au_dessus: true,
+                priorite: 6,
+                liaison: Encre::Accotement,
+            });
         }
     }
 
@@ -953,6 +1026,7 @@ fn mots_de_la_cle(sujet: &Sujet) -> Vec<Mot> {
         }
     }
     for (element, nom, encre, epaisseur) in [
+        (Element::Accotements, "accotement", Encre::Accotement, 1.5),
         (Element::Separateur, "séparateur", Encre::Texte, 3.0),
         (Element::Chute, "chute", Encre::Chute, 2.0),
         (Element::Talus, "talus", Encre::Talus, 5.0),

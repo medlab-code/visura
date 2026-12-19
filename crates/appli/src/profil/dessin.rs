@@ -12,8 +12,12 @@ use eframe::egui::{
 use interface::theme::{self, nombre};
 
 use super::coupe::Coupe;
+use super::curseurs::ACCOTEMENT;
 use super::etat::Survol;
 use super::etiquettes::Boite;
+use super::poignees::Poignees;
+use super::recalage::Curseur;
+use super::saisie::{Geste, Saisie};
 use super::scene::{self, Align, Encre, Forme, Point, Police, Resultat, Scene, Sujet, Texte};
 
 /// Couleurs du site (`src/style.css`), communes au graphique et à la carte.
@@ -58,6 +62,7 @@ impl Palette {
                 Color32::from_rgb(0x8b, 0x91, 0x96),
                 Color32::from_rgb(0x5f, 0x63, 0x68),
             ),
+            Encre::Accotement => selon(Color32::from_rgb(0x5b, 0xb9, 0x74), ACCOTEMENT),
             Encre::Chute => selon(CHUTE, Color32::from_rgb(0xb3, 0x54, 0x00)),
             Encre::Talus => selon(Color32::from_rgb(0xf0, 0x67, 0x5d), TALUS),
             Encre::Camera => CAMERA,
@@ -103,14 +108,21 @@ impl SceneGardee {
     }
 }
 
-/// Dessine le graphique dans la place de `reponse` ; rend ce que le pointeur survole.
+/// Ce que le pointeur fait sur le graphique.
+#[derive(Default)]
+pub struct Interaction {
+    pub survol: Option<Survol>,
+    pub geste: Option<Geste>,
+}
+
+/// Dessine le graphique dans la place de `reponse`, avec ses poignées.
 pub fn afficher(
     ui: &Ui,
     reponse: &Response,
     sujet: &Sujet,
-    version: u64,
-    gardee: &mut SceneGardee,
-) -> Option<Survol> {
+    (version, curseurs): (u64, &[Curseur]),
+    (gardee, saisie): (&mut SceneGardee, &mut Saisie),
+) -> Interaction {
     let rect = reponse.rect;
     let peintre = ui.painter_at(rect);
     let palette = Palette::du_theme(ui);
@@ -120,7 +132,7 @@ pub fn afficher(
         let couleur = palette.couleur(Encre::Discret);
         let police = police_egui(Police::LEGERE);
         peintre.text(centre, Align2::CENTER_CENTER, texte, police, couleur);
-        return None;
+        return Interaction::default();
     };
     let toile = Toile {
         peintre: &peintre,
@@ -131,7 +143,17 @@ pub fn afficher(
         let depuis = p - rect.min;
         (depuis.x, depuis.y)
     });
-    let survol = pointeur.and_then(|p| survoler(scene, sujet.photo()?, p));
+    let poignees = Poignees {
+        sujet,
+        curseurs,
+        cadre: &scene.cadre,
+        origine: rect.min,
+    };
+    let geste = poignees.regler(ui, pointeur, saisie);
+    // Sur une poignée, le pointeur ne désigne rien d'autre
+    let survol = pointeur
+        .filter(|_| saisie.active().is_none())
+        .and_then(|p| survoler(scene, sujet.photo()?, p));
     for forme in &scene.formes {
         toile.peindre(forme, survol.and_then(|s| s.resultat));
     }
@@ -143,7 +165,10 @@ pub fn afficher(
     {
         toile.reticule(scene, sujet, photo, abscisse);
     }
-    survol
+    if let Some((point, texte)) = poignees.dessiner(&peintre, pointeur.is_some(), saisie.active()) {
+        toile.bulle(scene, point, texte.to_owned());
+    }
+    Interaction { survol, geste }
 }
 
 /// Ce que le pointeur désigne ; `None` hors du cadre.
@@ -355,7 +380,7 @@ impl Toile<'_> {
         self.peintre.galley(rect.min, galerie, couleur);
     }
 
-    /// Trait vertical, point sur le terrain de la photo et bulle à côté, gardée dans le cadre.
+    /// Trait vertical, point sur le terrain de la photo et bulle à côté.
     fn reticule(&self, scene: &Scene, sujet: &Sujet, photo: &Coupe, abscisse: f64) {
         let Some(altitude) = photo.altitude(abscisse) else {
             return;
@@ -368,6 +393,12 @@ impl Toile<'_> {
         let contour = Stroke::new(2.0, self.palette.texte);
         self.peintre.circle(point, 4.0, self.palette.fond, contour);
         let texte = textes_du_survol(sujet, photo, abscisse, altitude).join("\n");
+        self.bulle(scene, point, texte);
+    }
+
+    /// Texte à côté d'un point, gardé dans le cadre.
+    fn bulle(&self, scene: &Scene, point: Pos2, texte: String) {
+        let cadre = self.rect(&scene.cadre.boite);
         let police = police_egui(Police::LEGERE);
         let galerie = self
             .peintre

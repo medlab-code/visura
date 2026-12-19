@@ -23,18 +23,20 @@ pub enum Element {
     Largeur,
     Plateforme,
     Bords,
+    Accotements,
     Separateur,
     Camera,
 }
 
 impl Element {
-    pub const TOUS: [Self; 8] = [
+    pub const TOUS: [Self; 9] = [
         Self::Chute,
         Self::Talus,
         Self::Devers,
         Self::Largeur,
         Self::Plateforme,
         Self::Bords,
+        Self::Accotements,
         Self::Separateur,
         Self::Camera,
     ];
@@ -47,6 +49,7 @@ impl Element {
             Self::Largeur => "Largeur de la plateforme",
             Self::Plateforme => "Plateforme",
             Self::Bords => "Bords de chaussée",
+            Self::Accotements => "Accotements",
             Self::Separateur => "Séparateur de chaussée",
             Self::Camera => "Caméra ou axe de la route",
         }
@@ -60,6 +63,7 @@ impl Element {
             Self::Largeur => "largeur",
             Self::Plateforme => "plateforme",
             Self::Bords => "bords",
+            Self::Accotements => "accotements",
             Self::Separateur => "separateur",
             Self::Camera => "camera",
         }

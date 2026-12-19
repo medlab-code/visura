@@ -10,11 +10,14 @@ use eframe::egui::{
 };
 use interface::theme;
 
-use super::dessin;
+use super::dessin::{self, Interaction};
 use super::etat::{Etape, ProfilEnTravers, Survol};
 use super::legende;
 use super::preferences::{COUPES_VOISINES, Element, PAS_ZONE, ZONES};
+use super::recalage::Recalage;
+use super::saisie::{Saisie, nouveau_geste};
 use super::scene::Sujet;
+use crate::mesure_hauteur::Mesures;
 
 /// Taille à la première ouverture (valeur de départ, à ajuster à l'essai) : egui retient ensuite taille et place.
 const TAILLE: Vec2 = vec2(780.0, 460.0);
@@ -40,6 +43,7 @@ pub fn afficher(
     contexte: &Context,
     profil: &mut ProfilEnTravers,
     photo: Option<PhotoDuProfil>,
+    mesures: &mut Mesures,
 ) -> bool {
     let place = contexte.content_rect().shrink(MARGE);
     let mut ouverte = true;
@@ -64,14 +68,19 @@ pub fn afficher(
             .resizable(true)
     };
     fenetre.show(contexte, |ui| {
-        commandes(ui, profil, photo.as_ref());
-        contenu(ui, profil, photo.as_ref());
+        commandes(ui, profil, photo.as_ref(), mesures);
+        contenu(ui, profil, photo.as_ref(), mesures);
     });
     !ouverte
 }
 
-/// Réglette, options, légende et agrandissement.
-fn commandes(ui: &mut Ui, profil: &mut ProfilEnTravers, photo: Option<&PhotoDuProfil>) {
+/// Réglette, options, retour au calcul, légende et agrandissement.
+fn commandes(
+    ui: &mut Ui,
+    profil: &mut ProfilEnTravers,
+    photo: Option<&PhotoDuProfil>,
+    mesures: &mut Mesures,
+) {
     ui.horizontal(|ui| {
         ui.label("Jusqu'à");
         ui.add(
@@ -84,11 +93,25 @@ fn commandes(ui: &mut Ui, profil: &mut ProfilEnTravers, photo: Option<&PhotoDuPr
             "Distance examinée de part et d'autre du milieu de la chaussée, sans relire le terrain",
         );
         options(ui, profil, photo);
+        bords_automatiques(ui, photo, mesures);
         ui.toggle_value(&mut profil.legende_ouverte, "Légende")
             .on_hover_text("Résultats en clair et lecture du graphique");
         ui.toggle_value(&mut profil.agrandi, "Agrandir")
             .on_hover_text("Donner au graphique presque toute la place");
     });
+}
+
+/// Remet bords, accotements et talus à leur valeur calculée.
+fn bords_automatiques(ui: &mut Ui, photo: Option<&PhotoDuProfil>, mesures: &mut Mesures) {
+    let regle = photo.filter(|p| !mesures.recalages().de(p.id).est_automatique());
+    let bouton = ui
+        .add_enabled(regle.is_some(), Button::new("Bords automatiques"))
+        .on_hover_text("Remettre les bords, les accotements et le talus calculés (Ctrl+Z annule)")
+        .on_disabled_hover_text("Rien n'est réglé à la main sur cette photo");
+    if let Some(photo) = regle.filter(|_| bouton.clicked()) {
+        mesures.recaler_le_profil(photo.id, Recalage::default(), nouveau_geste());
+        ui.ctx().request_repaint();
+    }
 }
 
 fn titre(profil: &ProfilEnTravers, photo: Option<&PhotoDuProfil>) -> String {
@@ -137,7 +160,12 @@ fn options(ui: &mut Ui, profil: &mut ProfilEnTravers, photo: Option<&PhotoDuProf
 }
 
 /// Graphique, ou ce qui l'empêche d'être là.
-fn contenu(ui: &mut Ui, profil: &mut ProfilEnTravers, photo: Option<&PhotoDuProfil>) {
+fn contenu(
+    ui: &mut Ui,
+    profil: &mut ProfilEnTravers,
+    photo: Option<&PhotoDuProfil>,
+    mesures: &mut Mesures,
+) {
     let Some(photo) = photo else {
         centrer(ui, |ui| {
             theme::statut(ui, "Ouvrez une photo pour voir son profil")
@@ -145,19 +173,21 @@ fn contenu(ui: &mut Ui, profil: &mut ProfilEnTravers, photo: Option<&PhotoDuProf
         changer_le_survol(ui, profil, None);
         return;
     };
-    // Sorti le temps du dessin, qui lit le reste de l'état.
+    // Sortis le temps du dessin, qui lit le reste de l'état.
     let mut scene = std::mem::take(&mut profil.scene);
-    let (mut survol, mut reessayer) = (None, false);
+    let mut saisie = std::mem::take(&mut profil.saisie);
+    let (mut interaction, mut reessayer) = (Interaction::default(), false);
     match profil.etape(photo.id) {
         Etape::Pret(sujet) => {
             let legende = profil.legende_ouverte;
-            let version = profil.version();
+            let dessine = (profil.version(), profil.curseurs());
             let precedent = profil.survol;
-            survol = graphique_et_legende(ui, &sujet, (legende, precedent), |ui, place| {
-                dessin::afficher(ui, place, &sujet, version, &mut scene)
+            interaction = graphique_et_legende(ui, &sujet, (legende, precedent), |ui, place| {
+                dessin::afficher(ui, place, &sujet, dessine, (&mut scene, &mut saisie))
             });
         }
         Etape::Lecture => centrer(ui, |ui| {
+            saisie = Saisie::default();
             ui.horizontal(|ui| {
                 ui.spinner();
                 theme::statut(ui, "Lecture de la route et du terrain…");
@@ -168,11 +198,15 @@ fn contenu(ui: &mut Ui, profil: &mut ProfilEnTravers, photo: Option<&PhotoDuProf
             reessayer = echec.relancable && ui.button("Réessayer").clicked();
         }),
     }
-    profil.scene = scene;
+    (profil.scene, profil.saisie) = (scene, saisie);
+    if let Some(geste) = interaction.geste {
+        profil.regler(geste, mesures);
+        ui.ctx().request_repaint();
+    }
     if reessayer {
         profil.reessayer();
     }
-    changer_le_survol(ui, profil, survol);
+    changer_le_survol(ui, profil, interaction.survol);
 }
 
 /// La carte, dessinée avant la fenêtre, montre le point survolé à l'image suivante.
@@ -194,8 +228,8 @@ fn graphique_et_legende(
     ui: &mut Ui,
     sujet: &Sujet,
     (legende, survol): (bool, Option<Survol>),
-    dessiner: impl FnOnce(&Ui, &eframe::egui::Response) -> Option<Survol>,
-) -> Option<Survol> {
+    dessiner: impl FnOnce(&Ui, &eframe::egui::Response) -> Interaction,
+) -> Interaction {
     let taille = ui.available_size();
     let largeur_legende = if legende {
         (taille.x * PART_LEGENDE).clamp(*LARGEUR_LEGENDE.start(), *LARGEUR_LEGENDE.end())
@@ -205,8 +239,9 @@ fn graphique_et_legende(
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = ECART;
         let largeur = (taille.x - largeur_legende - ECART).max(0.0);
-        let place = ui.allocate_response(vec2(largeur, taille.y), Sense::hover());
-        let survole = dessiner(ui, &place);
+        // Glissé, le graphique ne déplace pas la fenêtre : c'est le rôle de son titre
+        let place = ui.allocate_response(vec2(largeur, taille.y), Sense::drag());
+        let interaction = dessiner(ui, &place);
         if legende {
             ui.allocate_ui_with_layout(
                 vec2(largeur_legende, taille.y),
@@ -214,7 +249,7 @@ fn graphique_et_legende(
                 |ui| legende_en_clair(ui, sujet, survol),
             );
         }
-        survole
+        interaction
     })
     .inner
 }
@@ -271,7 +306,12 @@ mod tests {
                             id: &photo,
                             lieu: None,
                         };
-                        assert!(!afficher(ui.ctx(), &mut profil, Some(photo)));
+                        assert!(!afficher(
+                            ui.ctx(),
+                            &mut profil,
+                            Some(photo),
+                            &mut Mesures::default()
+                        ));
                     });
                     sortie.textures_delta.clear();
                     let rect = contexte.memory(|m| m.area_rect(id)).expect("fenêtre");

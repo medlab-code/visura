@@ -13,6 +13,7 @@ use super::coupe::{Coupe, Etendue};
 use super::dessin::{CHUTE, SOL, TALUS};
 use super::lecture::Releve;
 use super::preferences::{Element, Preferences};
+use super::recalage::Curseur;
 use crate::carte::projeter;
 
 const GRIS: Color32 = Color32::from_rgb(0x9a, 0xa0, 0xa6);
@@ -119,15 +120,18 @@ impl Trace {
 
     /// Point du travers de la photo à l'abscisse `x` (m) ; `None` hors de son tracé.
     fn point(&self, x: f64) -> Option<LonLat> {
+        let [(xa, _), (xb, _)] = self.photo;
+        (xa..=xb).contains(&x).then(|| self.lieu(x))
+    }
+
+    /// Même chose, tracé prolongé : un curseur peut être réglé au-delà.
+    pub(super) fn lieu(&self, x: f64) -> LonLat {
         let [(xa, a), (xb, b)] = self.photo;
-        if !(xa..=xb).contains(&x) {
-            return None;
-        }
         let t = (x - xa) / (xb - xa);
-        Some(LonLat {
+        LonLat {
             lon: a.lon + (b.lon - a.lon) * t,
             lat: a.lat + (b.lat - a.lat) * t,
-        })
+        }
     }
 }
 
@@ -137,6 +141,7 @@ pub struct SurLaCarte<'a> {
     pub trace: &'a Trace,
     /// Abscisse du point survolé sur le graphique (m).
     pub survol: Option<f64>,
+    pub curseurs: &'a [Curseur],
 }
 
 impl SurLaCarte<'_> {

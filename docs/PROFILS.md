@@ -133,7 +133,8 @@ Repris du site :
 
 - un trait cyan par bord, perpendiculaire à la coupe, prise plus large que le trait ; glissement le long de la coupe
   seulement ; écart de prise gardé, pas d'aimant ;
-- molette : 1 cm, 10 cm avec Maj ; vers le bas, vers la droite du profil ; la carte ne zoome pas pendant ce réglage ;
+- molette : 1 cm, 10 cm avec Maj ; la carte ne zoome pas pendant ce réglage. Vers le haut, vers la droite de l'écran,
+  comme les poignées de la mesure de largeur de Visura (le site fait l'inverse) ;
 - étiquette pendant le geste : « bord droit : 3,42 m à droite de la caméra · largeur 6,84 m » ;
 - limites : terrain lu, son côté de l'origine, 10 cm entre les deux bords ;
 - curseur vert plus fin pour l'accotement : c'est sa largeur qui est gardée, il suit le bord ;
@@ -141,12 +142,17 @@ Repris du site :
 
 En plus :
 
-- graphique recalculé pendant le geste, cadre et étiquettes stables jusqu'au lâcher ;
-- flèches du clavier (1 cm, Maj 10 cm) sur le dernier curseur touché ;
-- annuler et refaire, comme les autres mesures ;
-- mêmes curseurs sur le graphique : le bord s'y glisse aussi, les deux vues restent liées ;
+- graphique recalculé pendant le geste, dans le même cadre ; les étiquettes suivent ce qu'elles nomment ;
+- flèches du clavier (1 cm, Maj 10 cm) sur le curseur sous le pointeur ; ailleurs, elles tournent la photo ;
+- annuler et refaire (Ctrl+Z, Ctrl+Y) avec les autres mesures, un glissement d'un coup ;
+- mêmes curseurs sur le graphique, bords et accotements compris, les deux vues restent liées ;
+- à l'ouverture du profil, la carte zoome sur la photo et la vue du dessus s'allume ;
 - point de survol du graphique reporté sur la carte ;
 - fonctionne dans la carte échangée et dans la carte détachée.
+
+Travers en éventail : chaque travers est perpendiculaire à la route à son endroit, ils ne sont donc parallèles qu'en ligne
+droite. Sur la D114B (`8ac65e45-426e-4beb-a638-63bf20d1d15b`), en épingle, l'axe de la BD TOPO tourne de 76° entre la photo et
++10 m. Vérifié le 19/12/2026 ; calcul inchangé.
 
 ## 5. Découpage du code
 
@@ -168,7 +174,10 @@ appli/src/profil/dessin.rs       peinture de la scène dans egui, survol
 appli/src/profil/legende.rs      résultats et lecture du graphique, en clair
 appli/src/profil/fenetre.rs      fenêtre flottante : commandes, options, légende
 appli/src/profil/trace.rs        tracé sur la carte
+appli/src/profil/recalage.rs     bords, accotements et talus réglés : valeurs par photo, limites
+appli/src/profil/saisie.rs       geste commun : glisser, molette, flèches
 appli/src/profil/curseurs.rs     curseurs de la carte
+appli/src/profil/poignees.rs     poignées du graphique
 ```
 
 - **Deux temps séparés** : `lire` (réseau, une fois par photo) puis `calculer(terrain, réglages)`, fonction pure.
@@ -192,8 +201,8 @@ au site, pas l'exactitude.
 | Lot | Contenu | À essayer |
 |---|---|---|
 | P1, fait | Lecture et calcul du travers, cas de référence | rien à l'écran ; comparaison avec le site ci-dessous |
-| P2, à essayer | Graphique en travers, fenêtre, options, tracé sur la carte, survol | ouvrir un profil, changer distance et coupes |
-| P3 | Curseurs des bords et accotements, poignées du talus, annuler | régler les bords sur la vue du dessus |
+| P2, fait | Graphique en travers, fenêtre, options, tracé sur la carte, survol | ouvrir un profil, changer distance et coupes |
+| P3, fait | Curseurs des bords et accotements, poignées du talus, annuler | régler les bords sur la vue du dessus |
 | P4 | Profil en long, pente, cassure, carrefours ; eau sur le travers | une route en pente, un carrefour |
 | P5 | Ponts, creux, tunnels, photo sur un tablier | un pont relevé en RTK |
 | P6 | Export PNG puis PDF | enregistrer un profil |

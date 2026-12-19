@@ -5,13 +5,17 @@
 //! est dans `coeur::profil` ; étude et choix de l'auteur : `docs/PROFILS.md`.
 
 mod coupe;
+mod curseurs;
 mod dessin;
 mod etat;
 mod etiquettes;
 mod fenetre;
 mod lecture;
 mod legende;
+mod poignees;
 mod preferences;
+mod recalage;
+mod saisie;
 mod scene;
 mod trace;
 
@@ -21,4 +25,6 @@ mod essais;
 pub use etat::ProfilEnTravers;
 pub use fenetre::{PhotoDuProfil, afficher};
 pub use preferences::{CLE_PROFIL, Preferences};
+pub use recalage::{Recalage, Recalages};
+pub use saisie::{Geste, Saisie};
 pub use trace::SurLaCarte;

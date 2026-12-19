@@ -230,8 +230,9 @@ Shader, raccords, masquage du véhicule, longueurs, surfaces et largeur.
 ### 5. Profils et ponts — en cours
 
 Hauteurs de chute, dévers, bords de route et nuage LiDAR HD (COPC). Étude, choix de l'auteur et lots : `docs/PROFILS.md`.
-Fait (19/12/2026) : P1, calcul du profil en travers ; P2, graphique, fenêtre et tracé sur la carte, à essayer. Ensuite : P3, curseurs des bords ; P4, profil
-en long ; P5, ponts ; P6, export ; P7, analyse fine du nuage.
+Fait (19/12/2026) : P1, calcul du profil en travers ; P2, graphique, fenêtre flottante et tracé sur la carte ; P3, curseurs
+des bords et des accotements, poignées du talus, annulation, vue du dessus et zoom de la carte à l'ouverture. Ensuite : P4,
+profil en long ; P5, ponts ; P6, export ; P7, analyse fine du nuage.
 
 ### 6. Relevé et fiches — à faire
 
@@ -242,6 +243,11 @@ Relevé d'objets, couches importées, favoris et fiches PDF.
 Finitions reportées ici par l'auteur (18/12/2026) : petits défauts de teinte au bord du sol comblé par « Véhicule
 masqué ». Piste : écart de teinte étendu à plusieurs échelles, précis au bord et doux sous le véhicule, à comparer à la
 correction actuelle sur de vraies photos, ombre du véhicule comprise.
+
+Versions portables Windows, fabriquées à la main par `windows-portable.yml` :
+
+- 0.0.1 (17/12/2026) : visionneuse et mesure de hauteur ;
+- 0.0.2 (19/12/2026) : vue du dessus, largeur, carte échangée ou détachée, Orthophoto +, profil en travers (P1 à P3).
 
 Guide, version portable Windows et installation Linux. À étudier avant une large diffusion : installateur, signature
 du programme Windows, message « nouvelle version disponible ».

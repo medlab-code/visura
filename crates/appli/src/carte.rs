@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use eframe::egui::epaint::{Mesh, PathShape, Vertex};
 use eframe::egui::{
-    Align2, Color32, Context, CursorIcon, FontId, Order, Painter, PointerButton, Pos2, Rect,
-    Response, Shape, Stroke, TextStyle, Ui, Vec2,
+    Align2, Color32, Context, CursorIcon, DragPanButtons, FontId, Order, Painter, PointerButton,
+    Pos2, Rect, Response, Shape, Stroke, TextStyle, Ui, Vec2,
 };
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use geo::territoire::{EMPRISE_COTE_DOR, EMPRISE_COTE_DOR_50KM};
@@ -20,7 +20,9 @@ use interface::theme::COULEUR_ACCENT;
 use interface::tuiles::{Couche, SourceIgn};
 use services::ClientWeb;
 use services::cache::dossier_cache;
-use walkers::{Map, MapMemory, Projector, Style, StyledSources, lon_lat};
+use walkers::{
+    Map, MapMemory, MercatorProjection, Position, Projector, Style, StyledSources, lon_lat,
+};
 
 use crate::APPLICATION;
 use crate::couches_fixes::{
@@ -29,7 +31,7 @@ use crate::couches_fixes::{
 use crate::dessin_mesures_carte::{self, Mesurage, RAYON_FERMETURE_PX};
 use crate::filaire::Filaire;
 use crate::mesure_carte::{Clic, Outil};
-use crate::profil::SurLaCarte;
+use crate::profil::{Geste, Saisie, SurLaCarte};
 use crate::territoire::{Contour, Territoire};
 use crate::vue_dessus::VueSurCarte;
 
@@ -64,6 +66,8 @@ pub enum ActionCarte {
     Poser(Clic),
     /// Clic droit avec un outil de mesure actif : abandonne le tracé, ou éteint l'outil.
     Abandonner,
+    /// Curseur du profil en travers déplacé.
+    ReglerLeProfil(Geste),
 }
 
 /// Ce que la carte dessine par-dessus le fond, de bas en haut : la vue du dessus, le profil en travers, le repère de recherche, les dessins de
@@ -168,6 +172,8 @@ pub struct Carte {
     derniere_zone: Option<Rect>,
     /// Position à ramener dans la carte si elle en sort.
     a_garder_visible: Option<LonLat>,
+    /// Réglage en cours d'un curseur du profil en travers.
+    pub saisie_du_profil: Saisie,
     /// Raison pour laquelle le cache disque n'est pas utilisé, s'il y en a une.
     pub avertissement_cache: Option<String>,
 }
@@ -513,6 +519,7 @@ impl Carte {
             couches_fixes: CacheCouches::default(),
             derniere_zone: None,
             a_garder_visible: None,
+            saisie_du_profil: Saisie::default(),
             avertissement_cache,
         }
     }
@@ -605,6 +612,10 @@ impl Carte {
             mesurage,
         } = surimpressions;
         self.ajuster_vue_ouverture(ui.available_size());
+        let depart = lon_lat(LONGITUDE_DEPART, LATITUDE_DEPART);
+        let reglage = self.regler_le_profil(ui, depart, profil, &mesurage);
+        // Un curseur du profil sous le pointeur : la carte ne glisse ni ne zoome
+        let curseur_actif = self.saisie_du_profil.active();
         if fond == Fond::OrthophotoPlus
             && self.ortho_plus.is_none()
             && let Some(contour) = territoire.contour()
@@ -629,10 +640,16 @@ impl Carte {
             .first()
             .map_or("", |a| a.text)
             .to_owned();
-        let depart = lon_lat(LONGITUDE_DEPART, LATITUDE_DEPART);
+        let boutons = if curseur_actif.is_some() {
+            DragPanButtons::empty()
+        } else {
+            DragPanButtons::PRIMARY
+        };
         // Molette seule pour zoomer ; le double clic ne zoome pas, il chercherait deux fois la photo.
         let carte = Map::new(None, &mut self.memoire, depart)
             .zoom_with_ctrl(false)
+            .zoom_gesture(curseur_actif.is_none())
+            .drag_pan_buttons(boutons)
             .double_click_to_zoom(false)
             .double_click_to_zoom_out(false)
             .with_layer(sources, 1.0);
@@ -716,6 +733,9 @@ impl Carte {
             if let Some(marqueur) = marqueur {
                 dessiner_marqueur(peintre, projector, marqueur);
             }
+            if let Some(profil) = profil {
+                profil.dessiner_les_curseurs(peintre, projector, curseur_actif);
+            }
             if let Some(position) = garder
                 && !reponse
                     .rect
@@ -724,7 +744,12 @@ impl Carte {
             {
                 recentrer = Some(position);
             }
-            if sur_la_carte {
+            let clic_rate = curseur_actif.is_some()
+                || mesurage.outil.is_none()
+                    && profil
+                        .zip(reponse.interact_pointer_pos())
+                        .is_some_and(|(profil, pointeur)| profil.clic_rate(projector, pointeur));
+            if sur_la_carte && !clic_rate {
                 action_du_clic(reponse, projector, zoom, &mesurage)
             } else {
                 None
@@ -746,7 +771,31 @@ impl Carte {
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
         self.derniere_zone = Some(reponse.response.rect);
-        reponse.inner
+        reglage.map(ActionCarte::ReglerLeProfil).or(reponse.inner)
+    }
+
+    /// Geste sur les curseurs du profil, lu avant ceux de la carte, sur la zone qu'elle occupait à l'image précédente. Un
+    /// outil de mesure les laisse immobiles : ses clics posent des points.
+    fn regler_le_profil(
+        &mut self,
+        ui: &Ui,
+        depart: Position,
+        profil: Option<SurLaCarte>,
+        mesurage: &Mesurage,
+    ) -> Option<Geste> {
+        let visible = profil
+            .filter(|_| mesurage.outil.is_none())
+            .zip(self.derniere_zone);
+        let Some((profil, zone)) = visible else {
+            self.saisie_du_profil = Saisie::default();
+            return None;
+        };
+        self.saisie_du_profil.prendre_les_fleches(ui.ctx());
+        let projector = Projector::new(zone, &MercatorProjection, &self.memoire, depart);
+        let pointeur = ui
+            .input(|i| i.pointer.latest_pos())
+            .filter(|&p| zone.contains(p) && !pointeur_hors_de_la_carte(ui.ctx()));
+        profil.regler(ui, &projector, pointeur, &mut self.saisie_du_profil)
     }
 }
 

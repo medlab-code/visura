@@ -10,6 +10,7 @@ use coeur::repere::PointLocal;
 use super::etat::{Calcule, calculer_le_releve};
 use super::lecture::Releve;
 use super::preferences::Preferences;
+use super::recalage::{Poignee, Recalage, Reperes};
 use super::scene::{Police, Sujet};
 use crate::photo::essais::fiche_a_360;
 
@@ -61,6 +62,7 @@ pub struct Cas {
     pub releve: Releve,
     pub calcule: Calcule,
     pub preferences: Preferences,
+    pub recalage: Recalage,
     pub carrefour: Option<Carrefour>,
 }
 
@@ -69,15 +71,34 @@ impl Cas {
         let releve = releve_en_remblai();
         let preferences = Preferences::default();
         Self {
-            calcule: calculer_le_releve(&releve, &preferences).expect("profil"),
+            calcule: calculer_le_releve(&releve, &preferences, &Recalage::default())
+                .expect("profil"),
             releve,
             preferences,
+            recalage: Recalage::default(),
             carrefour: None,
         }
     }
 
     pub fn recalculer(&mut self) {
-        self.calcule = calculer_le_releve(&self.releve, &self.preferences).expect("profil");
+        self.calcule =
+            calculer_le_releve(&self.releve, &self.preferences, &self.recalage).expect("profil");
+    }
+
+    pub fn reperes(&self) -> Reperes<'_> {
+        Reperes {
+            profil: &self.calcule.profil,
+            coupes: &self.calcule.coupes,
+            recalage: &self.recalage,
+        }
+    }
+
+    /// Glisse une poignée jusqu'à `abscisse` et recalcule.
+    pub fn regler(&mut self, poignee: Poignee, abscisse: f64) {
+        if let Some(recalage) = self.reperes().poser(poignee, abscisse) {
+            self.recalage = recalage;
+            self.recalculer();
+        }
     }
 
     pub fn sujet(&self) -> Sujet<'_> {
@@ -90,6 +111,7 @@ impl Cas {
             carrefour: self.carrefour.as_ref(),
             abords_de_pont: false,
             preferences: &self.preferences,
+            recalage: &self.recalage,
         }
     }
 }

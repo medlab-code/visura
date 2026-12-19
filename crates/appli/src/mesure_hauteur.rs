@@ -39,6 +39,7 @@ use crate::lectures::lire_sol_au_point;
 use crate::mesure_carte::MesureCarte;
 use crate::mesure_largeur::{EtatLargeur, InstantaneLargeur};
 use crate::preparation::{Preparations, photo_visee};
+use crate::profil::{Recalage, Recalages};
 
 /// Début de la verticale tracée : sous le pied (m).
 pub const DROITE_BAS: f64 = -2.0;
@@ -432,6 +433,8 @@ struct Instantane {
     cartes: Vec<MesureCarte>,
     /// Largeurs et droite proposée : elles s'annulent, se refont et s'effacent avec les hauteurs.
     largeur: InstantaneLargeur,
+    /// Bords, accotements et talus des profils : ils s'annulent et se refont avec les mesures.
+    profils: Recalages,
 }
 
 /// Les mesures de hauteur de la session.
@@ -450,6 +453,10 @@ pub struct Mesures {
     survol_carte: Option<usize>,
     /// Outil de largeur et ses mesures (`mesure_largeur`).
     pub(crate) largeur: EtatLargeur,
+    /// Réglages des profils en travers, par photo.
+    profils: Recalages,
+    /// Geste de réglage d'un profil dont l'état d'avant est déjà dans l'historique.
+    geste_du_profil: Option<u64>,
 }
 
 impl Mesures {
@@ -813,6 +820,7 @@ impl Mesures {
             courante: self.courante,
             cartes: self.cartes.clone(),
             largeur: self.largeur.instantane(),
+            profils: self.profils.clone(),
         }
     }
 
@@ -828,6 +836,8 @@ impl Mesures {
         self.courante = instantane.courante;
         self.cartes = instantane.cartes;
         self.largeur.restaurer(instantane.largeur);
+        self.profils = instantane.profils;
+        self.geste_du_profil = None;
         self.a_recalculer = true;
     }
 
@@ -839,6 +849,23 @@ impl Mesures {
         let avant = self.instantane();
         self.historique.push(avant);
         self.refaire.clear();
+        self.geste_du_profil = None;
+    }
+
+    pub fn recalages(&self) -> &Recalages {
+        &self.profils
+    }
+
+    /// Règle le profil d'une photo ; les images d'un même `geste` s'annulent d'un coup.
+    pub fn recaler_le_profil(&mut self, photo: &str, recalage: Recalage, geste: u64) {
+        if self.profils.de(photo) == recalage {
+            return;
+        }
+        if self.geste_du_profil != Some(geste) {
+            self.memoriser();
+            self.geste_du_profil = Some(geste);
+        }
+        self.profils.garder(photo, recalage);
     }
 
     fn indice_ou_creer_courante(&mut self) -> usize {
@@ -2638,6 +2665,28 @@ mod tests {
             })
             .collect();
         assert_eq!(textes, ["4,00 m"]);
+    }
+
+    #[test]
+    fn un_geste_sur_le_profil_s_annule_d_un_coup() {
+        let regle = |bord: f64| {
+            let mut recalage = Recalage::default();
+            recalage.bords.droit = Some(bord);
+            recalage
+        };
+        let mut mesures = Mesures::default();
+        mesures.recaler_le_profil("a", Recalage::default(), 1);
+        assert!(!mesures.peut_annuler(), "rien n'a changé");
+        mesures.recaler_le_profil("a", regle(3.1), 1);
+        mesures.recaler_le_profil("a", regle(3.2), 1);
+        mesures.recaler_le_profil("a", regle(4.0), 2);
+        mesures.annuler();
+        assert_eq!(mesures.recalages().de("a"), regle(3.2));
+        mesures.annuler();
+        assert!(mesures.recalages().de("a").est_automatique());
+        assert!(!mesures.peut_annuler());
+        mesures.refaire();
+        assert_eq!(mesures.recalages().de("a"), regle(3.2));
     }
 
     #[test]

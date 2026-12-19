@@ -864,15 +864,29 @@ impl Visura {
             return;
         }
         self.boite.ouvrir(Onglet::Dessus);
+        self.centrer_sur_la_vue_du_dessus();
+    }
+
+    fn centrer_sur_la_vue_du_dessus(&mut self) {
         if let Some(photo) = &self.photo {
             self.carte
                 .centrer_sur_largeur(photo.fiche.position, 2.0 * DEMI_LONG);
         }
     }
 
+    /// Ouvre ou ferme le profil en travers. À l'ouverture, la vue du dessus s'allume et la carte zoome sur la photo : les
+    /// vrais bords sont sous les curseurs.
     pub fn basculer_le_profil(&mut self) {
         self.profil
             .basculer(self.photo.as_ref().map(|photo| &photo.fiche));
+        if !self.profil.ouvert() {
+            return;
+        }
+        if self.vue_dessus.allumee {
+            self.centrer_sur_la_vue_du_dessus();
+        } else {
+            self.basculer_la_vue_du_dessus();
+        }
     }
 
     /// Fenêtre du profil en travers, par-dessus la photo ou la carte.
@@ -881,7 +895,8 @@ impl Visura {
             id: &photo.fiche.id,
             lieu: self.lieux.etiquette(&photo.fiche.id),
         });
-        if profil::afficher(contexte, &mut self.profil, photo) {
+        let mesures = &mut self.hauteur.mesures;
+        if profil::afficher(contexte, &mut self.profil, photo, mesures) {
             self.basculer_le_profil();
         }
     }
@@ -1249,6 +1264,11 @@ impl eframe::App for Visura {
         }
         self.suivre_plein_ecran(&contexte);
         self.abandonner_la_mesure_de_la_carte_si_echap(&contexte);
+        if self.profil.ouvert() && !self.plein_ecran {
+            // Avant la photo, que ces touches tournent
+            self.profil.saisie.prendre_les_fleches(&contexte);
+            self.carte.saisie_du_profil.prendre_les_fleches(&contexte);
+        }
         self.territoire.avancer(&contexte);
         if let Some(id) = self.a_rouvrir.take() {
             self.ouvrir_par_id(&contexte, &id);
@@ -1269,7 +1289,10 @@ impl eframe::App for Visura {
             &contexte,
             &self.client,
             self.photo.as_ref().map(|photo| &photo.fiche),
-            &mut self.hauteur.preparations,
+            (
+                &mut self.hauteur.preparations,
+                self.hauteur.mesures.recalages(),
+            ),
             self.lecteur.is_some_and(|lecteur| !lecteur.en_pause),
         );
         self.boite.suivre_la_mesure(
@@ -1339,6 +1362,10 @@ impl eframe::App for Visura {
             Some(ActionCarte::Poser(clic)) => self.poser_un_point_de_mesure(clic),
             Some(ActionCarte::Abandonner) => {
                 self.outils_carte.abandonner();
+            }
+            Some(ActionCarte::ReglerLeProfil(geste)) => {
+                self.profil.regler(geste, &mut self.hauteur.mesures);
+                contexte.request_repaint();
             }
             None => {}
         }

@@ -17,9 +17,11 @@ use super::coupe::{Coupe, Etendue};
 use super::dessin::SceneGardee;
 use super::lecture::{self, Echec, Releve};
 use super::preferences::Preferences;
+use super::recalage::{Curseur, Recalage, Recalages, Reperes, curseurs};
+use super::saisie::{Geste, Saisie};
 use super::scene::{Resultat, Sujet};
 use super::trace::{SurLaCarte, Trace};
-use crate::mesure_hauteur::hauteur_camera;
+use crate::mesure_hauteur::{Mesures, hauteur_camera};
 use crate::preparation::Preparations;
 
 /// Temps pendant lequel une nouvelle photo doit rester affichée avant la lecture de son terrain, fenêtre ouverte : une
@@ -33,10 +35,12 @@ pub struct Calcule {
     /// Ce dont il dépend.
     photo: String,
     preferences: Preferences,
+    recalage: Recalage,
     pub profil: Profil,
     pub coupes: Vec<Coupe>,
     pub etendue: Etendue,
     pub trace: Trace,
+    pub curseurs: Vec<Curseur>,
 }
 
 /// Point du graphique survolé.
@@ -61,6 +65,8 @@ pub struct ProfilEnTravers {
     pub preferences: Preferences,
     pub survol: Option<Survol>,
     pub scene: SceneGardee,
+    /// Réglage en cours sur le graphique.
+    pub saisie: Saisie,
     /// Photo affichée et instant à partir duquel la lire.
     affichee: Option<(String, Instant)>,
     lecture: Option<(String, Tache<Result<Releve, Echec>>)>,
@@ -81,6 +87,7 @@ impl ProfilEnTravers {
             preferences,
             survol: None,
             scene: SceneGardee::default(),
+            saisie: Saisie::default(),
             affichee: None,
             lecture: None,
             echec: None,
@@ -100,6 +107,7 @@ impl ProfilEnTravers {
         self.ouvert = !self.ouvert;
         self.lecture = None;
         self.survol = None;
+        self.saisie = Saisie::default();
         self.echec = None;
         self.affichee = photo.map(|photo| (photo.id.clone(), Instant::now()));
     }
@@ -116,7 +124,7 @@ impl ProfilEnTravers {
         contexte: &Context,
         client: &Arc<ClientWeb>,
         photo: Option<&Photo>,
-        preparations: &mut Preparations,
+        (preparations, recalages): (&mut Preparations, &Recalages),
         en_lecture: bool,
     ) {
         self.relever(preparations);
@@ -128,7 +136,7 @@ impl ProfilEnTravers {
             self.lire_si_besoin(contexte, client, photo, preparations);
         }
         self.hauteur_camera = hauteur_camera(preparations, photo);
-        self.calculer_si_besoin(&photo.id);
+        self.calculer_si_besoin(&photo.id, &recalages.de(&photo.id));
     }
 
     fn relever(&mut self, preparations: &mut Preparations) {
@@ -196,11 +204,10 @@ impl ProfilEnTravers {
         ));
     }
 
-    fn calculer_si_besoin(&mut self, id: &str) {
-        let a_jour = self
-            .calcule
-            .as_ref()
-            .is_some_and(|c| c.photo == id && c.preferences == self.preferences);
+    fn calculer_si_besoin(&mut self, id: &str, recalage: &Recalage) {
+        let a_jour = self.calcule.as_ref().is_some_and(|c| {
+            c.photo == id && c.preferences == self.preferences && c.recalage == *recalage
+        });
         if a_jour {
             return;
         }
@@ -209,7 +216,7 @@ impl ProfilEnTravers {
         let Some(releve) = self.releve(id) else {
             return;
         };
-        self.calcule = calculer_le_releve(releve, &self.preferences);
+        self.calcule = calculer_le_releve(releve, &self.preferences, recalage);
         if self.calcule.is_none() && self.echec.is_none() {
             let echec = Echec::definitif("Pas d'altitude de l'IGN sous la route à cet endroit");
             self.echec = Some((id.to_owned(), echec));
@@ -239,7 +246,24 @@ impl ProfilEnTravers {
             carrefour: releve.route.carrefour_proche(),
             abords_de_pont: releve.route.abords_de_pont,
             preferences: &calcule.preferences,
+            recalage: &calcule.recalage,
         })
+    }
+
+    /// Curseurs du profil calculé.
+    pub fn curseurs(&self) -> &[Curseur] {
+        self.calcule.as_ref().map_or(&[], |c| &c.curseurs)
+    }
+
+    /// Applique un geste de la carte ou du graphique à la photo dont le profil est affiché ; il s'annule avec les mesures.
+    pub fn regler(&self, geste: Geste, mesures: &mut Mesures) {
+        let Some(calcule) = &self.calcule else { return };
+        let Some(sujet) = self.sujet(&calcule.photo) else {
+            return;
+        };
+        if let Some(recalage) = sujet.reperes().poser(geste.poignee, geste.abscisse) {
+            mesures.recaler_le_profil(&calcule.photo, recalage, geste.numero);
+        }
     }
 
     /// Numéro du profil calculé, pour ne recomposer son graphique que s'il change.
@@ -256,13 +280,18 @@ impl ProfilEnTravers {
     pub fn sur_la_carte(&self) -> Option<SurLaCarte<'_>> {
         Some(SurLaCarte {
             trace: &self.calcule.as_ref()?.trace,
+            curseurs: self.curseurs(),
             survol: self.survol.and_then(|s| s.abscisse),
         })
     }
 }
 
 /// Profil d'un relevé ; `None` sans terrain sous la photo. L'étendue vient du profil automatique avec tous ses travers.
-pub fn calculer_le_releve(releve: &Releve, preferences: &Preferences) -> Option<Calcule> {
+pub fn calculer_le_releve(
+    releve: &Releve,
+    preferences: &Preferences,
+    recalage: &Recalage,
+) -> Option<Calcule> {
     let zone = preferences.zone;
     let complet = Preferences {
         zone,
@@ -270,16 +299,28 @@ pub fn calculer_le_releve(releve: &Releve, preferences: &Preferences) -> Option<
     };
     let automatique = calculer(&releve.lecture, &releve.terrain, &complet.reglages())?;
     let etendue = Etendue::new(&Coupe::toutes(&automatique), zone)?;
-    let profil = calculer(&releve.lecture, &releve.terrain, &preferences.reglages())?;
+    let profil = calculer(
+        &releve.lecture,
+        &releve.terrain,
+        &recalage.reglages(preferences),
+    )?;
     let coupes = Coupe::toutes(&profil);
     let trace = Trace::new(releve, &profil, &coupes, &etendue, preferences);
+    let reperes = Reperes {
+        profil: &profil,
+        coupes: &coupes,
+        recalage,
+    };
+    let curseurs = curseurs(&reperes, preferences, releve.lecture.origine);
     Some(Calcule {
         photo: releve.photo.id.clone(),
         preferences: preferences.clone(),
+        recalage: *recalage,
         profil,
         coupes,
         etendue,
         trace,
+        curseurs,
     })
 }
 
@@ -292,7 +333,7 @@ impl ProfilEnTravers {
         let mut profil = Self::new(preferences);
         profil.releves.push_back(releve);
         profil.basculer(Some(&photo));
-        profil.calculer_si_besoin(&photo.id);
+        profil.calculer_si_besoin(&photo.id, &Recalage::default());
         (profil, photo.id)
     }
 }
@@ -313,9 +354,9 @@ mod tests {
         let mut etat = avec_releve();
         let photo = releve_en_remblai().photo;
         etat.basculer(Some(&photo));
-        etat.calculer_si_besoin(&photo.id);
+        etat.calculer_si_besoin(&photo.id, &Recalage::default());
         let premiere = etat.version();
-        etat.calculer_si_besoin(&photo.id);
+        etat.calculer_si_besoin(&photo.id, &Recalage::default());
         assert_eq!(etat.version(), premiere, "rien n'a changé");
         let Etape::Pret(sujet) = etat.etape(&photo.id) else {
             panic!("profil attendu");
@@ -323,7 +364,7 @@ mod tests {
         let portee = sujet.etendue.droite - sujet.etendue.gauche;
         assert!((portee - 20.0).abs() < 1e-9);
         etat.preferences.zone = 20.0;
-        etat.calculer_si_besoin(&photo.id);
+        etat.calculer_si_besoin(&photo.id, &Recalage::default());
         let Etape::Pret(sujet) = etat.etape(&photo.id) else {
             panic!("profil attendu");
         };
@@ -336,8 +377,8 @@ mod tests {
         let mut etat = avec_releve();
         let photo = releve_en_remblai().photo;
         etat.basculer(Some(&photo));
-        etat.calculer_si_besoin(&photo.id);
-        etat.calculer_si_besoin("autre");
+        etat.calculer_si_besoin(&photo.id, &Recalage::default());
+        etat.calculer_si_besoin("autre", &Recalage::default());
         assert!(matches!(etat.etape("autre"), Etape::Lecture));
         assert!(etat.sur_la_carte().is_none());
     }
