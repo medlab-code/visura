@@ -134,7 +134,7 @@ pub fn calculer(droite: PointLocal, route: &Route, lue: &Lue) -> Eau {
 }
 
 /// Objet d'eau à garder : ni souterrain ni fictif (tronçon à travers un lac).
-fn garde(niveau: i32, fictif: bool) -> bool {
+pub(super) fn garde(niveau: i32, fictif: bool) -> bool {
     niveau >= 0 && !fictif
 }
 
@@ -235,7 +235,7 @@ fn croisements(a: &PointLocal, b: &PointLocal, droite: PointLocal, pts: &[PointL
 
 /// Abscisse du point où les segments `a`–`b` et `c`–`d` se coupent ou se touchent (sommet commun : la BD TOPO en met
 /// un au croisement de deux niveaux), ou rien (pas de contact, ou parallèles).
-fn croisement(
+pub(super) fn croisement(
     a: &PointLocal,
     b: &PointLocal,
     droite: PointLocal,
@@ -263,7 +263,7 @@ fn arrondi(x: f64) -> f64 {
 }
 
 /// Appartenance d'un point à une surface décrite par ses anneaux (règle pair-impair).
-fn dans_les_anneaux(p: &PointLocal, anneaux: &[Vec<PointLocal>]) -> bool {
+pub(super) fn dans_les_anneaux(p: &PointLocal, anneaux: &[Vec<PointLocal>]) -> bool {
     let mut impair = false;
     for pts in anneaux {
         for w in pts.windows(2) {

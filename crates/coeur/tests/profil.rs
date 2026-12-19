@@ -132,9 +132,18 @@ impl Comparaison {
             &reglages,
             &lu["altitudes"],
             &entree["altitudes_long"],
+            &entree["lectures_en_plus"],
         );
-        let profil =
-            calculer(&lecture, &terrain, &reglages, &route, &Lue::default()).expect("profil");
+        let profil = calculer(
+            &lecture,
+            &terrain,
+            &reglages,
+            &route,
+            &Lue::default(),
+            false,
+            None,
+        )
+        .expect("profil");
         self.comparer_bords(&lecture, &profil, &sortie["travers"]);
         self.comparer_en_long(&profil, &sortie["en_long"]);
         for cote in Cote::TOUS {
@@ -359,7 +368,13 @@ impl Comparaison {
 
 /// Altitudes lues par le Python, dans l'ordre des points de Visura : zéro sur les travers que le cas ne retient pas,
 /// puis les altitudes du profil en long. Les altitudes des travers sont partagées entre cas, celles du long sont par cas.
-fn terrain(lecture: &Lecture, reglages: &Reglages, altitudes: &Value, en_long: &Value) -> Terrain {
+fn terrain(
+    lecture: &Lecture,
+    reglages: &Reglages,
+    altitudes: &Value,
+    en_long: &Value,
+    en_plus: &Value,
+) -> Terrain {
     let mut lidar_hd: Vec<Option<f64>> = Vec::new();
     for travers in &lecture.travers {
         let rang = COUPES.iter().position(|&c| c == travers.le_long);
@@ -372,12 +387,28 @@ fn terrain(lecture: &Lecture, reglages: &Reglages, altitudes: &Value, en_long: &
         }
     }
     let en_long = en_long.as_array().expect("altitudes en long");
+    // Les culées des ponts sont lues hors de la fenêtre (`lectures_en_plus`) ; les référentiels antérieurs à cette
+    // lecture ne les portent pas : ils y sont pris à None, ce qui ne change pas leurs résultats.
+    let en_plus: Vec<(f64, Option<f64>)> = en_plus
+        .as_array()
+        .map(|l| {
+            l.iter()
+                .map(|p| (nombre(&p["d"]), option_nombre(&p["z"])))
+                .collect()
+        })
+        .unwrap_or_default();
     for &(d, _) in &lecture.en_long {
         let lue = en_long
             .iter()
             .find(|p| nombre(&p["d"]) == d)
-            .unwrap_or_else(|| panic!("altitude en long à {d} m absente"));
-        lidar_hd.push(option_nombre(&lue["z"]));
+            .map(|p| option_nombre(&p["z"]))
+            .or_else(|| {
+                en_plus
+                    .iter()
+                    .find(|&&(e, _)| (e - d).abs() < 5e-3)
+                    .map(|&(_, z)| z)
+            });
+        lidar_hd.push(lue.flatten());
     }
     Terrain {
         lidar_hd,

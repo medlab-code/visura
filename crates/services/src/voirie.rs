@@ -57,6 +57,63 @@ pub fn troncons_autour(
     lire_troncons(&json)
 }
 
+const COUCHE_TOPONYMIE: &str = "BDTOPO_V3:toponymie";
+const PROPRIETES_TOPONYMIE: &str = "nature_de_l_objet,graphie_du_toponyme,geometrie";
+/// Toponymes de ponts lus au plus : quelques dizaines dans un rayon de quelques centaines de mètres.
+const NOMBRE_PONTS: usize = 500;
+
+/// Pont nommé de la BD TOPO : le toponyme de nature « Pont » est un point posé sur la route qui porte le pont,
+/// au milieu de celui-ci. Il n'y en a pas sur tous les ponts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PontNomme {
+    pub nom: String,
+    pub position: LonLat,
+}
+
+/// Ponts nommés dont le toponyme est à moins de `rayon_m` mètres de `centre`.
+pub fn noms_de_ponts(
+    client: &ClientWeb,
+    centre: LonLat,
+    rayon_m: f64,
+) -> Result<Vec<PontNomme>, String> {
+    let filtre = format!(
+        "nature_de_l_objet='Pont' AND DWITHIN(geometrie,POINT({} {}),{rayon_m},meters)",
+        centre.lat, centre.lon
+    );
+    let json = requete_wfs_geojson(
+        client,
+        COUCHE_TOPONYMIE,
+        &filtre,
+        Some(PROPRIETES_TOPONYMIE),
+        NOMBRE_PONTS,
+        None,
+    )?;
+    lire_noms_de_ponts(&json)
+}
+
+fn lire_noms_de_ponts(json: &str) -> Result<Vec<PontNomme>, String> {
+    let mut ponts = Vec::new();
+    for feature in features(json)? {
+        let proprietes = &feature["properties"];
+        if texte_propriete(proprietes, "nature_de_l_objet") != "Pont" {
+            continue;
+        }
+        let nom = texte_propriete(proprietes, "graphie_du_toponyme");
+        let coordonnees = &feature["geometry"]["coordinates"];
+        let (Some(lon), Some(lat)) = (coordonnees[0].as_f64(), coordonnees[1].as_f64()) else {
+            continue;
+        };
+        if nom.is_empty() {
+            continue;
+        }
+        ponts.push(PontNomme {
+            nom,
+            position: LonLat { lon, lat },
+        });
+    }
+    Ok(ponts)
+}
+
 fn lire_troncons(json: &str) -> Result<Vec<TronconRoute>, String> {
     let mut troncons = Vec::new();
     for feature in features(json)? {
@@ -185,6 +242,51 @@ mod tests {
             troncons
                 .iter()
                 .any(|t| t.nom.as_deref() == Some("D70") && t.carrossable && t.niveau == 0)
+        );
+    }
+
+    #[test]
+    fn ponts_nommes_lus_dans_le_geojson() {
+        let json = r#"{"features":[
+            {"properties":{"nature_de_l_objet":"Pont","graphie_du_toponyme":"pont de la Vouge"},
+             "geometry":{"type":"Point","coordinates":[5.2540,47.0940]}},
+            {"properties":{"nature_de_l_objet":"Lieu-dit habité","graphie_du_toponyme":"losne"},
+             "geometry":{"type":"Point","coordinates":[5.2541,47.0941]}},
+            {"properties":{"nature_de_l_objet":"Pont","graphie_du_toponyme":""},
+             "geometry":{"type":"Point","coordinates":[5.2542,47.0942]}}
+        ]}"#;
+        let ponts = lire_noms_de_ponts(json).unwrap();
+        assert_eq!(ponts.len(), 1);
+        assert_eq!(ponts[0].nom, "pont de la Vouge");
+        assert_eq!(
+            ponts[0].position,
+            LonLat {
+                lon: 5.2540,
+                lat: 47.0940
+            }
+        );
+        assert!(lire_noms_de_ponts("<xml/>").is_err());
+    }
+
+    #[test]
+    #[ignore = "réseau : BD TOPO de la Géoplateforme"]
+    fn ponts_nommes_de_chalon() {
+        let client = ClientWeb::new(
+            crate::Application {
+                dossier_cache: "visura-essais",
+                agent: "visura-essais",
+            },
+            None,
+        );
+        let centre = LonLat {
+            lon: 4.8500,
+            lat: 46.7800,
+        };
+        let ponts = noms_de_ponts(&client, centre, 1500.0).expect("BD TOPO");
+        assert!(
+            ponts.iter().any(|p| p.nom == "pont saint-laurent"),
+            "trouvé : {:?}",
+            ponts.iter().map(|p| p.nom.clone()).collect::<Vec<_>>()
         );
     }
 }

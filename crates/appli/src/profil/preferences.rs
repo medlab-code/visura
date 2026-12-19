@@ -30,10 +30,12 @@ pub enum Element {
     Cassure,
     Carrefours,
     Eau,
+    Ouvrages,
+    Fond,
 }
 
 impl Element {
-    pub const TOUS: [Self; 13] = [
+    pub const TOUS: [Self; 15] = [
         Self::Chute,
         Self::Talus,
         Self::Devers,
@@ -47,6 +49,8 @@ impl Element {
         Self::Cassure,
         Self::Carrefours,
         Self::Eau,
+        Self::Ouvrages,
+        Self::Fond,
     ];
 
     pub fn libelle(self) -> &'static str {
@@ -64,6 +68,8 @@ impl Element {
             Self::Cassure => "Cassure de pente du profil en long",
             Self::Carrefours => "Carrefours et fins de route du profil en long",
             Self::Eau => "Eau de la BD TOPO",
+            Self::Ouvrages => "Ponts, creux comblés et tunnels du profil en long",
+            Self::Fond => "Terrain sous les ponts du profil en long",
         }
     }
 
@@ -82,6 +88,8 @@ impl Element {
             Self::Cassure => "cassure",
             Self::Carrefours => "carrefours",
             Self::Eau => "eau",
+            Self::Ouvrages => "ouvrages",
+            Self::Fond => "fond",
         }
     }
 }
@@ -93,6 +101,9 @@ pub struct Preferences {
     /// Coupes voisines retenues, à 5 m puis à 10 m devant et derrière.
     pub coupes_voisines: [bool; 2],
     pub masques: Vec<Element>,
+    /// « Autoriser le profil sur les ponts » : la photo posée sur un tablier donne un profil, dont le terrain lu est
+    /// le fond franchi. Relit le terrain quand elle change.
+    pub ponts_autorises: bool,
 }
 
 /// Distances des coupes voisines (m), dans l'ordre de [`Preferences::coupes_voisines`].
@@ -104,6 +115,7 @@ impl Default for Preferences {
             zone: ZONE_DEFAUT,
             coupes_voisines: [true; 2],
             masques: Vec::new(),
+            ponts_autorises: false,
         }
     }
 }
@@ -133,7 +145,7 @@ impl Preferences {
         }
     }
 
-    /// « distance, coupes à 5 et 10 m, éléments masqués » (« 10 11 chute,talus »).
+    /// « distance, coupes à 5 et 10 m, éléments masqués, ponts autorisés » (« 10 11 chute,talus ponts »).
     pub fn texte(&self) -> String {
         let coupes: String = self
             .coupes_voisines
@@ -142,6 +154,7 @@ impl Preferences {
             .collect();
         let masques: Vec<&str> = self.masques.iter().map(|e| e.code()).collect();
         format!("{} {coupes} {}", self.zone, masques.join(","))
+            + if self.ponts_autorises { " ponts" } else { "" }
     }
 
     /// Ce qui est illisible garde sa valeur par défaut.
@@ -165,6 +178,7 @@ impl Preferences {
                 .into_iter()
                 .filter(|e| codes.contains(&e.code()))
                 .collect(),
+            ponts_autorises: champs.any(|champ| champ == "ponts"),
         }
     }
 }
@@ -179,6 +193,7 @@ mod tests {
             zone: 25.0,
             coupes_voisines: [true, false],
             masques: vec![Element::Chute, Element::Bords],
+            ponts_autorises: true,
         };
         assert_eq!(Preferences::lire(&preferences.texte()), preferences);
         for texte in ["", "abc", "90 1 rien", "NaN"] {

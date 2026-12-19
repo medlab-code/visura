@@ -7,7 +7,7 @@
 //! Porté de `web-measures` (`src/profil-long.js::drawLong`), sans les ouvrages (ponts, creux comblés et tunnels :
 //! lot P5). Exagération verticale fixe (hauteurs ×2) : c'est la hauteur du graphique qui s'adapte, jamais l'échelle.
 
-use coeur::profil::{EnLong, GenreRepere, Origine};
+use coeur::profil::{EnLong, Fond, GenreOuvrage, GenreRepere, Origine};
 use interface::theme::nombre;
 
 use super::preferences::Element;
@@ -19,8 +19,8 @@ const EXAGERATION: f64 = 2.0;
 const HAUTEUR_MIN: f32 = 160.0;
 const HAUTEUR_MAX: f32 = 480.0;
 /// Marges du graphique, celles du site.
-const MARGE_GAUCHE: f32 = 52.0;
-const MARGE_DROITE: f32 = 26.0;
+pub(super) const MARGE_GAUCHE: f32 = 52.0;
+pub(super) const MARGE_DROITE: f32 = 26.0;
 const MARGE_BAS: f32 = 56.0;
 /// Titre au-dessus, puis rangs des noms de repères.
 const HAUT_TITRE: f32 = 30.0;
@@ -30,6 +30,10 @@ const MARGE_RELIEF: f64 = 1.25;
 const RELIEF_MIN: f64 = 2.0;
 /// Bande des travers du graphique du dessus, à défaut de travers dessiné.
 const BANDE_DEFAUT: [f64; 5] = [-10.0, -5.0, 0.0, 5.0, 10.0];
+/// Portée dessinée du graphique, de chaque côté de la photo (m) : la grille et tout ce qui s'y pose y sont coupés.
+const PORTEE_DESSIN: f64 = 50.0;
+/// Pas d'échantillonnage de la plateforme posée sur un tablier (m), pour suivre son inclinaison.
+const PAS_PLATEFORME: f64 = 5.0;
 
 /// Police des étiquettes de pente et des noms de repères.
 const MOYENNE: Police = Police {
@@ -54,7 +58,9 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
     if pw < 100.0 {
         return None;
     }
-    let x = |d: f64| MARGE_GAUCHE + ((d + 50.0) / 100.0 * f64::from(pw)) as f32;
+    let x = |d: f64| {
+        MARGE_GAUCHE + ((d + PORTEE_DESSIN) / (2.0 * PORTEE_DESSIN) * f64::from(pw)) as f32
+    };
     // Bande des travers : celles du graphique du dessus, à leur distance devant la photo
     let mut coupes: Vec<f64> = sujet.coupes.iter().map(|c| c.le_long).collect();
     coupes.sort_by(f64::total_cmp);
@@ -202,14 +208,128 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
         align: Align::Milieu,
         sur_fond: false,
     });
-    // Terrain : terre remplie, puis trait du sol
+    // Terrain : terre remplie, puis trait du sol. Sous le tablier d'un pont dont le fond est affiché, pas de terre
+    // (de l'air entre le tablier et le fond brut), comme le site
+    let tabliers: Vec<&coeur::profil::Ouvrage> = long
+        .ouvrages
+        .iter()
+        .filter(|o| o.genre == GenreOuvrage::Pont && !o.relief.is_empty())
+        .collect();
+    let premier = long.points.first().map_or(0.0, |&(d, _)| d);
+    let dernier = long.points.last().map_or(0.0, |&(d, _)| d);
+    let mut trous: Vec<(f64, f64)> = if sujet.montre(Element::Fond) {
+        tabliers
+            .iter()
+            .map(|o| (o.de.max(premier), o.a.min(dernier)))
+            .filter(|&(de, a)| a > de)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    trous.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut de = premier;
+    for &(a_trou, b_trou) in trous.iter().chain(std::iter::once(&(dernier, dernier))) {
+        let part: Vec<Point> = long
+            .points
+            .iter()
+            .filter(|&&(d, _)| d >= de && d <= a_trou)
+            .map(|&(d, z)| (x(d), ey(z)))
+            .collect();
+        if part.len() > 1 {
+            formes.push(Forme::Surface {
+                ligne: part,
+                bas: haut + ph,
+                encre: Encre::Terre,
+            });
+        }
+        de = b_trou;
+    }
     let ligne: Vec<Point> = long.points.iter().map(|&(d, z)| (x(d), ey(z))).collect();
-    formes.push(Forme::Surface {
-        ligne: ligne.clone(),
-        bas: haut + ph,
-        encre: Encre::Terre,
-    });
     formes.push(trait_forme(ligne, 2.5, Encre::Sol, None));
+    // Plateforme posée sur le tablier, au-dessus du fond franchi : échantillonnée pour suivre son inclinaison,
+    // coupée aux bords du graphique (le tablier d'un grand pont dépasse la grille).
+    for o in &tabliers {
+        let Some(t) = &o.tablier else {
+            continue;
+        };
+        let (de, a) = (t.de.max(-PORTEE_DESSIN), t.a.min(PORTEE_DESSIN));
+        if a <= de {
+            continue;
+        }
+        let n = ((a - de) / PAS_PLATEFORME).ceil().max(1.0) as usize;
+        let points: Vec<Point> = (0..=n)
+            .map(|k| {
+                let d = de + (a - de) * k as f64 / n as f64;
+                (x(d), ey(t.niveau(d)) - 3.0)
+            })
+            .collect();
+        formes.push(trait_forme(points, 6.0, Encre::Plateforme, None));
+    }
+    // Fond brut sous un tablier, en remplissage plus clair (bleu si une eau passe dessous), nommé au milieu
+    if sujet.montre(Element::Fond) {
+        for o in &tabliers {
+            let rel: Vec<Point> = o.relief.iter().map(|&(d, z)| (x(d), ey(z))).collect();
+            if rel.len() < 2 {
+                continue;
+            }
+            let encre = if o.fond == Some(Fond::Eau) {
+                Encre::FondPontEau
+            } else {
+                Encre::FondPont
+            };
+            formes.push(Forme::Surface {
+                ligne: rel.clone(),
+                bas: haut + ph,
+                encre,
+            });
+            formes.push(trait_forme(rel.clone(), 1.0, Encre::Discret, None));
+            let mot = match o.fond {
+                Some(Fond::Eau) => "surface de l'eau (LiDAR)",
+                _ => "terrain naturel (LiDAR)",
+            };
+            let ligne_mot = Ligne {
+                texte: mot.to_owned(),
+                police: Police::LEGERE,
+                encre: Encre::Discret,
+            };
+            let (a_vue, b_vue) = (x(o.de.max(premier)), x(o.a.min(dernier)));
+            if b_vue - a_vue > mesurer(mot, Police::LEGERE) + 12.0 {
+                let (bas_d, bas_z) = o
+                    .relief
+                    .iter()
+                    .copied()
+                    .reduce(|p, q| if q.1 < p.1 { q } else { p })
+                    .unwrap();
+                textes.push(Texte {
+                    ligne: ligne_mot,
+                    place: (x(bas_d), ey(bas_z) + 14.0),
+                    align: Align::Milieu,
+                    sur_fond: true,
+                });
+            }
+        }
+    }
+    // Creux comblés, tunnels et ponts sans tablier : la droite posée, en tirets au-dessus du profil
+    if sujet.montre(Element::Ouvrages) {
+        for o in &long.ouvrages {
+            if o.genre == GenreOuvrage::Pont && !o.relief.is_empty() {
+                continue;
+            }
+            let (a_vue, b_vue) = (o.de.max(premier), o.a.min(dernier));
+            if b_vue <= a_vue {
+                continue;
+            }
+            formes.push(trait_forme(
+                vec![
+                    (x(a_vue), ey(altitude_a(a_vue)) - 4.0),
+                    (x(b_vue), ey(altitude_a(b_vue)) - 4.0),
+                ],
+                2.0,
+                Encre::Texte,
+                Some((6.0, 3.0)),
+            ));
+        }
+    }
     // Pentes : une étiquette violette par partie, au-dessus d'elle ; rien sans cassure sous 0,5 %
     let cassure = long.cassure.as_ref();
     if sujet.montre(Element::Pentes) {
@@ -476,6 +596,29 @@ fn noms_des_reperes(
                 eau: true,
                 de: x(franchi.le_long),
                 a: x(franchi.le_long),
+                rangee: 0,
+            });
+        }
+    }
+    // Ouvrages : « pont », « creux comblé » ou « tunnel » au milieu de chacun, étagé comme les autres noms
+    if sujet.montre(Element::Ouvrages) {
+        for o in &long.ouvrages {
+            let (a_vue, b_vue) = (o.de.max(-50.0), o.a.min(50.0));
+            if b_vue <= a_vue {
+                continue;
+            }
+            let mot = match o.genre {
+                GenreOuvrage::Pont => "pont",
+                GenreOuvrage::Creux => "creux comblé",
+                GenreOuvrage::Tunnel => "tunnel",
+            };
+            noms.push(Nom {
+                d: (a_vue + b_vue) / 2.0,
+                lignes: vec![o.nom.clone().unwrap_or_else(|| mot.to_owned())],
+                a_droite: true,
+                eau: false,
+                de: 0.0,
+                a: 0.0,
                 rangee: 0,
             });
         }

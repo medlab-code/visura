@@ -88,10 +88,21 @@ pub(super) struct BordLu {
 }
 
 /// Bords et séparateurs des demi-travers, dans leur ordre ; `None` sans terrain sous l'origine.
-pub(super) fn lire_bords(travers: &[(&DemiTravers, &[Option<f64>])]) -> Vec<Option<BordLu>> {
+/// Sur un tablier (travers en l'air, même ordre que les travers), le relief lu est celui du fond franchi : bords et
+/// séparateurs restent à la largeur type.
+pub(super) fn lire_bords(
+    travers: &[(&DemiTravers, &[Option<f64>])],
+    en_l_air: &[bool],
+) -> Vec<Option<BordLu>> {
     let mut lus: Vec<Option<BordLu>> = travers
         .iter()
-        .map(|(t, z)| z.first().copied().flatten().map(|_| lire_seul(t, z)))
+        .zip(en_l_air)
+        .map(|((t, z), &en_l_air)| {
+            z.first()
+                .copied()
+                .flatten()
+                .map(|_| lire_seul(t, z, en_l_air))
+        })
         .collect();
     for cote in Cote::TOUS {
         accorder_bords(travers, &mut lus, cote);
@@ -101,7 +112,20 @@ pub(super) fn lire_bords(travers: &[(&DemiTravers, &[Option<f64>])]) -> Vec<Opti
 }
 
 /// Bord et séparateur d'après le seul relief de ce travers.
-fn lire_seul(travers: &DemiTravers, z: &[Option<f64>]) -> BordLu {
+fn lire_seul(travers: &DemiTravers, z: &[Option<f64>], en_l_air: bool) -> BordLu {
+    if en_l_air {
+        return BordLu {
+            bord: Bord {
+                distance: travers.bord_type,
+                origine: OrigineBord::LargeurType,
+            },
+            separateur: travers.separateur_type.map(|(debut, fin)| Separateur {
+                debut,
+                fin,
+                origine: OrigineSeparateur::LargeurType,
+            }),
+        };
+    }
     let au_dela = travers.autre_axe.unwrap_or(0.0);
     let bord = match chercher_bord(z, travers.portee_bord, au_dela, travers.axe) {
         Some(i) => Bord {

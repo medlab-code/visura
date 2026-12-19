@@ -9,6 +9,8 @@
 
 use crate::repere::PointLocal;
 
+use super::eau::Lue;
+use super::ouvrages::{self, Ouvrage};
 use super::route::Route;
 
 /// Terrain examiné de part et d'autre de la photo (m).
@@ -97,7 +99,8 @@ pub struct Cassure {
 /// Profil en long calculé.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EnLong {
-    /// Terrain le long de la route : (distance devant la photo, altitude), en mètres.
+    /// Terrain le long de la route : (distance devant la photo, altitude), en mètres. Sur un pont, l'altitude du
+    /// tablier (le fond franchi est gardé dans l'ouvrage) ; dans un creux comblé ou un tunnel, la droite posée.
     pub points: Vec<(f64, f64)>,
     /// Pente moyenne en %, montée positive dans le sens de la photo.
     pub pente: f64,
@@ -106,11 +109,13 @@ pub struct EnLong {
     pub cassure: Option<Cassure>,
     /// Fins de route et carrefours, du plus proche derrière au plus loin devant.
     pub reperes: Vec<Repere>,
+    /// Ponts, creux comblés et tunnels traversés par la route.
+    pub ouvrages: Vec<Ouvrage>,
     pub suivi: Suivi,
 }
 
 /// Distances des points à lire en long, de [`PORTEE`] derrière la photo à [`PORTEE`] devant, au pas [`PAS`],
-/// tant que la route y est.
+/// tant que la route y est ; plus, hors de cette fenêtre, le terrain des culées des ponts (le tablier s'y raccorde).
 pub fn distances(route: &Route) -> Vec<f64> {
     let n = (PORTEE / PAS) as usize;
     (0..=2 * n)
@@ -119,31 +124,55 @@ pub fn distances(route: &Route) -> Vec<f64> {
         .collect()
 }
 
-/// Points de terrain à lire en long, à la même distance de l'axe que l'origine des travers.
-pub fn points_a_lire(route: &Route, decalage: f64) -> Vec<PointLocal> {
-    distances(route)
+/// Points de terrain à lire en long, à la même distance de l'axe que l'origine des travers ; avec leur distance
+/// devant la photo, dont les lectures en plus des ponts (les culées, hors de la fenêtre).
+pub fn points_a_lire(route: &Route, decalage: f64) -> Vec<(f64, PointLocal)> {
+    let mut distances = distances(route);
+    distances.extend(ouvrages::lectures_en_plus(route, &distances));
+    distances
         .into_iter()
         .map(|d| {
             let (axe_ici, droite) = route.repere(d);
-            PointLocal {
-                est: axe_ici.est - decalage * droite.est,
-                nord: axe_ici.nord - decalage * droite.nord,
-            }
+            (
+                d,
+                PointLocal {
+                    est: axe_ici.est - decalage * droite.est,
+                    nord: axe_ici.nord - decalage * droite.nord,
+                },
+            )
         })
         .collect()
 }
 
-/// Profil en long d'après le terrain lu ; `None` sans assez de points.
+/// Profil en long d'après le terrain lu ; `None` sans assez de points. Les ponts de la BD TOPO y sont remplacés par
+/// leur tablier, les creux sans pont comblés, les tunnels par la droite de leurs têtes (`ouvrages::corriger`) ; la
+/// pente et la cassure sont calculées sur le profil corrigé. `rtk` : altitude du sol sous la caméra quand la photo
+/// est posée sur un tablier (position vérifiée précise) : il pose le tablier du pont couvrant la photo.
 pub fn calculer(
     route: &Route,
     altitudes: &[(f64, Option<f64>)],
     nom_de_la_route: Option<&str>,
+    lue: &Lue,
+    rtk: Option<f64>,
 ) -> Option<EnLong> {
-    let mut points: Vec<(f64, f64)> = altitudes
+    let mut lus: Vec<(f64, f64)> = altitudes
         .iter()
         .filter_map(|(d, z)| Some((*d, (*z)?)))
         .collect();
-    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    lus.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let grille = distances(route);
+    let sur_la_grille = |d: f64| grille.iter().any(|&g| (g - d).abs() < 1e-6);
+    let fenetre: Vec<(f64, f64)> = lus
+        .iter()
+        .filter(|(d, _)| sur_la_grille(*d))
+        .copied()
+        .collect();
+    let extra: Vec<(f64, f64)> = lus
+        .iter()
+        .filter(|(d, _)| !sur_la_grille(*d))
+        .copied()
+        .collect();
+    let (points, ouvrages) = ouvrages::corriger(route, &fenetre, &extra, lue, rtk);
     let reperes = reperes(route, nom_de_la_route, &points);
     let pente = pente_moyenne(&points)?;
     Some(EnLong {
@@ -151,6 +180,7 @@ pub fn calculer(
         la_plus_forte: la_plus_forte(&points),
         cassure: cassure(&points),
         reperes,
+        ouvrages,
         points,
         suivi: Suivi::AxeBdTopo,
     })

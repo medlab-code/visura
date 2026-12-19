@@ -18,6 +18,13 @@ struct Scene<'a> {
     autre: Option<(f64, f64)>,
     /// La route s'arrête à cette distance devant la photo (m).
     fin: f64,
+    /// La photo est posée sur un tablier : les travers couverts par un pont dont le MNT lit le fond se posent à
+    /// l'altitude du tablier, chutes et dévers non mesurés.
+    sur_un_pont: bool,
+    /// Pont de la BD TOPO, de sa distance début à sa distance fin devant la photo (m).
+    pont: Option<(f64, f64)>,
+    /// Altitude NGF du sol sous la caméra (m), mesurée quand la photo est posée sur le tablier.
+    rtk: Option<f64>,
 }
 
 impl<'a> Scene<'a> {
@@ -30,6 +37,9 @@ impl<'a> Scene<'a> {
             origine: Origine::Axe,
             autre: None,
             fin: 200.0,
+            sur_un_pont: false,
+            pont: None,
+            rtk: None,
         }
     }
 
@@ -54,8 +64,25 @@ impl<'a> Scene<'a> {
             largeur_type: self.largeur,
             abords_de_pont: false,
             carrefours: Vec::new(),
+            noms_de_ponts: Vec::new(),
             ligne: ligne(self.axe),
             abscisse: 200.0,
+            ouvrages: self
+                .pont
+                .map(|(de, a)| {
+                    vec![(
+                        1,
+                        PointLocal {
+                            est: self.axe,
+                            nord: de,
+                        },
+                        PointLocal {
+                            est: self.axe,
+                            nord: a,
+                        },
+                    )]
+                })
+                .unwrap_or_default(),
             autres_chaussees: self
                 .autre
                 .map(|(x, largeur)| route::AutreChaussee {
@@ -92,6 +119,8 @@ impl<'a> Scene<'a> {
             reglages,
             &route,
             &Lue::default(),
+            self.sur_un_pont,
+            self.rtk,
         )
         .expect("terrain lu")
     }
@@ -165,6 +194,141 @@ fn bordure_puis_talus() {
     let profil = Scene::nouvelle(&z).calculer(&jusqu_a(14.0));
     assert_eq!(bord(&profil, 0.0, Cote::Droit).0, 4.0);
     proche(chute_a_droite(&profil).hauteur, 1.15, 1e-9);
+}
+
+/// Sous un pont dont le MNT lit le fond franchi, la plateforme des travers couverts se pose à l'altitude du tablier
+/// déduite du profil en long : bords à la largeur type (sauf réglés à la main), chutes et dévers non mesurés. Les
+/// travers hors du pont restent mesurés sur le relief.
+#[test]
+fn sur_un_tablier_la_plateforme_se_pose_sur_le_tablier() {
+    // Talus simples des deux côtés, creusé de 10 m sous la portée du pont : le fond franchi
+    let fond = talus_simple(4.0, 0.5, 1.0);
+    let z = |x: f64, le_long: f64| {
+        fond(x, le_long)
+            - if (-6.0..=6.0).contains(&le_long) {
+                10.0
+            } else {
+                0.0
+            }
+    };
+    let scene = Scene {
+        sur_un_pont: true,
+        pont: Some((-8.0, 8.0)),
+        ..Scene::nouvelle(&z)
+    };
+    let profil = scene.calculer(&jusqu_a(14.0));
+
+    // Sur le pont (sous la photo et à ±5 m) : plateforme posée sur le tablier, à l'altitude des culées (0.0),
+    // bords à la largeur type
+    for le_long in [-5.0, 0.0, 5.0] {
+        assert_eq!(
+            profil
+                .demi(le_long, Cote::Droit)
+                .expect("travers lu")
+                .tablier,
+            Some(0.0),
+            "le_long {le_long}"
+        );
+        for cote in Cote::TOUS {
+            assert_eq!(
+                bord(&profil, le_long, cote),
+                (4.0, OrigineBord::LargeurType),
+                "le_long {le_long}"
+            );
+        }
+    }
+    // Chutes, talus, arrêts et dévers décriraient le fond franchi, pas la route portée : rien
+    for cote in Cote::TOUS {
+        assert_eq!(*profil.cotes.du(cote), ResultatCote::default());
+    }
+    assert_eq!(profil.devers, None);
+    assert_eq!(
+        profil.largeur,
+        Some(Largeur {
+            valeur: 8.0,
+            incertitude: None
+        })
+    );
+
+    // À ±10 m, hors du pont : le travers reste mesuré sur le relief, sans plateforme
+    for le_long in [-10.0, 10.0] {
+        assert_eq!(
+            profil
+                .demi(le_long, Cote::Droit)
+                .expect("travers lu")
+                .tablier,
+            None,
+            "le_long {le_long}"
+        );
+        assert_eq!(
+            bord(&profil, le_long, Cote::Droit),
+            (4.0, OrigineBord::Relief)
+        );
+    }
+
+    // Le bord réglé à la main reste lui, même posé sur le tablier
+    let regle = Scene {
+        sur_un_pont: true,
+        pont: Some((-8.0, 8.0)),
+        ..Scene::nouvelle(&z)
+    }
+    .calculer(&bords_regles(Some(3.0), Some(5.0)));
+    assert_eq!(bord(&regle, 0.0, Cote::Gauche), (3.0, OrigineBord::Manuel));
+    assert_eq!(bord(&regle, 0.0, Cote::Droit), (5.0, OrigineBord::Manuel));
+}
+
+/// Quand le MNT lit le tablier lui-même (pas de creux dessous), le pont ne change rien : travers normaux, bords lus
+/// dans le relief, chutes et dévers mesurés.
+#[test]
+fn le_mnt_lit_le_tablier_travers_normaux() {
+    let z = talus_simple(4.0, 0.5, 1.0);
+    let profil = Scene {
+        sur_un_pont: true,
+        pont: Some((-8.0, 8.0)),
+        ..Scene::nouvelle(&z)
+    }
+    .calculer(&jusqu_a(14.0));
+    assert_eq!(
+        profil.demi(0.0, Cote::Droit).expect("travers lu").tablier,
+        None
+    );
+    assert_eq!(bord(&profil, 0.0, Cote::Droit), (4.0, OrigineBord::Relief));
+    assert!(profil.cotes.droit.chute.is_some());
+    assert!(profil.devers.is_some());
+}
+
+/// L'altitude RTK du sol sous la caméra (photo posée dessus) mesure le tablier : la plateforme se pose à cette
+/// altitude mesurée, au lieu de la droite des culées.
+#[test]
+fn le_tablier_peut_etre_mesure_par_le_rtk() {
+    let fond = talus_simple(4.0, 0.5, 1.0);
+    let z = |x: f64, le_long: f64| {
+        fond(x, le_long)
+            - if (-6.0..=6.0).contains(&le_long) {
+                10.0
+            } else {
+                0.0
+            }
+    };
+    let profil = Scene {
+        sur_un_pont: true,
+        pont: Some((-8.0, 8.0)),
+        rtk: Some(0.4),
+        ..Scene::nouvelle(&z)
+    }
+    .calculer(&jusqu_a(14.0));
+    let long = profil.en_long.as_ref().expect("profil en long");
+    let tablier = long.ouvrages[0].tablier.as_ref().expect("tablier posé");
+    assert_eq!(tablier.source, SourceTablier::Rtk);
+    // Mesuré à 0.4 sous la photo, là où la droite des culées donnerait 0.0
+    assert_eq!(tablier.niveau(0.0), 0.4);
+    assert_eq!(
+        profil.demi(0.0, Cote::Droit).expect("travers lu").tablier,
+        Some(0.4)
+    );
+    for cote in Cote::TOUS {
+        assert_eq!(*profil.cotes.du(cote), ResultatCote::default());
+    }
 }
 
 #[test]
@@ -485,6 +649,8 @@ fn la_chute_suit_le_bord_au_centimetre() {
             &reglages,
             &scene.route(),
             &Lue::default(),
+            false,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -512,7 +678,16 @@ fn bords_automatiques_retrouves_sans_relire_le_terrain() {
     let terrain = scene.terrain(&lecture);
     let route = scene.route();
     let auto = |reglages: &Reglages| {
-        calculer(&lecture, &terrain, reglages, &route, &Lue::default()).unwrap()
+        calculer(
+            &lecture,
+            &terrain,
+            reglages,
+            &route,
+            &Lue::default(),
+            false,
+            None,
+        )
+        .unwrap()
     };
     let avant = auto(&jusqu_a(17.0));
     let regle = auto(&Reglages {
@@ -636,8 +811,18 @@ fn rge_alti_seulement_si_le_lidar_hd_manque_dans_la_distance_examinee() {
         rge_alti: Some(complet),
     };
     let route = scene.route();
-    let calcul =
-        |zone| calculer(&lecture, &terrain, &jusqu_a(zone), &route, &Lue::default()).unwrap();
+    let calcul = |zone| {
+        calculer(
+            &lecture,
+            &terrain,
+            &jusqu_a(zone),
+            &route,
+            &Lue::default(),
+            false,
+            None,
+        )
+        .unwrap()
+    };
     let proche_de_la_route = calcul(10.0);
     assert_eq!(proche_de_la_route.source, SourceSol::LidarHd);
     assert!(proche_de_la_route.devers.is_some());
@@ -663,7 +848,9 @@ fn sans_altitude_pas_de_profil() {
                 &terrain,
                 &Reglages::default(),
                 &route,
-                &Lue::default()
+                &Lue::default(),
+                false,
+                None
             ),
             None
         );

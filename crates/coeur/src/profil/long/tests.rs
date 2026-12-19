@@ -21,6 +21,7 @@ fn route_mains(fins: Vec<Fin>, carrefours: Vec<Carrefour>) -> Route {
         abords_de_pont: false,
         carrefours,
         fins,
+        noms_de_ponts: Vec::new(),
         ligne: vec![
             PointLocal {
                 est: 0.0,
@@ -33,6 +34,7 @@ fn route_mains(fins: Vec<Fin>, carrefours: Vec<Carrefour>) -> Route {
         ],
         abscisse: 100.0,
         autres_chaussees: vec![],
+        ouvrages: Vec::new(),
     }
 }
 
@@ -65,6 +67,32 @@ fn altitudes_deux_pentes() -> Vec<(f64, Option<f64>)> {
         .collect()
 }
 
+/// Un pont plus long que la fenêtre : ses culées sont lues en plus, hors de la fenêtre (`lectures_en_plus`),
+/// sans quoi le tablier ne peut pas être posé.
+#[test]
+fn les_culees_d_un_pont_long_sont_lues_en_plus() {
+    let mut route = route();
+    route.ouvrages = vec![(
+        1,
+        PointLocal {
+            est: 0.0,
+            nord: -81.0,
+        },
+        PointLocal {
+            est: 0.0,
+            nord: 88.0,
+        },
+    )];
+    let lecture = crate::profil::Lecture::preparer(&route, crate::profil::Origine::Axe);
+    let lus: Vec<f64> = lecture.en_long.iter().map(|&(d, _)| d).collect();
+    for culée in [-84.0, -94.0, -104.0, 91.0, 101.0, 111.0] {
+        assert!(
+            lus.iter().any(|&d| (d - culée).abs() < 0.01),
+            "culée à {culée} m pas lue"
+        );
+    }
+}
+
 #[test]
 fn points_lus_sur_la_route_a_la_distance_de_la_camera() {
     let route = route();
@@ -74,7 +102,7 @@ fn points_lus_sur_la_route_a_la_distance_de_la_camera() {
     );
     // La caméra est 3 m à droite de l'axe : les points d'axe se voient à -3 m
     let points = points_a_lire(&route, 3.0);
-    assert!(points.iter().all(|p| (p.est + 3.0).abs() < 1e-9));
+    assert!(points.iter().all(|(_, p)| (p.est + 3.0).abs() < 1e-9));
 }
 
 #[test]
@@ -85,7 +113,7 @@ fn pente_moyenne_et_la_plus_forte_d_une_droite() {
             (d, Some(10.0 + 0.031 * d))
         })
         .collect();
-    let en_long = calculer(&route(), &points, None).unwrap();
+    let en_long = calculer(&route(), &points, None, &Lue::default(), None).unwrap();
     assert!((en_long.pente - 3.1).abs() < 1e-9);
     let (pente, de, a) = en_long.la_plus_forte.unwrap();
     assert!((pente - 3.1).abs() < 1e-9);
@@ -95,7 +123,14 @@ fn pente_moyenne_et_la_plus_forte_d_une_droite() {
 
 #[test]
 fn cassure_nette_en_deux_pentes() {
-    let en_long = calculer(&route(), &altitudes_deux_pentes(), None).unwrap();
+    let en_long = calculer(
+        &route(),
+        &altitudes_deux_pentes(),
+        None,
+        &Lue::default(),
+        None,
+    )
+    .unwrap();
     let cassure = en_long.cassure.unwrap();
     assert!(cassure.nette);
     let [gauche, droite] = cassure.parties[..] else {
@@ -110,7 +145,10 @@ fn cassure_nette_en_deux_pentes() {
 #[test]
 fn sans_assez_de_points_pas_de_pente() {
     let points = [(-4.0, Some(0.0)), (-2.0, Some(0.1)), (0.0, Some(0.2))];
-    assert_eq!(calculer(&route(), &points, None), None);
+    assert_eq!(
+        calculer(&route(), &points, None, &Lue::default(), None),
+        None
+    );
     // Des trous dans le terrain : trois points seulement, ça ne suffit pas
     let trous: Vec<_> = (-25..=25)
         .map(|k| {
@@ -118,7 +156,10 @@ fn sans_assez_de_points_pas_de_pente() {
             (d, (k % 13 == 0).then_some(0.0))
         })
         .collect();
-    assert_eq!(calculer(&route(), &trous, None), None);
+    assert_eq!(
+        calculer(&route(), &trous, None, &Lue::default(), None),
+        None
+    );
 }
 
 #[test]
@@ -148,7 +189,7 @@ fn fins_et_carrefours_sans_doublon_ni_isolat() {
         .into_iter()
         .map(|d| (d, Some(0.0)))
         .collect();
-    let en_long = calculer(&route, &points, Some("D16")).unwrap();
+    let en_long = calculer(&route, &points, Some("D16"), &Lue::default(), None).unwrap();
     assert_eq!(
         en_long.reperes.len(),
         1,
@@ -174,7 +215,7 @@ fn fins_et_carrefours_sans_doublon_ni_isolat() {
         .into_iter()
         .map(|d| (d, Some(0.0)))
         .collect();
-    let en_long = calculer(&route, &points, Some("D16")).unwrap();
+    let en_long = calculer(&route, &points, Some("D16"), &Lue::default(), None).unwrap();
     assert_eq!(en_long.reperes.len(), 1);
     assert_eq!(en_long.reperes[0].genre, GenreRepere::Fin);
     assert!((en_long.reperes[0].distance - 50.0).abs() < 1e-9);

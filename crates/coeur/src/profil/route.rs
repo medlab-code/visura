@@ -113,6 +113,11 @@ pub struct Route {
     pub carrefours: Vec<Carrefour>,
     /// Les deux bouts de la ligne prolongée.
     pub fins: Vec<Fin>,
+    /// Ponts et tunnels de la route (tronçons ajoutés au prolongement), avec leurs niveaux.
+    pub(super) ouvrages: Vec<(i32, PointLocal, PointLocal)>,
+    /// Toponymes « Pont » de la BD TOPO autour de la photo (mètres locaux) : le nom d'un pont posé sur son tronçon
+    /// en pont.
+    pub(super) noms_de_ponts: Vec<(PointLocal, String)>,
     pub(super) ligne: Vec<PointLocal>,
     /// Abscisse de la photo le long de la ligne (m).
     pub(super) abscisse: f64,
@@ -122,31 +127,53 @@ pub struct Route {
 impl Route {
     /// Route de la photo, prise à l'origine du repère et regardant vers `cap` (degrés) ou, mieux, se déplaçant vers lui.
     pub fn de_la_photo(troncons: &[Troncon], cap: Option<f64>) -> Result<Self, SansRoute> {
-        if troncons.iter().any(|t| porte_sur_un_pont(t, cap)) {
+        Ok(Self::de_la_photo_avec(troncons, cap, false, &[])?.0)
+    }
+
+    /// La même, avec « Autoriser le profil sur les ponts » : la photo posée sur un tablier donne une route qui est le
+    /// pont (`near = on_deck or aligned or near`, `py/web_chutes.py::_edges`) ; le terrain lu y est le fond franchi.
+    /// Renvoie aussi si la photo est posée sur un tablier : chutes et dévers n'y sont pas mesurés. `noms_de_ponts` :
+    /// les toponymes « Pont » de la BD TOPO (mètres locaux), pour nommer les ouvrages.
+    pub fn de_la_photo_avec(
+        troncons: &[Troncon],
+        cap: Option<f64>,
+        ponts_autorises: bool,
+        noms_de_ponts: &[(PointLocal, String)],
+    ) -> Result<(Self, bool), SansRoute> {
+        if !ponts_autorises && troncons.iter().any(|t| porte_sur_un_pont(t, cap)) {
             return Err(SansRoute::SurUnPont);
         }
-        let choisi = troncon_de_la_photo(troncons, cap).ok_or(SansRoute::TropLoin)?;
-        let troncon = &troncons[choisi];
-        let Prolongee {
-            mut ligne,
-            jonctions,
-        } = prolonger(troncons, choisi);
-        if cap.is_some_and(|cap| !va_vers(&ligne, cap)) {
-            ligne.reverse();
+        let sur_le_pont = ponts_autorises && troncon_sur_le_pont(troncons, cap).is_some();
+        let choisi = if ponts_autorises {
+            troncon_sur_le_pont(troncons, cap).or_else(|| troncon_de_la_photo(troncons, cap))
+        } else {
+            troncon_de_la_photo(troncons, cap)
         }
+        .ok_or(SansRoute::TropLoin)?;
+        let troncon = &troncons[choisi];
+        let mut prolongee = prolonger(troncons, choisi);
+        if cap.is_some_and(|cap| !va_vers(&prolongee.ligne, cap)) {
+            prolongee.ligne.reverse();
+        }
+        let ligne = prolongee.ligne;
         let abscisse = projeter(&ligne, ORIGINE).1;
-        Ok(Self {
-            nom: troncon.nom.clone(),
-            largeur_type: troncon.largeur_type(),
-            abords_de_pont: troncons
-                .iter()
-                .any(|t| t.niveau > 0 && projeter(&t.ligne, ORIGINE).0 <= PONT_ABORDS),
-            carrefours: carrefours(troncons, troncon, &jonctions, &ligne, abscisse),
-            fins: fins(troncons, troncon, &ligne, abscisse),
-            autres_chaussees: autres_chaussees(troncons, choisi),
-            ligne,
-            abscisse,
-        })
+        Ok((
+            Self {
+                nom: troncon.nom.clone(),
+                largeur_type: troncon.largeur_type(),
+                abords_de_pont: troncons
+                    .iter()
+                    .any(|t| t.niveau > 0 && projeter(&t.ligne, ORIGINE).0 <= PONT_ABORDS),
+                carrefours: carrefours(troncons, troncon, &prolongee.jonctions, &ligne, abscisse),
+                fins: fins(troncons, troncon, &ligne, abscisse),
+                ouvrages: prolongee.ouvrages,
+                noms_de_ponts: noms_de_ponts.to_vec(),
+                autres_chaussees: autres_chaussees(troncons, choisi),
+                ligne,
+                abscisse,
+            },
+            sur_le_pont,
+        ))
     }
 
     /// Carrefour qui rend les bords peu sûrs, le plus proche de la photo.
@@ -185,6 +212,20 @@ fn porte_sur_un_pont(troncon: &Troncon, cap: Option<f64>) -> bool {
         })
 }
 
+/// Le tronçon en pont sous la photo, le plus proche : celui sur lequel elle est posée quand le profil y est autorisé.
+fn troncon_sur_le_pont(troncons: &[Troncon], cap: Option<f64>) -> Option<usize> {
+    troncons
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| porte_sur_un_pont(t, cap))
+        .min_by(|a, b| {
+            projeter(&a.1.ligne, ORIGINE)
+                .0
+                .total_cmp(&projeter(&b.1.ligne, ORIGINE).0)
+        })
+        .map(|(i, _)| i)
+}
+
 /// Tronçon au sol le plus proche parmi ceux orientés comme la photo ; à défaut, le plus proche.
 fn troncon_de_la_photo(troncons: &[Troncon], cap: Option<f64>) -> Option<usize> {
     let mut proche: Option<(f64, usize)> = None;
@@ -212,6 +253,8 @@ struct Prolongee {
     ligne: Vec<PointLocal>,
     /// Bouts des tronçons mis bout à bout.
     jonctions: Vec<PointLocal>,
+    /// Tronçons en pont ou en tunnel ajoutés au prolongement : (niveau, bout du raccord, bout de sortie).
+    ouvrages: Vec<(i32, PointLocal, PointLocal)>,
 }
 
 /// Ligne du tronçon prolongée à chaque bout par les tronçons de la même route qui s'y raccordent.
@@ -219,6 +262,11 @@ fn prolonger(troncons: &[Troncon], choisi: usize) -> Prolongee {
     let depart = &troncons[choisi];
     let mut ligne = depart.ligne.clone();
     let mut jonctions = vec![ligne[0], ligne[ligne.len() - 1]];
+    let mut ouvrages = Vec::new();
+    // Le pont sur lequel la photo est posée est un ouvrage de la route (le site l'ajoute à la main, `_edges`)
+    if depart.niveau > 0 {
+        ouvrages.push((depart.niveau, ligne[0], ligne[ligne.len() - 1]));
+    }
     for _ in 0..2 {
         // Le second passage prolonge l'autre bout
         ligne.reverse();
@@ -232,13 +280,22 @@ fn prolonger(troncons: &[Troncon], choisi: usize) -> Prolongee {
         while ajoute < PROLONGEMENT
             && let Some((rang, suite)) = suite_de_la_route(&ligne, &restants)
         {
+            let niveau = restants[rang].niveau;
             restants.remove(rang);
             jonctions.push(suite[suite.len() - 1]);
             ajoute += distance(ligne[ligne.len() - 1], suite[1]) + longueur(&suite[1..]);
+            // Le MNT donne sous un pont le fond franchi, sous un tunnel le dessus : rendus à part.
+            if niveau != 0 {
+                ouvrages.push((niveau, suite[0], suite[suite.len() - 1]));
+            }
             ligne.extend_from_slice(&suite[1..]);
         }
     }
-    Prolongee { ligne, jonctions }
+    Prolongee {
+        ligne,
+        jonctions,
+        ouvrages,
+    }
 }
 
 /// Parmi `candidats`, celui qui continue le mieux la ligne dans son alignement, orienté depuis le bout de celle-ci.
@@ -508,6 +565,30 @@ mod tests {
         ];
         let route = Route::de_la_photo(&dessous, Some(0.0)).unwrap();
         assert!(route.abords_de_pont);
+        // Autorisé : la photo posée sur un tablier donne une route qui est le pont, ouvrage de la route
+        let dessus = [
+            troncon(Some("D16"), &[(0.0, -50.0), (0.0, -2.0)]),
+            pont("D16", &[(0.0, -2.0), (0.0, 30.0)]),
+        ];
+        assert_eq!(
+            Route::de_la_photo_avec(&dessus, Some(0.0), false, &[]),
+            Err(SansRoute::SurUnPont)
+        );
+        let (route, sur_le_pont) = Route::de_la_photo_avec(&dessus, Some(0.0), true, &[]).unwrap();
+        assert!(sur_le_pont);
+        assert_eq!(route.nom.as_deref(), Some("D16"));
+        assert!(route.abords_de_pont);
+        // Le pont de la photo, de son début à sa fin, couvre la photo
+        assert_eq!(route.ouvrages.len(), 1);
+        let (niveau, debut, fin) = route.ouvrages[0];
+        assert_eq!(niveau, 1);
+        let s = |p: PointLocal| projeter(&route.ligne, p).1 - route.abscisse;
+        assert!((s(debut) + 2.0).abs() < 1e-9 && (s(fin) - 30.0).abs() < 1e-9);
+        // Hors pont, l'autorisation ne change rien : la route reste le tronçon au sol
+        let (route, sur_le_pont) = Route::de_la_photo_avec(&dessous, Some(0.0), true, &[]).unwrap();
+        assert!(!sur_le_pont);
+        assert_eq!(route.nom.as_deref(), Some("D70"));
+        assert!(route.ouvrages.is_empty());
     }
 
     #[test]

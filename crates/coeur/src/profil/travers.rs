@@ -125,12 +125,7 @@ impl Lecture {
                 Cote::TOUS.map(|cote| demi_travers(route, axe, le_long, cote, repere))
             })
             .collect();
-        let distances = long::distances(route);
-        let en_long = distances
-            .iter()
-            .copied()
-            .zip(long::points_a_lire(route, axe))
-            .collect();
+        let en_long = long::points_a_lire(route, axe);
         Self {
             origine,
             axe,

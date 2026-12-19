@@ -24,27 +24,55 @@ fn altitude(p: PointLocal) -> f64 {
 }
 
 pub fn releve_en_remblai() -> Releve {
-    let troncon = Troncon {
-        ligne: [-150.0, 150.0]
+    releve(&[troncon_de_la_route(-150.0, 150.0, 0)], altitude)
+}
+
+fn troncon_de_la_route(debut: f64, fin: f64, niveau: i32) -> Troncon {
+    Troncon {
+        ligne: [debut, fin]
             .map(|nord| PointLocal { est: 0.0, nord })
             .to_vec(),
         nom: Some("D70".to_owned()),
         nature: "Route à 1 chaussée".to_owned(),
         importance: "3".to_owned(),
-        niveau: 0,
+        niveau,
         carrossable: true,
-    };
-    let route = Route::de_la_photo(&[troncon], Some(0.0)).expect("route");
+    }
+}
+
+fn releve(troncons: &[Troncon], du_terrain: impl Fn(PointLocal) -> f64) -> Releve {
+    releve_avec(troncons, du_terrain, false)
+}
+
+fn releve_avec(
+    troncons: &[Troncon],
+    du_terrain: impl Fn(PointLocal) -> f64,
+    ponts_autorises: bool,
+) -> Releve {
+    releve_nomme(troncons, du_terrain, ponts_autorises, &[])
+}
+
+fn releve_nomme(
+    troncons: &[Troncon],
+    du_terrain: impl Fn(PointLocal) -> f64,
+    ponts_autorises: bool,
+    noms_de_ponts: &[(PointLocal, String)],
+) -> Releve {
+    let (route, sur_un_pont) =
+        Route::de_la_photo_avec(troncons, Some(0.0), ponts_autorises, noms_de_ponts)
+            .expect("route");
     let lecture = Lecture::preparer(&route, Origine::Camera);
     let terrain = Terrain {
         lidar_hd: lecture
             .points()
             .into_iter()
-            .map(|p| Some(altitude(p)))
+            .map(|p| Some(du_terrain(p)))
             .collect(),
         rge_alti: None,
     };
     Releve {
+        sur_un_pont,
+        tablier_rtk: None,
         photo: fiche_a_360(Some(0.0)),
         position: position_inconnue(),
         route,
@@ -52,6 +80,89 @@ pub fn releve_en_remblai() -> Releve {
         terrain,
         eau: Lue::default(),
     }
+}
+
+/// Le terrain du remblai, creusé de 10 m entre les nord 22 et 38 : ce que le LiDAR donne sous un ouvrage.
+fn altitude_au_creux(p: PointLocal) -> f64 {
+    altitude(p)
+        - if (22.0..=38.0).contains(&p.nord) {
+            10.0
+        } else {
+            0.0
+        }
+}
+
+/// Un pont de la BD TOPO au nord de la photo (niveau 1, de 20 à 40 m) : le profil en long y pose un tablier.
+pub fn releve_sur_un_pont() -> Releve {
+    releve(
+        &[
+            troncon_de_la_route(-150.0, 20.0, 0),
+            troncon_de_la_route(20.0, 40.0, 1),
+        ],
+        altitude_au_creux,
+    )
+}
+
+/// Le même creux, sans pont dans la BD TOPO : un creux comblé au profil en long.
+pub fn releve_sur_un_creux() -> Releve {
+    releve(&[troncon_de_la_route(-150.0, 150.0, 0)], altitude_au_creux)
+}
+
+/// Le terrain du remblai, creusé de 10 m sous la photo (entre les nord -6 et 6) : le fond franchi sous un tablier.
+fn altitude_au_creux_centre(p: PointLocal) -> f64 {
+    altitude(p)
+        - if (-6.0..=6.0).contains(&p.nord) {
+            10.0
+        } else {
+            0.0
+        }
+}
+
+/// La photo posée sur un pont : la BD TOPO le pose de -8 à 8 m, le LiDAR lit dessous le fond franchi (creusé de
+/// 10 m) : la plateforme des travers couverts se pose sur le tablier.
+pub fn releve_sur_le_tablier() -> Releve {
+    releve_avec(
+        &[
+            troncon_de_la_route(-150.0, -8.0, 0),
+            troncon_de_la_route(-8.0, 8.0, 1),
+            troncon_de_la_route(8.0, 150.0, 0),
+        ],
+        altitude_au_creux_centre,
+        true,
+    )
+}
+
+/// Le même pont, nommé dans la BD TOPO (le toponyme posé au milieu) : son nom apparaît aux graphiques.
+pub fn releve_sur_le_pont_nomme() -> Releve {
+    releve_nomme(
+        &[
+            troncon_de_la_route(-150.0, -8.0, 0),
+            troncon_de_la_route(-8.0, 8.0, 1),
+            troncon_de_la_route(8.0, 150.0, 0),
+        ],
+        altitude_au_creux_centre,
+        true,
+        &[(
+            PointLocal {
+                est: 0.0,
+                nord: 0.0,
+            },
+            "pont de la Vouge".to_owned(),
+        )],
+    )
+}
+
+/// Un pont plus long que la grille du profil en long (±50 m) : son tablier dépasse les bords du graphique.
+pub fn releve_sur_un_grand_pont() -> Releve {
+    releve_avec(
+        &[
+            troncon_de_la_route(-150.0, -60.0, 0),
+            troncon_de_la_route(-60.0, 60.0, 1),
+            troncon_de_la_route(60.0, 150.0, 0),
+        ],
+        altitude_au_creux,
+        true,
+    )
 }
 
 pub fn profil_en_remblai() -> Profil {
@@ -69,7 +180,35 @@ pub struct Cas {
 
 impl Cas {
     pub fn en_remblai() -> Self {
-        let releve = releve_en_remblai();
+        Self::depuis(releve_en_remblai())
+    }
+
+    /// Le même cas, sur un pont de la BD TOPO creusé dessous : tablier et fond franchi au profil en long.
+    pub fn sur_un_pont() -> Self {
+        Self::depuis(releve_sur_un_pont())
+    }
+
+    /// Le même cas, sur un creux sans pont dans la BD TOPO : creux comblé au profil en long.
+    pub fn sur_un_creux() -> Self {
+        Self::depuis(releve_sur_un_creux())
+    }
+
+    /// La photo posée sur un pont de la BD TOPO, le fond franchi lu dessous : plateforme posée sur le tablier.
+    pub fn sur_le_tablier() -> Self {
+        Self::depuis(releve_sur_le_tablier())
+    }
+
+    /// Le même pont, nommé dans la BD TOPO.
+    pub fn sur_le_pont_nomme() -> Self {
+        Self::depuis(releve_sur_le_pont_nomme())
+    }
+
+    /// Un pont plus long que la grille du profil en long : la plateforme y est coupée aux bords.
+    pub fn sur_un_grand_pont() -> Self {
+        Self::depuis(releve_sur_un_grand_pont())
+    }
+
+    fn depuis(releve: Releve) -> Self {
         let preferences = Preferences::default();
         Self {
             calcule: calculer_le_releve(&releve, &preferences, &Recalage::default())
@@ -111,6 +250,7 @@ impl Cas {
             hauteur_camera: 1.9,
             carrefour: self.carrefour.as_ref(),
             abords_de_pont: false,
+            sur_un_pont: self.releve.sur_un_pont,
             preferences: &self.preferences,
             recalage: &self.recalage,
         }

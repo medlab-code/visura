@@ -18,6 +18,8 @@ pub struct Coupe {
     pub points: Vec<(f64, f64)>,
     pub bords: ParCote<Option<Bord>>,
     pub separateur: Option<Separateur>,
+    /// Altitude de la plateforme posée sur le tablier d'un pont (m) ; `None` si le travers est mesuré sur le terrain.
+    pub tablier: Option<f64>,
 }
 
 impl Coupe {
@@ -54,6 +56,9 @@ impl Coupe {
                 droit: droit.map(|d| d.bord),
             },
             separateur,
+            tablier: droit
+                .and_then(|d| d.tablier)
+                .or_else(|| gauche.and_then(|g| g.tablier)),
         })
     }
 
@@ -121,10 +126,11 @@ pub struct Etendue {
 
 impl Etendue {
     /// `zone` mètres de part et d'autre du milieu de la chaussée de chaque travers : tout ce qui y est mesuré tient dans le
-    /// graphique. `None` sans terrain sous la photo.
+    /// graphique. `None` sans terrain sous la photo ni tablier. Sur un tablier, la hauteur 0 du graphique est l'altitude du
+    /// tablier : le fond franchi descend dessous.
     pub fn new(coupes: &[Coupe], zone: f64) -> Option<Self> {
         let photo = coupes.iter().find(|c| c.le_long == 0.0)?;
-        let zero = photo.altitude(0.0)?;
+        let zero = photo.tablier.or_else(|| photo.altitude(0.0))?;
         let (a, b) = photo.plateforme();
         let (gauche, droite) = coupes
             .iter()
@@ -143,7 +149,12 @@ impl Etendue {
             })
         };
         let (bas, haut) = bornes(&mut coupes.iter().flat_map(|c| c.entre(gauche, droite)));
-        let (plateforme_bas, _) = bornes(&mut photo.entre(a, b).into_iter());
+        // Sur un tablier, la plateforme est posée à la hauteur 0 du graphique : le terrain dessous est le fond franchi
+        let (plateforme_bas, _) = if photo.tablier.is_some() {
+            (0.0, 0.0)
+        } else {
+            bornes(&mut photo.entre(a, b).into_iter())
+        };
         Some(Self {
             gauche,
             droite,
@@ -188,6 +199,7 @@ mod tests {
                     droit: bord(droit),
                 },
                 separateur: None,
+                tablier: None,
             }
         };
         let etendue = Etendue::new(&[coupe(0.0, 3.0), coupe(5.0, 6.0)], 10.0).expect("terrain");
@@ -201,6 +213,7 @@ mod tests {
             points: vec![(-1.0, 0.0), (0.0, 1.0), (1.0, 3.0)],
             bords: ParCote::default(),
             separateur: None,
+            tablier: None,
         };
         assert_eq!(
             coupe.entre(-0.5, 0.25),

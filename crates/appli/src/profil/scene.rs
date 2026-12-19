@@ -5,7 +5,8 @@
 //! Reprend le graphique de `web-measures` (`src/profil.js`). Les positions sont en points, depuis le coin haut gauche.
 
 use coeur::profil::{
-    Carrefour, Cote, Devers, NaturePente, Origine, OrigineBord, ParCote, Pente, Profil,
+    Carrefour, Cote, Devers, GenreOuvrage, NaturePente, Origine, OrigineBord, ParCote, Pente,
+    Profil,
 };
 use interface::theme::nombre;
 
@@ -39,6 +40,10 @@ pub enum Encre {
     Eau,
     /// Nom d'un cours d'eau.
     EauTexte,
+    /// Terrain brut (le fond franchi) sous le tablier d'un pont, en remplissage plus clair (`--fond-pont.sec` du site).
+    FondPont,
+    /// Le même quand une eau de la BD TOPO passe sous le pont (`--fond-pont.eau` du site).
+    FondPontEau,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -168,6 +173,8 @@ pub struct Sujet<'a> {
     pub hauteur_camera: f64,
     pub carrefour: Option<&'a Carrefour>,
     pub abords_de_pont: bool,
+    /// La photo est posée sur un tablier : chutes et dévers non mesurés.
+    pub sur_un_pont: bool,
     pub preferences: &'a Preferences,
     pub recalage: &'a Recalage,
 }
@@ -228,6 +235,16 @@ impl<'a> Sujet<'a> {
             Element::Eau => {
                 !self.profil.eau.cours.is_empty() || !self.profil.eau.traverses.is_empty()
             }
+            Element::Ouvrages => self
+                .profil
+                .en_long
+                .as_ref()
+                .is_some_and(|long| !long.ouvrages.is_empty()),
+            Element::Fond => self.profil.en_long.as_ref().is_some_and(|long| {
+                long.ouvrages
+                    .iter()
+                    .any(|o| o.genre == GenreOuvrage::Pont && !o.relief.is_empty())
+            }),
         }
     }
 
@@ -630,6 +647,7 @@ impl Atelier<'_> {
             placement: Placement::Contre,
             au_dessus: false,
             hauteur: 0.0,
+            plafond: None,
             priorite: 4,
             liaison: Encre::Discret,
         });
@@ -675,6 +693,7 @@ impl Atelier<'_> {
                     placement: Placement::Rangee,
                     au_dessus: false,
                     hauteur: 0.0,
+                    plafond: None,
                     priorite: 2,
                     liaison: Encre::Talus,
                 });
@@ -685,7 +704,11 @@ impl Atelier<'_> {
     /// Bande grise entre les bords, et au-dessous sa largeur et son dévers.
     fn plateforme(&mut self) {
         let (gauche, droite) = self.photo.plateforme();
-        let points = self.cadre.ligne(&self.photo.entre(gauche, droite));
+        // Sur un tablier, la plateforme est posée à son altitude : le terrain dessous est le fond franchi
+        let points = match self.photo.tablier {
+            Some(t) => self.cadre.ligne(&[(gauche, t), (droite, t)]),
+            None => self.cadre.ligne(&self.photo.entre(gauche, droite)),
+        };
         if droite <= gauche || points.len() < 2 {
             return;
         }
@@ -709,7 +732,26 @@ impl Atelier<'_> {
             return;
         }
         let milieu = (gauche + droite) / 2.0;
-        let altitude = self.photo.altitude(milieu);
+        let altitude = self.photo.tablier.or(self.photo.altitude(milieu));
+        // Le nom du pont de la BD TOPO, posé au-dessus de son tablier
+        if let (Some(tablier), Some(nom)) = (self.photo.tablier, self.nom_du_pont()) {
+            let centre = self.cadre.point((
+                (self.sujet.etendue.gauche + self.sujet.etendue.droite) / 2.0,
+                tablier,
+            ));
+            self.etiquettes.push(Etiquette {
+                lignes: vec![Ligne::legere(nom)],
+                ancre: (centre.0, centre.1 - 3.0),
+                depart: (centre.0, centre.1 - 20.0),
+                align: Align::Milieu,
+                placement: Placement::Rangee,
+                au_dessus: true,
+                hauteur: 0.0,
+                plafond: None,
+                priorite: 4,
+                liaison: Encre::Discret,
+            });
+        }
         let ancre = self
             .cadre
             .point((milieu, altitude.unwrap_or(self.sujet.etendue.zero)));
@@ -721,6 +763,7 @@ impl Atelier<'_> {
             placement: Placement::Contre,
             au_dessus: false,
             hauteur: 0.0,
+            plafond: None,
             priorite: 3,
             liaison: Encre::Discret,
         });
@@ -816,6 +859,7 @@ impl Atelier<'_> {
                 placement: Placement::Contre,
                 au_dessus: true,
                 hauteur: 0.0,
+                plafond: None,
                 priorite: 6,
                 liaison: Encre::Accotement,
             });
@@ -833,7 +877,8 @@ impl Atelier<'_> {
         let milieu = (separateur.debut + separateur.fin) / 2.0;
         let altitude = self
             .photo
-            .altitude(milieu)
+            .tablier
+            .or(self.photo.altitude(milieu))
             .unwrap_or(self.sujet.etendue.zero);
         let (x, y) = self.cadre.point((milieu, altitude));
         self.tracer(Forme::plein(
@@ -849,9 +894,27 @@ impl Atelier<'_> {
             placement: Placement::Rangee,
             au_dessus: true,
             hauteur: 0.0,
+            plafond: None,
             priorite: 5,
             liaison: Encre::Discret,
         });
+    }
+
+    /// Dessous du tablier (points d'écran) : les étiquettes posées sur le fond franchi ne montent pas dessus,
+    /// elles s'écartent sur les côtés où le terrain laisse la place.
+    fn plafond_du_tablier(&self) -> Option<f32> {
+        let tablier = self.photo.tablier?;
+        Some(self.cadre.point((0.0, tablier)).1 - 6.0)
+    }
+
+    /// Nom du pont de la photo dans la BD TOPO : celui de l'ouvrage à tablier qui la porte.
+    fn nom_du_pont(&self) -> Option<&str> {
+        let long = self.sujet.profil.en_long.as_ref()?;
+        let ouvrage = long
+            .ouvrages
+            .iter()
+            .find(|o| o.de <= 0.0 && 0.0 <= o.a && o.tablier.is_some())?;
+        ouvrage.nom.as_deref()
     }
 
     /// Eau de la BD TOPO : bande bleue horizontale au niveau de l'eau sur les surfaces traversées — le point le plus
@@ -896,6 +959,7 @@ impl Atelier<'_> {
                 placement: Placement::Rangee,
                 au_dessus: true,
                 hauteur: HAUTEUR_ETIQUETTE_EAU,
+                plafond: self.plafond_du_tablier(),
                 priorite: 5,
                 liaison: Encre::Eau,
             });
@@ -926,6 +990,7 @@ impl Atelier<'_> {
                 placement: Placement::Rangee,
                 au_dessus: true,
                 hauteur: HAUTEUR_ETIQUETTE_EAU,
+                plafond: self.plafond_du_tablier(),
                 priorite: 5,
                 liaison: Encre::Eau,
             });
@@ -969,6 +1034,7 @@ impl Atelier<'_> {
             placement: Placement::Contre,
             au_dessus: true,
             hauteur: 0.0,
+            plafond: None,
             priorite: 5,
             liaison: Encre::Discret,
         });
@@ -1025,6 +1091,7 @@ impl Atelier<'_> {
                 placement: Placement::Rangee,
                 au_dessus: false,
                 hauteur: 0.0,
+                plafond: None,
                 priorite: 1,
                 liaison: Encre::Chute,
             });
@@ -1072,6 +1139,9 @@ impl Atelier<'_> {
             self.sujet
                 .abords_de_pont
                 .then_some("Abords d'un pont : relief peut-être faux"),
+            self.sujet
+                .sur_un_pont
+                .then_some("Sur le tablier : chutes et dévers non mesurés"),
         ];
         let mut droite = self.cadre.boite.droite - 2.0;
         for texte in textes.into_iter().flatten() {
@@ -1377,6 +1447,11 @@ mod tests {
         composer(&cas.sujet(), TAILLE, &largeur_approchee).expect("assez de place")
     }
 
+    /// Plus haut : le relief sous un ouvrage demande un grand profil en long.
+    fn composee_haute(cas: &Cas) -> Scene {
+        composer(&cas.sujet(), (1100.0, 720.0), &largeur_approchee).expect("assez de place")
+    }
+
     fn contient(scene: &Scene, debut: &str) -> bool {
         scene
             .textes
@@ -1431,6 +1506,206 @@ mod tests {
     }
 
     #[test]
+    fn le_pont_montre_le_fond_franchi_sous_son_tablier() {
+        let scene = composee_haute(&Cas::sur_un_pont());
+        // Le fond brut sous le tablier, en remplissage plus clair, et son nom
+        assert!(scene.formes.iter().any(|f| matches!(
+            f,
+            Forme::Surface {
+                encre: Encre::FondPont,
+                ..
+            }
+        )));
+        assert!(contient(&scene, "terrain naturel (LiDAR)"));
+        assert!(contient(&scene, "pont"));
+        // Masqué : plus de fond dessous ; le marqueur part avec les ouvrages
+        let mut cas = Cas::sur_un_pont();
+        cas.preferences.montrer(Element::Fond, false);
+        assert!(composee_haute(&cas).formes.iter().all(|f| !matches!(
+            f,
+            Forme::Surface {
+                encre: Encre::FondPont,
+                ..
+            }
+        )));
+        cas.preferences.montrer(Element::Ouvrages, false);
+        assert!(!contient(&composee_haute(&cas), "pont"));
+    }
+
+    /// L'altitude RTK du sol sous la caméra (photo posée dessus) mesure le tablier : la légende le dit.
+    #[test]
+    fn la_legende_dit_d_ou_vient_le_tablier() {
+        let dit = |cas: &Cas, source: &str| {
+            crate::profil::legende::lecture(&cas.sujet())
+                .iter()
+                .any(|ligne| ligne.contains(source))
+        };
+        let mut cas = Cas::sur_le_tablier();
+        cas.releve.tablier_rtk = Some(250.0);
+        cas.recalculer();
+        assert!(dit(&cas, "altitude RTK de la photo"));
+        // Sans le point RTK, le tablier vient de la droite des culées
+        cas.releve.tablier_rtk = None;
+        cas.recalculer();
+        assert!(dit(&cas, "droite entre les culées"));
+    }
+
+    #[test]
+    fn le_creux_comble_est_un_tiret_au_dessus_du_profil() {
+        let scene = composee_haute(&Cas::sur_un_creux());
+        assert!(contient(&scene, "creux comblé"));
+        assert!(scene.formes.iter().any(|f| matches!(
+            f,
+            Forme::Trait {
+                encre: Encre::Texte,
+                tirets: Some(_),
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn le_tablier_previent_que_chutes_et_devers_ne_sont_pas_mesures() {
+        let mut cas = Cas::sur_un_pont();
+        cas.releve.sur_un_pont = true;
+        cas.recalculer();
+        let scene = composee_haute(&cas);
+        assert!(scene.textes.iter().any(|t| {
+            t.ligne
+                .texte
+                .contains("Sur le tablier : chutes et dévers non mesurés")
+        }));
+        // Sans le drapeau, pas d'avertissement.
+        assert!(
+            !composee_haute(&Cas::sur_un_pont())
+                .textes
+                .iter()
+                .any(|t| t.ligne.texte.contains("Sur le tablier"))
+        );
+    }
+
+    /// Photo posée sur un pont dont le MNT lit le fond franchi : la plateforme se pose à l'altitude du tablier,
+    /// au-dessus du terrain dessous, et le graphique la prend comme hauteur 0.
+    #[test]
+    fn la_plateforme_se_pose_sur_le_tablier_au_dessus_du_fond() {
+        let cas = Cas::sur_le_tablier();
+        let sujet = cas.sujet();
+        let photo = sujet.photo().expect("travers de la photo");
+        let tablier = photo.tablier.expect("plateforme posée sur le tablier");
+        assert!(
+            photo.altitude(0.0).expect("fond lu") < tablier - 0.5,
+            "le fond franchi descend sous le tablier"
+        );
+        assert_eq!(sujet.etendue.zero, tablier);
+        // Dessinée à plat, à la hauteur du tablier
+        let scene = composee_haute(&cas);
+        assert!(scene.formes.iter().any(|f| matches!(
+            f,
+            Forme::Trait {
+                encre: Encre::Plateforme,
+                ..
+            }
+        )));
+        for forme in &scene.formes {
+            // La bande du profil en long suit le tablier incliné ; la plateforme du travers, elle, est à plat
+            if let Forme::Trait {
+                points,
+                epaisseur: 5.5,
+                encre: Encre::Plateforme,
+                ..
+            } = forme
+            {
+                assert!(
+                    points.iter().all(|p| (p.1 - points[0].1).abs() < 1.0),
+                    "plateforme à plat au tablier"
+                );
+            }
+        }
+    }
+
+    /// Le profil en long pose la plateforme du tablier sur son trait du sol (3 points au-dessus), pas en dessous.
+    #[test]
+    fn le_long_pose_la_plateforme_sur_le_tablier() {
+        let cas = Cas::sur_le_tablier();
+        let long = en_long::composer(&cas.sujet(), 1100.0, 500.0, &largeur_approchee)
+            .expect("assez de place");
+        let sol = long
+            .formes
+            .iter()
+            .filter_map(|f| match f {
+                Forme::Trait {
+                    points,
+                    epaisseur: 2.5,
+                    encre: Encre::Sol,
+                    ..
+                } => Some(points),
+                _ => None,
+            })
+            .next()
+            .expect("trait du sol");
+        let bandes: Vec<&Vec<Point>> = long
+            .formes
+            .iter()
+            .filter_map(|f| match f {
+                Forme::Trait {
+                    points,
+                    epaisseur: 6.0,
+                    encre: Encre::Plateforme,
+                    ..
+                } => Some(points),
+                _ => None,
+            })
+            .collect();
+        assert!(!bandes.is_empty(), "plateforme du tablier dessinée en long");
+        for bande in &bandes {
+            for &(x, y) in bande.iter() {
+                // Altitude écran du sol à ce x, interpolée entre ses deux points qui l'encadrent
+                let Some((p, q)) = sol.iter().zip(sol.iter().skip(1)).find(|(_, q)| q.0 >= x)
+                else {
+                    panic!("x hors du trait du sol");
+                };
+                let sy = p.1 + (q.1 - p.1) * (x - p.0) / (q.0 - p.0);
+                assert!(
+                    (sy - y - 3.0).abs() <= 0.6,
+                    "la plateforme doit être posée 3 points au-dessus du tablier"
+                );
+            }
+        }
+    }
+
+    /// Le tablier d'un grand pont dépasse la grille (±50 m) : la plateforme y est coupée, elle ne déborde pas
+    /// des côtés du graphique.
+    #[test]
+    fn la_plateforme_du_long_ne_deborde_pas_du_graphique() {
+        let cas = Cas::sur_un_grand_pont();
+        let long = en_long::composer(&cas.sujet(), 1100.0, 500.0, &largeur_approchee)
+            .expect("assez de place");
+        let bandes: Vec<&Vec<Point>> = long
+            .formes
+            .iter()
+            .filter_map(|f| match f {
+                Forme::Trait {
+                    points,
+                    epaisseur: 6.0,
+                    encre: Encre::Plateforme,
+                    ..
+                } => Some(points),
+                _ => None,
+            })
+            .collect();
+        assert!(!bandes.is_empty(), "plateforme du grand pont dessinée");
+        let (bord_gauche, bord_droite) = (en_long::MARGE_GAUCHE, 1100.0 - en_long::MARGE_DROITE);
+        for bande in &bandes {
+            for &(x, _) in bande.iter() {
+                assert!(
+                    x >= bord_gauche - 0.5 && x <= bord_droite + 0.5,
+                    "la plateforme déborde du graphique"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn les_etiquettes_ne_se_recouvrent_pas() {
         let scene = composee(&Cas::en_remblai());
         let boites: Vec<Boite> = scene
@@ -1454,6 +1729,82 @@ mod tests {
                     "« {} » sur « {} »",
                     scene.textes[i].ligne.texte,
                     scene.textes[j].ligne.texte
+                );
+            }
+        }
+    }
+
+    /// Pont nommé dans la BD TOPO : son nom est posé au-dessus du tablier du travers, et il remplace le mot
+    /// « pont » au profil en long.
+    #[test]
+    fn le_nom_du_pont_se_dessine() {
+        let cas = Cas::sur_le_pont_nomme();
+        let scene = composee(&cas);
+        // Au travers : au-dessus du tablier
+        let tablier = cas
+            .sujet()
+            .photo()
+            .expect("travers de la photo")
+            .tablier
+            .expect("posée sur le tablier");
+        let y_tablier = scene.cadre.point((0.0, tablier)).1;
+        let places: Vec<Point> = scene
+            .textes
+            .iter()
+            .filter(|t| t.ligne.texte == "pont de la Vouge")
+            .map(|t| t.place)
+            .collect();
+        assert!(!places.is_empty(), "nom du pont affiché au travers");
+        for place in places {
+            assert!(
+                place.1 - 8.0 <= y_tablier + 1.5,
+                "le nom du pont est posé au-dessus du tablier"
+            );
+        }
+        // Au profil en long : le nom remplace le mot « pont »
+        assert!(
+            scene
+                .textes
+                .iter()
+                .any(|t| t.ligne.texte == "pont de la Vouge")
+        );
+        assert!(!scene.textes.iter().any(|t| t.ligne.texte == "pont"));
+    }
+
+    /// Eau du fond sous un tablier : son nom reste sous le tablier, il s'écarte sur les côtés au lieu de se coller
+    /// au-dessous.
+    #[test]
+    fn l_eau_sous_un_tablier_ne_monte_pas_au_dessus() {
+        let mut cas = Cas::sur_le_tablier();
+        cas.calcule.profil.eau = Eau {
+            cours: vec![CoursEau {
+                x: -5.0,
+                nom: Some("le ruisseau".to_owned()),
+                nature: "Ruisseau".to_owned(),
+            }],
+            traverses: vec![TraverseeEau {
+                de: -8.0,
+                a: -2.0,
+                nom: Some("la mare".to_owned()),
+                nature: "Plan d'eau".to_owned(),
+            }],
+            franchissements: vec![],
+        };
+        let scene = composee(&cas);
+        let tablier = cas
+            .sujet()
+            .photo()
+            .expect("travers de la photo")
+            .tablier
+            .expect("posée sur le tablier");
+        let y_tablier = scene.cadre.point((0.0, tablier)).1;
+        for texte in &scene.textes {
+            if ["la mare", "le ruisseau"].contains(&texte.ligne.texte.as_str()) {
+                // Le haut d'un texte d'une ligne est 8 points au-dessus de sa place (son milieu de hauteur).
+                assert!(
+                    texte.place.1 - 8.0 >= y_tablier - 6.0 - 0.5,
+                    "« {} » monte au-dessus du tablier",
+                    texte.ligne.texte
                 );
             }
         }

@@ -117,6 +117,19 @@ impl ProfilEnTravers {
         self.echec = None;
     }
 
+    /// Coche ou décoche « Autoriser le profil sur les ponts ». Les relevés lus avec l'ancienne valeur ne valent
+    /// plus rien : la route ne suit pas le même tronçon, ils sont relus.
+    pub fn poser_ponts_autorises(&mut self, valeur: bool) {
+        if self.preferences.ponts_autorises == valeur {
+            return;
+        }
+        self.preferences.ponts_autorises = valeur;
+        self.lecture = None;
+        self.echec = None;
+        self.affichee = None;
+        self.releves.clear();
+    }
+
     /// À chaque image : relève la lecture arrivée, lance celle de la photo affichée quand il est temps, et tient le profil
     /// calculé à jour. `en_lecture` : la séquence défile, aucune lecture n'est lancée.
     pub fn avancer(
@@ -197,10 +210,13 @@ impl ProfilEnTravers {
         }
         let (client, a_lire) = (Arc::clone(client), photo.clone());
         let position = preparations.precision(photo).cloned();
+        let ponts_autorises = self.preferences.ponts_autorises;
         self.echec = None;
         self.lecture = Some((
             photo.id.clone(),
-            Tache::lancer(contexte, move || lecture::lire(&client, a_lire, position)),
+            Tache::lancer(contexte, move || {
+                lecture::lire(&client, a_lire, position, ponts_autorises)
+            }),
         ));
     }
 
@@ -237,14 +253,16 @@ impl ProfilEnTravers {
     fn sujet(&self, id: &str) -> Option<Sujet<'_>> {
         let calcule = self.calcule.as_ref().filter(|c| c.photo == id)?;
         let releve = self.releve(id)?;
+        let coupe0 = calcule.coupes.iter().find(|c| c.le_long == 0.0);
         Some(Sujet {
             profil: &calcule.profil,
             coupes: &calcule.coupes,
             etendue: &calcule.etendue,
             origine: releve.lecture.origine,
-            hauteur_camera: self.hauteur_camera,
+            hauteur_camera: hauteur_sur_le_tablier(self.hauteur_camera, coupe0),
             carrefour: releve.route.carrefour_proche(),
             abords_de_pont: releve.route.abords_de_pont,
+            sur_un_pont: releve.sur_un_pont,
             preferences: &calcule.preferences,
             recalage: &calcule.recalage,
         })
@@ -286,6 +304,21 @@ impl ProfilEnTravers {
     }
 }
 
+/// Hauteur de la caméra au-dessus de la plateforme dessinée. Sur un tablier, elle est mesurée au-dessus du sol lu,
+/// qui est le fond franchi : remontée à l'altitude du tablier, sans jamais passer sous un demi-mètre.
+fn hauteur_sur_le_tablier(hauteur: f64, coupe: Option<&Coupe>) -> f64 {
+    let Some(coupe) = coupe else {
+        return hauteur;
+    };
+    let Some(tablier) = coupe.tablier else {
+        return hauteur;
+    };
+    let Some(fond) = coupe.altitude(0.0) else {
+        return hauteur;
+    };
+    (hauteur - (tablier - fond)).max(0.5)
+}
+
 /// Profil d'un relevé ; `None` sans terrain sous la photo. L'étendue vient du profil automatique avec tous ses travers.
 pub fn calculer_le_releve(
     releve: &Releve,
@@ -303,6 +336,8 @@ pub fn calculer_le_releve(
         &complet.reglages(),
         &releve.route,
         &releve.eau,
+        releve.sur_un_pont,
+        releve.tablier_rtk,
     )?;
     let etendue = Etendue::new(&Coupe::toutes(&automatique), zone)?;
     let profil = calculer(
@@ -311,6 +346,8 @@ pub fn calculer_le_releve(
         &recalage.reglages(preferences),
         &releve.route,
         &releve.eau,
+        releve.sur_un_pont,
+        releve.tablier_rtk,
     )?;
     let coupes = Coupe::toutes(&profil);
     let trace = Trace::new(releve, &profil, &coupes, &etendue, preferences);
@@ -350,6 +387,7 @@ impl ProfilEnTravers {
 mod tests {
     use super::*;
     use crate::profil::essais::releve_en_remblai;
+    use coeur::profil::ParCote;
 
     fn avec_releve() -> ProfilEnTravers {
         let mut profil = ProfilEnTravers::new(Preferences::default());
@@ -399,5 +437,25 @@ mod tests {
         assert!(matches!(etat.etape("b"), Etape::Lecture));
         etat.reessayer();
         assert!(matches!(etat.etape("a"), Etape::Lecture));
+    }
+
+    /// Sur un tablier, la caméra est remontée de l'écart entre le tablier et le fond lu ; bornée à un demi-mètre.
+    #[test]
+    fn la_camera_est_remontee_au_dessus_du_tablier() {
+        let coupe = Coupe {
+            le_long: 0.0,
+            points: vec![(-30.0, 240.0), (0.0, 240.0), (30.0, 240.0)],
+            bords: ParCote::default(),
+            separateur: None,
+            tablier: Some(250.0),
+        };
+        assert_eq!(hauteur_sur_le_tablier(1.9, Some(&coupe)), 0.5);
+        // Sans tablier, ni sans fond lu, la hauteur mesurée reste la sienne
+        assert_eq!(hauteur_sur_le_tablier(1.9, None), 1.9);
+        let au_sol = Coupe {
+            tablier: None,
+            ..coupe
+        };
+        assert_eq!(hauteur_sur_le_tablier(1.9, Some(&au_sol)), 1.9);
     }
 }

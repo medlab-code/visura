@@ -80,6 +80,12 @@ impl Palette {
                 Color32::from_rgb(0x7c, 0xc4, 0xf5),
                 Color32::from_rgb(0x1a, 0x73, 0xe8),
             ),
+            // Fond brut sous un tablier (`--fond-pont.sec` et `.eau` du site : brun et bleu translucides)
+            Encre::FondPont => selon(
+                Color32::from_rgba_unmultiplied(0xa1, 0x88, 0x7f, 46),
+                Color32::from_rgba_unmultiplied(0xa1, 0x88, 0x7f, 64),
+            ),
+            Encre::FondPontEau => Color32::from_rgba_unmultiplied(0x4a, 0x90, 0xd9, 71),
         }
     }
 }

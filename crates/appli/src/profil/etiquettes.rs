@@ -161,6 +161,9 @@ pub struct Etiquette {
     /// Distance minimale au-dessus de ce qu'elle nomme (points d'écran), pour chercher l'espace vide ;
     /// 0 : au plus près.
     pub hauteur: f32,
+    /// Jamais au-dessus de cette hauteur (points d'écran) : le dessous du tablier d'un pont, pour
+    /// laisser les étiquettes posées sur le fond s'écarter sur les côtés.
+    pub plafond: Option<f32>,
     /// La plus petite est placée la première.
     pub priorite: u8,
     /// Couleur du trait qui la relie à ce qu'elle nomme.
@@ -274,7 +277,11 @@ impl Recherche<'_> {
             && boite.haut >= cadre.haut
             && boite.bas <= cadre.bas;
         let trop_bas = self.etiquette.au_dessus && boite.haut > self.etiquette.ancre.1 + 4.0;
-        (tient && !trop_bas).then_some(Place {
+        let au_dessus_du_plafond = self
+            .etiquette
+            .plafond
+            .is_some_and(|plafond| boite.haut < plafond);
+        (tient && !trop_bas && !au_dessus_du_plafond).then_some(Place {
             point: (x + decalage, y),
             align,
             boite,
@@ -492,6 +499,7 @@ mod tests {
             placement,
             au_dessus: false,
             hauteur: 0.0,
+            plafond: None,
             priorite: 1,
             liaison: Encre::Chute,
         }
@@ -536,6 +544,29 @@ mod tests {
         // Avec : au moins 70 points au-dessus, connecteur long dans l'espace vide.
         assert!(boite(&posees[1]).bas <= ancre.1 - 70.0);
         assert!(!posees[1].liaison.is_empty());
+    }
+
+    #[test]
+    fn une_place_au_dessus_du_plafond_est_refusee() {
+        let os = obstacles(&[]);
+        let mut sous_le_tablier = etiquette((300.0, 200.0), Placement::Rangee);
+        sous_le_tablier.plafond = Some(140.0);
+        let recherche = Recherche {
+            etiquette: &sous_le_tablier,
+            largeur: 70.0,
+            obstacles: &os,
+            ancres: &[],
+        };
+        let sous = recherche
+            .dans_le_cadre((300.0, 160.0), Align::Milieu)
+            .expect("sous le plafond");
+        assert!(sous.boite.haut >= 140.0);
+        assert!(
+            recherche
+                .dans_le_cadre((300.0, 130.0), Align::Milieu)
+                .is_none(),
+            "au-dessus du plafond"
+        );
     }
 
     #[test]

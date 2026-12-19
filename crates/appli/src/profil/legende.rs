@@ -4,8 +4,8 @@
 //! Résultats et lecture du graphique, en clair.
 
 use coeur::profil::{
-    CASSURE_MIN_LONG, CASSURE_MIN_PCT, Cote, Devers, EnLong, NaturePente, Origine, OrigineBord,
-    OrigineSeparateur, Talus,
+    CASSURE_MIN_LONG, CASSURE_MIN_PCT, Cote, Devers, EnLong, Fond, GenreOuvrage, NaturePente,
+    Origine, OrigineBord, OrigineSeparateur, SourceTablier, Talus,
 };
 use interface::theme::nombre;
 
@@ -61,6 +61,15 @@ pub fn resultats(sujet: &Sujet) -> Vec<Ligne> {
             ..Ligne::new(
                 "Abords d'un pont",
                 "le terrain de l'IGN peut être celui du fond franchi".to_owned(),
+            )
+        });
+    }
+    if sujet.sur_un_pont {
+        lignes.push(Ligne {
+            vigilance: true,
+            ..Ligne::new(
+                "Sur le tablier",
+                "plateforme posée à l'altitude du tablier, chutes et dévers non mesurés".to_owned(),
             )
         });
     }
@@ -318,9 +327,65 @@ fn lecture_en_long(sujet: &Sujet, long: &EnLong) -> String {
             nombre(reach, 0)
         ));
     }
+    let ouvrages = &long.ouvrages;
+    if sujet.montre(Element::Ouvrages) {
+        // Pont à tablier : d'où vient l'altitude posée, et ce que montre le remplissage dessous
+        let tabliers: Vec<_> = ouvrages
+            .iter()
+            .filter(|o| o.genre == GenreOuvrage::Pont && !o.relief.is_empty())
+            .collect();
+        if !tabliers.is_empty() {
+            let mut phrase = "pont : tablier en trait plein".to_owned();
+            if sujet.montre(Element::Fond) {
+                let mut fonds: Vec<&str> = tabliers
+                    .iter()
+                    .map(|o| match o.fond {
+                        Some(Fond::Eau) => "surface de l'eau (LiDAR)",
+                        _ => "terrain naturel (LiDAR)",
+                    })
+                    .collect();
+                fonds.sort();
+                fonds.dedup();
+                phrase = format!(
+                    "pont : tablier en trait plein, {} en remplissage plus clair",
+                    fonds.join(" ou ")
+                );
+            }
+            let mut sources: Vec<&str> = tabliers
+                .iter()
+                .filter_map(|o| match o.tablier.as_ref().map(|t| t.source) {
+                    Some(SourceTablier::Rtk) => Some("altitude RTK de la photo"),
+                    Some(SourceTablier::Droite) => Some("droite entre les culées"),
+                    Some(SourceTablier::Pente) => Some("pente de l'approche prolongée"),
+                    None => None,
+                })
+                .collect();
+            sources.sort();
+            sources.dedup();
+            if !sources.is_empty() {
+                phrase.push_str(&format!(" (tablier : {})", sources.join(", ")));
+            }
+            texte.push_str(&format!(" {phrase}."));
+        }
+        if ouvrages.iter().any(|o| o.genre == GenreOuvrage::Creux) {
+            texte.push_str(
+                " creux comblé : creux du terrain sous la route, sans doute un pont absent de la BD TOPO.",
+            );
+        }
+        if ouvrages.iter().any(|o| o.genre == GenreOuvrage::Tunnel) {
+            texte.push_str(" tunnel : route tracée de bout en bout (tirets).");
+        }
+    }
     let mut marques: Vec<&str> = Vec::new();
     if sujet.montre(Element::Carrefours) {
         marques.extend(["carrefours", "fins de route"]);
+    }
+    if sujet.montre(Element::Ouvrages)
+        && ouvrages
+            .iter()
+            .any(|o| (-50.0..=50.0).contains(&o.de) || (-50.0..=50.0).contains(&o.a))
+    {
+        marques.push("ponts");
     }
     if !marques.is_empty() {
         texte.push_str(&format!(" Repères pointillés : {}.", marques.join(", ")));

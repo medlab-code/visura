@@ -5,6 +5,7 @@
 //! de la réglette. Tout le reste se calcule ensuite sans requête.
 
 use coeur::dessus::cadre::axe_de_la_route;
+use coeur::geoide::altitude_ngf;
 use coeur::precision::Resultat;
 use coeur::profil::{Lecture, Lue, Origine, Route, SansRoute, Terrain, Troncon};
 use coeur::repere::{vers_geographique, vers_local};
@@ -22,6 +23,9 @@ const RAYON_TRONCONS: f64 = 120.0;
 /// Rayon où l'eau est lue (m) : au-delà de la portée du travers, un plan d'eau pouvant le recouvrir sans que son bord
 /// en soit proche.
 const RAYON_EAU: f64 = 300.0;
+/// Rayon où les toponymes « Pont » de la BD TOPO sont lus (m) : de quoi couvrir un grand pont, le toponyme étant posé
+/// au milieu de celui-ci.
+const RAYON_PONTS: f64 = 300.0;
 
 /// Ce qui a été lu pour une photo.
 pub struct Releve {
@@ -32,6 +36,11 @@ pub struct Releve {
     pub terrain: Terrain,
     /// Eau de la BD TOPO autour de la photo, en mètres locaux ; vide sans réponse du service.
     pub eau: Lue,
+    /// La photo est posée sur un tablier : la route la suit, le terrain reste celui du fond franchi.
+    pub sur_un_pont: bool,
+    /// Altitude NGF du sol sous la caméra, quand la photo est posée sur un tablier et que sa position est vérifiée
+    /// précise avec l'écart RTK − sol de la séquence : l'altitude mesurée du tablier. `None` sinon.
+    pub tablier_rtk: Option<f64>,
 }
 
 /// Pourquoi il n'y a pas de profil.
@@ -63,21 +72,36 @@ impl From<SansRoute> for Echec {
         Self::definitif(match raison {
             SansRoute::TropLoin => "Pas de route de la BD TOPO à moins de 15 m de la photo",
             SansRoute::SurUnPont => {
-                "Photo sur un pont : le terrain de l'IGN est celui du fond franchi, pas celui de la route"
+                "Photo sur un pont : le terrain de l'IGN est celui du fond franchi, pas celui de la route. \
+                 Pour le profil quand même, cochez « Autoriser le profil sur les ponts » dans les options"
             }
         })
     }
 }
 
 /// Lit la route puis le terrain. `position` : vérification déjà faite de la position de la photo, sinon elle est faite ici.
-pub fn lire(client: &ClientWeb, photo: Photo, position: Option<Resultat>) -> Result<Releve, Echec> {
+pub fn lire(
+    client: &ClientWeb,
+    photo: Photo,
+    position: Option<Resultat>,
+    ponts_autorises: bool,
+) -> Result<Releve, Echec> {
     let troncons =
         troncons_autour(client, photo.position, RAYON_TRONCONS).map_err(Echec::du_reseau)?;
     let troncons: Vec<Troncon> = troncons
         .into_iter()
         .map(|t| troncon_local(t, photo.position))
         .collect();
-    let route = Route::de_la_photo(&troncons, sens_de_la_photo(&photo))?;
+    let sens = sens_de_la_photo(&photo);
+    // Noms des ponts de la BD TOPO (toponymes « Pont ») : le service peut manquer sans faire échouer la lecture.
+    let noms_de_ponts: Vec<(coeur::repere::PointLocal, String)> =
+        services::voirie::noms_de_ponts(client, photo.position, RAYON_PONTS)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (vers_local(p.position, photo.position), p.nom))
+            .collect();
+    let (route, sur_un_pont) =
+        Route::de_la_photo_avec(&troncons, sens, ponts_autorises, &noms_de_ponts)?;
     let position = position.unwrap_or_else(|| verifier_position(client, &photo));
     let origine = if position.precise() {
         Origine::Camera
@@ -87,6 +111,7 @@ pub fn lire(client: &ClientWeb, photo: Photo, position: Option<Resultat>) -> Res
     let lecture = Lecture::preparer(&route, origine);
     let terrain = lire_le_terrain(client, &lecture, photo.position)?;
     let eau = lire_l_eau(client, photo.position);
+    let tablier_rtk = altitude_sous_la_camera(&photo, sur_un_pont, &position);
     Ok(Releve {
         photo,
         position,
@@ -94,7 +119,23 @@ pub fn lire(client: &ClientWeb, photo: Photo, position: Option<Resultat>) -> Res
         lecture,
         terrain,
         eau,
+        sur_un_pont,
+        tablier_rtk,
     })
+}
+
+/// Altitude NGF du sol sous la caméra, quand la photo est posée sur un tablier et que sa position est vérifiée
+/// précise avec l'écart RTK − sol de la séquence : l'altitude mesurée du tablier (source « rtk » du site).
+fn altitude_sous_la_camera(photo: &Photo, sur_un_pont: bool, position: &Resultat) -> Option<f64> {
+    if !sur_un_pont || !position.precise() {
+        return None;
+    }
+    let altitude = altitude_ngf(
+        photo.position.lon,
+        photo.position.lat,
+        photo.altitude_ellipsoidale?,
+    )?;
+    Some(altitude - position.hauteur_camera?)
 }
 
 /// Direction du déplacement d'après les photos voisines, sinon cap de la photo (degrés).
@@ -192,9 +233,137 @@ mod tests {
         let (client, _) = ClientWeb::avec_cache_defaut(application);
         let photo = photo_par_id(&client, "7af95369-e007-4f15-b189-a908a82a78c7")
             .expect("fiche de la photo");
-        let releve = lire(&client, photo, None).unwrap_or_else(|echec| panic!("{}", echec.raison));
+        let releve =
+            lire(&client, photo, None, false).unwrap_or_else(|echec| panic!("{}", echec.raison));
         assert_eq!(releve.route.nom.as_deref(), Some("D70"));
         assert_eq!(releve.terrain.lidar_hd.len(), releve.lecture.points().len());
         assert!(releve.terrain.lidar_hd.iter().all(Option::is_some));
+    }
+
+    /// Un ouvrage réel : la route doit y poser un tablier (droite des culées ou pente de l'approche), garder le
+    /// fond franchi à part et dire s'il y a de l'eau dessous. Deux ponts : un court et un plus long.
+    #[test]
+    #[ignore = "réseau : Panoramax, BD TOPO et altimétrie de la Géoplateforme"]
+    fn le_pont_reel_donne_un_tablier_et_son_fond() {
+        use crate::profil::etat::calculer_le_releve;
+        use crate::profil::preferences::Preferences;
+        use crate::profil::recalage::Recalage;
+
+        let application = Application {
+            dossier_cache: "visura",
+            agent: "Visura/essais",
+        };
+        let (client, _) = ClientWeb::avec_cache_defaut(application);
+        for id in [
+            "e549b0f5-c0f6-4a0b-9839-0139ff84eb0f",
+            "5017dfed-3442-4b65-96c1-0ab1b7c1b9f9",
+        ] {
+            let photo = photo_par_id(&client, id).expect("fiche de la photo");
+            // Sans l'option, la lecture est refusée : la photo est posée sur un tablier.
+            let Err(echec) = lire(&client, photo.clone(), None, false) else {
+                panic!("photo sur un pont : lecture refusée sans l'option");
+            };
+            eprintln!("refus sans l'option : {}", echec.raison);
+            let releve =
+                lire(&client, photo, None, true).unwrap_or_else(|echec| panic!("{}", echec.raison));
+            assert!(releve.sur_un_pont, "la photo est posée sur le tablier");
+            eprintln!(
+                "route {:?}, abords_de_pont : {}",
+                releve.route.nom, releve.route.abords_de_pont
+            );
+            let preferences = Preferences::default();
+            let calcule = calculer_le_releve(&releve, &preferences, &Recalage::default())
+                .expect("profil complet");
+            let long = calcule.profil.en_long.as_ref().expect("profil en long");
+            eprintln!(
+                "pente {:.1} %, la plus forte {:?}, {} points",
+                long.pente,
+                long.la_plus_forte,
+                long.points.len()
+            );
+            for o in &long.ouvrages {
+                eprintln!(
+                    "ouvrage {:?} de {} à {} m, nom {:?}, tablier {:?}, fond {:?}, {} points de relief",
+                    o.genre,
+                    o.de,
+                    o.a,
+                    o.nom,
+                    o.tablier,
+                    o.fond,
+                    o.relief.len()
+                );
+            }
+            assert!(long.ouvrages.iter().any(|o| o.tablier.is_some()));
+        }
+    }
+
+    /// Un pont réel de plus : quel tablier lui est posé (source et ancres), et quel relief l'entoure.
+    #[test]
+    #[ignore = "réseau : Panoramax, BD TOPO et altimétrie de la Géoplateforme"]
+    fn le_pont_reel_du_diagnostic_rend_son_tablier() {
+        use crate::profil::etat::calculer_le_releve;
+        use crate::profil::preferences::Preferences;
+        use crate::profil::recalage::Recalage;
+
+        let application = Application {
+            dossier_cache: "visura",
+            agent: "Visura/essais",
+        };
+        let (client, _) = ClientWeb::avec_cache_defaut(application);
+        let id = "8b2c8422-3467-4b43-bce8-067916b9487c";
+        let photo = photo_par_id(&client, id).expect("fiche de la photo");
+        let releve =
+            lire(&client, photo, None, true).unwrap_or_else(|echec| panic!("{}", echec.raison));
+        eprintln!(
+            "route {:?}, sur_un_pont : {}",
+            releve.route.nom, releve.sur_un_pont
+        );
+        let preferences = Preferences::default();
+        let calcule = calculer_le_releve(&releve, &preferences, &Recalage::default())
+            .expect("profil complet");
+        let long = calcule.profil.en_long.as_ref().expect("profil en long");
+        eprintln!("pente {:.1} %", long.pente);
+        for o in &long.ouvrages {
+            eprintln!(
+                "ouvrage {:?} de {} à {} m, tablier {:?}, fond {:?}, {} points de relief",
+                o.genre,
+                o.de,
+                o.a,
+                o.tablier,
+                o.fond,
+                o.relief.len()
+            );
+            let relief = o.relief.iter().map(|&(_, z)| z).collect::<Vec<_>>();
+            if let (Some(bas), Some(haut)) = (
+                relief.iter().cloned().reduce(f64::min),
+                relief.iter().cloned().reduce(f64::max),
+            ) {
+                eprintln!("  relief de {bas:.2} à {haut:.2} m");
+            }
+        }
+        let fenetre = long.points.to_vec();
+        eprintln!(
+            "points : {} de {:?} à {:?}",
+            fenetre.len(),
+            fenetre.first(),
+            fenetre.last()
+        );
+        // Terrain brut le long de la route (lectures LiDAR, distance −50 + 2k m) autour des deux culées
+        let brut: Vec<(f64, Option<f64>)> = releve
+            .terrain
+            .lidar_hd
+            .iter()
+            .enumerate()
+            .map(|(k, z)| (-50.0 + 2.0 * k as f64, *z))
+            .collect();
+        for côté in [12.0, -40.0] {
+            eprintln!("terrain brut de {} à {} m :", côté, côté + 28.0);
+            for &(d, z) in brut.iter().skip(((côté + 50.0) / 2.0) as usize).take(15) {
+                eprintln!(
+                    "  d = {d:.0} m, z = {:?}",
+                    z.map(|z| (z * 100.0).round() / 100.0)
+                );
+            }
+        }
     }
 }

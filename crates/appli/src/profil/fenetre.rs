@@ -128,13 +128,14 @@ fn options(ui: &mut Ui, profil: &mut ProfilEnTravers, photo: Option<&PhotoDuProf
         Some(Etape::Pret(sujet)) => Element::TOUS.map(|element| sujet.contient(element)),
         _ => [false; Element::TOUS.len()],
     };
-    let preferences = &mut profil.preferences;
     let au_clic_dehors = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
     MenuButton::from_button(Button::new("Options"))
         .config(au_clic_dehors)
         .ui(ui, |ui| {
             theme::note(ui, "Coupes voisines, devant et derrière");
-            for (distance, retenue) in COUPES_VOISINES.iter().zip(&mut preferences.coupes_voisines)
+            for (distance, retenue) in COUPES_VOISINES
+                .iter()
+                .zip(&mut profil.preferences.coupes_voisines)
             {
                 ui.checkbox(retenue, format!("À {distance:.0} m"))
                     .on_hover_text(
@@ -144,7 +145,7 @@ fn options(ui: &mut Ui, profil: &mut ProfilEnTravers, photo: Option<&PhotoDuProf
             ui.separator();
             theme::note(ui, "Éléments du graphique");
             for (element, present) in Element::TOUS.into_iter().zip(presents) {
-                let mut montre = preferences.montre(element);
+                let mut montre = profil.preferences.montre(element);
                 let case = ui.add_enabled(
                     present,
                     eframe::egui::Checkbox::new(&mut montre, element.libelle()),
@@ -153,8 +154,21 @@ fn options(ui: &mut Ui, profil: &mut ProfilEnTravers, photo: Option<&PhotoDuProf
                     .on_disabled_hover_text("Ce profil n'en contient pas")
                     .changed()
                 {
-                    preferences.montrer(element, montre);
+                    profil.preferences.montrer(element, montre);
                 }
+            }
+            ui.separator();
+            theme::note(ui, "Photo posée sur un pont");
+            let mut ponts = profil.preferences.ponts_autorises;
+            if ui
+                .checkbox(&mut ponts, "Autoriser le profil sur les ponts")
+                .on_hover_text(
+                    "La route suit le tablier : le terrain du fond franchi reste dessous, \
+                     bords à la largeur type, chutes et dévers non mesurés",
+                )
+                .changed()
+            {
+                profil.poser_ponts_autorises(ponts);
             }
         });
 }

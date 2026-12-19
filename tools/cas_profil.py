@@ -57,6 +57,10 @@ class ChutesObservees(Chutes):
         self.lus, autres = super()._edge_reads(*args)
         return self.lus, autres
 
+    def _long_profile(self, pts, ends, along_of, followed, extra=None, rtk=None):
+        self.en_plus = dict(extra or {})  # lectures des culées des ponts, hors de la fenêtre
+        return super()._long_profile(pts, ends, along_of, followed, extra, rtk)
+
     def _edge_falls(self, *args):
         self.chutes = super()._edge_falls(*args)
         return self.chutes
@@ -132,7 +136,8 @@ def calculer(troncons, lon, lat, cap, camera, zone, coupes, terrain, bords=None,
             "cap": cap, "origine": "camera" if camera else "axe", "zone": zone, "coupes": sorted(sens * c for c in coupes),
             "bords": bords or {}, "talus": talus or {},
             "altitudes": [{"le_long": a, "cote": c, "z": z} for (a, c), z in altitudes.items()],
-            "altitudes_long": [{"d": d, "z": z} for d, z in zip(calcul.distances_long, longues)]},
+            "altitudes_long": [{"d": d, "z": z} for d, z in zip(calcul.distances_long, longues)],
+            "lectures_en_plus": [{"d": d, "z": z} for d, z in sorted(getattr(calcul, "en_plus", {}).items())]},
         "sortie": {"travers": travers, "cotes": cotes, "bords_lus": all(map(sur_un_point, par_travers.values())),
                    "devers": profil["plateforme"], "carrefour": profil["carrefour"] and {
                        "distance": profil["carrefour"]["d"], "voies": profil["carrefour"]["avec"]},

@@ -49,7 +49,7 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | Clé de lecture | un échantillon et un mot par élément dessiné | P2 |
 | Légende en clair | résultats par côté et lecture de chaque élément, repliable | P2 |
 | Eau BD TOPO | cours d'eau (triangle bleu nommé), surfaces traversées (bande bleue nommée, toponyme de la surface ou du cours d'eau qui la traverse) | P4 |
-| Tablier | plateforme plate à l'altitude RTK, bloc de béton, garde-corps, vide plus clair | P5 |
+| Tablier | plateforme plate posée à l'altitude du tablier (RTK, culées ou pente), au-dessus du fond franchi dessiné dessous | P5 ; bloc de béton et garde-corps plus tard |
 | Herbe | hachures vertes sur le terrain | P7 |
 | Végétation | ligne verte de hauteur maximale | P7 |
 | Canopée | « canopée +18 m » si elle sort du cadre | P7 |
@@ -206,7 +206,7 @@ au site, pas l'exactitude.
 | P2, fait | Graphique en travers, fenêtre, options, tracé sur la carte, survol | ouvrir un profil, changer distance et coupes |
 | P3, fait | Curseurs des bords et accotements, poignées du talus, annuler | régler les bords sur la vue du dessus |
 | P4, fait | Profil en long, pente, cassure, carrefours ; eau sur le travers et sur le long | une route en pente, un carrefour, un cours d'eau sous un pont |
-| P5 | Ponts, creux, tunnels, photo sur un tablier | un pont relevé en RTK |
+| P5, fait | Ponts, creux comblés et tunnels du profil en long ; photo sur un tablier (option, avertissement, bords et mesures) | un pont réel, court et long |
 | P6 | Export PNG puis PDF | enregistrer un profil |
 | P7 | Analyse fine du nuage LiDAR HD | herbe, lignes blanches, végétation |
 
@@ -218,7 +218,8 @@ au lieu de 2,66 m à 6,00 m, le versant descendant encore. Durée du calcul comp
 image.
 
 La lecture est prête dans `services` (`voirie::troncons_autour`, `altimetrie::altitudes_du_modele`) ; son appel en tâche de
-fond vient avec le bouton, en P2. Le profil sur un pont est refusé jusqu'à P5 ; ses abords sont signalés.
+fond vient avec le bouton, en P2. Hors option, une photo posée sur un pont est refusée avec la raison en clair ; ses
+abords sont signalés.
 
 **Choix faits en P2**, à revoir à l'essai :
 
@@ -227,6 +228,30 @@ fond vient avec le bouton, en P2. Le profil sur un pont est refusé jusqu'à P5 
 - « dévers » est réservé à la route ; le talus s'appelle « talus » ou « paroi » sur le graphique ;
 - fenêtre ouverte, le profil suit la photo affichée depuis 0,8 s ; rien n'est lu pendant la lecture d'une séquence, et les
   dix dernières photos lues restent en mémoire.
+
+**Choix faits en P5**, à revoir à l'essai :
+
+- le fond sous un tablier est déduit de l'eau déjà lue autour de la photo (`Lue`), sans seconde requête BD TOPO (le site
+  relit la BD TOPO sous chaque pont) ;
+- le tablier vient, par ordre de préférence : de l'altitude RTK du sol sous la caméra (« altitude RTK de la photo » :
+  la photo posée dessus, séquence vérifiée précise, raccordée aux culées lues — le site en exigeait deux, non vérifiées),
+  des deux culées (« droite entre les culées ») ou d'une seule (« pente de l'approche prolongée ») ;
+- un pont dont aucune culée n'est lisible reste un pont (il recouvre le creux comblé du terrain), sans tablier posé ;
+- un tunnel dont une seule tête est dans la fenêtre est coupé : pas de terrain dessus ;
+- sous un tablier (option « Autoriser le profil sur les ponts »), la route suit le pont et le terrain lu reste celui du
+  fond franchi. Écart voulu avec le site (bugué sur cette fonction) : quand le MNT lit le fond, c'est le profil en long
+  qui pose la plateforme des travers couverts à l'altitude du tablier — posée en l'air au-dessus du cours d'eau ou de la
+  voie enjambée, qui reste dessiné dessous avec son remplissage ; bords et séparateurs restent à la largeur type (sauf
+  réglés à la main), chutes, talus, arrêts et dévers ne sont pas mesurés (ils décriraient le fond, pas la route portée),
+  et la caméra est remontée au-dessus du tablier. Quand le MNT lit le tablier lui-même (pas de creux dessous), le pont
+  ne change rien : travers mesurés normalement sur le relief ;
+- les culées d'un pont plus long que la fenêtre sont lues en plus, hors fenêtre (`lectures_en_plus`, porté du site) ;
+  une coquille les perdait au montage des lectures : le pont du D968 n'avait ainsi aucun tablier posé ;
+- le nom du pont (toponyme de nature « Pont » de la BD TOPO, posé au milieu du pont) remplace le mot « pont » au
+  profil en long et se pose au-dessus du tablier au travers ; sans toponyme, le mot générique reste. La couche
+  `toponymie` du WFS n'a pas tous les ponts (le pont de la Saône du D968 n'y est pas) ;
+- au travers, les étiquettes posées sur le fond franchi (l'eau traversée, le cours d'eau) ne montent pas au-dessus du
+  tablier : elles s'écartent sur les côtés où le terrain laisse la place ;
 
 La hauteur de chute des ponts (fiche du pont, `py/web_ponts.py`) vient après P7, avec sa propre étude.
 

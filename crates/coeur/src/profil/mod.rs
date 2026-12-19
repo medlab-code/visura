@@ -13,6 +13,7 @@ mod bord;
 mod chute;
 mod eau;
 mod long;
+mod ouvrages;
 mod plateforme;
 mod route;
 mod travers;
@@ -24,6 +25,7 @@ pub use bord::{Bord, OrigineBord, OrigineSeparateur, Separateur};
 pub use chute::{Chute, NaturePente, Pente, PointDeTalus, Talus, TalusManuel};
 pub use eau::{CoursEau, Eau, Franchissement, LigneEau, Lue, SurfaceEau, TraverseeEau};
 pub use long::{CASSURE_MIN_LONG, CASSURE_MIN_PCT, EnLong, GenreRepere, Repere, Suivi};
+pub use ouvrages::{Fond, Genre as GenreOuvrage, Ouvrage, Source as SourceTablier, Tablier};
 pub use plateforme::Devers;
 pub use route::{Carrefour, Route, SansRoute, Troncon};
 pub use travers::{COUPES, DemiTravers, Lecture, Origine, PAS, Terrain, ZONE_MAX};
@@ -130,6 +132,8 @@ pub struct DemiProfil {
     pub separateur: Option<Separateur>,
     /// Distance à l'origine où le terrain est remonté au-dessus du bord (m) : la chute n'est pas cherchée au-delà.
     pub arret: Option<f64>,
+    /// Altitude de la plateforme posée sur le tablier d'un pont (m) ; `None` si le travers est mesuré sur le terrain.
+    pub tablier: Option<f64>,
 }
 
 /// Résultats d'un côté de la route, sur l'ensemble des travers.
@@ -181,44 +185,82 @@ fn demi(travers: &[DemiProfil], le_long: f64, cote: Cote) -> Option<&DemiProfil>
 }
 
 /// Profil d'après le terrain lu ; `None` sans aucune altitude. La route sert aux repères du profil en long, l'eau lue
-/// qualifie le travers.
+/// qualifie le travers. Sous un tablier (`sur_un_pont` et pont de la BD TOPO dont le MNT lit le fond franchi), la
+/// plateforme des travers couverts se pose à l'altitude du tablier déduite de l'en long : bords à la largeur type
+/// (sauf réglés à la main), chutes et dévers non mesurés. Les travers hors du pont, ou quand le MNT lit le tablier
+/// lui-même, restent mesurés sur le relief. `tablier_rtk` : altitude du sol sous la caméra (séquence vérifiée
+/// précise) quand la photo est posée dessus : il mesure l'altitude du tablier au lieu de la déduire des culées.
 pub fn calculer(
     lecture: &Lecture,
     terrain: &Terrain,
     reglages: &Reglages,
     route: &Route,
     eau_lue: &Lue,
+    sur_un_pont: bool,
+    tablier_rtk: Option<f64>,
 ) -> Option<Profil> {
     let retient = |t: &DemiTravers| reglages.retient(t);
     let (source, altitudes) = terrain.choisir(lecture, reglages.zone, retient)?;
-    let lus: Vec<_> = lecture
-        .par_travers(altitudes)
-        .filter(|(t, _)| retient(t))
-        .collect();
-    let mut travers: Vec<DemiProfil> = Vec::with_capacity(lus.len());
-    for (&(t, z), bord) in lus.iter().zip(lire_bords(&lus)) {
-        travers.extend(bord.map(|lu| demi_profil(t, z, lu, *reglages.bords.du(t.cote))));
-    }
-    let au_dela = lire_au_dela(&lus, &mut travers, reglages.zone);
-    let cotes = ParCote::de(|cote| {
-        let du_cote = au_dela.du(cote);
-        let (chute, talus) = chute::retenir(du_cote, *reglages.talus.du(cote));
-        ResultatCote {
-            chute,
-            talus,
-            arret: arret_median(du_cote),
-        }
-    });
-    let largeur = largeur(&travers);
-    let devers = (source == SourceSol::LidarHd).then(|| {
-        let nombre = lus.iter().filter(|(t, _)| t.cote == Cote::Droit).count();
-        plateforme::devers(&plateformes(&travers), nombre)
-    });
+    // L'en long d'abord : c'est lui qui pose les tabliers sur lesquels la plateforme des travers se pose.
     let en_long = long::calculer(
         route,
         &lecture.altitudes_en_long(altitudes).collect::<Vec<_>>(),
         route.nom.as_deref(),
+        eau_lue,
+        tablier_rtk,
     );
+    // Plateforme d'un travers posée sur un tablier : travers couvert par un pont dont le MNT lit le fond franchi.
+    let tablier_de = |le_long: f64| -> Option<f64> {
+        if !sur_un_pont {
+            return None;
+        }
+        let ouvrage = en_long.as_ref()?.ouvrages.iter().find(|o| {
+            o.genre == GenreOuvrage::Pont && o.de <= le_long && le_long <= o.a && o.fond_lu()
+        })?;
+        Some(ouvrage.tablier.as_ref()?.niveau(le_long))
+    };
+    let lus: Vec<_> = lecture
+        .par_travers(altitudes)
+        .filter(|(t, _)| retient(t))
+        .collect();
+    let en_l_air: Vec<bool> = lus
+        .iter()
+        .map(|(t, _)| tablier_de(t.le_long).is_some())
+        .collect();
+    let mut travers: Vec<DemiProfil> = Vec::with_capacity(lus.len());
+    for (&(t, z), bord) in lus.iter().zip(lire_bords(&lus, &en_l_air)) {
+        travers.extend(
+            bord.map(|lu| demi_profil(t, z, lu, *reglages.bords.du(t.cote), tablier_de(t.le_long))),
+        );
+    }
+    let au_dela = lire_au_dela(&lus, &mut travers, reglages.zone, &|l| {
+        tablier_de(l).is_some()
+    });
+    // Sous un tablier, la plateforme est posée au-dessus du fond : chutes, talus, arrêts et dévers n'ont pas de sens
+    // (ils décrivent le fond franchi, pas la route portée par le pont).
+    let photo_en_l_air = tablier_de(0.0).is_some();
+    let cotes = ParCote::de(|cote| {
+        let du_cote = au_dela.du(cote);
+        let (chute, talus) = if photo_en_l_air {
+            (None, None)
+        } else {
+            chute::retenir(du_cote, *reglages.talus.du(cote))
+        };
+        ResultatCote {
+            chute,
+            talus,
+            arret: if photo_en_l_air {
+                None
+            } else {
+                arret_median(du_cote)
+            },
+        }
+    });
+    let largeur = largeur(&travers);
+    let devers = (source == SourceSol::LidarHd && !photo_en_l_air).then(|| {
+        let nombre = lus.iter().filter(|(t, _)| t.cote == Cote::Droit).count();
+        plateforme::devers(&plateformes(&travers), nombre)
+    });
     let (_, droite) = route.repere(0.0);
     Some(Profil {
         source,
@@ -237,6 +279,7 @@ fn demi_profil(
     altitudes: &[Option<f64>],
     lu: BordLu,
     manuel: Option<f64>,
+    tablier: Option<f64>,
 ) -> DemiProfil {
     DemiProfil {
         le_long: travers.le_long,
@@ -252,20 +295,27 @@ fn demi_profil(
         }),
         separateur: lu.separateur,
         arret: None,
+        tablier,
     }
 }
 
 /// Terrain au-delà des bords, par côté, du travers le plus proche de la photo au plus éloigné. La distance examinée part du
 /// milieu de la chaussée, entre les deux bords du travers. Note sur chaque travers l'endroit où le terrain remonte.
+/// Les travers posés sur un tablier (`en_l_air`, par distance le_long) sont laissés de côté : le terrain sous eux est
+/// le fond franchi, pas la route.
 fn lire_au_dela(
     lus: &[(&DemiTravers, &[Option<f64>])],
     travers: &mut [DemiProfil],
     zone: f64,
+    en_l_air: &dyn Fn(f64) -> bool,
 ) -> ParCote<Vec<AuDelaDuBord>> {
     let mut sortie = ParCote::<Vec<AuDelaDuBord>>::default();
     let mut proches: Vec<_> = lus.iter().collect();
     proches.sort_by(|a, b| a.0.le_long.abs().total_cmp(&b.0.le_long.abs()));
     for (t, altitudes) in proches {
+        if en_l_air(t.le_long) {
+            continue;
+        }
         let bord_de = |cote| demi(travers, t.le_long, cote).map(|p| p.bord.distance);
         let Some(bord) = bord_de(t.cote) else {
             continue;
