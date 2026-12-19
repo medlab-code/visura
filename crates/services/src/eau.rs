@@ -41,6 +41,8 @@ pub struct TronconEau {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SurfaceEau {
     pub anneaux: Vec<Vec<LonLat>>,
+    /// Toponyme de la surface (« Canal de Bourgogne »), sinon rien.
+    pub nom: Option<String>,
     pub nature: String,
     /// Position par rapport au sol : négatif en souterrain.
     pub niveau: i32,
@@ -102,8 +104,10 @@ fn lire_surfaces(json: &str) -> Result<Vec<SurfaceEau>, String> {
         if anneaux.is_empty() {
             continue;
         }
+        let nom = texte_propriete(proprietes, "cpx_toponyme_de_cours_d_eau");
         surfaces.push(SurfaceEau {
             anneaux,
+            nom: (!nom.is_empty()).then(|| nom.clone()),
             nature: texte_propriete(proprietes, "nature"),
             niveau: niveau(&proprietes["position_par_rapport_au_sol"]),
             fictif: proprietes["fictif"].as_bool().unwrap_or(false),
@@ -168,6 +172,18 @@ mod tests {
             ))
             .unwrap()
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn lit_le_toponyme_d_une_surface() {
+        let json = collection(
+            r#""nature":"Canal","cpx_toponyme_de_cours_d_eau":"Canal de Bourgogne","position_par_rapport_au_sol":"0""#,
+            r#"{"type":"Polygon","coordinates":[[[5.0,47.0],[5.001,47.0],[5.001,47.001],[5.0,47.0]]]}"#,
+        );
+        assert_eq!(
+            lire_surfaces(&json).unwrap()[0].nom.as_deref(),
+            Some("Canal de Bourgogne")
         );
     }
 

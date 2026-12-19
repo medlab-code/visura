@@ -259,13 +259,14 @@ fn lecture_de_l_eau(sujet: &Sujet) -> String {
         })
         .collect();
     parties.extend(sujet.profil.eau.traverses.iter().map(|traversee| {
+        let nom = traversee
+            .nom
+            .clone()
+            .or_else(|| (!traversee.nature.is_empty()).then(|| traversee.nature.to_lowercase()))
+            .unwrap_or_else(|| "plan d'eau".to_owned());
         format!(
             "{} de {} à {} m {} (bande bleue sur le terrain, au niveau de l'eau)",
-            if traversee.nature.is_empty() {
-                "plan d'eau".to_owned()
-            } else {
-                traversee.nature.to_lowercase()
-            },
+            nom,
             nombre(traversee.de.min(traversee.a).abs(), 1),
             nombre(traversee.de.max(traversee.a).abs(), 1),
             if traversee.de + traversee.a < 0.0 {
@@ -323,6 +324,18 @@ fn lecture_en_long(sujet: &Sujet, long: &EnLong) -> String {
     }
     if !marques.is_empty() {
         texte.push_str(&format!(" Repères pointillés : {}.", marques.join(", ")));
+    }
+    if sujet.montre(Element::Eau)
+        && sujet
+            .profil
+            .eau
+            .franchissements
+            .iter()
+            .any(|f| (-50.0..=50.0).contains(&f.le_long))
+    {
+        texte.push_str(
+            " Triangle bleu : cours d'eau que la route franchit, nom écrit en bleu au-dessus.",
+        );
     }
     texte
 }

@@ -158,6 +158,9 @@ pub struct Etiquette {
     pub placement: Placement,
     /// Jamais sous ce qu'elle nomme.
     pub au_dessus: bool,
+    /// Distance minimale au-dessus de ce qu'elle nomme (points d'écran), pour chercher l'espace vide ;
+    /// 0 : au plus près.
+    pub hauteur: f32,
     /// La plus petite est placée la première.
     pub priorite: u8,
     /// Couleur du trait qui la relie à ce qu'elle nomme.
@@ -352,6 +355,11 @@ impl Recherche<'_> {
                     if place.boite.bas > ay - ECART_ANCRE && !dessous {
                         continue;
                     }
+                    // Une étiquette à hauteur minimale ne descend pas sous cette limite.
+                    if self.etiquette.hauteur > 0.0 && place.boite.bas > ay - self.etiquette.hauteur
+                    {
+                        continue;
+                    }
                     let cout = de_la_rangee + self.cout_en_rangee(&place, dessous);
                     if meilleure.is_none_or(|(deja, _)| cout < deja) {
                         meilleure = Some((cout, place));
@@ -483,6 +491,7 @@ mod tests {
             align: Align::Milieu,
             placement,
             au_dessus: false,
+            hauteur: 0.0,
             priorite: 1,
             liaison: Encre::Chute,
         }
@@ -511,6 +520,22 @@ mod tests {
                 assert!(!boite(posee).touche(&boite(autre)));
             }
         }
+    }
+
+    #[test]
+    fn une_etiquette_a_hauteur_minimale_est_posee_au_moins_cette_hauteur_au_dessus_de_son_point() {
+        let sol = [(0.0, 150.0), (300.0, 160.0), (600.0, 220.0)];
+        let ancre = (300.0, 160.0);
+        let mut avec = etiquette(ancre, Placement::Rangee);
+        avec.hauteur = 70.0;
+        let sans = etiquette(ancre, Placement::Rangee);
+        let posees = placer([sans, avec].into(), obstacles(&sol), |_| 70.0);
+        // Sans hauteur minimale : au plus près, dans les premières rangées.
+        assert!(boite(&posees[0]).bas < ancre.1);
+        assert!(ancre.1 - boite(&posees[0]).bas <= 70.0);
+        // Avec : au moins 70 points au-dessus, connecteur long dans l'espace vide.
+        assert!(boite(&posees[1]).bas <= ancre.1 - 70.0);
+        assert!(!posees[1].liaison.is_empty());
     }
 
     #[test]

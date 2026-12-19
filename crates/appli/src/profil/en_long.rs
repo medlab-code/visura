@@ -11,7 +11,7 @@ use coeur::profil::{EnLong, GenreRepere, Origine};
 use interface::theme::nombre;
 
 use super::preferences::Element;
-use super::scene::{Align, Encre, Forme, Ligne, Mesure, Point, Police, Sujet, Texte};
+use super::scene::{Align, Encre, Forme, Ligne, Mesure, Point, Police, Sujet, Texte, nom_du_cours};
 
 /// Hauteurs ×2 par rapport aux distances : tient des pentes jusqu'à 9 % sur 100 m dans 160 points.
 const EXAGERATION: f64 = 2.0;
@@ -78,12 +78,8 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
         .collect();
     let plus_bas = altitudes.iter().cloned().fold(f64::INFINITY, f64::min);
     let plus_haut = altitudes.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    // Repères nommés au-dessus du cadre : fins de route et carrefours, étagés sans chevauchement
-    let noms = if sujet.montre(Element::Carrefours) {
-        noms_des_reperes(long, &x, bande, largeur, mesurer)
-    } else {
-        Vec::new()
-    };
+    // Repères nommés au-dessus du cadre : fins de route, carrefours et cours d'eau franchis, étagés sans chevauchement
+    let noms = noms_des_reperes(long, sujet, &x, bande, largeur, mesurer);
     let rangs = noms
         .iter()
         .map(|nom| nom.rangee + nom.lignes.len())
@@ -260,7 +256,8 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
             Some((2.0, 3.0)),
         ));
     }
-    // Repères : pointillé du nom au terrain, puis point sur le sol ; les noms, par-dessus
+    // Repères : pointillé du nom au terrain, puis point sur le sol ; les noms, par-dessus.
+    // Un cours d'eau franchi : triangle bleu au terrain, pointillé et nom en bleu.
     for nom in &noms {
         let y_terrain = ey(altitude_a(nom.d));
         let haut_nom = HAUT_TITRE + nom.rangee as f32 * INTERLIGNE + 4.0;
@@ -273,24 +270,37 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
                 (x(nom.d), y_terrain),
             ],
             1.0,
-            Encre::Discret,
+            if nom.eau { Encre::Eau } else { Encre::Discret },
             Some((2.0, 3.0)),
         ));
-        formes.push(Forme::Disque {
-            centre: (x(nom.d), y_terrain),
-            rayon: 2.5,
-            encre: Encre::Texte,
-        });
+        if nom.eau {
+            formes.push(Forme::Triangle(
+                [
+                    (x(nom.d) - 6.0, y_terrain - 14.0),
+                    (x(nom.d) + 6.0, y_terrain - 14.0),
+                    (x(nom.d), y_terrain - 4.0),
+                ],
+                Encre::Eau,
+            ));
+        } else {
+            formes.push(Forme::Disque {
+                centre: (x(nom.d), y_terrain),
+                rayon: 2.5,
+                encre: Encre::Texte,
+            });
+        }
         for (rang, texte) in nom.lignes.iter().enumerate() {
             textes.push(Texte {
                 ligne: Ligne {
                     texte: texte.clone(),
-                    police: if rang == 0 {
-                        Police::FORTE
-                    } else {
+                    police: if nom.eau || rang > 0 {
                         Police::LEGERE
+                    } else {
+                        Police::FORTE
                     },
-                    encre: if rang == 0 {
+                    encre: if nom.eau {
+                        Encre::EauTexte
+                    } else if rang == 0 {
                         Encre::Texte
                     } else {
                         Encre::Discret
@@ -385,6 +395,8 @@ struct Nom {
     d: f64,
     lignes: Vec<String>,
     a_droite: bool,
+    /// Cours d'eau : triangle bleu au terrain et nom en bleu, au lieu du point gris du repère.
+    eau: bool,
     /// Extrémités du nom en points d'écran, pour éviter les chevauchements.
     de: f32,
     a: f32,
@@ -401,51 +413,72 @@ impl Nom {
     }
 }
 
-/// Noms des fins de route et carrefours, à droite s'ils y tiennent, sinon à gauche, étagés sans chevauchement.
+/// Noms des fins de route, carrefours et cours d'eau que la route franchit, à droite s'ils y tiennent, sinon à
+/// gauche, étagés sans chevauchement.
 fn noms_des_reperes(
     long: &EnLong,
+    sujet: &Sujet,
     x: &impl Fn(f64) -> f32,
     bande: f64,
     largeur: f32,
     mesurer: Mesure<'_>,
 ) -> Vec<Nom> {
     let mut noms: Vec<Nom> = Vec::new();
-    for repere in &long.reperes {
-        if !(-50.0..=50.0).contains(&repere.distance) {
-            continue;
+    if sujet.montre(Element::Carrefours) {
+        for repere in &long.reperes {
+            if !(-50.0..=50.0).contains(&repere.distance) {
+                continue;
+            }
+            // « fin de la D16 » (la route s'arrête : le profil aussi), puis « carrefour avec … »
+            let mut lignes: Vec<String> = Vec::new();
+            if repere.genre == GenreRepere::Fin {
+                let route = repere.voie.as_deref().map_or_else(
+                    || "la route".to_owned(),
+                    |voie| {
+                        if voie.len() > 1
+                            && voie.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                            && voie.chars().skip(1).any(|c| c.is_ascii_digit())
+                        {
+                            format!("la {voie}")
+                        } else {
+                            voie.to_owned()
+                        }
+                    },
+                );
+                lignes.push(format!("fin de {route}"));
+            }
+            if !repere.voies.is_empty() {
+                lignes.push(format!("carrefour avec {}", repere.voies.join(", ")));
+            }
+            if lignes.is_empty() {
+                continue;
+            }
+            noms.push(Nom {
+                d: repere.distance,
+                lignes,
+                a_droite: true,
+                eau: false,
+                de: x(repere.distance),
+                a: x(repere.distance),
+                rangee: 0,
+            });
         }
-        // « fin de la D16 » (la route s'arrête : le profil aussi), puis « carrefour avec … »
-        let mut lignes: Vec<String> = Vec::new();
-        if repere.genre == GenreRepere::Fin {
-            let route = repere.voie.as_deref().map_or_else(
-                || "la route".to_owned(),
-                |voie| {
-                    if voie.len() > 1
-                        && voie.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-                        && voie.chars().skip(1).any(|c| c.is_ascii_digit())
-                    {
-                        format!("la {voie}")
-                    } else {
-                        voie.to_owned()
-                    }
-                },
-            );
-            lignes.push(format!("fin de {route}"));
+    }
+    if sujet.montre(Element::Eau) {
+        for franchi in &sujet.profil.eau.franchissements {
+            if !(-50.0..=50.0).contains(&franchi.le_long) {
+                continue;
+            }
+            noms.push(Nom {
+                d: franchi.le_long,
+                lignes: vec![nom_du_cours(franchi.nom.as_deref(), &franchi.nature)],
+                a_droite: true,
+                eau: true,
+                de: x(franchi.le_long),
+                a: x(franchi.le_long),
+                rangee: 0,
+            });
         }
-        if !repere.voies.is_empty() {
-            lignes.push(format!("carrefour avec {}", repere.voies.join(", ")));
-        }
-        if lignes.is_empty() {
-            continue;
-        }
-        noms.push(Nom {
-            d: repere.distance,
-            lignes,
-            a_droite: true,
-            de: x(repere.distance),
-            a: x(repere.distance),
-            rangee: 0,
-        });
     }
     for nom in &mut noms {
         let hors_bande = nom.d.abs() > bande;

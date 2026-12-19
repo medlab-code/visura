@@ -264,6 +264,8 @@ const CIEL: f64 = 0.3;
 const SOUS_LA_CHAUSSEE: f32 = 52.0;
 /// Écart minimal entre deux graduations en distance.
 const ECART_GRADUATIONS: f32 = 40.0;
+/// Les noms de l'eau portent leurs connecteurs au-dessus du terrain, dans le ciel du graphique (points d'écran).
+const HAUTEUR_ETIQUETTE_EAU: f32 = 70.0;
 /// Hauteur de la pointe de la flèche de chute.
 const POINTE: f32 = 8.0;
 /// Flèche de la largeur d'un accotement, sous les avertissements du haut du cadre.
@@ -627,6 +629,7 @@ impl Atelier<'_> {
             align,
             placement: Placement::Contre,
             au_dessus: false,
+            hauteur: 0.0,
             priorite: 4,
             liaison: Encre::Discret,
         });
@@ -671,6 +674,7 @@ impl Atelier<'_> {
                     align: Align::Milieu,
                     placement: Placement::Rangee,
                     au_dessus: false,
+                    hauteur: 0.0,
                     priorite: 2,
                     liaison: Encre::Talus,
                 });
@@ -716,6 +720,7 @@ impl Atelier<'_> {
             align: Align::Milieu,
             placement: Placement::Contre,
             au_dessus: false,
+            hauteur: 0.0,
             priorite: 3,
             liaison: Encre::Discret,
         });
@@ -810,6 +815,7 @@ impl Atelier<'_> {
                 align: Align::Milieu,
                 placement: Placement::Contre,
                 au_dessus: true,
+                hauteur: 0.0,
                 priorite: 6,
                 liaison: Encre::Accotement,
             });
@@ -842,6 +848,7 @@ impl Atelier<'_> {
             align: Align::Milieu,
             placement: Placement::Rangee,
             au_dessus: true,
+            hauteur: 0.0,
             priorite: 5,
             liaison: Encre::Discret,
         });
@@ -849,8 +856,8 @@ impl Atelier<'_> {
 
     /// Eau de la BD TOPO : bande bleue horizontale au niveau de l'eau sur les surfaces traversées — le point le plus
     /// bas du terrain sur la traversée, car l'eau est plate et le laser n'y voit que sa surface —, coupée aux limites
-    /// du graphique et interrompue là où le terrain remonte (rive, levée de terre) ; triangle bleu et nom sur chaque
-    /// cours d'eau croisé.
+    /// du graphique et interrompue là où le terrain remonte (rive, levée de terre) ; triangle bleu et nom relié par un
+    /// connecteur bleu sur chaque cours d'eau croisé, placé comme les autres étiquettes.
     fn eau(&mut self) {
         if !self.montre(Element::Eau) {
             return;
@@ -875,6 +882,23 @@ impl Atelier<'_> {
                     .into();
                 self.tracer(Forme::plein(points, 5.0, Encre::Eau));
             }
+            // Le nom de l'eau traversée, au-dessus de sa bande, relié comme les autres étiquettes.
+            let (x, y) = self.cadre.point(((de + a) / 2.0, niveau));
+            self.etiquettes.push(Etiquette {
+                lignes: vec![Ligne {
+                    texte: nom_de_la_surface(traversee.nom.as_deref(), &traversee.nature),
+                    police: Police::LEGERE,
+                    encre: Encre::EauTexte,
+                }],
+                ancre: (x, y - 3.0),
+                depart: (x, y - 28.0),
+                align: Align::Milieu,
+                placement: Placement::Rangee,
+                au_dessus: true,
+                hauteur: HAUTEUR_ETIQUETTE_EAU,
+                priorite: 5,
+                liaison: Encre::Eau,
+            });
         }
         for cours in &self.sujet.profil.eau.cours {
             let etendue =
@@ -887,24 +911,23 @@ impl Atelier<'_> {
                 [(x - 6.0, y - 14.0), (x + 6.0, y - 14.0), (x, y - 4.0)],
                 Encre::Eau,
             ));
-            let nom = cours
-                .nom
-                .clone()
-                .or_else(|| (!cours.nature.is_empty()).then(|| cours.nature.to_lowercase()))
-                .unwrap_or_else(|| "cours d'eau".to_owned());
+            let nom = nom_du_cours(cours.nom.as_deref(), &cours.nature);
             self.etiquettes.push(Etiquette {
                 lignes: vec![Ligne {
                     texte: nom,
                     police: Police::LEGERE,
                     encre: Encre::EauTexte,
                 }],
-                ancre: (x, y - 9.0),
-                depart: (x, y - 26.0),
+                // Le connecteur arrive au sommet du triangle ; sa place de départ est assez loin
+                // (> RELIEE) pour que la liaison soit toujours dessinée, comme pour la chute.
+                ancre: (x, y - 14.0),
+                depart: (x, y - 34.0),
                 align: Align::Milieu,
                 placement: Placement::Rangee,
                 au_dessus: true,
+                hauteur: HAUTEUR_ETIQUETTE_EAU,
                 priorite: 5,
-                liaison: Encre::Discret,
+                liaison: Encre::Eau,
             });
         }
     }
@@ -945,6 +968,7 @@ impl Atelier<'_> {
             align: Align::Debut,
             placement: Placement::Contre,
             au_dessus: true,
+            hauteur: 0.0,
             priorite: 5,
             liaison: Encre::Discret,
         });
@@ -1000,6 +1024,7 @@ impl Atelier<'_> {
                 align: Align::Milieu,
                 placement: Placement::Rangee,
                 au_dessus: false,
+                hauteur: 0.0,
                 priorite: 1,
                 liaison: Encre::Chute,
             });
@@ -1247,6 +1272,20 @@ pub fn nom_du_travers(le_long: f64) -> String {
     format!("travers à {signe}{} m", nombre(le_long.abs(), 0))
 }
 
+/// Nom à écrire pour un cours d'eau : toponyme de la BD TOPO, sinon sa nature en minuscules, sinon « cours d'eau ».
+pub fn nom_du_cours(nom: Option<&str>, nature: &str) -> String {
+    nom.map(str::to_owned)
+        .or_else(|| (!nature.is_empty()).then(|| nature.to_lowercase()))
+        .unwrap_or_else(|| "cours d'eau".to_owned())
+}
+
+/// Nom d'une surface d'eau traversée : toponyme, sinon la nature en minuscules, sinon « surface d'eau ».
+fn nom_de_la_surface(nom: Option<&str>, nature: &str) -> String {
+    nom.map(str::to_owned)
+        .or_else(|| (!nature.is_empty()).then(|| nature.to_lowercase()))
+        .unwrap_or_else(|| "surface d'eau".to_owned())
+}
+
 /// Tolérance de niveau pour la bande d'eau : la précision annoncée de la lecture LiDAR HD.
 const TOLERANCE_EAU: f64 = 0.2;
 
@@ -1330,7 +1369,7 @@ fn nom_du_devers(devers: Devers) -> Option<String> {
 mod tests {
     use super::*;
     use crate::profil::essais::{Cas, largeur_approchee};
-    use coeur::profil::{CoursEau, Eau, TraverseeEau};
+    use coeur::profil::{CoursEau, Eau, Franchissement, TraverseeEau};
 
     const TAILLE: (f32, f32) = (1100.0, 360.0);
 
@@ -1433,17 +1472,26 @@ mod tests {
             traverses: vec![TraverseeEau {
                 de: 6.0,
                 a: 8.0,
+                nom: Some("l'étang".to_owned()),
                 nature: "Plan d'eau".to_owned(),
+            }],
+            franchissements: vec![Franchissement {
+                le_long: 15.0,
+                nom: Some("la Vouge".to_owned()),
+                nature: "Ruisseau".to_owned(),
             }],
         };
         let scene = composee(&cas);
         assert!(contient(&scene, "la Vouge"));
+        // Le nom de l'eau traversée est posé au-dessus de sa bande
+        assert!(contient(&scene, "l'étang"));
         // La clé de lecture parle de l'eau
         assert!(contient(&scene, "eau"));
         // Un plan d'eau plus large que la vue : sa bande ne doit pas déborder du graphique
         cas.calcule.profil.eau.traverses.push(TraverseeEau {
             de: -60.0,
             a: 60.0,
+            nom: None,
             nature: "Plan d'eau".to_owned(),
         });
         let scene = composee(&cas);
@@ -1453,6 +1501,7 @@ mod tests {
             .filter_map(|forme| match forme {
                 Forme::Trait {
                     points,
+                    epaisseur: 5.0,
                     encre: Encre::Eau,
                     ..
                 } => Some(points),
@@ -1483,16 +1532,50 @@ mod tests {
             .find(|b| b[0].0 >= cadre.x(6.0) && b[0].0 <= cadre.x(8.0))
             .expect("bande du plan d'eau sur le talus");
         assert!(bande[0].0 >= cadre.x(7.4));
+        // Le nom du cours d'eau est relié à son triangle par un connecteur bleu : trait fin, puis point à son ancre.
+        let (x, _) = cadre.point((3.0, 0.0));
+        assert!(scene.formes.iter().any(|forme| match forme {
+            Forme::Trait {
+                points,
+                epaisseur: 1.0,
+                encre: Encre::Eau,
+                ..
+            } => points.last().is_some_and(|&(px, _)| (px - x).abs() < 1.0),
+            _ => false,
+        }));
+        assert!(scene.formes.iter().any(|forme| matches!(
+            forme,
+            Forme::Disque {
+                encre: Encre::Eau,
+                ..
+            }
+        )));
+        // Sur le profil en long, le cours d'eau franchi porte un triangle bleu et son nom en bleu léger
+        assert!(
+            scene
+                .formes
+                .iter()
+                .any(|forme| matches!(forme, Forme::Triangle(_, Encre::Eau)))
+        );
+        assert!(scene.textes.iter().any(|t| t.ligne.texte == "la Vouge"
+            && t.ligne.police == Police::LEGERE
+            && t.ligne.encre == Encre::EauTexte));
         // La légende aussi, avec les distances
         let lecture = crate::profil::legende::lecture(&cas.sujet());
+        assert!(lecture.iter().any(|ligne| ligne.starts_with(
+            "Bleu : eau de la BD TOPO (la Vouge à 3,0 m à droite, l'étang de 6,0 à 8,0 m à droite"
+        )));
         assert!(
             lecture
                 .iter()
-                .any(|ligne| ligne.starts_with("Bleu : eau de la BD TOPO (la Vouge à 3,0 m à droite, plan d'eau de 6,0 à 8,0 m à droite"))
+                .any(|ligne| ligne.contains("Triangle bleu : cours d'eau que la route franchit"))
         );
         // Masquée, l'eau ne se dessine plus
         cas.preferences.montrer(Element::Eau, false);
         assert!(!contient(&composee(&cas), "la Vouge"));
+        assert!(!contient(&composee(&cas), "l'étang"));
+        let lecture = crate::profil::legende::lecture(&cas.sujet());
+        assert!(!lecture.iter().any(|ligne| ligne.contains("Triangle bleu")));
     }
 
     #[test]

@@ -22,7 +22,7 @@ use crate::triangulation::{ERREUR_LIDAR, ERREUR_RGE_ALTI};
 
 pub use bord::{Bord, OrigineBord, OrigineSeparateur, Separateur};
 pub use chute::{Chute, NaturePente, Pente, PointDeTalus, Talus, TalusManuel};
-pub use eau::{CoursEau, Eau, LigneEau, Lue, SurfaceEau, TraverseeEau};
+pub use eau::{CoursEau, Eau, Franchissement, LigneEau, Lue, SurfaceEau, TraverseeEau};
 pub use long::{CASSURE_MIN_LONG, CASSURE_MIN_PCT, EnLong, GenreRepere, Repere, Suivi};
 pub use plateforme::Devers;
 pub use route::{Carrefour, Route, SansRoute, Troncon};
@@ -228,7 +228,7 @@ pub fn calculer(
         largeur,
         devers,
         en_long,
-        eau: eau::calculer(droite, eau_lue),
+        eau: eau::calculer(droite, route, eau_lue),
     })
 }
 

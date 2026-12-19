@@ -131,6 +131,7 @@ fn lire_l_eau(client: &ClientWeb, origine: LonLat) -> Lue {
                 .into_iter()
                 .map(|anneau| anneau.into_iter().map(|p| vers_local(p, origine)).collect())
                 .collect(),
+            nom: s.nom,
             nature: s.nature,
             niveau: s.niveau,
             fictif: s.fictif,
