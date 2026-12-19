@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Cache des couches « fixes » de la carte (filaire, masque, contours) : tant que la vue et les données ne changent pas,
+//! Cache des couches « fixes » de la carte (voies d'« Orthophoto + », filaire, masque, contours) : tant que la vue et les données ne changent pas,
 //! leurs formes restent triangulées une fois pour toutes, au lieu d'être projetées et triangulées à chaque image
 //! (par exemple pendant que la photo de la visionneuse tourne et que la carte est immobile).
 
@@ -69,6 +69,8 @@ pub struct Donnees {
     /// Version de ce que le filaire dessine (tuiles arrivées ou échouées, remise à zéro).
     pub version_filaire: u64,
     pub contour_territoire: bool,
+    /// Version des voies d'« Orthophoto + », `None` sur un autre fond.
+    pub version_ortho_plus: Option<u64>,
     /// Identité du contour de recherche : change quand il est remplacé ou effacé.
     pub version_contour_recherche: u64,
 }
@@ -171,6 +173,7 @@ mod tests {
             donnees: Donnees {
                 version_filaire: 3,
                 contour_territoire: true,
+                version_ortho_plus: None,
                 version_contour_recherche: 1,
             },
         }
@@ -235,6 +238,7 @@ mod tests {
             |c| c.ecran.taille_atlas = [512, 256],
             |c| c.donnees.version_filaire += 1,
             |c| c.donnees.contour_territoire = false,
+            |c| c.donnees.version_ortho_plus = Some(0),
             |c| c.donnees.version_contour_recherche += 1,
         ] {
             let mut variante = base.clone();

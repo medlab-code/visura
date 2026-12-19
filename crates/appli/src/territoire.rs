@@ -31,7 +31,7 @@ pub struct Contour {
     /// Dijon Métropole : affichage seulement, sans effet sur le filtre des photos.
     pub metropole: Vec<Vec<LonLat>>,
     pub masque_metropole: MasqueMaillage,
-    filtre: FiltreTerritoire,
+    pub filtre: Arc<FiltreTerritoire>,
 }
 
 impl Contour {
@@ -40,7 +40,7 @@ impl Contour {
             masque: construire_masque_exterieur(&anneaux),
             masque_metropole: construire_masque_interieur(&metropole),
             metropole,
-            filtre: FiltreTerritoire::depuis_anneaux(&anneaux, &[]),
+            filtre: Arc::new(FiltreTerritoire::depuis_anneaux(&anneaux, &[])),
             anneaux,
         }
     }

@@ -50,47 +50,58 @@ pub fn lire_si_frais(
     cle: &str,
     age_max: Duration,
 ) -> Option<String> {
-    let chemin = chemin_entree(racine, sous_dossier, cle);
-    let age = std::fs::metadata(&chemin)
+    let octets = lire_fichier_si_frais(&chemin_entree(racine, sous_dossier, cle), age_max)?;
+    String::from_utf8(octets).ok()
+}
+
+/// Lit un fichier du cache s'il existe, n'est pas vide et date de moins de `age_max`.
+pub fn lire_fichier_si_frais(chemin: &Path, age_max: Duration) -> Option<Vec<u8>> {
+    let age = std::fs::metadata(chemin)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|date| SystemTime::now().duration_since(date).ok())?;
     if age >= age_max {
         return None;
     }
-    std::fs::read_to_string(&chemin)
+    std::fs::read(chemin)
         .ok()
-        .filter(|s| !s.is_empty())
+        .filter(|octets| !octets.is_empty())
 }
 
-/// Écrit une entrée dans le cache si l'espace libre reste d'au moins 3 Go.
+/// Écrit une entrée dans le cache si l'espace libre reste d'au moins 3 Go ; retourne `true` si l'écriture a réussi.
+pub fn ecrire_si_place(racine: &Path, sous_dossier: &str, cle: &str, contenu: &str) -> bool {
+    ecrire_fichier_si_place(
+        &chemin_entree(racine, sous_dossier, cle),
+        contenu.as_bytes(),
+    )
+}
+
+/// Écrit un fichier du cache (et ses dossiers) si l'espace libre reste d'au moins 3 Go.
 ///
 /// Écrit dans un fichier temporaire puis renomme ; retourne `true` si l'écriture a réussi.
-pub fn ecrire_si_place(racine: &Path, sous_dossier: &str, cle: &str, contenu: &str) -> bool {
-    if contenu.is_empty() {
+pub fn ecrire_fichier_si_place(chemin: &Path, contenu: &[u8]) -> bool {
+    let Some(dossier) = chemin.parent().filter(|_| !contenu.is_empty()) else {
         return false;
-    }
-    let dossier = racine.join(sous_dossier);
-    if std::fs::create_dir_all(&dossier).is_err() {
+    };
+    if std::fs::create_dir_all(dossier).is_err() {
         return false;
     }
     let suffisant =
-        fs4::available_space(&dossier).is_ok_and(|libre| libre >= ESPACE_LIBRE_MINIMAL_OCTETS);
+        fs4::available_space(dossier).is_ok_and(|libre| libre >= ESPACE_LIBRE_MINIMAL_OCTETS);
     if !suffisant {
         return false;
     }
 
-    let chemin = chemin_entree(racine, sous_dossier, cle);
     #[cfg(windows)]
     {
-        std::fs::write(&chemin, contenu).is_ok()
+        std::fs::write(chemin, contenu).is_ok()
     }
     #[cfg(not(windows))]
     {
         let seq = COMPTEUR_TMP.fetch_add(1, Ordering::Relaxed);
-        let temporaire = dossier.join(format!("{cle}.{}.{seq}.tmp", std::process::id()));
+        let temporaire = chemin.with_extension(format!("{}.{seq}.tmp", std::process::id()));
         let ecrit = std::fs::write(&temporaire, contenu)
-            .and_then(|()| std::fs::rename(&temporaire, &chemin));
+            .and_then(|()| std::fs::rename(&temporaire, chemin));
         if ecrit.is_err() {
             let _ = std::fs::remove_file(&temporaire);
             return false;

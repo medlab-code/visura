@@ -44,6 +44,7 @@ mod reglage_dessus;
 mod reglage_image;
 mod rendu_dessus;
 mod rendu_photo;
+mod selecteur_fond;
 mod table_couches;
 mod teinte;
 mod telechargement;
@@ -258,7 +259,7 @@ impl Visura {
         }
         Self {
             carte: Carte::new(contexte, Arc::clone(&client)),
-            fond: Fond::PlanIgn,
+            fond: Fond::default(),
             territoire: Territoire::new(Arc::clone(&client)),
             telechargeur: Telechargeur::new(Arc::clone(&client), contexte.clone()),
             vignettes: Vignettes::new(Arc::clone(&client)),
@@ -1038,7 +1039,7 @@ impl Visura {
                 cadre.show(ui, |ui| {
                     ui.set_max_width(largeur_contenu);
                     ui.horizontal_wrapped(|ui| {
-                        self.selecteur_fond(ui);
+                        selecteur_fond::afficher(ui, &mut self.fond);
                         self.menu(ui);
                         if let Some(outil) =
                             barre_outils_carte::afficher(ui, self.outils_carte.outil())
@@ -1051,17 +1052,6 @@ impl Visura {
             })
             .response
             .rect
-    }
-
-    fn selecteur_fond(&mut self, ui: &mut Ui) {
-        for fond in [Fond::PlanIgn, Fond::Orthophotos] {
-            if ui
-                .add(Button::selectable(self.fond == fond, fond.nom()))
-                .clicked()
-            {
-                self.fond = fond;
-            }
-        }
     }
 
     /// Menu « hamburger » : thème, vidage du cache et fenêtre « À propos ».

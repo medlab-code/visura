@@ -1,11 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Décodeur Mapbox Vector Tile (MVT v2) en Rust pur, limité aux couches demandées.
+//! Décodeur Mapbox Vector Tile (MVT v2) en Rust pur, limité aux couches demandées, et lecture des tuiles vectorielles de
+//! la Géoplateforme de l'IGN.
 
 use std::collections::HashMap;
 
 use geo::geodesie::LonLat;
+
+use crate::ClientWeb;
+use crate::cache::{AGE_MAXIMAL_CACHE, ecrire_fichier_si_place, lire_fichier_si_frais};
 
 /// Géométrie décodée d'une entité vectorielle en WGS 84.
 #[derive(Clone, Debug, PartialEq)]
@@ -324,6 +328,45 @@ pub fn decoder_tuile_mvt(
         }
     }
     couches
+}
+
+/// Tuile vectorielle d'un jeu de la Géoplateforme (`PLAN.IGN`, `BDTOPO`…), réduite aux couches voulues et gardée en cache
+/// disque ; vide si la Géoplateforme n'a pas de tuile à cet endroit.
+pub fn tuile_geoplateforme(
+    client: &ClientWeb,
+    jeu: &str,
+    (z, x, y): (u8, u32, u32),
+    couches_voulues: &[&str],
+) -> Result<Vec<CoucheMvt>, String> {
+    let chemin = client.cache().map(|racine| {
+        racine
+            .join("mvt")
+            .join(jeu)
+            .join(format!("{z}_{x}_{y}.pbf"))
+    });
+    if let Some(octets) = chemin
+        .as_deref()
+        .and_then(|chemin| lire_fichier_si_frais(chemin, AGE_MAXIMAL_CACHE))
+    {
+        return Ok(decoder_tuile_mvt(&octets, z, x, y, couches_voulues));
+    }
+    let url = format!("https://data.geopf.fr/tms/1.0.0/{jeu}/{z}/{x}/{y}.pbf");
+    let reponse = client
+        .http()
+        .get(&url)
+        .send()
+        .map_err(|erreur| format!("tuile {jeu} injoignable : {erreur}"))?;
+    if reponse.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(Vec::new());
+    }
+    let octets = reponse
+        .error_for_status()
+        .and_then(|reponse| reponse.bytes())
+        .map_err(|erreur| format!("tuile {jeu} refusée : {erreur}"))?;
+    if let Some(chemin) = chemin {
+        ecrire_fichier_si_place(&chemin, &octets);
+    }
+    Ok(decoder_tuile_mvt(&octets, z, x, y, couches_voulues))
 }
 
 #[cfg(test)]

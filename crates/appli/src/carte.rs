@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Carte à tuiles de la Géoplateforme de l'IGN (Plan IGN, orthophoto), masque hors du département, filaire Panoramax,
+//! Carte à tuiles de la Géoplateforme de l'IGN (Plan IGN, orthophoto, seule ou avec les couches d'« Orthophoto + »), masque hors du département, filaire Panoramax,
 //! repère de recherche et marqueur de la photo affichée avec le cône de sa vue.
 
 use std::path::PathBuf;
@@ -15,6 +15,7 @@ use eframe::egui::{
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use geo::territoire::{EMPRISE_COTE_DOR, EMPRISE_COTE_DOR_50KM};
 use interface::masque::MasqueMaillage;
+use interface::ortho_plus::{CouchesOrthoPlus, EmpriseLibre, VueOrthoPlus};
 use interface::theme::COULEUR_ACCENT;
 use interface::tuiles::{Couche, SourceIgn};
 use services::ClientWeb;
@@ -75,17 +76,24 @@ pub struct Surimpressions<'a> {
 }
 
 /// Fond de carte au choix de l'utilisateur.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Fond {
-    PlanIgn,
+    /// Orthophoto avec les voies, les numéros de route, les noms, les communes et les points de repère.
+    #[default]
+    OrthophotoPlus,
     Orthophotos,
+    PlanIgn,
 }
 
 impl Fond {
+    /// Dans l'ordre du sélecteur.
+    pub const TOUS: [Self; 3] = [Self::OrthophotoPlus, Self::Orthophotos, Self::PlanIgn];
+
     pub fn nom(self) -> &'static str {
         match self {
             Fond::PlanIgn => "Plan IGN",
             Fond::Orthophotos => "Orthophoto",
+            Fond::OrthophotoPlus => "Orthophoto +",
         }
     }
 }
@@ -139,6 +147,9 @@ fn dessiner_supplement(peintre: &Painter, projector: &Projector, dessin: &Dessin
 pub struct Carte {
     plan_ign: StyledSources,
     orthophotos: StyledSources,
+    /// Couches d'« Orthophoto + », créées au premier affichage de ce fond, le contour du territoire étant connu.
+    ortho_plus: Option<CouchesOrthoPlus>,
+    client: Arc<ClientWeb>,
     cache: Option<PathBuf>,
     memoire: MapMemory,
     filaire: Filaire,
@@ -424,7 +435,7 @@ fn formes_masque(projector: &Projector, contour: &Contour, zoom: f64) -> Vec<Sha
     formes
 }
 
-/// Couches fixes, dans l'ordre de superposition : filaire, masque et contour du territoire, contour de recherche.
+/// Couches fixes au-dessus des voies d'« Orthophoto + », dans l'ordre de superposition : filaire, masque et contour du territoire, contour de recherche.
 fn formes_couches_fixes(
     filaire: &Filaire,
     territoire: &Territoire,
@@ -487,6 +498,8 @@ impl Carte {
         Self {
             plan_ign: sources_plan_ign(cache.clone(), contexte),
             orthophotos: sources_orthophotos(cache.clone(), contexte),
+            ortho_plus: None,
+            client: Arc::clone(&client),
             cache,
             memoire: MapMemory::default(),
             filaire: Filaire::new(client, contexte.clone()),
@@ -570,6 +583,7 @@ impl Carte {
     pub fn reinitialiser_tuiles(&mut self, contexte: &Context) {
         self.plan_ign = sources_plan_ign(self.cache.clone(), contexte);
         self.orthophotos = sources_orthophotos(self.cache.clone(), contexte);
+        self.ortho_plus = None;
         self.filaire.reinitialiser();
     }
 
@@ -588,10 +602,24 @@ impl Carte {
             mesurage,
         } = surimpressions;
         self.ajuster_vue_ouverture(ui.available_size());
+        if fond == Fond::OrthophotoPlus
+            && self.ortho_plus.is_none()
+            && let Some(contour) = territoire.contour()
+        {
+            self.ortho_plus = Some(CouchesOrthoPlus::new(
+                Arc::clone(&self.client),
+                ui.ctx().clone(),
+                Arc::clone(&contour.filtre),
+            ));
+        }
+        let ortho_plus = self
+            .ortho_plus
+            .as_ref()
+            .filter(|_| fond == Fond::OrthophotoPlus);
         let zoom = self.memoire.zoom();
         let sources = match fond {
             Fond::PlanIgn => &mut self.plan_ign,
-            Fond::Orthophotos => &mut self.orthophotos,
+            Fond::Orthophotos | Fond::OrthophotoPlus => &mut self.orthophotos,
         };
         let attribution = sources
             .attributions()
@@ -619,17 +647,32 @@ impl Carte {
             let peintre = &ui.painter().with_clip_rect(reponse.rect);
             let (zone, decoupe) = (reponse.rect, peintre.clip_rect());
             filaire.demander_visibles(projector, zone, zoom);
+            let vue_ortho_plus = VueOrthoPlus {
+                projector,
+                zone,
+                zoom,
+                emprise: &EmpriseLibre::default(),
+            };
+            if let Some(couches) = ortho_plus {
+                couches.demander_visibles(&vue_ortho_plus);
+            }
             let cle = CleCouches {
                 vue: VueCarte::new(projector, zone, decoupe, zoom),
                 ecran: Ecran::du_contexte(ui.ctx()),
                 donnees: Donnees {
                     version_filaire: filaire.version(),
                     contour_territoire: territoire.contour().is_some(),
+                    version_ortho_plus: ortho_plus.map(CouchesOrthoPlus::version),
                     version_contour_recherche: version_contour,
                 },
             };
             let maillages = couches_fixes.obtenir(cle, || {
-                let groupes = formes_couches_fixes(
+                let voies = ortho_plus.map(|couches| FormesDecoupees {
+                    decoupe,
+                    formes: couches.formes_voies_et_communes(&vue_ortho_plus),
+                });
+                let mut groupes = Vec::from_iter(voies);
+                groupes.extend(formes_couches_fixes(
                     filaire,
                     territoire,
                     contour_recherche.as_ref(),
@@ -637,10 +680,13 @@ impl Carte {
                     zone,
                     decoupe,
                     zoom,
-                );
+                ));
                 trianguler(ui.ctx(), groupes)
             });
             peindre(peintre, maillages);
+            if let Some(couches) = ortho_plus {
+                couches.dessiner_textes(peintre, &vue_ortho_plus);
+            }
             if let Some(vue) = vue_du_dessus {
                 dessiner_vue_du_dessus(peintre, projector, vue);
             }
@@ -687,7 +733,8 @@ impl Carte {
             &format!("{attribution} · Panoramax"),
         );
         let en_cours = self.plan_ign.stats().in_progress + self.orthophotos.stats().in_progress > 0
-            || self.filaire.en_cours();
+            || self.filaire.en_cours()
+            || ortho_plus.is_some_and(CouchesOrthoPlus::en_cours);
         if en_cours {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
@@ -703,6 +750,12 @@ mod tests {
 
     fn proches(a: f64, b: f64, tolerance: f64) -> bool {
         (a - b).abs() < tolerance
+    }
+
+    #[test]
+    fn orthophoto_plus_est_le_fond_par_defaut_et_le_premier_du_selecteur() {
+        assert_eq!(Fond::default(), Fond::OrthophotoPlus);
+        assert_eq!(Fond::TOUS[0], Fond::default());
     }
 
     #[test]

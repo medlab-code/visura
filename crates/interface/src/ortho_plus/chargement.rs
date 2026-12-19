@@ -1,0 +1,560 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Données d'« Orthophoto + » : chargées par quelques fils, triées une fois pour toutes (ce qui se dessine, dans le
+//! territoire seulement) et gardées en mémoire bornée. Seul ce que la carte montre à l'instant est demandé.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use eframe::egui::Context;
+use geo::geodesie::{EmpriseWgs84, LonLat};
+use services::ClientWeb;
+use services::admin::{PointRepere, charger_communes_cote_dor, charger_pr_emprise};
+use services::mvt::{CoucheMvt, EntiteMvt, GeometrieMvt, tuile_geoplateforme};
+use walkers::TileId;
+
+use crate::masque::FiltreTerritoire;
+
+const FILS: usize = 4;
+/// Demandes satisfaites gardées en mémoire.
+const PRETES_MAX: usize = 512;
+/// Attente avant de redemander ce qui a échoué.
+const DELAI_NOUVEL_ESSAI: Duration = Duration::from_secs(10);
+/// Côté d'une maille de points de repère, en degrés.
+const COTE_MAILLE: f64 = 0.1;
+
+/// Ce que la carte peut demander.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Demande {
+    /// Tuile du Plan IGN : routes numérotées et noms.
+    PlanIgn(TileId),
+    /// Tuile de la BD TOPO : voies et leurs numéros.
+    BdTopo(TileId),
+    /// Limites de toutes les communes du département.
+    Communes,
+    /// Points de repère d'une maille (latitude, longitude, en mailles).
+    Reperes(i32, i32),
+}
+
+/// Emprise d'une maille de points de repère.
+pub fn emprise_maille(lat: i32, lon: i32) -> EmpriseWgs84 {
+    EmpriseWgs84 {
+        lon_min: f64::from(lon) * COTE_MAILLE,
+        lat_min: f64::from(lat) * COTE_MAILLE,
+        lon_max: f64::from(lon + 1) * COTE_MAILLE,
+        lat_max: f64::from(lat + 1) * COTE_MAILLE,
+    }
+}
+
+/// Maille (latitude, longitude) d'une position.
+pub fn maille(position: LonLat) -> (i32, i32) {
+    let indice = |degres: f64| (degres / COTE_MAILLE).floor() as i32;
+    (indice(position.lat), indice(position.lon))
+}
+
+/// Route numérotée du Plan IGN.
+pub struct Route {
+    pub numero: String,
+    pub lignes: Vec<Vec<LonLat>>,
+}
+
+/// Texte posé en un point : numéro de route, nom de lieu ou de rue.
+pub struct Etiquette {
+    pub position: LonLat,
+    pub texte: String,
+}
+
+/// Limite d'une commune (un de ses anneaux).
+pub struct Commune {
+    pub emprise: EmpriseWgs84,
+    pub sommets: Vec<LonLat>,
+}
+
+/// Réponse à une demande : seules les listes que la demande concerne sont remplies.
+#[derive(Default)]
+pub struct Donnees {
+    /// Voies sans numéro.
+    pub voies: Vec<Vec<LonLat>>,
+    pub routes: Vec<Route>,
+    pub numeros: Vec<Etiquette>,
+    pub localites: Vec<Etiquette>,
+    pub rues: Vec<Etiquette>,
+    pub communes: Vec<Commune>,
+    pub reperes: Vec<PointRepere>,
+}
+
+fn attribut<'a>(entite: &'a EntiteMvt, nom: &str) -> &'a str {
+    entite.attributs.get(nom).map_or("", |texte| texte.trim())
+}
+
+/// Morceaux de `ligne` dans le territoire, d'au moins deux points.
+fn tronquer(ligne: &[LonLat], filtre: &FiltreTerritoire) -> Vec<Vec<LonLat>> {
+    ligne
+        .split(|&p| !filtre.contient_point(p))
+        .filter(|morceau| morceau.len() >= 2)
+        .map(<[LonLat]>::to_vec)
+        .collect()
+}
+
+/// Lignes d'une entité, coupées au territoire ; vide pour des points.
+fn lignes_du_territoire(entite: &EntiteMvt, filtre: &FiltreTerritoire) -> Vec<Vec<LonLat>> {
+    match &entite.geometrie {
+        GeometrieMvt::Lignes(lignes) => lignes.iter().flat_map(|l| tronquer(l, filtre)).collect(),
+        GeometrieMvt::Points(_) => Vec::new(),
+    }
+}
+
+/// Sommet du milieu de la première ligne.
+fn milieu(lignes: &[Vec<LonLat>]) -> Option<LonLat> {
+    let ligne = lignes.first()?;
+    ligne.get(ligne.len() / 2).copied()
+}
+
+fn etiquette(texte: &str, position: Option<LonLat>) -> Option<Etiquette> {
+    let position = position.filter(|_| !texte.is_empty())?;
+    Some(Etiquette {
+        position,
+        texte: texte.to_owned(),
+    })
+}
+
+impl Donnees {
+    fn du_plan_ign(couches: &[CoucheMvt], filtre: &FiltreTerritoire) -> Self {
+        let mut donnees = Self::default();
+        for couche in couches {
+            for entite in &couche.entites {
+                let texte = attribut(entite, "texte");
+                let lignes = lignes_du_territoire(entite, filtre);
+                match couche.nom.as_str() {
+                    "toponyme_routier_numero_lin" => {
+                        donnees.numeros.extend(etiquette(texte, milieu(&lignes)));
+                        donnees.routes.push(Route {
+                            numero: texte.to_owned(),
+                            lignes,
+                        });
+                    }
+                    "toponyme_routier_odonyme_lin" => {
+                        donnees.rues.extend(etiquette(texte, milieu(&lignes)));
+                    }
+                    "toponyme_localite_ponc" => {
+                        let GeometrieMvt::Points(points) = &entite.geometrie else {
+                            continue;
+                        };
+                        let position = points.first().copied();
+                        let position = position.filter(|&p| filtre.contient_point(p));
+                        donnees.localites.extend(etiquette(texte, position));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        donnees
+    }
+
+    fn de_la_bd_topo(couches: &[CoucheMvt], filtre: &FiltreTerritoire) -> Self {
+        let mut donnees = Self::default();
+        for entite in couches.iter().flat_map(|couche| &couche.entites) {
+            let lignes = lignes_du_territoire(entite, filtre);
+            let nature = attribut(entite, "nature");
+            let numero = attribut(entite, "cpx_numero");
+            let europeen = attribut(entite, "cpx_numero_route_europeenne");
+            if !matches!(nature, "Bretelle" | "Rond-point") {
+                let texte = format!("{europeen} {numero}");
+                donnees
+                    .numeros
+                    .extend(etiquette(texte.trim(), milieu(&lignes)));
+            }
+            let a_dessiner = !matches!(nature, "Sentier" | "Escalier" | "Bac ou liaison maritime");
+            if numero.is_empty() && a_dessiner {
+                donnees.voies.extend(lignes);
+            }
+        }
+        donnees
+    }
+
+    fn des_communes(anneaux: Vec<Vec<LonLat>>) -> Self {
+        let communes = anneaux
+            .into_iter()
+            .filter(|sommets| sommets.len() >= 3)
+            .map(|sommets| Commune {
+                emprise: emprise(&sommets),
+                sommets,
+            })
+            .collect();
+        Self {
+            communes,
+            ..Self::default()
+        }
+    }
+}
+
+fn emprise(sommets: &[LonLat]) -> EmpriseWgs84 {
+    let vide = EmpriseWgs84 {
+        lon_min: f64::INFINITY,
+        lat_min: f64::INFINITY,
+        lon_max: f64::NEG_INFINITY,
+        lat_max: f64::NEG_INFINITY,
+    };
+    sommets.iter().fold(vide, |e, p| EmpriseWgs84 {
+        lon_min: e.lon_min.min(p.lon),
+        lat_min: e.lat_min.min(p.lat),
+        lon_max: e.lon_max.max(p.lon),
+        lat_max: e.lat_max.max(p.lat),
+    })
+}
+
+fn charger(
+    client: &ClientWeb,
+    filtre: &FiltreTerritoire,
+    demande: Demande,
+) -> Result<Donnees, String> {
+    let tuile = |jeu, t: TileId, couches: &[&str]| {
+        tuile_geoplateforme(client, jeu, (t.zoom, t.x, t.y), couches)
+    };
+    match demande {
+        Demande::PlanIgn(t) => {
+            let couches = [
+                "toponyme_routier_numero_lin",
+                "toponyme_localite_ponc",
+                "toponyme_routier_odonyme_lin",
+            ];
+            Ok(Donnees::du_plan_ign(
+                &tuile("PLAN.IGN", t, &couches)?,
+                filtre,
+            ))
+        }
+        Demande::BdTopo(t) => Ok(Donnees::de_la_bd_topo(
+            &tuile("BDTOPO", t, &["troncon_de_route"])?,
+            filtre,
+        )),
+        Demande::Communes => charger_communes_cote_dor(client).map(Donnees::des_communes),
+        Demande::Reperes(lat, lon) => {
+            let e = emprise_maille(lat, lon);
+            let mut reperes =
+                charger_pr_emprise(client, e.lat_min, e.lon_min, e.lat_max, e.lon_max)?;
+            reperes.retain(|pr| filtre.contient_point(pr.position));
+            Ok(Donnees {
+                reperes,
+                ..Donnees::default()
+            })
+        }
+    }
+}
+
+#[derive(Default)]
+struct Etat {
+    /// Demandes de la vue affichée qui restent à charger ; la dernière passe en premier.
+    attente: Vec<Demande>,
+    /// Demandes qu'un fil est en train de charger.
+    en_charge: HashSet<Demande>,
+    pretes: HashMap<Demande, Arc<Donnees>>,
+    /// Demandes satisfaites, de la plus ancienne à la plus récente.
+    arrivees: VecDeque<Demande>,
+    echecs: HashMap<Demande, Instant>,
+    /// Augmente à chaque arrivée.
+    version: u64,
+    arret: bool,
+}
+
+impl Etat {
+    /// Remplace l'attente par ce qui manque à la vue affichée : ce qui n'est plus visible est abandonné.
+    fn demander(&mut self, visibles: Vec<Demande>, maintenant: Instant) {
+        self.attente = visibles
+            .into_iter()
+            .filter(|demande| {
+                let echec_recent = self.echecs.get(demande).is_some_and(|&quand| {
+                    maintenant.saturating_duration_since(quand) < DELAI_NOUVEL_ESSAI
+                });
+                !echec_recent
+                    && !self.pretes.contains_key(demande)
+                    && !self.en_charge.contains(demande)
+            })
+            .collect();
+    }
+
+    fn prendre(&mut self) -> Option<Demande> {
+        let demande = self.attente.pop()?;
+        self.en_charge.insert(demande);
+        Some(demande)
+    }
+
+    fn ranger(&mut self, demande: Demande, resultat: Result<Donnees, String>, maintenant: Instant) {
+        self.en_charge.remove(&demande);
+        let Ok(donnees) = resultat else {
+            self.echecs.insert(demande, maintenant);
+            return;
+        };
+        self.echecs.remove(&demande);
+        self.pretes.insert(demande, Arc::new(donnees));
+        self.arrivees.push_back(demande);
+        self.version += 1;
+        while self.arrivees.len() > PRETES_MAX {
+            if let Some(ancienne) = self.arrivees.pop_front() {
+                self.pretes.remove(&ancienne);
+            }
+        }
+    }
+}
+
+struct Partage {
+    etat: Mutex<Etat>,
+    reveil: Condvar,
+    client: Arc<ClientWeb>,
+    contexte: Context,
+    filtre: Arc<FiltreTerritoire>,
+}
+
+fn verrouiller(etat: &Mutex<Etat>) -> MutexGuard<'_, Etat> {
+    etat.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Partage {
+    fn boucle(&self) {
+        loop {
+            let demande = {
+                let mut etat = verrouiller(&self.etat);
+                loop {
+                    if etat.arret {
+                        return;
+                    }
+                    if let Some(demande) = etat.prendre() {
+                        break demande;
+                    }
+                    etat = self
+                        .reveil
+                        .wait(etat)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            };
+            let resultat = charger(&self.client, &self.filtre, demande);
+            if resultat.is_err() {
+                self.contexte.request_repaint_after(DELAI_NOUVEL_ESSAI);
+            }
+            verrouiller(&self.etat).ranger(demande, resultat, Instant::now());
+            self.contexte.request_repaint();
+        }
+    }
+}
+
+/// Fils de chargement et données prêtes ; les fils s'arrêtent quand il est abandonné.
+pub struct Chargeur {
+    partage: Arc<Partage>,
+}
+
+impl Drop for Chargeur {
+    fn drop(&mut self) {
+        verrouiller(&self.partage.etat).arret = true;
+        self.partage.reveil.notify_all();
+    }
+}
+
+impl Chargeur {
+    pub fn new(client: Arc<ClientWeb>, contexte: Context, filtre: Arc<FiltreTerritoire>) -> Self {
+        let partage = Arc::new(Partage {
+            etat: Mutex::new(Etat::default()),
+            reveil: Condvar::new(),
+            client,
+            contexte,
+            filtre,
+        });
+        for _ in 0..FILS {
+            let partage = Arc::clone(&partage);
+            std::thread::spawn(move || partage.boucle());
+        }
+        Self { partage }
+    }
+
+    pub fn filtre(&self) -> &FiltreTerritoire {
+        &self.partage.filtre
+    }
+
+    /// Demande ce que montre la vue affichée, à chaque image ; la dernière demande de la liste est servie la première.
+    pub fn demander(&self, visibles: Vec<Demande>) {
+        let mut etat = verrouiller(&self.partage.etat);
+        etat.demander(visibles, Instant::now());
+        let reveiller = !etat.attente.is_empty();
+        drop(etat);
+        if reveiller {
+            self.partage.reveil.notify_all();
+        }
+    }
+
+    /// Données déjà là pour ces demandes.
+    pub fn pretes(&self, demandes: &[Demande]) -> Vec<Arc<Donnees>> {
+        let etat = verrouiller(&self.partage.etat);
+        demandes
+            .iter()
+            .filter_map(|demande| etat.pretes.get(demande).cloned())
+            .collect()
+    }
+
+    pub fn en_cours(&self) -> bool {
+        let etat = verrouiller(&self.partage.etat);
+        !etat.attente.is_empty() || !etat.en_charge.is_empty()
+    }
+
+    /// Change à chaque arrivée de données.
+    pub fn version(&self) -> u64 {
+        verrouiller(&self.partage.etat).version
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(lon: f64, lat: f64) -> LonLat {
+        LonLat { lon, lat }
+    }
+
+    /// Territoire carré de 5 à 6° de longitude et de 47 à 48° de latitude.
+    fn filtre() -> FiltreTerritoire {
+        let carre = vec![p(5.0, 47.0), p(6.0, 47.0), p(6.0, 48.0), p(5.0, 48.0)];
+        FiltreTerritoire::depuis_anneaux(&[carre], &[])
+    }
+
+    fn entite(geometrie: GeometrieMvt, attributs: &[(&str, &str)]) -> EntiteMvt {
+        EntiteMvt {
+            geometrie,
+            attributs: attributs
+                .iter()
+                .map(|(nom, valeur)| ((*nom).to_owned(), (*valeur).to_owned()))
+                .collect(),
+        }
+    }
+
+    fn ligne() -> GeometrieMvt {
+        GeometrieMvt::Lignes(vec![vec![p(5.1, 47.5), p(5.2, 47.5), p(5.3, 47.5)]])
+    }
+
+    fn textes(etiquettes: &[Etiquette]) -> Vec<&str> {
+        etiquettes.iter().map(|e| e.texte.as_str()).collect()
+    }
+
+    #[test]
+    fn une_ligne_est_coupee_au_territoire() {
+        let dehors = p(6.5, 47.5);
+        let ligne = [
+            p(5.1, 47.5),
+            p(5.2, 47.5),
+            dehors,
+            p(5.3, 47.5),
+            dehors,
+            p(5.4, 47.5),
+            p(5.5, 47.5),
+            p(5.6, 47.5),
+        ];
+        let morceaux = tronquer(&ligne, &filtre());
+        assert_eq!(morceaux.iter().map(Vec::len).collect::<Vec<_>>(), [2, 3]);
+    }
+
+    #[test]
+    fn la_bd_topo_donne_les_voies_sans_numero_et_les_numeros() {
+        let couches = [CoucheMvt {
+            nom: "troncon_de_route".to_owned(),
+            entites: vec![
+                entite(ligne(), &[("nature", "Route à 1 chaussée")]),
+                entite(ligne(), &[("nature", "Sentier")]),
+                entite(
+                    ligne(),
+                    &[("nature", "Route à 1 chaussée"), ("cpx_numero", "D974")],
+                ),
+                entite(ligne(), &[("nature", "Rond-point"), ("cpx_numero", "D700")]),
+                entite(
+                    ligne(),
+                    &[
+                        ("nature", "Type autoroutier"),
+                        ("cpx_numero", "A31"),
+                        ("cpx_numero_route_europeenne", "E17"),
+                    ],
+                ),
+            ],
+        }];
+        let donnees = Donnees::de_la_bd_topo(&couches, &filtre());
+        assert_eq!(donnees.voies.len(), 1);
+        assert_eq!(textes(&donnees.numeros), ["D974", "E17 A31"]);
+        assert_eq!(donnees.numeros[0].position, p(5.2, 47.5));
+    }
+
+    #[test]
+    fn le_plan_ign_donne_les_routes_et_les_noms_du_territoire() {
+        let couche = |nom: &str, entites| CoucheMvt {
+            nom: nom.to_owned(),
+            entites,
+        };
+        let point = |lon| GeometrieMvt::Points(vec![p(lon, 47.5)]);
+        let couches = [
+            couche(
+                "toponyme_routier_numero_lin",
+                vec![entite(ligne(), &[("texte", " D 996 ")])],
+            ),
+            couche(
+                "toponyme_localite_ponc",
+                vec![
+                    entite(point(5.5), &[("texte", "Dijon")]),
+                    entite(point(6.5), &[("texte", "Dole")]),
+                    entite(point(5.5), &[]),
+                ],
+            ),
+            couche(
+                "toponyme_routier_odonyme_lin",
+                vec![entite(ligne(), &[("texte", "Rue de la Liberté")])],
+            ),
+        ];
+        let donnees = Donnees::du_plan_ign(&couches, &filtre());
+        assert_eq!(donnees.routes[0].numero, "D 996");
+        assert_eq!(textes(&donnees.numeros), ["D 996"]);
+        assert_eq!(textes(&donnees.localites), ["Dijon"]);
+        assert_eq!(textes(&donnees.rues), ["Rue de la Liberté"]);
+    }
+
+    #[test]
+    fn l_attente_suit_la_vue_et_ne_redemande_pas_ce_qui_charge_ou_est_pret() {
+        let mut etat = Etat::default();
+        let t0 = Instant::now();
+        let maille = |lon| Demande::Reperes(470, lon);
+        etat.demander(vec![maille(50), maille(51), maille(52)], t0);
+        assert_eq!(etat.prendre(), Some(maille(52)), "la dernière d'abord");
+        etat.demander(vec![maille(51), maille(52), maille(53)], t0);
+        assert_eq!(etat.attente, [maille(51), maille(53)]);
+        etat.ranger(maille(52), Ok(Donnees::default()), t0);
+        assert_eq!(etat.version, 1);
+        etat.demander(vec![maille(52)], t0);
+        assert!(etat.attente.is_empty());
+    }
+
+    #[test]
+    fn un_echec_est_retente_apres_le_delai() {
+        let mut etat = Etat::default();
+        let t0 = Instant::now();
+        etat.demander(vec![Demande::Communes], t0);
+        etat.prendre();
+        etat.ranger(Demande::Communes, Err("en panne".to_owned()), t0);
+        assert_eq!(etat.version, 0, "rien de nouveau à dessiner");
+        etat.demander(vec![Demande::Communes], t0 + DELAI_NOUVEL_ESSAI / 2);
+        assert!(etat.attente.is_empty());
+        etat.demander(vec![Demande::Communes], t0 + DELAI_NOUVEL_ESSAI);
+        assert_eq!(etat.attente, [Demande::Communes]);
+    }
+
+    #[test]
+    fn la_memoire_est_bornee() {
+        let mut etat = Etat::default();
+        let t0 = Instant::now();
+        let n = PRETES_MAX as i32 + 3;
+        for lon in 0..n {
+            etat.ranger(Demande::Reperes(0, lon), Ok(Donnees::default()), t0);
+        }
+        assert_eq!(etat.pretes.len(), PRETES_MAX);
+        assert!(!etat.pretes.contains_key(&Demande::Reperes(0, 2)));
+    }
+
+    #[test]
+    fn une_maille_contient_sa_position() {
+        let position = p(5.04, 47.32);
+        let (lat, lon) = maille(position);
+        assert!(emprise_maille(lat, lon).contient(position));
+    }
+}

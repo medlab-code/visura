@@ -625,6 +625,12 @@ pub fn famille_tres_grasse() -> FontFamily {
     FontFamily::Name("tres_gras".into())
 }
 
+/// Famille des petits numéros de route de la carte : Inter en gras, chaque caractère calé sur un pixel entier. Les
+/// caractères placés au quart de pixel, l'usage d'egui, sont flous à cette taille.
+pub fn famille_cartouche() -> FontFamily {
+    FontFamily::Name("cartouche".into())
+}
+
 /// Police Inter, intégrée au programme pour être identique sous Linux et Windows. Les polices
 /// d'egui restent derrière, pour les glyphes manquants.
 fn definitions_polices() -> FontDefinitions {
@@ -634,17 +640,15 @@ fn definitions_polices() -> FontDefinitions {
         .get(&FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
-    let inter: [(&str, &[u8], FontFamily); 3] = [
+    let gras = include_bytes!("../../../assets/polices/Inter-Bold.ttf");
+    let inter: [(&str, &[u8], FontFamily); 4] = [
         (
             "Inter",
             include_bytes!("../../../assets/polices/Inter-Regular.ttf"),
             FontFamily::Proportional,
         ),
-        (
-            "Inter gras",
-            include_bytes!("../../../assets/polices/Inter-Bold.ttf"),
-            famille_grasse(),
-        ),
+        ("Inter gras", gras, famille_grasse()),
+        ("Inter cartouche", gras, famille_cartouche()),
         (
             "Inter très gras",
             include_bytes!("../../../assets/polices/Inter-Black.ttf"),
@@ -652,9 +656,11 @@ fn definitions_polices() -> FontDefinitions {
         ),
     ];
     for (nom, octets, famille) in inter {
-        polices
-            .font_data
-            .insert(nom.to_owned(), Arc::new(FontData::from_static(octets)));
+        let mut police = FontData::from_static(octets);
+        if famille == famille_cartouche() {
+            police.tweak.subpixel_binning = Some(false);
+        }
+        polices.font_data.insert(nom.to_owned(), Arc::new(police));
         let mut ordre = vec![nom.to_owned()];
         ordre.extend(secours.iter().cloned());
         // Police à chasse fixe d'egui : la seule livrée avec « ⇄ ».
