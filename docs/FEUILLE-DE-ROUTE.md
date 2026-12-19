@@ -246,8 +246,8 @@ correction actuelle sur de vraies photos, ombre du véhicule comprise.
 
 Versions portables Windows, fabriquées à la main par `windows-portable.yml` :
 
-- 0.0.1 (17/12/2026) : visionneuse et mesure de hauteur ;
-- 0.0.2 (19/12/2026) : vue du dessus, largeur, carte échangée ou détachée, Orthophoto +, profil en travers (P1 à P3).
+- 0.0.1 (17/12/2026) : carte et visionneuse ;
+- 0.0.2 (19/12/2026) : mesures de hauteur et de largeur, vue du dessus, carte échangée ou détachée, Orthophoto +, profil en travers (P1 à P3).
 
 Guide, version portable Windows et installation Linux. À étudier avant une large diffusion : installateur, signature
 du programme Windows, message « nouvelle version disponible ».
