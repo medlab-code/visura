@@ -188,7 +188,7 @@ fn ligne_l93(points: &[LonLat]) -> Vec<Point2> {
 }
 
 /// Lignes (en WGS 84) d'une géométrie GeoJSON `LineString` ou `MultiLineString`.
-fn lignes_geojson(geometrie: &serde_json::Value) -> Vec<Vec<LonLat>> {
+pub(crate) fn lignes_geojson(geometrie: &serde_json::Value) -> Vec<Vec<LonLat>> {
     let coordonnees = &geometrie["coordinates"];
     match geometrie["type"].as_str() {
         Some("LineString") => extraire_ligne(coordonnees).into_iter().collect(),
@@ -200,11 +200,11 @@ fn lignes_geojson(geometrie: &serde_json::Value) -> Vec<Vec<LonLat>> {
     }
 }
 
-fn texte_propriete(proprietes: &serde_json::Value, nom: &str) -> String {
+pub(crate) fn texte_propriete(proprietes: &serde_json::Value, nom: &str) -> String {
     proprietes[nom].as_str().unwrap_or("").trim().to_owned()
 }
 
-fn features(json: &str) -> Result<Vec<serde_json::Value>, String> {
+pub(crate) fn features(json: &str) -> Result<Vec<serde_json::Value>, String> {
     let valeur: serde_json::Value =
         serde_json::from_str(json).map_err(|e| format!("réponse WFS illisible : {e}"))?;
     Ok(valeur["features"].as_array().cloned().unwrap_or_default())

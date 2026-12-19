@@ -6,7 +6,8 @@
 Usage : tools/cas-reference.py [chemin de web-measures/py]   (défaut : ../web-measures/py par rapport au dépôt)
 
 Écrit un fichier JSON compact par module dans crates/coeur/tests/references/ (repere, sol, points, triangulation,
-geoide, puis pour le deuxième lot inclinaison, sol_vehicule, relief, verticales, calage, precision, hauteur, visee) ; les essais de
+geoide, puis pour le deuxième lot inclinaison, sol_vehicule, relief, verticales, calage, precision, hauteur, visee, et
+profil, tiré par tools/cas_profil.py) ; les essais de
 crates/coeur/tests/ les rejouent. Chaque module du deuxième lot a son propre générateur aléatoire (graine propre) :
 les cas des premiers modules ne bougent pas. Bibliothèque standard seule. Chaque cas donne son entrée et
 soit sa sortie, soit le message d'erreur du Python. Les entrées sont arrondies avant le calcul (fichiers plus petits) :
@@ -33,6 +34,7 @@ sys.path.insert(0, str(PY))
 import geoid  # noqa: E402
 import web_tilt  # noqa: E402
 from core import calibration, geometry, ground, host, measures, metadata, precision, relief, session, tools, triangulation  # noqa: E402
+from cas_profil import cas_profil  # noqa: E402
 
 SORTIE = DEPOT / "crates" / "coeur" / "tests" / "references"
 GRILLE = PY.parent / "donnees" / "fr_ign_RAF20.tif"
@@ -1585,6 +1587,7 @@ def main():
     ecrire("precision", cas_precision(random.Random(20261223)))
     ecrire("hauteur", cas_hauteur(random.Random(20261224)))
     ecrire("visee", cas_visee(random.Random(20261225)))
+    ecrire("profil", cas_profil(random.Random(20261226)))
 
 
 if __name__ == "__main__":

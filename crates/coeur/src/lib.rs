@@ -13,6 +13,7 @@ pub mod inclinaison;
 pub mod largeur;
 pub mod points;
 pub mod precision;
+pub mod profil;
 pub mod relief;
 pub mod repere;
 pub mod sol;

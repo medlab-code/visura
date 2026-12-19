@@ -180,6 +180,19 @@ fn interroger_ressource(
     interroger_par_get(client, points, ressource)
 }
 
+/// Altitudes du sol sous des points, lues dans un seul modèle de terrain, sans repli sur l'autre : à l'appelant de choisir.
+pub fn altitudes_du_modele(
+    client: &ClientWeb,
+    points: &[LonLat],
+    modele: SourceAltimetrie,
+) -> Result<Vec<Option<f64>>, String> {
+    let ressource = match modele {
+        SourceAltimetrie::LidarHd => RESSOURCE_LIDAR_HD,
+        SourceAltimetrie::RgeAlti => RESSOURCE_RGE_ALTI,
+    };
+    interroger_ressource(client, points, ressource)
+}
+
 /// Altitudes du sol sous chaque groupe de points : MNT LiDAR HD d'abord (une seule interrogation pour
 /// tous les groupes), puis RGE ALTI pour les seuls groupes incomplets en LiDAR HD. Chaque groupe n'a
 /// qu'une source, jamais un mélange des deux.

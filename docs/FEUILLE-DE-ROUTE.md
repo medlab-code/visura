@@ -227,9 +227,11 @@ Dossier de travail, reprise des fichiers du site, exports GeoJSON et CSV, captur
 
 Shader, raccords, masquage du véhicule, longueurs, surfaces et largeur.
 
-### 5. Profils et ponts — à faire
+### 5. Profils et ponts — en cours
 
-Hauteurs de chute, dévers, bords de route et nuage LiDAR HD (COPC).
+Hauteurs de chute, dévers, bords de route et nuage LiDAR HD (COPC). Étude, choix de l'auteur et lots : `docs/PROFILS.md`.
+Fait (19/12/2026) : P1, calcul du profil en travers. Ensuite : P2, graphique et panneau ; P3, curseurs des bords ; P4, profil
+en long ; P5, ponts ; P6, export ; P7, analyse fine du nuage.
 
 ### 6. Relevé et fiches — à faire
 

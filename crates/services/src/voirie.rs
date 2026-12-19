@@ -1,0 +1,190 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Tronçons de route de la BD TOPO autour d'un point : géométrie, nom, catégorie et position par rapport au sol.
+//!
+//! Mêmes règles de lecture que `roads.parse_sections` de `web-measures`.
+
+use geo::geodesie::LonLat;
+use serde_json::Value;
+
+use crate::ClientWeb;
+use crate::lieu::{features, lignes_geojson, texte_propriete};
+use crate::requeteur::requete_wfs_geojson;
+
+const COUCHE: &str = "BDTOPO_V3:troncon_de_route";
+const PROPRIETES: &str = "nature,importance,cpx_numero,nom_collaboratif_gauche,position_par_rapport_au_sol,prive,acces_vehicule_leger,geometrie";
+/// Tronçons lus au plus : bien au-delà de ce que contient une ville dense dans un rayon de quelques centaines de mètres.
+const NOMBRE_MAX: usize = 2000;
+/// Natures des voies revêtues ouvertes aux véhicules.
+const NATURES_CARROSSABLES: [&str; 5] = [
+    "Route à 1 chaussée",
+    "Route à 2 chaussées",
+    "Rond-point",
+    "Bretelle",
+    "Type autoroutier",
+];
+const ACCES_FERMES: [&str; 2] = ["Restreint aux ayants droit", "Physiquement impossible"];
+/// Chemins que la BD TOPO classe en « Route à 1 chaussée » : seul le début de leur nom les distingue.
+const NOMS_DE_CHEMINS: [&str; 3] = ["CHE", "CHEM", "CHEMIN"];
+
+/// Tronçon de route de la BD TOPO.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TronconRoute {
+    pub ligne: Vec<LonLat>,
+    /// Numéro de la route, sinon nom de la voie.
+    pub nom: Option<String>,
+    pub nature: String,
+    /// De « 1 », la plus forte, à « 6 » ; vide si inconnue.
+    pub importance: String,
+    /// Position par rapport au sol : 1 ou plus sur un pont, négative en tunnel.
+    pub niveau: i32,
+    /// Voie revêtue ouverte aux véhicules, ni chemin ni voie privée.
+    pub carrossable: bool,
+}
+
+/// Tronçons de route dont une partie est à moins de `rayon_m` mètres de `centre`.
+pub fn troncons_autour(
+    client: &ClientWeb,
+    centre: LonLat,
+    rayon_m: f64,
+) -> Result<Vec<TronconRoute>, String> {
+    let filtre = format!(
+        "DWITHIN(geometrie,POINT({} {}),{rayon_m},meters)",
+        centre.lat, centre.lon
+    );
+    let json = requete_wfs_geojson(client, COUCHE, &filtre, Some(PROPRIETES), NOMBRE_MAX, None)?;
+    lire_troncons(&json)
+}
+
+fn lire_troncons(json: &str) -> Result<Vec<TronconRoute>, String> {
+    let mut troncons = Vec::new();
+    for feature in features(json)? {
+        let proprietes = &feature["properties"];
+        let nature = texte_propriete(proprietes, "nature");
+        let nom = ["cpx_numero", "nom_collaboratif_gauche"]
+            .map(|propriete| texte_propriete(proprietes, propriete))
+            .into_iter()
+            .find(|nom| !nom.is_empty());
+        let carrossable = est_carrossable(proprietes, &nature, nom.as_deref());
+        for ligne in lignes_geojson(&feature["geometry"]) {
+            troncons.push(TronconRoute {
+                ligne,
+                nom: nom.clone(),
+                nature: nature.clone(),
+                importance: texte_propriete(proprietes, "importance"),
+                niveau: niveau(&proprietes["position_par_rapport_au_sol"]),
+                carrossable,
+            });
+        }
+    }
+    Ok(troncons)
+}
+
+fn est_carrossable(proprietes: &Value, nature: &str, nom: Option<&str>) -> bool {
+    let acces = texte_propriete(proprietes, "acces_vehicule_leger");
+    let chemin = nom
+        .and_then(|nom| nom.split(' ').next())
+        .is_some_and(|mot| NOMS_DE_CHEMINS.contains(&mot));
+    NATURES_CARROSSABLES.contains(&nature)
+        && !proprietes["prive"].as_bool().unwrap_or(false)
+        && !ACCES_FERMES.contains(&acces.as_str())
+        && !chemin
+}
+
+/// Position par rapport au sol, donnée en texte ou en nombre ; au sol si elle est illisible (« Gué ou radier »).
+fn niveau(valeur: &Value) -> i32 {
+    match valeur {
+        Value::String(texte) => texte.trim().parse().unwrap_or(0),
+        _ => valeur
+            .as_i64()
+            .and_then(|n| i32::try_from(n).ok())
+            .unwrap_or(0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn collection(proprietes: &str, geometrie: &str) -> String {
+        format!(r#"{{"features":[{{"properties":{{{proprietes}}},"geometry":{geometrie}}}]}}"#)
+    }
+
+    const LIGNE: &str = r#"{"type":"LineString","coordinates":[[5.0,47.0],[5.001,47.0]]}"#;
+
+    #[test]
+    fn lit_un_troncon() {
+        let json = collection(
+            r#""nature":"Route à 1 chaussée","importance":"4","cpx_numero":"D70","nom_collaboratif_gauche":"RTE DE DIJON","position_par_rapport_au_sol":"1","prive":false,"acces_vehicule_leger":"Libre""#,
+            LIGNE,
+        );
+        let attendu = TronconRoute {
+            ligne: vec![
+                LonLat {
+                    lon: 5.0,
+                    lat: 47.0,
+                },
+                LonLat {
+                    lon: 5.001,
+                    lat: 47.0,
+                },
+            ],
+            nom: Some("D70".to_owned()),
+            nature: "Route à 1 chaussée".to_owned(),
+            importance: "4".to_owned(),
+            niveau: 1,
+            carrossable: true,
+        };
+        assert_eq!(lire_troncons(&json), Ok(vec![attendu]));
+    }
+
+    #[test]
+    fn voies_non_carrossables() {
+        for proprietes in [
+            r#""nature":"Chemin""#,
+            r#""nature":"Route à 1 chaussée","prive":true"#,
+            r#""nature":"Route à 1 chaussée","acces_vehicule_leger":"Physiquement impossible""#,
+            r#""nature":"Route à 1 chaussée","nom_collaboratif_gauche":"CHE DE L ARGENTALET""#,
+        ] {
+            let troncons = lire_troncons(&collection(proprietes, LIGNE)).unwrap();
+            assert!(!troncons[0].carrossable, "{proprietes}");
+        }
+    }
+
+    #[test]
+    fn nom_absent_niveau_illisible_et_plusieurs_lignes() {
+        let json = collection(
+            r#""nature":"Bretelle","cpx_numero":null,"nom_collaboratif_gauche":"","position_par_rapport_au_sol":"Gué ou radier""#,
+            r#"{"type":"MultiLineString","coordinates":[[[5.0,47.0],[5.001,47.0]],[[5.1,47.0],[5.2,47.0]]]}"#,
+        );
+        let troncons = lire_troncons(&json).unwrap();
+        assert_eq!(troncons.len(), 2);
+        assert_eq!((troncons[0].nom.as_deref(), troncons[0].niveau), (None, 0));
+        assert!(troncons[0].carrossable);
+        assert!(lire_troncons("<xml/>").is_err());
+    }
+
+    #[test]
+    #[ignore = "réseau : BD TOPO de la Géoplateforme"]
+    fn troncons_de_la_d70() {
+        let client = ClientWeb::new(
+            crate::Application {
+                dossier_cache: "visura-essais",
+                agent: "visura-essais",
+            },
+            None,
+        );
+        // Photo 7af95369-e007-4f15-b189-a908a82a78c7
+        let centre = LonLat {
+            lon: 4.1684796,
+            lat: 47.4073411,
+        };
+        let troncons = troncons_autour(&client, centre, 120.0).expect("BD TOPO");
+        assert!(
+            troncons
+                .iter()
+                .any(|t| t.nom.as_deref() == Some("D70") && t.carrossable && t.niveau == 0)
+        );
+    }
+}

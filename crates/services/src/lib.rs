@@ -14,6 +14,7 @@ pub mod lieu;
 pub mod mvt;
 pub mod panoramax;
 pub mod requeteur;
+pub mod voirie;
 
 /// Service WFS de la Géoplateforme de l'IGN.
 pub const URL_WFS: &str = "https://data.geopf.fr/wfs/ows";

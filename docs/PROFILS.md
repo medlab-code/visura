@@ -1,0 +1,219 @@
+<!-- SPDX-FileCopyrightText: 2026 Cédric COCHART -->
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+
+# Profils en travers et en long : étude
+
+Date : 19/12/2026. Étude validée par l'auteur le jour même (choix au § 7) ; lot P1 fait. Référence : le site `web-measures`
+(`py/web_chutes.py`, `src/profil*.js`, `src/nuage.js`, `docs/calculs/03-profil-en-travers.md`,
+`docs/guide/03-chute-et-devers.md`).
+
+Consignes de l'auteur : le travers d'abord, le long ensuite ; garder tous les éléments des graphiques, même en
+plusieurs étapes ; le réglage fin des bords par les curseurs de la carte est important.
+
+## 1. Ce que fait le site
+
+1. La route de la photo : tronçon BD TOPO au sol, à 15 m au plus, orienté comme la trajectoire (45° près), prolongé
+   de 60 m de chaque côté par les tronçons du même nom.
+2. Cinq travers, à −10, −5, 0, +5 et +10 m ; un point de terrain tous les 0,5 m, depuis la caméra si la séquence est
+   vérifiée, sinon depuis l'axe. Terrain LiDAR HD, RGE ALTI en secours.
+3. Par côté : bord de chaussée, chute, talus, arrêt là où le terrain remonte de 1 m.
+4. Dévers de la plateforme, moyenne des travers (LiDAR HD seulement).
+5. Profil en long sur ±50 m, un point tous les 2 m, le long de la trajectoire, sinon de l'axe.
+6. À la demande, « Analyse fine » : nuage de points LiDAR HD autour du travers.
+
+## 2. Inventaire des graphiques
+
+La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
+
+### 2.1 Profil en travers
+
+| Élément | Détail | Lot |
+|---|---|---|
+| Terrain de la photo | trait brun, terre remplie dessous | P2 |
+| Autres travers | ±5 et ±10 m, pointillés gris | P2 |
+| Travers de la mesure | trait gris plein et « travers à +5 m » si la chute ou le talus n'est pas sur celui de la photo | P2 |
+| Grille et axes | distances (2 ou 5 m), hauteurs, ligne 0, « ← gauche », « droite → », « distance à la caméra » ou « à l'axe » | P2 |
+| Échelle | la même en hauteur et en distance, cadre conservé quand un réglage change | P2 |
+| Plateforme | bande grise entre les bords, « plateforme 6,8 m » | P2 |
+| Dévers de la plateforme | « dévers 3 % → », « toit 2 % » ou un chiffre par demi-chaussée | P2 |
+| Bords | trait plein « bord » (mesuré) ou tirets « bord supposé » ; « rupture de pente », « travers voisins » ou « largeur type » | P2 |
+| Chute | repère horizontal, flèche orange, « chute 2,4 m » ou « chute ≥ 2,4 m » | P2 |
+| Talus | droite rouge, « dévers 45 % », « talus » puis « paroi » en deux parties, « (recalé) » | P2 |
+| Caméra ou axe | point bleu à sa hauteur avec son trait ; « axe » sinon | P2 |
+| Séparateur | petite barre verticale et son nom | P2 |
+| Source | « Mesure LiDAR HD », « altitudes à ±… m » | P2 |
+| Avertissements | carrefour à 12 m au plus ; pont ou abords ; sur le tablier | P2, ponts en P5 |
+| Accotements | trait vert, nom, flèche double et largeur, 3 m par défaut | P3 |
+| Poignées du talus | haut et pied, glissés sur le graphique, pente provisoire | P3 |
+| Survol | trait vertical, point sur le terrain, distance, position par rapport au bord, hauteur ; chute ou talus mis en évidence | P2 |
+| Clé de lecture | un échantillon et un mot par élément dessiné | P2 |
+| Légende en clair | résultats par côté et lecture de chaque élément, repliable | P2 |
+| Eau BD TOPO | cours d'eau (triangle bleu nommé), plans d'eau (bande bleue) | P4 |
+| Tablier | plateforme plate à l'altitude RTK, bloc de béton, garde-corps, vide plus clair | P5 |
+| Herbe | hachures vertes sur le terrain | P7 |
+| Végétation | ligne verte de hauteur maximale | P7 |
+| Canopée | « canopée +18 m » si elle sort du cadre | P7 |
+| Lignes blanches | petits carrés blancs | P7 |
+| Surface de l'eau | ligne bleue lue dans le nuage | P7 |
+| Séparateur du nuage | remplace celui du relief | P7 |
+
+### 2.2 Profil en long
+
+| Élément | Détail | Lot |
+|---|---|---|
+| Terrain | trait brun, terre remplie ; hauteurs ×2 fixes, de 160 à 480 px de haut | P4 |
+| Bande des travers | bande pâle de −10 à +10 m, graduations aux travers, la photo plus marquée | P4 |
+| Grille et axes | −50 à +50 m, 0 = sol sous la caméra, « sens de la photo → », ce qui a été suivi | P4 |
+| Pente | étiquette violette ; titre « montée de 3,1 % » | P4 |
+| Cassure nette | une pente par partie, petit trait à la limite, « puis » dans le titre | P4 |
+| Point 0 | pointillé vertical jusqu'à la hauteur de la caméra | P4 |
+| Carrefours, fin de route | nom au-dessus du cadre, pointillé jusqu'au terrain | P4 |
+| Creux comblé | tirets et nom | P5 |
+| Pont | nom, tablier en trait plein, source du tablier en légende | P5 |
+| Fond sous le pont | remplissage clair, « terrain naturel » ou « surface de l'eau » | P5 |
+| Tunnel | tirets et nom | P5 |
+
+### 2.3 Carte, commandes et export
+
+| Élément | Lot |
+|---|---|
+| Carte : travers de la photo, autres travers en gris, pied de chute, talus | P2 |
+| Carte : curseurs des bords | P3 |
+| Carte : curseurs verts des accotements | P3 |
+| Bouton « Profil en travers » : lance ou abandonne le calcul, ouvre ou ferme ; raison dite en cas d'échec | P2 |
+| Titre : route, PR et commune de la photo | P2 |
+| Réglette « Jusqu'à » (5 à 30 m, pas de 5 m, 10 m par défaut) | P2 |
+| « Bords automatiques » (remet bords, accotements et talus) | P3 |
+| Options retenues, une case par élément, grisée sans objet | P2, complétées à chaque lot |
+| Coupes à ±5 et ±10 m, retirées du dessin et du calcul | P2 |
+| « Autoriser le profil sur les ponts », décochée par défaut | P5 |
+| Agrandir le graphique, replier la légende | P2 |
+| Vue du dessus allumée et bords gardés à l'ouverture | P3 |
+| PNG (graphiques, titre, légende) | P6 |
+| PDF A4 paysage vectoriel, 2e page en option, QR code et adresse de la photo | P6 |
+| « Analyse fine » avec avancement | P7 |
+
+## 3. Regard critique sur le calcul
+
+La méthode est bonne et a été réglée sur des photos réelles : elle est reprise avec ses seuils. Six points à changer.
+
+1. **Le recalage fin n'agit pas sur la chute.** Le bord se règle au centimètre, mais chute et talus repartent du point
+   de terrain le plus proche, tous les 0,5 m. Essai sur le code du site (chaussée plate, talus à 50 % dès 3 m) : le bord
+   passe de 3,26 à 3,74 m, la chute reste à 3,25 m au lieu d'aller de 3,37 à 3,13 m, et son pied est dessiné jusqu'à
+   26 cm à côté. → Interpoler le terrain au bord exact.
+2. **La largeur type est arrondie à la grille.** Sans rupture de pente, une route de 5,5 m est dessinée à 5,0 m et une de
+   3,5 m à 3,0 m (même essai, depuis l'axe). → Poser le bord supposé à sa vraie distance.
+3. **Le calcul attend le lâcher du curseur.** En Rust, il peut être refait à chaque image : graphique, chute et dévers
+   suivent le curseur pendant le glissement.
+4. **La réglette et les coupes relisent le terrain.** → Lire une fois les cinq travers jusqu'à 30 m (environ 680 points
+   au lieu de 320, en une requête : le service en accepte plus de 1 100, vérifié le 19/12/2026) ; réglette et coupes
+   deviennent immédiates. Aux limites du LiDAR HD, le RGE ALTI ne sert que s'il manque un point dans la distance examinée.
+5. **Travers au bout de la route.** Au-delà du dernier tronçon, les travers se superposent et comptent plusieurs fois
+   dans les médianes. → Les écarter.
+6. **Incertitudes.** Le site écrit ±0,11 m (un écart-type). Visura affiche partout deux écarts-types. → ±0,2 m, et une
+   incertitude sur la largeur. Le dévers reste arrondi au point.
+
+Ajoutés pendant le lot P1 :
+
+- la distance examinée s'arrête exactement à la valeur de la réglette, interpolée, et non au dernier point lu avant elle :
+  sinon la chute sauterait tous les 0,5 m pendant le glissement d'un bord ;
+- à hauteur de chute égale, le travers le plus proche de la photo est retenu, et non le premier lu ;
+- une rue sans nom n'a pas d'« autre chaussée » : deux rues sans nom parallèles passaient pour une route à chaussées
+  séparées ;
+- incertitude de la largeur : ±0,4 m (deux bords lus à un pas de 0,5 m près, loi uniforme, deux écarts-types), donnée
+  seulement si les deux bords sont lus dans le relief. Un calcul d'après le pas, pas une mesure : à vérifier sur des
+  largeurs connues.
+
+Limite connue, non corrigée : le relief ne voit pas un accotement de plain-pied, et les largeurs types sont des choix
+prudents, non sourcés. C'est la raison d'être des curseurs.
+
+## 4. Réglage des bords sur la carte
+
+Repris du site :
+
+- un trait cyan par bord, perpendiculaire à la coupe, prise plus large que le trait ; glissement le long de la coupe
+  seulement ; écart de prise gardé, pas d'aimant ;
+- molette : 1 cm, 10 cm avec Maj ; vers le bas, vers la droite du profil ; la carte ne zoome pas pendant ce réglage ;
+- étiquette pendant le geste : « bord droit : 3,42 m à droite de la caméra · largeur 6,84 m » ;
+- limites : terrain lu, son côté de l'origine, 10 cm entre les deux bords ;
+- curseur vert plus fin pour l'accotement : c'est sa largeur qui est gardée, il suit le bord ;
+- bords gardés pour cette photo et cette coupe ; « Bords automatiques » les remet.
+
+En plus :
+
+- graphique recalculé pendant le geste, cadre et étiquettes stables jusqu'au lâcher ;
+- flèches du clavier (1 cm, Maj 10 cm) sur le dernier curseur touché ;
+- annuler et refaire, comme les autres mesures ;
+- mêmes curseurs sur le graphique : le bord s'y glisse aussi, les deux vues restent liées ;
+- point de survol du graphique reporté sur la carte ;
+- fonctionne dans la carte échangée et dans la carte détachée.
+
+## 5. Découpage du code
+
+```
+services/src/voirie.rs           tronçons et eau BD TOPO autour d'un point
+coeur/src/profil/route.rs        route de la photo, prolongement, carrefours, autre chaussée
+coeur/src/profil/travers.rs      points à lire, terrain lu, altitude interpolée
+coeur/src/profil/bord.rs         bord, bombement, marches, séparateur, médiane des voisins
+coeur/src/profil/chute.rs        chute, talus, rupture en deux pentes, talus recalé
+coeur/src/profil/plateforme.rs   dévers de la plateforme
+coeur/src/profil/long.rs         profil en long, pente, cassure (P4) ; ouvrages.rs (P5)
+appli/src/profil/etat.rs         lecture en tâche de fond, réglages, bords recalés
+appli/src/profil/scene.rs        éléments à dessiner, sans egui : lignes, surfaces, textes
+appli/src/profil/etiquettes.rs   placement des textes
+appli/src/profil/dessin.rs       peinture de la scène dans egui, survol
+appli/src/profil/panneau.rs      commandes, options, légende
+appli/src/profil/curseurs.rs     curseurs de la carte
+```
+
+- **Deux temps séparés** : `lire` (réseau, une fois par photo) puis `calculer(terrain, réglages)`, fonction pure.
+  Réglette, coupes, bords, accotements et talus ne refont que le second.
+- **Une seule scène** pour l'écran, le PNG et le PDF : pas de second dessin à tenir à jour.
+- **Étiquettes** : seul le placement retenu par l'auteur (« enveloppe ») et celui de la chaussée sont repris ; les
+  trois autres modes d'essai du site ne le sont pas.
+- **Trajecta** : son graphique porte sur des vitesses et des seuils, rien à partager. Son calcul de dévers reste
+  propre à ses modes ; Visura reprend celui du site.
+- **Contrôle** : cas de référence tirés du Python (`tools/cas-reference.py`), essais du site repris, et des tests propres
+  aux points du paragraphe 3, où l'écart avec le site est voulu.
+
+Photos de comparaison avec le site, citées dans son code : `7af95369-e007-4f15-b189-a908a82a78c7` (D70, talus en deux
+parties), `229abfcd-868c-4eca-bfc1-3979ca94d28f` (D70, bombement), `556607c2-418b-4878-848b-c9eaa438f820` (bombement),
+`ab10b6f3-30af-4a2f-a950-1e6930dd4555` (D17), `d946f2cf-cddc-4476-a414-35aee429c05a` (D16, carrefour),
+`83b5556f-0cb3-44d8-a41e-843ad0cddef1` (cadrage). Aucune n'a de mesure de terrain : la comparaison montre la fidélité
+au site, pas l'exactitude.
+
+## 6. Lots
+
+| Lot | Contenu | À essayer |
+|---|---|---|
+| P1, fait | Lecture et calcul du travers, cas de référence | rien à l'écran ; comparaison avec le site ci-dessous |
+| P2 | Graphique en travers, panneau, options, tracé sur la carte, survol | ouvrir un profil, changer distance et coupes |
+| P3 | Curseurs des bords et accotements, poignées du talus, annuler | régler les bords sur la vue du dessus |
+| P4 | Profil en long, pente, cassure, carrefours ; eau sur le travers | une route en pente, un carrefour |
+| P5 | Ponts, creux, tunnels, photo sur un tablier | un pont relevé en RTK |
+| P6 | Export PNG puis PDF | enregistrer un profil |
+| P7 | Analyse fine du nuage LiDAR HD | herbe, lignes blanches, végétation |
+
+**Résultat de P1** (`cargo test -p coeur --test profil -- --nocapture`) : 60 scènes tirées au sort et les 6 photos du § 5,
+chacune depuis la caméra et depuis l'axe, avec leurs tronçons et leur terrain réels. Bords et séparateurs identiques au
+site ; chutes et talus identiques partout où les écarts voulus du § 3 ne jouent pas ; dévers égal à l'arrondi du site près.
+Exemple d'écart voulu, photo `7af95369-e007-4f15-b189-a908a82a78c7`, à gauche, 10 m : « ≥ 3,00 m à 6,25 m du bord »
+au lieu de 2,66 m à 6,00 m, le versant descendant encore. Durée du calcul complet : 0,06 ms, il peut être refait à chaque
+image.
+
+La lecture est prête dans `services` (`voirie::troncons_autour`, `altimetrie::altitudes_du_modele`) ; son appel en tâche de
+fond vient avec le bouton, en P2. Le profil sur un pont est refusé jusqu'à P5 ; ses abords sont signalés.
+
+La hauteur de chute des ponts (fiche du pont, `py/web_ponts.py`) vient après P7, avec sa propre étude.
+
+À vérifier avant d'ajouter une dépendance, sous Linux et Windows : PDF vectoriel avec police intégrée et QR code (P6),
+lecture COPC et LAZ en Rust pur (P7).
+
+## 7. Choix de l'auteur (19/12/2026)
+
+1. **Place du graphique** : panneau réglable en bas de la grande zone, la photo ou la carte restant visible au-dessus ;
+   travers et long côte à côte si la largeur le permet. Choisi sur maquette, contre une fenêtre flottante.
+2. **Bords réglables aussi sur le graphique** : oui.
+3. **Terrain lu une seule fois, jusqu'à 30 m** : oui.
+4. **Incertitudes à deux écarts-types** : oui.
+5. **À l'ouverture**, vue du dessus allumée et bords gardés : oui.
