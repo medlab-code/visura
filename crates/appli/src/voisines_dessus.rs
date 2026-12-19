@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use coeur::dessus::cadre::Cadre;
 use coeur::dessus::contour::Contour;
-use coeur::dessus::pose::{Connu, PoseDessus};
+use coeur::dessus::pose::{Connu, PoseDessus, Reglage};
 use coeur::dessus::profils::profil_de;
 use coeur::dessus::source::{PhotoDessus, voisine_utilisable};
 use coeur::dessus::terrain::{Grille as Maillage, TerrainDessus};
@@ -614,9 +614,10 @@ impl VoisinesDessus {
         self.cle_poses = Some(cle);
     }
 
-    /// Prend en usage les poses du recalage retenu, ou celles d'origine, puis calcule les tuiles utiles et leurs demandes.
+    /// Prend en usage les poses du recalage retenu, ou celles d'origine, penchées de plus par les réglettes (les mêmes pour
+    /// toutes : le véhicule est le même, et les raccords entre photos en sont peu changés), puis calcule les tuiles utiles et leurs demandes.
     /// Les tuiles ne se calculent qu'une fois le recalage décidé ([`Avancement::decide`]) : avant, aucune n'est demandée.
-    pub fn utiliser(&mut self, affichee: &Affichee, avancement: &Avancement) {
+    pub fn utiliser(&mut self, affichee: &Affichee, avancement: &Avancement, reglage: Reglage) {
         let recalage = avancement
             .recalage()
             .filter(|recalage| recalage.voisines.len() == self.cotes.iter().flatten().count());
@@ -626,8 +627,11 @@ impl VoisinesDessus {
                 Some(recalee) => (recalee.pose, recalee.position),
                 None => (voisine.pose_d_origine, voisine.position_d_origine),
             };
+            voisine.pose = voisine.pose.reglee(reglage);
         }
-        let pose = recalage.map_or(*affichee.pose, |recalage| recalage.affichee);
+        let pose = recalage
+            .map_or(*affichee.pose, |recalage| recalage.affichee)
+            .reglee(reglage);
         self.calculer_les_tuiles(affichee, &pose, avancement.decide());
         self.demander_les_tuiles();
     }
@@ -696,7 +700,7 @@ impl VoisinesDessus {
 #[cfg(test)]
 mod tests {
     use coeur::dessus::contour::PRODUCTEUR_CD21;
-    use coeur::dessus::pose::{Reglage, poser};
+    use coeur::dessus::pose::poser;
     use coeur::dessus::raccords::{Recalage, Refus, VoisineRecalee};
     use coeur::repere::vers_geographique;
     use geo::geodesie::LonLat;
@@ -778,7 +782,6 @@ mod tests {
             route: None,
             case_sol_plat: true,
             sur_un_pont: false,
-            reglage: Reglage::default(),
         }
     }
 
@@ -819,7 +822,7 @@ mod tests {
             terrain: None,
         };
         etat.mettre_a_jour(voulues, Some(&affichee), voisines, 2048, resultats);
-        etat.utiliser(&affichee, avancement);
+        etat.utiliser(&affichee, avancement, Reglage::default());
     }
 
     fn tuile_voisine(cote: Cote, colonne: u32, ligne: u32, valide: bool) -> Resultat {

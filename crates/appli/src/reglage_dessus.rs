@@ -6,14 +6,12 @@
 
 use std::collections::HashMap;
 
-#[cfg(test)]
-use coeur::dessus::pose::tangage_retenu;
 use coeur::dessus::pose::{REGLETTE_MAX, REGLETTE_MIN, REGLETTE_PAS, Reglage};
 use eframe::egui::{Event, MouseWheelUnit};
 
 /// Clé du réglage par séquence dans le stockage de l'application : une ligne `séquence tangage roulis` par séquence,
-/// la plus récemment réglée en dernier ; le tangage vaut `_` quand c'est celui du profil.
-pub const CLE_REGLAGES_DESSUS: &str = "reglages_dessus";
+/// la plus récemment réglée en dernier. (`reglages_dessus`, abandonnée, tenait un tangage qui remplaçait celui du profil.)
+pub const CLE_REGLAGES_DESSUS: &str = "corrections_dessus";
 
 /// Nombre maximal de séquences dont le réglage est retenu : la plus anciennement réglée est oubliée la première (valeur
 /// de départ, à ajuster à l'essai).
@@ -43,8 +41,7 @@ impl Reglages {
         self.sequences
             .iter()
             .map(|(sequence, reglage)| {
-                let tangage = reglage.tangage.map_or("_".to_owned(), |t| t.to_string());
-                format!("{sequence} {tangage} {}\n", reglage.roulis)
+                format!("{sequence} {} {}\n", reglage.tangage, reglage.roulis)
             })
             .collect()
     }
@@ -91,31 +88,11 @@ fn lire_une_ligne(ligne: &str) -> Option<(String, Reglage)> {
         return None;
     }
     let nombre_fini = |texte: &str| texte.parse::<f64>().ok().filter(|v| v.is_finite());
-    let tangage = match tangage {
-        "_" => None,
-        texte => Some(nombre_fini(texte)?),
-    };
     let reglage = Reglage {
-        tangage,
+        tangage: nombre_fini(tangage)?,
         roulis: nombre_fini(roulis)?,
     };
     Some((sequence.to_owned(), reglage))
-}
-
-/// Remise de la réglette de tangage : retour à la valeur du profil (`None`), qui n'est pas un tangage de 0° réglé.
-pub fn tangage_remis(reglage: Reglage) -> Reglage {
-    Reglage {
-        tangage: None,
-        ..reglage
-    }
-}
-
-/// Remise de la réglette de roulis à 0°.
-pub fn roulis_remis(reglage: Reglage) -> Reglage {
-    Reglage {
-        roulis: 0.0,
-        ..reglage
-    }
 }
 
 /// Nombre de crans de molette (positif : vers le haut) dans les événements de l'image. Seule une molette à crans compte ;
@@ -145,33 +122,33 @@ mod tests {
     use super::*;
     use eframe::egui::{Modifiers, Vec2};
 
-    fn reglage(tangage: Option<f64>, roulis: f64) -> Reglage {
+    fn reglage(tangage: f64, roulis: f64) -> Reglage {
         Reglage { tangage, roulis }
     }
 
     #[test]
     fn le_texte_enregistre_fait_l_aller_retour() {
         let mut reglages = Reglages::default();
-        reglages.definir("p1", Some("seq-a"), reglage(Some(-1.25), 0.5));
-        reglages.definir("p2", Some("seq-b"), reglage(None, -0.05));
+        reglages.definir("p1", Some("seq-a"), reglage(-1.25, 0.5));
+        reglages.definir("p2", Some("seq-b"), reglage(0.0, -0.05));
         let relus = Reglages::lire(&reglages.texte());
-        assert_eq!(relus.de("p1", Some("seq-a")), reglage(Some(-1.25), 0.5));
-        assert_eq!(relus.de("p9", Some("seq-b")), reglage(None, -0.05));
+        assert_eq!(relus.de("p1", Some("seq-a")), reglage(-1.25, 0.5));
+        assert_eq!(relus.de("p9", Some("seq-b")), reglage(0.0, -0.05));
         assert_eq!(relus.texte(), reglages.texte());
     }
 
     #[test]
     fn la_photo_prend_le_reglage_de_sa_sequence() {
         let mut reglages = Reglages::default();
-        reglages.definir("p1", Some("seq"), reglage(Some(1.0), 0.0));
-        assert_eq!(reglages.de("p2", Some("seq")).tangage, Some(1.0));
+        reglages.definir("p1", Some("seq"), reglage(1.0, 0.0));
+        assert_eq!(reglages.de("p2", Some("seq")).tangage, 1.0);
         assert_eq!(reglages.de("p2", Some("autre")), Reglage::default());
     }
 
     #[test]
     fn une_photo_sans_sequence_garde_son_reglage_pour_la_session_seulement() {
         let mut reglages = Reglages::default();
-        reglages.definir("p1", None, reglage(None, 1.5));
+        reglages.definir("p1", None, reglage(0.0, 1.5));
         assert_eq!(reglages.de("p1", None).roulis, 1.5);
         assert_eq!(reglages.de("p2", None), Reglage::default());
         assert_eq!(reglages.texte(), "");
@@ -181,19 +158,19 @@ mod tests {
     fn la_plus_ancienne_sequence_est_oubliee_apres_deux_cents() {
         let mut reglages = Reglages::default();
         for rang in 0..=SEQUENCES_MAX {
-            reglages.definir("p", Some(&format!("seq-{rang}")), reglage(None, 1.0));
+            reglages.definir("p", Some(&format!("seq-{rang}")), reglage(0.0, 1.0));
         }
         assert_eq!(reglages.texte().lines().count(), SEQUENCES_MAX);
         assert_eq!(reglages.de("p", Some("seq-0")), Reglage::default());
         assert_eq!(reglages.de("p", Some("seq-1")).roulis, 1.0);
         // Réglée de nouveau, une séquence redevient la plus récente et la plus ancienne part ensuite.
-        reglages.definir("p", Some("seq-1"), reglage(None, 2.0));
-        reglages.definir("p", Some("nouvelle"), reglage(None, 1.0));
+        reglages.definir("p", Some("seq-1"), reglage(0.0, 2.0));
+        reglages.definir("p", Some("nouvelle"), reglage(0.0, 1.0));
         assert_eq!(reglages.de("p", Some("seq-1")).roulis, 2.0);
         assert_eq!(reglages.de("p", Some("seq-2")), Reglage::default());
         // Un texte trop long est coupé à la relecture, en gardant les dernières
         let long: String = (0..SEQUENCES_MAX + 5)
-            .map(|r| format!("s{r} _ 1\n"))
+            .map(|r| format!("s{r} 0 1\n"))
             .collect();
         let relus = Reglages::lire(&long);
         assert_eq!(relus.de("p", Some("s4")), Reglage::default());
@@ -202,38 +179,20 @@ mod tests {
 
     #[test]
     fn une_valeur_illisible_est_ignoree() {
-        let texte = "bonne 1.5 0.5\nmauvaise abc 0.5\nvide\nnan NaN 0\ninf 0 inf\ntrop 1 2 3\nautre _ -0.25\n";
+        let texte = "bonne 1.5 0.5\nmauvaise abc 0.5\nvide\nnan NaN 0\ninf 0 inf\ntrop 1 2 3\nautre 0 -0.25\n";
         let reglages = Reglages::lire(texte);
-        assert_eq!(reglages.de("p", Some("bonne")), reglage(Some(1.5), 0.5));
-        assert_eq!(reglages.de("p", Some("autre")), reglage(None, -0.25));
+        assert_eq!(reglages.de("p", Some("bonne")), reglage(1.5, 0.5));
+        assert_eq!(reglages.de("p", Some("autre")), reglage(0.0, -0.25));
         assert_eq!(reglages.texte().lines().count(), 2);
     }
 
     #[test]
     fn un_reglage_remis_a_zero_n_est_plus_retenu() {
         let mut reglages = Reglages::default();
-        reglages.definir("p", Some("seq"), reglage(Some(0.0), 0.0));
-        assert_eq!(
-            reglages.texte().lines().count(),
-            1,
-            "0° réglé n'est pas la valeur du profil"
-        );
+        reglages.definir("p", Some("seq"), reglage(0.5, 0.0));
+        assert_eq!(reglages.texte().lines().count(), 1);
         reglages.definir("p", Some("seq"), Reglage::default());
         assert_eq!(reglages.texte(), "");
-    }
-
-    #[test]
-    fn la_remise_du_tangage_rend_celui_du_profil_et_non_zero() {
-        let profil = coeur::dessus::profils::profils()
-            .iter()
-            .find(|p| p.tangage != 0.0)
-            .expect("un profil du site a un tangage");
-        let regle = reglage(Some(0.0), 1.0);
-        assert_eq!(tangage_retenu(Some(profil), regle), 0.0);
-        let remis = tangage_remis(regle);
-        assert_eq!(remis, reglage(None, 1.0));
-        assert_eq!(tangage_retenu(Some(profil), remis), profil.tangage);
-        assert_eq!(roulis_remis(regle), reglage(Some(0.0), 0.0));
     }
 
     fn molette(unite: MouseWheelUnit, y: f32) -> Event {

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use coeur::dessus::contour::Contour;
-use coeur::dessus::pose::{OrigineInclinaison, PoseDessus, Reglage};
+use coeur::dessus::pose::PoseDessus;
 use coeur::dessus::raccords::gris::Panorama;
 use coeur::dessus::raccords::{Recalage, Refus, recaler};
 use coeur::dessus::source::{PhotoDessus, Photos};
@@ -27,7 +27,7 @@ use interface::theme::nombre;
 use crate::rendu_photo::Image;
 
 /// Délai pendant lequel la clé ne doit pas changer avant de lancer le calcul : choix de Visura, pour ne pas calculer les
-/// photos qu'on ne fait que traverser, ni pendant qu'on tire une réglette.
+/// photos qu'on ne fait que traverser.
 const DELAI: Duration = Duration::from_millis(200);
 /// Résultats gardés, retenus ou refusés : comme les grilles de terrain, les 8 dernières photos.
 const RESULTATS_GARDES: usize = 8;
@@ -44,18 +44,16 @@ pub struct PhotoARecaler {
     pub sd: Arc<Image>,
 }
 
-/// Le problème : les photos, le terrain (relief seulement) et l'inclinaison de la photo affichée imposée ou non.
+/// Le problème : les photos et le terrain (relief seulement).
 pub struct Probleme {
     photos: Vec<PhotoARecaler>,
     maillage: Option<Arc<Grille>>,
-    inclinaison_imposee: bool,
 }
 
-/// Ce qui décrit le problème : identifiants, poses et positions d'origine, inclinaison imposée.
+/// Ce qui décrit le problème : identifiants, poses et positions d'origine.
 #[derive(Clone, Debug, PartialEq)]
 struct CleRecalage {
     photos: Vec<(String, PoseDessus, PointLocal)>,
-    inclinaison_imposee: bool,
 }
 
 impl Probleme {
@@ -66,7 +64,6 @@ impl Probleme {
                 .iter()
                 .map(|photo| (photo.id.clone(), photo.pose, photo.position))
                 .collect(),
-            inclinaison_imposee: self.inclinaison_imposee,
         }
     }
 }
@@ -88,7 +85,6 @@ pub fn entree(
     affichee: Option<PhotoARecaler>,
     voisines: Vec<PhotoARecaler>,
     maillage: Option<Arc<Grille>>,
-    inclinaison_imposee: bool,
 ) -> Entree {
     if voisine_en_chargement {
         return Entree::NonPret;
@@ -101,21 +97,7 @@ pub fn entree(
     };
     let mut photos = vec![affichee];
     photos.extend(voisines);
-    Entree::Pret(Probleme {
-        photos,
-        maillage,
-        inclinaison_imposee,
-    })
-}
-
-/// Les réglettes sont imposées si l'utilisateur les a touchées et qu'elles ont un effet : l'inclinaison de la pose d'origine
-/// ne vient pas des verticales de la photo.
-pub fn inclinaison_imposee(reglage: Reglage, pose_d_origine: &PoseDessus) -> bool {
-    let effet = !matches!(
-        pose_d_origine.origine_inclinaison,
-        OrigineInclinaison::Verticales | OrigineInclinaison::VerticalesElargies
-    );
-    reglage != Reglage::default() && effet
+    Entree::Pret(Probleme { photos, maillage })
 }
 
 /// Résultat d'un recalage pour une clé.
@@ -194,7 +176,7 @@ fn calculer(probleme: Probleme) -> Result<Recalage, Refus> {
         sol: probleme.maillage.as_deref(),
     };
     let references: Vec<&Panorama> = panoramas.iter().collect();
-    recaler(&photos, &references, probleme.inclinaison_imposee)
+    recaler(&photos, &references)
 }
 
 /// État du recalage : résultats gardés, tâche en cours, et problème posé depuis quand.
@@ -300,6 +282,7 @@ mod tests {
     use geo::geodesie::LonLat;
 
     use super::*;
+    use coeur::dessus::pose::OrigineInclinaison;
 
     fn pose(hauteur: f64, origine: OrigineInclinaison) -> PoseDessus {
         PoseDessus {
@@ -344,7 +327,6 @@ mod tests {
             Some(photo("affichee", 0.0, 2.0)),
             vec![photo("prec", -5.0, hauteur)],
             None,
-            false,
         )
     }
 
@@ -377,42 +359,19 @@ mod tests {
     }
 
     #[test]
-    fn les_reglettes_sont_imposees_si_touchees_et_si_elles_ont_un_effet() {
-        let touchees = Reglage {
-            tangage: None,
-            roulis: 0.5,
-        };
-        let route = pose(2.0, OrigineInclinaison::Route);
-        assert!(inclinaison_imposee(touchees, &route));
-        assert!(!inclinaison_imposee(Reglage::default(), &route));
-        for verticales in [
-            OrigineInclinaison::Verticales,
-            OrigineInclinaison::VerticalesElargies,
-        ] {
-            assert!(!inclinaison_imposee(touchees, &pose(2.0, verticales)));
-        }
-        // Le tangage seul, même à 0°, est une réglette touchée
-        let tangage_nul = Reglage {
-            tangage: Some(0.0),
-            roulis: 0.0,
-        };
-        assert!(inclinaison_imposee(tangage_nul, &route));
-    }
-
-    #[test]
     fn le_recalage_attend_que_tout_soit_pret() {
         let voisine = || vec![photo("prec", -5.0, 2.0)];
         let affichee = || Some(photo("affichee", 0.0, 2.0));
         // Une voisine charge : on attend, même si l'autre sert déjà
-        let en_chargement = entree(true, true, affichee(), voisine(), None, false);
+        let en_chargement = entree(true, true, affichee(), voisine(), None);
         assert!(matches!(en_chargement, Entree::NonPret));
         // Aucune voisine, plus rien à charger
-        let sans = entree(true, false, affichee(), Vec::new(), None, false);
+        let sans = entree(true, false, affichee(), Vec::new(), None);
         assert!(matches!(sans, Entree::SansVoisine));
         // Terrain pas lu, ou SD de la photo affichée absente
-        let terrain = entree(false, false, affichee(), voisine(), None, false);
+        let terrain = entree(false, false, affichee(), voisine(), None);
         assert!(matches!(terrain, Entree::NonPret));
-        let sans_sd = entree(true, false, None, voisine(), None, false);
+        let sans_sd = entree(true, false, None, voisine(), None);
         assert!(matches!(sans_sd, Entree::NonPret));
         // Prêt : l'affichée d'abord, puis les voisines
         let Entree::Pret(probleme) = pret(2.0) else {
@@ -427,17 +386,6 @@ mod tests {
         let cle = cle_de(pret(2.0));
         assert_eq!(cle, cle_de(pret(2.0)));
         assert_ne!(cle, cle_de(pret(2.1)), "pose d'une voisine");
-        let sans_relief = |imposee| {
-            cle_de(entree(
-                true,
-                false,
-                Some(photo("affichee", 0.0, 2.0)),
-                vec![photo("prec", -5.0, 2.0)],
-                None,
-                imposee,
-            ))
-        };
-        assert_ne!(sans_relief(true), sans_relief(false), "inclinaison imposée");
         let autre_position = PhotoARecaler {
             position: PointLocal {
                 est: 0.1,
@@ -451,7 +399,6 @@ mod tests {
             Some(photo("affichee", 0.0, 2.0)),
             vec![autre_position],
             None,
-            false,
         );
         assert_ne!(cle, cle_de(decalee), "position d'une voisine");
     }
@@ -616,7 +563,6 @@ mod tests {
         let mut probleme = Probleme {
             photos: vec![photo("affichee", 0.0, 2.0), photo("prec", -5.0, 2.0)],
             maillage: None,
-            inclinaison_imposee: false,
         };
         probleme.photos[1].sd = Arc::new(Image {
             largeur: 8,

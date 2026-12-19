@@ -428,7 +428,7 @@ pub fn instant_iso(date: &str) -> Option<f64> {
 mod tests {
     use super::*;
     use crate::dessus::cadre::cadre;
-    use crate::dessus::pose::{Connu, Reglage, poser};
+    use crate::dessus::pose::{Connu, poser};
     use crate::dessus::terrain::PlanRoute;
     use crate::verticales::Verticales;
     use geo::geodesie::LonLat;
@@ -460,7 +460,6 @@ mod tests {
             route: Some(&route),
             case_sol_plat: false,
             sur_un_pont: false,
-            reglage: Reglage::default(),
         });
         PoseDessus {
             hauteur: 2.0,

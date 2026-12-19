@@ -17,7 +17,7 @@ use crate::panneau_hauteur;
 use crate::panneau_largeur;
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
-use crate::reglage_dessus::{crans_de_molette, regler_par_crans, roulis_remis, tangage_remis};
+use crate::reglage_dessus::{crans_de_molette, regler_par_crans};
 use crate::vue_dessus::{TEXTURE_HAUTE_RESOLUTION, VueDuDessus};
 
 /// Onglet de la boîte.
@@ -368,54 +368,31 @@ fn vehicule_masque(ui: &mut Ui, dessus: &mut VueDuDessus) {
     }
 }
 
-/// Pourquoi les réglettes sont grisées.
-const REGLETTES_GRISEES: &str = "Sans effet ici : l'inclinaison de la caméra vient des verticales de la photo, pas du profil ni du dévers";
+/// Infobulle des réglettes.
+const REGLETTES: &str = "Correction à la main, ajoutée à l'inclinaison trouvée (verticales, route ou raccords) et retenue pour toute la séquence";
 
 /// Réglettes de tangage et de roulis, retenues pour la séquence : la vue est refaite à chaque changement.
 fn reglettes(ui: &mut Ui, dessus: &mut VueDuDessus, fiche: &Photo) {
-    let Some(reglettes) = dessus.reglettes(fiche) else {
+    let Some(reglage) = dessus.reglage(fiche) else {
         return;
     };
-    let (reglage, grisees) = (reglettes.reglage, reglettes.grisees);
     let mut nouveau = reglage;
     Grid::new("reglettes_dessus").num_columns(3).show(ui, |ui| {
-        ui.label("Tangage");
-        let mut tangage = reglage.tangage.unwrap_or(reglettes.tangage_en_usage);
-        if reglette(ui, &mut tangage, grisees) {
-            nouveau.tangage = Some(tangage);
+        for (libelle, valeur) in [
+            ("Tangage", &mut nouveau.tangage),
+            ("Roulis", &mut nouveau.roulis),
+        ] {
+            ui.label(libelle).on_hover_text(REGLETTES);
+            reglette(ui, valeur);
+            let remise = ui
+                .add_enabled(*valeur != 0.0, Button::new("Remettre"))
+                .on_hover_text("Revenir à l'inclinaison trouvée")
+                .on_disabled_hover_text("Aucune correction sur cet axe");
+            if remise.clicked() {
+                *valeur = 0.0;
+            }
+            ui.end_row();
         }
-        let remise = ui
-            .add_enabled(
-                !grisees && reglage.tangage.is_some(),
-                Button::new("Remettre"),
-            )
-            .on_hover_text("Revenir au tangage du profil de la caméra")
-            .on_disabled_hover_text(if grisees {
-                REGLETTES_GRISEES
-            } else {
-                "Le tangage est déjà celui du profil"
-            });
-        if remise.clicked() {
-            nouveau = tangage_remis(nouveau);
-        }
-        ui.end_row();
-        ui.label("Roulis");
-        let mut roulis = reglage.roulis;
-        if reglette(ui, &mut roulis, grisees) {
-            nouveau.roulis = roulis;
-        }
-        let remise = ui
-            .add_enabled(!grisees && reglage.roulis != 0.0, Button::new("Remettre"))
-            .on_hover_text("Remettre le roulis réglé à 0°")
-            .on_disabled_hover_text(if grisees {
-                REGLETTES_GRISEES
-            } else {
-                "Le roulis réglé est déjà nul"
-            });
-        if remise.clicked() {
-            nouveau = roulis_remis(nouveau);
-        }
-        ui.end_row();
     });
     if nouveau != reglage {
         dessus.regler(fiche, nouveau);
@@ -424,32 +401,26 @@ fn reglettes(ui: &mut Ui, dessus: &mut VueDuDessus, fiche: &Photo) {
 }
 
 /// Une réglette de −3 à +3°, au pas de 0,05° ; la molette la change d'un pas par cran sans faire défiler la boîte.
-/// Vrai si la valeur a changé.
-fn reglette(ui: &mut Ui, valeur: &mut f64, grisee: bool) -> bool {
+fn reglette(ui: &mut Ui, valeur: &mut f64) {
     let curseur = Slider::new(valeur, REGLETTE_MIN..=REGLETTE_MAX)
         .step_by(REGLETTE_PAS)
         .custom_formatter(|v, _| format!("{}°", nombre_signe(v, 2)))
         .custom_parser(lire_les_degres);
-    let reponse = ui
-        .add_enabled(!grisee, curseur)
-        .on_disabled_hover_text(REGLETTES_GRISEES);
-    let mut change = reponse.changed();
-    if reponse.hovered() && !grisee {
-        let crans = ui.input_mut(|entree| {
-            let crans = crans_de_molette(&entree.events);
-            entree
-                .events
-                .retain(|evenement| !matches!(evenement, Event::MouseWheel { .. }));
-            // Même sans cran : le défilement fluide qui suit un cran ne doit pas faire glisser la boîte.
-            entree.smooth_scroll_delta = Vec2::ZERO;
-            crans
-        });
-        if crans != 0 {
-            *valeur = regler_par_crans(*valeur, crans);
-            change = true;
-        }
+    if !ui.add(curseur).on_hover_text(REGLETTES).hovered() {
+        return;
     }
-    change
+    let crans = ui.input_mut(|entree| {
+        let crans = crans_de_molette(&entree.events);
+        entree
+            .events
+            .retain(|evenement| !matches!(evenement, Event::MouseWheel { .. }));
+        // Même sans cran : le défilement fluide qui suit un cran ne doit pas faire glisser la boîte.
+        entree.smooth_scroll_delta = Vec2::ZERO;
+        crans
+    });
+    if crans != 0 {
+        *valeur = regler_par_crans(*valeur, crans);
+    }
 }
 
 /// Valeur saisie dans une réglette : « −1,25 », « 1.25° » ou « +0,5 ».

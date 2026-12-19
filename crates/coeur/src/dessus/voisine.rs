@@ -69,7 +69,7 @@ fn inclinaison_sur_la_route(
             (verticale, sigma, OrigineInclinaison::Route)
         }
         _ => (
-            verticale_de_la_route(route, connu.profil, connu.reglage, cap),
+            verticale_de_la_route(route, connu.profil, cap),
             pose.sigma_inclinaison,
             OrigineInclinaison::Route,
         ),
@@ -125,7 +125,7 @@ fn montage_reporte(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dessus::pose::{Reglage, poser};
+    use crate::dessus::pose::poser;
     use crate::dessus::terrain::{Grille, TerrainDessus};
     use crate::verticales::Verticales;
 
@@ -158,7 +158,6 @@ mod tests {
             route,
             case_sol_plat: false,
             sur_un_pont: false,
-            reglage: Reglage::default(),
         }
     }
 
@@ -289,10 +288,6 @@ mod tests {
         };
         let mut connu = connu(0.0, Some(&terrain.route), None);
         connu.profil = Some(&profil);
-        connu.reglage = Reglage {
-            tangage: None,
-            roulis: 0.25,
-        };
         let pose = poser(&connu);
         // Voisine au même endroit : la même pose d'inclinaison que la photo affichée
         let route_voisine = terrain.route_en(0.0, 0.0, 0.0);
@@ -310,12 +305,11 @@ mod tests {
 
     #[test]
     fn en_sol_plat_la_voisine_garde_tangage_et_roulis_orientes_par_son_cap() {
-        let mut connu = connu(90.0, None, None);
-        connu.reglage = Reglage {
-            tangage: Some(1.0),
-            roulis: 0.5,
+        let connu = connu(90.0, None, None);
+        let pose = PoseDessus {
+            verticale_vraie: verticale_depuis_composantes(1.0, -0.5, 90.0),
+            ..poser(&connu)
         };
-        let pose = poser(&connu);
         assert!(pose.sol_plat.is_some());
         let voisine = poser_voisine(&pose, &connu, None, POSITION, 0.0);
         let (avant, droite) = composantes_de(&voisine);

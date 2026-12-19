@@ -118,29 +118,13 @@ pub enum OrigineSigmaSol {
     SolPlat,
 }
 
-/// Réglettes de la vue du dessus, dans la convention du site : tangage positif quand l'avant du véhicule est relevé,
-/// roulis positif quand il penche à droite (`rollOffset`, `pitchOffset`, `src/dessus.js`). Valeurs bornées à
-/// [`REGLETTE_MIN`], [`REGLETTE_MAX`] au moment de s'en servir.
+/// Réglettes de la vue du dessus : correction à la main (degrés) ajoutée à l'inclinaison trouvée, d'où qu'elle vienne
+/// (verticales, route, raccords…). Convention du site : tangage positif quand l'avant du véhicule est relevé, roulis positif
+/// quand il penche à droite. Valeurs bornées à [`REGLETTE_MIN`], [`REGLETTE_MAX`] au moment de s'en servir.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Reglage {
-    /// Tangage réglé (degrés) : remplace celui du profil, ne s'y ajoute jamais. `None` : celui du profil.
-    pub tangage: Option<f64>,
-    /// Roulis ajouté (degrés) à celui du profil et au dévers, comme `groundUp`.
+    pub tangage: f64,
     pub roulis: f64,
-}
-
-impl Reglage {
-    fn tangage_borne(self) -> Option<f64> {
-        self.tangage.map(borner)
-    }
-
-    fn roulis_borne(self) -> f64 {
-        borner(self.roulis)
-    }
-}
-
-fn borner(valeur: f64) -> f64 {
-    valeur.clamp(REGLETTE_MIN, REGLETTE_MAX)
 }
 
 /// Ce qui est connu de la photo pour poser la caméra.
@@ -165,8 +149,6 @@ pub struct Connu<'a> {
     pub case_sol_plat: bool,
     /// Case « Sur un pont ».
     pub sur_un_pont: bool,
-    /// Réglettes de tangage et de roulis (séquence).
-    pub reglage: Reglage,
 }
 
 /// Pose de la caméra pour la vue du dessus.
@@ -201,6 +183,36 @@ impl PoseDessus {
     pub fn tangage_et_roulis(&self) -> (f64, f64) {
         let (avant, droite) = composantes(self.verticale_vraie, self.cap);
         (avant, -droite)
+    }
+
+    /// Pose penchée de plus par les réglettes. L'origine de l'inclinaison reste celle de la pose de départ ; sur un axe
+    /// réglé à la main, l'écart-type n'est pas plus petit que celui de la route ([`SIGMA_ROUTE`]).
+    pub fn reglee(self, reglage: Reglage) -> Self {
+        if reglage == Reglage::default() {
+            return self;
+        }
+        let (tangage, roulis) = self.tangage_et_roulis();
+        let borner = |valeur: f64| valeur.clamp(REGLETTE_MIN, REGLETTE_MAX);
+        let sigma_regle = |regle: f64, sigma: f64, plancher: f64| {
+            if regle == 0.0 {
+                sigma
+            } else {
+                sigma.max(plancher)
+            }
+        };
+        let sigma = self.sigma_inclinaison;
+        Self {
+            verticale_vraie: verticale_depuis_composantes(
+                tangage + borner(reglage.tangage),
+                -(roulis + borner(reglage.roulis)),
+                self.cap,
+            ),
+            sigma_inclinaison: SigmaInclinaison {
+                tangage: sigma_regle(reglage.tangage, sigma.tangage, SIGMA_ROUTE.tangage),
+                roulis: sigma_regle(reglage.roulis, sigma.roulis, SIGMA_ROUTE.roulis),
+            },
+            ..self
+        }
     }
 }
 
@@ -265,29 +277,16 @@ pub fn sigma_hauteur(origine: OrigineHauteur, profil: Option<&Profil>) -> f64 {
     }
 }
 
-/// Tangage retenu (degrés) : celui des réglettes, sinon celui du profil, sinon 0. Jamais la somme des deux.
-pub fn tangage_retenu(profil: Option<&Profil>, reglage: Reglage) -> f64 {
-    reglage
-        .tangage_borne()
-        .unwrap_or_else(|| profil.map_or(0.0, |p| p.tangage))
-}
-
-/// Roulis du véhicule (degrés, positif : penché à droite) : celui du profil plus celui des réglettes. Le profil donne la
-/// composante `droite` de la verticale vraie, opposée au roulis du véhicule.
-fn roulis_du_vehicule(profil: Option<&Profil>, reglage: Reglage) -> f64 {
-    profil.map_or(0.0, |p| -p.roulis_droite) + reglage.roulis_borne()
-}
-
 /// Verticale vraie pour un plan de route et le profil, comme `groundUp` du site : `avant = atan(pente + tan(tangage))`,
-/// `droite = atan(part × dévers − tan(roulis du véhicule))`, tangage et roulis après les réglettes.
+/// `droite = atan(part × dévers − tan(roulis du véhicule))`. Le profil donne la composante `droite` de la verticale vraie,
+/// opposée au roulis du véhicule.
 pub(crate) fn verticale_de_la_route(
     plan: &PlanRoute,
     profil: Option<&Profil>,
-    reglage: Reglage,
     cap: f64,
 ) -> Vecteur {
-    let tangage = tangage_retenu(profil, reglage).to_radians().tan();
-    let roulis = roulis_du_vehicule(profil, reglage).to_radians().tan();
+    let (tangage, roulis) = profil.map_or((0.0, 0.0), |p| (p.tangage, -p.roulis_droite));
+    let (tangage, roulis) = (tangage.to_radians().tan(), roulis.to_radians().tan());
     let avant = (plan.pente + tangage).atan().to_degrees();
     let droite = (PART_DU_DEVERS * plan.devers - roulis).atan().to_degrees();
     verticale_depuis_composantes(avant, droite, cap)
@@ -301,19 +300,10 @@ pub fn part_du_devers(route: Option<&PlanRoute>, sol_plat: Option<RaisonSolPlat>
     Some(-(PART_DU_DEVERS * plan.devers).atan().to_degrees())
 }
 
-/// Incertitude (degrés) du tangage du profil, tant qu'il est celui en usage (pas remplacé par une réglette) :
-/// `pitchDefaultSigma`, `src/dessus.js:980`. 0 sinon.
-fn sigma_tangage_du_profil(profil: Option<&Profil>, reglage: Reglage) -> f64 {
-    match profil {
-        Some(p) if reglage.tangage.is_none() => p.tangage_sigma,
-        _ => 0.0,
-    }
-}
-
 /// Incertitude de l'inclinaison tirée de la route : [`SIGMA_ROUTE`] quand le tangage de fixation de la caméra est connu
-/// (profil ou réglette), sinon [`SIGMA_ROUTE_SANS_TANGAGE`].
-fn sigma_de_la_route(profil: Option<&Profil>, reglage: Reglage) -> SigmaInclinaison {
-    if profil.is_some() || reglage.tangage.is_some() {
+/// (profil), sinon [`SIGMA_ROUTE_SANS_TANGAGE`].
+fn sigma_de_la_route(profil: Option<&Profil>) -> SigmaInclinaison {
+    if profil.is_some() {
         SIGMA_ROUTE
     } else {
         SIGMA_ROUTE_SANS_TANGAGE
@@ -321,9 +311,9 @@ fn sigma_de_la_route(profil: Option<&Profil>, reglage: Reglage) -> SigmaInclinai
 }
 
 /// Inclinaison de la caméra : (verticale vraie, incertitude, origine). Dans l'ordre : verticales acceptées,
-/// verticales élargies, route (plan sous le véhicule, hors sol plat) avec le profil et les réglettes, sinon le profil
-/// et les réglettes seuls, sinon la caméra de niveau. Sur un tablier plan (case ou pont), incertitude [`DECK_SIGMA`],
-/// avec celle du tangage du profil en usage (`layerOf`, `src/dessus.js:983`) ; sans LiDAR HD, [`NON_CALEE`] au moins (rang 6, `py/web_pose.py:689`). Le virage s'ajoute à la mesure.
+/// verticales élargies, route (plan sous le véhicule, hors sol plat) avec le profil, sinon le profil seul, sinon la
+/// caméra de niveau. Sur un tablier plan (case ou pont), incertitude [`DECK_SIGMA`], avec celle du tangage du profil
+/// (`pitchDefaultSigma` et `layerOf`, `src/dessus.js:983`) ; sans LiDAR HD, [`NON_CALEE`] au moins (rang 6, `py/web_pose.py:689`). Le virage s'ajoute à la mesure.
 pub fn choisir_inclinaison(
     connu: &Connu,
     sol_plat: Option<RaisonSolPlat>,
@@ -342,11 +332,11 @@ pub fn choisir_inclinaison(
             OrigineInclinaison::VerticalesElargies,
         );
     }
-    let (profil, reglage) = (connu.profil, connu.reglage);
+    let profil = connu.profil;
     if let (None, Some(route)) = (sol_plat, connu.route) {
         return (
-            verticale_de_la_route(route, profil, reglage, connu.cap),
-            sigma_de_la_route(profil, reglage),
+            verticale_de_la_route(route, profil, connu.cap),
+            sigma_de_la_route(profil),
             OrigineInclinaison::Route,
         );
     }
@@ -355,10 +345,10 @@ pub fn choisir_inclinaison(
         devers: 0.0,
         niveau: 0.0,
     };
-    let verticale = verticale_de_la_route(&plan_horizontal, profil, reglage, connu.cap);
+    let verticale = verticale_de_la_route(&plan_horizontal, profil, connu.cap);
     let sigma = match sol_plat {
         Some(RaisonSolPlat::Case | RaisonSolPlat::SurUnPont) => SigmaInclinaison {
-            tangage: DECK_SIGMA.hypot(sigma_tangage_du_profil(profil, reglage)),
+            tangage: DECK_SIGMA.hypot(profil.map_or(0.0, |p| p.tangage_sigma)),
             roulis: DECK_SIGMA,
         },
         _ => SigmaInclinaison::egale(profil.map_or(NON_CALEE, |p| {
@@ -459,7 +449,6 @@ mod tests {
             route: None,
             case_sol_plat: false,
             sur_un_pont: false,
-            reglage: Reglage::default(),
         }
     }
 
@@ -674,93 +663,69 @@ mod tests {
     }
 
     #[test]
-    fn le_tangage_regle_remplace_celui_du_profil() {
-        let profil_lu = profil(1.9, 0.0, 0.5);
-        let route = route_plane();
-        let pose = poser(&Connu {
+    fn les_reglettes_s_ajoutent_a_l_inclinaison_d_ou_qu_elle_vienne() {
+        let (route, v) = (route_plane(), verticales(0.4, 0.3, 90.0, 0.2));
+        let de_la_route = poser(&Connu {
             route: Some(&route),
-            profil: Some(&profil_lu),
-            reglage: Reglage {
-                tangage: Some(1.25),
-                roulis: 0.0,
-            },
             ..connu()
         });
-        let (avant, _) = composantes(pose.verticale_vraie, 90.0);
-        assert!((avant - 1.25).abs() < 1e-9, "{avant}");
-        // Le tangage réglé est connu, comme celui du profil
-        assert_eq!(pose.sigma_inclinaison, SIGMA_ROUTE);
-        // Un tangage réglé à 0 remplace aussi celui du profil
-        let a_zero = poser(&Connu {
-            route: Some(&route),
-            profil: Some(&profil_lu),
-            reglage: Reglage {
-                tangage: Some(0.0),
-                roulis: 0.0,
-            },
+        let des_verticales = poser(&Connu {
+            verticales: Some(&v),
             ..connu()
         });
-        assert!(composantes(a_zero.verticale_vraie, 90.0).0.abs() < 1e-9);
-    }
-
-    #[test]
-    fn le_roulis_regle_s_ajoute_a_celui_du_profil_et_au_devers() {
-        // Profil : véhicule penché de 1° à droite (roulis_droite −1°) ; réglette : encore 0,5° à droite ; route
-        // qui monte de 2 % vers la droite (penche le véhicule à gauche de atan(0,02))
-        let profil_lu = profil(1.9, -1.0, 0.0);
-        let route = PlanRoute {
-            devers: 0.02,
-            ..route_plane()
+        let des_raccords = PoseDessus {
+            origine_inclinaison: OrigineInclinaison::Raccords,
+            ..des_verticales
         };
-        let pose = poser(&Connu {
-            route: Some(&route),
-            profil: Some(&profil_lu),
-            reglage: Reglage {
-                tangage: None,
-                roulis: 0.5,
-            },
-            ..connu()
-        });
-        let (_, droite) = composantes(pose.verticale_vraie, 90.0);
-        let attendu = (0.02 - 1.5_f64.to_radians().tan()).atan().to_degrees();
-        assert!((droite - attendu).abs() < 1e-9, "{droite} {attendu}");
-        // Roulis du véhicule positif quand il penche à droite : tangage_et_roulis rend le roulis réglé
-        let (_, roulis) = poser(&Connu {
-            route: Some(&route_plane()),
-            reglage: Reglage {
-                tangage: None,
-                roulis: 1.0,
-            },
-            ..connu()
-        })
-        .tangage_et_roulis();
-        assert!((roulis - 1.0).abs() < 1e-9, "{roulis}");
+        let reglage = Reglage {
+            tangage: -1.25,
+            roulis: 0.5,
+        };
+        for pose in [de_la_route, des_verticales, des_raccords] {
+            let (tangage, roulis) = pose.tangage_et_roulis();
+            let reglee = pose.reglee(reglage);
+            let (tangage_regle, roulis_regle) = reglee.tangage_et_roulis();
+            assert!(
+                (tangage_regle - (tangage - 1.25)).abs() < 1e-9,
+                "{tangage_regle}"
+            );
+            assert!(
+                (roulis_regle - (roulis + 0.5)).abs() < 1e-9,
+                "{roulis_regle}"
+            );
+            assert_eq!(reglee.origine_inclinaison, pose.origine_inclinaison);
+            assert_eq!(pose.reglee(Reglage::default()), pose, "sans réglage");
+        }
     }
 
     #[test]
-    fn les_reglettes_sont_bornees_et_agissent_sans_route() {
-        let route = route_plane();
-        let pose = poser(&Connu {
-            route: Some(&route),
-            reglage: Reglage {
-                tangage: Some(10.0),
-                roulis: -10.0,
+    fn un_axe_regle_a_la_main_n_est_pas_plus_sur_que_la_route() {
+        let pose = PoseDessus {
+            sigma_inclinaison: SigmaInclinaison {
+                tangage: SIGMA_TANGAGE_RACCORDS,
+                roulis: 2.0,
             },
-            ..connu()
+            ..poser(&connu())
+        };
+        let sigma = |tangage, roulis| pose.reglee(Reglage { tangage, roulis }).sigma_inclinaison;
+        assert_eq!(
+            sigma(0.0, 0.5).tangage,
+            SIGMA_TANGAGE_RACCORDS,
+            "axe non réglé"
+        );
+        assert_eq!(sigma(0.5, 0.5).tangage, SIGMA_ROUTE.tangage);
+        assert_eq!(sigma(0.5, 0.5).roulis, 2.0, "jamais resserré");
+    }
+
+    #[test]
+    fn les_reglettes_sont_bornees() {
+        let pose = poser(&connu()).reglee(Reglage {
+            tangage: 10.0,
+            roulis: -10.0,
         });
         let (tangage, roulis) = pose.tangage_et_roulis();
         assert!((tangage - REGLETTE_MAX).abs() < 1e-9, "{tangage}");
         assert!((roulis - REGLETTE_MIN).abs() < 1e-9, "{roulis}");
-        // Sans LiDAR HD ni profil : la caméra reste penchée par les réglettes, origine « niveau »
-        let sans_terrain = poser(&Connu {
-            reglage: Reglage {
-                tangage: Some(1.0),
-                roulis: 0.0,
-            },
-            ..connu()
-        });
-        assert_eq!(sans_terrain.origine_inclinaison, OrigineInclinaison::Niveau);
-        assert!((sans_terrain.tangage_et_roulis().0 - 1.0).abs() < 1e-9);
     }
 
     #[test]

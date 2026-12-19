@@ -221,9 +221,11 @@ Plan validé par l'auteur le 18/12/2026 :
   fiches de recherche) : sinon 0, aucune requête.
 - Les mesures de la carte sont tenues par `Mesures` avec les hauteurs : elles s'annulent, se refont et s'effacent ensemble
   (« Tout effacer » reste actif s'il n'y a qu'elles) ; le titre « Mesures n » les compte.
-- Réglettes retenues par séquence dans le stockage d'eframe (clé `reglages_dessus`, 200 séquences au plus, la plus
-  anciennement réglée oubliée d'abord) ; sans séquence, par photo pour la session. Grisées quand l'inclinaison vient des
-  verticales. Molette : un pas par cran (molette à crans seulement, pas le pavé tactile).
+- Réglettes retenues par séquence dans le stockage d'eframe (clé `corrections_dessus`, 200 séquences au plus, la plus
+  anciennement réglée oubliée d'abord) ; sans séquence, par photo pour la session. Depuis le 19/12/2026, elles ajoutent une
+  correction (0° au départ) à l'inclinaison trouvée, d'où qu'elle vienne : verticales, route ou raccords ; jamais grisées. Avant,
+  le tangage réglé remplaçait celui du profil, comme sur le site. Sur un axe réglé, l'écart-type est au moins celui de la route
+  (`PoseDessus::reglee`). Molette : un pas par cran (molette à crans seulement, pas le pavé tactile).
 - Échap abandonne le tracé, puis éteint l'outil ; il est consommé avant la visionneuse (plein écran) et ne vaut pas en
   plein écran ni pendant une saisie de texte.
 
@@ -440,8 +442,8 @@ mesures. Gardé seulement si l'écart au bord baisse et si la correction reste p
 
 **Inclinaison lue**, comparée à l'ajustement de toute la fenêtre de sept photos (pas une vérité terrain : mêmes images, même
 relief), écart médian et à 90 % : tangage 0,13° et 0,26° en ligne droite, 0,12° et 0,37° en virage ; roulis 0,53° et 1,13° en ligne
-droite, 0,20° et 0,75° en virage (corrélation 0,92 : le penchement réel du véhicule est vu). Réglettes touchées : inclinaison imposée,
-seules les voisines bougent.
+droite, 0,20° et 0,75° en virage (corrélation 0,92 : le penchement réel du véhicule est vu). Les réglettes
+s'ajoutent après le recalage, aux trois photos.
 
 **Images** : d'abord les SD, déjà en mémoire, puis un second recalage avec les tuiles HD que la vue a déjà demandées. Aucune requête de
 plus. Calcul en tâche de fond.
@@ -467,7 +469,7 @@ grille ou plat, croisement rayon-relief, jacobienne par différences centrées),
 du cap de la photo affichée, gris, vu, sûr à 11 m, passe-haut), `blocs` (corrélation normée par FFT `rustfft` 6.4.1, deux signaux réels par
 FFT comme le site, pic sous-pixel, directions propres nettes), `ajustement` (moindres carrés robustes sur les trois paires, deux tours),
 `controle` (écart médian au bord du véhicule masqué), `mod` (`recaler`, `Recalage`, `Refus`, limites). Entrée : `Photos` (D3), les
-panoramas, un booléen « inclinaison imposée » (réglettes touchées : seules les voisines bougent, 12 inconnues, 6 avec une voisine).
+panoramas, sans « inclinaison imposée » depuis le 19/12/2026 (les réglettes s'ajoutent après).
 Sortie : poses corrigées de l'affichée et des voisines (`PoseDessus`), positions corrigées des voisines, écarts avant et après,
 nombre de mesures retenues, écart-type robuste des résidus, écarts restants (paire, point, direction, valeur) pour D4c, ou un `Refus`
 avec sa raison (pas assez de mesures, correction hors limites, pas de mesure au bord, écart non réduit).
@@ -501,7 +503,7 @@ relative des photos n'y entre plus (elle vient d'être mesurée). Non recalées 
 **Tests** : scènes de synthèse (sol procédural à trois échelles et marquages, trois caméras à poses vraies connues, poses de départ
 fausses de 0,10 à 0,20 m et de 0,20 à 0,40°) : sol plat et en relief, ligne droite et virage de 30 m de rayon. Écart au bord de 19,5 à
 19,9 cm avant, 0,19 à 0,20 cm après ; corrections à 0,007° et 2 mm près (tolérances écrites : 1 cm, 0,02°, 3 mm, trois fois plus larges).
-Aussi : une seule voisine, inclinaison imposée, photo sans texture et sans recouvrement (refus), zone fausse écartée par la coupure,
+Aussi : une seule voisine, photo sans texture et sans recouvrement (refus), zone fausse écartée par la coupure,
 tuiles HD mêlées à une base à demi-résolution, signes de chaque inconnue (`camera`), jacobienne comparée aux formules du site et à une
 différence directe, incertitude. Mutations essayées (24 : signes, a priori, coupure, contrôle, FFT, conjugaison, bande, portée sûre, contour, lecture hors image,
 médiane, incertitude) : trois n'étaient pas détectées au premier essai (signe « à gauche » testé sur un cap aligné sur un axe, a priori,
@@ -543,29 +545,27 @@ Windows (`rustfft` en Rust pur, `std::thread::scope`) ; l'application (D4b).
 **Fonctionnement.** Dès que la vue est allumée, « Véhicule masqué » cochée ou non, la photo affichée et ses voisines utilisables
 sont recalées en tâche de fond avec leurs images SD, déjà en mémoire (aucune requête de plus). Les poses corrigées remplacent
 les poses d'origine partout : image, tuiles, choix de la photo, mesures, ligne « Inclinaison ». Une clé décrit le problème
-(identifiants, poses et positions d'ORIGINE, inclinaison imposée ; le sol, relief ou plat, y est par `sol_plat` de la pose) : deux
+(identifiants, poses et positions d'ORIGINE ; le sol, relief ou plat, y est par `sol_plat` de la pose) : deux
 clés égales, même résultat, et le résultat ne change jamais la clé, donc pas de boucle. Les 8 derniers résultats, retenus ou refusés,
 sont gardés par clé : revenir sur une photo, cocher ou décocher la case ne recalcule rien. Une seule tâche à la fois ; un résultat
 arrivé pour une ancienne clé est gardé sous la sienne et n'est pas appliqué à la vue courante ; un calcul qui panique est gardé
 comme « interrompu » (pas de relance sans fin). Conversion en gris dans la tâche. Vue éteinte : tâche abandonnée.
 
 Départ : terrain de la photo lu (ou échec de lecture), aucune voisine en chargement, une voisine utilisée au moins, SD de la photo
-affichée là, et clé stable depuis 200 ms. Inclinaison imposée : réglettes touchées ET effet (la pose d'origine ne vient pas des
-verticales) ; la pose de la photo affichée reste alors celle des réglettes, origine et écarts-types compris (déjà ainsi dans
-`recaler`, essai `inclinaison_imposee_respectee`). Les voisines se posent toujours d'après la pose d'origine de la photo affichée.
+affichée là, et clé stable depuis 200 ms. Les réglettes ne changent pas la clé : leur correction
+s'ajoute après le recalage, la même pour la photo affichée et ses voisines (même véhicule ; un roulis commun change peu les raccords,
+§ 3sexies), sans nouveau calcul (demande de l'auteur, 19/12/2026 : régler aussi quand l'inclinaison est lue sur les raccords). Les voisines se posent toujours d'après la pose d'origine de la photo affichée.
 
 Voisines : tenues (fiche, SD, position, contour, pose d'origine) dès que la vue est allumée ; grille, table des couches, envois,
 échecs et tuiles utiles (`DessinVoisine`) seulement si la case est cochée. Les tuiles HD des voisines ne sont demandées qu'une fois
 le recalage décidé (retenu, refusé, interrompu, ou aucune voisine), avec les poses en usage : la photo affichée peut ainsi attendre
-quelques centaines de millisecondes ses tuiles de voisines (coût d'une demande en moins, pas de tuile de trop). Les réglettes
-restent grisées d'après la pose d'origine (la pose recalée dit « lue sur les raccords »). Les mesures utilisent l'incertitude
+quelques centaines de millisecondes ses tuiles de voisines (coût d'une demande en moins, pas de tuile de trop). Les mesures utilisent l'incertitude
 recalée (`erreur_affichee_recalee`, avec `Recalage::ecart_apres`) quand des voisines ont servi et que les photos sont recalées,
 l'incertitude d'une photo seule avec la pose corrigée sinon. Ligne « Raccords » de l'onglet : « calcul… », « écart entre photos
 ramené de 7,2 à 2,8 cm », « non recalés : <raison> », « pas de photo voisine utilisable ». Textes des refus : photo, inconnue,
 valeur et limite.
 
-**Choix de Visura.** Délai de 200 ms sans changement de clé avant le calcul (pas de calcul pour les photos qu'on traverse, ni pendant
-qu'on tire une réglette) ; 8 résultats gardés ; une voisine qui charge fait attendre le recalage.
+**Choix de Visura.** Délai de 200 ms sans changement de clé avant le calcul (pas de calcul pour les photos qu'on traverse) ; 8 résultats gardés ; une voisine qui charge fait attendre le recalage.
 
 **Écart au plan.** SD seules dans ce lot : pas de second recalage avec les tuiles HD. Dans l'étude, il n'apporte que 0,2 à 0,6 cm au
 bord (trois photos, sans l'inclinaison), et rien de net sur les six cas réels. Il reste possible ensuite.

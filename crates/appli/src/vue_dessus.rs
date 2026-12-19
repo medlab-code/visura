@@ -16,7 +16,7 @@ use coeur::dessus::incertitude::{
 };
 use coeur::dessus::pose::{
     Connu, OrigineHauteur, OrigineInclinaison, PoseDessus, RaisonSolPlat, Reglage, part_du_devers,
-    poser, tangage_retenu,
+    poser,
 };
 use coeur::dessus::profils::{Profil, profil_de};
 use coeur::dessus::source::{PhotoDessus, Photos};
@@ -76,11 +76,9 @@ struct TerrainCalcule {
 /// Ce qui est connu de la vue à cette image : pose, cadre et profil retenu.
 struct Scene {
     photo: String,
-    /// Pose en usage : celle du recalage retenu, sinon la pose d'origine.
+    /// Pose en usage : celle du recalage retenu, sinon la pose d'origine, penchée de plus par les réglettes.
     pose: PoseDessus,
-    /// Origine de l'inclinaison de la pose d'origine : les réglettes n'ont pas d'effet si elle vient des verticales, même
-    /// quand la pose recalée dit « lue sur les raccords ».
-    origine_inclinaison: OrigineInclinaison,
+    reglage: Reglage,
     raccords: Avancement,
     cadre: Cadre,
     profil: Option<&'static Profil>,
@@ -247,16 +245,6 @@ impl VueAffichee {
             ),
         }
     }
-}
-
-/// Ce que montrent les réglettes de l'onglet pour la photo affichée.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Reglettes {
-    pub reglage: Reglage,
-    /// Tangage en usage (degrés) : celui des réglettes, sinon celui du profil, sinon 0.
-    pub tangage_en_usage: f64,
-    /// L'inclinaison vient des verticales de la photo : les réglettes n'ont pas d'effet.
-    pub grisees: bool,
 }
 
 /// Lignes de l'onglet « Vue du dessus ».
@@ -601,8 +589,8 @@ impl VueDuDessus {
             route: terrain.map(|t| &t.valeur.route),
             case_sol_plat: self.sol_plat,
             sur_un_pont: preparations.sur_un_pont(),
-            reglage: self.reglages.de(&fiche.id, fiche.sequence.as_deref()),
         };
+        let reglage = self.reglages.de(&fiche.id, fiche.sequence.as_deref());
         let pose = poser(&connu);
         let axe = axe_de_la_route(
             fiche.position,
@@ -646,15 +634,16 @@ impl VueDuDessus {
             terrain
                 .filter(|_| pose.sol_plat.is_none())
                 .map(|t| Arc::clone(&t.maillage)),
-            raccords_dessus::inclinaison_imposee(connu.reglage, &pose),
         );
         let raccords = self.raccords.avancer(contexte, Instant::now(), entree);
-        self.voisines.utiliser(&affichee, &raccords);
+        self.voisines.utiliser(&affichee, &raccords, reglage);
         let recalage = raccords.recalage();
         Scene {
             photo: fiche.id.clone(),
-            pose: recalage.map_or(pose, |recalage| recalage.affichee),
-            origine_inclinaison: pose.origine_inclinaison,
+            pose: recalage
+                .map_or(pose, |recalage| recalage.affichee)
+                .reglee(reglage),
+            reglage,
             ecart_restant: recalage.map(|recalage| recalage.ecart_apres),
             raccords,
             cadre,
@@ -852,17 +841,9 @@ impl VueDuDessus {
     }
 
     /// Réglettes de la photo `fiche`, ou `None` si la vue n'a pas de scène pour elle.
-    pub fn reglettes(&self, fiche: &Photo) -> Option<Reglettes> {
+    pub fn reglage(&self, fiche: &Photo) -> Option<Reglage> {
         let scene = self.scene.as_ref().filter(|s| s.photo == fiche.id)?;
-        let reglage = self.reglages.de(&fiche.id, fiche.sequence.as_deref());
-        Some(Reglettes {
-            reglage,
-            tangage_en_usage: tangage_retenu(scene.profil, reglage),
-            grisees: matches!(
-                scene.origine_inclinaison,
-                OrigineInclinaison::Verticales | OrigineInclinaison::VerticalesElargies
-            ),
-        })
+        Some(scene.reglage)
     }
 
     /// Retient le réglage des réglettes pour la séquence de `fiche` (pour la photo seule si elle n'a pas de séquence) :
@@ -909,7 +890,7 @@ impl VueDuDessus {
             terrain: self.texte_terrain(scene),
             relief: texte_relief(preparations, fiche),
             hauteur: texte_hauteur(&scene.pose, scene.profil),
-            inclinaison: texte_inclinaison(&scene.pose),
+            inclinaison: texte_inclinaison_reglee(&scene.pose, scene.reglage),
             part_du_devers: self.texte_part_du_devers(scene),
             raccords: scene.raccords.texte(),
         })
@@ -987,6 +968,16 @@ pub fn texte_inclinaison(pose: &PoseDessus) -> String {
         nombre_signe(roulis, 1),
         nombre(pose.sigma_inclinaison.roulis, 1),
     )
+}
+
+/// [`texte_inclinaison`], en disant si les réglettes l'ont changée.
+fn texte_inclinaison_reglee(pose: &PoseDessus, reglage: Reglage) -> String {
+    let suite = if reglage == Reglage::default() {
+        ""
+    } else {
+        ", réglée à la main"
+    };
+    format!("{}{suite}", texte_inclinaison(pose))
 }
 
 #[cfg(test)]
@@ -1109,33 +1100,30 @@ mod tests {
             devers: 0.02,
             niveau: 250.0,
         };
-        let poser_avec = |reglage| {
-            poser(&Connu {
-                position: POSITION,
-                cap: 90.0,
-                verticales: None,
-                verticales_elargies: None,
-                profil: None,
-                hauteurs_sequence: &[],
-                hauteur_photo: None,
-                route: Some(&plan),
-                case_sol_plat: false,
-                sur_un_pont: false,
-                reglage,
-            })
-        };
+        let pose = poser(&Connu {
+            position: POSITION,
+            cap: 90.0,
+            verticales: None,
+            verticales_elargies: None,
+            profil: None,
+            hauteurs_sequence: &[],
+            hauteur_photo: None,
+            route: Some(&plan),
+            case_sol_plat: false,
+            sur_un_pont: false,
+        });
         let cle_avec = |reglage| CleRendu {
-            pose: poser_avec(reglage),
+            pose: pose.reglee(reglage),
             ..cle(3)
         };
         let (avant, maintenant) = (cle_avec(Reglage::default()), Instant::now());
         for regle in [
             Reglage {
-                tangage: Some(0.0),
+                tangage: 0.5,
                 roulis: 0.0,
             },
             Reglage {
-                tangage: None,
+                tangage: 0.0,
                 roulis: 0.5,
             },
         ] {
@@ -1416,35 +1404,30 @@ mod tests {
     }
 
     #[test]
-    fn les_reglettes_restent_grisees_selon_la_pose_d_origine_apres_un_recalage() {
+    fn les_reglettes_servent_aussi_quand_l_inclinaison_est_lue_sur_les_raccords() {
         let fiche = crate::photo::essais::fiche_a_360(Some(0.0));
-        let scene = |origine| Scene {
-            photo: fiche.id.clone(),
-            // Pose recalée : son origine est « lue sur les raccords »
-            pose: PoseDessus {
-                origine_inclinaison: OrigineInclinaison::Raccords,
-                ..pose()
-            },
-            origine_inclinaison: origine,
-            raccords: Avancement::SansVoisine,
-            cadre: cadre(POSITION, 90.0, false, false),
-            profil: None,
-            contour: Contour::Ellipse,
-            positions_verifiees: false,
-            ecart_restant: Some(0.03),
+        let mut scene = scene_d_essai(
+            &fiche.id,
+            Avancement::SansVoisine,
+            OrigineInclinaison::Raccords,
+        );
+        scene.reglage = Reglage {
+            tangage: 0.0,
+            roulis: 0.5,
         };
-        let avec = |origine| VueDuDessus {
-            scene: Some(scene(origine)),
+        assert!(
+            texte_inclinaison_reglee(&scene.pose, scene.reglage)
+                .ends_with("(lue sur les raccords), réglée à la main")
+        );
+        assert!(
+            texte_inclinaison_reglee(&scene.pose, Reglage::default())
+                .ends_with("(lue sur les raccords)")
+        );
+        let vue = VueDuDessus {
+            scene: Some(scene),
             ..VueDuDessus::default()
         };
-        let grisees = |origine| avec(origine).reglettes(&fiche).expect("scène").grisees;
-        assert!(grisees(OrigineInclinaison::Verticales));
-        assert!(grisees(OrigineInclinaison::VerticalesElargies));
-        assert!(!grisees(OrigineInclinaison::Route));
-        assert!(!grisees(OrigineInclinaison::Raccords));
-        // La ligne d'inclinaison dit l'origine de la pose en usage
-        let lignes = texte_inclinaison(&avec(OrigineInclinaison::Route).scene.expect("scène").pose);
-        assert!(lignes.ends_with("(lue sur les raccords)"));
+        assert_eq!(vue.reglage(&fiche).map(|r| r.roulis), Some(0.5));
     }
 
     fn scene_d_essai(photo: &str, raccords: Avancement, origine: OrigineInclinaison) -> Scene {
@@ -1454,7 +1437,7 @@ mod tests {
                 origine_inclinaison: origine,
                 ..pose()
             },
-            origine_inclinaison: origine,
+            reglage: Reglage::default(),
             raccords,
             cadre: cadre(POSITION, 90.0, false, false),
             profil: None,

@@ -150,10 +150,10 @@ fn calculer_le_cas(cas: &Cas, panoramas: &[Panorama]) -> (Result<Calcul, Refus>,
     let mut resultat = None;
     for _ in 0..3 {
         let t = Instant::now();
-        resultat = Some(calculer(&photos, &references, false));
+        resultat = Some(calculer(&photos, &references));
         meilleure = meilleure.min(t.elapsed().as_secs_f64());
     }
-    let decision = match recaler(&photos, &references, false) {
+    let decision = match recaler(&photos, &references) {
         Ok(r) => format!("retenu, {} écarts restants", r.ecarts_restants.len()),
         Err(refus) => format!("refusé : {}", refus.texte()),
     };

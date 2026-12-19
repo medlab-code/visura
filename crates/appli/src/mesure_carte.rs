@@ -265,7 +265,7 @@ mod tests {
     use super::*;
     use coeur::dessus::cadre::cadre;
     use coeur::dessus::contour::Contour;
-    use coeur::dessus::pose::{Connu, PoseDessus, Reglage, poser};
+    use coeur::dessus::pose::{Connu, PoseDessus, poser};
     use coeur::dessus::terrain::PlanRoute;
     use coeur::repere::{PointLocal, vers_geographique};
 
@@ -307,7 +307,6 @@ mod tests {
             route: Some(&route),
             case_sol_plat: false,
             sur_un_pont: false,
-            reglage: Reglage::default(),
         });
         VueAffichee {
             photo: "p".to_owned(),

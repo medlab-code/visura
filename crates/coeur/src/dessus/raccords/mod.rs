@@ -190,27 +190,21 @@ pub struct Recalage {
     pub ecarts_restants: Vec<EcartRestant>,
 }
 
-/// Inconnues libres : tangage et roulis de la photo affichée (sauf `inclinaison_imposee`, réglettes touchées), les six de
-/// chaque voisine.
-pub(crate) fn inconnues_libres(
-    affichee: &PoseDessus,
-    voisines: usize,
-    inclinaison_imposee: bool,
-) -> Vec<Libre> {
-    let mut libres = Vec::new();
-    if !inclinaison_imposee {
-        let sigma = affichee.sigma_inclinaison;
-        libres.push(Libre {
+/// Inconnues libres : tangage et roulis de la photo affichée, les six de chaque voisine.
+pub(crate) fn inconnues_libres(affichee: &PoseDessus, voisines: usize) -> Vec<Libre> {
+    let sigma = affichee.sigma_inclinaison;
+    let mut libres = vec![
+        Libre {
             photo: 0,
             inconnue: TANGAGE,
             a_priori: SIGMA_ROUTE.tangage.min(sigma.tangage) / RESSERREMENT_INCLINAISON,
-        });
-        libres.push(Libre {
+        },
+        Libre {
             photo: 0,
             inconnue: ROULIS,
             a_priori: SIGMA_ROUTE.roulis.min(sigma.roulis) / RESSERREMENT_INCLINAISON,
-        });
-    }
+        },
+    ];
     for photo in 1..=voisines {
         libres.extend((0..INCONNUES).map(|inconnue| Libre {
             photo,
@@ -273,22 +267,14 @@ pub(crate) struct Calcul {
     ecart_apres: f64,
 }
 
-/// Ajuste les poses et mesure l'écart au bord avant et après. `inclinaison_imposee` : voir [`recaler`].
-pub(crate) fn calculer(
-    photos: &Photos,
-    panoramas: &[&Panorama],
-    inclinaison_imposee: bool,
-) -> Result<Calcul, Refus> {
+/// Ajuste les poses et mesure l'écart au bord avant et après.
+pub(crate) fn calculer(photos: &Photos, panoramas: &[&Panorama]) -> Result<Calcul, Refus> {
     if photos.voisines.is_empty() || panoramas.len() != 1 + photos.voisines.len() {
         return Err(Refus::DonneesIncompletes);
     }
     let entrees = entrees_de(photos, panoramas);
     let repere = Repere::autour(&entrees[0].camera);
-    let libres = inconnues_libres(
-        photos.affichee.pose,
-        photos.voisines.len(),
-        inclinaison_imposee,
-    );
+    let libres = inconnues_libres(photos.affichee.pose, photos.voisines.len());
     let voisines: Vec<usize> = (1..entrees.len()).collect();
     let nulles = vec![[0.0; INCONNUES]; entrees.len()];
     // L'écart de départ ne dépend pas de l'ajustement : calculé en même temps
@@ -318,22 +304,17 @@ fn entrees_de<'a>(photos: &Photos<'a>, panoramas: &[&'a Panorama]) -> Vec<Entree
 }
 
 /// Recale la photo affichée et ses voisines `photos.voisines`. `panoramas` : leurs images en gris, la photo affichée d'abord
-/// puis les voisines dans le même ordre. `inclinaison_imposee` : réglettes touchées à la main, le tangage et le roulis de la
-/// photo affichée ne bougent pas (seules les voisines sont ajustées). `photos.sol` : terrain autour de la photo affichée
+/// puis les voisines dans le même ordre. `photos.sol` : terrain autour de la photo affichée
 /// (altitudes absolues), `None` en sol plat.
 ///
 /// Retenu seulement si les corrections restent dans leurs limites et si l'écart médian au bord du véhicule masqué baisse.
 /// Lent (de l'ordre de la demi-seconde) : à lancer dans un fil de fond.
-pub fn recaler(
-    photos: &Photos,
-    panoramas: &[&Panorama],
-    inclinaison_imposee: bool,
-) -> Result<Recalage, Refus> {
+pub fn recaler(photos: &Photos, panoramas: &[&Panorama]) -> Result<Recalage, Refus> {
     let Calcul {
         ajuste,
         ecart_avant,
         ecart_apres,
-    } = calculer(photos, panoramas, inclinaison_imposee)?;
+    } = calculer(photos, panoramas)?;
     if let Some(refus) = depassement(&ajuste.corrections) {
         return Err(refus);
     }
@@ -345,13 +326,9 @@ pub fn recaler(
     }
     let entrees = entrees_de(photos, panoramas);
     let origine = photos.affichee.pose.position;
-    let affichee = if inclinaison_imposee {
-        *photos.affichee.pose
-    } else {
-        PoseDessus {
-            position: origine,
-            ..pose_recalee(&entrees[0].camera, &ajuste.corrections[0], origine)
-        }
+    let affichee = PoseDessus {
+        position: origine,
+        ..pose_recalee(&entrees[0].camera, &ajuste.corrections[0], origine)
     };
     let voisines = (1..entrees.len())
         .map(|k| {

@@ -198,7 +198,7 @@ impl Scene {
     }
 
     /// Recale les photos de départ sur les panoramas donnés.
-    pub fn recaler_sur(&self, panoramas: &[Panorama], imposee: bool) -> Result<Recalage, Refus> {
+    pub fn recaler_sur(&self, panoramas: &[Panorama]) -> Result<Recalage, Refus> {
         let voisines: Vec<PhotoDessus> = (1..self.prises.len()).map(|k| self.photo(k)).collect();
         let photos = Photos {
             affichee: self.photo(0),
@@ -206,11 +206,11 @@ impl Scene {
             sol: self.monde.grille.as_ref(),
         };
         let references: Vec<&Panorama> = panoramas.iter().collect();
-        recaler(&photos, &references, imposee)
+        recaler(&photos, &references)
     }
 
-    pub fn recaler(&self, imposee: bool) -> Result<Recalage, Refus> {
-        self.recaler_sur(&self.panoramas(), imposee)
+    pub fn recaler(&self) -> Result<Recalage, Refus> {
+        self.recaler_sur(&self.panoramas())
     }
 }
 
@@ -329,7 +329,7 @@ fn verifier_la_photo_affichee_immobile(r: &Recalage, scene: &Scene) {
 #[test]
 fn ligne_droite_sur_sol_plat() {
     let scene = en_ligne_droite(Monde::plat(), erreurs());
-    let r = scene.recaler(false).unwrap();
+    let r = scene.recaler().unwrap();
     verifier_les_corrections(&r, &scene);
     verifier_le_raccord(&r);
     verifier_la_photo_affichee_immobile(&r, &scene);
@@ -338,7 +338,7 @@ fn ligne_droite_sur_sol_plat() {
 #[test]
 fn ligne_droite_en_relief() {
     let scene = en_ligne_droite(Monde::en_relief(), erreurs());
-    let r = scene.recaler(false).unwrap();
+    let r = scene.recaler().unwrap();
     verifier_les_corrections(&r, &scene);
     verifier_le_raccord(&r);
     verifier_la_photo_affichee_immobile(&r, &scene);
@@ -347,7 +347,7 @@ fn ligne_droite_en_relief() {
 #[test]
 fn virage_sur_sol_plat() {
     let scene = en_virage(Monde::plat(), erreurs());
-    let r = scene.recaler(false).unwrap();
+    let r = scene.recaler().unwrap();
     verifier_les_corrections(&r, &scene);
     verifier_le_raccord(&r);
 }
@@ -355,7 +355,7 @@ fn virage_sur_sol_plat() {
 #[test]
 fn virage_en_relief() {
     let scene = en_virage(Monde::en_relief(), erreurs());
-    let r = scene.recaler(false).unwrap();
+    let r = scene.recaler().unwrap();
     verifier_les_corrections(&r, &scene);
     verifier_le_raccord(&r);
     // Les positions corrigées des voisines sont les positions vraies : départ plus déplacement vrai (cap des voisines)
@@ -382,7 +382,7 @@ fn chaque_inconnue_a_son_signe() {
     a[1][HAUTEUR] = 0.01;
     a[2][HAUTEUR] = -0.008;
     let scene = en_ligne_droite(Monde::en_relief(), a);
-    let r = scene.recaler(false).unwrap();
+    let r = scene.recaler().unwrap();
     verifier_les_corrections(&r, &scene);
     for k in 1..3 {
         for q in 0..INCONNUES {
@@ -406,7 +406,7 @@ fn une_seule_voisine_en_bout_de_sequence() {
             prise(0.3, -7.0, 0.0, vrais[1]),
         ],
     );
-    let r = scene.recaler(false).unwrap();
+    let r = scene.recaler().unwrap();
     assert_eq!(r.corrections.len(), 2);
     verifier_le_raccord(&r);
     // Un seul raccord : le tangage et le roulis de la photo affichée se confondent en partie avec ceux de la voisine, l'a
@@ -420,27 +420,11 @@ fn une_seule_voisine_en_bout_de_sequence() {
 }
 
 #[test]
-fn inclinaison_imposee_respectee() {
-    // Réglettes touchées : le tangage et le roulis de la photo affichée sont ceux de départ, justes ici ; les voisines bougent
-    let mut vrais = erreurs();
-    vrais[0] = [0.0; INCONNUES];
-    let scene = en_ligne_droite(Monde::en_relief(), vrais);
-    let r = scene.recaler(true).unwrap();
-    assert_eq!(r.corrections[0], [0.0; INCONNUES]);
-    assert_eq!(r.affichee, scene.poses[0]);
-    verifier_les_corrections(&r, &scene);
-    verifier_le_raccord(&r);
-    // Libre, la même scène corrige un peu la photo affichée (du bruit de mesure) : l'imposer la fige exactement
-    let libre = scene.recaler(false).unwrap();
-    assert_ne!(libre.corrections[0], [0.0; INCONNUES]);
-}
-
-#[test]
 fn une_photo_sans_texture_est_refusee_proprement() {
     let scene = en_ligne_droite(Monde::plat(), erreurs());
     let uni = en_panorama(&vec![100; LARGEUR * HAUTEUR_IMAGE], LARGEUR, HAUTEUR_IMAGE);
     let panoramas = vec![uni.clone(), uni.clone(), uni];
-    match scene.recaler_sur(&panoramas, false) {
+    match scene.recaler_sur(&panoramas) {
         Err(Refus::PeuDeMesures(m)) => assert_eq!(m.retenues, 0),
         autre => panic!("{autre:?}"),
     }
@@ -457,7 +441,7 @@ fn des_photos_sans_recouvrement_sont_refusees_proprement() {
             prise(0.0, 16.0, 0.0, erreurs()[2]),
         ],
     );
-    match scene.recaler(false) {
+    match scene.recaler() {
         Err(Refus::PeuDeMesures(m)) => assert_eq!((m.faites, m.retenues), (0, 0)),
         autre => panic!("{autre:?}"),
     }
@@ -468,12 +452,12 @@ fn des_donnees_incompletes_sont_refusees() {
     let scene = en_ligne_droite(Monde::plat(), erreurs());
     let panoramas = scene.panoramas();
     assert_eq!(
-        scene.recaler_sur(&panoramas[..2], false).unwrap_err(),
+        scene.recaler_sur(&panoramas[..2]).unwrap_err(),
         Refus::DonneesIncompletes
     );
     let seule = Scene::nouvelle(Monde::plat(), vec![prise(0.0, 0.0, 0.0, [0.0; INCONNUES])]);
     assert_eq!(
-        seule.recaler_sur(&panoramas[..1], false).unwrap_err(),
+        seule.recaler_sur(&panoramas[..1]).unwrap_err(),
         Refus::DonneesIncompletes
     );
 }
@@ -488,7 +472,7 @@ fn de_fausses_correspondances_ne_faussent_pas_la_correction() {
         .iter()
         .map(|g| en_panorama(g, LARGEUR, HAUTEUR_IMAGE))
         .collect();
-    let r = scene.recaler_sur(&panoramas, false).unwrap();
+    let r = scene.recaler_sur(&panoramas).unwrap();
     verifier_les_corrections(&r, &scene);
     verifier_le_raccord(&r);
     assert!(
@@ -534,7 +518,7 @@ fn des_tuiles_hd_melees_a_l_image_de_base() {
             panorama
         })
         .collect();
-    let r = scene.recaler_sur(&panoramas, false).unwrap();
+    let r = scene.recaler_sur(&panoramas).unwrap();
     verifier_le_raccord(&r);
     // La moitié de l'image est à demi-résolution : tolérances doublées
     for k in 1..3 {
@@ -675,7 +659,7 @@ fn les_inconnues_libres_et_leurs_a_priori() {
     let pose = scene_pose_sure();
     // Photo affichée libre : tangage et roulis, a priori de la route (0,5° et 1°) ou de la pose si elle est plus sûre (0,1° en
     // tangage ici), divisé par 10 : les mesures qui se recouvrent ne doivent pas emporter le roulis
-    let libres = inconnues_libres(&pose, 2, false);
+    let libres = inconnues_libres(&pose, 2);
     assert_eq!(libres.len(), 2 + 12);
     let affichee: Vec<(usize, f64)> = libres
         .iter()
@@ -692,14 +676,7 @@ fn les_inconnues_libres_et_leurs_a_priori() {
             .collect();
         assert_eq!(a_priori, vec![0.3, 0.3, 1.0, 1.0, 0.01, 1.0]);
     }
-    // Réglettes touchées : la photo affichée ne bouge pas ; une seule voisine : 6 inconnues
-    assert!(
-        inconnues_libres(&pose, 2, true)
-            .iter()
-            .all(|l| l.photo != 0)
-    );
-    assert_eq!(inconnues_libres(&pose, 1, true).len(), 6);
-    assert_eq!(inconnues_libres(&pose, 1, false).len(), 8);
+    assert_eq!(inconnues_libres(&pose, 1).len(), 8);
 }
 
 /// Pose dont le tangage est sûr à 0,1° et le roulis à plus de 1° : l'a priori est le plus petit des deux.
