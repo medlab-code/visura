@@ -3,12 +3,15 @@
 
 //! Fenêtre flottante du profil en travers : commandes, graphique et légende.
 
+use std::sync::Arc;
+
 use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{
-    Align, Button, Context, Frame, Id, Label, Layout, PopupCloseBehavior, RichText, ScrollArea,
-    Sense, Slider, Ui, Vec2, Window, pos2, vec2,
+    Align, Button, Context, Frame, Id, Label, Layout, PopupCloseBehavior, ProgressBar, RichText,
+    ScrollArea, Sense, Slider, Ui, Vec2, Window, pos2, vec2,
 };
 use interface::theme;
+use services::ClientWeb;
 
 use super::dessin::{self, Interaction};
 use super::etat::{Etape, ProfilEnTravers, Survol};
@@ -41,6 +44,7 @@ pub struct PhotoDuProfil<'a> {
 /// Dessine la fenêtre, déplaçable par son titre et redimensionnable ; vrai s'il faut la fermer.
 pub fn afficher(
     contexte: &Context,
+    client: &Arc<ClientWeb>,
     profil: &mut ProfilEnTravers,
     photo: Option<PhotoDuProfil>,
     mesures: &mut Mesures,
@@ -69,6 +73,7 @@ pub fn afficher(
     };
     fenetre.show(contexte, |ui| {
         commandes(ui, profil, photo.as_ref(), mesures);
+        rangee_analyse(ui, client, profil, photo.as_ref());
         contenu(ui, profil, photo.as_ref(), mesures);
     });
     !ouverte
@@ -102,6 +107,79 @@ fn commandes(
 }
 
 /// Remet bords, accotements et talus à leur valeur calculée.
+/// Rangée de l'analyse fine du nuage LiDAR HD : bouton, puis avancement, bilan ou échec.
+fn rangee_analyse(
+    ui: &mut Ui,
+    client: &Arc<ClientWeb>,
+    profil: &mut ProfilEnTravers,
+    photo: Option<&PhotoDuProfil>,
+) {
+    let Some(photo) = photo else {
+        return;
+    };
+    let pret = matches!(profil.etape(photo.id), Etape::Pret(_));
+    let en_cours = profil.analyse_en_cours(photo.id).is_some();
+    let faite = profil.analyse_faite(photo.id).is_some();
+    let raison = if en_cours {
+        "Lecture du nuage en cours"
+    } else if faite {
+        "L'analyse a déjà été faite pour cette photo"
+    } else if !pret {
+        "Le profil n'est pas prêt"
+    } else {
+        "Lire le nuage LiDAR HD sous ce travers"
+    };
+    let possible = pret && !en_cours && !faite;
+    let bouton = ui
+        .add_enabled(possible, Button::new("Analyse fine"))
+        .on_hover_text(
+            "Lit le nuage LiDAR HD autour du travers : herbe au sol, végétation, lignes blanches, \
+             eau et séparateur de chaussée, lus à l'intensité du retour laser",
+        )
+        .on_disabled_hover_text(raison);
+    if possible && bouton.clicked() {
+        profil.lancer_analyse(ui.ctx(), client, photo.id);
+        ui.ctx().request_repaint();
+    }
+    if let Some(avancement) = profil.analyse_en_cours(photo.id) {
+        // La barre et le texte vivent pendant la lecture : l'interface se redessine d'elle-même.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(150));
+        let avancee = avancement.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(super::analyse::Avancement { texte, part }) = avancee else {
+            return;
+        };
+        match part {
+            Some(part) => {
+                // Fine : le pourcentage est déjà dit par le texte à côté.
+                ui.add(ProgressBar::new(part).desired_height(6.0));
+            }
+            None => {
+                ui.spinner();
+            }
+        }
+        theme::note(ui, &texte);
+    } else if let Some(erreur) = profil.echec_d_analyse(photo.id) {
+        ui.label(
+            RichText::new(format!("Analyse fine impossible : {erreur}"))
+                .color(theme::texte_colore(ui, theme::COULEUR_VIGILANCE)),
+        );
+    } else if let Some(bilan) = profil.analyse_faite(photo.id) {
+        theme::note(
+            ui,
+            &format!(
+                "Nuage LiDAR HD : {} points du sol, {} requêtes, {:.1} Mo, {} s.",
+                profil
+                    .points_du_sol(photo.id)
+                    .map_or("…".to_owned(), |points| points.to_string()),
+                bilan.requetes,
+                bilan.octets as f64 / 1e6,
+                theme::nombre(bilan.secondes, 0)
+            ),
+        );
+    }
+}
+
 fn bords_automatiques(ui: &mut Ui, photo: Option<&PhotoDuProfil>, mesures: &mut Mesures) {
     let regle = photo.filter(|p| !mesures.recalages().de(p.id).est_automatique());
     let bouton = ui
@@ -260,7 +338,7 @@ fn graphique_et_legende(
             ui.allocate_ui_with_layout(
                 vec2(largeur_legende, taille.y),
                 Layout::top_down(Align::Min),
-                |ui| legende_en_clair(ui, sujet, survol),
+                |ui| legende_en_clair(ui, sujet, survol, interaction.canopee),
             );
         }
         interaction
@@ -268,7 +346,7 @@ fn graphique_et_legende(
     .inner
 }
 
-fn legende_en_clair(ui: &mut Ui, sujet: &Sujet, survol: Option<Survol>) {
+fn legende_en_clair(ui: &mut Ui, sujet: &Sujet, survol: Option<Survol>, canopee: bool) {
     ScrollArea::vertical()
         .id_salt("legende_profil")
         .auto_shrink([false, false])
@@ -285,7 +363,7 @@ fn legende_en_clair(ui: &mut Ui, sujet: &Sujet, survol: Option<Survol>) {
                 ui.add(Label::new(texte).wrap());
             }
             ui.separator();
-            for ligne in legende::lecture(sujet) {
+            for ligne in legende::lecture(sujet, canopee) {
                 theme::note(ui, &ligne);
             }
         });
@@ -315,6 +393,13 @@ mod tests {
                         time: Some(f64::from(image)),
                         ..RawInput::default()
                     };
+                    let client = Arc::new(ClientWeb::new(
+                        services::Application {
+                            dossier_cache: "visura",
+                            agent: "Visura/essais",
+                        },
+                        None,
+                    ));
                     let mut sortie = contexte.run_ui(entree, |ui| {
                         let photo = PhotoDuProfil {
                             id: &photo,
@@ -322,6 +407,7 @@ mod tests {
                         };
                         assert!(!afficher(
                             ui.ctx(),
+                            &client,
                             &mut profil,
                             Some(photo),
                             &mut Mesures::default()

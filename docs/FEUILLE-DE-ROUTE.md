@@ -231,8 +231,9 @@ Hauteurs de chute, dévers, bords de route et nuage LiDAR HD (COPC). Étude, cho
 Fait (19/12/2026) : P1, calcul du profil en travers ; P2, graphique, fenêtre flottante et tracé sur la carte ; P3, curseurs
 des bords et des accotements, poignées du talus, annulation, vue du dessus et zoom de la carte à l'ouverture ; P4, profil
 en long, pente, cassure, carrefours, eau sur le travers et sur le long ; P5, ponts, creux comblés et tunnels du profil en
-long, photo sur un tablier (option, avertissement, bords et mesures), nom du pont de la BD TOPO. Ensuite : P6, analyse
-fine du nuage ; P7, export.
+long, photo sur un tablier (option, avertissement, bords et mesures), nom du pont de la BD TOPO ; P6, analyse fine du
+nuage LiDAR HD (bouton « Analyse fine » avec avancement, herbe au sol, végétation, lignes blanches, eau et séparateur lus
+à l'intensité du retour laser). Ensuite : P7, export.
 
 ### 6. Relevé et fiches — à faire
 

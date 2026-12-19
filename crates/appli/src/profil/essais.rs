@@ -251,6 +251,7 @@ impl Cas {
             carrefour: self.carrefour.as_ref(),
             abords_de_pont: false,
             sur_un_pont: self.releve.sur_un_pont,
+            nuage: None,
             preferences: &self.preferences,
             recalage: &self.recalage,
         }

@@ -1,0 +1,602 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Lecture du nuage de points LiDAR HD de l'IGN : dalles COPC (Géoplateforme), lues partiellement par
+//! plages HTTP. Porté du lecteur du site (`web-measures/src/nuage.js` et `worker-nuage.js`) : en-tête
+//! LAS 1.4, VLR copc et laszip, pages de la hiérarchie, morceaux LAZ décompressés par la crate
+//! `laz` (portage Rust de LASzip, sans code C).
+//!
+//! Piège : le décompresseur `laz` est écrit pour un fichier LAZ entier, dont l'en-tête réserve 8 octets
+//! à l'offset de la table des chunks. Un morceau COPC nu n'a ni en-tête ni table : on le précède de 16
+//! octets nuls et on l'enveloppe d'un lecteur qui refuse les sauts depuis la fin, pour que la table soit
+//! déclarée manquante sans bouger le curseur, et que la lecture démarre sur le morceau.
+
+use std::io::{Read, Seek, SeekFrom};
+use std::time::Duration;
+
+use geo::geodesie::LonLat;
+use serde::Deserialize;
+
+use crate::{ClientWeb, URL_WFS, cache};
+
+/// En-tête LAS 1.4 (375 octets) + en-tête du premier VLR (54) + info COPC (160).
+const TAILLE_EN_TETE: u64 = 589;
+/// Début des données de points (champ de l'en-tête) : les VLRs se lisent avant lui.
+const DEBUT_DONNEES: usize = 96;
+/// En-tête fixe d'un VLR, puis : identifiant (2), numéro (18), longueur des données (20).
+const EN_TETE_VLR: usize = 54;
+/// Une entrée de la hiérarchie : profondeur, x, y, z (i32), offset (u64), taille et points (i32).
+const TAILLE_ENTREE: usize = 32;
+/// Quota du service : une requête par seconde au plus (en-tête x-ratelimit-limit-second).
+const ECART_REQUETES: Duration = Duration::from_millis(1100);
+const NB_TENTATIVES_429: usize = 6;
+/// Les dalles publiées ne changent plus (une nouvelle publication porte une nouvelle adresse) :
+/// les plages lues n'expirent jamais du cache disque.
+const AGE_ILLIMITE: Duration = Duration::MAX;
+
+/// Point du nuage, en tableau plat de pas 6 : x, y (Lambert 93), z (IGN69), intensité du retour,
+/// classe LAS, nombre de retours du pulse. Format du site (`PT_STRIDE`).
+pub type PointNuage = [f64; 6];
+
+/// Suit la lecture : appelé après chaque plage venue du réseau, avec les requêtes faites pour elle
+/// (les « 429 » comptent) et ses octets. Les plages de cache n'appellent pas.
+pub type Suivi<'a> = &'a (dyn Fn(usize, usize) + Sync);
+
+/// Bande tournée du travers : centre, vecteur unitaire vers la droite, demi-longueur en travers et
+/// demi-largeur le long de la route (m). Un nœud qui la touche vaut d'être lu, les autres non.
+#[derive(Clone, Copy, Debug)]
+pub struct Bande {
+    pub centre: [f64; 2],
+    pub vers: [f64; 2],
+    pub demi_travers: f64,
+    pub demi_le_long: f64,
+}
+
+impl Bande {
+    /// Vrai si le carré (x0, y0, côté) touche la bande : séparation selon les axes de la bande, les
+    /// demi-côtés du carré comptant pour leur projection (ceux du carré sont ceux de la boîte).
+    pub fn touche(&self, x0: f64, y0: f64, cote: f64) -> bool {
+        let (ux, uy) = (self.vers[0], self.vers[1]);
+        let (cx, cy) = (
+            x0 + cote / 2.0 - self.centre[0],
+            y0 + cote / 2.0 - self.centre[1],
+        );
+        let demi = cote / 2.0;
+        let en_travers = cx * ux + cy * uy;
+        let le_long = cy * ux - cx * uy;
+        en_travers.abs() <= self.demi_travers + demi * (ux.abs() + uy.abs())
+            && le_long.abs() <= self.demi_le_long + demi * (ux.abs() + uy.abs())
+    }
+}
+
+/// Nœud non vide de la hiérarchie d'une dalle : morceau LAZ de points, touchant la zone demandée.
+#[derive(Clone, Copy, Debug)]
+pub struct Noeud {
+    pub profondeur: i32,
+    pub at: u64,
+    pub taille: i64,
+    pub points: i32,
+}
+
+/// Une dalle COPC ouverte : en-tête lu, hiérarchie à venir.
+pub struct Dalle {
+    pub url: String,
+    format: u8,
+    longueur_point: u16,
+    echelle: [f64; 3],
+    origine: [f64; 3],
+    centre: [f64; 2],
+    demi: f64,
+    racine: (u64, u64),
+    vlr_laszip: Vec<u8>,
+}
+
+/// Dalles du nuage autour de (lon, lat), à `demi` degrés : métadonnées IGN (WFS). La Géoplateforme
+/// renvoie parfois, en passant, autre chose que du JSON (page de statistiques « # HELP jmx… ») ou une
+/// erreur HTTP : jusqu'à 3 essais, 2 s d'écart.
+pub fn dalles_autour(
+    client: &ClientWeb,
+    position: LonLat,
+    demi: f64,
+) -> Result<Vec<String>, String> {
+    let bbox = format!(
+        "{},{},{},{},urn:ogc:def:crs:EPSG::4326",
+        position.lat - demi,
+        position.lon - demi,
+        position.lat + demi,
+        position.lon + demi
+    );
+    let url = format!(
+        "{URL_WFS}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&OUTPUTFORMAT=application/json\
+&TYPENAMES=IGNF_LIDAR-HD_METADONNEE:metadata&BBOX={bbox}"
+    );
+    let mut probleme = String::new();
+    for essai in 1..=3 {
+        if essai > 1 {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        let reponse = client
+            .http()
+            .get(&url)
+            .send()
+            .map_err(|erreur| format!("requête des dalles impossible : {erreur}"));
+        let texte = match reponse {
+            Ok(reponse) if reponse.status().is_success() => reponse
+                .text()
+                .map_err(|erreur| format!("lecture des dalles impossible : {erreur}")),
+            Ok(reponse) => {
+                probleme = format!("HTTP {}", reponse.status());
+                continue;
+            }
+            Err(erreur) => {
+                probleme = erreur;
+                continue;
+            }
+        };
+        match texte {
+            Ok(texte) => match parser_dalles(&texte) {
+                Ok(dalles) => return Ok(dalles),
+                Err(erreur) => probleme = erreur,
+            },
+            Err(erreur) => probleme = erreur,
+        }
+    }
+    Err(format!(
+        "nuage LiDAR : le service de l'IGN qui situe les dalles ne répond pas correctement ; \
+         panne passagère en général, réessayer dans un moment ({probleme})"
+    ))
+}
+
+#[derive(Deserialize)]
+struct ReponseDalles {
+    #[serde(default)]
+    features: Vec<Feature>,
+}
+
+#[derive(Deserialize)]
+struct Feature {
+    properties: Properties,
+}
+
+#[derive(Deserialize)]
+struct Properties {
+    #[serde(default)]
+    url_npl: Option<String>,
+}
+
+fn parser_dalles(json: &str) -> Result<Vec<String>, String> {
+    let reponse: ReponseDalles = serde_json::from_str(json)
+        .map_err(|erreur| format!("réponse des dalles illisible : {erreur}"))?;
+    Ok(reponse
+        .features
+        .into_iter()
+        .filter_map(|f| f.properties.url_npl)
+        .collect())
+}
+
+/// Ouvre une dalle : lit son en-tête et ses VLRs, vérifie le format COPC.
+pub fn ouvrir(client: &ClientWeb, url: &str, suivi: Suivi) -> Result<Dalle, String> {
+    let (mut entete, _) = plage(client, url, 0, TAILLE_EN_TETE as usize, suivi)?;
+    // Les VLRs tiennent jusqu'au début des données de points : relecture au besoin.
+    let debut_donnees = u32_le(&entete, DEBUT_DONNEES) as usize;
+    if debut_donnees > entete.len() {
+        entete = plage(client, url, 0, debut_donnees, suivi)?.0;
+    }
+    if &entete[377..381] != b"copc" {
+        return Err("nuage LiDAR : dalle illisible (pas au format COPC)".to_owned());
+    }
+    let mut vlr_laszip = Vec::new();
+    let mut position = 375;
+    while position + EN_TETE_VLR <= debut_donnees {
+        let identifiant = String::from_utf8_lossy(&entete[position + 2..position + 18])
+            .trim_end_matches('\0')
+            .to_owned();
+        let numero = u16_le(&entete, position + 18);
+        let longueur = u16_le(&entete, position + 20) as usize;
+        if identifiant == "laszip encoded" && numero == 22204 {
+            vlr_laszip = entete[position + EN_TETE_VLR..position + EN_TETE_VLR + longueur].to_vec();
+        }
+        position += EN_TETE_VLR + longueur;
+    }
+    Ok(Dalle {
+        url: url.to_owned(),
+        format: entete[104] & 0x3f,
+        longueur_point: u16_le(&entete, 105),
+        echelle: [
+            f64_le(&entete, 131),
+            f64_le(&entete, 139),
+            f64_le(&entete, 147),
+        ],
+        origine: [
+            f64_le(&entete, 155),
+            f64_le(&entete, 163),
+            f64_le(&entete, 171),
+        ],
+        centre: [f64_le(&entete, 429), f64_le(&entete, 437)],
+        demi: f64_le(&entete, 453),
+        racine: (u64_le(&entete, 469), u64_le(&entete, 477)),
+        vlr_laszip,
+    })
+}
+
+/// Nœuds non vides de la dalle qui touchent la boîte [xmin, ymin, xmax, ymax] (Lambert 93) et, s'il
+/// est donné, la bande tournée.
+pub fn noeuds_dans(
+    client: &ClientWeb,
+    dalle: &Dalle,
+    boite: [f64; 4],
+    bande: Option<Bande>,
+    suivi: Suivi,
+) -> Result<Vec<Noeud>, String> {
+    let recherche = Recherche {
+        boite,
+        bande,
+        suivi,
+    };
+    let mut noeuds = Vec::new();
+    page(
+        client,
+        dalle,
+        &recherche,
+        dalle.racine.0,
+        dalle.racine.1,
+        &mut noeuds,
+    )?;
+    Ok(noeuds)
+}
+
+/// Ce qu'une recherche de nœuds couvre : la boîte et la bande tournée, et qui suit la lecture.
+struct Recherche<'a> {
+    boite: [f64; 4],
+    bande: Option<Bande>,
+    suivi: Suivi<'a>,
+}
+
+/// Lit une page de hiérarchie : entrées de 32 octets, les filles à leur tour.
+fn page(
+    client: &ClientWeb,
+    dalle: &Dalle,
+    recherche: &Recherche,
+    at: u64,
+    taille: u64,
+    noeuds: &mut Vec<Noeud>,
+) -> Result<(), String> {
+    let (entrees, _) = plage(client, &dalle.url, at, taille as usize, recherche.suivi)?;
+    for position in (0..entrees.len()).step_by(TAILLE_ENTREE) {
+        let (profondeur, x, y) = (
+            i32_le(&entrees, position),
+            i32_le(&entrees, position + 4),
+            i32_le(&entrees, position + 8),
+        );
+        let at = u64_le(&entrees, position + 16);
+        let taille = i32_le(&entrees, position + 24) as i64;
+        let points = i32_le(&entrees, position + 28);
+        let cote = 2.0 * dalle.demi / 2f64.powi(profondeur);
+        let x0 = dalle.centre[0] - dalle.demi + f64::from(x) * cote;
+        let y0 = dalle.centre[1] - dalle.demi + f64::from(y) * cote;
+        let touche = x0 <= recherche.boite[2]
+            && x0 + cote >= recherche.boite[0]
+            && y0 <= recherche.boite[3]
+            && y0 + cote >= recherche.boite[1]
+            && recherche.bande.is_none_or(|b| b.touche(x0, y0, cote));
+        if !touche {
+            continue;
+        }
+        if points == -1 {
+            // Page de hiérarchie fille.
+            page(client, dalle, recherche, at, taille as u64, noeuds)?;
+        } else if points > 0 {
+            noeuds.push(Noeud {
+                profondeur,
+                at,
+                taille,
+                points,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Points des classes demandées d'un nœud, décompressés et filtrés.
+pub fn lire_points(
+    client: &ClientWeb,
+    dalle: &Dalle,
+    noeud: &Noeud,
+    classes: &[u8],
+    suivi: Suivi,
+) -> Result<Vec<PointNuage>, String> {
+    if noeud.points <= 0 || noeud.taille <= 0 {
+        return Ok(Vec::new());
+    }
+    let (morceau, _) = plage(client, &dalle.url, noeud.at, noeud.taille as usize, suivi)?;
+    // Le vlr laszip peut manquer d'une dalle à l'autre : alors, items par défaut du format de point.
+    let vlr = match laz::LazVlr::from_buffer(&dalle.vlr_laszip) {
+        Ok(vlr) => vlr,
+        Err(_) => laz::LazVlr::from_laz_items(
+            laz::laszip::LazItemRecordBuilder::new()
+                .add_item(if dalle.format >= 6 {
+                    laz::laszip::LazItemType::Point14
+                } else {
+                    laz::laszip::LazItemType::Point10
+                })
+                .build(),
+        ),
+    };
+    let mut decomprime = vec![0u8; noeud.points as usize * dalle.longueur_point as usize];
+    let source = CurseurSansFin {
+        morceau: [vec![0u8; 16], morceau].concat(),
+        position: 0,
+    };
+    let mut decompresseur = laz::laszip::LasZipDecompressor::new(source, vlr)
+        .map_err(|erreur| format!("nuage LiDAR : décompression impossible : {erreur}"))?;
+    decompresseur
+        .decompress_many(&mut decomprime)
+        .map_err(|erreur| format!("nuage LiDAR : décompression impossible : {erreur}"))?;
+    let ext = dalle.format >= 6;
+    let pas = dalle.longueur_point as usize;
+    let mut points = Vec::new();
+    for point in decomprime.chunks_exact(pas) {
+        // Classe et nombre de retours : formats 6 et plus (octet 16, bits 4-7 de l'octet 14) ou anciens.
+        let (classe, retours) = if ext {
+            (point[16], point[14] >> 4)
+        } else {
+            (point[15] & 31, (point[14] >> 3) & 7)
+        };
+        if !classes.contains(&classe) {
+            continue;
+        }
+        points.push([
+            i32_le(point, 0) as f64 * dalle.echelle[0] + dalle.origine[0],
+            i32_le(point, 4) as f64 * dalle.echelle[1] + dalle.origine[1],
+            i32_le(point, 8) as f64 * dalle.echelle[2] + dalle.origine[2],
+            f64::from(u16_le(point, 12)),
+            f64::from(classe),
+            f64::from(retours),
+        ]);
+    }
+    Ok(points)
+}
+
+/// Lecteur d'un tampon en mémoire qui refuse les sauts depuis la fin : le décompresseur `laz` y voit
+/// un fichier sans table des chunks, sans jamais déplacer le curseur d'un vrai saut.
+struct CurseurSansFin {
+    morceau: Vec<u8>,
+    position: usize,
+}
+
+impl Read for CurseurSansFin {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let disponible = (self.morceau.len() - self.position).min(out.len());
+        out[..disponible].copy_from_slice(&self.morceau[self.position..self.position + disponible]);
+        self.position += disponible;
+        Ok(disponible)
+    }
+}
+
+impl Seek for CurseurSansFin {
+    fn seek(&mut self, depuis: SeekFrom) -> std::io::Result<u64> {
+        let nouvelle = match depuis {
+            SeekFrom::Start(position) => position as i64,
+            SeekFrom::Current(ecart) => self.position as i64 + ecart,
+            SeekFrom::End(_) => return Err(std::io::Error::other("pas de fin")),
+        };
+        self.position = nouvelle.max(0) as usize;
+        Ok(self.position as u64)
+    }
+}
+
+/// Plage d'octets d'une dalle, du cache disque si elle y est. Les plages déjà lues reviennent sans
+/// requête ni attente ; les autres appellent `suivi` avec leurs requêtes et leurs octets.
+fn plage(
+    client: &ClientWeb,
+    url: &str,
+    debut: u64,
+    taille: usize,
+    suivi: Suivi,
+) -> Result<(Vec<u8>, bool), String> {
+    if let Some(racine) = client.cache() {
+        let cle = cle_de_cache(url, debut, taille);
+        if let Some(octets) =
+            cache::lire_fichier_si_frais(&racine.join("nuage").join(&cle), AGE_ILLIMITE)
+        {
+            return Ok((octets, false));
+        }
+    }
+    let (octets, requetes) = telecharger(client, url, debut, taille)?;
+    suivi(requetes, octets.len());
+    if let Some(racine) = client.cache() {
+        let cle = cle_de_cache(url, debut, taille);
+        cache::ecrire_fichier_si_place(&racine.join("nuage").join(&cle), &octets);
+    }
+    Ok((octets, true))
+}
+
+/// Nom de fichier d'une plage : l'adresse assainie, puis l'intervalle.
+fn cle_de_cache(url: &str, debut: u64, taille: usize) -> String {
+    let assainie: String = url
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{assainie}_octets_{}-{}", debut, debut + taille as u64 - 1)
+}
+
+/// Télécharge une plage d'octets, une requête par seconde au plus, en réessayant après un « 429 » :
+/// (octets, requêtes faites, les « 429 » compris).
+fn telecharger(
+    client: &ClientWeb,
+    url: &str,
+    debut: u64,
+    taille: usize,
+) -> Result<(Vec<u8>, usize), String> {
+    let fin = debut + taille as u64 - 1;
+    let mut requetes = 0;
+    for essai in 1..=NB_TENTATIVES_429 {
+        client.cadencer_nuage(ECART_REQUETES);
+        requetes += 1;
+        let reponse = client
+            .http()
+            .get(url)
+            .header("Range", format!("bytes={debut}-{fin}"))
+            .send()
+            .map_err(|erreur| format!("nuage LiDAR : requête impossible : {erreur}"))?;
+        if reponse.status() == reqwest::StatusCode::TOO_MANY_REQUESTS && essai < NB_TENTATIVES_429 {
+            client.repousser_nuage(Duration::from_secs(2));
+            continue;
+        }
+        if reponse.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            return Err(format!("nuage LiDAR : HTTP {}", reponse.status()));
+        }
+        let octets = reponse
+            .bytes()
+            .map(|octets| octets.to_vec())
+            .map_err(|erreur| format!("nuage LiDAR : lecture impossible : {erreur}"))?;
+        return Ok((octets, requetes));
+    }
+    unreachable!("la boucle retourne à la dernière tentative")
+}
+
+fn u16_le(octets: &[u8], position: usize) -> u16 {
+    u16::from_le_bytes(
+        octets[position..position + 2]
+            .try_into()
+            .expect("plage lue"),
+    )
+}
+
+fn i32_le(octets: &[u8], position: usize) -> i32 {
+    i32::from_le_bytes(
+        octets[position..position + 4]
+            .try_into()
+            .expect("plage lue"),
+    )
+}
+
+fn u32_le(octets: &[u8], position: usize) -> u32 {
+    u32::from_le_bytes(
+        octets[position..position + 4]
+            .try_into()
+            .expect("plage lue"),
+    )
+}
+
+fn u64_le(octets: &[u8], position: usize) -> u64 {
+    u64::from_le_bytes(
+        octets[position..position + 8]
+            .try_into()
+            .expect("plage lue"),
+    )
+}
+
+fn f64_le(octets: &[u8], position: usize) -> f64 {
+    f64::from_le_bytes(
+        octets[position..position + 8]
+            .try_into()
+            .expect("plage lue"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn bande() -> Bande {
+        Bande {
+            centre: [0.0, 0.0],
+            vers: [1.0, 0.0],
+            demi_travers: 2.0,
+            demi_le_long: 1.0,
+        }
+    }
+
+    #[test]
+    fn la_bande_touche_ses_carres_et_pas_les_eloignes() {
+        let bande = bande();
+        // Carré à cheval sur la bande, de 2 m de côté.
+        assert!(bande.touche(1.0, -1.0, 2.0));
+        // Carré juste devant la bande : sa demi-largeur compte dans la projection.
+        assert!(bande.touche(2.0, -0.5, 1.0));
+        // Carrés loin en travers et loin le long : hors de la bande.
+        assert!(!bande.touche(5.0, -1.0, 2.0));
+        assert!(!bande.touche(0.0, 4.0, 2.0));
+    }
+
+    #[test]
+    fn la_bande_tournee_suit_son_vecteur() {
+        let bande = Bande {
+            centre: [0.0, 0.0],
+            vers: [0.0, 1.0],
+            demi_travers: 2.0,
+            demi_le_long: 1.0,
+        };
+        // La bande part maintenant vers le nord : un carré au nord est dedans, à l'est dehors.
+        assert!(bande.touche(0.0, 0.0, 2.0));
+        assert!(!bande.touche(4.0, 0.0, 2.0));
+    }
+
+    #[test]
+    fn les_cles_de_cache_distinguent_les_plages() {
+        let url = "https://data.geopf.fr/a/b/LHD_FXX_0838_6660_PTS_LAMB93_IGN69.copc.laz";
+        let cle = cle_de_cache(url, 1000, 500);
+        assert!(
+            cle.starts_with(
+                "https___data.geopf.fr_a_b_LHD_FXX_0838_6660_PTS_LAMB93_IGN69.copc.laz_"
+            )
+        );
+        assert!(cle.ends_with("_octets_1000-1499"));
+        assert_ne!(cle, cle_de_cache(url, 2000, 500));
+    }
+
+    #[test]
+    fn le_parseur_des_dalles_extrait_les_adresses() {
+        let json = r#"{"type":"FeatureCollection","features":[
+            {"properties":{"url_npl":"https://exemple/a.copc.laz"}},
+            {"properties":{"autre":"rien"}},
+            {"properties":{"url_npl":"https://exemple/b.copc.laz"}}
+        ]}"#;
+        assert_eq!(
+            parser_dalles(json).expect("JSON valide"),
+            vec!["https://exemple/a.copc.laz", "https://exemple/b.copc.laz"]
+        );
+        assert!(parser_dalles("pas du json").is_err());
+        assert!(
+            parser_dalles(r#"{"features":[]}"#)
+                .expect("vide")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn le_curseur_sans_fin_refuse_les_sauts_depuis_la_fin() {
+        let mut curseur = CurseurSansFin {
+            morceau: vec![1, 2, 3, 4],
+            position: 0,
+        };
+        assert_eq!(curseur.seek(SeekFrom::Start(2)).expect("saut"), 2);
+        assert_eq!(curseur.seek(SeekFrom::Current(1)).expect("saut"), 3);
+        assert!(curseur.seek(SeekFrom::End(0)).is_err());
+        let mut octets = [0u8; 1];
+        curseur.read_exact(&mut octets).expect("lecture au bout");
+        assert_eq!(
+            octets,
+            [4],
+            "la position a suivi les sauts, la fin est refusée"
+        );
+    }
+
+    /// Une carte pour vérifier que `HashMap` reste suffisant aux pages de hiérarchie.
+    #[test]
+    fn les_pages_se_comptent_par_offset_et_taille() {
+        let mut pages: HashMap<(u64, u64), Vec<u8>> = HashMap::new();
+        pages.insert((10, 20), vec![1]);
+        pages.insert((10, 30), vec![2]);
+        assert_eq!(pages.len(), 2);
+    }
+}

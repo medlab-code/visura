@@ -16,6 +16,8 @@ const DEMI_LIGNE: f32 = 8.0;
 const MARGE_BOITE: f32 = 2.0;
 /// Écart entre deux points d'un tracé à éviter.
 const PAS_TRACE: f32 = 4.0;
+/// Hauteur de la première rangée d'étiquettes, sous le haut du cadre.
+pub(super) const HAUT_RANGEE: f32 = DEMI_LIGNE + 1.0;
 /// Écart entre deux rangées, entre deux places d'une rangée, et à garder entre étiquettes d'une même rangée.
 const PAS_RANGEE: f32 = 18.0;
 const PAS_PLACE: f32 = 6.0;
@@ -341,7 +343,7 @@ impl Recherche<'_> {
     fn en_rangee(&self) -> Option<Place> {
         let cadre = &self.obstacles.cadre;
         let (ax, ay) = self.etiquette.ancre;
-        let premiere = cadre.haut + DEMI_LIGNE + 1.0;
+        let premiere = cadre.haut + HAUT_RANGEE;
         let nombre = ((cadre.bas - premiere) / PAS_RANGEE).max(0.0) as usize + 1;
         let plus_loin = (ax - cadre.gauche).max(cadre.droite - ax).max(0.0);
         let mut meilleure: Option<(f32, Place)> = None;

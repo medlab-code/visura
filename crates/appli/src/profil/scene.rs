@@ -5,8 +5,8 @@
 //! Reprend le graphique de `web-measures` (`src/profil.js`). Les positions sont en points, depuis le coin haut gauche.
 
 use coeur::profil::{
-    Carrefour, Cote, Devers, GenreOuvrage, NaturePente, Origine, OrigineBord, ParCote, Pente,
-    Profil,
+    AnalyseFine, Carrefour, Cote, Devers, GenreOuvrage, NaturePente, Origine, OrigineBord, ParCote,
+    Pente, Profil,
 };
 use interface::theme::nombre;
 
@@ -44,6 +44,12 @@ pub enum Encre {
     FondPont,
     /// Le même quand une eau de la BD TOPO passe sous le pont (`--fond-pont.eau` du site).
     FondPontEau,
+    /// Herbe au sol lue dans le nuage LiDAR HD (`--herbe` du site).
+    Herbe,
+    /// Hauteur maximale de la végétation lue dans le nuage LiDAR HD (`--vegetation` du site).
+    Vegetation,
+    /// Peinture au sol (lignes blanches) lue dans le nuage LiDAR HD (`--ligne-blanche` du site).
+    Peinture,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,6 +143,12 @@ pub enum Forme {
         rayon: f32,
         encre: Encre,
     },
+    /// Carré rempli posé sur la plateforme : peinture lue dans le nuage (lignes blanches).
+    Carre {
+        centre: Point,
+        cote: f32,
+        encre: Encre,
+    },
     Encadre(Boite, Encre),
 }
 
@@ -175,6 +187,8 @@ pub struct Sujet<'a> {
     pub abords_de_pont: bool,
     /// La photo est posée sur un tablier : chutes et dévers non mesurés.
     pub sur_un_pont: bool,
+    /// Analyse fine du nuage LiDAR HD de la photo, quand elle a été lancée et a abouti.
+    pub nuage: Option<&'a AnalyseFine>,
     pub preferences: &'a Preferences,
     pub recalage: &'a Recalage,
 }
@@ -219,8 +233,14 @@ impl<'a> Sujet<'a> {
             Element::Plateforme | Element::Bords | Element::Accotements => {
                 photo.is_some_and(|c| c.bords != ParCote::default())
             }
-            Element::Separateur => photo.is_some_and(|c| c.separateur.is_some()),
+            Element::Separateur => {
+                photo.is_some_and(|c| c.separateur.is_some())
+                    || self.nuage.is_some_and(|n| n.separateur.is_some())
+            }
             Element::Camera => true,
+            Element::Herbe => self.nuage.is_some_and(|n| !n.herbe.is_empty()),
+            Element::Vegetation => self.nuage.is_some_and(|n| !n.vegetation.is_empty()),
+            Element::Peinture => self.nuage.is_some_and(|n| !n.lignes.is_empty()),
             Element::Pentes => self.profil.en_long.is_some(),
             Element::Cassure => self
                 .profil
@@ -233,7 +253,9 @@ impl<'a> Sujet<'a> {
                 .as_ref()
                 .is_some_and(|long| !long.reperes.is_empty()),
             Element::Eau => {
-                !self.profil.eau.cours.is_empty() || !self.profil.eau.traverses.is_empty()
+                !self.profil.eau.cours.is_empty()
+                    || !self.profil.eau.traverses.is_empty()
+                    || self.nuage.is_some_and(|n| !n.eau.is_empty())
             }
             Element::Ouvrages => self
                 .profil
@@ -359,7 +381,16 @@ impl Cadre {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
     pub cadre: Cadre,
+    /// Formes du graphique du travers : peintes coupées au cadre.
     pub formes: Vec<Forme>,
+    /// Formes de la bande du profil en long, sous la clé : peintes coupées à sa boîte.
+    pub formes_du_long: Vec<Forme>,
+    /// Formes de la clé de lecture, sous le graphique : peintes sans coupe.
+    pub formes_de_la_cle: Vec<Forme>,
+    /// Boîte de la bande du profil en long, en coordonnées de scène.
+    pub boite_du_long: Boite,
+    /// Une canopée dépasse le haut du cadre : le texte « canopée +… m » est posé.
+    pub canopee: bool,
     pub textes: Vec<Texte>,
 }
 
@@ -400,11 +431,13 @@ pub fn composer(sujet: &Sujet, (largeur, hauteur): (f32, f32), mesurer: Mesure) 
         largeur,
         mesurer,
         formes: Vec::new(),
+        formes_de_la_cle: Vec::new(),
         textes: Vec::new(),
         etiquettes: Vec::new(),
         boites: Vec::new(),
         traces: Semis::default(),
         courbes: Semis::default(),
+        canopee: false,
     };
     atelier.grille(haut_cle);
     atelier.terrain();
@@ -414,21 +447,30 @@ pub fn composer(sujet: &Sujet, (largeur, hauteur): (f32, f32), mesurer: Mesure) 
     atelier.accotements();
     atelier.separateur();
     atelier.eau();
+    atelier.nuage_fine();
     atelier.camera();
     atelier.chutes();
     atelier.source();
     atelier.avertissements();
     atelier.cle(haut_cle);
     let mut scene = atelier.finir();
-    // Le profil en long, décalé sous la clé de lecture
+    // Le profil en long, décalé sous la clé de lecture, coupé à sa bande au moment de peindre
     if let Some(long) = en_long {
         let vers_le_bas = hauteur - long.hauteur;
-        scene
+        scene.formes_du_long = long
             .formes
-            .extend(long.formes.iter().map(|f| decaler(f, vers_le_bas)));
+            .iter()
+            .map(|f| decaler(f, vers_le_bas))
+            .collect();
         scene
             .textes
             .extend(long.textes.iter().map(|t| decaler_texte(t, vers_le_bas)));
+        scene.boite_du_long = Boite {
+            gauche: en_long::MARGE_GAUCHE,
+            haut: vers_le_bas,
+            droite: largeur - en_long::MARGE_DROITE,
+            bas: hauteur,
+        };
     }
     Some(scene)
 }
@@ -465,6 +507,15 @@ fn decaler(forme: &Forme, vers_le_bas: f32) -> Forme {
             rayon: *rayon,
             encre: *encre,
         },
+        Forme::Carre {
+            centre,
+            cote,
+            encre,
+        } => Forme::Carre {
+            centre: point(*centre),
+            cote: *cote,
+            encre: *encre,
+        },
         Forme::Encadre(boite, encre) => Forme::Encadre(
             Boite {
                 haut: boite.haut + vers_le_bas,
@@ -492,12 +543,15 @@ struct Atelier<'a> {
     largeur: f32,
     mesurer: Mesure<'a>,
     formes: Vec<Forme>,
+    formes_de_la_cle: Vec<Forme>,
     textes: Vec<Texte>,
     etiquettes: Vec<Etiquette>,
     /// Textes fixes, que les étiquettes évitent.
     boites: Vec<Boite>,
     traces: Semis,
     courbes: Semis,
+    /// Une canopée dépasse le haut du cadre.
+    canopee: bool,
 }
 
 impl Atelier<'_> {
@@ -867,14 +921,14 @@ impl Atelier<'_> {
     }
 
     fn separateur(&mut self) {
-        let Some(separateur) = self
-            .photo
-            .separateur
+        let nuage = self.sujet.nuage.and_then(|n| n.separateur);
+        let Some((debut, fin)) = nuage
+            .or(self.photo.separateur.map(|s| (s.debut, s.fin)))
             .filter(|_| self.montre(Element::Separateur))
         else {
             return;
         };
-        let milieu = (separateur.debut + separateur.fin) / 2.0;
+        let milieu = (debut + fin) / 2.0;
         let altitude = self
             .photo
             .tablier
@@ -994,6 +1048,138 @@ impl Atelier<'_> {
                 priorite: 5,
                 liaison: Encre::Eau,
             });
+        }
+    }
+
+    /// Analyse fine du nuage LiDAR HD : herbe au sol posée sur le terrain (pointillé), lignes blanches
+    /// en carrés sur la plateforme, hauteur maximale de la végétation (ligne lissée) et surface de
+    /// l'eau, coupée en haut du cadre et interrompue là où elles s'interrompent (portage du site,
+    /// `drawVegetation` et `drawWater`).
+    fn nuage_fine(&mut self) {
+        let Some(nuage) = self.sujet.nuage else {
+            return;
+        };
+        let (gauche, droite) = (self.sujet.etendue.gauche, self.sujet.etendue.droite);
+        if self.montre(Element::Herbe) {
+            for &(debut, fin) in &nuage.herbe {
+                let points = self.photo.entre(debut.max(gauche), fin.min(droite));
+                if points.len() < 2 {
+                    continue;
+                }
+                let mut ligne = self.cadre.ligne(&points);
+                for point in &mut ligne {
+                    point.1 -= 3.0;
+                }
+                self.tracer(Forme::en_tirets(ligne, 3.0, Encre::Herbe, (2.0, 3.0)));
+            }
+        }
+        if self.montre(Element::Peinture) {
+            let (bord_gauche, bord_droit) = self.photo.plateforme();
+            let (debut_terrain, fin_terrain) = (
+                self.photo.points.first().map_or(gauche, |&(x, _)| x),
+                self.photo.points.last().map_or(droite, |&(x, _)| x),
+            );
+            // Sur la plateforme seulement, à 1 m près : ailleurs, herbe ou cailloux clairs en bande étroite
+            for &ligne in &nuage.lignes {
+                if ligne < gauche.max(debut_terrain).max(bord_gauche - 1.0)
+                    || ligne > droite.min(fin_terrain).min(bord_droit + 1.0)
+                {
+                    continue;
+                }
+                let altitude = self
+                    .photo
+                    .tablier
+                    .or(self.photo.altitude(ligne))
+                    .unwrap_or(self.sujet.etendue.zero);
+                let (x, y) = self.cadre.point((ligne, altitude));
+                self.formes.push(Forme::Carre {
+                    centre: (x, y - 3.0),
+                    cote: 6.0,
+                    encre: Encre::Peinture,
+                });
+            }
+        }
+        if self.montre(Element::Vegetation) {
+            let lissee = vegetation_lissee(&nuage.vegetation);
+            for partie in parties_de(&lissee, gauche, droite) {
+                let mut ligne: Vec<Point> = self
+                    .cadre
+                    .ligne(&partie)
+                    .into_iter()
+                    .map(|(x, y)| (x, y.max(self.cadre.boite.haut)))
+                    .collect();
+                // La ligne part du haut du cadre : elle ne coupe pas les étiquettes posées au-dessus.
+                if ligne.len() < 2 {
+                    continue;
+                }
+                self.tracer(Forme::plein(
+                    std::mem::take(&mut ligne),
+                    2.0,
+                    Encre::Vegetation,
+                ));
+            }
+            self.nommer_la_canopee(&lissee, gauche, droite);
+        }
+        if self.montre(Element::Eau) {
+            for partie in parties_de(&nuage.eau, gauche, droite) {
+                let mut ligne: Vec<Point> = self
+                    .cadre
+                    .ligne(&partie)
+                    .into_iter()
+                    .map(|(x, y)| (x, y.max(self.cadre.boite.haut)))
+                    .collect();
+                if ligne.len() < 2 {
+                    continue;
+                }
+                self.tracer(Forme::plein(std::mem::take(&mut ligne), 3.0, Encre::Eau));
+            }
+        }
+    }
+
+    /// Une canopée plus haute que le cadre : sa hauteur au-dessus de la plateforme, écrite en haut du
+    /// graphique, sans connecteur, à la place du site (`drawVegetation`). Le plus haut de chaque côté
+    /// nomme le sien ; sans place libre à côté des textes déjà posés, la légende le dit seule.
+    fn nommer_la_canopee(&mut self, lissee: &[(f64, f64)], gauche: f64, droite: f64) {
+        let sommet = self.cadre.fond
+            + f64::from(self.cadre.boite.bas - self.cadre.boite.haut) / self.cadre.echelle;
+        let zero = self.sujet.etendue.zero;
+        let mut sommets: [Option<(f64, f64)>; 2] = [None; 2];
+        for &(x, z) in lissee
+            .iter()
+            .filter(|&(x, _)| (gauche..=droite).contains(x))
+        {
+            let cote = usize::from(x >= 0.0);
+            if sommets[cote].is_none_or(|(_, haut)| z > haut) {
+                sommets[cote] = Some((x, z));
+            }
+        }
+        for (x, z) in sommets.into_iter().flatten() {
+            if z <= sommet {
+                continue;
+            }
+            self.canopee = true;
+            let (px, _) = self.cadre.point((x, z));
+            let x_texte = px.clamp(
+                self.cadre.boite.gauche + 50.0,
+                self.cadre.boite.droite - 50.0,
+            );
+            let y_texte = self.cadre.boite.haut + etiquettes::HAUT_RANGEE;
+            let ligne = Ligne {
+                texte: format!("canopée +{} m", nombre(z - zero, 0)),
+                police: Police::LEGERE,
+                encre: Encre::Vegetation,
+            };
+            let boite = Boite::du_texte(
+                (x_texte, y_texte),
+                Align::Milieu,
+                self.largeur_du_texte(&ligne),
+                1,
+            );
+            if self.boites.iter().any(|b| b.touche(&boite)) {
+                continue;
+            }
+            self.boites.push(boite);
+            self.ecrire(ligne, (x_texte, y_texte), Align::Milieu);
         }
     }
 
@@ -1170,7 +1356,7 @@ impl Atelier<'_> {
         let places = places_de_la_cle(&mots, self.largeur, self.mesurer);
         for (mot, (x, rangee)) in mots.into_iter().zip(places) {
             let y = haut + (rangee as f32 + 0.5) * RANGEE_CLE;
-            self.formes.push(Forme::Trait {
+            self.formes_de_la_cle.push(Forme::Trait {
                 points: vec![(x, y), (x + ECHANTILLON, y)],
                 epaisseur: mot.epaisseur,
                 encre: mot.encre,
@@ -1191,11 +1377,13 @@ impl Atelier<'_> {
             cadre,
             mesurer,
             mut formes,
+            formes_de_la_cle,
             mut textes,
             etiquettes,
             boites,
             traces,
             courbes,
+            canopee,
             ..
         } = self;
         let obstacles = Obstacles {
@@ -1236,6 +1424,10 @@ impl Atelier<'_> {
         Scene {
             cadre,
             formes,
+            formes_du_long: Vec::new(),
+            formes_de_la_cle,
+            boite_du_long: cadre.boite,
+            canopee,
             textes,
         }
     }
@@ -1295,6 +1487,24 @@ fn mots_de_la_cle(sujet: &Sujet) -> Vec<Mot> {
     }
     if sujet.contient(Element::Eau) {
         mots.push(mot("eau", montre(Element::Eau), Encre::Eau, 5.0, None));
+    }
+    if sujet.contient(Element::Herbe) {
+        mots.push(mot(
+            "herbe au sol",
+            montre(Element::Herbe),
+            Encre::Herbe,
+            3.0,
+            Some((2.0, 3.0)),
+        ));
+    }
+    if sujet.contient(Element::Vegetation) {
+        mots.push(mot(
+            "végétation",
+            montre(Element::Vegetation),
+            Encre::Vegetation,
+            2.0,
+            None,
+        ));
     }
     mots
 }
@@ -1380,6 +1590,75 @@ fn etendues_au_niveau(points: &[(f64, f64)], niveau: f64) -> Vec<(f64, f64)> {
     etendues
 }
 
+/// Segments d'une série de cases (abscisse, altitude) entre les bornes : coupés là où elles sortent des
+/// bornes ou s'écartent de plus d'un demi-mètre de la précédente (portage du site : « M » après un trou).
+fn parties_de(cases: &[(f64, f64)], gauche: f64, droite: f64) -> Vec<Vec<(f64, f64)>> {
+    let mut parties: Vec<Vec<(f64, f64)>> = Vec::new();
+    let mut partie: Vec<(f64, f64)> = Vec::new();
+    let couper = |partie: &mut Vec<(f64, f64)>, parties: &mut Vec<Vec<(f64, f64)>>| {
+        if partie.len() > 1 {
+            parties.push(std::mem::take(partie));
+        } else {
+            partie.clear();
+        }
+    };
+    for &(x, z) in cases {
+        if !(gauche..=droite).contains(&x) {
+            couper(&mut partie, &mut parties);
+            continue;
+        }
+        if partie
+            .last()
+            .is_some_and(|&(precedente, _)| x - precedente > 0.5 + 1e-6)
+        {
+            couper(&mut partie, &mut parties);
+        }
+        partie.push((x, z));
+    }
+    couper(&mut partie, &mut parties);
+    parties
+}
+
+/// Hauteurs de végétation lissées, portage du site (`drawVegetation`) : le plus haut des cases voisines
+/// à ±0,25 m — une case où le laser n'a touché que des branches basses ne creuse pas — puis la moyenne
+/// sur ±1 m — le feuillage des arbres sans dents de scie. Fenêtres glissantes en O(N).
+fn vegetation_lissee(veg: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let n = veg.len();
+    // Maximum glissant sur ±0,25 m, par deque monotone.
+    let mut haut = vec![0.0_f64; n];
+    let mut fenetre: Vec<usize> = Vec::new();
+    let (mut push, mut vieille) = (0, 0);
+    for (i, &(xi, _)) in veg.iter().enumerate() {
+        while push < n && veg[push].0 <= xi + 0.25 + 1e-6 {
+            let zv = veg[push].1;
+            while fenetre.len() > vieille && veg[*fenetre.last().expect("non vide")].1 <= zv {
+                fenetre.pop();
+            }
+            fenetre.push(push);
+            push += 1;
+        }
+        while vieille < fenetre.len() && veg[fenetre[vieille]].0 < xi - 0.25 - 1e-6 {
+            vieille += 1;
+        }
+        haut[i] = veg[fenetre[vieille]].1;
+    }
+    // Moyenne glissante sur ±1 m.
+    let mut lissee = Vec::with_capacity(n);
+    let (mut premier, mut dernier, mut somme) = (0, 0, 0.0);
+    for &(x, _) in veg.iter() {
+        while dernier < n && veg[dernier].0 <= x + 1.0 + 1e-6 {
+            somme += haut[dernier];
+            dernier += 1;
+        }
+        while premier < dernier && veg[premier].0 < x - 1.0 - 1e-6 {
+            somme -= haut[premier];
+            premier += 1;
+        }
+        lissee.push((x, somme / (dernier - premier) as f64));
+    }
+    lissee
+}
+
 /// « talus 45 % », « paroi 150 % », ou « paroi » seule : le modèle de terrain adoucit un mur, son pourcentage serait faux.
 fn nom_de_la_pente(pente: &Pente) -> String {
     let pourcentage = nombre(100.0 * pente.valeur(), 0);
@@ -1439,7 +1718,7 @@ fn nom_du_devers(devers: Devers) -> Option<String> {
 mod tests {
     use super::*;
     use crate::profil::essais::{Cas, largeur_approchee};
-    use coeur::profil::{CoursEau, Eau, Franchissement, TraverseeEau};
+    use coeur::profil::{AnalyseFine, CoursEau, Eau, Franchissement, TraverseeEau};
 
     const TAILLE: (f32, f32) = (1100.0, 360.0);
 
@@ -1457,6 +1736,73 @@ mod tests {
             .textes
             .iter()
             .any(|t| t.ligne.texte.starts_with(debut))
+    }
+
+    fn composee_avec_nuage(cas: &Cas, nuage: &AnalyseFine) -> Scene {
+        let sujet = Sujet {
+            nuage: Some(nuage),
+            ..cas.sujet()
+        };
+        composer(&sujet, TAILLE, &largeur_approchee).expect("assez de place")
+    }
+
+    fn nuage_en_remblai(vegetation: Vec<(f64, f64)>) -> AnalyseFine {
+        AnalyseFine {
+            points_sol: 100,
+            reference: 100.0,
+            lignes: Vec::new(),
+            herbe: Vec::new(),
+            separateur: None,
+            vegetation,
+            eau: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn la_canopee_coupee_en_haut_est_nommee() {
+        let cas = Cas::en_remblai();
+        // Une canopée à 10 m au-dessus de la plateforme, de part et d'autre de la route.
+        let nuage = nuage_en_remblai(vec![(-8.0, 260.0), (8.0, 260.0)]);
+        let scene = composee_avec_nuage(&cas, &nuage);
+        assert!(scene.canopee, "la canopée est dite à la légende");
+        let nommee: Vec<&Texte> = scene
+            .textes
+            .iter()
+            .filter(|t| t.ligne.texte.starts_with("canopée +"))
+            .collect();
+        assert_eq!(nommee.len(), 2, "un texte par côté");
+        for texte in nommee {
+            // Posé en haut du cadre, à la place du site, il n'en sort pas.
+            assert!(texte.place.0 >= scene.cadre.boite.gauche + 40.0);
+            assert!(texte.place.0 <= scene.cadre.boite.droite - 40.0);
+            assert!(texte.place.1 >= scene.cadre.boite.haut);
+        }
+    }
+
+    #[test]
+    fn la_canopee_dans_le_cadre_n_est_pas_nommee() {
+        let cas = Cas::en_remblai();
+        let nuage = nuage_en_remblai(vec![(-8.0, 250.2), (8.0, 250.2)]);
+        let scene = composee_avec_nuage(&cas, &nuage);
+        assert!(!scene.canopee);
+        assert!(!contient(&scene, "canopée"));
+    }
+
+    #[test]
+    fn la_cle_et_le_long_ont_leurs_formes_a_part() {
+        let scene = composee_haute(&Cas::en_remblai());
+        assert!(
+            !scene.formes_du_long.is_empty(),
+            "le profil en long est dessiné"
+        );
+        assert!(!scene.formes_de_la_cle.is_empty(), "la clé est dessinée");
+        // La clé est sous le cadre : coupé à lui, son échantillon disparaîtrait.
+        for forme in &scene.formes_de_la_cle {
+            let Forme::Trait { points, .. } = forme else {
+                continue;
+            };
+            assert!(points.iter().all(|&(_, y)| y >= scene.cadre.boite.bas));
+        }
     }
 
     #[test]
@@ -1509,7 +1855,7 @@ mod tests {
     fn le_pont_montre_le_fond_franchi_sous_son_tablier() {
         let scene = composee_haute(&Cas::sur_un_pont());
         // Le fond brut sous le tablier, en remplissage plus clair, et son nom
-        assert!(scene.formes.iter().any(|f| matches!(
+        assert!(scene.formes_du_long.iter().any(|f| matches!(
             f,
             Forme::Surface {
                 encre: Encre::FondPont,
@@ -1521,13 +1867,18 @@ mod tests {
         // Masqué : plus de fond dessous ; le marqueur part avec les ouvrages
         let mut cas = Cas::sur_un_pont();
         cas.preferences.montrer(Element::Fond, false);
-        assert!(composee_haute(&cas).formes.iter().all(|f| !matches!(
-            f,
-            Forme::Surface {
-                encre: Encre::FondPont,
-                ..
-            }
-        )));
+        assert!(
+            composee_haute(&cas)
+                .formes_du_long
+                .iter()
+                .all(|f| !matches!(
+                    f,
+                    Forme::Surface {
+                        encre: Encre::FondPont,
+                        ..
+                    }
+                ))
+        );
         cas.preferences.montrer(Element::Ouvrages, false);
         assert!(!contient(&composee_haute(&cas), "pont"));
     }
@@ -1536,7 +1887,7 @@ mod tests {
     #[test]
     fn la_legende_dit_d_ou_vient_le_tablier() {
         let dit = |cas: &Cas, source: &str| {
-            crate::profil::legende::lecture(&cas.sujet())
+            crate::profil::legende::lecture(&cas.sujet(), false)
                 .iter()
                 .any(|ligne| ligne.contains(source))
         };
@@ -1912,7 +2263,7 @@ mod tests {
             && t.ligne.police == Police::LEGERE
             && t.ligne.encre == Encre::EauTexte));
         // La légende aussi, avec les distances
-        let lecture = crate::profil::legende::lecture(&cas.sujet());
+        let lecture = crate::profil::legende::lecture(&cas.sujet(), false);
         assert!(lecture.iter().any(|ligne| ligne.starts_with(
             "Bleu : eau de la BD TOPO (la Vouge à 3,0 m à droite, l'étang de 6,0 à 8,0 m à droite"
         )));
@@ -1925,7 +2276,7 @@ mod tests {
         cas.preferences.montrer(Element::Eau, false);
         assert!(!contient(&composee(&cas), "la Vouge"));
         assert!(!contient(&composee(&cas), "l'étang"));
-        let lecture = crate::profil::legende::lecture(&cas.sujet());
+        let lecture = crate::profil::legende::lecture(&cas.sujet(), false);
         assert!(!lecture.iter().any(|ligne| ligne.contains("Triangle bleu")));
     }
 

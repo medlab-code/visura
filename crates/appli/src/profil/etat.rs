@@ -7,12 +7,13 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use coeur::profil::{Profil, calculer};
+use coeur::profil::{AnalyseFine, Profil, calculer};
 use eframe::egui::Context;
 use interface::tache::Tache;
 use services::ClientWeb;
 use services::panoramax::Photo;
 
+use super::analyse::{self, AvancementPartage, Bilan};
 use super::coupe::{Coupe, Etendue};
 use super::dessin::SceneGardee;
 use super::lecture::{self, Echec, Releve};
@@ -29,6 +30,17 @@ use crate::preparation::Preparations;
 const ATTENTE_LECTURE: Duration = Duration::from_millis(800);
 /// Photos dont le terrain lu est gardé en mémoire.
 const RELEVES_GARDES: usize = 10;
+/// Analyses fines du nuage gardées en mémoire.
+const ANALYSES_GARDES: usize = 10;
+
+/// Analyse fine du nuage d'une photo, gardée avec ce qu'elle a coûté au réseau.
+pub struct AnalyseFaite {
+    pub fine: AnalyseFine,
+    pub bilan: Bilan,
+}
+
+/// Ce qu'une analyse fine rapporte : la valeur, ou la raison de l'échec.
+type ResultatAnalyse = Result<(AnalyseFine, Bilan), String>;
 
 /// Profil de la photo affichée, pour les préférences du moment.
 pub struct Calcule {
@@ -73,6 +85,14 @@ pub struct ProfilEnTravers {
     echec: Option<(String, Echec)>,
     /// Les plus récents à la fin.
     releves: VecDeque<Releve>,
+    /// Analyse fine en cours : photo et tâche de fond.
+    analyse: Option<(String, Tache<ResultatAnalyse>)>,
+    /// Avancement de l'analyse en cours, partagé avec la tâche.
+    avancement: AvancementPartage,
+    /// Analyses fines faites, les plus récentes à la fin.
+    analyses: VecDeque<(String, AnalyseFaite)>,
+    /// Échec de la dernière analyse fine : photo et raison.
+    echec_analyse: Option<(String, String)>,
     calcule: Option<Calcule>,
     version: u64,
     hauteur_camera: f64,
@@ -92,6 +112,10 @@ impl ProfilEnTravers {
             lecture: None,
             echec: None,
             releves: VecDeque::new(),
+            analyse: None,
+            avancement: Arc::default(),
+            analyses: VecDeque::new(),
+            echec_analyse: None,
             calcule: None,
             version: 0,
             hauteur_camera: 0.0,
@@ -110,6 +134,44 @@ impl ProfilEnTravers {
         self.saisie = Saisie::default();
         self.echec = None;
         self.affichee = photo.map(|photo| (photo.id.clone(), Instant::now()));
+    }
+
+    /// Lance l'analyse fine du nuage LiDAR HD de la photo affichée ; faux sans profil prêt, si une
+    /// analyse est déjà en cours ou déjà faite.
+    pub fn lancer_analyse(
+        &mut self,
+        contexte: &Context,
+        client: &Arc<ClientWeb>,
+        id: &str,
+    ) -> bool {
+        let Some(releve) = self.releve(id) else {
+            return false;
+        };
+        let Some(calcule) = self.calcule.as_ref().filter(|c| c.photo == id) else {
+            return false;
+        };
+        let Some(coupe0) = calcule.coupes.iter().find(|c| c.le_long == 0.0) else {
+            return false;
+        };
+        if self.analyse.is_some() || self.analyse_faite(id).is_some() {
+            return false;
+        }
+        let (client, photo, lecture, coupe0) = (
+            Arc::clone(client),
+            releve.photo.clone(),
+            releve.lecture.clone(),
+            coupe0.clone(),
+        );
+        let avancement: AvancementPartage = Arc::default();
+        self.avancement = Arc::clone(&avancement);
+        self.echec_analyse = None;
+        self.analyse = Some((
+            id.to_owned(),
+            Tache::lancer(contexte, move || {
+                analyse::analyser(&client, &photo, &lecture, &coupe0, &avancement)
+            }),
+        ));
+        true
     }
 
     /// Relance la lecture qui a échoué.
@@ -140,6 +202,7 @@ impl ProfilEnTravers {
         (preparations, recalages): (&mut Preparations, &Recalages),
         en_lecture: bool,
     ) {
+        self.relever_analyse();
         self.relever(preparations);
         let Some(photo) = photo.filter(|_| self.ouvert) else {
             self.calcule = None;
@@ -152,6 +215,33 @@ impl ProfilEnTravers {
         self.calculer_si_besoin(&photo.id, &recalages.de(&photo.id));
     }
 
+    /// Releve l'analyse fine arrivée, s'il y en a une.
+    fn relever_analyse(&mut self) {
+        let Some((id, tache)) = &mut self.analyse else {
+            return;
+        };
+        let resultat = match tache.relever() {
+            Some(resultat) => resultat,
+            None if tache.en_cours() => return,
+            None => Err("Le calcul de l'analyse fine a échoué".to_owned()),
+        };
+        let id = std::mem::take(id);
+        self.analyse = None;
+        self.avancement = Arc::default();
+        match resultat {
+            Ok((fine, bilan)) => {
+                if self.analyses.len() >= ANALYSES_GARDES {
+                    self.analyses.pop_front();
+                }
+                self.analyses.push_back((id, AnalyseFaite { fine, bilan }));
+                // La scène se recompose avec le nuage.
+                self.version += 1;
+            }
+            Err(erreur) => self.echec_analyse = Some((id, erreur)),
+        }
+    }
+
+    /// Releve la lecture du terrain arrivée, s'il y en a une.
     fn relever(&mut self, preparations: &mut Preparations) {
         let Some((id, tache)) = &mut self.lecture else {
             return;
@@ -177,6 +267,36 @@ impl ProfilEnTravers {
 
     fn releve(&self, id: &str) -> Option<&Releve> {
         self.releves.iter().find(|r| r.photo.id == id)
+    }
+
+    /// Analyse fine faite d'une photo, les plus récentes gardées en mémoire.
+    fn analyse_de(&self, id: &str) -> Option<&AnalyseFaite> {
+        self.analyses
+            .iter()
+            .find(|(de, _)| de == id)
+            .map(|(_, faite)| faite)
+    }
+
+    /// Analyse fine déjà faite pour cette photo : son bilan.
+    pub fn analyse_faite(&self, id: &str) -> Option<&Bilan> {
+        self.analyse_de(id).map(|faite| &faite.bilan)
+    }
+
+    /// Analyse fine en cours pour cette photo, avec son avancement partagé.
+    pub fn analyse_en_cours(&self, id: &str) -> Option<&AvancementPartage> {
+        let (de, _) = self.analyse.as_ref()?;
+        (de == id).then_some(&self.avancement)
+    }
+
+    /// Pourquoi l'analyse fine n'a pas abouti pour cette photo.
+    pub fn echec_d_analyse(&self, id: &str) -> Option<&str> {
+        let (de, erreur) = self.echec_analyse.as_ref()?;
+        (de == id).then_some(erreur.as_str())
+    }
+
+    /// Points du sol lus dans le nuage par l'analyse fine d'une photo.
+    pub fn points_du_sol(&self, id: &str) -> Option<usize> {
+        self.analyse_de(id).map(|faite| faite.fine.points_sol)
     }
 
     fn lire_si_besoin(
@@ -263,6 +383,7 @@ impl ProfilEnTravers {
             carrefour: releve.route.carrefour_proche(),
             abords_de_pont: releve.route.abords_de_pont,
             sur_un_pont: releve.sur_un_pont,
+            nuage: self.analyse_de(id).map(|faite| &faite.fine),
             preferences: &calcule.preferences,
             recalage: &calcule.recalage,
         })

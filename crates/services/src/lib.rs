@@ -13,6 +13,7 @@ pub mod cache;
 pub mod eau;
 pub mod lieu;
 pub mod mvt;
+pub mod nuage;
 pub mod panoramax;
 pub mod requeteur;
 pub mod voirie;
@@ -33,6 +34,7 @@ pub struct ClientWeb {
     cache: Option<PathBuf>,
     prochaine_alti: Mutex<Instant>,
     prochaine_panoramax: Mutex<Instant>,
+    prochaine_nuage: Mutex<Instant>,
 }
 
 impl ClientWeb {
@@ -49,6 +51,7 @@ impl ClientWeb {
             cache,
             prochaine_alti: Mutex::new(Instant::now()),
             prochaine_panoramax: Mutex::new(Instant::now()),
+            prochaine_nuage: Mutex::new(Instant::now()),
         }
     }
 
@@ -85,6 +88,14 @@ impl ClientWeb {
 
     pub(crate) fn repousser_panoramax(&self, delai: Duration) {
         repousser(&self.prochaine_panoramax, delai);
+    }
+
+    pub(crate) fn cadencer_nuage(&self, ecart: Duration) {
+        cadencer(&self.prochaine_nuage, ecart);
+    }
+
+    pub(crate) fn repousser_nuage(&self, delai: Duration) {
+        repousser(&self.prochaine_nuage, delai);
     }
 }
 

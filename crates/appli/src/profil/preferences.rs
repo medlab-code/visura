@@ -32,10 +32,13 @@ pub enum Element {
     Eau,
     Ouvrages,
     Fond,
+    Vegetation,
+    Herbe,
+    Peinture,
 }
 
 impl Element {
-    pub const TOUS: [Self; 15] = [
+    pub const TOUS: [Self; 18] = [
         Self::Chute,
         Self::Talus,
         Self::Devers,
@@ -51,6 +54,9 @@ impl Element {
         Self::Eau,
         Self::Ouvrages,
         Self::Fond,
+        Self::Vegetation,
+        Self::Herbe,
+        Self::Peinture,
     ];
 
     pub fn libelle(self) -> &'static str {
@@ -70,6 +76,9 @@ impl Element {
             Self::Eau => "Eau de la BD TOPO",
             Self::Ouvrages => "Ponts, creux comblés et tunnels du profil en long",
             Self::Fond => "Terrain sous les ponts du profil en long",
+            Self::Vegetation => "Végétation lue dans le nuage",
+            Self::Herbe => "Herbe au sol lue dans le nuage",
+            Self::Peinture => "Lignes blanches lues dans le nuage",
         }
     }
 
@@ -90,6 +99,9 @@ impl Element {
             Self::Eau => "eau",
             Self::Ouvrages => "ouvrages",
             Self::Fond => "fond",
+            Self::Vegetation => "vegetation",
+            Self::Herbe => "herbe",
+            Self::Peinture => "peinture",
         }
     }
 }

@@ -896,7 +896,7 @@ impl Visura {
             lieu: self.lieux.etiquette(&photo.fiche.id),
         });
         let mesures = &mut self.hauteur.mesures;
-        if profil::afficher(contexte, &mut self.profil, photo, mesures) {
+        if profil::afficher(contexte, &self.client, &mut self.profil, photo, mesures) {
             self.basculer_le_profil();
         }
     }

@@ -86,6 +86,17 @@ impl Palette {
                 Color32::from_rgba_unmultiplied(0xa1, 0x88, 0x7f, 64),
             ),
             Encre::FondPontEau => Color32::from_rgba_unmultiplied(0x4a, 0x90, 0xd9, 71),
+            // Nuage LiDAR HD, analyse fine (`--herbe` et `--vegetation` du site)
+            Encre::Herbe => selon(
+                Color32::from_rgb(0xae, 0xd5, 0x81),
+                Color32::from_rgb(0x68, 0x9f, 0x38),
+            ),
+            Encre::Vegetation => selon(
+                Color32::from_rgb(0x81, 0xc9, 0x95),
+                Color32::from_rgb(0x1e, 0x7e, 0x34),
+            ),
+            // Peinture au sol : blanc, liseré gris (`--ligne-blanche` du site)
+            Encre::Peinture => Color32::WHITE,
         }
     }
 }
@@ -132,6 +143,8 @@ impl SceneGardee {
 pub struct Interaction {
     pub survol: Option<Survol>,
     pub geste: Option<Geste>,
+    /// Une canopée dépasse le haut du cadre : la légende le dit.
+    pub canopee: bool,
 }
 
 /// Dessine le graphique dans la place de `reponse`, avec ses poignées.
@@ -173,8 +186,29 @@ pub fn afficher(
     let survol = pointeur
         .filter(|_| saisie.active().is_none())
         .and_then(|p| survoler(scene, sujet.photo()?, p));
+    // Rien ne dépasse : le travers est peint coupé à son cadre, le profil en long à sa bande ; la clé
+    // de lecture, sous le graphique, reste entière.
+    let evidence = survol.and_then(|s| s.resultat);
+    let peintre_du_long = peintre.with_clip_rect(toile.rect(&scene.boite_du_long));
+    let peintre_du_cadre = peintre.with_clip_rect(toile.rect(&scene.cadre.boite));
+    let toile_du_long = Toile {
+        peintre: &peintre_du_long,
+        origine: rect.min,
+        palette: &palette,
+    };
+    let toile_du_cadre = Toile {
+        peintre: &peintre_du_cadre,
+        origine: rect.min,
+        palette: &palette,
+    };
     for forme in &scene.formes {
-        toile.peindre(forme, survol.and_then(|s| s.resultat));
+        toile_du_cadre.peindre(forme, evidence);
+    }
+    for forme in &scene.formes_du_long {
+        toile_du_long.peindre(forme, evidence);
+    }
+    for forme in &scene.formes_de_la_cle {
+        toile.peindre(forme, evidence);
     }
     for texte in &scene.textes {
         toile.ecrire(texte);
@@ -187,7 +221,11 @@ pub fn afficher(
     if let Some((point, texte)) = poignees.dessiner(&peintre, pointeur.is_some(), saisie.active()) {
         toile.bulle(scene, point, texte.to_owned());
     }
-    Interaction { survol, geste }
+    Interaction {
+        survol,
+        geste,
+        canopee: scene.canopee,
+    }
 }
 
 /// Ce que le pointeur désigne ; `None` hors du cadre.
@@ -352,6 +390,20 @@ impl Toile<'_> {
                     *rayon,
                     self.palette.couleur(*encre),
                     Stroke::new(1.0, self.palette.fond),
+                );
+            }
+            Forme::Carre {
+                centre,
+                cote,
+                encre,
+            } => {
+                let rect = Rect::from_center_size(self.place(*centre), Vec2::splat(*cote));
+                self.peintre.rect(
+                    rect,
+                    0.0,
+                    self.palette.couleur(*encre),
+                    Stroke::new(1.0, Color32::from_rgb(0x5f, 0x63, 0x68)),
+                    StrokeKind::Inside,
                 );
             }
             Forme::Encadre(boite, encre) => {

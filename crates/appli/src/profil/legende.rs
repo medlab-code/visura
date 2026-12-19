@@ -185,8 +185,9 @@ fn ailleurs(le_long: f64) -> String {
     }
 }
 
-/// Comment lire le graphique : une phrase par élément dessiné.
-pub fn lecture(sujet: &Sujet) -> Vec<String> {
+/// Comment lire le graphique : une phrase par élément dessiné ; `canopee` : la canopée coupe le haut
+/// du cadre et y est nommée.
+pub fn lecture(sujet: &Sujet, canopee: bool) -> Vec<String> {
     let (depuis, sous) = match sujet.origine {
         Origine::Camera => ("la caméra", "sous la caméra"),
         Origine::Axe => (
@@ -212,16 +213,103 @@ pub fn lecture(sujet: &Sujet) -> Vec<String> {
     if sujet.montre(Element::Separateur)
         && let Some(separateur) = sujet.photo().and_then(|c| c.separateur)
     {
-        let origine = match separateur.origine {
-            OrigineSeparateur::Marches => "entre deux marches du terrain",
-            OrigineSeparateur::Bosse => "sur une bosse étroite du terrain",
-            OrigineSeparateur::LargeurType => {
-                "d'après les largeurs types des deux chaussées, le relief ne le montre pas"
+        let origine = if sujet.nuage.is_some_and(|n| n.separateur.is_some()) {
+            "trouvé dans le nuage LiDAR : bande non revêtue (herbe, gravillons, glissières) entre les deux chaussées".to_owned()
+        } else {
+            match separateur.origine {
+                OrigineSeparateur::Marches => "entre deux marches du terrain".to_owned(),
+                OrigineSeparateur::Bosse => "sur une bosse étroite du terrain".to_owned(),
+                OrigineSeparateur::LargeurType => {
+                    "d'après les largeurs types des deux chaussées, le relief ne le montre pas"
+                        .to_owned()
+                }
             }
         };
         lignes.push(format!(
             "Séparateur de chaussée placé {origine} ; la plateforme va jusqu'au bord de l'autre chaussée."
         ));
+    }
+    if let Some(nuage) = sujet.nuage {
+        lignes.push(if sujet.montre(Element::Peinture) {
+            format!(
+                "Analyse fine (nuage LiDAR HD, {} points du sol) : carrés blancs, lignes blanches lues à \
+                 l'intensité du retour laser.",
+                nuage.points_sol
+            )
+        } else {
+            format!("Analyse fine (nuage LiDAR HD, {} points du sol).", nuage.points_sol)
+        });
+    }
+    if sujet.montre(Element::Herbe)
+        && let Some(nuage) = sujet.nuage
+        && !nuage.herbe.is_empty()
+    {
+        let mut texte = "Pointillé vert clair sur le terrain : herbe au sol (surface non revêtue très claire au laser \
+             infrarouge ; gravillons et béton, moins clairs, n'y sont pas)"
+            .to_owned();
+        for cote in Cote::TOUS {
+            let (nom, signe) = match cote {
+                Cote::Gauche => ("gauche", -1.0),
+                Cote::Droit => ("droit", 1.0),
+            };
+            let de = nuage
+                .herbe
+                .iter()
+                .filter(|&&(a, b)| signe * (a + b) > 0.0)
+                .map(|&(a, b)| a.abs().min(b.abs()))
+                .reduce(f64::min);
+            if let Some(de) = de {
+                texte.push_str(&format!(" ; {nom} : dès {} m", nombre(de, 0)));
+            }
+        }
+        texte.push('.');
+        lignes.push(texte);
+    }
+    if sujet.montre(Element::Vegetation)
+        && let Some(nuage) = sujet.nuage
+        && !nuage.vegetation.is_empty()
+    {
+        let mut texte = "Ligne verte : hauteur maximale de la végétation (herbe haute, arbustes, arbres, classés par \
+             l'IGN) sur ±1 m le long de la route, coupée en haut du graphique"
+            .to_owned();
+        if let Some(photo) = sujet.photo() {
+            for cote in Cote::TOUS {
+                let nom = match cote {
+                    Cote::Gauche => "gauche",
+                    Cote::Droit => "droit",
+                };
+                let vues: Vec<(f64, f64)> = nuage
+                    .vegetation
+                    .iter()
+                    .filter(|&&(x, _)| cote.signe() * x > 0.0)
+                    .copied()
+                    .collect();
+                if vues.is_empty() {
+                    continue;
+                }
+                let au_dessus_du_sol = |&(x, z): &(f64, f64)| z - photo.altitude(x).unwrap_or(z);
+                let plus_haute = vues
+                    .iter()
+                    .copied()
+                    .max_by(|a, b| au_dessus_du_sol(a).total_cmp(&au_dessus_du_sol(b)))
+                    .expect("non vide");
+                let premiere = vues
+                    .iter()
+                    .copied()
+                    .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
+                    .expect("non vide");
+                texte.push_str(&format!(
+                    " ; {nom} : dès {} m, jusqu'à {} m au-dessus du sol",
+                    nombre(premiere.0.abs(), 0),
+                    nombre(au_dessus_du_sol(&plus_haute), 0)
+                ));
+            }
+        }
+        if canopee {
+            texte.push_str(" (« canopée +… m » : sa hauteur au-dessus de la plateforme)");
+        }
+        texte.push('.');
+        lignes.push(texte);
     }
     if sujet.montre(Element::Chute) || sujet.montre(Element::Talus) {
         lignes.push(
@@ -237,10 +325,20 @@ pub fn lecture(sujet: &Sujet) -> Vec<String> {
     if let Some(long) = &sujet.profil.en_long {
         lignes.push(lecture_en_long(sujet, long));
     }
-    if sujet.montre(Element::Eau)
-        && (!sujet.profil.eau.cours.is_empty() || !sujet.profil.eau.traverses.is_empty())
-    {
-        lignes.push(lecture_de_l_eau(sujet));
+    if sujet.montre(Element::Eau) {
+        let eau_du_nuage = sujet.nuage.is_some_and(|n| !n.eau.is_empty());
+        if !sujet.profil.eau.cours.is_empty()
+            || !sujet.profil.eau.traverses.is_empty()
+            || eau_du_nuage
+        {
+            let mut ligne = lecture_de_l_eau(sujet);
+            if eau_du_nuage {
+                ligne.push_str(
+                    " Surface de l'eau lue dans le nuage LiDAR (ligne bleue), au niveau du jour du relevé.",
+                );
+            }
+            lignes.push(ligne);
+        }
     }
     lignes.push(format!(
         "Terrain {} de l'IGN, hauteurs à ±{} m (deux écarts-types).",
@@ -428,6 +526,7 @@ fn phrase_des_bords(sujet: &Sujet) -> String {
 mod tests {
     use super::*;
     use crate::profil::essais::Cas;
+    use coeur::profil::AnalyseFine;
 
     #[test]
     fn chaque_cote_a_son_resultat_meme_sans_chute() {
@@ -453,11 +552,34 @@ mod tests {
     #[test]
     fn la_lecture_ne_parle_que_de_ce_qui_est_dessine() {
         let mut cas = Cas::en_remblai();
-        let contient = |cas: &Cas, mot: &str| lecture(&cas.sujet()).iter().any(|l| l.contains(mot));
+        let contient =
+            |cas: &Cas, mot: &str| lecture(&cas.sujet(), false).iter().any(|l| l.contains(mot));
         assert!(contient(&cas, "Point bleu") && contient(&cas, "Bord en trait plein"));
         assert!(!contient(&cas, "Séparateur"));
         cas.preferences.montrer(Element::Camera, false);
         cas.preferences.montrer(Element::Bords, false);
         assert!(!contient(&cas, "Point bleu") && !contient(&cas, "Bord en trait plein"));
+    }
+
+    #[test]
+    fn la_legende_dit_la_canopee_quand_le_graphique_la_nomme() {
+        let cas = Cas::en_remblai();
+        let nuage = AnalyseFine {
+            points_sol: 100,
+            reference: 100.0,
+            lignes: Vec::new(),
+            herbe: Vec::new(),
+            separateur: None,
+            // Végétation de part et d'autre, une canopée à 6 m au-dessus de la plateforme.
+            vegetation: vec![(-5.0, 256.0), (5.0, 256.0)],
+            eau: Vec::new(),
+        };
+        let sujet = crate::profil::scene::Sujet {
+            nuage: Some(&nuage),
+            ..cas.sujet()
+        };
+        let nommee = lecture(&sujet, true);
+        assert!(nommee.iter().any(|l| l.contains("canopée +… m")));
+        assert!(!lecture(&sujet, false).iter().any(|l| l.contains("canopée")));
     }
 }

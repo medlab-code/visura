@@ -50,12 +50,12 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | Légende en clair | résultats par côté et lecture de chaque élément, repliable | P2 |
 | Eau BD TOPO | cours d'eau (triangle bleu nommé), surfaces traversées (bande bleue nommée, toponyme de la surface ou du cours d'eau qui la traverse) | P4 |
 | Tablier | plateforme plate posée à l'altitude du tablier (RTK, culées ou pente), au-dessus du fond franchi dessiné dessous | P5 ; bloc de béton et garde-corps plus tard |
-| Herbe | hachures vertes sur le terrain | P6 |
-| Végétation | ligne verte de hauteur maximale | P6 |
-| Canopée | « canopée +18 m » si elle sort du cadre | P6 |
-| Lignes blanches | petits carrés blancs | P6 |
-| Surface de l'eau | ligne bleue lue dans le nuage | P6 |
-| Séparateur du nuage | remplace celui du relief | P6 |
+| Herbe | pointillé vert clair posé sur le terrain | P6, fait |
+| Végétation | ligne verte de hauteur maximale, lissée | P6, fait |
+| Canopée | « canopée +18 m » si elle sort du cadre, un texte par côté ; dite à la légende | P6, fait |
+| Lignes blanches | petits carrés blancs sur la plateforme, à l'intensité du retour laser | P6, fait |
+| Surface de l'eau | ligne bleue lue dans le nuage, au niveau du jour du relevé | P6, fait |
+| Séparateur du nuage | remplace celui du relief | P6, fait |
 
 ### 2.2 Profil en long
 
@@ -90,7 +90,7 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | « Autoriser le profil sur les ponts », décochée par défaut | P5 |
 | Agrandir le graphique, replier la légende | P2 |
 | Vue du dessus allumée et bords gardés à l'ouverture | P3 |
-| « Analyse fine » avec avancement | P6 |
+| « Analyse fine » avec avancement, bilanciel réseau, grisé une fois faite | P6, fait |
 | PNG (graphiques, titre, légende) | P7 |
 | PDF A4 paysage vectoriel, 2e page en option, QR code et adresse de la photo | P7 |
 
@@ -166,7 +166,10 @@ coeur/src/profil/chute.rs        chute, talus, rupture en deux pentes, talus rec
 coeur/src/profil/plateforme.rs   dévers de la plateforme
 coeur/src/profil/eau.rs          eau du travers (cours, traversées) et franchissements du long (P4)
 coeur/src/profil/long.rs         profil en long, pente, cassure (P4) ; ouvrages.rs (P5)
+coeur/src/profil/nuage.rs        analyse fine du nuage : cases d'intensité, herbe, végétation, eau (P6)
+services/src/nuage.rs            dalles COPC, hiérarchie, plages LAZ décompressées, cache (P6)
 appli/src/profil/lecture.rs      route, position et terrain d'une photo, lus en tâche de fond
+appli/src/profil/analyse.rs      analyse fine du nuage d'une photo, en tâche de fond (P6)
 appli/src/profil/etat.rs         photos lues, profil calculé, réglages, bords recalés (P3)
 appli/src/profil/preferences.rs  distance, coupes et éléments masqués, retenus d'une séance à l'autre
 appli/src/profil/coupe.rs        travers entier et étendue du graphique
@@ -207,7 +210,7 @@ au site, pas l'exactitude.
 | P3, fait | Curseurs des bords et accotements, poignées du talus, annuler | régler les bords sur la vue du dessus |
 | P4, fait | Profil en long, pente, cassure, carrefours ; eau sur le travers et sur le long | une route en pente, un carrefour, un cours d'eau sous un pont |
 | P5, fait | Ponts, creux comblés et tunnels du profil en long ; photo sur un tablier (option, avertissement, bords et mesures) | un pont réel, court et long |
-| P6 | Analyse fine du nuage LiDAR HD | herbe, lignes blanches, végétation |
+| P6, fait | Analyse fine du nuage LiDAR HD : bouton avec avancement, herbe au sol, végétation, lignes blanches, eau et séparateur lus dans le nuage | herbe, lignes blanches, végétation |
 | P7 | Export PNG puis PDF | enregistrer un profil |
 
 **Résultat de P1** (`cargo test -p coeur --test profil -- --nocapture`) : 60 scènes tirées au sort et les 6 photos du § 5,

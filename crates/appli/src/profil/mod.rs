@@ -4,6 +4,7 @@
 //! Profil en travers de la route sous la photo : lecture du terrain, graphique, fenêtre et tracé sur la carte. Le calcul
 //! est dans `coeur::profil` ; étude et choix de l'auteur : `docs/PROFILS.md`.
 
+mod analyse;
 mod coupe;
 mod curseurs;
 mod dessin;
