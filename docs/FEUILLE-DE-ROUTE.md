@@ -213,9 +213,9 @@ Découpage du calage et de la précision (17/12/2026) :
 - **Écarts voulus avec le Python** : « mode dégradé » aussi quand le sol vient du RGE ALTI ; plus de conseil de calage
   sur deux objets verticaux, retiré du site le 10/12/2026.
 - **Plus tard** : profils de campagne du Département (tangage, roulis et monture par défaut), tangage lu sur les
-  raccords et confiance de l'inclinaison, avec la vue du dessus (étape 4) ; ponts trouvés par la BD TOPO (étape 5).
-  D'ici là, une photo de rase campagne sans verticales reste non calée dans Visura, alors que `web-measures` lui donne
-  l'inclinaison de la route, et « Sur un pont » se coche à la main.
+  raccords et confiance de l'inclinaison, avec la vue du dessus (étape 4). D'ici là, une photo de rase campagne sans
+  verticales reste non calée dans Visura, alors que `web-measures` lui donne l'inclinaison de la route ; sur un pont,
+  la détection de la BD TOPO impose « Sur un pont » toute seule (profil en travers, vue du dessus).
 
 ### 3. Enregistrement — à faire
 
@@ -233,7 +233,10 @@ des bords et des accotements, poignées du talus, annulation, vue du dessus et z
 en long, pente, cassure, carrefours, eau sur le travers et sur le long ; P5, ponts, creux comblés et tunnels du profil en
 long, photo sur un tablier (option, avertissement, bords et mesures), nom du pont de la BD TOPO ; P6, analyse fine du
 nuage LiDAR HD (bouton « Analyse fine » avec avancement, herbe au sol, végétation, lignes blanches, eau et séparateur lus
-à l'intensité du retour laser). Ensuite : P7, export.
+à l'intensité du retour laser) ; puis, après P6 : sol plat imposé sur un pont dès l'allumage de la vue du dessus
+(détection légère de la BD TOPO, gardée par photo) et gardé entre deux photos du même pont, plus d'accotements dessinés
+ni proposés sur un tablier, hauteur de chute cotée du tablier au fond franchi, caméra à sa hauteur de prise de vue et à
+l'échelle dans les graphiques. Ensuite : P7, export.
 
 ### 6. Relevé et fiches — à faire
 
