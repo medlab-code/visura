@@ -43,31 +43,33 @@ impl<'a> Scene<'a> {
         }
     }
 
-    fn lecture(&self) -> Lecture {
+    fn route(&self) -> Route {
         let ligne = |x: f64| {
             [-200.0, self.fin]
                 .map(|nord| PointLocal { est: x, nord })
                 .to_vec()
         };
-        Lecture::preparer(
-            &Route {
-                nom: Some("D70".to_owned()),
-                largeur_type: self.largeur,
-                abords_de_pont: false,
-                carrefours: Vec::new(),
-                ligne: ligne(self.axe),
-                abscisse: 200.0,
-                autres_chaussees: self
-                    .autre
-                    .map(|(x, largeur)| route::AutreChaussee {
-                        ligne: ligne(x),
-                        largeur,
-                    })
-                    .into_iter()
-                    .collect(),
-            },
-            self.origine,
-        )
+        Route {
+            nom: Some("D70".to_owned()),
+            largeur_type: self.largeur,
+            abords_de_pont: false,
+            carrefours: Vec::new(),
+            ligne: ligne(self.axe),
+            abscisse: 200.0,
+            autres_chaussees: self
+                .autre
+                .map(|(x, largeur)| route::AutreChaussee {
+                    ligne: ligne(x),
+                    largeur,
+                })
+                .into_iter()
+                .collect(),
+            fins: Vec::new(),
+        }
+    }
+
+    fn lecture(&self) -> Lecture {
+        Lecture::preparer(&self.route(), self.origine)
     }
 
     fn terrain(&self, lecture: &Lecture) -> Terrain {
@@ -82,8 +84,16 @@ impl<'a> Scene<'a> {
     }
 
     fn calculer(&self, reglages: &Reglages) -> Profil {
-        let lecture = self.lecture();
-        calculer(&lecture, &self.terrain(&lecture), reglages).expect("terrain lu")
+        let route = self.route();
+        let lecture = Lecture::preparer(&route, self.origine);
+        calculer(
+            &lecture,
+            &self.terrain(&lecture),
+            reglages,
+            &route,
+            &Lue::default(),
+        )
+        .expect("terrain lu")
     }
 }
 
@@ -469,7 +479,14 @@ fn la_chute_suit_le_bord_au_centimetre() {
             zone: 10.0,
             ..bords_regles(Some(gauche), Some(droit))
         };
-        let profil = calculer(&lecture, &terrain, &reglages).unwrap();
+        let profil = calculer(
+            &lecture,
+            &terrain,
+            &reglages,
+            &scene.route(),
+            &Lue::default(),
+        )
+        .unwrap();
         assert_eq!(
             bord(&profil, 5.0, Cote::Droit),
             (droit, OrigineBord::Manuel)
@@ -493,7 +510,10 @@ fn bords_automatiques_retrouves_sans_relire_le_terrain() {
     let scene = Scene::nouvelle(&z);
     let lecture = scene.lecture();
     let terrain = scene.terrain(&lecture);
-    let auto = |reglages: &Reglages| calculer(&lecture, &terrain, reglages).unwrap();
+    let route = scene.route();
+    let auto = |reglages: &Reglages| {
+        calculer(&lecture, &terrain, reglages, &route, &Lue::default()).unwrap()
+    };
     let avant = auto(&jusqu_a(17.0));
     let regle = auto(&Reglages {
         zone: 17.0,
@@ -615,7 +635,9 @@ fn rge_alti_seulement_si_le_lidar_hd_manque_dans_la_distance_examinee() {
         lidar_hd: manquant,
         rge_alti: Some(complet),
     };
-    let calcul = |zone| calculer(&lecture, &terrain, &jusqu_a(zone)).unwrap();
+    let route = scene.route();
+    let calcul =
+        |zone| calculer(&lecture, &terrain, &jusqu_a(zone), &route, &Lue::default()).unwrap();
     let proche_de_la_route = calcul(10.0);
     assert_eq!(proche_de_la_route.source, SourceSol::LidarHd);
     assert!(proche_de_la_route.devers.is_some());
@@ -627,12 +649,23 @@ fn rge_alti_seulement_si_le_lidar_hd_manque_dans_la_distance_examinee() {
 
 #[test]
 fn sans_altitude_pas_de_profil() {
-    let lecture = Scene::nouvelle(&|_, _| 0.0).lecture();
+    let scene = Scene::nouvelle(&|_, _| 0.0);
+    let route = scene.route();
+    let lecture = scene.lecture();
     for lidar_hd in [vec![None; lecture.points().len()], Vec::new()] {
         let terrain = Terrain {
             lidar_hd,
             rge_alti: None,
         };
-        assert_eq!(calculer(&lecture, &terrain, &Reglages::default()), None);
+        assert_eq!(
+            calculer(
+                &lecture,
+                &terrain,
+                &Reglages::default(),
+                &route,
+                &Lue::default()
+            ),
+            None
+        );
     }
 }

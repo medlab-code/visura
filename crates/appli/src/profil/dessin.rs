@@ -67,6 +67,19 @@ impl Palette {
             Encre::Talus => selon(Color32::from_rgb(0xf0, 0x67, 0x5d), TALUS),
             Encre::Camera => CAMERA,
             Encre::Vigilance => theme::texte_colore_selon(self.sombre, theme::COULEUR_VIGILANCE),
+            // Pente du profil en long (`--raide` du site)
+            Encre::Pente => selon(
+                Color32::from_rgb(0xce, 0x93, 0xd8),
+                Color32::from_rgb(0x8e, 0x24, 0xaa),
+            ),
+            // Bande des travers du graphique du dessus : texte au dixième de son opacité
+            Encre::Bande => self.texte.gamma_multiply(0.07),
+            // Eau de la BD TOPO (`--eau` du site)
+            Encre::Eau => Color32::from_rgb(0x1a, 0x73, 0xe8),
+            Encre::EauTexte => selon(
+                Color32::from_rgb(0x7c, 0xc4, 0xf5),
+                Color32::from_rgb(0x1a, 0x73, 0xe8),
+            ),
         }
     }
 }

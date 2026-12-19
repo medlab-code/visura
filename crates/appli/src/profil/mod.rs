@@ -7,6 +7,7 @@
 mod coupe;
 mod curseurs;
 mod dessin;
+mod en_long;
 mod etat;
 mod etiquettes;
 mod fenetre;

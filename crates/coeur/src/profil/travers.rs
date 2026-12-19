@@ -11,6 +11,7 @@ use crate::sol_vehicule::SourceSol;
 
 use super::Cote;
 use super::bord::{BOMBEMENT_RECHERCHE, PREMIER_BORD};
+use super::long;
 use super::route::{AUTRE_CHAUSSEE_PORTEE, Route, droite_a, point_a, projeter, scalaire};
 
 /// Travers lus, en mètres devant la photo.
@@ -104,6 +105,8 @@ pub struct Lecture {
     /// Axe de la chaussée de la photo, en mètres vers la droite de l'origine.
     pub axe: f64,
     pub travers: Vec<DemiTravers>,
+    /// Points du terrain à lire le long de la route, pour le profil en long : (distance devant la photo, point).
+    pub en_long: Vec<(f64, PointLocal)>,
 }
 
 impl Lecture {
@@ -122,18 +125,26 @@ impl Lecture {
                 Cote::TOUS.map(|cote| demi_travers(route, axe, le_long, cote, repere))
             })
             .collect();
+        let distances = long::distances(route);
+        let en_long = distances
+            .iter()
+            .copied()
+            .zip(long::points_a_lire(route, axe))
+            .collect();
         Self {
             origine,
             axe,
             travers,
+            en_long,
         }
     }
 
-    /// Points de terrain à lire, travers par travers.
+    /// Points de terrain à lire, travers par travers puis en long.
     pub fn points(&self) -> Vec<PointLocal> {
         self.travers
             .iter()
             .flat_map(|t| (0..t.nombre).map(|k| t.point(k as f64 * PAS)))
+            .chain(self.en_long.iter().map(|&(_, p)| p))
             .collect()
     }
 
@@ -149,6 +160,20 @@ impl Lecture {
             debut = fin;
             (t, lues)
         })
+    }
+
+    /// Altitudes le long de la route : (distance devant la photo, altitude), dans la queue des altitudes lues,
+    /// après tous les travers.
+    pub(super) fn altitudes_en_long<'a>(
+        &'a self,
+        altitudes: &'a [Option<f64>],
+    ) -> impl Iterator<Item = (f64, Option<f64>)> + 'a {
+        let debut = self.travers.iter().map(|t| t.nombre).sum::<usize>();
+        let queue = altitudes.get(debut..).unwrap_or_default();
+        self.en_long
+            .iter()
+            .map(|&(d, _)| d)
+            .zip(queue.iter().copied())
     }
 }
 

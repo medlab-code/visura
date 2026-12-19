@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 pub mod admin;
 pub mod altimetrie;
 pub mod cache;
+pub mod eau;
 pub mod lieu;
 pub mod mvt;
 pub mod panoramax;

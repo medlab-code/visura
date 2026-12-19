@@ -10,6 +10,7 @@ use coeur::profil::{
 use interface::theme::nombre;
 
 use super::coupe::{Coupe, Etendue};
+use super::en_long;
 use super::etiquettes::{self, Boite, Etiquette, Obstacles, Placement, Semis};
 use super::preferences::{Element, Preferences};
 use super::recalage::{Curseur, Poignee, Recalage, Reperes};
@@ -30,6 +31,14 @@ pub enum Encre {
     Talus,
     Camera,
     Vigilance,
+    /// Étiquette de pente du profil en long (`--raide` du site).
+    Pente,
+    /// Bande des travers, sous le profil en long.
+    Bande,
+    /// Eau de la BD TOPO (cours d'eau et plans d'eau).
+    Eau,
+    /// Nom d'un cours d'eau.
+    EauTexte,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -205,6 +214,20 @@ impl<'a> Sujet<'a> {
             }
             Element::Separateur => photo.is_some_and(|c| c.separateur.is_some()),
             Element::Camera => true,
+            Element::Pentes => self.profil.en_long.is_some(),
+            Element::Cassure => self
+                .profil
+                .en_long
+                .as_ref()
+                .is_some_and(|long| long.cassure.is_some()),
+            Element::Carrefours => self
+                .profil
+                .en_long
+                .as_ref()
+                .is_some_and(|long| !long.reperes.is_empty()),
+            Element::Eau => {
+                !self.profil.eau.cours.is_empty() || !self.profil.eau.traverses.is_empty()
+            }
         }
     }
 
@@ -221,6 +244,8 @@ const MARGE_DROITE: f32 = 14.0;
 const MARGE_HAUT: f32 = 42.0;
 /// Graduations et sens.
 const MARGE_BAS: f32 = 36.0;
+/// Écart entre le travers, la clé de lecture et le profil en long.
+const ECART: f32 = 8.0;
 /// Clé de lecture : longueur d'un échantillon, écarts et hauteur d'une rangée.
 const ECHANTILLON: f32 = 22.0;
 const ECART_MOT: f32 = 5.0;
@@ -326,11 +351,24 @@ pub type Mesure<'a> = &'a dyn Fn(&str, Police) -> f32;
 pub fn composer(sujet: &Sujet, (largeur, hauteur): (f32, f32), mesurer: Mesure) -> Option<Scene> {
     let photo = sujet.photo()?;
     let hauteur_cle = hauteur_de_la_cle(sujet, largeur, mesurer);
+    // Profil en long sous la clé de lecture : la place qu'il peut prendre, le travers gardé à son minimum
+    let en_long = en_long::composer(
+        sujet,
+        largeur,
+        hauteur - MARGE_HAUT - MARGE_BAS - ECART - hauteur_cle - HAUTEUR_MIN,
+        mesurer,
+    );
+    // Haut de la clé de lecture, et bas du cadre qui en découle
+    let haut_cle = match &en_long {
+        Some(long) => hauteur - long.hauteur - ECART - hauteur_cle,
+        None => hauteur - hauteur_cle,
+    };
+    let bas = haut_cle - MARGE_BAS;
     let boite = Boite {
         gauche: MARGE_GAUCHE,
         haut: MARGE_HAUT,
         droite: largeur - MARGE_DROITE,
-        bas: hauteur - MARGE_BAS - hauteur_cle,
+        bas,
     };
     if boite.droite - boite.gauche < LARGEUR_MIN || boite.bas - boite.haut < HAUTEUR_MIN {
         return None;
@@ -349,19 +387,82 @@ pub fn composer(sujet: &Sujet, (largeur, hauteur): (f32, f32), mesurer: Mesure) 
         traces: Semis::default(),
         courbes: Semis::default(),
     };
-    atelier.grille(hauteur - hauteur_cle);
+    atelier.grille(haut_cle);
     atelier.terrain();
     atelier.talus();
     atelier.plateforme();
     atelier.bords();
     atelier.accotements();
     atelier.separateur();
+    atelier.eau();
     atelier.camera();
     atelier.chutes();
     atelier.source();
     atelier.avertissements();
-    atelier.cle(hauteur - hauteur_cle);
-    Some(atelier.finir())
+    atelier.cle(haut_cle);
+    let mut scene = atelier.finir();
+    // Le profil en long, décalé sous la clé de lecture
+    if let Some(long) = en_long {
+        let vers_le_bas = hauteur - long.hauteur;
+        scene
+            .formes
+            .extend(long.formes.iter().map(|f| decaler(f, vers_le_bas)));
+        scene
+            .textes
+            .extend(long.textes.iter().map(|t| decaler_texte(t, vers_le_bas)));
+    }
+    Some(scene)
+}
+
+/// Décale une forme de `vers_le_bas` points vers le bas (profil en long, sous le travers).
+fn decaler(forme: &Forme, vers_le_bas: f32) -> Forme {
+    let point = |(x, y): Point| (x, y + vers_le_bas);
+    match forme {
+        Forme::Trait {
+            points,
+            epaisseur,
+            encre,
+            tirets,
+            resultat,
+        } => Forme::Trait {
+            points: points.iter().copied().map(point).collect(),
+            epaisseur: *epaisseur,
+            encre: *encre,
+            tirets: *tirets,
+            resultat: *resultat,
+        },
+        Forme::Surface { ligne, bas, encre } => Forme::Surface {
+            ligne: ligne.iter().copied().map(point).collect(),
+            bas: bas + vers_le_bas,
+            encre: *encre,
+        },
+        Forme::Triangle(points, encre) => Forme::Triangle(points.map(point), *encre),
+        Forme::Disque {
+            centre,
+            rayon,
+            encre,
+        } => Forme::Disque {
+            centre: point(*centre),
+            rayon: *rayon,
+            encre: *encre,
+        },
+        Forme::Encadre(boite, encre) => Forme::Encadre(
+            Boite {
+                haut: boite.haut + vers_le_bas,
+                bas: boite.bas + vers_le_bas,
+                ..*boite
+            },
+            *encre,
+        ),
+    }
+}
+
+/// Décale un texte de `vers_le_bas` points vers le bas.
+fn decaler_texte(texte: &Texte, vers_le_bas: f32) -> Texte {
+    Texte {
+        place: (texte.place.0, texte.place.1 + vers_le_bas),
+        ..texte.clone()
+    }
 }
 
 /// Scène en construction.
@@ -746,6 +847,68 @@ impl Atelier<'_> {
         });
     }
 
+    /// Eau de la BD TOPO : bande bleue horizontale au niveau de l'eau sur les surfaces traversées — le point le plus
+    /// bas du terrain sur la traversée, car l'eau est plate et le laser n'y voit que sa surface —, coupée aux limites
+    /// du graphique et interrompue là où le terrain remonte (rive, levée de terre) ; triangle bleu et nom sur chaque
+    /// cours d'eau croisé.
+    fn eau(&mut self) {
+        if !self.montre(Element::Eau) {
+            return;
+        }
+        for traversee in &self.sujet.profil.eau.traverses {
+            let (de, a) = (traversee.de.min(traversee.a), traversee.de.max(traversee.a));
+            // Coupée aux limites du graphique, comme la ligne du terrain.
+            let (de, a) = (
+                de.max(self.sujet.etendue.gauche),
+                a.min(self.sujet.etendue.droite),
+            );
+            let points = self.photo.entre(de, a);
+            let Some(niveau) = points.iter().map(|&(_, z)| z).reduce(f64::min) else {
+                continue;
+            };
+            for (debut, fin) in etendues_au_niveau(&points, niveau) {
+                let points = [(debut, niveau), (fin, niveau)]
+                    .map(|(x, z)| {
+                        let (px, py) = self.cadre.point((x, z));
+                        (px, py - 3.0)
+                    })
+                    .into();
+                self.tracer(Forme::plein(points, 5.0, Encre::Eau));
+            }
+        }
+        for cours in &self.sujet.profil.eau.cours {
+            let etendue =
+                (self.sujet.etendue.gauche..=self.sujet.etendue.droite).contains(&cours.x);
+            let Some(altitude) = self.photo.altitude(cours.x).filter(|_| etendue) else {
+                continue;
+            };
+            let (x, y) = self.cadre.point((cours.x, altitude));
+            self.formes.push(Forme::Triangle(
+                [(x - 6.0, y - 14.0), (x + 6.0, y - 14.0), (x, y - 4.0)],
+                Encre::Eau,
+            ));
+            let nom = cours
+                .nom
+                .clone()
+                .or_else(|| (!cours.nature.is_empty()).then(|| cours.nature.to_lowercase()))
+                .unwrap_or_else(|| "cours d'eau".to_owned());
+            self.etiquettes.push(Etiquette {
+                lignes: vec![Ligne {
+                    texte: nom,
+                    police: Police::LEGERE,
+                    encre: Encre::EauTexte,
+                }],
+                ancre: (x, y - 9.0),
+                depart: (x, y - 26.0),
+                align: Align::Milieu,
+                placement: Placement::Rangee,
+                au_dessus: true,
+                priorite: 5,
+                liaison: Encre::Discret,
+            });
+        }
+    }
+
     /// Point bleu : la caméra à sa hauteur, sinon l'axe de la route posé sur la plateforme.
     fn camera(&mut self) {
         if !self.montre(Element::Camera) {
@@ -1035,6 +1198,9 @@ fn mots_de_la_cle(sujet: &Sujet) -> Vec<Mot> {
             mots.push(mot(nom, montre(element), encre, epaisseur, None));
         }
     }
+    if sujet.contient(Element::Eau) {
+        mots.push(mot("eau", montre(Element::Eau), Encre::Eau, 5.0, None));
+    }
     mots
 }
 
@@ -1079,6 +1245,30 @@ fn hauteur_de_la_cle(sujet: &Sujet, largeur: f32, mesurer: Mesure) -> f32 {
 pub fn nom_du_travers(le_long: f64) -> String {
     let signe = if le_long > 0.0 { "+" } else { "−" };
     format!("travers à {signe}{} m", nombre(le_long.abs(), 0))
+}
+
+/// Tolérance de niveau pour la bande d'eau : la précision annoncée de la lecture LiDAR HD.
+const TOLERANCE_EAU: f64 = 0.2;
+
+/// Étendues consécutives du terrain au niveau `niveau`, à la tolérance près : l'eau dessinée s'interrompt là où le
+/// terrain remonte (rive, levée de terre). Une étendue est (première abscisse, dernière abscisse).
+fn etendues_au_niveau(points: &[(f64, f64)], niveau: f64) -> Vec<(f64, f64)> {
+    let mut etendues = Vec::new();
+    let mut courante: Option<(f64, f64)> = None;
+    for &(x, z) in points {
+        if z <= niveau + TOLERANCE_EAU {
+            courante = Some(match courante {
+                Some((debut, _)) => (debut, x),
+                None => (x, x),
+            });
+        } else if let Some(etendue) = courante.take() {
+            etendues.push(etendue);
+        }
+    }
+    if let Some(etendue) = courante {
+        etendues.push(etendue);
+    }
+    etendues
 }
 
 /// « talus 45 % », « paroi 150 % », ou « paroi » seule : le modèle de terrain adoucit un mur, son pourcentage serait faux.
@@ -1140,6 +1330,7 @@ fn nom_du_devers(devers: Devers) -> Option<String> {
 mod tests {
     use super::*;
     use crate::profil::essais::{Cas, largeur_approchee};
+    use coeur::profil::{CoursEau, Eau, TraverseeEau};
 
     const TAILLE: (f32, f32) = (1100.0, 360.0);
 
@@ -1227,6 +1418,81 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn l_eau_de_la_bd_topo_se_dessine() {
+        let mut cas = Cas::en_remblai();
+        assert!(!contient(&composee(&cas), "la Vouge"));
+        cas.calcule.profil.eau = Eau {
+            cours: vec![CoursEau {
+                x: 3.0,
+                nom: Some("la Vouge".to_owned()),
+                nature: "Ruisseau".to_owned(),
+            }],
+            traverses: vec![TraverseeEau {
+                de: 6.0,
+                a: 8.0,
+                nature: "Plan d'eau".to_owned(),
+            }],
+        };
+        let scene = composee(&cas);
+        assert!(contient(&scene, "la Vouge"));
+        // La clé de lecture parle de l'eau
+        assert!(contient(&scene, "eau"));
+        // Un plan d'eau plus large que la vue : sa bande ne doit pas déborder du graphique
+        cas.calcule.profil.eau.traverses.push(TraverseeEau {
+            de: -60.0,
+            a: 60.0,
+            nature: "Plan d'eau".to_owned(),
+        });
+        let scene = composee(&cas);
+        let bandes: Vec<&Vec<Point>> = scene
+            .formes
+            .iter()
+            .filter_map(|forme| match forme {
+                Forme::Trait {
+                    points,
+                    encre: Encre::Eau,
+                    ..
+                } => Some(points),
+                _ => None,
+            })
+            .collect();
+        assert!(!bandes.is_empty());
+        let cadre = &scene.cadre;
+        let (gauche, droite) = (
+            cadre.x(cas.calcule.etendue.gauche),
+            cadre.x(cas.calcule.etendue.droite),
+        );
+        for bande in &bandes {
+            assert!(bande.len() >= 2);
+            // L'eau est plate : toute la bande est à la même hauteur.
+            let ys: Vec<f32> = bande.iter().map(|p| p.1).collect();
+            assert!(
+                ys.iter().all(|y| (y - ys[0]).abs() < 1e-3),
+                "la bande grimpe : {ys:?}"
+            );
+            // Rien hors du graphique.
+            assert!(bande.iter().all(|p| p.0 >= gauche && p.0 <= droite));
+        }
+        // Sur [6, 8], le terrain descend le long du talus et ne revient au fond qu'à 7,5 m : la bande
+        // s'interrompt à la pente au lieu de la couvrir.
+        let bande = bandes
+            .iter()
+            .find(|b| b[0].0 >= cadre.x(6.0) && b[0].0 <= cadre.x(8.0))
+            .expect("bande du plan d'eau sur le talus");
+        assert!(bande[0].0 >= cadre.x(7.4));
+        // La légende aussi, avec les distances
+        let lecture = crate::profil::legende::lecture(&cas.sujet());
+        assert!(
+            lecture
+                .iter()
+                .any(|ligne| ligne.starts_with("Bleu : eau de la BD TOPO (la Vouge à 3,0 m à droite, plan d'eau de 6,0 à 8,0 m à droite"))
+        );
+        // Masquée, l'eau ne se dessine plus
+        cas.preferences.montrer(Element::Eau, false);
+        assert!(!contient(&composee(&cas), "la Vouge"));
     }
 
     #[test]

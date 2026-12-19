@@ -4,7 +4,7 @@
 //! Route en remblai synthétique, pour les essais du graphique, de la légende et de la carte.
 
 use coeur::precision::position_inconnue;
-use coeur::profil::{Carrefour, Lecture, Origine, Profil, Route, Terrain, Troncon};
+use coeur::profil::{Carrefour, Lecture, Lue, Origine, Profil, Route, Terrain, Troncon};
 use coeur::repere::PointLocal;
 
 use super::etat::{Calcule, calculer_le_releve};
@@ -50,6 +50,7 @@ pub fn releve_en_remblai() -> Releve {
         route,
         lecture,
         terrain,
+        eau: Lue::default(),
     }
 }
 

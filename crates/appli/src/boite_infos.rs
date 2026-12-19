@@ -6,7 +6,8 @@
 
 use coeur::dessus::pose::{REGLETTE_MAX, REGLETTE_MIN, REGLETTE_PAS};
 use eframe::egui::{
-    Align, Button, Checkbox, Event, Grid, Label, Layout, RichText, ScrollArea, Slider, Ui, Vec2,
+    Align, Button, Checkbox, Event, Grid, Label, Layout, RichText, ScrollArea, Slider, TextEdit,
+    Ui, Vec2,
 };
 use interface::theme::{nombre, nombre_signe};
 use services::panoramax::Photo;
@@ -73,6 +74,8 @@ impl Onglet {
 pub struct Boite {
     pub onglet: Onglet,
     pub repliee: bool,
+    /// Contenu du champ « Aller à une photo » de l'onglet « Photo ».
+    id_saisi: String,
     /// La mesure de hauteur était active à l'image précédente.
     mesure_active_avant: bool,
 }
@@ -82,6 +85,7 @@ impl Boite {
         Self {
             onglet,
             repliee,
+            id_saisi: String::new(),
             mesure_active_avant: false,
         }
     }
@@ -128,10 +132,7 @@ impl Boite {
                     None
                 }
                 Onglet::Mesures => onglet_mesures(ui, mesures),
-                Onglet::Photo => {
-                    onglet_photo(ui, photo);
-                    None
-                }
+                Onglet::Photo => onglet_photo(ui, &mut self.id_saisi, photo),
                 Onglet::Dessus => {
                     onglet_dessus(ui, (dessus, export), preparations, photo, limite_texture);
                     None
@@ -218,14 +219,72 @@ fn onglet_mesures(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
     panneau_hauteur::liste(ui, mesures)
 }
 
+/// Infobulle du champ « Aller à une photo ».
+const ALLER_A_UNE_PHOTO: &str = "Ouvre la photo par son identifiant (l'identifiant de la photo ouverte peut être copié plus bas)";
+
+/// Première ligne de l'onglet : un identifiant de photo (ou un lien qui en contient un) à ouvrir, comme dans
+/// web-measures. Utile pour déboguer, même sans photo ouverte ; retourne l'identifiant à ouvrir.
+fn aller_a_une_photo(ui: &mut Ui, id_saisi: &mut String) -> Option<String> {
+    let identifiant = identifiant_photo(id_saisi);
+    ui.horizontal(|ui| {
+        ui.label("Aller à la photo");
+        let reponse_champ = TextEdit::singleline(id_saisi)
+            .desired_width(280.0)
+            .hint_text("Identifiant ou lien Panoramax")
+            .show(ui)
+            .response;
+        // egui n'a pas de menu d'édition tout seul : coller par le menu du clic droit.
+        let mut colle = None;
+        reponse_champ.context_menu(|ui| {
+            if ui.button("Coller").clicked() {
+                colle = texte_du_presse_papiers();
+                ui.close();
+            }
+        });
+        if let Some(texte) = colle {
+            *id_saisi = texte;
+        }
+        if reponse_champ.lost_focus()
+            && ui.input(|entree| entree.key_pressed(eframe::egui::Key::Enter))
+            && let Some(identifiant) = &identifiant
+        {
+            return Some(identifiant.clone());
+        }
+        let reponse = ui.add_enabled(identifiant.is_some(), Button::new("Aller"));
+        let reponse = if identifiant.is_some() {
+            reponse.on_hover_text(ALLER_A_UNE_PHOTO)
+        } else {
+            reponse.on_disabled_hover_text(
+                "Collez l'identifiant de la photo (8-4-4-4-12 caractères) ou un lien qui le contient",
+            )
+        };
+        if reponse.clicked()
+            && let Some(identifiant) = &identifiant
+        {
+            return Some(identifiant.clone());
+        }
+        None
+    })
+    .inner
+}
+
 /// Fiche de la photo ouverte, une ligne par valeur connue.
-fn onglet_photo(ui: &mut Ui, photo: Option<&PhotoOuverte>) {
+fn onglet_photo(
+    ui: &mut Ui,
+    id_saisi: &mut String,
+    photo: Option<&PhotoOuverte>,
+) -> Option<String> {
+    if let Some(identifiant) = aller_a_une_photo(ui, id_saisi) {
+        id_saisi.clear();
+        return Some(identifiant);
+    }
+    ui.separator();
     let Some(photo) = photo else {
         texte_grise(
             ui,
             "Aucune photo ouverte : cliquez sur une ligne orange de la carte.",
         );
-        return;
+        return None;
     };
     let fiche = &photo.fiche;
     let lignes = [
@@ -244,7 +303,7 @@ fn onglet_photo(ui: &mut Ui, photo: Option<&PhotoOuverte>) {
             fiche.dimensions.map(|(l, h)| texte_dimensions(l, h)),
         ),
         ("Séquence", fiche.sequence.clone()),
-        ("Identifiant", Some(fiche.id.clone())),
+        ("Licence", fiche.licence.clone()),
     ];
     Grid::new("fiche_photo").num_columns(2).show(ui, |ui| {
         for (libelle, valeur) in lignes {
@@ -254,7 +313,59 @@ fn onglet_photo(ui: &mut Ui, photo: Option<&PhotoOuverte>) {
             ui.add(Label::new(valeur).wrap().selectable(true));
             ui.end_row();
         }
+        // Identifiant avec bouton copier.
+        ui.label("Identifiant");
+        ui.horizontal(|ui| {
+            ui.add(Label::new(fiche.id.clone()).wrap().selectable(true));
+            if ui
+                .small_button("Copier")
+                .on_hover_text("Copier l'identifiant de la photo")
+                .clicked()
+            {
+                ui.ctx().copy_text(fiche.id.clone());
+            }
+        });
+        ui.end_row();
     });
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label("Photo : contributeurs ");
+        ui.hyperlink_to("Panoramax", "https://panoramax.fr");
+    });
+    None
+}
+
+/// Texte du presse-papiers ; `None` s'il est vide ou illisible.
+fn texte_du_presse_papiers() -> Option<String> {
+    arboard::Clipboard::new()
+        .ok()?
+        .get_text()
+        .ok()
+        .filter(|texte| !texte.is_empty())
+}
+
+/// Premier identifiant de photo dans le texte : un UUID (8-4-4-4-12 caractères hexadécimaux), en minuscules.
+/// Accepte un identifiant collé seul ou un lien Panoramax qui le contient.
+fn identifiant_photo(texte: &str) -> Option<String> {
+    let minuscules = texte.to_lowercase();
+    let octets = minuscules.as_bytes();
+    (0..octets.len().saturating_sub(35))
+        .find(|&debut| est_un_identifiant(&octets[debut..debut + 36]))
+        .map(|debut| minuscules[debut..debut + 36].to_owned())
+}
+
+/// Les 36 octets ont-ils la forme d'un identifiant de photo ?
+fn est_un_identifiant(octets: &[u8]) -> bool {
+    for (position, &octet) in octets.iter().enumerate() {
+        if matches!(position, 8 | 13 | 18 | 23) {
+            if octet != b'-' {
+                return false;
+            }
+        } else if !octet.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
 }
 
 /// Réglages de la vue du dessus, puis ses informations : terrain, relief, hauteur et inclinaison de la caméra.
@@ -574,6 +685,37 @@ mod tests {
         assert_eq!(lire_les_degres("−1,25°"), Some(-1.25));
         assert_eq!(lire_les_degres(" +0.5 "), Some(0.5));
         assert_eq!(lire_les_degres("abc"), None);
+    }
+
+    #[test]
+    fn l_identifiant_de_photo_est_extrait_du_texte_colle() {
+        let id = "333ff0ba-b1e5-4038-983f-5cff95b45f6b";
+        assert_eq!(identifiant_photo(id).as_deref(), Some(id));
+        // Identifiant collé au milieu d'un lien Panoramax, avec majuscules
+        assert_eq!(
+            identifiant_photo(
+                "https://api.panoramax.xyz/#focus=0FBAE307-19E2-492C-A6F0-194FE476B3FE&map=17/47/5"
+            )
+            .as_deref(),
+            Some("0fbae307-19e2-492c-a6f0-194fe476b3fe")
+        );
+        // Premier identifiant retenu s'il y en a plusieurs
+        assert_eq!(
+            identifiant_photo(&format!("{id} puis 00000000-0000-0000-0000-000000000000"))
+                .as_deref(),
+            Some(id)
+        );
+        assert_eq!(identifiant_photo(""), None);
+        assert_eq!(identifiant_photo("pas d'identifiant ici"), None);
+        // Trop court, ou caractères hors hexadécimal
+        assert_eq!(
+            identifiant_photo("333ff0ba-b1e5-4038-983f-5cff95b45f6"),
+            None
+        );
+        assert_eq!(
+            identifiant_photo("333ff0ba-b1e5-4038-983f-5cff95b45f6g"),
+            None
+        );
     }
 
     #[test]

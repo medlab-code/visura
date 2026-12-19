@@ -26,10 +26,14 @@ pub enum Element {
     Accotements,
     Separateur,
     Camera,
+    Pentes,
+    Cassure,
+    Carrefours,
+    Eau,
 }
 
 impl Element {
-    pub const TOUS: [Self; 9] = [
+    pub const TOUS: [Self; 13] = [
         Self::Chute,
         Self::Talus,
         Self::Devers,
@@ -39,6 +43,10 @@ impl Element {
         Self::Accotements,
         Self::Separateur,
         Self::Camera,
+        Self::Pentes,
+        Self::Cassure,
+        Self::Carrefours,
+        Self::Eau,
     ];
 
     pub fn libelle(self) -> &'static str {
@@ -52,6 +60,10 @@ impl Element {
             Self::Accotements => "Accotements",
             Self::Separateur => "Séparateur de chaussée",
             Self::Camera => "Caméra ou axe de la route",
+            Self::Pentes => "Pentes du profil en long",
+            Self::Cassure => "Cassure de pente du profil en long",
+            Self::Carrefours => "Carrefours et fins de route du profil en long",
+            Self::Eau => "Eau de la BD TOPO",
         }
     }
 
@@ -66,6 +78,10 @@ impl Element {
             Self::Accotements => "accotements",
             Self::Separateur => "separateur",
             Self::Camera => "camera",
+            Self::Pentes => "pentes",
+            Self::Cassure => "cassure",
+            Self::Carrefours => "carrefours",
+            Self::Eau => "eau",
         }
     }
 }

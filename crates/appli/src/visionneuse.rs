@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Visionneuse de photo : gestes, commandes sur la photo, navigation au sol, touches, bandeau d'informations.
+//! Visionneuse de photo : gestes, commandes sur la photo, navigation au sol, touches.
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
@@ -12,8 +12,6 @@ use eframe::egui::{
     Rect, Sense, Ui, vec2,
 };
 use eframe::egui_wgpu::Callback;
-use interface::theme;
-use services::panoramax::date_lisible;
 
 use crate::barre_lecture;
 use crate::barre_photo::{self, Demande};
@@ -38,8 +36,6 @@ use crate::vignettes::Vignettes;
 use crate::voisines::Sens;
 use crate::vue_dessus;
 
-/// Hauteur réservée au bandeau d'informations sous l'image.
-const HAUTEUR_BANDEAU: f32 = 56.0;
 /// Zoom par point de molette (facteur = exp(point × ce coefficient)).
 const ZOOM_PAR_POINT: f32 = 0.0025;
 
@@ -169,10 +165,7 @@ pub fn afficher(
     }
     let reduite = interrupteurs.reduite;
     let mut action = None;
-    let taille = vec2(
-        ui.available_width(),
-        (ui.available_height() - HAUTEUR_BANDEAU).max(80.0),
-    );
+    let taille = vec2(ui.available_width(), ui.available_height().max(80.0));
     let (zone, reponse) = ui.allocate_exact_size(taille, Sense::click_and_drag());
     #[cfg(test)]
     tests::noter_la_zone(ui, zone);
@@ -294,7 +287,6 @@ pub fn afficher(
     if navigation.mouvement.en_cours() || (affichable(photo) && photo.envois_en_attente()) {
         ui.ctx().request_repaint();
     }
-    bandeau(ui, photo);
     outils.capture.avancer(ui.ctx(), zone);
     action
 }
@@ -966,43 +958,6 @@ fn voisine_au_clavier(ui: &Ui, photo: &PhotoOuverte) -> Option<ActionVisionneuse
     voisine.map(|v| ActionVisionneuse::Aller(v.id.clone()))
 }
 
-/// Bandeau sous la photo : date, producteur, appareil, précision, licence, identifiant et attribution.
-fn bandeau(ui: &mut Ui, photo: &PhotoOuverte) {
-    let fiche = &photo.fiche;
-    ui.horizontal_wrapped(|ui| {
-        if let Some(date) = &fiche.date {
-            ui.label(date_lisible(date));
-        }
-        if let Some(producteur) = &fiche.producteur {
-            ui.label(format!("Producteur : {producteur}"));
-        }
-        if let Some(appareil) = &fiche.appareil {
-            ui.label(format!("Appareil : {appareil}"));
-        }
-        if let Some(precision) = fiche.precision_horizontale {
-            ui.label(format!(
-                "Précision GPS : ± {} m",
-                theme::nombre(precision, 1)
-            ));
-        }
-        if let Some(licence) = &fiche.licence {
-            ui.label(format!("Licence : {licence}"));
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
-        ui.label(eframe::egui::RichText::new(&fiche.id).monospace().small());
-        if ui
-            .small_button("Copier")
-            .on_hover_text("Copier l'identifiant de la photo")
-            .clicked()
-        {
-            ui.ctx().copy_text(fiche.id.clone());
-        }
-        ui.label("Photo : contributeurs ");
-        ui.hyperlink_to("Panoramax", "https://panoramax.fr");
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use coeur::au_sol::PointSol;
@@ -1221,12 +1176,8 @@ mod tests {
             let mut zone = Rect::NOTHING;
             let mut sortie = self.contexte.run_ui(entree, |ui| {
                 CentralPanel::default().show(ui, |ui| {
-                    // La photo occupe le bas du panneau, moins le bandeau d'informations.
                     let place = ui.max_rect();
-                    zone = Rect::from_min_max(
-                        place.min,
-                        pos2(place.right(), place.bottom() - HAUTEUR_BANDEAU),
-                    );
+                    zone = Rect::from_min_max(place.min, place.max);
                     action = afficher(
                         ui,
                         photo,

@@ -93,7 +93,7 @@ fn est_carrossable(proprietes: &Value, nature: &str, nom: Option<&str>) -> bool 
 }
 
 /// Position par rapport au sol, donnée en texte ou en nombre ; au sol si elle est illisible (« Gué ou radier »).
-fn niveau(valeur: &Value) -> i32 {
+pub(crate) fn niveau(valeur: &Value) -> i32 {
     match valeur {
         Value::String(texte) => texte.trim().parse().unwrap_or(0),
         _ => valeur

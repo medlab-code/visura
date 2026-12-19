@@ -14,6 +14,7 @@ côté, si tous les bords et la fin de la distance examinée tombent sur un poin
 """
 
 import functools
+import hashlib
 import json
 import math
 import sys
@@ -44,6 +45,10 @@ LON, LAT = 5.0, 47.0  # origine des scènes tirées au sort
 class ChutesObservees(Chutes):
     """Le calcul du site, dont on garde les étapes avant leur mise en forme arrondie."""
 
+    def _long_samples(self, *args):
+        self.distances_long, self.points_long, suivi = super()._long_samples(*args)
+        return self.distances_long, self.points_long, suivi
+
     def _edge_profiles(self, line, s, half, zone, shift, sides, twin, along_all=None):
         self.travers, points = super()._edge_profiles(line, s, half, ZONE_LUE, shift, sides, twin, along_all)
         return self.travers, points
@@ -73,9 +78,8 @@ def calculer(troncons, lon, lat, cap, camera, zone, coupes, terrain, bords=None,
     lues = []
 
     def lire(points, fait):
-        nombre = sum(len(t[3]) for t in calcul.travers)
-        lues.extend(terrain(points[:nombre]))
-        fait(lues + [0.0] * (len(points) - nombre), triangulation.LIDAR_NAME, None)  # profil en long : hors sujet
+        lues.extend(terrain(points))  # travers puis profil en long, dans l'ordre du site
+        fait(lues, triangulation.LIDAR_NAME, None)
 
     calcul._terrain = lire
     calcul._edges(item, troncons, lon, lat)  # lance le calcul, rendu par l'appel suivant
@@ -91,6 +95,7 @@ def calculer(troncons, lon, lat, cap, camera, zone, coupes, terrain, bords=None,
     profil = calcul.edges[("photo", zone, camera, coupes)]["profile"]
     sens = 1.0 if profil["avant"] else -1.0
     trouves, _, arrets, dessines = calcul.chutes
+    longues = lues[sum(len(t[3]) for t in calcul.travers):]  # le profil en long, lu après les travers
 
     altitudes, debut = {}, 0
     for t in calcul.travers:
@@ -126,10 +131,12 @@ def calculer(troncons, lon, lat, cap, camera, zone, coupes, terrain, bords=None,
                           "importance": t["importance"], "niveau": t["level"], "carrossable": t["drivable"]} for t in troncons],
             "cap": cap, "origine": "camera" if camera else "axe", "zone": zone, "coupes": sorted(sens * c for c in coupes),
             "bords": bords or {}, "talus": talus or {},
-            "altitudes": [{"le_long": a, "cote": c, "z": z} for (a, c), z in altitudes.items()]},
+            "altitudes": [{"le_long": a, "cote": c, "z": z} for (a, c), z in altitudes.items()],
+            "altitudes_long": [{"d": d, "z": z} for d, z in zip(calcul.distances_long, longues)]},
         "sortie": {"travers": travers, "cotes": cotes, "bords_lus": all(map(sur_un_point, par_travers.values())),
                    "devers": profil["plateforme"], "carrefour": profil["carrefour"] and {
-                       "distance": profil["carrefour"]["d"], "voies": profil["carrefour"]["avec"]}}}
+                       "distance": profil["carrefour"]["d"], "voies": profil["carrefour"]["avec"]},
+                   "en_long": profil.get("en_long")}}
 
 
 # ---------------------------------------------------------------- scènes tirées au sort
@@ -159,6 +166,17 @@ def versant(rng):
     return genre, z
 
 
+def bruit_de(x, y, bruit):
+    """Bruit déterministe par point (gaussienne par Box-Muller, dérivée du hachage des coordonnées) : le nombre de points
+    lus ne doit pas décaler le tirage des scènes suivantes."""
+    if bruit == 0.0:
+        return 0.0
+    h = hashlib.sha256(f"{x},{y}".encode()).digest()
+    u1 = (int.from_bytes(h[:8], "big") + 1) / 2 ** 64
+    u2 = int.from_bytes(h[8:16], "big") / 2 ** 64
+    return bruit * math.sqrt(-2.0 * math.log(u1)) * math.cos(2.0 * math.pi * u2)
+
+
 def scene(rng):
     """Route tirée au sort (mètres locaux), et son terrain z(x, y) en travers et le long d'elle."""
     nature, importance = rng.choice([("Route à 1 chaussée", str(k)) for k in (1, 2, 3, 4, 5, 6)] + [("Route à 2 chaussées", "2")] * 3)
@@ -186,7 +204,7 @@ def scene(rng):
         if double and bosse and abs(x - ecart / 2) < (1.2 if bosse == "marches" else 0.26):
             chaussee += 0.2
         hors = profils[1](x - droit) if x > droit else profils[0](gauche - x) if x < gauche else 0.0
-        return round(chaussee + hors + rng.gauss(0, bruit), 2)
+        return round(chaussee + hors + bruit_de(x, y, bruit), 2)
 
     def troncon(points, nom, **autres):
         return {"line": [geo(*p) for p in points], "name": nom, "level": 0, "nature": nature, "importance": importance,

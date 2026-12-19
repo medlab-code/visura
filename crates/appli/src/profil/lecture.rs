@@ -6,11 +6,12 @@
 
 use coeur::dessus::cadre::axe_de_la_route;
 use coeur::precision::Resultat;
-use coeur::profil::{Lecture, Origine, Route, SansRoute, Terrain, Troncon};
+use coeur::profil::{Lecture, Lue, Origine, Route, SansRoute, Terrain, Troncon};
 use coeur::repere::{vers_geographique, vers_local};
 use geo::geodesie::LonLat;
 use services::ClientWeb;
 use services::altimetrie::{SourceAltimetrie, altitudes_du_modele};
+use services::eau::{self as services_eau};
 use services::panoramax::Photo;
 use services::voirie::{TronconRoute, troncons_autour};
 
@@ -18,6 +19,9 @@ use crate::lectures::verifier_position;
 
 /// Rayon où les tronçons de route sont lus (m) : les 60 m de route suivis de chaque côté, et la fin de leurs tronçons.
 const RAYON_TRONCONS: f64 = 120.0;
+/// Rayon où l'eau est lue (m) : au-delà de la portée du travers, un plan d'eau pouvant le recouvrir sans que son bord
+/// en soit proche.
+const RAYON_EAU: f64 = 300.0;
 
 /// Ce qui a été lu pour une photo.
 pub struct Releve {
@@ -26,6 +30,8 @@ pub struct Releve {
     pub route: Route,
     pub lecture: Lecture,
     pub terrain: Terrain,
+    /// Eau de la BD TOPO autour de la photo, en mètres locaux ; vide sans réponse du service.
+    pub eau: Lue,
 }
 
 /// Pourquoi il n'y a pas de profil.
@@ -80,12 +86,14 @@ pub fn lire(client: &ClientWeb, photo: Photo, position: Option<Resultat>) -> Res
     };
     let lecture = Lecture::preparer(&route, origine);
     let terrain = lire_le_terrain(client, &lecture, photo.position)?;
+    let eau = lire_l_eau(client, photo.position);
     Ok(Releve {
         photo,
         position,
         route,
         lecture,
         terrain,
+        eau,
     })
 }
 
@@ -95,6 +103,40 @@ fn sens_de_la_photo(photo: &Photo) -> Option<f64> {
     photo
         .cap_de_mesure()
         .map(|cap| axe_de_la_route(photo.position, voisines[0], voisines[1], cap))
+}
+
+/// Eau de la BD TOPO, en mètres locaux autour de la photo. Un échec du service n'empêche pas le profil :
+/// l'eau n'est qu'un complément qualitatif, le profil part sans elle.
+fn lire_l_eau(client: &ClientWeb, origine: LonLat) -> Lue {
+    let (troncons, surfaces) = services_eau::autour(client, origine, RAYON_EAU).unwrap_or_default();
+    let lignes = troncons
+        .into_iter()
+        .map(|t| coeur::profil::LigneEau {
+            ligne: t
+                .ligne
+                .into_iter()
+                .map(|p| vers_local(p, origine))
+                .collect(),
+            nom: t.nom,
+            nature: t.nature,
+            niveau: t.niveau,
+            fictif: t.fictif,
+        })
+        .collect();
+    let surfaces = surfaces
+        .into_iter()
+        .map(|s| coeur::profil::SurfaceEau {
+            anneaux: s
+                .anneaux
+                .into_iter()
+                .map(|anneau| anneau.into_iter().map(|p| vers_local(p, origine)).collect())
+                .collect(),
+            nature: s.nature,
+            niveau: s.niveau,
+            fictif: s.fictif,
+        })
+        .collect();
+    Lue { lignes, surfaces }
 }
 
 fn troncon_local(troncon: TronconRoute, origine: LonLat) -> Troncon {

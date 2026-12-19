@@ -107,8 +107,6 @@ Dans l'ordre conseillé ; l'auteur n'a pas encore choisi :
    dans `~/.cache/trajecta-rendus`. Rien ne presse (225 Go libres). Regarder leur contenu avec l'auteur avant toute
    suppression.
 
-Non mesuré : la fluidité de la carte en ville à fort zoom avec « Orthophoto + ».
-
 ### 0. Socle — fait (17/12/2026)
 
 Créer le dépôt, y extraire de Trajecta `geo`, `services` et `interface`, puis brancher Trajecta dessus.

@@ -297,12 +297,20 @@ pub fn calculer_le_releve(
         zone,
         ..Preferences::default()
     };
-    let automatique = calculer(&releve.lecture, &releve.terrain, &complet.reglages())?;
+    let automatique = calculer(
+        &releve.lecture,
+        &releve.terrain,
+        &complet.reglages(),
+        &releve.route,
+        &releve.eau,
+    )?;
     let etendue = Etendue::new(&Coupe::toutes(&automatique), zone)?;
     let profil = calculer(
         &releve.lecture,
         &releve.terrain,
         &recalage.reglages(preferences),
+        &releve.route,
+        &releve.eau,
     )?;
     let coupes = Coupe::toutes(&profil);
     let trace = Trace::new(releve, &profil, &coupes, &etendue, preferences);

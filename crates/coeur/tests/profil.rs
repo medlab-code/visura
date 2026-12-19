@@ -10,8 +10,9 @@
 mod commun;
 
 use coeur::profil::{
-    COUPES, Cote, Devers, Lecture, NaturePente, Origine, OrigineBord, OrigineSeparateur, PAS,
-    ParCote, Pente, Profil, Reglages, Route, TalusManuel, Terrain, Troncon, calculer,
+    COUPES, Cote, Devers, GenreRepere, Lecture, Lue, NaturePente, Origine, OrigineBord,
+    OrigineSeparateur, PAS, ParCote, Pente, Profil, Reglages, Route, Suivi, TalusManuel, Terrain,
+    Troncon, calculer,
 };
 use coeur::repere::PointLocal;
 use commun::{Ecarts, LONGUEUR, SANS_UNITE, cas, lire_cas, nombre, nombres, option_nombre};
@@ -22,6 +23,9 @@ const DEVERS: f64 = 0.005 + 1e-9;
 /// Il arrondit au décimètre la distance d'un carrefour, et au centimètre l'endroit où le terrain remonte.
 const CARREFOUR: f64 = 0.05 + 1e-9;
 const ARRET: f64 = 0.005 + 1e-9;
+/// Il arrondit au centimètre les altitudes du profil en long, et au dixième de point les pentes.
+const ALTITUDE_LONG: f64 = 0.005 + 1e-9;
+const PENTE: f64 = 0.05 + 1e-9;
 
 fn texte(v: &Value) -> &str {
     v.as_str().expect("texte")
@@ -93,6 +97,7 @@ struct Compte {
     chutes: usize,
     talus: usize,
     devers: usize,
+    en_long: usize,
     /// Chute égale sur deux travers : le site garde le premier, Visura le plus proche de la photo.
     egalites: usize,
 }
@@ -122,9 +127,16 @@ impl Comparaison {
         };
         let lecture = Lecture::preparer(&route, origine);
         let reglages = reglages(entree);
-        let terrain = terrain(&lecture, &reglages, &lu["altitudes"]);
-        let profil = calculer(&lecture, &terrain, &reglages).expect("profil");
+        let terrain = terrain(
+            &lecture,
+            &reglages,
+            &lu["altitudes"],
+            &entree["altitudes_long"],
+        );
+        let profil =
+            calculer(&lecture, &terrain, &reglages, &route, &Lue::default()).expect("profil");
         self.comparer_bords(&lecture, &profil, &sortie["travers"]);
+        self.comparer_en_long(&profil, &sortie["en_long"]);
         for cote in Cote::TOUS {
             let attendu = &sortie["cotes"][nom(cote)];
             if attendu["comparable"].as_bool().expect("booléen") {
@@ -284,10 +296,70 @@ impl Comparaison {
         assert_eq!(genre, texte(&attendu["type"]));
         self.compte.devers += 1;
     }
+
+    /// Profil en long : terrain, pente moyenne, pente la plus forte, et fins de route et carrefours. La cassure se
+    /// calcule côté page sur le site, elle n'est pas dans la sortie Python : comparée seulement par les tests unitaires.
+    /// Les cas avec un ouvrage (pont, creux comblé, tunnel : le site y remplace le terrain par le tablier ou une droite)
+    /// ne comparent que les repères : ces corrections viennent au lot P5.
+    fn comparer_en_long(&mut self, profil: &Profil, attendu: &Value) {
+        let Some(en_long) = &profil.en_long else {
+            assert!(attendu["pente"].is_null(), "pente en long attendue");
+            return;
+        };
+        let e = &mut self.ecarts;
+        let ouvrages: Vec<(f64, f64)> = attendu["ouvrages"]
+            .as_array()
+            .expect("ouvrages")
+            .iter()
+            .map(|o| (nombre(&o["de"]), nombre(&o["a"])))
+            .collect();
+        if ouvrages.is_empty() {
+            let points = attendu["points"].as_array().expect("points");
+            assert_eq!(en_long.points.len(), points.len());
+            for (&(d, z), point) in en_long.points.iter().zip(points) {
+                assert_eq!(d, nombre(&point[0]), "distance d'un point en long");
+                e.comparer("altitude en long", z, nombre(&point[1]), ALTITUDE_LONG);
+            }
+            e.comparer(
+                "pente moyenne",
+                en_long.pente,
+                nombre(&attendu["pente"]),
+                PENTE,
+            );
+            self.compte.en_long += 1;
+            let max = &attendu["max"];
+            let (pente, de, a) = en_long.la_plus_forte.expect("pente la plus forte");
+            e.comparer("pente la plus forte", pente, nombre(&max[0]), PENTE);
+            assert_eq!((de, a), (nombre(&max[1]), nombre(&max[2])));
+        }
+        assert_eq!(en_long.suivi, Suivi::AxeBdTopo, "suivi du profil en long");
+        let fins = attendu["fins"].as_array().expect("fins");
+        assert_eq!(en_long.reperes.len(), fins.len(), "fins et carrefours");
+        for (repere, attendu) in en_long.reperes.iter().zip(fins) {
+            e.comparer(
+                "repère en long",
+                repere.distance,
+                nombre(&attendu["d"]),
+                CARREFOUR,
+            );
+            let genre = match texte(&attendu["type"]) {
+                "fin" => GenreRepere::Fin,
+                _ => GenreRepere::Carrefour,
+            };
+            assert_eq!(repere.genre, genre, "genre du repère");
+            assert_eq!(repere.voie.as_deref(), attendu["voie"].as_str());
+            let avec = attendu["avec"]
+                .as_array()
+                .map(|a| a.iter().map(texte).collect::<Vec<_>>())
+                .unwrap_or_default();
+            assert_eq!(repere.voies, avec, "voies du repère");
+        }
+    }
 }
 
-/// Altitudes lues par le Python, dans l'ordre des points de Visura : zéro sur les travers que le cas ne retient pas.
-fn terrain(lecture: &Lecture, reglages: &Reglages, altitudes: &Value) -> Terrain {
+/// Altitudes lues par le Python, dans l'ordre des points de Visura : zéro sur les travers que le cas ne retient pas,
+/// puis les altitudes du profil en long. Les altitudes des travers sont partagées entre cas, celles du long sont par cas.
+fn terrain(lecture: &Lecture, reglages: &Reglages, altitudes: &Value, en_long: &Value) -> Terrain {
     let mut lidar_hd: Vec<Option<f64>> = Vec::new();
     for travers in &lecture.travers {
         let rang = COUPES.iter().position(|&c| c == travers.le_long);
@@ -298,6 +370,14 @@ fn terrain(lecture: &Lecture, reglages: &Reglages, altitudes: &Value) -> Terrain
         } else {
             lidar_hd.extend(vec![Some(0.0); travers.nombre()]);
         }
+    }
+    let en_long = en_long.as_array().expect("altitudes en long");
+    for &(d, _) in &lecture.en_long {
+        let lue = en_long
+            .iter()
+            .find(|p| nombre(&p["d"]) == d)
+            .unwrap_or_else(|| panic!("altitude en long à {d} m absente"));
+        lidar_hd.push(option_nombre(&lue["z"]));
     }
     Terrain {
         lidar_hd,
@@ -315,7 +395,9 @@ fn scenes_tirees_au_sort() {
     comparaison.ecarts.afficher("scènes");
     let compte = comparaison.compte;
     eprintln!("{compte:?}");
-    assert!(compte.chutes >= 50 && compte.talus >= 40 && compte.devers >= 30);
+    assert!(
+        compte.chutes >= 50 && compte.talus >= 40 && compte.devers >= 30 && compte.en_long >= 50
+    );
 }
 
 /// Photos citées dans le code du site. Aucune n'a de mesure de terrain : la comparaison montre la fidélité au site, pas

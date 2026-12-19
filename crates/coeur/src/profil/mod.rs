@@ -11,6 +11,8 @@
 
 mod bord;
 mod chute;
+mod eau;
+mod long;
 mod plateforme;
 mod route;
 mod travers;
@@ -20,6 +22,8 @@ use crate::triangulation::{ERREUR_LIDAR, ERREUR_RGE_ALTI};
 
 pub use bord::{Bord, OrigineBord, OrigineSeparateur, Separateur};
 pub use chute::{Chute, NaturePente, Pente, PointDeTalus, Talus, TalusManuel};
+pub use eau::{CoursEau, Eau, LigneEau, Lue, SurfaceEau, TraverseeEau};
+pub use long::{CASSURE_MIN_LONG, CASSURE_MIN_PCT, EnLong, GenreRepere, Repere, Suivi};
 pub use plateforme::Devers;
 pub use route::{Carrefour, Route, SansRoute, Troncon};
 pub use travers::{COUPES, DemiTravers, Lecture, Origine, PAS, Terrain, ZONE_MAX};
@@ -157,6 +161,10 @@ pub struct Profil {
     pub largeur: Option<Largeur>,
     /// `None` en RGE ALTI, trop imprécis.
     pub devers: Option<Devers>,
+    /// Profil le long de la route ; `None` sans route ou sans assez de terrain lu.
+    pub en_long: Option<EnLong>,
+    /// Eau de la BD TOPO sur le travers : complément qualitatif, vide sans réponse du service.
+    pub eau: Eau,
 }
 
 impl Profil {
@@ -172,8 +180,15 @@ fn demi(travers: &[DemiProfil], le_long: f64, cote: Cote) -> Option<&DemiProfil>
         .find(|t| t.le_long == le_long && t.cote == cote)
 }
 
-/// Profil d'après le terrain lu ; `None` sans aucune altitude.
-pub fn calculer(lecture: &Lecture, terrain: &Terrain, reglages: &Reglages) -> Option<Profil> {
+/// Profil d'après le terrain lu ; `None` sans aucune altitude. La route sert aux repères du profil en long, l'eau lue
+/// qualifie le travers.
+pub fn calculer(
+    lecture: &Lecture,
+    terrain: &Terrain,
+    reglages: &Reglages,
+    route: &Route,
+    eau_lue: &Lue,
+) -> Option<Profil> {
     let retient = |t: &DemiTravers| reglages.retient(t);
     let (source, altitudes) = terrain.choisir(lecture, reglages.zone, retient)?;
     let lus: Vec<_> = lecture
@@ -199,6 +214,12 @@ pub fn calculer(lecture: &Lecture, terrain: &Terrain, reglages: &Reglages) -> Op
         let nombre = lus.iter().filter(|(t, _)| t.cote == Cote::Droit).count();
         plateforme::devers(&plateformes(&travers), nombre)
     });
+    let en_long = long::calculer(
+        route,
+        &lecture.altitudes_en_long(altitudes).collect::<Vec<_>>(),
+        route.nom.as_deref(),
+    );
+    let (_, droite) = route.repere(0.0);
     Some(Profil {
         source,
         incertitude_hauteur: incertitude_hauteur(source),
@@ -206,6 +227,8 @@ pub fn calculer(lecture: &Lecture, terrain: &Terrain, reglages: &Reglages) -> Op
         cotes,
         largeur,
         devers,
+        en_long,
+        eau: eau::calculer(droite, eau_lue),
     })
 }
 

@@ -84,6 +84,15 @@ pub struct Carrefour {
     pub voies: Vec<String>,
 }
 
+/// Bout de la route prolongée : au-delà, la route s'arrête (ou continue sous un autre nom).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fin {
+    /// Distance le long de la route (m), positive devant la photo.
+    pub distance: f64,
+    /// Voies nommées qui s'y raccordent.
+    pub voies: Vec<String>,
+}
+
 /// Raison de l'absence de route exploitable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SansRoute {
@@ -102,6 +111,8 @@ pub struct Route {
     /// Un pont à 15 m au plus : le terrain peut être celui du fond franchi.
     pub abords_de_pont: bool,
     pub carrefours: Vec<Carrefour>,
+    /// Les deux bouts de la ligne prolongée.
+    pub fins: Vec<Fin>,
     pub(super) ligne: Vec<PointLocal>,
     /// Abscisse de la photo le long de la ligne (m).
     pub(super) abscisse: f64,
@@ -131,6 +142,7 @@ impl Route {
                 .iter()
                 .any(|t| t.niveau > 0 && projeter(&t.ligne, ORIGINE).0 <= PONT_ABORDS),
             carrefours: carrefours(troncons, troncon, &jonctions, &ligne, abscisse),
+            fins: fins(troncons, troncon, &ligne, abscisse),
             autres_chaussees: autres_chaussees(troncons, choisi),
             ligne,
             abscisse,
@@ -272,20 +284,41 @@ fn carrefours(
         .iter()
         .filter(|&&jonction| !touche(&bouts, jonction))
         .filter_map(|&jonction| {
-            let mut voies: Vec<String> = troncons
-                .iter()
-                .filter(|t| t.niveau == 0 && t.carrossable && !t.meme_route(route))
-                .filter(|t| touche(&t.ligne, jonction))
-                .filter_map(|t| t.nom.clone())
-                .collect();
-            voies.sort();
-            voies.dedup();
+            let voies = voies_au(troncons, route, jonction);
             (!voies.is_empty()).then(|| Carrefour {
                 distance: projeter(ligne, jonction).1 - abscisse,
                 voies,
             })
         })
         .collect()
+}
+
+/// Bout de la ligne prolongée, avec les voies nommées qui s'y raccordent.
+fn fins(troncons: &[Troncon], route: &Troncon, ligne: &[PointLocal], abscisse: f64) -> Vec<Fin> {
+    [ligne[0], ligne[ligne.len() - 1]]
+        .into_iter()
+        .map(|bout| Fin {
+            distance: projeter(ligne, bout).1 - abscisse,
+            voies: voies_au(troncons, route, bout),
+        })
+        .collect()
+}
+
+/// Voies carrossables nommées qui touchent `p`, hors de la route.
+fn voies_au(troncons: &[Troncon], route: &Troncon, p: PointLocal) -> Vec<String> {
+    let touche = |points: &[PointLocal]| {
+        let (premier, dernier) = (points[0], points[points.len() - 1]);
+        distance(premier, p) <= CONTACT || distance(dernier, p) <= CONTACT
+    };
+    let mut voies: Vec<String> = troncons
+        .iter()
+        .filter(|t| t.niveau == 0 && t.carrossable && !t.meme_route(route))
+        .filter(|t| touche(&t.ligne))
+        .filter_map(|t| t.nom.clone())
+        .collect();
+    voies.sort();
+    voies.dedup();
+    voies
 }
 
 /// Tronçons au sol du même nom à portée : vérifiés travers par travers, un tronçon dans le prolongement n'étant pas une

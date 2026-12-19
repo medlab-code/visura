@@ -3,7 +3,10 @@
 
 //! Résultats et lecture du graphique, en clair.
 
-use coeur::profil::{Cote, Devers, NaturePente, Origine, OrigineBord, OrigineSeparateur, Talus};
+use coeur::profil::{
+    CASSURE_MIN_LONG, CASSURE_MIN_PCT, Cote, Devers, EnLong, NaturePente, Origine, OrigineBord,
+    OrigineSeparateur, Talus,
+};
 use interface::theme::nombre;
 
 use super::preferences::Element;
@@ -222,12 +225,106 @@ pub fn lecture(sujet: &Sujet) -> Vec<String> {
             nombre(sujet.hauteur_camera, 2)
         ));
     }
+    if let Some(long) = &sujet.profil.en_long {
+        lignes.push(lecture_en_long(sujet, long));
+    }
+    if sujet.montre(Element::Eau)
+        && (!sujet.profil.eau.cours.is_empty() || !sujet.profil.eau.traverses.is_empty())
+    {
+        lignes.push(lecture_de_l_eau(sujet));
+    }
     lignes.push(format!(
         "Terrain {} de l'IGN, hauteurs à ±{} m (deux écarts-types).",
         sujet.profil.source.nom(),
         nombre(sujet.profil.incertitude_hauteur, 1)
     ));
     lignes
+}
+
+/// Comment lire l'eau du graphique : où elle est, d'après la BD TOPO.
+fn lecture_de_l_eau(sujet: &Sujet) -> String {
+    let cote = |x: f64| if x < 0.0 { "à gauche" } else { "à droite" };
+    let mut parties: Vec<String> = sujet
+        .profil
+        .eau
+        .cours
+        .iter()
+        .map(|cours| {
+            let nom = cours
+                .nom
+                .clone()
+                .or_else(|| (!cours.nature.is_empty()).then(|| cours.nature.to_lowercase()))
+                .unwrap_or_else(|| "cours d'eau".to_owned());
+            format!("{} à {} m {}", nom, nombre(cours.x.abs(), 1), cote(cours.x))
+        })
+        .collect();
+    parties.extend(sujet.profil.eau.traverses.iter().map(|traversee| {
+        format!(
+            "{} de {} à {} m {} (bande bleue sur le terrain, au niveau de l'eau)",
+            if traversee.nature.is_empty() {
+                "plan d'eau".to_owned()
+            } else {
+                traversee.nature.to_lowercase()
+            },
+            nombre(traversee.de.min(traversee.a).abs(), 1),
+            nombre(traversee.de.max(traversee.a).abs(), 1),
+            if traversee.de + traversee.a < 0.0 {
+                "à gauche"
+            } else {
+                "à droite"
+            },
+        )
+    }));
+    format!("Bleu : eau de la BD TOPO ({}).", parties.join(", "))
+}
+
+/// Comment lire le graphique du profil en long, sous celui du travers (sans les ouvrages : lot P5).
+fn lecture_en_long(sujet: &Sujet, long: &EnLong) -> String {
+    let mut texte = if sujet.montre(Element::Pentes) {
+        format!(
+            "Profil en long : pente moyenne de {} % ({}). Pente en violet : une seule valeur ajustée par moindres \
+             carrés sur tout le profil (rien si elle est inférieure à 0,5 %), ou une par partie{}, si deux profils \
+             nets se dessinent (écart de pente d'au moins {} points, parties d'au moins {} m, pas du bruit).",
+            nombre(long.pente.abs(), 1),
+            if long.pente >= 0.0 {
+                "montée"
+            } else {
+                "descente"
+            },
+            if sujet.montre(Element::Cassure) {
+                ", avec un petit trait à leur limite,"
+            } else {
+                ""
+            },
+            nombre(CASSURE_MIN_PCT, 0),
+            nombre(CASSURE_MIN_LONG, 0),
+        )
+    } else {
+        "Profil en long.".to_owned()
+    };
+    let voisins: Vec<f64> = sujet
+        .coupes
+        .iter()
+        .map(|c| c.le_long.abs())
+        .filter(|&d| d > 0.0)
+        .collect();
+    let reach = voisins.iter().copied().fold(0.0, f64::max);
+    if reach > 0.0 {
+        texte.push_str(&format!(
+            " Bande grise : les {} travers du graphique du dessus (−{} à +{} m, la photo à 0).",
+            voisins.len() * 2 + 1,
+            nombre(reach, 0),
+            nombre(reach, 0)
+        ));
+    }
+    let mut marques: Vec<&str> = Vec::new();
+    if sujet.montre(Element::Carrefours) {
+        marques.extend(["carrefours", "fins de route"]);
+    }
+    if !marques.is_empty() {
+        texte.push_str(&format!(" Repères pointillés : {}.", marques.join(", ")));
+    }
+    texte
 }
 
 fn phrase_des_bords(sujet: &Sujet) -> String {
