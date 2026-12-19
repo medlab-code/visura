@@ -69,7 +69,8 @@ pub fn resultats(sujet: &Sujet) -> Vec<Ligne> {
             vigilance: true,
             ..Ligne::new(
                 "Sur le tablier",
-                "plateforme posée à l'altitude du tablier, chutes et dévers non mesurés".to_owned(),
+                "plateforme posée à l'altitude du tablier, chutes de bord et dévers non mesurés"
+                    .to_owned(),
             )
         });
     }
@@ -316,7 +317,7 @@ pub fn lecture(sujet: &Sujet, canopee: bool) -> Vec<String> {
             "Chute et talus lus à partir du bord, jusqu'à ce que le terrain remonte de 1 m au-dessus de lui.".to_owned(),
         );
     }
-    if sujet.montre(Element::Camera) && sujet.origine == Origine::Camera {
+    if sujet.montre(Element::Camera) {
         lignes.push(format!(
             "Point bleu : la caméra, {} m au-dessus de la plateforme.",
             nombre(sujet.hauteur_camera, 2)

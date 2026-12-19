@@ -415,6 +415,18 @@ impl ProfilEnTravers {
         self.releve(id)?.route.nom.as_deref()
     }
 
+    /// La photo `id` est-elle posée sur un pont ? `None` tant que rien de lu ne le dit : ni relevé (option
+    /// « Autoriser le profil sur les ponts »), ni échec de lecture (tablier détecté malgré l'option décochée).
+    pub fn sur_un_pont(&self, id: &str) -> Option<bool> {
+        if let Some(releve) = self.releve(id) {
+            return Some(releve.sur_un_pont);
+        }
+        self.echec
+            .as_ref()
+            .filter(|(de, _)| de == id)
+            .map(|(_, echec)| echec.sur_un_pont)
+    }
+
     /// Tracé de la carte : le profil calculé, fenêtre ouverte, et le point survolé sur le graphique.
     pub fn sur_la_carte(&self) -> Option<SurLaCarte<'_>> {
         Some(SurLaCarte {
@@ -477,7 +489,12 @@ pub fn calculer_le_releve(
         coupes: &coupes,
         recalage,
     };
-    let curseurs = curseurs(&reperes, preferences, releve.lecture.origine);
+    let curseurs = curseurs(
+        &reperes,
+        preferences,
+        releve.lecture.origine,
+        releve.sur_un_pont,
+    );
     Some(Calcule {
         photo: releve.photo.id.clone(),
         preferences: preferences.clone(),
@@ -558,6 +575,36 @@ mod tests {
         assert!(matches!(etat.etape("b"), Etape::Lecture));
         etat.reessayer();
         assert!(matches!(etat.etape("a"), Etape::Lecture));
+    }
+
+    /// Le tablier est détecté pour sa photo : dans le relevé lu avec l'option « Autoriser le profil sur les
+    /// ponts », ou dans l'échec de la lecture quand elle est refusée sans l'option. Rien de lu : `None`.
+    #[test]
+    fn le_tablier_est_detecte_dans_le_releve_ou_l_echec() {
+        let mut etat = ProfilEnTravers::new(Preferences::default());
+        etat.releves
+            .push_back(crate::profil::essais::releve_sur_le_tablier());
+        let id = etat.releves[0].photo.id.clone();
+        assert_eq!(etat.sur_un_pont(&id), Some(true));
+        assert_eq!(
+            etat.sur_un_pont("autre"),
+            None,
+            "rien de lu pour cette photo"
+        );
+        // Sans relevé, l'échec de la lecture porte le tablier détecté (profil refusé sans l'option)
+        let mut etat = ProfilEnTravers::new(Preferences::default());
+        etat.echec = Some((id.clone(), Echec::from(coeur::profil::SansRoute::SurUnPont)));
+        assert_eq!(
+            etat.sur_un_pont(&id),
+            Some(true),
+            "l'échec porte le tablier détecté"
+        );
+        etat.echec = Some((id.clone(), Echec::definitif("pas de route")));
+        assert_eq!(
+            etat.sur_un_pont(&id),
+            Some(false),
+            "cet échec ne dit rien d'un pont"
+        );
     }
 
     /// Sur un tablier, la caméra est remontée de l'écart entre le tablier et le fond lu ; bornée à un demi-mètre.

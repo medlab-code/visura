@@ -30,3 +30,6 @@ pub use preferences::{CLE_PROFIL, Preferences};
 pub use recalage::{Recalage, Recalages};
 pub use saisie::{Geste, Saisie};
 pub use trace::SurLaCarte;
+
+// Détection légère du tablier, pour la vue du dessus : la lecture du profil reste à lui seul.
+pub(crate) use lecture::sur_un_pont;

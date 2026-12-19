@@ -366,7 +366,6 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
     }
     // Pointillé du point 0, du sol jusqu'à la hauteur de la caméra
     if sujet.montre(Element::Camera)
-        && sujet.origine == Origine::Camera
         && let (Some(sol), Some(haut_cam)) = (sol, haut_camera)
     {
         formes.push(trait_forme(

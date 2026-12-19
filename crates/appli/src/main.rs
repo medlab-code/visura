@@ -906,6 +906,10 @@ impl Visura {
     fn avancer_la_vue_du_dessus(&mut self, contexte: &Context, cadre: &eframe::Frame) {
         self.vue_dessus
             .demander_le_calage(self.hauteur.mesures.largeur_active());
+        let pont_connu = self
+            .photo
+            .as_ref()
+            .and_then(|photo| self.profil.sur_un_pont(&photo.fiche.id));
         self.vue_dessus.avancer(
             contexte,
             &self.client,
@@ -913,6 +917,7 @@ impl Visura {
             &mut self.hauteur.preparations,
             &mut self.voisines,
             self.limite_texture,
+            pont_connu,
         );
         self.rendu_dessus
             .liberer_sauf(&self.vue_dessus.cotes_des_voisines());
@@ -1278,6 +1283,21 @@ impl eframe::App for Visura {
         self.relever_paquet();
         self.relever_vidage_cache(&contexte);
         self.export_dessus.relever();
+        // Le profil et la vue du dessus savent si la photo est posée sur un pont : le sol plat s'y impose et le
+        // LiDAR du fond franchi est écarté, et tout retombe dès qu'une lecture tranche pour une photo hors pont.
+        if let Some(photo) = self.photo.as_ref() {
+            let pont = self
+                .profil
+                .sur_un_pont(&photo.fiche.id)
+                .or_else(|| self.vue_dessus.pont_de_la_photo(&photo.fiche.id));
+            if self
+                .hauteur
+                .preparations
+                .poser_sur_un_pont_automatique(pont)
+            {
+                self.hauteur.mesures.marquer_a_recalculer();
+            }
+        }
         self.hauteur.avancer(
             &contexte,
             &self.client,

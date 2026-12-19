@@ -10,7 +10,7 @@ use coeur::triangulation::{
     ANGLE_FAIBLE, ECART_ALERTE, Methode, PRECISION_GPS_ALERTE, PRECISION_GPS_SUPPOSEE,
     Triangulation,
 };
-use eframe::egui::{Align, Button, Label, Layout, RichText, Ui};
+use eframe::egui::{Align, Button, Checkbox, Label, Layout, RichText, Ui};
 use interface::theme::{self, COULEUR_VIGILANCE, nombre};
 
 use crate::mesure_carte::{INFOBULLE_INCERTITUDE, MesureCarte, Resultat};
@@ -176,14 +176,22 @@ fn entete(ui: &mut Ui, mesures: &mut Mesures, preparations: &mut Preparations, p
         {
             mesures.incliner_droite(preparations.calage(), photo, 0.0, true);
         }
+        // La détection (photo posée sur un tablier) coche la case et la grise : la décocher n'aurait pas d'effet.
+        let automatique = preparations.sur_un_pont_automatique();
         let mut pont = preparations.sur_un_pont();
-        if ui
-            .checkbox(&mut pont, "Sur un pont")
+        let case = ui
+            .add_enabled(!automatique, Checkbox::new(&mut pont, "Sur un pont"))
             .on_hover_text(
                 "Le LiDAR décrit le sol sous l'ouvrage : ni inclinaison déduite du sol, ni lecture du sol au point",
+            );
+        let case = if automatique {
+            case.on_disabled_hover_text(
+                "La photo est détectée posée sur un tablier : le cas est déjà pris en compte",
             )
-            .changed()
-        {
+        } else {
+            case
+        };
+        if case.changed() {
             preparations.definir_sur_un_pont(pont);
             mesures.marquer_a_recalculer();
         }

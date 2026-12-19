@@ -197,15 +197,24 @@ pub struct Curseur {
     pub texte: String,
 }
 
-/// Curseurs d'un profil, sans ceux des éléments masqués.
-pub fn curseurs(reperes: &Reperes, preferences: &Preferences, origine: Origine) -> Vec<Curseur> {
+/// Curseurs d'un profil, sans ceux des éléments masqués. Sur un tablier, les accotements n'ont pas de sens :
+/// la plateforme est celle du pont, aucun n'est offert au réglage.
+pub fn curseurs(
+    reperes: &Reperes,
+    preferences: &Preferences,
+    origine: Origine,
+    sur_un_pont: bool,
+) -> Vec<Curseur> {
     let montre = |element| preferences.montre(element);
     Cote::TOUS
         .into_iter()
         .flat_map(|cote| {
             [
                 (Poignee::Bord(cote), montre(Element::Bords)),
-                (Poignee::Accotement(cote), montre(Element::Accotements)),
+                (
+                    Poignee::Accotement(cote),
+                    montre(Element::Accotements) && !sur_un_pont,
+                ),
                 (Poignee::HautDuTalus(cote), montre(Element::Talus)),
                 (Poignee::PiedDuTalus(cote), montre(Element::Talus)),
             ]
@@ -351,5 +360,26 @@ mod tests {
         cas.preferences.montrer(Element::Talus, false);
         cas.recalculer();
         assert_eq!(cas.calcule.curseurs.len(), 2);
+    }
+
+    /// Sur un tablier, la plateforme est celle du pont : pas d'accotement à régler, même tout affiché.
+    #[test]
+    fn sur_un_tablier_les_curseurs_d_accotement_quittent() {
+        let cas = Cas::sur_le_tablier();
+        assert!(
+            cas.calcule
+                .curseurs
+                .iter()
+                .all(|c| !matches!(c.poignee, Poignee::Accotement(_))),
+            "aucun accotement sur un tablier"
+        );
+        // Hors tablier, le même profil offre ses accotements au réglage
+        let cas = Cas::en_remblai();
+        assert!(
+            cas.calcule
+                .curseurs
+                .iter()
+                .any(|c| matches!(c.poignee, Poignee::Accotement(_)))
+        );
     }
 }

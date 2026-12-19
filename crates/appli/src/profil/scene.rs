@@ -185,7 +185,7 @@ pub struct Sujet<'a> {
     pub hauteur_camera: f64,
     pub carrefour: Option<&'a Carrefour>,
     pub abords_de_pont: bool,
-    /// La photo est posée sur un tablier : chutes et dévers non mesurés.
+    /// La photo est posée sur un tablier : chutes de bord et dévers non mesurés.
     pub sur_un_pont: bool,
     /// Analyse fine du nuage LiDAR HD de la photo, quand elle a été lancée et a abouti.
     pub nuage: Option<&'a AnalyseFine>,
@@ -226,12 +226,20 @@ impl<'a> Sujet<'a> {
         let cotes = Cote::TOUS.map(|cote| self.profil.cotes.du(cote));
         let photo = self.photo();
         match element {
-            Element::Chute => cotes.iter().any(|c| c.chute.is_some()),
+            // La cotation du tablier est une chute : celle du tablier au fond franchi dessous.
+            Element::Chute => {
+                cotes.iter().any(|c| c.chute.is_some())
+                    || photo.is_some_and(|c| c.tablier.is_some())
+            }
             Element::Talus => cotes.iter().any(|c| c.talus.is_some()),
             Element::Devers => self.profil.devers.is_some_and(|d| d != Devers::Indetermine),
             Element::Largeur => self.profil.largeur.is_some(),
-            Element::Plateforme | Element::Bords | Element::Accotements => {
+            Element::Plateforme | Element::Bords => {
                 photo.is_some_and(|c| c.bords != ParCote::default())
+            }
+            // Sur un tablier, la plateforme est celle du pont : les accotements n'y ont pas de sens.
+            Element::Accotements => {
+                !self.sur_un_pont && photo.is_some_and(|c| c.bords != ParCote::default())
             }
             Element::Separateur => {
                 photo.is_some_and(|c| c.separateur.is_some())
@@ -309,6 +317,8 @@ const HAUTEUR_ETIQUETTE_EAU: f32 = 70.0;
 const POINTE: f32 = 8.0;
 /// Flèche de la largeur d'un accotement, sous les avertissements du haut du cadre.
 const HAUTEUR_FLECHE: f32 = 36.0;
+/// En dessous (m), le fond n'est pas distingué du tablier : pas de cotation de sa hauteur de chute.
+const CHUTE_MIN: f64 = 0.5;
 /// Deux lignes de texte au-dessus du cadre.
 const LIGNES_DU_HAUT: [f32; 2] = [13.0, 28.0];
 
@@ -423,11 +433,11 @@ pub fn composer(sujet: &Sujet, (largeur, hauteur): (f32, f32), mesurer: Mesure) 
     if boite.droite - boite.gauche < LARGEUR_MIN || boite.bas - boite.haut < HAUTEUR_MIN {
         return None;
     }
-    let camera = (sujet.origine == Origine::Camera).then_some(sujet.hauteur_camera);
+    // La caméra flotte à sa hauteur de prise de vue, dans le cadre aussi
     let mut atelier = Atelier {
         sujet,
         photo,
-        cadre: Cadre::new(boite, sujet.etendue, camera),
+        cadre: Cadre::new(boite, sujet.etendue, Some(sujet.hauteur_camera)),
         largeur,
         mesurer,
         formes: Vec::new(),
@@ -1183,29 +1193,20 @@ impl Atelier<'_> {
         }
     }
 
-    /// Point bleu : la caméra à sa hauteur, sinon l'axe de la route posé sur la plateforme.
+    /// Point bleu : la caméra, à sa hauteur de prise de vue, à l'échelle du graphique.
     fn camera(&mut self) {
         if !self.montre(Element::Camera) {
             return;
         }
         let zero = self.sujet.etendue.zero;
-        let (nom, centre) = match self.sujet.origine {
-            Origine::Camera => {
-                let centre = self.cadre.point((0.0, zero + self.sujet.hauteur_camera));
-                let pied = self.cadre.point((0.0, zero));
-                self.tracer(Forme::en_tirets(
-                    vec![pied, centre],
-                    1.2,
-                    Encre::Discret,
-                    (2.0, 3.0),
-                ));
-                ("caméra", centre)
-            }
-            Origine::Axe => {
-                let (x, y) = self.cadre.point((0.0, zero));
-                ("axe", (x, y - 8.0))
-            }
-        };
+        let centre = self.cadre.point((0.0, zero + self.sujet.hauteur_camera));
+        let pied = self.cadre.point((0.0, zero));
+        self.tracer(Forme::en_tirets(
+            vec![pied, centre],
+            1.2,
+            Encre::Discret,
+            (2.0, 3.0),
+        ));
         self.traces.ajouter(&[centre]);
         self.formes.push(Forme::Disque {
             centre,
@@ -1213,7 +1214,7 @@ impl Atelier<'_> {
             encre: Encre::Camera,
         });
         self.etiquettes.push(Etiquette {
-            lignes: vec![Ligne::legere(nom)],
+            lignes: vec![Ligne::legere("caméra")],
             ancre: centre,
             depart: (centre.0 + 9.0, centre.1),
             align: Align::Debut,
@@ -1226,11 +1227,71 @@ impl Atelier<'_> {
         });
     }
 
+    /// Hauteur du tablier au-dessus de la surface dessous (le fond franchi) : une cotation verticale, du tablier
+    /// au point le plus bas du fond sous la plateforme, flèches aux deux bouts, étiquette reliée comme les autres.
+    fn chute_du_tablier(&mut self) {
+        let Some(tablier) = self.photo.tablier else {
+            return;
+        };
+        let (gauche, droite) = self.photo.plateforme();
+        let Some((abscisse, fond)) = self
+            .photo
+            .entre(gauche, droite)
+            .into_iter()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .filter(|&(_, fond)| tablier - fond >= CHUTE_MIN)
+        else {
+            return;
+        };
+        let haut = self.cadre.point((abscisse, tablier));
+        let bas = self.cadre.point((abscisse, fond));
+        // La cotation, entre les deux pointes
+        self.tracer(Forme::plein(
+            vec![(haut.0, haut.1 + POINTE), (bas.0, bas.1 - POINTE)],
+            2.0,
+            Encre::Chute,
+        ));
+        // Pointe vers le tablier en haut, vers le fond en bas
+        self.formes.push(Forme::Triangle(
+            [
+                haut,
+                (haut.0 - 4.0, haut.1 + POINTE),
+                (haut.0 + 4.0, haut.1 + POINTE),
+            ],
+            Encre::Chute,
+        ));
+        self.formes.push(Forme::Triangle(
+            [
+                bas,
+                (bas.0 - 4.0, bas.1 - POINTE),
+                (bas.0 + 4.0, bas.1 - POINTE),
+            ],
+            Encre::Chute,
+        ));
+        let milieu = ((haut.0 + bas.0) / 2.0, (haut.1 + bas.1) / 2.0);
+        self.etiquettes.push(Etiquette {
+            lignes: vec![Ligne::forte(
+                format!("chute {} m", nombre(tablier - fond, 1)),
+                Encre::Chute,
+            )],
+            ancre: milieu,
+            depart: (milieu.0, milieu.1 - 14.0),
+            align: Align::Milieu,
+            placement: Placement::Rangee,
+            au_dessus: false,
+            hauteur: 0.0,
+            plafond: self.plafond_du_tablier(),
+            priorite: 1,
+            liaison: Encre::Chute,
+        });
+    }
+
     /// Niveau du bord prolongé jusqu'au point le plus bas, et flèche de la chute.
     fn chutes(&mut self) {
         if !self.montre(Element::Chute) {
             return;
         }
+        self.chute_du_tablier();
         for cote in Cote::TOUS {
             let Some(chute) = self.sujet.profil.cotes.du(cote).chute else {
                 continue;
@@ -1327,7 +1388,7 @@ impl Atelier<'_> {
                 .then_some("Abords d'un pont : relief peut-être faux"),
             self.sujet
                 .sur_un_pont
-                .then_some("Sur le tablier : chutes et dévers non mesurés"),
+                .then_some("Sur le tablier : chutes de bord et dévers non mesurés"),
         ];
         let mut droite = self.cadre.boite.droite - 2.0;
         for texte in textes.into_iter().flatten() {
@@ -1826,6 +1887,36 @@ mod tests {
         }
     }
 
+    /// La caméra est dessinée à sa hauteur de prise de vue, à l'échelle, même sans position vérifiée :
+    /// plus de repli « axe » posé à 8 px au-dessus de la plateforme.
+    #[test]
+    fn la_camera_est_a_sa_hauteur_meme_sans_position_verifiee() {
+        let cas = Cas::en_remblai();
+        let sujet = Sujet {
+            origine: Origine::Axe,
+            ..cas.sujet()
+        };
+        let scene = composer(&sujet, TAILLE, &largeur_approchee).expect("assez de place");
+        assert!(
+            contient(&scene, "caméra"),
+            "le point porte l'étiquette « caméra »"
+        );
+        assert!(!contient(&scene, "axe"), "plus de mention « axe »");
+        let zero = sujet.etendue.zero;
+        let attendu = scene.cadre.point((0.0, zero + sujet.hauteur_camera)).1;
+        assert!(
+            scene.formes.iter().any(|f| matches!(
+                f,
+                Forme::Disque {
+                    centre,
+                    encre: Encre::Camera,
+                    ..
+                } if (centre.1 - attendu).abs() < 0.5
+            )),
+            "le point bleu est à la hauteur de la caméra, à l'échelle"
+        );
+    }
+
     #[test]
     fn l_echelle_est_la_meme_en_distance_et_en_hauteur() {
         let cadre = composee(&Cas::en_remblai()).cadre;
@@ -1924,7 +2015,7 @@ mod tests {
         assert!(scene.textes.iter().any(|t| {
             t.ligne
                 .texte
-                .contains("Sur le tablier : chutes et dévers non mesurés")
+                .contains("Sur le tablier : chutes de bord et dévers non mesurés")
         }));
         // Sans le drapeau, pas d'avertissement.
         assert!(
@@ -1932,6 +2023,47 @@ mod tests {
                 .textes
                 .iter()
                 .any(|t| t.ligne.texte.contains("Sur le tablier"))
+        );
+    }
+
+    /// Sur un tablier, la plateforme est celle du pont : les accotements n'ont pas de sens, ni trait, ni
+    /// étiquette, ni clé de lecture.
+    #[test]
+    fn sur_un_tablier_les_accotements_quittent_le_graphique() {
+        assert!(!contient(
+            &composee_haute(&Cas::sur_le_tablier()),
+            "accotement"
+        ));
+        // Hors tablier, ils reviennent
+        assert!(contient(&composee_haute(&Cas::en_remblai()), "accotement"));
+    }
+
+    /// Sur un tablier, la hauteur de chute est cotée du tablier au fond dessous, au point le plus bas du fond
+    /// sous la plateforme : un trait vertical fléché aux deux bouts, et son étiquette.
+    #[test]
+    fn le_tablier_cote_sa_hauteur_de_chute() {
+        // La cotation : trait de 2 points d'épaisseur, sans tiret, sans côté de bord
+        let cotation = |f: &Forme| {
+            matches!(
+                f,
+                Forme::Trait {
+                    encre: Encre::Chute,
+                    tirets: None,
+                    resultat: None,
+                    epaisseur: 2.0,
+                    ..
+                }
+            )
+        };
+        let scene = composee_haute(&Cas::sur_le_tablier());
+        assert!(contient(&scene, "chute"), "la cotation du tablier");
+        assert!(scene.formes.iter().any(cotation));
+        // Hors tablier, la seule chute dessinée est celle d'un bord : pas de cotation
+        assert!(
+            !composee_haute(&Cas::en_remblai())
+                .formes
+                .iter()
+                .any(cotation)
         );
     }
 

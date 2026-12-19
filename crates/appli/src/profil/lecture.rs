@@ -49,6 +49,9 @@ pub struct Echec {
     pub raison: String,
     /// Une nouvelle lecture peut réussir.
     pub relancable: bool,
+    /// La photo est posée sur un tablier, détecté malgré l'échec : sans l'option « Autoriser le profil sur les
+    /// ponts », la lecture est refusée mais le fait reste vrai (la vue du dessus s'en sert pour le sol plat).
+    pub sur_un_pont: bool,
 }
 
 impl Echec {
@@ -56,6 +59,7 @@ impl Echec {
         Self {
             raison,
             relancable: true,
+            sur_un_pont: false,
         }
     }
 
@@ -63,19 +67,24 @@ impl Echec {
         Self {
             raison: raison.to_owned(),
             relancable: false,
+            sur_un_pont: false,
         }
     }
 }
 
 impl From<SansRoute> for Echec {
     fn from(raison: SansRoute) -> Self {
-        Self::definitif(match raison {
-            SansRoute::TropLoin => "Pas de route de la BD TOPO à moins de 15 m de la photo",
-            SansRoute::SurUnPont => {
-                "Photo sur un pont : le terrain de l'IGN est celui du fond franchi, pas celui de la route. \
-                 Pour le profil quand même, cochez « Autoriser le profil sur les ponts » dans les options"
-            }
-        })
+        let sur_un_pont = matches!(raison, SansRoute::SurUnPont);
+        Self {
+            sur_un_pont,
+            ..Self::definitif(match raison {
+                SansRoute::TropLoin => "Pas de route de la BD TOPO à moins de 15 m de la photo",
+                SansRoute::SurUnPont => {
+                    "Photo sur un pont : le terrain de l'IGN est celui du fond franchi, pas celui de la route. \
+                     Pour le profil quand même, cochez « Autoriser le profil sur les ponts » dans les options"
+                }
+            })
+        }
     }
 }
 
@@ -122,6 +131,22 @@ pub fn lire(
         sur_un_pont,
         tablier_rtk,
     })
+}
+
+/// La photo est-elle posée sur un tablier ? Un seul appel à la BD TOPO (tronçons de route autour), sans le terrain
+/// ni l'eau : la vue du dessus s'en sert pour imposer son sol plat dès son allumage, avant toute lecture du profil.
+pub fn sur_un_pont(client: &ClientWeb, photo: &Photo) -> Result<bool, String> {
+    let troncons = troncons_autour(client, photo.position, RAYON_TRONCONS)?;
+    let troncons: Vec<Troncon> = troncons
+        .into_iter()
+        .map(|t| troncon_local(t, photo.position))
+        .collect();
+    let sens = sens_de_la_photo(photo);
+    // Tabliers autorisés : la réponse porte le tablier, et l'option ne refuse jamais la photo.
+    match Route::de_la_photo_avec(&troncons, sens, true, &[]) {
+        Ok((_, sur_un_pont)) => Ok(sur_un_pont),
+        Err(SansRoute::TropLoin | SansRoute::SurUnPont) => Ok(false),
+    }
 }
 
 /// Altitude NGF du sol sous la caméra, quand la photo est posée sur un tablier et que sa position est vérifiée
@@ -222,6 +247,29 @@ mod tests {
     use services::panoramax::photo_par_id;
 
     use super::*;
+
+    /// La détection légère tranche sans le terrain ni l'eau : vraie sur les tabliers, fausse sur la D70.
+    #[test]
+    #[ignore = "réseau : Panoramax et BD TOPO"]
+    fn la_detection_legere_du_tablier_tranche_sans_le_terrain() {
+        let application = Application {
+            dossier_cache: "visura",
+            agent: "Visura/essais",
+        };
+        let (client, _) = ClientWeb::avec_cache_defaut(application);
+        for (id, pont) in [
+            ("e549b0f5-c0f6-4a0b-9839-0139ff84eb0f", true),
+            ("5017dfed-3442-4b65-96c1-0ab1b7c1b9f9", true),
+            ("7af95369-e007-4f15-b189-a908a82a78c7", false),
+        ] {
+            let photo = photo_par_id(&client, id).expect("fiche de la photo");
+            assert_eq!(
+                sur_un_pont(&client, &photo).expect("détection"),
+                pont,
+                "photo {id}"
+            );
+        }
+    }
 
     #[test]
     #[ignore = "réseau : Panoramax, BD TOPO et altimétrie de la Géoplateforme"]

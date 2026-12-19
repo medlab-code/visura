@@ -39,7 +39,7 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | Bords | trait plein « bord » (mesuré) ou tirets « bord supposé » ; « rupture de pente », « travers voisins » ou « largeur type » | P2 |
 | Chute | repère horizontal, flèche orange, « chute 2,4 m » ou « chute ≥ 2,4 m » | P2 |
 | Talus | droite rouge, « dévers 45 % », « talus » puis « paroi » en deux parties, « (recalé) » | P2 |
-| Caméra ou axe | point bleu à sa hauteur avec son trait ; « axe » sinon | P2 |
+| Caméra | point bleu à sa hauteur de prise de vue, avec son trait, à l'échelle du graphique | P2 |
 | Séparateur | petite barre verticale et son nom | P2 |
 | Source | « Mesure LiDAR HD », « altitudes à ±… m » | P2 |
 | Avertissements | carrefour à 12 m au plus ; pont ou abords ; sur le tablier | P2, ponts en P5 |
@@ -49,7 +49,7 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | Clé de lecture | un échantillon et un mot par élément dessiné | P2 |
 | Légende en clair | résultats par côté et lecture de chaque élément, repliable | P2 |
 | Eau BD TOPO | cours d'eau (triangle bleu nommé), surfaces traversées (bande bleue nommée, toponyme de la surface ou du cours d'eau qui la traverse) | P4 |
-| Tablier | plateforme plate posée à l'altitude du tablier (RTK, culées ou pente), au-dessus du fond franchi dessiné dessous | P5 ; bloc de béton et garde-corps plus tard |
+| Tablier | plateforme plate posée à l'altitude du tablier (RTK, culées ou pente), au-dessus du fond franchi dessiné dessous ; hauteur de chute cotée du tablier au point le plus bas du fond sous la plateforme | P5, cotation ajoutée après P6 ; bloc de béton et garde-corps plus tard |
 | Herbe | pointillé vert clair posé sur le terrain | P6, fait |
 | Végétation | ligne verte de hauteur maximale, lissée | P6, fait |
 | Canopée | « canopée +18 m » si elle sort du cadre, un texte par côté ; dite à la légende | P6, fait |

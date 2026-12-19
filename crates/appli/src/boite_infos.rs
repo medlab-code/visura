@@ -389,6 +389,13 @@ fn onglet_dessus(
     let reponse = ui
         .add_enabled(!sur_un_pont, Checkbox::new(&mut sol_plat, "Sol plat"))
         .on_hover_text("Suppose le sol plat, à la hauteur de la caméra, sans lire le LiDAR HD");
+    let reponse = if sur_un_pont {
+        reponse.on_disabled_hover_text(
+            "La photo est détectée posée sur un tablier : le sol plat s'impose tant qu'on y reste",
+        )
+    } else {
+        reponse
+    };
     if reponse.changed() {
         dessus.sol_plat = sol_plat;
     }

@@ -153,6 +153,12 @@ pub struct Preparations {
     /// Position vérifiée des séquences, de la plus ancienne à la plus récente.
     sequences: Vec<(String, Resultat)>,
     delai_relance: Duration,
+    /// Case « Sur un pont » cochée à la main (panneau hauteur). `calage.sur_un_pont` porte l'état effectif :
+    /// cette case, ou la détection du profil en travers (`sur_un_pont_automatique`).
+    sur_un_pont_manuel: bool,
+    /// La photo affichée est posée sur un tablier, d'après le profil en travers : posée à chaque image,
+    /// elle sort toute seule en quittant le pont.
+    sur_un_pont_automatique: bool,
 }
 
 impl Default for Preparations {
@@ -162,6 +168,8 @@ impl Default for Preparations {
             photos: HashMap::new(),
             sequences: Vec::new(),
             delai_relance: ATTENTE_RELANCE,
+            sur_un_pont_manuel: false,
+            sur_un_pont_automatique: false,
         }
     }
 }
@@ -294,14 +302,40 @@ impl Preparations {
         &self.calage
     }
 
-    /// Case « Sur un pont » : le LiDAR décrit alors le sol sous l'ouvrage, jamais retenu pour l'inclinaison. L'appelant
-    /// recalcule ses mesures après un changement.
+    /// Sur un pont, la case du panneau hauteur ou la détection du profil : le LiDAR décrit alors le sol sous
+    /// l'ouvrage, jamais retenu pour l'inclinaison. L'appelant recalcule ses mesures après un changement.
     pub fn sur_un_pont(&self) -> bool {
         self.calage.sur_un_pont
     }
 
+    /// La photo affichée est posée sur un tablier, d'après la détection (profil en travers, ou vue du dessus).
+    pub fn sur_un_pont_automatique(&self) -> bool {
+        self.sur_un_pont_automatique
+    }
+
+    /// Case « Sur un pont » du panneau hauteur : même effet que la détection du profil, retenue tant qu'on ne
+    /// la décoche pas.
     pub fn definir_sur_un_pont(&mut self, sur_un_pont: bool) {
-        self.calage.sur_un_pont = sur_un_pont;
+        self.sur_un_pont_manuel = sur_un_pont;
+        self.retenir_sur_un_pont();
+    }
+
+    /// Pose la détection du tablier sous la photo affichée : `None` tant que rien ne le sait, l'état reste alors
+    /// ce qu'il est — un pont reste retenu jusqu'à ce qu'une lecture tranche, sans basculer entre deux photos du
+    /// même pont. Rend vrai si l'état effectif a changé, pour que l'appelant recalcule ses mesures.
+    pub fn poser_sur_un_pont_automatique(&mut self, sur_un_pont: Option<bool>) -> bool {
+        let Some(sur_un_pont) = sur_un_pont else {
+            return false;
+        };
+        let change = self.sur_un_pont_automatique != sur_un_pont;
+        self.sur_un_pont_automatique = sur_un_pont;
+        self.retenir_sur_un_pont();
+        change
+    }
+
+    /// La case et la détection mènent au même état : le calage ne retient jamais le LiDAR d'un ouvrage.
+    fn retenir_sur_un_pont(&mut self) {
+        self.calage.sur_un_pont = self.sur_un_pont_manuel || self.sur_un_pont_automatique;
     }
 
     /// Position vérifiée de la photo : celle de sa séquence, sinon la sienne. `None` : pas encore connue.
@@ -831,6 +865,47 @@ mod tests {
         let v = photo_visee(&nulle);
         assert_eq!(v.precision_declaree, None);
         assert!(!v.cap_precis);
+    }
+
+    /// La détection du tablier (photo affichée sur un pont) vaut la case « Sur un pont », sans la toucher ;
+    /// en quittant le pont, l'état retombe sauf si la case est cochée. Rien de connu (`None`) ne change rien.
+    #[test]
+    fn la_detection_du_profil_vaut_la_case_sur_un_pont() {
+        let mut preparations = Preparations::default();
+        assert!(!preparations.sur_un_pont());
+        assert!(!preparations.sur_un_pont_automatique());
+        assert!(
+            !preparations.poser_sur_un_pont_automatique(None),
+            "rien de connu : pas de changement"
+        );
+        assert!(
+            preparations.poser_sur_un_pont_automatique(Some(true)),
+            "première détection : changement"
+        );
+        assert!(preparations.sur_un_pont());
+        assert!(preparations.calage().sur_un_pont);
+        assert!(
+            !preparations.poser_sur_un_pont_automatique(Some(true)),
+            "détection inchangée : pas de recalcul à demander"
+        );
+        // Détection en cours pour la photo suivante : le pont reste retenu, sans basculer
+        assert!(!preparations.poser_sur_un_pont_automatique(None));
+        assert!(preparations.sur_un_pont());
+        // En quittant le pont, la détection s'efface toute seule
+        assert!(preparations.poser_sur_un_pont_automatique(Some(false)));
+        assert!(!preparations.sur_un_pont());
+        // La case cochée à la main tient même sans détection, et l'état suit les deux à la fois
+        preparations.definir_sur_un_pont(true);
+        assert!(preparations.sur_un_pont());
+        assert!(!preparations.sur_un_pont_automatique());
+        preparations.poser_sur_un_pont_automatique(Some(true));
+        preparations.definir_sur_un_pont(false);
+        assert!(
+            preparations.sur_un_pont(),
+            "la détection tient seule, la case décochée ne l'emporte pas"
+        );
+        preparations.poser_sur_un_pont_automatique(Some(false));
+        assert!(!preparations.sur_un_pont());
     }
 
     /// Essai réel : photo à 360° imajbox de Côte-d'Or (position RTK, séquence imajbox). Lecture par lecture avec leur

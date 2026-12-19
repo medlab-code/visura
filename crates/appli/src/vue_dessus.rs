@@ -44,6 +44,10 @@ use crate::voisines_dessus::{Affichee, CleVoisine, VoisinesDessus};
 
 /// Grilles de terrain gardées, une par photo (comme le site : les 8 dernières photos).
 const GRILLES_GARDEES: usize = 8;
+/// Détections du tablier gardées, une par photo (comme les grilles : les 8 dernières photos).
+const PONTS_GARDES: usize = 8;
+/// Détection du tablier échouée sur le réseau : nouvel essai après ce délai.
+const ATTENTE_PONT: Duration = Duration::from_secs(10);
 /// Position de la caméra de la photo affichée : l'origine du repère local de la vue.
 const ORIGINE: PointLocal = PointLocal {
     est: 0.0,
@@ -333,6 +337,13 @@ pub struct VueDuDessus {
     lecture: Option<Lecture>,
     /// Photo dont la lecture a échoué, et pourquoi : pas de nouvel essai avant d'éteindre la vue ou de changer de photo.
     echec: Option<(String, String)>,
+    /// Détections du tablier faites (les plus récentes à la fin) : la BD TOPO a dit si la photo est posée sur un
+    /// pont, pour imposer le sol plat dès l'allumage de la vue, sans attendre le profil.
+    ponts: Vec<(String, bool)>,
+    /// Détection du tablier en cours : photo et tâche.
+    lecture_pont: Option<(String, Tache<Result<bool, String>>)>,
+    /// Détection échouée (réseau) : photo et instant, nouvel essai après [`ATTENTE_PONT`].
+    echec_pont: Option<(String, Instant)>,
     terrain: Option<TerrainCalcule>,
     versions_terrain: u64,
     scene: Option<Scene>,
@@ -363,6 +374,8 @@ impl VueDuDessus {
             self.echec = None;
             self.raccords.abandonner();
         }
+        self.lecture_pont = None;
+        self.echec_pont = None;
     }
 
     /// Un outil de mesure demande (ou ne demande plus) le calage de la photo affichée : à poser à chaque image, avant
@@ -421,6 +434,9 @@ impl VueDuDessus {
     ///
     /// `chargees` : les photos voisines déjà préparées (fiche et SD). Les tuiles HD que reçoivent les voisines viennent de
     /// `photo`, qui reçoit en échange les demandes de tuiles des voisines (vides si la vue ou la case est éteinte).
+    /// `pont_connu` : la photo est-elle posée sur un pont d'après le profil ? `None` tant que rien de lu : la vue
+    /// lance alors sa propre détection, pour imposer le sol plat dès l'allumage.
+    #[allow(clippy::too_many_arguments)]
     pub fn avancer(
         &mut self,
         contexte: &Context,
@@ -429,6 +445,7 @@ impl VueDuDessus {
         preparations: &mut Preparations,
         chargees: &mut Voisines,
         limite_texture: u32,
+        pont_connu: Option<bool>,
     ) {
         self.scene = None;
         let Some(photo) = photo else {
@@ -443,6 +460,10 @@ impl VueDuDessus {
             self.mettre_au_repos(photo);
             return;
         };
+        if self.allumee {
+            self.relever_le_pont();
+            self.detecter_le_pont(contexte, client, &photo.fiche, pont_connu);
+        }
         if !self.doit_avancer(contexte, &photo.fiche.id) {
             self.mettre_au_repos(photo);
             return;
@@ -501,6 +522,76 @@ impl VueDuDessus {
         let (client, centre) = (Arc::clone(client), fiche.position);
         let tache = Tache::lancer(contexte, move || lire_terrain_dessus(&client, centre));
         self.lecture = Some((fiche.id.clone(), tache));
+    }
+
+    /// La photo `id` est-elle posée sur un pont, d'après la détection déjà faite ? `None` tant que rien de tranché.
+    pub fn pont_de_la_photo(&self, id: &str) -> Option<bool> {
+        self.ponts
+            .iter()
+            .find(|(autre, _)| autre == id)
+            .map(|&(_, pont)| pont)
+    }
+
+    /// Garde la détection du tablier arrivée : les 8 dernières photos sont conservées.
+    fn relever_le_pont(&mut self) {
+        let Some((id, tache)) = &mut self.lecture_pont else {
+            return;
+        };
+        let Some(resultat) = tache.relever() else {
+            return;
+        };
+        let id = std::mem::take(id);
+        self.lecture_pont = None;
+        match resultat {
+            Ok(pont) => {
+                if self.ponts.len() >= PONTS_GARDES {
+                    self.ponts.remove(0);
+                }
+                self.ponts.push((id, pont));
+            }
+            Err(_) => self.echec_pont = Some((id, Instant::now())),
+        }
+    }
+
+    /// Lance la détection du tablier de la photo si le profil ne la connaît pas déjà, ni la vue : un seul appel à
+    /// la BD TOPO (tronçons de route autour), sans le terrain ni l'eau. Une détection échouée sur le réseau repart
+    /// après [`ATTENTE_PONT`].
+    fn detecter_le_pont(
+        &mut self,
+        contexte: &Context,
+        client: &Arc<ClientWeb>,
+        fiche: &Photo,
+        pont_connu: Option<bool>,
+    ) {
+        if pont_connu.is_some() || self.pont_de_la_photo(&fiche.id).is_some() {
+            return;
+        }
+        if self
+            .lecture_pont
+            .as_ref()
+            .is_some_and(|(de, _)| *de == fiche.id)
+        {
+            return;
+        }
+        if let Some((de, le)) = &self.echec_pont
+            && de == &fiche.id
+            && le.elapsed() < ATTENTE_PONT
+        {
+            return;
+        }
+        if self
+            .echec_pont
+            .as_ref()
+            .is_some_and(|(_, le)| le.elapsed() >= ATTENTE_PONT)
+        {
+            self.echec_pont = None;
+        }
+        // Une détection en cours pour une autre photo est abandonnée : son résultat serait ignoré.
+        let (client, photo) = (Arc::clone(client), fiche.clone());
+        let tache = Tache::lancer(contexte, move || {
+            crate::profil::sur_un_pont(&client, &photo)
+        });
+        self.lecture_pont = Some((fiche.id.clone(), tache));
     }
 
     /// Terrain lissé de la photo, recalculé seulement si la photo ou son cap ont changé.

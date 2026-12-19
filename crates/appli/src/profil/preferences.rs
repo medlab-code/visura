@@ -69,7 +69,7 @@ impl Element {
             Self::Bords => "Bords de chaussée",
             Self::Accotements => "Accotements",
             Self::Separateur => "Séparateur de chaussée",
-            Self::Camera => "Caméra ou axe de la route",
+            Self::Camera => "Caméra",
             Self::Pentes => "Pentes du profil en long",
             Self::Cassure => "Cassure de pente du profil en long",
             Self::Carrefours => "Carrefours et fins de route du profil en long",

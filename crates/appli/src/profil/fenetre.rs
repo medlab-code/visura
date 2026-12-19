@@ -242,7 +242,7 @@ fn options(ui: &mut Ui, profil: &mut ProfilEnTravers, photo: Option<&PhotoDuProf
                 .checkbox(&mut ponts, "Autoriser le profil sur les ponts")
                 .on_hover_text(
                     "La route suit le tablier : le terrain du fond franchi reste dessous, \
-                     bords à la largeur type, chutes et dévers non mesurés",
+                     bords à la largeur type, chutes de bord et dévers non mesurés",
                 )
                 .changed()
             {
