@@ -50,12 +50,12 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | Légende en clair | résultats par côté et lecture de chaque élément, repliable | P2 |
 | Eau BD TOPO | cours d'eau (triangle bleu nommé), surfaces traversées (bande bleue nommée, toponyme de la surface ou du cours d'eau qui la traverse) | P4 |
 | Tablier | plateforme plate posée à l'altitude du tablier (RTK, culées ou pente), au-dessus du fond franchi dessiné dessous | P5 ; bloc de béton et garde-corps plus tard |
-| Herbe | hachures vertes sur le terrain | P7 |
-| Végétation | ligne verte de hauteur maximale | P7 |
-| Canopée | « canopée +18 m » si elle sort du cadre | P7 |
-| Lignes blanches | petits carrés blancs | P7 |
-| Surface de l'eau | ligne bleue lue dans le nuage | P7 |
-| Séparateur du nuage | remplace celui du relief | P7 |
+| Herbe | hachures vertes sur le terrain | P6 |
+| Végétation | ligne verte de hauteur maximale | P6 |
+| Canopée | « canopée +18 m » si elle sort du cadre | P6 |
+| Lignes blanches | petits carrés blancs | P6 |
+| Surface de l'eau | ligne bleue lue dans le nuage | P6 |
+| Séparateur du nuage | remplace celui du relief | P6 |
 
 ### 2.2 Profil en long
 
@@ -90,9 +90,9 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | « Autoriser le profil sur les ponts », décochée par défaut | P5 |
 | Agrandir le graphique, replier la légende | P2 |
 | Vue du dessus allumée et bords gardés à l'ouverture | P3 |
-| PNG (graphiques, titre, légende) | P6 |
-| PDF A4 paysage vectoriel, 2e page en option, QR code et adresse de la photo | P6 |
-| « Analyse fine » avec avancement | P7 |
+| « Analyse fine » avec avancement | P6 |
+| PNG (graphiques, titre, légende) | P7 |
+| PDF A4 paysage vectoriel, 2e page en option, QR code et adresse de la photo | P7 |
 
 ## 3. Regard critique sur le calcul
 
@@ -207,8 +207,8 @@ au site, pas l'exactitude.
 | P3, fait | Curseurs des bords et accotements, poignées du talus, annuler | régler les bords sur la vue du dessus |
 | P4, fait | Profil en long, pente, cassure, carrefours ; eau sur le travers et sur le long | une route en pente, un carrefour, un cours d'eau sous un pont |
 | P5, fait | Ponts, creux comblés et tunnels du profil en long ; photo sur un tablier (option, avertissement, bords et mesures) | un pont réel, court et long |
-| P6 | Export PNG puis PDF | enregistrer un profil |
-| P7 | Analyse fine du nuage LiDAR HD | herbe, lignes blanches, végétation |
+| P6 | Analyse fine du nuage LiDAR HD | herbe, lignes blanches, végétation |
+| P7 | Export PNG puis PDF | enregistrer un profil |
 
 **Résultat de P1** (`cargo test -p coeur --test profil -- --nocapture`) : 60 scènes tirées au sort et les 6 photos du § 5,
 chacune depuis la caméra et depuis l'axe, avec leurs tronçons et leur terrain réels. Bords et séparateurs identiques au
@@ -253,10 +253,10 @@ abords sont signalés.
 - au travers, les étiquettes posées sur le fond franchi (l'eau traversée, le cours d'eau) ne montent pas au-dessus du
   tablier : elles s'écartent sur les côtés où le terrain laisse la place ;
 
-La hauteur de chute des ponts (fiche du pont, `py/web_ponts.py`) vient après P7, avec sa propre étude.
+La hauteur de chute des ponts (fiche du pont, `py/web_ponts.py`) vient après P6, avec sa propre étude.
 
-À vérifier avant d'ajouter une dépendance, sous Linux et Windows : PDF vectoriel avec police intégrée et QR code (P6),
-lecture COPC et LAZ en Rust pur (P7).
+À vérifier avant d'ajouter une dépendance, sous Linux et Windows : lecture COPC et LAZ en Rust pur (P6),
+PDF vectoriel avec police intégrée et QR code (P7).
 
 ## 7. Choix de l'auteur (19/12/2026)
 
