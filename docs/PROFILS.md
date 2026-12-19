@@ -48,7 +48,7 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | Survol | trait vertical, point sur le terrain, distance, position par rapport au bord, hauteur ; chute ou talus mis en évidence | P2 |
 | Clé de lecture | un échantillon et un mot par élément dessiné | P2 |
 | Légende en clair | résultats par côté et lecture de chaque élément, repliable | P2 |
-| Eau BD TOPO | cours d'eau (triangle bleu nommé), plans d'eau (bande bleue) | P4 |
+| Eau BD TOPO | cours d'eau (triangle bleu nommé), surfaces traversées (bande bleue nommée, toponyme de la surface ou du cours d'eau qui la traverse) | P4 |
 | Tablier | plateforme plate à l'altitude RTK, bloc de béton, garde-corps, vide plus clair | P5 |
 | Herbe | hachures vertes sur le terrain | P7 |
 | Végétation | ligne verte de hauteur maximale | P7 |
@@ -68,6 +68,7 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | Cassure nette | une pente par partie, petit trait à la limite, « puis » dans le titre | P4 |
 | Point 0 | pointillé vertical jusqu'à la hauteur de la caméra | P4 |
 | Carrefours, fin de route | nom au-dessus du cadre, pointillé jusqu'au terrain | P4 |
+| Cours d'eau franchis | triangle bleu et nom au-dessus du cadre, pointillé bleu jusqu'au terrain | P4 |
 | Creux comblé | tirets et nom | P5 |
 | Pont | nom, tablier en trait plein, source du tablier en légende | P5 |
 | Fond sous le pont | remplissage clair, « terrain naturel » ou « surface de l'eau » | P5 |
@@ -163,6 +164,7 @@ coeur/src/profil/travers.rs      points à lire, terrain lu, altitude interpolé
 coeur/src/profil/bord.rs         bord, bombement, marches, séparateur, médiane des voisins
 coeur/src/profil/chute.rs        chute, talus, rupture en deux pentes, talus recalé
 coeur/src/profil/plateforme.rs   dévers de la plateforme
+coeur/src/profil/eau.rs          eau du travers (cours, traversées) et franchissements du long (P4)
 coeur/src/profil/long.rs         profil en long, pente, cassure (P4) ; ouvrages.rs (P5)
 appli/src/profil/lecture.rs      route, position et terrain d'une photo, lus en tâche de fond
 appli/src/profil/etat.rs         photos lues, profil calculé, réglages, bords recalés (P3)
@@ -203,7 +205,7 @@ au site, pas l'exactitude.
 | P1, fait | Lecture et calcul du travers, cas de référence | rien à l'écran ; comparaison avec le site ci-dessous |
 | P2, fait | Graphique en travers, fenêtre, options, tracé sur la carte, survol | ouvrir un profil, changer distance et coupes |
 | P3, fait | Curseurs des bords et accotements, poignées du talus, annuler | régler les bords sur la vue du dessus |
-| P4 | Profil en long, pente, cassure, carrefours ; eau sur le travers | une route en pente, un carrefour |
+| P4, fait | Profil en long, pente, cassure, carrefours ; eau sur le travers et sur le long | une route en pente, un carrefour, un cours d'eau sous un pont |
 | P5 | Ponts, creux, tunnels, photo sur un tablier | un pont relevé en RTK |
 | P6 | Export PNG puis PDF | enregistrer un profil |
 | P7 | Analyse fine du nuage LiDAR HD | herbe, lignes blanches, végétation |
