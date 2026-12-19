@@ -229,8 +229,10 @@ Shader, raccords, masquage du véhicule, longueurs, surfaces et largeur.
 
 Hauteurs de chute, dévers, bords de route et nuage LiDAR HD (COPC). Étude, choix de l'auteur et lots : `docs/PROFILS.md`.
 Fait (19/12/2026) : P1, calcul du profil en travers ; P2, graphique, fenêtre flottante et tracé sur la carte ; P3, curseurs
-des bords et des accotements, poignées du talus, annulation, vue du dessus et zoom de la carte à l'ouverture. Ensuite : P4,
-profil en long ; P5, ponts ; P6, export ; P7, analyse fine du nuage.
+des bords et des accotements, poignées du talus, annulation, vue du dessus et zoom de la carte à l'ouverture ; P4, profil
+en long, pente, cassure, carrefours, eau sur le travers et sur le long ; P5, ponts, creux comblés et tunnels du profil en
+long, photo sur un tablier (option, avertissement, bords et mesures), nom du pont de la BD TOPO. Ensuite : P6, export ;
+P7, analyse fine du nuage.
 
 ### 6. Relevé et fiches — à faire
 
