@@ -50,6 +50,7 @@ mod reglage_image;
 mod rendu_dessus;
 mod rendu_photo;
 mod selecteur_fond;
+mod services_reseau;
 mod table_couches;
 mod teinte;
 mod telechargement;
@@ -102,6 +103,7 @@ use reglage_image::{CLE_CONTRASTE, CLE_LUMINOSITE, ReglageImage};
 use rendu_dessus::RenduDessus;
 use rendu_photo::RenduPhoto;
 use rfd::FileDialog;
+use services_reseau::VerificationServices;
 use telechargement::Telechargeur;
 use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
 use vignettes::Vignettes;
@@ -242,6 +244,7 @@ struct Visura {
     /// Écran d'accueil affiché tant que l'utilisateur n'a pas cliqué sur « J'ai compris ».
     accueil_ouvert: bool,
     a_propos: bool,
+    services: VerificationServices,
     vidage_cache: Option<Tache<Result<(), String>>>,
     /// Export de la vue du dessus en GeoTIFF.
     export_dessus: ExportDessus,
@@ -281,6 +284,8 @@ impl Visura {
         {
             vue_dessus.reglages = Reglages::lire(&texte);
         }
+        let mut services = VerificationServices::new();
+        services.lancer(contexte, &client);
         Self {
             carte: Carte::new(contexte, Arc::clone(&client)),
             fond: Fond::default(),
@@ -375,6 +380,7 @@ impl Visura {
             message: None,
             accueil_ouvert: true,
             a_propos: false,
+            services,
             vidage_cache: None,
             export_dessus: ExportDessus::default(),
             message_cache: None,
@@ -1298,6 +1304,7 @@ impl Visura {
             ),
             &mut self.favoris,
             etat_favoris,
+            (&self.services, self.vidage_cache.is_some()),
         )
     }
 
@@ -1446,6 +1453,7 @@ impl eframe::App for Visura {
         self.relever_le_fichier_des_favoris();
         self.relever_alentours();
         self.relever_paquet();
+        self.services.relever();
         self.relever_vidage_cache(&contexte);
         self.export_dessus.relever();
         // Le profil et la vue du dessus savent si la photo est posée sur un pont : le sol plat s'y impose et le
@@ -1546,6 +1554,12 @@ impl eframe::App for Visura {
         }
         if reponse_boite.importer_favoris {
             self.importer_des_favoris(&contexte, cadre);
+        }
+        if reponse_boite.verifier_services {
+            self.services.lancer(&contexte, &self.client);
+        }
+        if reponse_boite.vider_cache {
+            self.lancer_vidage_cache(&contexte);
         }
         if self.export_dessus.prendre_la_demande() {
             self.lancer_l_export_du_dessus(&contexte, cadre);

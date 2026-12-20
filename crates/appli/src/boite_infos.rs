@@ -1,15 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Boîte d'informations sous la carte : quatre onglets (« Informations », « Mesures », « Photo », « Vue du dessus »), repliable. Elle suit
-//! la mesure de hauteur : l'onglet change tout seul quand la mesure démarre ou s'arrête.
+//! Boîte d'informations sous la carte : six onglets (« Informations », « Mesures », « Photo », « Favoris »,
+//! « Vue du dessus », « Services »), repliable. Elle suit la mesure de hauteur : l'onglet change tout seul quand
+//! la mesure démarre ou s'arrête.
 
 use coeur::dessus::pose::{REGLETTE_MAX, REGLETTE_MIN, REGLETTE_PAS};
+use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     Align, Button, Checkbox, DragAndDrop, Event, Grid, Id, Label, Layout, Rect, RichText,
-    ScrollArea, Slider, TextEdit, Ui, Vec2,
+    ScrollArea, Sense, Slider, TextEdit, TextFormat, TextStyle, Ui, Vec2, vec2,
 };
-use interface::theme::{nombre, nombre_signe};
+use interface::theme::{self, nombre, nombre_signe};
 use services::panoramax::Photo;
 
 use crate::export_dessus::ExportDessus;
@@ -20,6 +22,7 @@ use crate::panneau_largeur;
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
 use crate::reglage_dessus::{crans_de_molette, regler_par_crans};
+use crate::services_reseau::{EtatService, VerificationServices};
 use crate::vue_dessus::{TEXTURE_HAUTE_RESOLUTION, VueDuDessus};
 
 /// Onglet de la boîte.
@@ -30,15 +33,17 @@ pub enum Onglet {
     Photo,
     Favoris,
     Dessus,
+    Services,
 }
 
 impl Onglet {
-    const TOUS: [Onglet; 5] = [
+    const TOUS: [Onglet; 6] = [
         Onglet::Informations,
         Onglet::Mesures,
         Onglet::Photo,
         Onglet::Favoris,
         Onglet::Dessus,
+        Onglet::Services,
     ];
 
     /// Chaîne courte du stockage de l'application.
@@ -49,6 +54,7 @@ impl Onglet {
             Onglet::Photo => "photo",
             Onglet::Favoris => "favoris",
             Onglet::Dessus => "dessus",
+            Onglet::Services => "services",
         }
     }
 
@@ -59,6 +65,7 @@ impl Onglet {
             "photo" => Onglet::Photo,
             "favoris" => Onglet::Favoris,
             "dessus" => Onglet::Dessus,
+            "services" => Onglet::Services,
             _ => Onglet::Informations,
         }
     }
@@ -73,6 +80,7 @@ impl Onglet {
             Onglet::Favoris if nombre_de_favoris > 0 => format!("Favoris {nombre_de_favoris}"),
             Onglet::Favoris => "Favoris".to_owned(),
             Onglet::Dessus => "Vue du dessus".to_owned(),
+            Onglet::Services => "Services".to_owned(),
         }
     }
 }
@@ -88,6 +96,10 @@ pub struct ReponseBoite {
     pub exporter_favoris: bool,
     /// La lecture des favoris d'un fichier est demandée.
     pub importer_favoris: bool,
+    /// Une nouvelle vérification des services web est demandée.
+    pub verifier_services: bool,
+    /// Le vidage du cache disque est demandé.
+    pub vider_cache: bool,
 }
 
 /// Photo à ouvrir depuis la boîte : son identifiant et, pour un favori, le cap de vision demandé (degrés).
@@ -164,7 +176,8 @@ impl Boite {
 
     /// Barre d'onglets puis contenu de l'onglet (rien si la boîte est repliée). `favoris` : la liste, que l'onglet
     /// « Favoris » modifie (renommage, suppression, réorganisation). `(ajout_en_cours, fichier_en_cours)` : l'état
-    /// des opérations de favoris lancées par l'application.
+    /// des opérations de favoris lancées par l'application. `(services, vidage_cache_en_cours)` : état de la
+    /// vérification réseau et du vidage du cache disque.
     #[allow(clippy::too_many_arguments)]
     pub fn afficher(
         &mut self,
@@ -176,8 +189,14 @@ impl Boite {
         (dessus, limite_texture, export): (&mut VueDuDessus, u32, &mut ExportDessus),
         favoris: &mut Favoris,
         (ajout_en_cours, fichier_en_cours): (bool, bool),
+        (services, vidage_cache_en_cours): (&VerificationServices, bool),
     ) -> ReponseBoite {
-        self.barre(ui, mesures.nombre_total(), favoris.nombre());
+        self.barre(
+            ui,
+            mesures.nombre_total(),
+            favoris.nombre(),
+            services.a_un_echec(),
+        );
         if self.repliee || self.onglet != Onglet::Favoris {
             self.renommage = None;
         }
@@ -206,22 +225,22 @@ impl Boite {
                     onglet_dessus(ui, (dessus, export), preparations, photo, limite_texture);
                     ReponseBoite::default()
                 }
+                Onglet::Services => onglet_services(ui, services, vidage_cache_en_cours),
             })
             .inner
     }
 
-    /// Onglets à gauche, bouton replier/déplier à droite ; un clic sur un onglet déplie la boîte.
-    fn barre(&mut self, ui: &mut Ui, nombre_de_mesures: usize, nombre_de_favoris: usize) {
-        ui.horizontal(|ui| {
-            for onglet in Onglet::TOUS {
-                let titre = onglet.titre(nombre_de_mesures, nombre_de_favoris);
-                let choisi = !self.repliee && self.onglet == onglet;
-                if ui.add(Button::selectable(choisi, titre)).clicked() {
-                    self.onglet = onglet;
-                    self.repliee = false;
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    /// Onglets à gauche (en retour à la ligne si la colonne est étroite), bouton replier/déplier à droite ; un clic
+    /// sur un onglet déplie la boîte.
+    fn barre(
+        &mut self,
+        ui: &mut Ui,
+        nombre_de_mesures: usize,
+        nombre_de_favoris: usize,
+        alerte_services: bool,
+    ) {
+        ui.horizontal_top(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
                 let (fleche, infobulle) = if self.repliee {
                     ("⏶", "Déplier la boîte")
                 } else {
@@ -230,9 +249,42 @@ impl Boite {
                 if ui.small_button(fleche).on_hover_text(infobulle).clicked() {
                     self.repliee = !self.repliee;
                 }
+                ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for onglet in Onglet::TOUS {
+                            let choisi = !self.repliee && self.onglet == onglet;
+                            let reponse = if onglet == Onglet::Services && alerte_services {
+                                let texte = texte_services_alerte(ui);
+                                ui.add(Button::selectable(choisi, texte))
+                                    .on_hover_text("Un service ne répond pas")
+                            } else {
+                                let titre = onglet.titre(nombre_de_mesures, nombre_de_favoris);
+                                ui.add(Button::selectable(choisi, titre))
+                            };
+                            if reponse.clicked() {
+                                self.onglet = onglet;
+                                self.repliee = false;
+                            }
+                        }
+                    });
+                });
             });
         });
     }
+}
+
+/// Libellé de l'onglet « Services » suivi d'un point rouge quand un service ne répond pas.
+fn texte_services_alerte(ui: &Ui) -> LayoutJob {
+    let fonte = TextStyle::Button.resolve(ui.style());
+    let couleur_texte = ui.visuals().text_color();
+    let mut job = LayoutJob::default();
+    job.append(
+        "Services ",
+        0.0,
+        TextFormat::simple(fonte.clone(), couleur_texte),
+    );
+    job.append("●", 0.0, TextFormat::simple(fonte, theme::COULEUR_DANGER));
+    job
 }
 
 /// Texte grisé qui renvoie à l'action utile.
@@ -929,6 +981,69 @@ fn texte_dimensions(largeur: u32, hauteur: u32) -> String {
     format!("{largeur} × {hauteur} px")
 }
 
+/// État d'accès aux services web et vidage du cache disque.
+fn onglet_services(
+    ui: &mut Ui,
+    services: &VerificationServices,
+    vidage_cache_en_cours: bool,
+) -> ReponseBoite {
+    let mut reponse = ReponseBoite::default();
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new("Accès aux services").strong());
+            ui.label(RichText::new(services.resume()).weak());
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add_enabled(!services.en_cours(), Button::new("Vérifier à nouveau"))
+                .clicked()
+            {
+                reponse.verifier_services = true;
+            }
+        });
+    });
+    texte_grise(ui, "Vérifiés depuis ce poste, proxy et pare-feu compris.");
+    ui.add_space(4.0);
+
+    for (nom, etat) in services.lignes() {
+        ui.horizontal(|ui| {
+            let (rect_voyant, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
+            let couleur_voyant = match etat {
+                EtatService::Accessible => theme::COULEUR_CONFORT,
+                EtatService::Echec(_) => theme::COULEUR_DANGER,
+                EtatService::EnAttente | EtatService::NouvelEssai(_) => theme::COULEUR_VIGILANCE,
+            };
+            ui.painter()
+                .circle_filled(rect_voyant.center(), 4.0, couleur_voyant);
+            ui.label(nom);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let libelle = RichText::new(etat.libelle());
+                let texte = if matches!(etat, EtatService::Echec(_)) {
+                    libelle.color(theme::COULEUR_DANGER)
+                } else {
+                    libelle.weak()
+                };
+                ui.label(texte);
+            });
+        });
+    }
+
+    ui.separator();
+    ui.label(RichText::new("Cache des données et tuiles").strong());
+    texte_grise(
+        ui,
+        "Tuiles, routes, PR, ponts, communes et altitudes déjà demandés : plus rapides, \
+         et disponibles même si un service ne répond pas.",
+    );
+    if ui
+        .add_enabled(!vidage_cache_en_cours, Button::new("Vider le cache"))
+        .clicked()
+    {
+        reponse.vider_cache = true;
+    }
+    reponse
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -982,6 +1097,8 @@ mod tests {
         // Chaîne enregistrée par l'application pour cet onglet
         assert_eq!(Onglet::Dessus.en_chaine(), "dessus");
         assert_eq!(Onglet::depuis_chaine("dessus"), Onglet::Dessus);
+        assert_eq!(Onglet::Services.en_chaine(), "services");
+        assert_eq!(Onglet::depuis_chaine("services"), Onglet::Services);
     }
 
     #[test]
@@ -1338,5 +1455,97 @@ mod tests {
             favoris.liste()[1].id,
             "00000000-0000-0000-0000-000000000001"
         );
+    }
+
+    fn image_services(
+        contexte: &Context,
+        services: &VerificationServices,
+        vidage_cache_en_cours: bool,
+        evenements: Vec<Event>,
+    ) -> (ReponseBoite, Vec<eframe::egui::epaint::ClippedShape>) {
+        let mut reponse = ReponseBoite::default();
+        let entree = RawInput {
+            events: evenements,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320.0, 500.0))),
+            ..RawInput::default()
+        };
+        let mut sortie = contexte.run_ui(entree, |ui| {
+            CentralPanel::default().show(ui, |ui| {
+                reponse = onglet_services(ui, services, vidage_cache_en_cours);
+            });
+        });
+        sortie.textures_delta.clear();
+        (reponse, sortie.shapes)
+    }
+
+    #[test]
+    fn onglet_services_demande_verification_et_vidage_cache() {
+        let contexte = Context::default();
+        let services_en_cours = VerificationServices::new();
+        let (_, shapes) = image_services(&contexte, &services_en_cours, true, Vec::new());
+        let btn_verif = centre_du_texte(&shapes, "Vérifier à nouveau");
+        let btn_cache = centre_du_texte(&shapes, "Vider le cache");
+
+        // Boutons désactivés tant que la vérification ou le vidage est en cours.
+        image_services(
+            &contexte,
+            &services_en_cours,
+            true,
+            vec![Event::PointerMoved(btn_verif), clic(btn_verif, true)],
+        );
+        let (rep_desactive, _) = image_services(
+            &contexte,
+            &services_en_cours,
+            true,
+            vec![clic(btn_verif, false)],
+        );
+        assert!(!rep_desactive.verifier_services);
+        image_services(
+            &contexte,
+            &services_en_cours,
+            true,
+            vec![Event::PointerMoved(btn_cache), clic(btn_cache, true)],
+        );
+        let (rep_desactive_cache, _) = image_services(
+            &contexte,
+            &services_en_cours,
+            true,
+            vec![clic(btn_cache, false)],
+        );
+        assert!(!rep_desactive_cache.vider_cache);
+
+        // Une fois la vérification terminée et le cache libre, les deux actions se déclenchent.
+        let services_prets = VerificationServices::avec_etats_pour_essai();
+        let (_, shapes) = image_services(&contexte, &services_prets, false, Vec::new());
+        let btn_verif = centre_du_texte(&shapes, "Vérifier à nouveau");
+        let btn_cache = centre_du_texte(&shapes, "Vider le cache");
+
+        image_services(
+            &contexte,
+            &services_prets,
+            false,
+            vec![Event::PointerMoved(btn_verif), clic(btn_verif, true)],
+        );
+        let (rep_verif, _) = image_services(
+            &contexte,
+            &services_prets,
+            false,
+            vec![clic(btn_verif, false)],
+        );
+        assert!(rep_verif.verifier_services);
+
+        image_services(
+            &contexte,
+            &services_prets,
+            false,
+            vec![Event::PointerMoved(btn_cache), clic(btn_cache, true)],
+        );
+        let (rep_cache, _) = image_services(
+            &contexte,
+            &services_prets,
+            false,
+            vec![clic(btn_cache, false)],
+        );
+        assert!(rep_cache.vider_cache);
     }
 }

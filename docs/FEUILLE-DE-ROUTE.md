@@ -104,9 +104,7 @@ Dans l'ordre conseillé ; l'auteur n'a pas encore choisi :
 2. **Finitions de la vue du dessus** (faites et validées par l'auteur le 20/12/2026) : déformation légère (D4c),
    teintes multi-échelles (`0,5 / 1,5 / 3,5 m`), et masque élargi (`MARGE_MONTAGE` 2,5°, `PLANCHER_LATERAL` −39,5°,
    filtrage des sous-échantillons sur sol très déformé).
-3. **Ménage des caches du poste de l'auteur** : environ 53 Go dans `~/.cache/web-measures/ajustement-fenetre` et 1,6 Go
-   dans `~/.cache/trajecta-rendus`. Rien ne presse (225 Go libres). Regarder leur contenu avec l'auteur avant toute
-   suppression.
+3. **Ménage des caches du poste de l'auteur** : fait le 20/12/2026 (`~/.cache/web-measures/ajustement-fenetre`, 53 Go, et `~/.cache/trajecta-rendus`, 1,6 Go, supprimés).
 
 ### 0. Socle — fait (17/12/2026)
 
