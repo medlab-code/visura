@@ -51,8 +51,20 @@ const RAYON_CLIC_MAX_M: f64 = 150.0;
 /// Rayon du cône de vue sur la carte, en points d'écran.
 const RAYON_CONE: f32 = 46.0;
 const SEGMENTS_CONE: usize = 16;
-/// Distance au bord de la carte en deçà de laquelle une photo est recentrée.
-const MARGE_RECENTRAGE: f32 = 40.0;
+/// Constante de temps du glissement doux de la carte au zoom courant (<= 17), en secondes.
+const CONSTANTE_SUIVI_BASE_S: f64 = 0.18;
+/// Constante de temps aux zooms très avancés (>= 21), en secondes, pour adoucir les grands déplacements en points.
+const CONSTANTE_SUIVI_ZOOM_FORT_S: f64 = 0.32;
+const ZOOM_SUIVI_BASE: f64 = 17.0;
+const ZOOM_SUIVI_FORT: f64 = 21.0;
+/// Pas de temps maximal pris en compte sur une image du glissement (évite un saut après une pause).
+const DT_MAX_SUIVI_S: f64 = 0.05;
+/// Écart à l'écran (points) en deçà duquel le glissement se pose sur la cible.
+const SEUIL_ARRIVEE_SUIVI_PX: f32 = 0.5;
+/// Vitesse à l'écran (points/s) en deçà de laquelle le glissement arrivé sur la cible s'arrête.
+const SEUIL_VITESSE_SUIVI_PX: f64 = 2.0;
+/// Distance au sol minimale (mètres) pour qu'un déplacement hors écran recentre directement sans glisser.
+const SEUIL_SAUT_M: f64 = 200.0;
 const PAS_DECIMATION_PX: f32 = 1.5;
 const MARGE_INCRUSTATION: f32 = 8.0;
 const MARGE_TEXTE_INCRUSTATION: f32 = 3.0;
@@ -150,6 +162,21 @@ fn dessiner_supplement(peintre: &Painter, projector: &Projector, dessin: &Dessin
     }
 }
 
+/// État du glissement doux de la carte : cible visée et vitesse courante (degrés/s) conservée d'une photo à l'autre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SuiviCarte {
+    cible: LonLat,
+    vitesse: (f64, f64),
+}
+
+/// Écart entre le centre courant et la cible, à l'écran et au sol.
+#[derive(Clone, Copy)]
+struct EcartSuivi {
+    px: f32,
+    metres: f64,
+    seuil_saut_px: f32,
+}
+
 pub struct Carte {
     plan_ign: StyledSources,
     orthophotos: StyledSources,
@@ -170,8 +197,8 @@ pub struct Carte {
     /// Filaire, masque et contours, déjà triangulés.
     couches_fixes: CacheCouches,
     derniere_zone: Option<Rect>,
-    /// Position à ramener dans la carte si elle en sort.
-    a_garder_visible: Option<LonLat>,
+    /// État du glissement doux de la carte vers la photo affichée.
+    suivi: Option<SuiviCarte>,
     /// Réglage en cours d'un curseur du profil en travers.
     pub saisie_du_profil: Saisie,
     /// Raison pour laquelle le cache disque n'est pas utilisé, s'il y en a une.
@@ -518,7 +545,7 @@ impl Carte {
             version_contour_recherche: 0,
             couches_fixes: CacheCouches::default(),
             derniere_zone: None,
-            a_garder_visible: None,
+            suivi: None,
             saisie_du_profil: Saisie::default(),
             avertissement_cache,
         }
@@ -538,6 +565,7 @@ impl Carte {
     }
 
     pub fn centrer_sur(&mut self, position: LonLat, zoom: f64) {
+        self.suivi = None;
         self.memoire.center_at(lon_lat(position.lon, position.lat));
         let _ = self.memoire.set_zoom(zoom);
     }
@@ -551,9 +579,57 @@ impl Carte {
         self.centrer_sur(position, zoom_pour_metres(position.lat, metres, points));
     }
 
-    /// Ramène `position` dans la carte à la prochaine image si elle en sort.
-    pub fn garder_visible(&mut self, position: LonLat) {
-        self.a_garder_visible = Some(position);
+    /// Fait glisser doucement la carte pour centrer `position` au milieu (recentrage direct seulement sur un grand saut).
+    pub fn suivre(&mut self, position: LonLat) {
+        let vitesse = self.suivi.map_or((0.0, 0.0), |s| s.vitesse);
+        self.suivi = Some(SuiviCarte {
+            cible: position,
+            vitesse,
+        });
+    }
+
+    /// Fait avancer d'une image le glissement doux vers `suivi.cible`, ou se pose sur la cible si l'écart est
+    /// négligeable ou sur un grand saut hors écran au-delà de 200 m.
+    fn avancer_suivi(&mut self, ui: &Ui, depart: Position) {
+        let Some(suivi) = self.suivi else {
+            return;
+        };
+        let Some(zone) = self.derniere_zone else {
+            self.memoire
+                .center_at(lon_lat(suivi.cible.lon, suivi.cible.lat));
+            self.suivi = None;
+            return;
+        };
+        let zoom = self.memoire.zoom();
+        let projector = Projector::new(zone, &MercatorProjection, &self.memoire, depart);
+        let ecart_px = projeter(&projector, suivi.cible).distance(zone.center());
+        let ecart = EcartSuivi {
+            px: ecart_px,
+            metres: f64::from(ecart_px) * metres_par_point(suivi.cible.lat, zoom),
+            seuil_saut_px: zone.width().max(zone.height()),
+        };
+        let position_courante = self.memoire.detached().unwrap_or(depart);
+        let courant = LonLat {
+            lon: position_courante.x(),
+            lat: position_courante.y(),
+        };
+        let echelle = COTE_TUILE * 2.0_f64.powf(zoom);
+        let vx_px = suivi.vitesse.0 / 360.0 * echelle;
+        let vy_px =
+            suivi.vitesse.1 / (360.0 * suivi.cible.lat.to_radians().cos().max(1e-6)) * echelle;
+        let vitesse_px = vx_px.hypot(vy_px);
+        let dt = f64::from(ui.input(|i| i.stable_dt));
+        let (prochain, vitesse, termine) = etape_suivi(courant, suivi, ecart, vitesse_px, zoom, dt);
+        self.memoire.center_at(lon_lat(prochain.lon, prochain.lat));
+        if termine {
+            self.suivi = None;
+        } else {
+            self.suivi = Some(SuiviCarte {
+                cible: suivi.cible,
+                vitesse,
+            });
+            ui.ctx().request_repaint();
+        }
     }
 
     pub fn definir_repere_recherche(
@@ -613,6 +689,7 @@ impl Carte {
         } = surimpressions;
         self.ajuster_vue_ouverture(ui.available_size());
         let depart = lon_lat(LONGITUDE_DEPART, LATITUDE_DEPART);
+        self.avancer_suivi(ui, depart);
         let reglage = self.regler_le_profil(ui, depart, profil, &mesurage);
         // Un curseur du profil sous le pointeur : la carte ne glisse ni ne zoome
         let curseur_actif = self.saisie_du_profil.active();
@@ -653,7 +730,6 @@ impl Carte {
             .double_click_to_zoom(false)
             .double_click_to_zoom_out(false)
             .with_layer(sources, 1.0);
-        let garder = self.a_garder_visible.take();
         let (filaire, repere, contour_recherche, couches_fixes, version_contour) = (
             &self.filaire,
             self.repere_recherche,
@@ -661,7 +737,6 @@ impl Carte {
             &mut self.couches_fixes,
             self.version_contour_recherche,
         );
-        let mut recentrer = None;
         let reponse = carte.show(ui, |ui, reponse, projector, _| {
             // Découpé à la carte : la découpe du panneau couvre aussi la boîte d'informations, en dessous.
             let peintre = &ui.painter().with_clip_rect(reponse.rect);
@@ -736,14 +811,6 @@ impl Carte {
             if let Some(profil) = profil {
                 profil.dessiner_les_curseurs(peintre, projector, curseur_actif);
             }
-            if let Some(position) = garder
-                && !reponse
-                    .rect
-                    .shrink(MARGE_RECENTRAGE)
-                    .contains(projeter(projector, position))
-            {
-                recentrer = Some(position);
-            }
             let clic_rate = curseur_actif.is_some()
                 || mesurage.outil.is_none()
                     && profil
@@ -755,8 +822,8 @@ impl Carte {
                 None
             }
         });
-        if let Some(position) = recentrer {
-            self.memoire.center_at(lon_lat(position.lon, position.lat));
+        if reponse.response.dragged() {
+            self.suivi = None;
         }
         afficher_attribution(
             ui,
@@ -797,6 +864,41 @@ impl Carte {
             .filter(|&p| zone.contains(p) && !pointeur_hors_de_la_carte(ui.ctx()));
         profil.regler(ui, &projector, pointeur, &mut self.saisie_du_profil)
     }
+}
+
+/// Constante de temps du glissement doux selon le zoom : plus souple aux zooms très avancés.
+fn constante_suivi(zoom: f64) -> f64 {
+    let t = ((zoom - ZOOM_SUIVI_BASE) / (ZOOM_SUIVI_FORT - ZOOM_SUIVI_BASE)).clamp(0.0, 1.0);
+    CONSTANTE_SUIVI_BASE_S + (CONSTANTE_SUIVI_ZOOM_FORT_S - CONSTANTE_SUIVI_BASE_S) * t
+}
+
+/// Une étape du glissement doux par ressort à amortissement critique : aucun à-coup au départ, aucun dépassement,
+/// et conservation de l'élan entre deux photos. Retourne le prochain centre, la nouvelle vitesse et `true` si la
+/// cible est atteinte.
+fn etape_suivi(
+    courant: LonLat,
+    suivi: SuiviCarte,
+    ecart: EcartSuivi,
+    vitesse_px: f64,
+    zoom: f64,
+    dt: f64,
+) -> (LonLat, (f64, f64), bool) {
+    if (ecart.px <= SEUIL_ARRIVEE_SUIVI_PX && vitesse_px <= SEUIL_VITESSE_SUIVI_PX)
+        || (ecart.px > ecart.seuil_saut_px && ecart.metres > SEUIL_SAUT_M)
+    {
+        return (suivi.cible, (0.0, 0.0), true);
+    }
+    let dt = dt.clamp(0.0, DT_MAX_SUIVI_S);
+    let omega = 2.0 / constante_suivi(zoom);
+    let facteur = (-omega * dt).exp();
+    let pas = |p: f64, cible: f64, v: f64| -> (f64, f64) {
+        let d = p - cible;
+        let temp = (v + omega * d) * dt;
+        (cible + (d + temp) * facteur, (v - omega * temp) * facteur)
+    };
+    let (lon, v_lon) = pas(courant.lon, suivi.cible.lon, suivi.vitesse.0);
+    let (lat, v_lat) = pas(courant.lat, suivi.cible.lat, suivi.vitesse.1);
+    (LonLat { lon, lat }, (v_lon, v_lat), false)
 }
 
 #[cfg(test)]
@@ -886,5 +988,158 @@ mod tests {
         let (largeur, hauteur) = taille_au_zoom_0(EMPRISE_COTE_DOR);
         let echelle = 2.0_f64.powf(zoom);
         assert!(largeur * echelle <= 800.0 && hauteur * echelle <= 900.0);
+    }
+
+    #[test]
+    fn constante_de_suivi_s_adoucit_aux_zooms_avances() {
+        assert!(proches(constante_suivi(15.0), CONSTANTE_SUIVI_BASE_S, 1e-9));
+        assert!(proches(constante_suivi(17.0), CONSTANTE_SUIVI_BASE_S, 1e-9));
+        assert!(constante_suivi(19.0) > CONSTANTE_SUIVI_BASE_S);
+        assert!(constante_suivi(19.0) < CONSTANTE_SUIVI_ZOOM_FORT_S);
+        assert!(proches(
+            constante_suivi(21.0),
+            CONSTANTE_SUIVI_ZOOM_FORT_S,
+            1e-9
+        ));
+        assert!(proches(
+            constante_suivi(23.0),
+            CONSTANTE_SUIVI_ZOOM_FORT_S,
+            1e-9
+        ));
+    }
+
+    #[test]
+    fn suivi_doux_rapproche_progressivement_sans_depassement() {
+        let depart = LonLat {
+            lon: 4.8,
+            lat: 47.3,
+        };
+        let cible = LonLat {
+            lon: 4.81,
+            lat: 47.31,
+        };
+        let ecart = EcartSuivi {
+            px: 80.0,
+            metres: 20.0,
+            seuil_saut_px: 600.0,
+        };
+        let mut courant = depart;
+        let mut vitesse = (0.0, 0.0);
+        let (suivant, v, termine) = etape_suivi(
+            courant,
+            SuiviCarte { cible, vitesse },
+            ecart,
+            0.0,
+            18.0,
+            0.016,
+        );
+        assert!(!termine);
+        assert!(suivant.lon > depart.lon && suivant.lon < cible.lon);
+        assert!(suivant.lat > depart.lat && suivant.lat < cible.lat);
+        assert!(v.0 > 0.0 && v.1 > 0.0);
+
+        for _ in 0..120 {
+            (courant, vitesse, _) = etape_suivi(
+                courant,
+                SuiviCarte { cible, vitesse },
+                ecart,
+                10.0,
+                21.0,
+                0.016,
+            );
+            assert!(courant.lon <= cible.lon + 1e-12);
+            assert!(courant.lat <= cible.lat + 1e-12);
+        }
+        assert!(proches(courant.lon, cible.lon, 1e-5));
+        assert!(proches(courant.lat, cible.lat, 1e-5));
+    }
+
+    #[test]
+    fn suivi_doux_glisse_au_zoom_avance_meme_hors_ecran_si_proche_au_sol() {
+        let courant = LonLat {
+            lon: 4.8,
+            lat: 47.3,
+        };
+        let cible = LonLat {
+            lon: 4.8001,
+            lat: 47.3001,
+        };
+        let ecart_court_au_sol = EcartSuivi {
+            px: 800.0,
+            metres: 10.0,
+            seuil_saut_px: 600.0,
+        };
+        let (_, _, termine) = etape_suivi(
+            courant,
+            SuiviCarte {
+                cible,
+                vitesse: (0.0, 0.0),
+            },
+            ecart_court_au_sol,
+            0.0,
+            22.0,
+            0.016,
+        );
+        assert!(!termine);
+    }
+
+    #[test]
+    fn suivi_doux_se_pose_sur_la_cible_a_l_arrivee_ou_sur_grand_saut() {
+        let courant = LonLat {
+            lon: 4.8,
+            lat: 47.3,
+        };
+        let cible = LonLat {
+            lon: 5.0,
+            lat: 47.5,
+        };
+        let suivi = SuiviCarte {
+            cible,
+            vitesse: (0.0, 0.0),
+        };
+        let arrive = EcartSuivi {
+            px: 0.4,
+            metres: 0.1,
+            seuil_saut_px: 600.0,
+        };
+        assert_eq!(
+            etape_suivi(courant, suivi, arrive, 1.0, 18.0, 0.016),
+            (cible, (0.0, 0.0), true)
+        );
+        let grand_saut = EcartSuivi {
+            px: 800.0,
+            metres: 500.0,
+            seuil_saut_px: 600.0,
+        };
+        assert_eq!(
+            etape_suivi(courant, suivi, grand_saut, 0.0, 18.0, 0.016),
+            (cible, (0.0, 0.0), true)
+        );
+    }
+
+    #[test]
+    fn suivi_doux_borne_un_grand_dt_apres_une_pause() {
+        let courant = LonLat {
+            lon: 4.8,
+            lat: 47.3,
+        };
+        let cible = LonLat {
+            lon: 4.81,
+            lat: 47.31,
+        };
+        let suivi = SuiviCarte {
+            cible,
+            vitesse: (0.0, 0.0),
+        };
+        let ecart = EcartSuivi {
+            px: 80.0,
+            metres: 20.0,
+            seuil_saut_px: 600.0,
+        };
+        let apres_pause = etape_suivi(courant, suivi, ecart, 0.0, 21.0, 5.0);
+        let au_plafond = etape_suivi(courant, suivi, ecart, 0.0, 21.0, DT_MAX_SUIVI_S);
+        assert!(!apres_pause.2);
+        assert_eq!(apres_pause, au_plafond);
+        assert!(apres_pause.0.lon < cible.lon);
     }
 }

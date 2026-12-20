@@ -925,7 +925,7 @@ impl Visura {
             _ => regard,
         };
         let ancien_lacet = self.photo.as_ref().map(|photo| photo.vue.lacet);
-        self.carte.garder_visible(fiche.position);
+        self.carte.suivre(fiche.position);
         self.garder_photo_quittee();
         let photo =
             PhotoOuverte::ouvrir(fiche, self.generation, self.limite_texture, regard).avec_sd(sd);
