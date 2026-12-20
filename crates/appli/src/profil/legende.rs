@@ -189,6 +189,24 @@ fn ailleurs(le_long: f64) -> String {
 /// Comment lire le graphique : une phrase par élément dessiné ; `canopee` : la canopée coupe le haut
 /// du cadre et y est nommée.
 pub fn lecture(sujet: &Sujet, canopee: bool) -> Vec<String> {
+    lecture_avec_long(sujet, canopee, true)
+}
+
+/// Lecture du graphique en travers seul (sans le profil en long, 1re page du PDF).
+pub fn lecture_travers(sujet: &Sujet, canopee: bool) -> Vec<String> {
+    lecture_avec_long(sujet, canopee, false)
+}
+
+/// Lecture du profil en long seul (2e page du PDF), si ce profil en contient un.
+pub fn lecture_du_long(sujet: &Sujet) -> Option<String> {
+    sujet
+        .profil
+        .en_long
+        .as_ref()
+        .map(|long| lecture_en_long(sujet, long))
+}
+
+fn lecture_avec_long(sujet: &Sujet, canopee: bool, avec_long: bool) -> Vec<String> {
     let (depuis, sous) = match sujet.origine {
         Origine::Camera => ("la caméra", "sous la caméra"),
         Origine::Axe => (
@@ -323,7 +341,7 @@ pub fn lecture(sujet: &Sujet, canopee: bool) -> Vec<String> {
             nombre(sujet.hauteur_camera, 2)
         ));
     }
-    if let Some(long) = &sujet.profil.en_long {
+    if avec_long && let Some(long) = &sujet.profil.en_long {
         lignes.push(lecture_en_long(sujet, long));
     }
     if sujet.montre(Element::Eau) {

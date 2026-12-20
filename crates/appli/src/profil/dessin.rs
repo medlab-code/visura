@@ -35,14 +35,32 @@ const EVIDENCE: f32 = 3.0;
 const OPACITE_FOND: f32 = 0.85;
 
 /// Couleurs du graphique dans le thème de l'interface.
-struct Palette {
+pub(super) struct Palette {
     sombre: bool,
-    fond: Color32,
-    texte: Color32,
+    pub(super) fond: Color32,
+    pub(super) texte: Color32,
 }
 
 impl Palette {
-    fn du_theme(ui: &Ui) -> Self {
+    pub(super) fn clair() -> Self {
+        let visuals = eframe::egui::Visuals::light();
+        Self {
+            sombre: false,
+            fond: visuals.panel_fill,
+            texte: visuals.text_color(),
+        }
+    }
+
+    pub(super) fn sombre() -> Self {
+        let visuals = eframe::egui::Visuals::dark();
+        Self {
+            sombre: true,
+            fond: visuals.panel_fill,
+            texte: visuals.text_color(),
+        }
+    }
+
+    pub(super) fn du_theme(ui: &Ui) -> Self {
         Self {
             sombre: ui.visuals().dark_mode,
             fond: ui.visuals().panel_fill,
@@ -50,7 +68,7 @@ impl Palette {
         }
     }
 
-    fn couleur(&self, encre: Encre) -> Color32 {
+    pub(super) fn couleur(&self, encre: Encre) -> Color32 {
         let selon = |sombre: Color32, clair: Color32| if self.sombre { sombre } else { clair };
         match encre {
             Encre::Texte => self.texte,

@@ -16,6 +16,7 @@ use services::panoramax::Photo;
 use super::analyse::{self, AvancementPartage, Bilan};
 use super::coupe::{Coupe, Etendue};
 use super::dessin::SceneGardee;
+use super::export::ExportProfil;
 use super::lecture::{self, Echec, Releve};
 use super::preferences::Preferences;
 use super::recalage::{Curseur, Recalage, Recalages, Reperes, curseurs};
@@ -96,6 +97,7 @@ pub struct ProfilEnTravers {
     calcule: Option<Calcule>,
     version: u64,
     hauteur_camera: f64,
+    pub export: ExportProfil,
 }
 
 impl ProfilEnTravers {
@@ -119,6 +121,7 @@ impl ProfilEnTravers {
             calcule: None,
             version: 0,
             hauteur_camera: 0.0,
+            export: ExportProfil::default(),
         }
     }
 
@@ -202,6 +205,7 @@ impl ProfilEnTravers {
         (preparations, recalages): (&mut Preparations, &Recalages),
         en_lecture: bool,
     ) {
+        self.export.relever();
         self.relever_analyse();
         self.relever(preparations);
         let Some(photo) = photo.filter(|_| self.ouvert) else {

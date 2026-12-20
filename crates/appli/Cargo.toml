@@ -38,6 +38,11 @@ bytemuck = { version = "=1.25.2", features = ["derive"] }
 raw-window-handle = "=0.6.2"
 # Fenêtre « Enregistrer sous » de l'export GeoTIFF : portail XDG (libdbus chargée à l'exécution) et parenté sous Wayland, sans GTK.
 rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal", "wayland"] }
+# Export PNG et PDF vectoriel des profils (Rust pur).
+tiny-skia = "=0.12.0"
+ab_glyph = "=0.2.33"
+krilla = { version = "=0.8.2", default-features = false, features = ["simple-text"] }
+qrcode = { version = "=0.14.1", default-features = false }
 
 [build-dependencies]
 # Icône, métadonnées et manifeste Windows 10/11 intégrés dans visura.exe.

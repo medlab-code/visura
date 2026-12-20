@@ -591,7 +591,7 @@ voisine (`monde + (dx, dy, 0)`), en laissant la photo affichée, le contour, la 
 **Essais** : unitaires dans `deformation.rs` (champ nul, déplacement 2D, problème d'ouverture, filtrage de paire,
 plafonnement, encodage `Rg8Snorm`), scènes de synthèse dans `essais.rs` (norme bornée et faible sans distorsion locale),
 et rendu GPU hors écran dans `rendu_dessus.rs` (sens du déplacement vérifié sur un bord noir/blanc, photo affichée
-inchangée, cas `None` identique). **Non vérifié** : essai visuel sur de vraies photos dans l'application.
+inchangée, cas `None` identique). **Essai de l'auteur** (20/12/2026) : validé.
 
 ## 3sexies. Étude D5 : lignes, orthophoto, roulis (18/12/2026)
 

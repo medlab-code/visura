@@ -3,7 +3,7 @@
 
 # Feuille de route
 
-Date : 19/12/2026. Statut de chaque étape : fait, en cours ou à faire.
+Date : 20/12/2026. Statut de chaque étape : fait, en cours ou à faire.
 
 ## Objet
 
@@ -80,7 +80,7 @@ Priorités fixées par l'auteur (17/12/2026) ; elles passent avant l'ordre des �
    personne ne se sert de Visura avant la fin du portage ;
 3. vue du dessus. Fait (18/12/2026) : lot D1 (une photo vue du dessus, posée sur la carte) ; lot D2 : calcul (D2a) et interface
    des mesures et des réglettes (D2b) ; lot D3 : calcul du véhicule masqué (D3a) puis chargement, rendu et case (D3b), puis teinte des voisines (D3c) ; lot D4 : recalage
-   des photos (D4a, D4b) et déformation légère (D4c, 20/12/2026) ; lot D5 : export GeoTIFF (`docs/VUE-DU-DESSUS.md`) ; aux finitions : teintes et restes du véhicule ;
+   des photos (D4a, D4b) et déformation légère (D4c, 20/12/2026) ; lot D5 : export GeoTIFF (`docs/VUE-DU-DESSUS.md`), teintes multi-échelles et masque élargi (validées par l'auteur le 20/12/2026) ;
 4. mesure en largeur (`docs/LARGEUR.md`). Fait (19/12/2026) : étude de précision, lots L1 (calcul) et L2 (outil) ; L3 (seconde photo) selon les essais ;
 5. import et export SIG (reporté par l'auteur le 19/12/2026 : pas ce jour-là) ;
 6. le reste.
@@ -101,7 +101,7 @@ Dans l'ordre conseillé ; l'auteur n'a pas encore choisi :
 
 1. **Vérifier la mesure en largeur** : mesurer deux ou trois largeurs connues, une d'environ 5 m et une de 8 à 10 m.
    Aucune n'a encore été comparée à une valeur réelle. L'écart dira si la seconde photo (lot L3) est utile.
-2. **Finitions de la vue du dessus** (faites le 20/12/2026, à essayer sur de vraies photos) : déformation légère (D4c),
+2. **Finitions de la vue du dessus** (faites et validées par l'auteur le 20/12/2026) : déformation légère (D4c),
    teintes multi-échelles (`0,5 / 1,5 / 3,5 m`), et masque élargi (`MARGE_MONTAGE` 2,5°, `PLANCHER_LATERAL` −39,5°,
    filtrage des sous-échantillons sur sol très déformé).
 3. **Ménage des caches du poste de l'auteur** : environ 53 Go dans `~/.cache/web-measures/ajustement-fenetre` et 1,6 Go
@@ -222,11 +222,11 @@ Découpage du calage et de la précision (17/12/2026) :
 
 Dossier de travail, reprise des fichiers du site, exports GeoJSON et CSV, capture HD.
 
-### 4. Vue du dessus et largeur — faites (19/12/2026), sauf finitions et contrôle des largeurs
+### 4. Vue du dessus et largeur — faites (20/12/2026), sauf contrôle des largeurs
 
 Shader, raccords, masquage du véhicule, longueurs, surfaces et largeur.
 
-### 5. Profils et ponts — en cours
+### 5. Profils et ponts — faits (20/12/2026)
 
 Hauteurs de chute, dévers, bords de route et nuage LiDAR HD (COPC). Étude, choix de l'auteur et lots : `docs/PROFILS.md`.
 Fait (19/12/2026) : P1, calcul du profil en travers ; P2, graphique, fenêtre flottante et tracé sur la carte ; P3, curseurs
@@ -237,7 +237,9 @@ nuage LiDAR HD (bouton « Analyse fine » avec avancement, herbe au sol, végét
 à l'intensité du retour laser) ; puis, après P6 : sol plat imposé sur un pont dès l'allumage de la vue du dessus
 (détection légère de la BD TOPO, gardée par photo) et gardé entre deux photos du même pont, plus d'accotements dessinés
 ni proposés sur un tablier, hauteur de chute cotée du tablier au fond franchi, caméra à sa hauteur de prise de vue et à
-l'échelle dans les graphiques. Ensuite : P7, export.
+l'échelle dans les graphiques. Fait (20/12/2026) : P7, export PNG double résolution et PDF A4 paysage vectoriel (2e page en
+option pour le profil en long, police Inter intégrée, lien cliquable et QR code vers la photo) ; profil en long à hauteur
+fixe `0,20` de la fenêtre.
 
 ### 6. Relevé et fiches — en cours
 
@@ -254,8 +256,8 @@ voie ne s'affichent pas en gras dans la liste.
 ### 7. Livraison — à faire
 
 Finitions reportées ici par l'auteur (18/12/2026) : petits défauts de teinte au bord du sol comblé par « Véhicule
-masqué ». Piste : écart de teinte étendu à plusieurs échelles, précis au bord et doux sous le véhicule, à comparer à la
-correction actuelle sur de vraies photos, ombre du véhicule comprise.
+masqué ». L'écart de teinte étendu à plusieurs échelles (0,5 / 1,5 / 3,5 m), précis au bord et doux sous le véhicule,
+a été réalisé le 20/12/2026 ; validé par l'auteur le 20/12/2026.
 
 Versions portables Windows, fabriquées à la main par `windows-portable.yml` :
 

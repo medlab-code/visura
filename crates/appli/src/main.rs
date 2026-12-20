@@ -1038,13 +1038,20 @@ impl Visura {
     }
 
     /// Fenêtre du profil en travers, par-dessus la photo ou la carte.
-    fn fenetre_du_profil(&mut self, contexte: &Context) {
+    fn fenetre_du_profil(&mut self, contexte: &Context, cadre: &eframe::Frame) {
         let photo = self.photo.as_ref().map(|photo| PhotoDuProfil {
             id: &photo.fiche.id,
             lieu: self.lieux.etiquette(&photo.fiche.id),
         });
         let mesures = &mut self.hauteur.mesures;
-        if profil::afficher(contexte, &self.client, &mut self.profil, photo, mesures) {
+        if profil::afficher(
+            contexte,
+            Some(cadre),
+            &self.client,
+            &mut self.profil,
+            photo,
+            mesures,
+        ) {
             self.basculer_le_profil();
         }
     }
@@ -1583,7 +1590,7 @@ impl eframe::App for Visura {
         let lecture_en_cours = self.lecteur.is_some_and(|lecteur| !lecteur.en_pause);
         self.lieux.avancer(&contexte, fiche, lecture_en_cours);
         if self.profil.ouvert() && !self.plein_ecran {
-            self.fenetre_du_profil(&contexte);
+            self.fenetre_du_profil(&contexte, cadre);
         }
         a_propos::fenetre(&contexte, &mut self.a_propos);
         accueil::afficher(&contexte, &mut self.accueil_ouvert);

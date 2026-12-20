@@ -13,18 +13,18 @@ use interface::theme::nombre;
 use super::preferences::Element;
 use super::scene::{Align, Encre, Forme, Ligne, Mesure, Point, Police, Sujet, Texte, nom_du_cours};
 
-/// Hauteurs ×2 par rapport aux distances : tient des pentes jusqu'à 9 % sur 100 m dans 160 points.
+/// Hauteurs ×2 par rapport aux distances (comprimée si la bande fixe est trop basse pour tout le relief).
 const EXAGERATION: f64 = 2.0;
-/// Hauteur du tracé, du minimum du site au plafond.
-const HAUTEUR_MIN: f32 = 160.0;
+/// Hauteur du tracé, du minimum lisible au plafond.
+const HAUTEUR_MIN: f32 = 24.0;
 const HAUTEUR_MAX: f32 = 480.0;
-/// Marges du graphique, celles du site.
+/// Marges du graphique.
 pub(super) const MARGE_GAUCHE: f32 = 52.0;
 pub(super) const MARGE_DROITE: f32 = 26.0;
-const MARGE_BAS: f32 = 56.0;
+const MARGE_BAS: f32 = 38.0;
 /// Titre au-dessus, puis rangs des noms de repères.
-const HAUT_TITRE: f32 = 30.0;
-const INTERLIGNE: f32 = 16.0;
+const HAUT_TITRE: f32 = 20.0;
+const INTERLIGNE: f32 = 14.0;
 /// Marge de 25 % autour du relief, 2 m au moins : une route plate reste plate.
 const MARGE_RELIEF: f64 = 1.25;
 const RELIEF_MIN: f64 = 2.0;
@@ -91,19 +91,17 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
         .map(|nom| nom.rangee + nom.lignes.len())
         .max()
         .unwrap_or(0);
-    let haut = HAUT_TITRE + rangs as f32 * INTERLIGNE + 6.0;
-    // Hauteur du tracé : toujours la même échelle, la hauteur s'adapte (bornée par la place libre)
-    let pxm = EXAGERATION * f64::from(pw) / 100.0;
-    let place_trace = (place - haut - MARGE_BAS).min(HAUTEUR_MAX);
-    if place_trace < HAUTEUR_MIN {
+    let haut = HAUT_TITRE + rangs as f32 * INTERLIGNE + 4.0;
+    // Hauteur fixe dans `place` : on garde l'exagération ×2 tant que le relief tient, sinon l'échelle se comprime.
+    let ph = (place - haut - MARGE_BAS).min(HAUTEUR_MAX).round();
+    if ph < HAUTEUR_MIN {
         return None;
     }
-    let relief = (plus_haut - plus_bas).max(RELIEF_MIN) * MARGE_RELIEF * pxm;
-    let ph = relief
-        .clamp(f64::from(HAUTEUR_MIN), f64::from(place_trace))
-        .round() as f32;
-    // Au plafond de hauteur, ce qui dépasse est coupé au cadre
-    let span = f64::from(ph) / pxm;
+    let pxm_ref = EXAGERATION * f64::from(pw) / 100.0;
+    let relief_m = (plus_haut - plus_bas).max(RELIEF_MIN) * MARGE_RELIEF;
+    let span = (f64::from(ph) / pxm_ref).max(relief_m);
+    let pxm = f64::from(ph) / span;
+    let exag = pxm * 100.0 / f64::from(pw);
     let milieu = (plus_bas + plus_haut) / 2.0;
     let ey = |z: f64| haut + ((milieu + span / 2.0 - z) * pxm) as f32;
     let altitude_a = |d: f64| altitude_a(&long.points, d);
@@ -141,7 +139,7 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
         };
         textes.push(Texte {
             ligne: legere(format!("{signe}{} m", nombre(d.abs(), 0))),
-            place: (x(d), haut + ph + 13.0),
+            place: (x(d), haut + ph + 10.0),
             align: Align::Milieu,
             sur_fond: false,
         });
@@ -204,7 +202,7 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
     ));
     textes.push(Texte {
         ligne: legere("travers"),
-        place: (x(0.0), haut + ph + 27.0),
+        place: (x(0.0), haut + ph + 21.0),
         align: Align::Milieu,
         sur_fond: false,
     });
@@ -445,7 +443,7 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
             police: Police::FORTE,
             encre: Encre::Texte,
         },
-        place: (MARGE_GAUCHE, 12.0),
+        place: (MARGE_GAUCHE, 10.0),
         align: Align::Debut,
         sur_fond: false,
     });
@@ -454,11 +452,15 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
         Origine::Camera => "le sol sous la caméra",
         Origine::Axe => "le sol au droit de la photo",
     };
+    let texte_exag = if (exag - EXAGERATION).abs() < 0.05 {
+        format!("{EXAGERATION}")
+    } else {
+        nombre(exag, 1)
+    };
     for (texte, x, align) in [
         (
             format!(
-                "hauteurs ×{}, 0 = {origine} · le long de {}",
-                EXAGERATION,
+                "hauteurs ×{texte_exag}, 0 = {origine} · le long de {}",
                 long.suivi.texte()
             ),
             MARGE_GAUCHE,
@@ -472,7 +474,7 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
     ] {
         textes.push(Texte {
             ligne: legere(texte),
-            place: (x, hauteur - 10.0),
+            place: (x, hauteur - 6.0),
             align,
             sur_fond: false,
         });

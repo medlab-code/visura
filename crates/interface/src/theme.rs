@@ -631,6 +631,11 @@ pub fn famille_cartouche() -> FontFamily {
     FontFamily::Name("cartouche".into())
 }
 
+/// Police Inter normale, intégrée au programme (interface, PNG et PDF).
+pub const INTER_NORMAL: &[u8] = include_bytes!("../../../assets/polices/Inter-Regular.ttf");
+/// Police Inter grasse, intégrée au programme (interface, PNG et PDF).
+pub const INTER_GRAS: &[u8] = include_bytes!("../../../assets/polices/Inter-Bold.ttf");
+
 /// Police Inter, intégrée au programme pour être identique sous Linux et Windows. Les polices
 /// d'egui restent derrière, pour les glyphes manquants.
 fn definitions_polices() -> FontDefinitions {
@@ -640,15 +645,10 @@ fn definitions_polices() -> FontDefinitions {
         .get(&FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
-    let gras = include_bytes!("../../../assets/polices/Inter-Bold.ttf");
     let inter: [(&str, &[u8], FontFamily); 4] = [
-        (
-            "Inter",
-            include_bytes!("../../../assets/polices/Inter-Regular.ttf"),
-            FontFamily::Proportional,
-        ),
-        ("Inter gras", gras, famille_grasse()),
-        ("Inter cartouche", gras, famille_cartouche()),
+        ("Inter", INTER_NORMAL, FontFamily::Proportional),
+        ("Inter gras", INTER_GRAS, famille_grasse()),
+        ("Inter cartouche", INTER_GRAS, famille_cartouche()),
         (
             "Inter très gras",
             include_bytes!("../../../assets/polices/Inter-Black.ttf"),

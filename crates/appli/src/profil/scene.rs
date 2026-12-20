@@ -407,17 +407,36 @@ pub struct Scene {
 /// Largeur d'un texte, d'après le support.
 pub type Mesure<'a> = &'a dyn Fn(&str, Police) -> f32;
 
-/// Compose le graphique dans la place donnée (largeur, hauteur) ; `None` si elle est trop petite.
-pub fn composer(sujet: &Sujet, (largeur, hauteur): (f32, f32), mesurer: Mesure) -> Option<Scene> {
+/// Compose le graphique complet (travers, clé et profil en long) ; `None` si la place est trop petite.
+pub fn composer(sujet: &Sujet, taille: (f32, f32), mesurer: Mesure) -> Option<Scene> {
+    composer_avec(sujet, taille, mesurer, true)
+}
+
+/// Compose le graphique du travers seul avec sa clé de lecture (1re page du PDF).
+pub fn composer_travers(sujet: &Sujet, taille: (f32, f32), mesurer: Mesure) -> Option<Scene> {
+    composer_avec(sujet, taille, mesurer, false)
+}
+
+/// Part fixe de la hauteur totale réservée au profil en long.
+const PART_EN_LONG: f32 = 0.20;
+
+fn composer_avec(
+    sujet: &Sujet,
+    (largeur, hauteur): (f32, f32),
+    mesurer: Mesure,
+    avec_long: bool,
+) -> Option<Scene> {
     let photo = sujet.photo()?;
     let hauteur_cle = hauteur_de_la_cle(sujet, largeur, mesurer);
-    // Profil en long sous la clé de lecture : la place qu'il peut prendre, le travers gardé à son minimum
-    let en_long = en_long::composer(
-        sujet,
-        largeur,
-        hauteur - MARGE_HAUT - MARGE_BAS - ECART - hauteur_cle - HAUTEUR_MIN,
-        mesurer,
-    );
+    // Profil en long sous la clé de lecture : hauteur fixe à 0,20 de la fenêtre (bornée par le minimum du travers).
+    let en_long = if avec_long {
+        let place_long = (hauteur * PART_EN_LONG)
+            .round()
+            .min(hauteur - MARGE_HAUT - MARGE_BAS - ECART - hauteur_cle - HAUTEUR_MIN);
+        en_long::composer(sujet, largeur, place_long, mesurer)
+    } else {
+        None
+    };
     // Haut de la clé de lecture, et bas du cadre qui en découle
     let haut_cle = match &en_long {
         Some(long) => hauteur - long.hauteur - ECART - hauteur_cle,
@@ -2450,5 +2469,19 @@ mod tests {
             Some("dévers ← 2 % | moins de 1 %")
         );
         assert_eq!(nom_du_devers(Devers::Indetermine), None);
+    }
+
+    #[test]
+    fn le_profil_en_long_occupe_vingt_pour_cent_de_la_hauteur() {
+        let cas = Cas::en_remblai();
+        for (largeur, hauteur) in [(760.0_f32, 460.0_f32), (1100.0, 800.0)] {
+            let scene = composer(&cas.sujet(), (largeur, hauteur), &largeur_approchee)
+                .expect("scène composée");
+            let hauteur_long = scene.boite_du_long.bas - scene.boite_du_long.haut;
+            assert!(
+                (hauteur_long - hauteur * 0.20).abs() <= 1.0,
+                "pour {hauteur} pt : obtenu {hauteur_long}"
+            );
+        }
     }
 }

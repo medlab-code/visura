@@ -91,8 +91,8 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | Agrandir le graphique, replier la légende | P2 |
 | Vue du dessus allumée et bords gardés à l'ouverture | P3 |
 | « Analyse fine » avec avancement, bilanciel réseau, grisé une fois faite | P6, fait |
-| PNG (graphiques, titre, légende) | P7 |
-| PDF A4 paysage vectoriel, 2e page en option, QR code et adresse de la photo | P7 |
+| PNG (graphiques, titre, légende) | P7, fait |
+| PDF A4 paysage vectoriel, 2e page en option, QR code et adresse de la photo | P7, fait |
 
 ## 3. Regard critique sur le calcul
 
@@ -211,7 +211,7 @@ au site, pas l'exactitude.
 | P4, fait | Profil en long, pente, cassure, carrefours ; eau sur le travers et sur le long | une route en pente, un carrefour, un cours d'eau sous un pont |
 | P5, fait | Ponts, creux comblés et tunnels du profil en long ; photo sur un tablier (option, avertissement, bords et mesures) | un pont réel, court et long |
 | P6, fait | Analyse fine du nuage LiDAR HD : bouton avec avancement, herbe au sol, végétation, lignes blanches, eau et séparateur lus dans le nuage | herbe, lignes blanches, végétation |
-| P7 | Export PNG puis PDF | enregistrer un profil |
+| P7, fait | Export PNG double résolution et PDF A4 paysage vectoriel (2e page en long en option, police Inter, lien cliquable et QR code) ; profil en long à hauteur fixe `0,20` de la fenêtre | enregistrer un profil en PNG et en PDF |
 
 **Résultat de P1** (`cargo test -p coeur --test profil -- --nocapture`) : 60 scènes tirées au sort et les 6 photos du § 5,
 chacune depuis la caméra et depuis l'axe, avec leurs tronçons et leur terrain réels. Bords et séparateurs identiques au
@@ -259,7 +259,7 @@ abords sont signalés.
 La hauteur de chute des ponts (fiche du pont, `py/web_ponts.py`) vient après P6, avec sa propre étude.
 
 À vérifier avant d'ajouter une dépendance, sous Linux et Windows : lecture COPC et LAZ en Rust pur (P6),
-PDF vectoriel avec police intégrée et QR code (P7).
+PDF vectoriel avec police intégrée et QR code (P7) : `krilla` (`simple-text`, Rust pur via `rustybuzz`) et `qrcode` (`default-features = false`), avec `tiny-skia` et `ab_glyph` pour le PNG. Aucune dépendance C ajoutée.
 
 ## 7. Choix de l'auteur (19/12/2026)
 

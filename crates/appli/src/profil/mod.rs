@@ -11,6 +11,7 @@ mod dessin;
 mod en_long;
 mod etat;
 mod etiquettes;
+mod export;
 mod fenetre;
 mod lecture;
 mod legende;

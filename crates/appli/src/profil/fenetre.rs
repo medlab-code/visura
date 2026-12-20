@@ -44,6 +44,7 @@ pub struct PhotoDuProfil<'a> {
 /// Dessine la fenêtre, déplaçable par son titre et redimensionnable ; vrai s'il faut la fermer.
 pub fn afficher(
     contexte: &Context,
+    fenetre_parente: Option<&eframe::Frame>,
     client: &Arc<ClientWeb>,
     profil: &mut ProfilEnTravers,
     photo: Option<PhotoDuProfil>,
@@ -72,21 +73,22 @@ pub fn afficher(
             .resizable(true)
     };
     fenetre.show(contexte, |ui| {
-        commandes(ui, profil, photo.as_ref(), mesures);
+        commandes(ui, fenetre_parente, profil, photo.as_ref(), mesures);
         rangee_analyse(ui, client, profil, photo.as_ref());
         contenu(ui, profil, photo.as_ref(), mesures);
     });
     !ouverte
 }
 
-/// Réglette, options, retour au calcul, légende et agrandissement.
+/// Réglette, options, retour au calcul, légende, agrandissement et export.
 fn commandes(
     ui: &mut Ui,
+    fenetre_parente: Option<&eframe::Frame>,
     profil: &mut ProfilEnTravers,
     photo: Option<&PhotoDuProfil>,
     mesures: &mut Mesures,
 ) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label("Jusqu'à");
         ui.add(
             Slider::new(&mut profil.preferences.zone, ZONES)
@@ -103,7 +105,85 @@ fn commandes(
             .on_hover_text("Résultats en clair et lecture du graphique");
         ui.toggle_value(&mut profil.agrandi, "Agrandir")
             .on_hover_text("Donner au graphique presque toute la place");
+        ui.separator();
+        commandes_export(ui, fenetre_parente, profil, photo);
     });
+}
+
+fn commandes_export(
+    ui: &mut Ui,
+    fenetre_parente: Option<&eframe::Frame>,
+    profil: &mut ProfilEnTravers,
+    photo: Option<&PhotoDuProfil>,
+) {
+    let pret = photo.filter(|p| matches!(profil.etape(p.id), Etape::Pret(_)));
+    let en_cours = profil.export.en_cours();
+    let actif = pret.is_some() && !en_cours;
+    let raison = if en_cours {
+        "Un export du profil est déjà en cours"
+    } else {
+        "Le profil n'est pas prêt"
+    };
+    let clic_png = ui
+        .add_enabled(actif, Button::new("PNG"))
+        .on_hover_text("Enregistrer le graphique, avec son titre et sa légende, en image PNG")
+        .on_disabled_hover_text(raison)
+        .clicked();
+    let clic_pdf = ui
+        .add_enabled(actif, Button::new("PDF"))
+        .on_hover_text("Enregistrer le graphique et sa légende sur une page A4 paysage vectorielle")
+        .on_disabled_hover_text(raison)
+        .clicked();
+
+    let a_long = pret.is_some_and(|p| match profil.etape(p.id) {
+        Etape::Pret(sujet) => sujet.profil.en_long.is_some(),
+        _ => false,
+    });
+    ui.add_enabled(
+        a_long,
+        eframe::egui::Checkbox::new(
+            &mut profil.preferences.pdf_en_long,
+            "Profil en long (2e page)",
+        ),
+    )
+    .on_hover_text("Ajouter au PDF une 2e page avec le profil en long (choix retenu)")
+    .on_disabled_hover_text("Ce profil n'a pas de profil en long");
+
+    let Some(photo) = pret.filter(|_| clic_png || clic_pdf) else {
+        return;
+    };
+    let titre_fenetre = titre(profil, Some(photo));
+    let lieu = photo
+        .lieu
+        .or_else(|| profil.nom_de_la_route(photo.id))
+        .map(ToOwned::to_owned);
+    let sombre = ui.visuals().dark_mode;
+    let photo_id = photo.id.to_owned();
+    let ctx = ui.ctx().clone();
+    let mut export = std::mem::take(&mut profil.export);
+    if let Etape::Pret(sujet) = profil.etape(&photo_id) {
+        if clic_png {
+            export.lancer_png(
+                &ctx,
+                fenetre_parente,
+                &sujet,
+                titre_fenetre,
+                &photo_id,
+                sombre,
+            );
+        } else if clic_pdf {
+            let avec_long = profil.preferences.pdf_en_long && sujet.profil.en_long.is_some();
+            export.lancer_pdf(
+                &ctx,
+                fenetre_parente,
+                &sujet,
+                lieu.as_deref(),
+                &photo_id,
+                avec_long,
+            );
+        }
+    }
+    profil.export = export;
 }
 
 /// Remet bords, accotements et talus à leur valeur calculée.
@@ -177,6 +257,13 @@ fn rangee_analyse(
                 theme::nombre(bilan.secondes, 0)
             ),
         );
+    }
+    if let Some((texte, erreur)) = profil.export.message() {
+        if erreur {
+            ui.label(RichText::new(texte).color(theme::texte_colore(ui, theme::COULEUR_VIGILANCE)));
+        } else {
+            theme::note(ui, texte);
+        }
     }
 }
 
@@ -407,6 +494,7 @@ mod tests {
                         };
                         assert!(!afficher(
                             ui.ctx(),
+                            None,
                             &client,
                             &mut profil,
                             Some(photo),
