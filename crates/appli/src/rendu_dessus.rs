@@ -14,6 +14,7 @@ use std::sync::mpsc;
 use bytemuck::{Pod, Zeroable};
 use coeur::dessus::cadre::Cadre;
 use coeur::dessus::contour::{COLONNES, Contour, ELLIPSE_DEMI_LARGE, ELLIPSE_DEMI_LONG};
+use coeur::dessus::raccords::deformation::ChampDeformation;
 use coeur::dessus::source::{FACTEUR_OMBRE, PORTEE_VOISINE, PhotoDessus, Photos};
 use coeur::dessus::terrain::{COTE_VUE, Grille, SOMMETS_SOL_PLAT};
 use eframe::egui::TextureId;
@@ -79,6 +80,8 @@ pub struct Entrees<'a> {
     pub table: &'a [i32; ENTREES_MAX],
     /// Côté et table des tuiles HD présentes de chaque voisine de `voisines`, dans le même ordre.
     pub tables_voisines: Vec<(Cote, [i32; ENTREES_MAX])>,
+    /// Champ de déformation légère de chaque voisine (même ordre que `voisines`), ou `None` (affichage seulement).
+    pub deformations: Vec<Option<&'a ChampDeformation>>,
 }
 
 impl Entrees<'_> {
@@ -109,12 +112,18 @@ struct DessinGpu {
 pub struct RenduDessus {
     pipeline: wgpu::RenderPipeline,
     disposition_panorama: wgpu::BindGroupLayout,
+    disposition_finale: wgpu::BindGroupLayout,
+    echantillonneur_final: wgpu::Sampler,
+    teinte_nulle: wgpu::TextureView,
+    deformation_nulle: wgpu::TextureView,
     /// Teinte des voisines ; `None` si l'adaptateur ne sait pas la calculer (l'image est alors sans teinte).
     teinte: Option<Teinte>,
-    /// Groupe 2 sans écart de teinte : photo affichée, ou voisine sans teinte.
+    /// Groupe 2 sans écart de teinte ni déformation : photo affichée, ou voisine nue.
     sans_teinte: wgpu::BindGroup,
     /// Panorama de chaque voisine (précédente, suivante) : présent tant qu'elle sert.
     panoramas: [Option<Panorama>; 2],
+    /// Texture du champ de déformation de chaque voisine (`Rg8Snorm`).
+    deformations: [Option<wgpu::Texture>; 2],
     /// Un uniforme par photo dessinée : la photo affichée, puis ses voisines.
     dessins: [DessinGpu; DESSINS_MAX],
     sommets: wgpu::Buffer,
@@ -159,6 +168,56 @@ fn tampon_d_indices(device: &wgpu::Device, indices: &[u16]) -> wgpu::Buffer {
         .copy_from_slice(bytemuck::cast_slice(indices));
     tampon.unmap();
     tampon
+}
+
+fn creer_texture_deformation(device: &wgpu::Device, cote: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("dessus : déformation"),
+        size: wgpu::Extent3d {
+            width: cote,
+            height: cote,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rg8Snorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn ecrire_texture_deformation(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    cote: u32,
+    donnees: &[[i8; 2]],
+) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(donnees),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(cote * 2),
+            rows_per_image: Some(cote),
+        },
+        wgpu::Extent3d {
+            width: cote,
+            height: cote,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+fn creer_deformation_nulle(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    let texture = creer_texture_deformation(device, 1);
+    ecrire_texture_deformation(queue, &texture, 1, &[[0_i8, 0_i8]]);
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 /// Où un pipeline dessine : l'image finale (avec profondeur) ou une grille de la teinte (une photo seule).
@@ -290,6 +349,7 @@ impl RenduDessus {
         device: &wgpu::Device,
         disposition_panorama: &wgpu::BindGroupLayout,
         teinte_permise: bool,
+        queue: &wgpu::Queue,
     ) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("dessus"),
@@ -323,9 +383,18 @@ impl RenduDessus {
             });
             let pipeline_seul =
                 creer_pipeline(device, &module, &agencement_seul, Sortie::GrilleDeTeinte);
-            Teinte::new(device, pipeline_seul, &disposition_finale)
+            Teinte::new(device, pipeline_seul)
         });
-        let sans_teinte = teinte::groupe_nul(device, &disposition_finale);
+        let echantillonneur_final = teinte::echantillonneur(device);
+        let teinte_nulle = teinte::texture_nulle(device);
+        let deformation_nulle = creer_deformation_nulle(device, queue);
+        let sans_teinte = teinte::groupe_final(
+            device,
+            &disposition_finale,
+            &teinte_nulle,
+            &echantillonneur_final,
+            &deformation_nulle,
+        );
         let dessins = [(); DESSINS_MAX].map(|()| {
             let uniforme = creer_uniforme(device, size_of::<UniformeDessus>());
             let groupe = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -348,9 +417,14 @@ impl RenduDessus {
         Self {
             pipeline,
             disposition_panorama: disposition_panorama.clone(),
+            disposition_finale,
+            echantillonneur_final,
+            teinte_nulle,
+            deformation_nulle,
             teinte,
             sans_teinte,
             panoramas: [None, None],
+            deformations: [None, None],
             dessins,
             sommets,
             nombre_indices_maillage: indices_maillage.len() as u32,
@@ -377,11 +451,13 @@ impl RenduDessus {
         }
     }
 
-    /// Libère les panoramas des voisines qui ne servent plus : ceux dont le côté n'est pas dans `gardees`.
+    /// Libère les panoramas et champs de déformation des voisines qui ne servent plus : ceux dont le côté n'est pas
+    /// dans `gardees`.
     pub fn liberer_sauf(&mut self, gardees: &[Cote]) {
         for cote in [Cote::Precedente, Cote::Suivante] {
             if !gardees.contains(&cote) {
                 self.panoramas[rang(cote)] = None;
+                self.deformations[rang(cote)] = None;
             }
         }
         if let Some(teinte) = &mut self.teinte
@@ -484,12 +560,27 @@ impl RenduDessus {
             .zip(&entrees.tables_voisines)
             .enumerate()
         {
-            let Some(panorama) = &self.panoramas[rang(*cote)] else {
+            let slot = rang(*cote);
+            let Some(panorama) = &self.panoramas[slot] else {
                 continue;
             };
             panorama.ecrire(queue, table);
             ecrire_uniforme(1 + k, photo, true);
-            voisines.push((1 + k, panorama));
+            let vue_deformation = match entrees.deformations.get(k).copied().flatten() {
+                Some(champ) => {
+                    let cote_tex = champ.cote as u32;
+                    let texture = self.deformations[slot]
+                        .take()
+                        .filter(|t| t.width() == cote_tex && t.height() == cote_tex)
+                        .unwrap_or_else(|| creer_texture_deformation(device, cote_tex));
+                    ecrire_texture_deformation(queue, &texture, cote_tex, &champ.vers_snorm8());
+                    let vue = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    self.deformations[slot] = Some(texture);
+                    Some(vue)
+                }
+                None => None,
+            };
+            voisines.push((1 + k, panorama, vue_deformation));
         }
         if !voisines.is_empty()
             && let Some(teinte) = &mut self.teinte
@@ -508,7 +599,7 @@ impl RenduDessus {
         let teinte = self.teinte.as_ref().filter(|_| !voisines.is_empty());
         if let Some(teinte) = teinte {
             let photos_seules: Vec<PhotoSeule> = std::iter::once((0, panorama))
-                .chain(voisines.iter().map(|&(rang, panorama)| (rang, panorama)))
+                .chain(voisines.iter().map(|&(rang, panorama, _)| (rang, panorama)))
                 .map(|(rang, panorama)| PhotoSeule {
                     rang,
                     panorama: panorama.groupe(),
@@ -528,6 +619,22 @@ impl RenduDessus {
                 &maillage,
             );
         }
+        let groupes_voisines: Vec<Option<wgpu::BindGroup>> = voisines
+            .iter()
+            .map(|(rang, _, vue_deformation)| {
+                let vue_teinte = teinte.and_then(|t| t.vue_ecart(rang - 1));
+                if vue_teinte.is_none() && vue_deformation.is_none() {
+                    return None;
+                }
+                Some(teinte::groupe_final(
+                    device,
+                    &self.disposition_finale,
+                    vue_teinte.unwrap_or(&self.teinte_nulle),
+                    &self.echantillonneur_final,
+                    vue_deformation.as_ref().unwrap_or(&self.deformation_nulle),
+                ))
+            })
+            .collect();
         {
             let mut passe = encodeur.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("dessus"),
@@ -560,13 +667,11 @@ impl RenduDessus {
             passe.set_bind_group(1, &self.dessins[0].groupe, &[]);
             passe.set_bind_group(2, &self.sans_teinte, &[]);
             passe.draw_indexed(0..nombre, 0, 0..1);
-            for (rang, panorama) in voisines {
-                let teinte_de_la_voisine = teinte
-                    .and_then(|teinte| teinte.lecture_de_la_voisine(rang - 1))
-                    .unwrap_or(&self.sans_teinte);
+            for ((rang, panorama, _), groupe) in voisines.iter().zip(&groupes_voisines) {
+                let groupe_final = groupe.as_ref().unwrap_or(&self.sans_teinte);
                 passe.set_bind_group(0, panorama.groupe(), &[]);
-                passe.set_bind_group(1, &self.dessins[rang].groupe, &[]);
-                passe.set_bind_group(2, teinte_de_la_voisine, &[]);
+                passe.set_bind_group(1, &self.dessins[*rang].groupe, &[]);
+                passe.set_bind_group(2, groupe_final, &[]);
                 passe.draw_indexed(0..nombre, 0, 0..1);
             }
         }
@@ -820,7 +925,7 @@ mod tests {
         for envoi in envois_de(images.0) {
             panorama.appliquer(device, queue, envoi);
         }
-        let mut rendu = RenduDessus::new(device, &disposition, teinte);
+        let mut rendu = RenduDessus::new(device, &disposition, teinte, queue);
         let cotes = [Cote::Precedente, Cote::Suivante];
         let mut tables_voisines = Vec::new();
         for (cote, base) in cotes.into_iter().zip(images.1) {
@@ -842,6 +947,7 @@ mod tests {
             cadre,
             table: &SANS_TABLE,
             tables_voisines: montage.tables_voisines.clone(),
+            deformations: Vec::new(),
         }
     }
 
@@ -1839,15 +1945,16 @@ mod tests {
         );
         let (_, montage) = rendre_scene(&peripherique, &photos, images, &cadre, true);
         let teinte = montage.rendu.teinte.as_ref().expect("teinte permise");
-        // La précédente seule, floutée de 1 m : couleur / présence, halo au-dessus de 100 niveaux. Aucun bord du cadre
-        // à moins de 4 écarts-types du halo : son centre de gravité est exact.
+        // La précédente seule, floutée de 0,5 m : couleur / présence, halo au-dessus de 101 niveaux (1 niveau au-dessus
+        // du fond pour écarter l'arrondi 16 bits flottant). Aucun bord du cadre à moins de 4 écarts-types du halo :
+        // son centre de gravité est exact.
         let seule = teinte.texture_de_la_photo_seule(1).expect("photo seule");
         let (largeur, hauteur, texels) = lire_grille(&peripherique, seule);
         // 256 cases dans la longueur (30 m), le nombre proportionnel en travers (16 m)
         assert_eq!((largeur, hauteur), (137, 256));
         let halo_seul = centre_de_gravite(&texels, largeur, |t| {
             if t[3] > 0.05 {
-                f64::from(t[0] / t[3] - 100.0 / 255.0).max(0.0)
+                f64::from(t[0] / t[3] - 101.0 / 255.0).max(0.0)
             } else {
                 0.0
             }
@@ -1856,8 +1963,8 @@ mod tests {
             (halo_seul.0 - le_long).abs() < 0.1 && (halo_seul.1 - en_travers).abs() < 0.1,
             "halo seul à {halo_seul:?} au lieu de ({le_long}, {en_travers})"
         );
-        // L'écart (flou de 3 m) : négatif, au même endroit ; le bord du cadre, à 5 m (1,7 écart-type), en retranche
-        // le bout de la gaussienne et le centre de gravité s'en écarte de 0,4 m au plus
+        // L'écart (flou multi-échelles) : négatif, au même endroit ; le bord du cadre, à 5 m, en retranche
+        // le bout de la gaussienne large et le centre de gravité s'en écarte de 0,4 m au plus
         let ecart = teinte.texture_de_l_ecart(0).expect("grille de l'écart");
         let (_, _, texels) = lire_grille(&peripherique, ecart);
         let halo_ecart = centre_de_gravite(&texels, largeur, |t| f64::from(-t[0]).max(0.0));
@@ -1976,6 +2083,55 @@ mod tests {
         );
     }
 
+    #[test]
+    fn teinte_multi_echelles_suit_le_bord_sans_baver_le_lointain() {
+        let Some(peripherique) = peripherique() else {
+            return;
+        };
+        let pose_photo = pose(Some(RaisonSolPlat::Case), None);
+        let contour = Contour::Ellipse;
+        // Photo affichée : sombre [40, 40, 40] près du véhicule (< 7,5 m, soit sous −14,9°), claire [220, 220, 220] au loin.
+        let seuil_y = ((0.5 + 14.9 / 180.0) * 256.0) as u32;
+        let affichee_img = image(512, 256, |_, y| {
+            if y >= seuil_y {
+                [40, 40, 40]
+            } else {
+                [220, 220, 220]
+            }
+        });
+        let voisine_img = image(256, 128, |_, _| [130, 130, 130]);
+        let voisines = [PhotoDessus::nouvelle(
+            point(0.0, 9.0),
+            &pose_photo,
+            &contour,
+        )];
+        let photos = Photos {
+            affichee: PhotoDessus::nouvelle(point(0.0, 0.0), &pose_photo, &contour),
+            voisines: &voisines,
+            sol: None,
+        };
+        let (avec, _) = rendre_scene(
+            &peripherique,
+            &photos,
+            (affichee_img, vec![voisine_img]),
+            &cadre_d_essai(),
+            true,
+        );
+        // Juste à l'intérieur du bord avant de l'ellipse (5,0 m < 5,8 m), l'échelle fine suit le sombre local (< 90).
+        let bord = pixel_a(&avec, 5.0, 0.0);
+        assert!(
+            bord[0] < 90,
+            "au bord du masque la teinte doit suivre le sombre local : {bord:?}"
+        );
+        // Au centre sous le véhicule (0,0 m), l'échelle large comble sans trou.
+        let centre = pixel_a(&avec, 0.0, 0.0);
+        assert_eq!(centre[3], 255, "opacité pleine au centre : {centre:?}");
+        assert!(
+            centre[0] <= 130,
+            "centre corrigé vers le sombre : {centre:?}"
+        );
+    }
+
     /// Durée moyenne et plus courte d'un rendu (`REPETITIONS` rendus après `CHAUFFE`), en attendant la fin du travail de
     /// la carte graphique après chacun. Sur une scène de relief à deux voisines, contour relevé, caméras penchées.
     fn mesurer_le_rendu(
@@ -2038,5 +2194,98 @@ mod tests {
     fn la_taille_de_l_uniforme_tient_dans_la_voie_gl() {
         assert_eq!(size_of::<UniformeDessus>() % 16, 0);
         assert!(size_of::<UniformeDessus>() <= 16 * 1024);
+    }
+
+    #[test]
+    fn deformation_legere_decale_la_voisine_dans_le_bon_sens_et_laisse_l_affichee_intacte() {
+        use coeur::dessus::raccords::ajustement::EcartRestant;
+        use coeur::dessus::raccords::deformation::calculer as calculer_deformation;
+        let Some((device, queue)) = peripherique() else {
+            return;
+        };
+        let pose_affichee = pose(Some(RaisonSolPlat::Case), None);
+        let pose_voisine = pose(Some(RaisonSolPlat::Case), None);
+        let contour = Contour::Ellipse;
+        let affichee_img = image(256, 128, |_, _| [120, 120, 120]);
+        // Voisine : ouest noir, est blanc (séparation à x = 0,5, soit est = 0 à cap = 0°)
+        let voisine_img = image(512, 256, |x, _| {
+            if x >= 256 {
+                [240, 240, 240]
+            } else {
+                [20, 20, 20]
+            }
+        });
+        let voisines = [PhotoDessus::nouvelle(
+            point(0.0, 8.0),
+            &pose_voisine,
+            &contour,
+        )];
+        let photos = Photos {
+            affichee: PhotoDessus::nouvelle(point(0.0, 0.0), &pose_affichee, &contour),
+            voisines: &voisines,
+            sol: None,
+        };
+        let cadre = cadre_d_essai();
+        let (sans, _) = rendre_scene(
+            &(device.clone(), queue.clone()),
+            &photos,
+            (affichee_img.clone(), vec![voisine_img.clone()]),
+            &cadre,
+            false,
+        );
+
+        // Champ de déformation constant +0,10 m vers l'est autour de l'origine
+        let ecarts = [
+            EcartRestant {
+                paire: (0, 1),
+                point: point(0.0, 0.0),
+                direction: [1.0, 0.0],
+                valeur: 0.13,
+            },
+            EcartRestant {
+                paire: (0, 1),
+                point: point(0.0, 0.0),
+                direction: [0.0, 1.0],
+                valeur: 0.0,
+            },
+        ];
+        let champ = calculer_deformation(&ecarts, 1);
+        assert!(champ.au_point(point(0.0, 0.0))[0] > 0.09);
+
+        let mut montage = monter(
+            &(device.clone(), queue.clone()),
+            (affichee_img.clone(), vec![voisine_img.clone()]),
+            false,
+        );
+        let mut entrees = entrees_de(&photos, &cadre, &montage);
+        entrees.deformations = vec![Some(&champ)];
+        montage
+            .rendu
+            .rendre(&device, &queue, &montage.panorama, &entrees);
+        let avec = lire(
+            &(device.clone(), queue.clone()),
+            &montage.rendu.cible.as_ref().expect("cible").texture,
+        );
+
+        // À 5 cm à l'ouest de l'axe sous le véhicule : sans déformation la voisine est noire, avec (+0,10 m, 0) elle lit
+        // côté est (blanc), donc le bord blanc/noir s'est décalé vers l'ouest.
+        let p_sans = pixel_a(&sans, 0.0, -0.05);
+        let p_avec = pixel_a(&avec, 0.0, -0.05);
+        assert!(p_sans[0] < 60, "sans déformation : {p_sans:?}");
+        assert!(p_avec[0] > 180, "avec déformation : {p_avec:?}");
+
+        // Hors du véhicule (8 m devant), c'est la photo affichée qui dessine : strictement identique pixel par pixel.
+        assert_eq!(pixel_a(&sans, 8.0, 0.0), pixel_a(&avec, 8.0, 0.0));
+
+        // Avec `None` explicite, identique à sans déformation.
+        entrees.deformations = vec![None];
+        montage
+            .rendu
+            .rendre(&device, &queue, &montage.panorama, &entrees);
+        let avec_none = lire(
+            &(device, queue),
+            &montage.rendu.cible.as_ref().expect("cible").texture,
+        );
+        assert_eq!(sans, avec_none);
     }
 }

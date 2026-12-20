@@ -25,6 +25,8 @@ const ELLIPSE: f32 = 2.0;
 const DERNIER_RECOURS: f32 = 0.9;
 const VOISINE_MIN: f32 = 0.01;
 const VOISINE_ETENDUE: f32 = 0.49;
+const DEMI_EMPRISE_DEFORMATION: f32 = 15.0;
+const DEPLACEMENT_MAX: f32 = 0.15;
 
 struct Dessus {
     // matrice 3 × 3, une ligne par vecteur : direction vraie (est, nord, haut) vers le repère de la photo
@@ -53,9 +55,11 @@ struct Dessus {
 
 @group(1) @binding(0) var<uniform> d: Dessus;
 
-// Écart de teinte de la photo (couleur × poids, poids), sur la grille basse qui couvre le cadre.
+// Écart de teinte de la photo (couleur × poids, poids), sur la grille basse qui couvre le cadre, et champ de
+// déformation légère de la voisine (normalisé par DEPLACEMENT_MAX).
 @group(2) @binding(0) var teinte: texture_2d<f32>;
 @group(2) @binding(1) var echantillonneur_teinte: sampler;
+@group(2) @binding(2) var deformation: texture_2d<f32>;
 
 struct Sortie {
     @builtin(position) position: vec4<f32>,
@@ -138,18 +142,43 @@ fn voisine_inutilisable(depuis_la_camera: vec3<f32>) -> bool {
     return cache_par_le_vehicule(depuis_la_camera) || length(depuis_la_camera.xy) > d.reglages.y;
 }
 
-// Couleur de la photo au point, moyenne de n × n échantillons du pixel : les textures de la photo n'ont pas de mipmaps.
-fn couleur_surechantillonnee(monde: vec3<f32>, par_pixel_x: vec3<f32>, par_pixel_y: vec3<f32>) -> vec3<f32> {
+// Couleur de la photo au point, moyenne des échantillons du pixel (parmi n × n) qui ne tombent pas dans le véhicule
+// quand `filtrer_vehicule` est vrai : évite de mordre dans la carrosserie au bord du masque ou sur sol très déformé.
+fn couleur_surechantillonnee(
+    monde: vec3<f32>,
+    par_pixel_x: vec3<f32>,
+    par_pixel_y: vec3<f32>,
+    filtrer_vehicule: bool,
+) -> vec3<f32> {
     let n = i32(d.reglages.w);
     var somme = vec3<f32>(0.0);
+    var comptes = 0.0;
     for (var j = 0; j < n; j++) {
         for (var i = 0; i < n; i++) {
             let decalage = (vec2<f32>(f32(i), f32(j)) + 0.5) / f32(n) - 0.5;
             let point = monde + par_pixel_x * decalage.x + par_pixel_y * decalage.y;
-            somme += couleur_du_rayon(point - d.camera.xyz);
+            let rayon = point - d.camera.xyz;
+            if filtrer_vehicule && cache_par_le_vehicule(rayon) {
+                continue;
+            }
+            somme += couleur_du_rayon(rayon);
+            comptes += 1.0;
         }
     }
-    return somme / f32(n * n);
+    if comptes > 0.0 {
+        return somme / comptes;
+    }
+    return couleur_du_rayon(monde - d.camera.xyz);
+}
+
+// Déplacement (mètres, est et nord) de la lecture de la voisine pour résorber les petits écarts aux raccords (D4c).
+// La texture nulle de la photo affichée ou d'une voisine sans champ donne (0, 0).
+fn deplacement_au_point(monde: vec3<f32>) -> vec2<f32> {
+    let uv = (monde.xy + vec2<f32>(DEMI_EMPRISE_DEFORMATION)) / (2.0 * DEMI_EMPRISE_DEFORMATION);
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
+        return vec2<f32>(0.0);
+    }
+    return textureSampleLevel(deformation, echantillonneur_teinte, uv, 0.0).xy * DEPLACEMENT_MAX;
 }
 
 // Écart de teinte au point, lu en bilinéaire dans la grille basse (coordonnées normalisées du cadre) : couleur / poids,
@@ -190,7 +219,16 @@ fn fs_main(entree: Sortie) -> SortieFragment {
             profondeur = profondeur_de_la_voisine(depuis_la_camera);
         }
     }
-    let brute = couleur_surechantillonnee(entree.monde, par_pixel_x, par_pixel_y);
+    let decale = entree.monde + vec3<f32>(deplacement_au_point(entree.monde), 0.0);
+    if d.photo.y != AUCUN && d.photo.x >= 0.5 && cache_par_le_vehicule(decale - d.camera.xyz) {
+        discard;
+    }
+    let brute = couleur_surechantillonnee(
+        decale,
+        par_pixel_x,
+        par_pixel_y,
+        d.photo.y != AUCUN && profondeur != DERNIER_RECOURS,
+    );
     let couleur = clamp(brute + ecart_de_teinte(entree.monde), vec3<f32>(0.0), vec3<f32>(1.0));
     let eloigne = smoothstep(d.reglages.z, d.reglages.x, distance);
     let gris = dot(couleur, vec3<f32>(0.30, 0.59, 0.11));
@@ -218,5 +256,8 @@ fn fs_seul(entree: Sortie) -> @location(0) vec4<f32> {
             discard;
         }
     }
-    return vec4<f32>(couleur_surechantillonnee(entree.monde, par_pixel_x, par_pixel_y), 1.0);
+    return vec4<f32>(
+        couleur_surechantillonnee(entree.monde, par_pixel_x, par_pixel_y, d.photo.y != AUCUN),
+        1.0,
+    );
 }

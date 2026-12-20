@@ -590,6 +590,7 @@ mod tests {
             mesures_faites: 0,
             dispersion: 0.0,
             ecarts_restants: Vec::new(),
+            deformations: Vec::new(),
         })))
     }
 

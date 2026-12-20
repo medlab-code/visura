@@ -268,9 +268,14 @@ Site : `docs/BIRDEYE.md` § 3 (recomposition de trois photos, fondu), `src/dessu
 le sol caché par le véhicule vient des photos précédente et suivante ; hors du contour, la photo affichée n'est pas
 retouchée. Sol caché sur les trois photos : le véhicule reste visible, pas de trou.
 
-**Contour** (`coeur::dessus::contour`) : les deux relevés du site (128 élévations, marge de 1,5° comprise), choisis par le champ
+**Contour** (`coeur::dessus::contour`) : les deux relevés du site (128 élévations, marge de 1,5° comprise), plus une
+marge de montage (`MARGE_MONTAGE`, 2,5°) et un plancher latéral (`PLANCHER_LATERAL`, −39,5° pour couvrir les
+chaussures du 16/06/2025 sous la sangle de la Clio : `9bd70855-a04d-4c3a-99aa-b82db5126f15`) ajoutés le 20/12/2026
+après vérification sur `7a0cd04b-65be-46a3-8f64-20fddeb7d149` (Captur bleu) et `d721e62b-1b17-44c6-94c1-ddf090804d6c`
+(Captur bicolore) ; choisis par le champ
 `outline` du profil ; photo du CD21 sans profil : les deux relevés réunis ; autre producteur : ellipse au sol de
-±5,8 × ±2,9 m. **Écart proposé** : ne pas reprendre la lecture du contour sur la séquence (12 photos SD et une liste de
+±5,8 × ±2,9 m. Dans `dessus.wgsl`, les sous-échantillons du suréchantillonnage 4 × 4 qui tombent dans le véhicule sont
+écartés (hors dernier recours) et une voisine décalée par D4c dans sa propre carrosserie est rejetée. **Écart proposé** : ne pas reprendre la lecture du contour sur la séquence (12 photos SD et une liste de
 500 fiches par séquence). Les 44 profils ont tous un contour relevé, et le contrôle du 04/12/2026 du site ne trouve pas de
 différence entre séquences d'un même véhicule au-delà du bruit du relevé.
 
@@ -378,11 +383,11 @@ un groupe 2 dans `dessus.wgsl`.
 - Passes, à chaque rendu avec au moins une voisine, dans le même encodeur que le dessin final, avant lui : (a) chaque photo
   seule (affichée et voisines) dans la grille, avec le même maillage et le même uniforme (`fs_seul` : mêmes rejets que
   `fs_main`, c'est-à-dire hors de son propre contour et dans les portées, mais ni grisé ni transparence ; sortie
-  (couleur, 1), fond (0, 0, 0, 0) ; le suréchantillonnage est partagé avec `fs_main`) ; (b) flou gaussien séparable de 1 m
-  de (couleur × présence, présence) ; (c) écart de chaque voisine : `affichée/présence − voisine/présence` (signé, par
-  canal) là où les deux présences floutées dépassent 0,05, sortie (écart, 1), sinon 0 ; (d) flou gaussien séparable de 3 m
-  de l'écart prémultiplié : il s'étend sous le véhicule. Noyau tronqué à 3 écarts-types, hors cadre = 0 (présence nulle,
-  donc bien normalisé). Quinze passes plein cadre ou petites au plus (3 photos, 6 flous, 2 écarts, 4 flous).
+  (couleur, 1), fond (0, 0, 0, 0) ; le suréchantillonnage est partagé avec `fs_main`) ; (b) flou gaussien séparable de 0,5 m
+  (1 m avant le 20/12/2026) de (couleur × présence, présence) ; (c) écart de chaque voisine : `affichée/présence − voisine/présence` (signé, par
+  canal) là où les deux présences floutées dépassent 0,05, sortie (écart, 1), sinon 0 ; (d) flou gaussien séparable
+  multi-échelles (0,5 m, 1,5 m et 3,5 m, depuis le 20/12/2026) de l'écart prémultiplié puis combinaison `fs_combiner`
+  (`large → moyen → fin` par `smoothstep` sur la présence) : précis au bord, doux sous le véhicule. Noyau tronqué à 3 écarts-types, hors cadre = 0 (présence nulle, donc bien normalisé).
 - Dessin final : la voisine lit sa grille d'écart (bilinéaire, coordonnées normalisées du cadre), `rgb / a` si `a > 0,001`
   sinon 0, l'ajoute à sa couleur avant le grisé et l'opacité, puis borne à [0, 1] ; son détail fin reste le sien. La photo
   affichée lit une texture nulle de 1 texel (`Rgba8Unorm`, toujours filtrable) : ses pixels ne changent pas.
@@ -456,7 +461,7 @@ partie les autres : 3,0 à 1,6 cm en ligne droite, 3,8 à 1,8 cm en virage ; chi
 
 **Non vérifié** : ville, autres producteurs (GoPro), sol sans LiDAR HD, nuit ou pluie ; durée en Rust.
 
-**Sous-lots** : D4a, calcul et incertitude ; D4b, application ; D4c, déformation légère, reportée aux finitions du portage (18/12/2026).
+**Sous-lots** : D4a, calcul et incertitude ; D4b, application ; D4c, déformation légère (réalisée le 20/12/2026).
 
 **Corrigé ensuite** : le roulis lu partait trop loin sur quelques photos (§ 3sexies). Les chiffres d'inclinaison ci-dessus, les scènes
 de synthèse et les cas réels de D4a datent d'avant cette correction.
@@ -573,6 +578,20 @@ bord (trois photos, sans l'inclinaison), et rien de net sur les six cas réels. 
 **Essai de l'auteur** dans l'application (Linux, 18/12/2026) : bon. **Non vérifié** : la durée réelle du recalage en tâche de fond
 (non mesurée), Windows. Essais automatiques : état et clé du recalage, délai, résultat périmé, panique, poses d'origine et en usage, demandes de tuiles avant
 et après décision, case cochée et décochée, bonne voisine corrigée, réglettes, incertitude recalée, textes.
+
+### D4c. Déformation légère (`coeur::dessus::raccords::deformation`, `dessus.wgsl`, réalisée le 20/12/2026)
+
+Affichage seulement (les mesures ne la suivent pas) : les écarts restants après ajustement (paires `(0, v)` de l'ajustement
+et du contrôle au bord, filtrés contre les valeurs aberrantes à `(3 × dispersion).clamp(0,03, 0,15)` m) sont lissés
+sur une grille de 128 × 128 cases couvrant ±15 m autour de la photo affichée (noyau gaussien de 0,8 m tronqué à 2,4 m,
+régularisation de Tikhonov de 0,25 vers zéro, plafond de norme à 0,15 m). Le champ est encodé en `Rg8Snorm` (`±127` pour
+`±0,15 m`) et lu en bilinéaire dans `fs_main` de `dessus.wgsl` au binding 2 du groupe 2 pour décaler la lecture de chaque
+voisine (`monde + (dx, dy, 0)`), en laissant la photo affichée, le contour, la profondeur et la teinte intacts.
+
+**Essais** : unitaires dans `deformation.rs` (champ nul, déplacement 2D, problème d'ouverture, filtrage de paire,
+plafonnement, encodage `Rg8Snorm`), scènes de synthèse dans `essais.rs` (norme bornée et faible sans distorsion locale),
+et rendu GPU hors écran dans `rendu_dessus.rs` (sens du déplacement vérifié sur un bord noir/blanc, photo affichée
+inchangée, cas `None` identique). **Non vérifié** : essai visuel sur de vraies photos dans l'application.
 
 ## 3sexies. Étude D5 : lignes, orthophoto, roulis (18/12/2026)
 

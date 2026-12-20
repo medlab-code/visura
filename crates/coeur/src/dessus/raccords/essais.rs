@@ -315,6 +315,33 @@ fn verifier_le_raccord(r: &Recalage) {
         r.mesures,
         r.dispersion
     );
+    assert_eq!(r.deformations.len(), r.voisines.len());
+    for champ in &r.deformations {
+        let max = champ
+            .deplacements()
+            .iter()
+            .map(|&[dx, dy]| f64::from(dx).hypot(f64::from(dy)))
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max <= crate::dessus::raccords::deformation::DEPLACEMENT_MAX + 1e-6,
+            "déplacement hors limite : {max}"
+        );
+        assert!(
+            max < 0.04,
+            "déformation inattendue sans distorsion : max {max:.4} m"
+        );
+        let non_nulles: Vec<f64> = champ
+            .deplacements()
+            .iter()
+            .map(|&[dx, dy]| f64::from(dx).hypot(f64::from(dy)))
+            .filter(|&n| n > 1e-4)
+            .collect();
+        let moyenne = non_nulles.iter().sum::<f64>() / non_nulles.len().max(1) as f64;
+        assert!(
+            moyenne < 0.015,
+            "déformation moyenne trop élevée sans distorsion : {moyenne:.4} m"
+        );
+    }
 }
 
 fn verifier_la_photo_affichee_immobile(r: &Recalage, scene: &Scene) {

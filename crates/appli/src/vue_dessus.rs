@@ -808,6 +808,7 @@ impl VueDuDessus {
         let sol = self.maillage_de(scene);
         let dessinables = self.voisines.dessinables();
         let tables_voisines = dessinables.iter().map(|d| (d.cote, d.table)).collect();
+        let deformations = dessinables.iter().map(|d| d.deformation).collect();
         Some(Entrees {
             affichee: PhotoDessus::nouvelle(ORIGINE, &scene.pose, &scene.contour),
             voisines: dessinables.into_iter().map(|d| d.photo).collect(),
@@ -815,6 +816,7 @@ impl VueDuDessus {
             cadre: &scene.cadre,
             table,
             tables_voisines,
+            deformations,
         })
     }
 
@@ -1274,6 +1276,7 @@ mod tests {
                 est: 0.0,
                 nord: -5.0,
             },
+            deformee: false,
             images_hd,
         }
     }

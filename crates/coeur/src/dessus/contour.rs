@@ -29,6 +29,17 @@ pub const PRODUCTEUR_CD21: &str = "8f943f10-a781-4e03-a18c-de035be6f6f8";
 pub const ELLIPSE_DEMI_LONG: f64 = 5.8;
 /// Demi-largeur de l'ellipse au sol (m) : `CAR.wide`, `src/dessus-terrain.js:49`.
 pub const ELLIPSE_DEMI_LARGE: f64 = 2.9;
+/// Marge supplémentaire (degrés) sur les contours relevés pour couvrir les variations de montage de la caméra entre
+/// séquences (jusqu'à ±1,5° à 2° en roulis, tangage ou lacet ; vérifié sur 7a0cd04b-65be-46a3-8f64-20fddeb7d149,
+/// Captur bleu). Visura ne relisant pas le contour par séquence, cette marge évite que la carrosserie ne dépasse.
+pub const MARGE_MONTAGE: f32 = 2.5;
+/// Plancher latéral (degrés) d'un contour relevé après [`MARGE_MONTAGE`] : couvre la languette de la chaussure du
+/// 16/06/2025 sous la sangle de la Clio 5 blanche (`9bd70855-a04d-4c3a-99aa-b82db5126f15`, jusqu'à −40,5°).
+pub const PLANCHER_LATERAL: f32 = -39.5;
+
+fn elevation_limite(e: f32) -> f32 {
+    (e + MARGE_MONTAGE).max(PLANCHER_LATERAL)
+}
 
 // Contour du véhicule par colonne : élévation (degrés) sous laquelle le véhicule cache le sol. Copie exacte de `OUTLINES`
 // du site, `src/dessus-terrain.js:19` à `:37` (web-measures, commit b068569 du 15/12/2026), relevée le 09/11/2026 sur la
@@ -123,15 +134,18 @@ impl Contour {
                 let vers_le_sol = [point.est, point.nord, denivele_sol - pose.hauteur];
                 let (u, y) = projection.pixel(vers_le_sol);
                 let elevation = (0.5 - y) * 180.0;
-                elevation < limite(releve, u)
+                elevation
+                    < (limite(releve, u) + f64::from(MARGE_MONTAGE))
+                        .max(f64::from(PLANCHER_LATERAL))
             }
         }
     }
 
-    /// Les [`COLONNES`] élévations pour le shader, `None` pour l'ellipse (`hasOutline`, `src/dessus-webgl.js:35`).
+    /// Les [`COLONNES`] élévations pour le shader (marge de montage et plancher compris), `None` pour l'ellipse
+    /// (`hasOutline`, `src/dessus-webgl.js:35`).
     pub fn pour_le_shader(&self) -> Option<[f32; COLONNES]> {
         match self {
-            Self::Releve(releve) => Some(**releve),
+            Self::Releve(releve) => Some(releve.map(elevation_limite)),
             Self::Ellipse => None,
         }
     }
@@ -203,7 +217,7 @@ mod tests {
         let hauteur = 1.9;
         let pose = une_pose(hauteur, 0.0, 0.0, 0.0);
         let contour = Contour::Releve(&CLIO_5_BLANCHE);
-        let limite_devant = f64::from(CLIO_5_BLANCHE[64]);
+        let limite_devant = f64::from(CLIO_5_BLANCHE[64] + MARGE_MONTAGE);
         let distance = hauteur / (-limite_devant).to_radians().tan();
         assert!(contour.cache(point(0.0, distance - 0.05), 0.0, &pose));
         assert!(!contour.cache(point(0.0, distance + 0.05), 0.0, &pose));
@@ -215,7 +229,10 @@ mod tests {
         let pose = une_pose(hauteur, 0.0, 0.0, 0.0);
         let contour = Contour::Releve(&CLIO_5_BLANCHE);
         // Derrière (cap 180°, u = 0 ou 1) : élévation limite de la colonne 0
-        let distance = hauteur / (-f64::from(CLIO_5_BLANCHE[0])).to_radians().tan();
+        let distance = hauteur
+            / (-f64::from(CLIO_5_BLANCHE[0] + MARGE_MONTAGE))
+                .to_radians()
+                .tan();
         assert!(contour.cache(point(0.0, -(distance - 0.05)), 0.0, &pose));
         assert!(!contour.cache(point(0.0, -(distance + 0.05)), 0.0, &pose));
     }
@@ -224,7 +241,7 @@ mod tests {
     fn le_cap_de_la_pose_tourne_le_contour() {
         let hauteur = 2.04;
         let contour = Contour::Releve(&CAPTUR);
-        let distance = hauteur / (-f64::from(CAPTUR[64])).to_radians().tan();
+        let distance = hauteur / (-f64::from(CAPTUR[64] + MARGE_MONTAGE)).to_radians().tan();
         // Cap est : l'avant est à l'est
         let pose = une_pose(hauteur, 90.0, 0.0, 0.0);
         assert!(contour.cache(point(distance - 0.05, 0.0), 0.0, &pose));
@@ -239,12 +256,15 @@ mod tests {
         let contour = Contour::Releve(&CLIO_5_BLANCHE);
         let droite = une_pose(hauteur, 0.0, 0.0, 0.0);
         let penchee = une_pose(hauteur, 0.0, 3.0, 0.0);
-        let distance = hauteur / (-f64::from(CLIO_5_BLANCHE[64])).to_radians().tan();
+        let distance = hauteur
+            / (-f64::from(CLIO_5_BLANCHE[64] + MARGE_MONTAGE))
+                .to_radians()
+                .tan();
         let devant = point(0.0, distance + 0.3);
         assert!(!contour.cache(devant, 0.0, &droite));
         assert!(contour.cache(devant, 0.0, &penchee));
         // La distance de la limite change de H / tan(e) à H / tan(e ± 3°)
-        let elevation = f64::from(CLIO_5_BLANCHE[64]);
+        let elevation = f64::from(CLIO_5_BLANCHE[64] + MARGE_MONTAGE);
         let attendue = hauteur / (-(elevation + 3.0)).to_radians().tan();
         assert!(contour.cache(point(0.0, attendue - 0.02), 0.0, &penchee));
         assert!(!contour.cache(point(0.0, attendue + 0.02), 0.0, &penchee));
@@ -256,7 +276,10 @@ mod tests {
         let hauteur = 1.9;
         let pose = une_pose(hauteur, 0.0, 0.0, 0.0);
         let contour = Contour::Releve(&CLIO_5_BLANCHE);
-        let distance = hauteur / (-f64::from(CLIO_5_BLANCHE[64])).to_radians().tan();
+        let distance = hauteur
+            / (-f64::from(CLIO_5_BLANCHE[64] + MARGE_MONTAGE))
+                .to_radians()
+                .tan();
         let p = point(0.0, distance - 0.05);
         assert!(contour.cache(p, 0.0, &pose));
         assert!(!contour.cache(p, 0.5, &pose));
@@ -322,9 +345,29 @@ mod tests {
     }
 
     #[test]
+    fn la_marge_de_montage_couvre_un_point_au_dessus_du_releve_brut() {
+        let hauteur = 2.04;
+        let pose = une_pose(hauteur, 0.0, 0.0, 0.0);
+        let contour = Contour::Releve(&CAPTUR);
+        let elevation = f64::from(CAPTUR[64]) + 1.5;
+        let distance = hauteur / (-elevation).to_radians().tan();
+        assert!(contour.cache(point(0.0, distance), 0.0, &pose));
+    }
+
+    #[test]
+    fn le_plancher_lateral_couvre_la_chaussure_du_16_juin_sur_clio() {
+        // Colonne 96 (côté droit, u = 0,75) : la chaussure atteint −40,5° ; couverte par PLANCHER_LATERAL (−39,5°).
+        let hauteur = 1.9;
+        let pose = une_pose(hauteur, 0.0, 0.0, 0.0);
+        let contour = Contour::Releve(&CLIO_5_BLANCHE);
+        let distance = hauteur / (40.5_f64).to_radians().tan();
+        assert!(contour.cache(point(distance, 0.0), 0.0, &pose));
+    }
+
+    #[test]
     fn le_tableau_du_shader_est_le_releve() {
         let tableau = Contour::Releve(&CAPTUR).pour_le_shader().unwrap();
-        assert_eq!(tableau, CAPTUR);
+        assert_eq!(tableau, CAPTUR.map(elevation_limite));
         assert_eq!(Contour::Ellipse.pour_le_shader(), None);
     }
 }

@@ -265,6 +265,7 @@ impl Visura {
             &rendu.device,
             rendu_photo.disposition_panorama(),
             teinte::adaptateur_sait_la_teinte(&rendu.adapter),
+            &rendu.queue,
         );
         rendu
             .renderer

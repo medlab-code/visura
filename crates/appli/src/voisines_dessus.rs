@@ -19,6 +19,7 @@ use coeur::dessus::cadre::Cadre;
 use coeur::dessus::contour::Contour;
 use coeur::dessus::pose::{Connu, PoseDessus, Reglage};
 use coeur::dessus::profils::profil_de;
+use coeur::dessus::raccords::deformation::ChampDeformation;
 use coeur::dessus::source::{PhotoDessus, voisine_utilisable};
 use coeur::dessus::terrain::{Grille as Maillage, TerrainDessus};
 use coeur::dessus::tuiles::{Tuile, tuiles_utiles};
@@ -170,6 +171,8 @@ struct VoisineDessus {
     /// Position et pose en usage : celles du recalage retenu, sinon celles d'origine.
     position: PointLocal,
     pose: PoseDessus,
+    /// Champ de déformation légère issu du recalage retenu, s'il y en a un.
+    deformation: Option<Arc<ChampDeformation>>,
     /// Seulement si la case « Véhicule masqué » est cochée.
     dessin: Option<DessinVoisine>,
 }
@@ -204,6 +207,7 @@ impl VoisineDessus {
             pose_d_origine: *affichee.pose,
             position,
             pose: *affichee.pose,
+            deformation: None,
             dessin: None,
         }
     }
@@ -375,6 +379,7 @@ pub struct CleVoisine {
     pub id: String,
     pub pose: PoseDessus,
     pub position: PointLocal,
+    pub deformee: bool,
     /// Images HD reçues (tuiles) : une simple arrivée de tuile ne rend pas tout de suite (voir `vue_dessus`).
     pub images_hd: usize,
 }
@@ -384,6 +389,7 @@ pub struct Dessinable<'a> {
     pub cote: Cote,
     pub photo: PhotoDessus<'a>,
     pub table: [i32; ENTREES_MAX],
+    pub deformation: Option<&'a ChampDeformation>,
 }
 
 /// Les deux voisines de la vue du dessus.
@@ -485,6 +491,7 @@ impl VoisinesDessus {
                     cote,
                     photo: voisine.photo_dessus(),
                     table: dessin.table_visible(),
+                    deformation: voisine.deformation.as_deref(),
                 })
             })
             .collect()
@@ -497,6 +504,7 @@ impl VoisinesDessus {
                 id: voisine.fiche.id.clone(),
                 pose: voisine.pose,
                 position: voisine.position,
+                deformee: voisine.deformation.is_some(),
                 images_hd: dessin.images_hd(),
             })
             .collect()
@@ -621,11 +629,17 @@ impl VoisinesDessus {
         let recalage = avancement
             .recalage()
             .filter(|recalage| recalage.voisines.len() == self.cotes.iter().flatten().count());
-        let mut recalees = recalage.iter().flat_map(|recalage| &recalage.voisines);
+        let mut recalees = recalage
+            .iter()
+            .flat_map(|recalage| recalage.voisines.iter().zip(&recalage.deformations));
         for voisine in self.cotes.iter_mut().flatten() {
-            (voisine.pose, voisine.position) = match recalees.next() {
-                Some(recalee) => (recalee.pose, recalee.position),
-                None => (voisine.pose_d_origine, voisine.position_d_origine),
+            (voisine.pose, voisine.position, voisine.deformation) = match recalees.next() {
+                Some((recalee, deformation)) => (
+                    recalee.pose,
+                    recalee.position,
+                    Some(Arc::clone(deformation)),
+                ),
+                None => (voisine.pose_d_origine, voisine.position_d_origine, None),
             };
             voisine.pose = voisine.pose.reglee(reglage);
         }
@@ -1122,6 +1136,9 @@ mod tests {
                 },
             })
             .collect();
+        let deformations = (0..voisines.len())
+            .map(|_| Arc::new(ChampDeformation::nul()))
+            .collect();
         Avancement::Termine(Issue::Retenu(Arc::new(Recalage {
             affichee: PoseDessus {
                 hauteur: 2.6,
@@ -1135,6 +1152,7 @@ mod tests {
             mesures_faites: 0,
             dispersion: 0.0,
             ecarts_restants: Vec::new(),
+            deformations,
         })))
     }
 

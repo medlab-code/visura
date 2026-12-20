@@ -21,6 +21,9 @@ struct Flou {
 @group(0) @binding(1) var entree: texture_2d<f32>;
 @group(0) @binding(2) var affichee: texture_2d<f32>;
 @group(0) @binding(3) var voisine: texture_2d<f32>;
+@group(0) @binding(4) var ecart_fin: texture_2d<f32>;
+@group(0) @binding(5) var ecart_moyen: texture_2d<f32>;
+@group(0) @binding(6) var ecart_large: texture_2d<f32>;
 
 // Un triangle qui couvre tout le cadre.
 @vertex
@@ -62,4 +65,31 @@ fn fs_ecart(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(a.rgb / a.a - v.rgb / v.a, 1.0);
     }
     return vec4<f32>(0.0);
+}
+
+// Combinaison multi-échelles (large -> moyen -> fin) : précis au bord (où l'échelle fine a du support),
+// doux sous le véhicule (où seule l'échelle large atteint le centre).
+@fragment
+fn fs_combiner(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let place = vec2<i32>(position.xy);
+    let e1 = textureLoad(ecart_fin, place, 0);
+    let e2 = textureLoad(ecart_moyen, place, 0);
+    let e3 = textureLoad(ecart_large, place, 0);
+    var couleur = vec3<f32>(0.0);
+    var poids = 0.0;
+    if e3.a > 1e-3 {
+        couleur = e3.rgb / e3.a;
+        poids = e3.a;
+    }
+    if e2.a > 1e-3 {
+        let t = select(1.0, smoothstep(0.0, 0.5, e2.a), poids > 1e-3);
+        couleur = mix(couleur, e2.rgb / e2.a, t);
+        poids = max(poids, e2.a);
+    }
+    if e1.a > 1e-3 {
+        let t = select(1.0, smoothstep(0.0, 0.5, e1.a), poids > 1e-3);
+        couleur = mix(couleur, e1.rgb / e1.a, t);
+        poids = max(poids, e1.a);
+    }
+    return vec4<f32>(couleur * poids, poids);
 }

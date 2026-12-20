@@ -21,11 +21,14 @@ pub mod camera;
 #[cfg(test)]
 mod cas_reels;
 pub mod controle;
+pub mod deformation;
 pub mod dessin;
 #[cfg(test)]
 mod essais;
 pub mod gris;
 mod outils;
+
+use std::sync::Arc;
 
 use geo::geodesie::LonLat;
 
@@ -36,7 +39,8 @@ use crate::dessus::raccords::ajustement::{
 use crate::dessus::raccords::camera::{
     A_GAUCHE, Camera, Correction, HAUTEUR, INCONNUES, LACET, LE_LONG, ROULIS, Sol, TANGAGE,
 };
-use crate::dessus::raccords::controle::ecart_au_bord;
+use crate::dessus::raccords::controle::{controler_au_bord, ecart_au_bord};
+use crate::dessus::raccords::deformation::ChampDeformation;
 use crate::dessus::raccords::dessin::Repere;
 use crate::dessus::raccords::gris::Panorama;
 use crate::dessus::raccords::outils::en_meme_temps;
@@ -188,6 +192,8 @@ pub struct Recalage {
     /// Écarts qui restent après la correction, aux mesures retenues : de quoi lisser une déformation légère (D4c). La
     /// valeur est le décalage du contenu de la seconde photo de la paire par rapport à la première.
     pub ecarts_restants: Vec<EcartRestant>,
+    /// Champ de déformation légère de chaque voisine (même ordre que `voisines`), affichage seulement (D4c).
+    pub deformations: Vec<Arc<ChampDeformation>>,
 }
 
 /// Inconnues libres : tangage et roulis de la photo affichée, les six de chaque voisine.
@@ -265,6 +271,7 @@ pub(crate) struct Calcul {
     ajuste: Ajuste,
     ecart_avant: f64,
     ecart_apres: f64,
+    ecarts_bord: Vec<EcartRestant>,
 }
 
 /// Ajuste les poses et mesure l'écart au bord avant et après.
@@ -283,10 +290,12 @@ pub(crate) fn calculer(photos: &Photos, panoramas: &[&Panorama]) -> Result<Calcu
         || ecart_au_bord(&entrees, &voisines, &nulles, &repere),
     );
     let ajuste = ajuste.map_err(Refus::PeuDeMesures)?;
-    let apres = ecart_au_bord(&entrees, &voisines, &ajuste.corrections, &repere);
+    let apres = controler_au_bord(&entrees, &voisines, &ajuste.corrections, &repere)
+        .ok_or(Refus::BordSansMesures)?;
     Ok(Calcul {
         ecart_avant: avant.ok_or(Refus::BordSansMesures)?,
-        ecart_apres: apres.ok_or(Refus::BordSansMesures)?,
+        ecart_apres: apres.mediane,
+        ecarts_bord: apres.ecarts,
         ajuste,
     })
 }
@@ -314,6 +323,7 @@ pub fn recaler(photos: &Photos, panoramas: &[&Panorama]) -> Result<Recalage, Ref
         ajuste,
         ecart_avant,
         ecart_apres,
+        ecarts_bord,
     } = calculer(photos, panoramas)?;
     if let Some(refus) = depassement(&ajuste.corrections) {
         return Err(refus);
@@ -342,6 +352,12 @@ pub fn recaler(photos: &Photos, panoramas: &[&Panorama]) -> Result<Recalage, Ref
             }
         })
         .collect();
+    let seuil = (3.0 * ajuste.dispersion).clamp(0.03, deformation::DEPLACEMENT_MAX);
+    let mut tous = ajuste.restes.clone();
+    tous.extend(ecarts_bord.into_iter().filter(|e| e.valeur.abs() <= seuil));
+    let deformations = (1..entrees.len())
+        .map(|v| Arc::new(deformation::calculer(&tous, v)))
+        .collect();
     Ok(Recalage {
         affichee,
         voisines,
@@ -352,5 +368,6 @@ pub fn recaler(photos: &Photos, panoramas: &[&Panorama]) -> Result<Recalage, Ref
         mesures_faites: ajuste.faites,
         dispersion: ajuste.dispersion,
         ecarts_restants: ajuste.restes,
+        deformations,
     })
 }

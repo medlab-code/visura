@@ -8,11 +8,12 @@
 //! la photo affichée, dans la bande de [`LARGEUR_DE_BANDE`] m autour du véhicule masqué : `bande` et `mesurer` du banc de
 //! l'étude D4 du 18/12/2026.
 
-use crate::dessus::raccords::ajustement::Entree;
+use crate::dessus::raccords::ajustement::{EcartRestant, Entree};
 use crate::dessus::raccords::blocs::{self, POUR_LE_CONTROLE};
 use crate::dessus::raccords::camera::Correction;
 use crate::dessus::raccords::dessin::{Dessin, PIXEL, PORTEE_DU_CONTROLE, Repere, dessiner};
 use crate::dessus::raccords::outils::{en_parallele, mediane};
+use crate::repere::PointLocal;
 
 /// Largeur (m) de la bande hors du véhicule masqué où l'écart est jugé : banc de l'étude D4 (`bande`, `k = 1,2 / res`).
 pub const LARGEUR_DE_BANDE: f64 = 1.2;
@@ -45,15 +46,21 @@ fn bande(vu: &[bool], lignes: usize, colonnes: usize) -> Vec<bool> {
         .collect()
 }
 
-/// Écart médian (m, valeur absolue) au bord du véhicule masqué de `entrees[0]`, les photos corrigées de `corrections`.
-/// `None` s'il y a moins de [`MESURES_AU_BORD_MIN`] mesures. Seules comptent les paires de la photo affichée avec chacune
-/// des voisines `voisines` (rangs dans `entrees`).
-pub fn ecart_au_bord(
+/// Mesures du contrôle au bord : écart médian (m, valeur absolue) et écarts mesurés contre la photo affichée.
+pub struct ControleBord {
+    pub mediane: f64,
+    pub ecarts: Vec<EcartRestant>,
+}
+
+/// Écart médian (m, valeur absolue) et écarts au bord du véhicule masqué de `entrees[0]`, les photos corrigées de
+/// `corrections`. `None` s'il y a moins de [`MESURES_AU_BORD_MIN`] mesures. Seules comptent les paires de la photo
+/// affichée avec chacune des voisines `voisines` (rangs dans `entrees`).
+pub fn controler_au_bord(
     entrees: &[Entree],
     voisines: &[usize],
     corrections: &[Correction],
     repere: &Repere,
-) -> Option<f64> {
+) -> Option<ControleBord> {
     let rangs: Vec<usize> = std::iter::once(0).chain(voisines.iter().copied()).collect();
     let dessins: Vec<Dessin> = en_parallele(&rangs, |&k| {
         dessiner(
@@ -65,22 +72,51 @@ pub fn ecart_au_bord(
         )
     });
     let bande = bande(&dessins[0].vu, repere.lignes, repere.colonnes);
-    let ecarts: Vec<Vec<f64>> = en_parallele(&dessins[1..], |voisine| {
-        blocs::mesurer(
-            &dessins[0],
-            voisine,
-            repere,
-            &POUR_LE_CONTROLE,
-            Some(&bande),
-        )
-        .iter()
-        .map(|m| m.ecart.abs())
-        .collect()
-    });
-    let tous: Vec<f64> = ecarts.into_iter().flatten().collect();
-    (tous.len() >= MESURES_AU_BORD_MIN)
-        .then(|| mediane(tous))
-        .flatten()
+    let mesures: Vec<Vec<EcartRestant>> = en_parallele(
+        &voisines
+            .iter()
+            .copied()
+            .zip(&dessins[1..])
+            .collect::<Vec<_>>(),
+        |&(v, voisine)| {
+            blocs::mesurer(
+                &dessins[0],
+                voisine,
+                repere,
+                &POUR_LE_CONTROLE,
+                Some(&bande),
+            )
+            .into_iter()
+            .map(|m| EcartRestant {
+                paire: (0, v),
+                point: PointLocal {
+                    est: m.point[0],
+                    nord: m.point[1],
+                },
+                direction: m.direction,
+                valeur: m.ecart,
+            })
+            .collect()
+        },
+    );
+    let ecarts: Vec<EcartRestant> = mesures.into_iter().flatten().collect();
+    if ecarts.len() < MESURES_AU_BORD_MIN {
+        return None;
+    }
+    let mediane = mediane(ecarts.iter().map(|e| e.valeur.abs()))?;
+    Some(ControleBord { mediane, ecarts })
+}
+
+/// Écart médian (m, valeur absolue) au bord du véhicule masqué de `entrees[0]`, les photos corrigées de `corrections`.
+/// `None` s'il y a moins de [`MESURES_AU_BORD_MIN`] mesures. Seules comptent les paires de la photo affichée avec chacune
+/// des voisines `voisines` (rangs dans `entrees`).
+pub fn ecart_au_bord(
+    entrees: &[Entree],
+    voisines: &[usize],
+    corrections: &[Correction],
+    repere: &Repere,
+) -> Option<f64> {
+    controler_au_bord(entrees, voisines, corrections, repere).map(|c| c.mediane)
 }
 
 #[cfg(test)]

@@ -27,10 +27,12 @@ pub const VOISINES_MAX: usize = 2;
 const PHOTOS_MAX: usize = 1 + VOISINES_MAX;
 /// Cases de la grille basse dans la longueur du cadre (`LOW`, `src/dessus-webgl.js:362`) : 256 cases pour 30 m.
 const CASES_DANS_LA_LONGUEUR: u32 = 256;
-/// Écart-type du flou de la luminosité lente d'une photo (m) (`LOW_SIGMA`, `src/dessus-webgl.js:362`).
-const SIGMA_LUMINOSITE: f64 = 1.0;
-/// Écart-type du flou qui étend l'écart de teinte sous le véhicule (m) (`FILL_SIGMA`, `src/dessus-webgl.js:362`).
-const SIGMA_ETENDU: f64 = 3.0;
+/// Écart-type du flou de la luminosité lente d'une photo (m) : suit les ombres jusqu'au bord du masque.
+const SIGMA_LUMINOSITE: f64 = 0.5;
+/// Écarts-types du flou multi-échelles de l'écart de teinte (m) : précis au bord, doux sous le véhicule.
+const SIGMA_FIN: f64 = 0.5;
+const SIGMA_MOYEN: f64 = 1.5;
+const SIGMA_LARGE: f64 = 3.5;
 /// Rayon du noyau gaussien, en écarts-types : au-delà, le poids est inférieur à 1 % (choix de Visura).
 const RAYON_EN_SIGMAS: f64 = 3.0;
 
@@ -60,7 +62,7 @@ pub fn adaptateur_sait_la_teinte(adaptateur: &wgpu::Adapter) -> bool {
             .contains(wgpu::TextureFormatFeatureFlags::FILTERABLE)
 }
 
-/// Disposition du groupe 2 de `dessus.wgsl` : la texture de teinte et son échantillonneur.
+/// Disposition du groupe 2 de `dessus.wgsl` : texture de teinte, échantillonneur et texture de déformation.
 pub fn disposition_finale(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("teinte : lecture"),
@@ -72,12 +74,13 @@ pub fn disposition_finale(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
+            entree_texture(2, wgpu::TextureViewDimension::D2),
         ],
     })
 }
 
-/// Échantillonneur bilinéaire de la grille basse, bords prolongés.
-fn echantillonneur(device: &wgpu::Device) -> wgpu::Sampler {
+/// Échantillonneur bilinéaire des grilles de teinte et de déformation, bords prolongés.
+pub fn echantillonneur(device: &wgpu::Device) -> wgpu::Sampler {
     device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("teinte"),
         mag_filter: wgpu::FilterMode::Linear,
@@ -86,9 +89,8 @@ fn echantillonneur(device: &wgpu::Device) -> wgpu::Sampler {
     })
 }
 
-/// Groupe 2 pour la photo affichée, et pour une voisine sans teinte : une texture d'un texel nul (aucun écart).
-pub fn groupe_nul(device: &wgpu::Device, disposition: &wgpu::BindGroupLayout) -> wgpu::BindGroup {
-    // `Rgba8Unorm` : toujours filtrable, et créée à zéro ; la teinte (`Rgba16Float`) n'est pas requise ici.
+/// Texture d'un texel nul (`Rgba8Unorm`, toujours filtrable).
+pub fn texture_nulle(device: &wgpu::Device) -> wgpu::TextureView {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("teinte : nulle"),
         size: wgpu::Extent3d {
@@ -103,19 +105,16 @@ pub fn groupe_nul(device: &wgpu::Device, disposition: &wgpu::BindGroupLayout) ->
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    groupe_de_lecture(
-        device,
-        disposition,
-        &texture.create_view(&wgpu::TextureViewDescriptor::default()),
-        &echantillonneur(device),
-    )
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
-fn groupe_de_lecture(
+/// Groupe 2 de `dessus.wgsl` combinant la grille de teinte et le champ de déformation.
+pub fn groupe_final(
     device: &wgpu::Device,
     disposition: &wgpu::BindGroupLayout,
-    vue: &wgpu::TextureView,
+    vue_teinte: &wgpu::TextureView,
     echantillonneur: &wgpu::Sampler,
+    vue_deformation: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("teinte : lecture"),
@@ -123,11 +122,15 @@ fn groupe_de_lecture(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::TextureView(vue),
+                resource: wgpu::BindingResource::TextureView(vue_teinte),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
                 resource: wgpu::BindingResource::Sampler(echantillonneur),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(vue_deformation),
             },
         ],
     })
@@ -201,18 +204,28 @@ struct Ressources {
     seules: [wgpu::TextureView; PHOTOS_MAX],
     /// Résultat de la première passe d'un flou.
     intermediaire: wgpu::TextureView,
-    /// Écart de chaque voisine (écart, 1), puis flouté.
+    /// Tampons partagés pour l'écart brut et les trois échelles de flou avant combinaison.
+    ecart_brut: wgpu::TextureView,
+    ecart_fin: wgpu::TextureView,
+    ecart_moyen: wgpu::TextureView,
+    ecart_large: wgpu::TextureView,
+    /// Écart de chaque voisine (écart, 1), combiné sur les trois échelles.
     ecarts: [wgpu::TextureView; VOISINES_MAX],
     flou_bas: Flou,
-    flou_etendu: Flou,
+    flou_fin: Flou,
+    flou_moyen: Flou,
+    flou_large: Flou,
     /// Passe horizontale du flou de chaque photo seule.
     horizontale_des_seules: [wgpu::BindGroup; PHOTOS_MAX],
     verticale_des_seules: wgpu::BindGroup,
     mesure_des_ecarts: [wgpu::BindGroup; VOISINES_MAX],
-    horizontale_des_ecarts: [wgpu::BindGroup; VOISINES_MAX],
-    verticale_des_ecarts: wgpu::BindGroup,
-    /// Groupe 2 de `dessus.wgsl` de chaque voisine.
-    lectures: [wgpu::BindGroup; VOISINES_MAX],
+    horizontale_fin: wgpu::BindGroup,
+    verticale_fin: wgpu::BindGroup,
+    horizontale_moyen: wgpu::BindGroup,
+    verticale_moyen: wgpu::BindGroup,
+    horizontale_large: wgpu::BindGroup,
+    verticale_large: wgpu::BindGroup,
+    combinaison_ecarts: wgpu::BindGroup,
 }
 
 /// Passes de la teinte et leurs ressources, créées au premier besoin.
@@ -220,10 +233,10 @@ pub struct Teinte {
     pipeline_seul: wgpu::RenderPipeline,
     pipeline_flou: wgpu::RenderPipeline,
     pipeline_ecart: wgpu::RenderPipeline,
+    pipeline_combiner: wgpu::RenderPipeline,
     disposition_flou: wgpu::BindGroupLayout,
     disposition_ecart: wgpu::BindGroupLayout,
-    disposition_lecture: wgpu::BindGroupLayout,
-    echantillonneur: wgpu::Sampler,
+    disposition_combiner: wgpu::BindGroupLayout,
     ressources: Option<Ressources>,
 }
 
@@ -298,13 +311,7 @@ fn commencer_une_passe<'a>(
 }
 
 impl Teinte {
-    /// `pipeline_seul` dessine une photo seule (`fs_seul` de `dessus.wgsl`) ; `disposition_lecture` est celle du
-    /// groupe 2 de `dessus.wgsl` ([`disposition_finale`]).
-    pub fn new(
-        device: &wgpu::Device,
-        pipeline_seul: wgpu::RenderPipeline,
-        disposition_lecture: &wgpu::BindGroupLayout,
-    ) -> Self {
+    pub fn new(device: &wgpu::Device, pipeline_seul: wgpu::RenderPipeline) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("teinte"),
             source: wgpu::ShaderSource::Wgsl(include_str!("teinte.wgsl").into()),
@@ -323,14 +330,28 @@ impl Teinte {
                 entree_texture(3, wgpu::TextureViewDimension::D2),
             ],
         });
+        let disposition_combiner =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("teinte : combiner"),
+                entries: &[
+                    entree_texture(4, wgpu::TextureViewDimension::D2),
+                    entree_texture(5, wgpu::TextureViewDimension::D2),
+                    entree_texture(6, wgpu::TextureViewDimension::D2),
+                ],
+            });
         Self {
             pipeline_seul,
             pipeline_flou: pipeline_plein_cadre(device, &module, &disposition_flou, "fs_flou"),
             pipeline_ecart: pipeline_plein_cadre(device, &module, &disposition_ecart, "fs_ecart"),
+            pipeline_combiner: pipeline_plein_cadre(
+                device,
+                &module,
+                &disposition_combiner,
+                "fs_combiner",
+            ),
             disposition_flou,
             disposition_ecart,
-            disposition_lecture: disposition_lecture.clone(),
-            echantillonneur: echantillonneur(device),
+            disposition_combiner,
             ressources: None,
         }
     }
@@ -352,8 +373,17 @@ impl Teinte {
     fn creer_les_ressources(&self, device: &wgpu::Device, cases: [u32; 2]) -> Ressources {
         let seules = [(); PHOTOS_MAX].map(|()| creer_grille(device, cases));
         let intermediaire = creer_grille(device, cases);
+        let ecart_brut = creer_grille(device, cases);
+        let ecart_fin = creer_grille(device, cases);
+        let ecart_moyen = creer_grille(device, cases);
+        let ecart_large = creer_grille(device, cases);
         let ecarts = [(); VOISINES_MAX].map(|()| creer_grille(device, cases));
-        let (flou_bas, flou_etendu) = (Flou::new(device), Flou::new(device));
+        let (flou_bas, flou_fin, flou_moyen, flou_large) = (
+            Flou::new(device),
+            Flou::new(device),
+            Flou::new(device),
+            Flou::new(device),
+        );
         let flou = |uniforme: &wgpu::Buffer, entree: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("teinte : flou"),
@@ -374,34 +404,44 @@ impl Teinte {
                 entries: &[entree_de_groupe(2, affichee), entree_de_groupe(3, voisine)],
             })
         };
+        let combinaison_ecarts = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("teinte : combiner"),
+            layout: &self.disposition_combiner,
+            entries: &[
+                entree_de_groupe(4, &ecart_fin),
+                entree_de_groupe(5, &ecart_moyen),
+                entree_de_groupe(6, &ecart_large),
+            ],
+        });
         Ressources {
             cases,
             horizontale_des_seules: std::array::from_fn(|k| flou(&flou_bas.horizontal, &seules[k])),
             verticale_des_seules: flou(&flou_bas.vertical, &intermediaire),
             mesure_des_ecarts: std::array::from_fn(|k| mesure(&seules[0], &seules[1 + k])),
-            horizontale_des_ecarts: std::array::from_fn(|k| {
-                flou(&flou_etendu.horizontal, &ecarts[k])
-            }),
-            verticale_des_ecarts: flou(&flou_etendu.vertical, &intermediaire),
-            lectures: std::array::from_fn(|k| {
-                groupe_de_lecture(
-                    device,
-                    &self.disposition_lecture,
-                    &ecarts[k],
-                    &self.echantillonneur,
-                )
-            }),
+            horizontale_fin: flou(&flou_fin.horizontal, &ecart_brut),
+            verticale_fin: flou(&flou_fin.vertical, &intermediaire),
+            horizontale_moyen: flou(&flou_moyen.horizontal, &ecart_brut),
+            verticale_moyen: flou(&flou_moyen.vertical, &intermediaire),
+            horizontale_large: flou(&flou_large.horizontal, &ecart_brut),
+            verticale_large: flou(&flou_large.vertical, &intermediaire),
+            combinaison_ecarts,
             seules,
             intermediaire,
+            ecart_brut,
+            ecart_fin,
+            ecart_moyen,
+            ecart_large,
             ecarts,
             flou_bas,
-            flou_etendu,
+            flou_fin,
+            flou_moyen,
+            flou_large,
         }
     }
 
-    /// Groupe 2 de `dessus.wgsl` de la voisine `k` (0 : précédente ou première dessinée) ; `None` sans grilles.
-    pub fn lecture_de_la_voisine(&self, k: usize) -> Option<&wgpu::BindGroup> {
-        self.ressources.as_ref().map(|r| &r.lectures[k])
+    /// Vue de la grille d'écart de la voisine `k` ; `None` sans grilles.
+    pub fn vue_ecart(&self, k: usize) -> Option<&wgpu::TextureView> {
+        self.ressources.as_ref().map(|r| &r.ecarts[k])
     }
 
     /// Enregistre toutes les passes dans `encodeur`, à jouer avant le dessin final. `photos` : la photo affichée (rang 0)
@@ -423,7 +463,9 @@ impl Teinte {
             hauteur / (2.0 * cadre.demi_long),
         ];
         r.flou_bas.ecrire(queue, SIGMA_LUMINOSITE, cases_par_metre);
-        r.flou_etendu.ecrire(queue, SIGMA_ETENDU, cases_par_metre);
+        r.flou_fin.ecrire(queue, SIGMA_FIN, cases_par_metre);
+        r.flou_moyen.ecrire(queue, SIGMA_MOYEN, cases_par_metre);
+        r.flou_large.ecrire(queue, SIGMA_LARGE, cases_par_metre);
         for photo in photos {
             self.dessiner_seule(encodeur, &r.seules[photo.rang], photo, maillage);
             self.passe(
@@ -439,24 +481,27 @@ impl Teinte {
                 &r.seules[photo.rang],
             );
         }
+        let echelles = [
+            (&r.horizontale_fin, &r.verticale_fin, &r.ecart_fin),
+            (&r.horizontale_moyen, &r.verticale_moyen, &r.ecart_moyen),
+            (&r.horizontale_large, &r.verticale_large, &r.ecart_large),
+        ];
         for photo in photos.iter().filter(|photo| photo.rang > 0) {
             let k = photo.rang - 1;
             self.passe(
                 encodeur,
                 &self.pipeline_ecart,
                 &r.mesure_des_ecarts[k],
-                &r.ecarts[k],
+                &r.ecart_brut,
             );
+            for (horizontale, verticale, cible) in echelles {
+                self.passe(encodeur, &self.pipeline_flou, horizontale, &r.intermediaire);
+                self.passe(encodeur, &self.pipeline_flou, verticale, cible);
+            }
             self.passe(
                 encodeur,
-                &self.pipeline_flou,
-                &r.horizontale_des_ecarts[k],
-                &r.intermediaire,
-            );
-            self.passe(
-                encodeur,
-                &self.pipeline_flou,
-                &r.verticale_des_ecarts,
+                &self.pipeline_combiner,
+                &r.combinaison_ecarts,
                 &r.ecarts[k],
             );
         }
