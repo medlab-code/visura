@@ -25,6 +25,7 @@ use walkers::{
 };
 
 use crate::APPLICATION;
+use crate::commandes_photo::RAYON_COINS;
 use crate::couches_fixes::{
     CacheCouches, CleCouches, Donnees, Ecran, FormesDecoupees, VueCarte, peindre, trianguler,
 };
@@ -149,16 +150,16 @@ fn dessiner_supplement(peintre: &Painter, projector: &Projector, dessin: &Dessin
             let centre = projeter(projector, *position);
             peintre.circle_filled(centre, 5.0, ROUGE_MESURE);
             peintre.circle_stroke(centre, 5.0, Stroke::new(1.5, Color32::WHITE));
-            let police = FontId::proportional(13.0);
-            let place = centre + Vec2::new(9.0, 0.0);
-            peintre.text(
-                place + Vec2::new(1.0, 1.0),
-                Align2::LEFT_CENTER,
-                texte,
-                police.clone(),
-                Color32::WHITE,
-            );
-            peintre.text(place, Align2::LEFT_CENTER, texte, police, Color32::BLACK);
+            if !texte.is_empty() {
+                let police = FontId::proportional(13.0);
+                let rembourrage = Vec2::new(8.0, 3.0);
+                let galerie = peintre.layout_no_wrap(texte.clone(), police, Color32::WHITE);
+                let place = centre + Vec2::new(15.0, 0.0);
+                let fond =
+                    Align2::LEFT_CENTER.anchor_size(place, galerie.size() + 2.0 * rembourrage);
+                peintre.rect_filled(fond, RAYON_COINS, Color32::from_black_alpha(150));
+                peintre.galley(fond.min + rembourrage, galerie, Color32::WHITE);
+            }
         }
     }
 }

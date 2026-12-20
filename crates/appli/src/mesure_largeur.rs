@@ -30,13 +30,11 @@ use services::panoramax::Photo;
 use crate::mesure_hauteur::Mesures;
 use crate::vue_dessus::{EtatCalage, PhotoCalee};
 
-/// Largeur (m) de la route proposée au départ, quand le profil en travers n'est pas connu : `FALLBACK_WIDTH`,
-/// `src/largeur.js:65`.
-const LARGEUR_DE_DEPART: f64 = 5.0;
-/// Bords de départ (m) : les deux tiers à gauche du droit de la caméra, un tiers à droite (`FALLBACK`,
-/// `src/largeur.js:66`).
-const BORD_GAUCHE_DE_DEPART: f64 = -LARGEUR_DE_DEPART * 2.0 / 3.0;
-const BORD_DROIT_DE_DEPART: f64 = LARGEUR_DE_DEPART / 3.0;
+/// Largeur (m) de la route proposée au départ.
+const LARGEUR_DE_DEPART: f64 = 6.0;
+/// Bords de départ (m) : 65 % à gauche de l'axe de la caméra, 35 % à droite.
+const BORD_GAUCHE_DE_DEPART: f64 = -LARGEUR_DE_DEPART * 0.65;
+const BORD_DROIT_DE_DEPART: f64 = LARGEUR_DE_DEPART * 0.35;
 /// Pas (m) des points de la droite tracée.
 pub const PAS_DE_LA_DROITE: f64 = 0.1;
 /// En deçà, la droite est tenue pour perpendiculaire à la route (degrés) : l'affichage ne distingue plus 0,0° de cette
@@ -297,10 +295,14 @@ impl EtatLargeur {
         PhotoPosee::nouvelle(&posee.pose, posee.maillage.as_deref())
     }
 
-    /// Suit la photo affichée à cette image : la retient, propose une droite devant elle si aucune largeur n'est en
-    /// cours (la droite proposée ne reste pas devant une photo quittée), et relit les
+    /// Suit la photo affichée à cette image : la retient, libère la largeur courante si on passe sur une autre photo
+    /// (pour proposer une nouvelle droite devant elle tout en gardant la mesure faite dans la liste), et relit les
     /// largeurs de cette photo dont la pose ou le relief ont changé.
     fn suivre(&mut self, fiche: &Photo, posee: Option<PhotoCalee>, acceleration: f64) {
+        let photo_changee = self
+            .affichee
+            .as_ref()
+            .is_some_and(|a| a.fiche.id != fiche.id);
         let fiche_changee = self.affichee.as_ref().is_none_or(|a| a.fiche != *fiche);
         let fiche_retenue = match self.affichee.take() {
             Some(a) if !fiche_changee => a.fiche,
@@ -311,6 +313,15 @@ impl EtatLargeur {
             posee,
             acceleration,
         });
+        if photo_changee
+            && self.active
+            && self
+                .courante
+                .and_then(|i| self.liste.get(i))
+                .is_some_and(|l| l.fiche.id != fiche.id)
+        {
+            self.courante = None;
+        }
         let a_jour = self.proposee.as_ref().is_some_and(|p| p.photo == fiche.id);
         if self.active && self.courante.is_none() && !a_jour {
             self.proposee = proposition(fiche);
@@ -829,7 +840,6 @@ impl Mesures {
         let (droite, decalages) = self.largeur.en_cours()?;
         let posee = self.largeur.affichee.as_ref()?.prete();
         Some(DroiteDeLaCarte {
-            bouts: [-DEMI_LONGUEUR, DEMI_LONGUEUR].map(|d| droite.point(d)),
             bords: decalages.map(|d| droite.point(d)),
             calee: posee.is_some_and(|p| p.etat == EtatCalage::Calee),
             proposee: self.largeur.courante.is_none(),
@@ -840,7 +850,6 @@ impl Mesures {
 /// La droite en cours sur la carte.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DroiteDeLaCarte {
-    pub bouts: [geo::geodesie::LonLat; 2],
     /// Places des deux poignées.
     pub bords: [geo::geodesie::LonLat; 2],
     pub calee: bool,
@@ -953,8 +962,8 @@ mod tests {
         proche(devant.nord, DISTANCE_DE_DEPART, 1e-6, "5 m devant");
         proche(devant.est, 0.0, 1e-6, "sur l'axe");
         let [gauche, droit] = decalages(&mesures);
-        proche(gauche, -10.0 / 3.0, 1e-9, "bord gauche");
-        proche(droit, 5.0 / 3.0, 1e-9, "bord droit");
+        proche(gauche, BORD_GAUCHE_DE_DEPART, 1e-9, "bord gauche");
+        proche(droit, BORD_DROIT_DE_DEPART, 1e-9, "bord droit");
         // Sans valeur tant qu'aucun bord n'a bougé
         assert!(mesures.apercu(5760.0).expect("aperçu").valeur.is_none());
     }
@@ -1015,7 +1024,12 @@ mod tests {
         assert_eq!(mesures.nombre_total(), 1);
         let largeur = mesures.largeur_courante().expect("courante");
         proche(largeur.decalages[0], -4.0, 2e-3, "bord gauche");
-        proche(largeur.decalages[1], 5.0 / 3.0, 1e-9, "bord droit inchangé");
+        proche(
+            largeur.decalages[1],
+            BORD_DROIT_DE_DEPART,
+            1e-9,
+            "bord droit inchangé",
+        );
         assert!(largeur.calee);
         assert!(largeur.incertitude > 0.0);
         // Un glisser : les appels suivants ne s'ajoutent pas à l'historique, et un seul annuler défait tout.
@@ -1049,7 +1063,7 @@ mod tests {
         let direction = direction_a(&mesures, 6.0);
         mesures.regler_bord(Bord::Gauche, (direction, 0.0), true);
         let [gauche, droit] = mesures.largeurs()[0].decalages;
-        proche(droit, 5.0 / 3.0, 1e-9, "droit inchangé");
+        proche(droit, BORD_DROIT_DE_DEPART, 1e-9, "droit inchangé");
         proche(gauche, droit - ECART_MIN_ENTRE_BORDS, 1e-9, "gauche arrêté");
         // Le droit poussé en deçà du gauche s'arrête de même.
         let direction = direction_a(&mesures, -9.0);
@@ -1079,8 +1093,8 @@ mod tests {
         let mut mesures = mesures_sur(&a);
         assert!(mesures.decaler_bord(Bord::Droit, 0.25, true));
         let [gauche, droit] = mesures.largeurs()[0].decalages;
-        proche(gauche, -10.0 / 3.0, 1e-9, "gauche");
-        proche(droit, 5.0 / 3.0 + 0.25, 1e-9, "droit");
+        proche(gauche, BORD_GAUCHE_DE_DEPART, 1e-9, "gauche");
+        proche(droit, BORD_DROIT_DE_DEPART + 0.25, 1e-9, "droit");
     }
 
     #[test]
@@ -1170,6 +1184,7 @@ mod tests {
         // Photo « b » 3 m plus loin : la droite reste à sa place au sol.
         let b = fiche("b", 3.0);
         mesures.suivre_la_photo(&b, Some(posee(&b, 2.0, EtatCalage::Calee)), 0.0);
+        mesures.choisir_largeur(0);
         assert_eq!(mesures.largeurs()[0].fiche.id, "a", "pas encore rattachée");
         assert_eq!(mesures.droite_en_cours(), Some(avant.droite));
         let distance_depuis_b = mesures.bilan().expect("bilan").distance;
@@ -1273,11 +1288,27 @@ mod tests {
         proche(devant(&mesures, &b), DISTANCE_DE_DEPART, 1e-6, "devant b");
         mesures.decaler_bord(Bord::Droit, 0.5, true);
         aller(&mut mesures, &a);
-        proche(devant(&mesures, &a), 15.0, 1e-3, "la largeur reste au sol");
-        // Annulée depuis « a » : la droite proposée revient devant « a », pas devant « b ».
-        mesures.annuler();
-        aller(&mut mesures, &a);
+        // En changeant de photo, la largeur de « b » reste enregistrée au sol (15 m devant « a ») et « a » reçoit une nouvelle droite.
+        proche(
+            vers_local(mesures.largeurs()[0].droite.centre, a.position).nord,
+            15.0,
+            1e-3,
+            "la largeur reste au sol",
+        );
         proche(devant(&mesures, &a), DISTANCE_DE_DEPART, 1e-6, "devant a");
+        // En reprenant la largeur dans la liste puis en revenant sur « b », elle redevient la largeur en cours.
+        mesures.choisir_largeur(0);
+        aller(&mut mesures, &b);
+        assert!(mesures.largeur_courante().is_some());
+        // Annulée depuis « b » : la droite proposée revient devant « b ».
+        mesures.annuler();
+        aller(&mut mesures, &b);
+        proche(
+            devant(&mesures, &b),
+            DISTANCE_DE_DEPART,
+            1e-6,
+            "devant b après annulation",
+        );
     }
 
     #[test]
@@ -1306,19 +1337,11 @@ mod tests {
         let direction = direction_a(&mesures, -4.0);
         mesures.regler_bord(Bord::Gauche, (direction, 0.0), true);
         let premiere = mesures.largeurs()[0].droite;
-        let b = fiche("b", 3.0);
-        mesures.suivre_la_photo(&b, Some(posee(&b, 2.0, EtatCalage::Calee)), 0.0);
         assert!(mesures.nouvelle_largeur());
         assert_eq!(mesures.largeurs().len(), 1, "la première reste");
         assert!(mesures.largeur_courante().is_none());
         let proposee = mesures.droite_en_cours().expect("nouvelle droite");
-        assert_ne!(proposee, premiere);
-        proche(
-            vers_local(proposee.centre, b.position).nord,
-            5.0,
-            1e-6,
-            "devant « b »",
-        );
+        assert_eq!(proposee, premiere);
         let direction = direction_a(&mesures, 1.0);
         mesures.regler_bord(Bord::Droit, (direction, 0.0), true);
         assert_eq!(mesures.largeurs().len(), 2);
@@ -1331,6 +1354,31 @@ mod tests {
             mesures.largeur_courante().is_some(),
             "la première est de nouveau en cours"
         );
+    }
+
+    #[test]
+    fn changer_de_photo_propose_une_nouvelle_largeur_et_garde_la_precedente() {
+        let a = fiche("a", 0.0);
+        let mut mesures = mesures_sur(&a);
+        let direction = direction_a(&mesures, -4.0);
+        mesures.regler_bord(Bord::Gauche, (direction, 0.0), true);
+        let premiere = mesures.largeurs()[0].droite;
+        let b = fiche("b", 10.0);
+        mesures.suivre_la_photo(&b, Some(posee(&b, 2.0, EtatCalage::Calee)), 0.0);
+        assert_eq!(mesures.largeurs().len(), 1, "la première reste");
+        assert!(mesures.largeur_courante().is_none());
+        let proposee = mesures.droite_en_cours().expect("nouvelle droite");
+        assert_ne!(proposee, premiere);
+        proche(
+            vers_local(proposee.centre, b.position).nord,
+            DISTANCE_DE_DEPART,
+            1e-6,
+            "devant « b »",
+        );
+        let direction = direction_a(&mesures, 1.0);
+        mesures.regler_bord(Bord::Droit, (direction, 0.0), true);
+        assert_eq!(mesures.largeurs().len(), 2);
+        assert_eq!(mesures.largeurs()[1].nom, "Largeur 2");
     }
 
     #[test]
@@ -1414,9 +1462,9 @@ mod tests {
         let a = fiche("a", 0.0);
         let mesures = mesures_sur(&a);
         let bilan = mesures.bilan().expect("bilan");
-        proche(bilan.bords[0], -10.0 / 3.0, 1e-4, "bord gauche");
-        proche(bilan.bords[1], 5.0 / 3.0, 1e-4, "bord droit");
-        proche(bilan.distance, 5.0, 1e-4, "distance");
+        proche(bilan.bords[0], BORD_GAUCHE_DE_DEPART, 1e-4, "bord gauche");
+        proche(bilan.bords[1], BORD_DROIT_DE_DEPART, 1e-4, "bord droit");
+        proche(bilan.distance, DISTANCE_DE_DEPART, 1e-4, "distance");
         proche(bilan.rotation, 0.0, 1e-6, "rotation");
     }
 

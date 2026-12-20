@@ -15,13 +15,14 @@
 
 use coeur::hauteur::Direction;
 use coeur::largeur::{DEMI_LONGUEUR, ROTATION_MAX};
-use eframe::egui::{Align2, Context, CursorIcon, Id, Painter, PointerButton, Pos2, Rect, Ui, vec2};
+use eframe::egui::{
+    Align2, Color32, Context, CursorIcon, Id, Painter, PointerButton, Pos2, Rect, Stroke, Ui, vec2,
+};
 
 use crate::dessin_hauteur::{
     ATTENTE_MOLETTE, Cadre, DUREE_LOUPE_MOLETTE, EPAISSEUR_CURSEUR, EPAISSEUR_CURSEUR_SURVOL,
-    EPAISSEUR_DROITE, EPAISSEUR_DROITE_SURVOL, LONGUEUR_CURSEUR, ROUGE, SAISIE_PX, VERT,
+    EPAISSEUR_DROITE, EPAISSEUR_DROITE_SURVOL, RAYON_POINT, ROUGE, SAISIE_PX, VERT,
     crans_de_l_image, etiquette_a, morceaux_visibles, projeter_sur_segment, tracer_morceau_en,
-    trait_de_curseur,
 };
 use crate::loupe::{LONGUEUR_TRAIT, Loupe, Traits, Visee};
 use crate::mesure_hauteur::Mesures;
@@ -36,7 +37,9 @@ const FINESSE_ALT: f64 = 0.1;
 /// Distance (points) à la poignée au-delà de laquelle une molette récente ne l'atteint plus.
 const PORTEE_MOLETTE: f32 = 40.0;
 /// Écart (points) entre l'étiquette et la droite.
-const ECART_ETIQUETTE: f32 = 12.0;
+const ECART_ETIQUETTE: f32 = 14.0;
+/// Longueur (points) du trait rouge de la poignée, uniquement au-dessus du sol.
+const LONGUEUR_POIGNEE: f32 = 18.0;
 const EPAISSEUR_FIXE: f32 = 1.5;
 /// Atténuation d'une largeur déjà faite.
 const ATTENUATION_FIXE: f32 = 0.6;
@@ -76,9 +79,29 @@ impl TraceLargeur {
         Some(a + (b - a) * t)
     }
 
-    /// Distance (points) de `point` à la droite visible.
+    /// Positions à l'écran de la droite entre les deux bords (bornes exactes incluses).
+    fn points_entre_bords(&self) -> Vec<Option<Pos2>> {
+        let [gauche, droit] = self.apercu.decalages;
+        let gauche = gauche.clamp(-DEMI_LONGUEUR, DEMI_LONGUEUR);
+        let droit = droit.clamp(-DEMI_LONGUEUR, DEMI_LONGUEUR);
+        if droit <= gauche {
+            return Vec::new();
+        }
+        let mut points = Vec::with_capacity(self.points.len());
+        points.push(self.position_a(gauche));
+        for (i, &point) in self.points.iter().enumerate() {
+            let d = -DEMI_LONGUEUR + i as f64 * PAS_DE_LA_DROITE;
+            if d > gauche + 1e-9 && d < droit - 1e-9 {
+                points.push(point);
+            }
+        }
+        points.push(self.position_a(droit));
+        points
+    }
+
+    /// Distance (points) de `point` au segment visible entre les deux bords.
     fn distance_a(&self, point: Pos2) -> Option<f32> {
-        self.points
+        self.points_entre_bords()
             .windows(2)
             .filter_map(|paire| Some(projeter_sur_segment(point, paire[0]?, paire[1]?).1))
             .min_by(f32::total_cmp)
@@ -89,7 +112,7 @@ impl TraceLargeur {
         self.distance_a(point).is_some_and(|d| d <= SAISIE_PX)
     }
 
-    /// Trait de la poignée du bord, perpendiculaire à la droite, long de `longueur` points.
+    /// Segment `[sol, haut]` de la poignée du bord, perpendiculaire à la droite, uniquement vers le haut à partir du sol.
     fn trait_de_la_poignee(&self, bord: Bord, longueur: f32) -> Option<[Pos2; 2]> {
         let decalage = self.apercu.decalages[rang(bord)];
         let centre = self.position_a(decalage)?;
@@ -100,8 +123,11 @@ impl TraceLargeur {
         if sens.length() < 1e-6 {
             return None;
         }
-        let normale = vec2(-sens.y, sens.x).normalized() * longueur / 2.0;
-        Some([centre - normale, centre + normale])
+        let mut normale = vec2(-sens.y, sens.x).normalized();
+        if normale.y > 0.0 {
+            normale = -normale;
+        }
+        Some([centre, centre + normale * longueur])
     }
 
     /// Poignée à portée de saisie de `point` (la plus proche s'il y en a deux).
@@ -109,7 +135,7 @@ impl TraceLargeur {
         Bord::TOUS
             .into_iter()
             .filter_map(|bord| {
-                let [a, b] = self.trait_de_la_poignee(bord, LONGUEUR_CURSEUR)?;
+                let [a, b] = self.trait_de_la_poignee(bord, LONGUEUR_POIGNEE)?;
                 let distance = projeter_sur_segment(point, a, b).1;
                 (distance <= SAISIE_PX).then_some((distance, bord))
             })
@@ -484,17 +510,17 @@ pub fn dessiner(painter: &Painter, contexte: &Context, trace: &TraceLargeur, mas
             EPAISSEUR_DROITE
         },
     );
-    for morceau in morceaux_visibles(trace.points.iter().copied()) {
+    for morceau in morceaux_visibles(trace.points_entre_bords().into_iter()) {
         tracer_morceau_en(painter, morceau, epaisseur, couleur);
     }
     for bord in Bord::TOUS {
-        if let Some(bouts) = trace.trait_de_la_poignee(bord, LONGUEUR_CURSEUR) {
+        if let Some(bouts) = trace.trait_de_la_poignee(bord, LONGUEUR_POIGNEE) {
             let epaisseur = if bord_actif == Some(bord) {
                 EPAISSEUR_CURSEUR_SURVOL
             } else {
                 EPAISSEUR_CURSEUR
             };
-            trait_de_curseur(painter, bouts, epaisseur, ROUGE);
+            dessiner_poignee(painter, bouts, epaisseur, ROUGE);
         }
     }
     if let Some(valeur) = trace.apercu.valeur {
@@ -570,9 +596,11 @@ impl LoupeLargeur {
     pub fn dessiner(&self, ui: &Ui, photo: &PhotoOuverte, cadre: &Cadre, trace: &TraceLargeur) {
         let dans_la_loupe = trace.dans(&self.loupe.cadre(cadre));
         let traits = Traits {
-            droite: dans_la_loupe.points.clone(),
-            curseur: dans_la_loupe.trait_de_la_poignee(self.bord, LONGUEUR_TRAIT),
+            droite: dans_la_loupe.points_entre_bords(),
+            curseur: None,
+            demi_curseur: dans_la_loupe.trait_de_la_poignee(self.bord, LONGUEUR_TRAIT / 2.0),
             point: false,
+            reticule: false,
             legende: trace
                 .apercu
                 .valeur
@@ -580,6 +608,16 @@ impl LoupeLargeur {
         };
         self.loupe.dessiner(ui, photo, cadre, &traits);
     }
+}
+
+/// Poignée sans partie inférieure : trait vers le haut et point blanc au niveau du sol.
+fn dessiner_poignee(painter: &Painter, [sol, haut]: [Pos2; 2], epaisseur: f32, couleur: Color32) {
+    painter.line_segment(
+        [sol, haut],
+        Stroke::new(epaisseur + 2.0, Color32::from_black_alpha(110)),
+    );
+    painter.line_segment([sol, haut], Stroke::new(epaisseur, couleur));
+    painter.circle_filled(sol, RAYON_POINT, Color32::WHITE);
 }
 
 /// Poignée que la loupe montre : celle qu'on glisse, sinon celle qui a reçu la molette il y a peu.
@@ -941,5 +979,22 @@ mod tests {
             1e-6,
             "perpendiculaire",
         );
+    }
+
+    #[test]
+    fn la_droite_et_les_poignees_respectent_les_bornes() {
+        let banc = Banc::nouveau();
+        let trace = banc.trace();
+        // Hors des curseurs : corps_a est faux.
+        let hors_gauche = trace.position_a(-8.0).unwrap();
+        let hors_droit = trace.position_a(8.0).unwrap();
+        assert!(!trace.corps_a(hors_gauche));
+        assert!(!trace.corps_a(hors_droit));
+        // Poignées : départ au sol, extrémité uniquement vers le haut.
+        for bord in Bord::TOUS {
+            let [sol, haut] = trace.trait_de_la_poignee(bord, LONGUEUR_POIGNEE).unwrap();
+            assert_eq!(sol, banc.poignee(bord));
+            assert!(haut.y < sol.y, "{bord:?} : {sol:?} -> {haut:?}");
+        }
     }
 }

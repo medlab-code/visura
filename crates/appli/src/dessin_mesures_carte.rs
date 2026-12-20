@@ -16,6 +16,7 @@ use interface::theme::nombre;
 use walkers::Projector;
 
 use crate::carte::projeter;
+use crate::commandes_photo::RAYON_COINS;
 use crate::dessin_hauteur::{EPAISSEUR_CURSEUR, trait_de_curseur};
 use crate::mesure_carte::{MesureCarte, Outil, Resultat};
 use crate::mesure_largeur::{DroiteDeLaCarte, Largeur};
@@ -47,7 +48,7 @@ const POLICE_ETIQUETTE: f32 = 12.0;
 const ECART_SURFACE: f32 = 26.0;
 const ECART_POINTEUR: f32 = 14.0;
 /// Écart entre un trait et le bord de son étiquette, et demi-taille d'une croix avec sa marge.
-const ECART_TRAIT: f32 = 5.0;
+const ECART_TRAIT: f32 = 9.0;
 const DEMI_CROIX_ET_MARGE: f32 = 10.0;
 /// Écart maximal de l'étiquette d'un trait court, qui s'éloigne tant qu'elle touche une croix.
 const ECART_MAX: f32 = 80.0;
@@ -90,12 +91,12 @@ pub fn dessiner(
         dessiner_etiquette(peintre, &bords, largeur.etiquette());
     }
     if let Some(droite) = mesurage.droite {
-        let bouts = droite.bouts.map(|p| projeter(projector, p));
+        let bords = droite.bords.map(|p| projeter(projector, p));
         let trait_ = Stroke::new(EPAISSEUR_DROITE, couleur_de_la_droite(droite.calee));
-        peintre.line_segment(bouts, trait_);
+        peintre.line_segment(bords, trait_);
         // Ceux d'une largeur de la liste sont déjà dessinés avec elle.
         if droite.proposee {
-            dessiner_curseurs(peintre, droite.bords.map(|p| projeter(projector, p)));
+            dessiner_curseurs(peintre, bords);
         }
     }
     if let Some(outil) = mesurage.outil {
@@ -150,26 +151,22 @@ fn traits_des_curseurs([a, b]: [Pos2; 2]) -> [[Pos2; 2]; 2] {
     [a, b].map(|bord| [bord - demi, bord + demi])
 }
 
-/// Étiquette sombre : à côté du trait pour deux points, au-dessus du centre sinon.
+/// Étiquette sombre dans le style des pastilles de la visionneuse : à côté du trait pour deux points, au-dessus du centre sinon.
 fn dessiner_etiquette(peintre: &Painter, points: &[Pos2], etiquette: String) {
     let galerie = peintre.layout_no_wrap(
         etiquette,
         FontId::proportional(POLICE_ETIQUETTE),
         Color32::WHITE,
     );
-    let taille = galerie.size() + vec2(12.0, 4.0);
+    let rembourrage = vec2(8.0, 3.0);
+    let taille = galerie.size() + 2.0 * rembourrage;
     let centre = match points[..] {
         [a, b] => centre_a_cote_du_trait(a, b, taille),
         _ => centre_des_points(points) - vec2(0.0, ECART_SURFACE),
     };
     let fond = Rect::from_center_size(centre, taille);
-    // rgba(32, 33, 36, 0,85) du site
-    let couleur = Color32::from_rgba_unmultiplied(32, 33, 36, 217);
-    peintre.rect_filled(fond, 3.0, couleur);
-    let coin = Align2::CENTER_CENTER
-        .anchor_size(centre, galerie.size())
-        .min;
-    peintre.galley(coin, galerie, Color32::WHITE);
+    peintre.rect_filled(fond, RAYON_COINS, Color32::from_black_alpha(150));
+    peintre.galley(fond.min + rembourrage, galerie, Color32::WHITE);
 }
 
 /// Tracé en cours : tirets jusqu'au pointeur (contour refermé pour une surface), points posés et valeur du moment.
@@ -291,7 +288,7 @@ mod tests {
         }
         // Trait vertical : à droite
         let centre = centre_a_cote_du_trait(pos2(0.0, 0.0), pos2(0.0, 300.0), taille);
-        assert_eq!(centre, pos2(35.0, 150.0));
+        assert_eq!(centre, pos2(39.0, 150.0));
     }
 
     #[test]

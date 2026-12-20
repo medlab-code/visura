@@ -22,7 +22,7 @@ use crate::dates;
 use crate::dessin_hauteur::{self, Cadre};
 use crate::dessin_largeur::{self, LoupeLargeur, TraceLargeur};
 use crate::lecteur::{Commande, Lecteur};
-use crate::loupe::LoupeHauteur;
+use crate::loupe::{Loupe, LoupeHauteur, Traits, Visee};
 use crate::mesure_hauteur::SessionHauteur;
 use crate::mouvement::{Dosage, FACTEUR_ZOOM_APPUI, Mouvement};
 use crate::navigation_sol::{self, Projection};
@@ -217,7 +217,11 @@ pub fn afficher(
         || barre_photo::pointeur_dessus(ui, zone, message.as_deref())
         || sur_barre;
     let sur_commandes = sur_carte || (sur_outils && !reduite);
-    viser_au_clic(
+    let avait_triangulation = hauteur
+        .mesures
+        .courante()
+        .is_some_and(|m| m.calcul.triangulation.is_ok());
+    let a_vise = viser_au_clic(
         ui,
         photo,
         &reponse,
@@ -227,12 +231,44 @@ pub fn afficher(
     );
     // Les gestes ont pu changer la vue ou la mesure : le dessin suit dans la même image.
     hauteur.mesures.actualiser(&hauteur.preparations);
+    if a_vise
+        && !avait_triangulation
+        && let Some(mesure) = hauteur.mesures.courante()
+        && mesure.calcul.triangulation.is_ok()
+        && let Some(premiere) = mesure.saisie.visees.first()
+        && premiere.fiche.id != photo.fiche.id
+    {
+        action = Some(ActionVisionneuse::Aller(premiere.fiche.id.clone()));
+    }
     let (cadre, trace, trace_largeur) = cadre_et_traces(photo, zone, rapport, hauteur, !reduite);
     let facteurs = outils.reglage.facteurs();
     dessiner_photo(ui, photo, zone, rapport, facteurs);
     let image_seule = masque == Some(Mode::ImageSeule);
+    let en_visee = hauteur.mesures.active()
+        && !reduite
+        && masque.is_none()
+        && trace.is_none()
+        && !curseurs
+        && !sur_commandes
+        && !reponse.dragged()
+        && hauteur
+            .mesures
+            .courante()
+            .and_then(|m| m.visee(&photo.fiche.id))
+            .is_none();
+    if en_visee && reponse.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+    }
     if let Some(cadre) = cadre.filter(|_| !image_seule) {
-        dessiner_mesures(ui, photo, &cadre, trace.as_ref(), hauteur, facteurs);
+        dessiner_mesures(
+            ui,
+            photo,
+            &cadre,
+            trace.as_ref(),
+            hauteur,
+            facteurs,
+            en_visee,
+        );
         dessiner_largeurs(ui, photo, &cadre, trace_largeur.as_ref(), hauteur, facteurs);
     }
     let navigable = reduite || !hauteur.mesures.outil_de_photo_actif();
@@ -350,7 +386,7 @@ fn orienter_a_l_arrivee(photo: &mut PhotoOuverte, hauteur: &mut SessionHauteur) 
     true
 }
 
-/// Un clic simple pendant la mesure vise le pied à l'endroit cliqué.
+/// Un clic simple pendant la mesure vise le pied à l'endroit cliqué. Vrai si une visée a été posée.
 fn viser_au_clic(
     ui: &Ui,
     photo: &PhotoOuverte,
@@ -358,15 +394,17 @@ fn viser_au_clic(
     cadre: Option<Cadre>,
     curseurs: bool,
     hauteur: &mut SessionHauteur,
-) {
+) -> bool {
     if !hauteur.mesures.active() || curseurs || !reponse.clicked() {
-        return;
+        return false;
     }
     if let (Some(cadre), Some(point)) = (cadre, reponse.interact_pointer_pos()) {
         let direction: Direction = cadre.depuis_ecran(point);
-        hauteur.mesures.poser_visee(&photo.fiche, direction);
+        let pose = hauteur.mesures.poser_visee(&photo.fiche, direction);
         ui.ctx().request_repaint();
+        return pose;
     }
+    false
 }
 
 /// Dessins de la mesure sur la photo : droite et curseurs, pointillés et croix de la mesure courante, mesures faites.
@@ -377,6 +415,7 @@ fn dessiner_mesures(
     trace: Option<&dessin_hauteur::Trace>,
     hauteur: &SessionHauteur,
     reglage: [f32; 2],
+    en_visee: bool,
 ) {
     let peintre = ui.painter_at(cadre.zone);
     let calage = hauteur.preparations.calage();
@@ -400,10 +439,11 @@ fn dessiner_mesures(
         .mesures
         .traces_dans(&hauteur.preparations, &photo.fiche);
     dessin_hauteur::dessiner_traces(&peintre, cadre, &traces);
-    if let Some(visee) = hauteur
-        .mesures
-        .courante()
-        .and_then(|m| m.visee(&photo.fiche.id))
+    if trace.is_none()
+        && let Some(visee) = hauteur
+            .mesures
+            .courante()
+            .and_then(|m| m.visee(&photo.fiche.id))
     {
         dessin_hauteur::dessiner_croix(&peintre, cadre, visee.direction);
     }
@@ -419,6 +459,24 @@ fn dessiner_mesures(
         );
         if let Some(loupe) = loupe {
             loupe.dessiner(ui, cadre, trace, contexte);
+        }
+    } else if en_visee {
+        let pointeur = ui
+            .input(|i| i.pointer.latest_pos())
+            .filter(|p| cadre.zone.contains(*p));
+        let largeur = dessin_hauteur::largeur_hd(photo.fiche.dimensions.map(|d| d.0));
+        if let Some(loupe) = Loupe::nouvelle(
+            ui.ctx(),
+            cadre,
+            pointeur.map(|ecran| Visee {
+                ecran,
+                molette: false,
+            }),
+            largeur,
+        ) {
+            loupe
+                .avec_reglage(reglage)
+                .dessiner(ui, photo, cadre, &Traits::visee());
         }
     }
 }
@@ -1949,6 +2007,43 @@ mod tests {
         assert_ne!(
             identifiant(banc.cliquer(vignette)).as_deref(),
             Some("ouverte")
+        );
+    }
+
+    #[test]
+    fn la_triangulation_revient_sur_la_premiere_photo() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        let premiere_id = banc.photo.fiche.id.clone();
+        // Clic sous l'horizon sur la 1re photo : pose la 1re visée sans changer de photo.
+        let p1 = pos2(
+            banc.zone_photo.center().x,
+            banc.zone_photo.center().y + 40.0,
+        );
+        assert!(banc.cliquer(p1).is_none());
+        assert_eq!(
+            banc.hauteur.mesures.courante().unwrap().saisie.visees.len(),
+            1
+        );
+
+        // 2e photo décalée vers l'est : clic légèrement à gauche vers le même pied -> triangulation -> retour sur la 1re.
+        banc.photo.fiche.id = "deuxieme".to_owned();
+        banc.photo.fiche.position.lon += 0.0001;
+        banc.image(Vec::new());
+        let p2 = pos2(
+            banc.zone_photo.center().x - 80.0,
+            banc.zone_photo.center().y + 40.0,
+        );
+        let action = banc.cliquer(p2);
+        assert_eq!(identifiant(action).as_deref(), Some(premiere_id.as_str()));
+        assert!(
+            banc.hauteur
+                .mesures
+                .courante()
+                .unwrap()
+                .calcul
+                .triangulation
+                .is_ok()
         );
     }
 

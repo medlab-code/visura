@@ -18,7 +18,7 @@ use coeur::hauteur::Direction;
 use coeur::vue::Vue;
 use eframe::egui::{Align2, Color32, Context, FontId, Id, Painter, Pos2, Rect, Stroke, Ui, vec2};
 use eframe::egui_wgpu::Callback;
-use interface::theme::{nombre, nombre_signe};
+use interface::theme::{COULEUR_ACCENT, nombre, nombre_signe};
 
 use crate::dessin_hauteur::{
     Cadre, Curseur, EPAISSEUR_CURSEUR_SURVOL, EPAISSEUR_DROITE, Hauteurs, RAYON_POINT, ROUGE,
@@ -74,10 +74,28 @@ pub struct Traits {
     pub droite: Vec<Option<Pos2>>,
     /// Trait du curseur, avec son vide autour du point visé ; `None` : pas de trait.
     pub curseur: Option<[Pos2; 2]>,
+    /// Demi-curseur `[sol, haut]` vers le haut uniquement, avec point blanc au sol.
+    pub demi_curseur: Option<[Pos2; 2]>,
     /// Point blanc au centre, sans trait de curseur (le pivot de la droite).
     pub point: bool,
+    /// Réticule de visée en croix centré sur le point visé.
+    pub reticule: bool,
     /// Texte sous le disque.
     pub legende: Option<String>,
+}
+
+impl Traits {
+    /// Traits d'une loupe de visée : uniquement le réticule centré.
+    pub fn visee() -> Self {
+        Self {
+            droite: Vec::new(),
+            curseur: None,
+            demi_curseur: None,
+            point: false,
+            reticule: true,
+            legende: None,
+        }
+    }
 }
 
 /// Loupe à dessiner pendant cette image.
@@ -199,8 +217,14 @@ impl Loupe {
         if let Some(bouts) = traits.curseur {
             trait_avec_vide(&peintre, bouts);
         }
+        if let Some(bouts) = traits.demi_curseur {
+            trait_demi_avec_vide(&peintre, bouts);
+        }
         if traits.point {
             peintre.circle_filled(centre, RAYON_POINT, Color32::WHITE);
+        }
+        if traits.reticule {
+            dessiner_reticule(&peintre, centre);
         }
         anneau(&peintre, centre, rayon);
         if let Some(texte) = &traits.legende {
@@ -281,18 +305,22 @@ impl LoupeHauteur {
         }) else {
             return;
         };
+        let hauteurs = hauteurs_affichees(ui.ctx(), trace);
+        let (bas, haut) = hauteurs.bornes_droite();
         let (curseur, point, legende) = match self.sujet {
             SujetLoupe::Curseur { curseur, .. } => (
                 trace_loupe.trait_de_longueur(self.h, LONGUEUR_TRAIT),
                 false,
-                legende(&hauteurs_affichees(ui.ctx(), trace), curseur),
+                legende(&hauteurs, curseur),
             ),
             SujetLoupe::Droite { .. } => (None, true, Some(legende_inclinaison(trace.axe()))),
         };
         let traits = Traits {
-            droite: trace_loupe.points().to_vec(),
+            droite: trace_loupe.points_entre(bas, haut),
             curseur,
+            demi_curseur: None,
             point,
+            reticule: false,
             legende,
         };
         self.loupe.dessiner(ui, photo, cadre, &traits);
@@ -444,6 +472,37 @@ fn trait_avec_vide(peintre: &Painter, [a, b]: [Pos2; 2]) {
         peintre.line_segment(bouts, Stroke::new(EPAISSEUR_CURSEUR_SURVOL, ROUGE));
     }
     peintre.circle_filled(milieu, RAYON_POINT, Color32::WHITE);
+}
+
+/// Demi-trait rouge du curseur vers le haut depuis le sol, avec vide autour du point visé au sol.
+fn trait_demi_avec_vide(peintre: &Painter, [sol, haut]: [Pos2; 2]) {
+    let sens = (haut - sol).normalized();
+    let bouts = [sol + sens * VIDE_VISEE, haut];
+    peintre.line_segment(
+        bouts,
+        Stroke::new(
+            EPAISSEUR_CURSEUR_SURVOL + 2.0,
+            Color32::from_black_alpha(110),
+        ),
+    );
+    peintre.line_segment(bouts, Stroke::new(EPAISSEUR_CURSEUR_SURVOL, ROUGE));
+    peintre.circle_filled(sol, RAYON_POINT, Color32::WHITE);
+}
+
+/// Réticule en croix fin centré sur le point visé de la loupe.
+fn dessiner_reticule(peintre: &Painter, centre: Pos2) {
+    let demi = LONGUEUR_TRAIT / 2.0;
+    let branches = [
+        [centre - vec2(demi, 0.0), centre - vec2(VIDE_VISEE, 0.0)],
+        [centre + vec2(VIDE_VISEE, 0.0), centre + vec2(demi, 0.0)],
+        [centre - vec2(0.0, demi), centre - vec2(0.0, VIDE_VISEE)],
+        [centre + vec2(0.0, VIDE_VISEE), centre + vec2(0.0, demi)],
+    ];
+    for bouts in branches {
+        peintre.line_segment(bouts, Stroke::new(3.5, Color32::from_black_alpha(150)));
+        peintre.line_segment(bouts, Stroke::new(1.5, COULEUR_ACCENT));
+    }
+    peintre.circle_filled(centre, RAYON_POINT, Color32::WHITE);
 }
 
 /// Anneau blanc de 2 points sur le bord du disque (il cache le crénelage du découpage), liseré sombre autour.

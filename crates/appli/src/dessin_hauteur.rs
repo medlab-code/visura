@@ -19,6 +19,7 @@ use eframe::egui::{
 };
 use interface::theme::{COULEUR_ACCENT, nombre, nombre_signe};
 
+use crate::commandes_photo::RAYON_COINS;
 use crate::mesure_hauteur::{
     DROITE_BAS, DROITE_HAUT, DROITE_PAS, Mesure, Mesures, Verticale, direction_brute_a,
     est_inclinee, hauteur_du_pied_permise, hauteur_permise, metres_par_pixel_hd,
@@ -175,11 +176,12 @@ impl Trace {
         meilleur
     }
 
-    /// Hauteur (m) du point de la droite saisi en `point`, à portée de saisie de la droite visible. Les curseurs,
-    /// prioritaires, se testent avant.
-    pub fn corps_a(&self, point: Pos2) -> Option<f64> {
+    /// Hauteur (m) du point de la droite saisi en `point`, à portée de saisie du segment visible entre les curseurs.
+    /// Les curseurs, prioritaires, se testent avant.
+    pub fn corps_a(&self, point: Pos2, hauteurs: &Hauteurs) -> Option<f64> {
         let (distance, h) = self.plus_proche(point)?;
-        (distance <= SAISIE_PX).then_some(h)
+        let (bas, haut) = hauteurs.bornes_droite();
+        (distance <= SAISIE_PX && h >= bas && h <= haut).then_some(h)
     }
 
     /// Inclinaison (degrés) de la droite.
@@ -221,9 +223,23 @@ impl Trace {
             .map(|(_, curseur)| curseur)
     }
 
-    /// Positions à l'écran de la droite, de `DROITE_BAS` à `DROITE_HAUT` ; `None` hors de vue.
-    pub fn points(&self) -> &[Option<Pos2>] {
-        &self.points
+    /// Positions à l'écran du segment de droite compris entre `bas` et `haut` (m).
+    pub fn points_entre(&self, bas: f64, haut: f64) -> Vec<Option<Pos2>> {
+        let bas = bas.clamp(DROITE_BAS, DROITE_HAUT);
+        let haut = haut.clamp(DROITE_BAS, DROITE_HAUT);
+        if haut <= bas {
+            return Vec::new();
+        }
+        let mut points = Vec::with_capacity(self.points.len());
+        points.push(self.position_a(bas));
+        for (i, &point) in self.points.iter().enumerate() {
+            let h = DROITE_BAS + i as f64 * DROITE_PAS;
+            if h > bas + 1e-9 && h < haut - 1e-9 {
+                points.push(point);
+            }
+        }
+        points.push(self.position_a(haut));
+        points
     }
 
     /// Hauteurs des curseurs au repos.
@@ -249,6 +265,12 @@ pub struct Hauteurs {
 }
 
 impl Hauteurs {
+    /// Bornes (m) de la droite verte visible : du pied au curseur le plus haut (posés et en attente).
+    pub(crate) fn bornes_droite(&self) -> (f64, f64) {
+        let haut = self.sommets.iter().copied().fold(self.pied, f64::max);
+        (self.pied, haut)
+    }
+
     /// Hauteur du curseur ; `None` s'il n'existe pas.
     pub(crate) fn de(&self, curseur: Curseur) -> Option<f64> {
         match curseur {
@@ -581,7 +603,7 @@ pub fn saisir(
     }
     let corps = pointeur
         .filter(|_| sur_la_photo && survole.is_none() && reglage.is_none())
-        .and_then(|p| trace.corps_a(p));
+        .and_then(|p| trace.corps_a(p, &trace.repos));
     let mut pivot = pivot_en_cours(contexte).filter(|p| p.photo == trace.photo);
     if reglage.is_none() {
         occupe |= pivoter_la_droite(ui, trace, calage, mesures, &mut pivot, corps);
@@ -715,14 +737,17 @@ pub fn dessiner_droite(painter: &Painter, contexte: &Context, trace: &Trace, mas
     let survol = pointeur.and_then(|p| trace.curseur_a(p, &hauteurs));
     let regle = reglage_de_la_trace(contexte, trace).map(|r| r.curseur);
     let pivote = pivot_en_cours(contexte).is_some_and(|p| p.photo == trace.photo);
-    let sur_le_corps =
-        survol.is_none() && regle.is_none() && pointeur.is_some_and(|p| trace.corps_a(p).is_some());
+    let sur_le_corps = survol.is_none()
+        && regle.is_none()
+        && pointeur.is_some_and(|p| trace.corps_a(p, &hauteurs).is_some());
     let epaisseur = if pivote || sur_le_corps {
         EPAISSEUR_DROITE_SURVOL
     } else {
         EPAISSEUR_DROITE
     };
-    trace_de_la_droite(painter, &trace.points, epaisseur);
+    let (bas, haut) = hauteurs.bornes_droite();
+    let points = trace.points_entre(bas, haut);
+    trace_de_la_droite(painter, &points, epaisseur);
     for (curseur, h) in hauteurs.curseurs() {
         let en_attente = matches!(curseur, Curseur::Sommet(i) if i >= hauteurs.poses);
         let attenue = en_attente && regle != Some(curseur);
@@ -855,7 +880,7 @@ fn etiquette(
     };
     etiquette_a(
         painter,
-        (bout + vec2(10.0, 0.0), Align2::LEFT_CENTER),
+        (bout + vec2(18.0, 0.0), Align2::LEFT_CENTER),
         texte,
         masque,
         placees,
@@ -872,22 +897,15 @@ pub(crate) fn etiquette_a(
     placees: &mut Vec<Rect>,
 ) {
     let police = FontId::proportional(14.0);
-    let taille = painter
-        .layout_no_wrap(texte.to_owned(), police.clone(), Color32::WHITE)
-        .size();
-    let zone = ancre.anchor_size(place, taille);
-    if !zone_libre(zone, masque, placees) {
+    let rembourrage = vec2(8.0, 3.0);
+    let galerie = painter.layout_no_wrap(texte.to_owned(), police, Color32::WHITE);
+    let fond = ancre.anchor_size(place, galerie.size() + 2.0 * rembourrage);
+    if !zone_libre(fond, masque, placees) {
         return;
     }
-    placees.push(zone);
-    painter.text(
-        place + vec2(1.0, 1.0),
-        ancre,
-        texte,
-        police.clone(),
-        Color32::BLACK,
-    );
-    painter.text(place, ancre, texte, police, Color32::WHITE);
+    placees.push(fond);
+    painter.rect_filled(fond, RAYON_COINS, Color32::from_black_alpha(150));
+    painter.galley(fond.min + rembourrage, galerie, Color32::WHITE);
 }
 
 /// Mesure faite ou à l'arrêt : droite du pied au plus haut sommet et curseurs fixes au pied et à chaque sommet
@@ -1687,6 +1705,10 @@ mod tests {
             essai.mesures.poser_visee(&b, viser_le_pied(&b));
             essai.mesures.actualiser(&essai.preparations);
             essai
+                .mesures
+                .poser_sommet(essai.preparations.calage(), "a", 0, 10.0);
+            essai.mesures.actualiser(&essai.preparations);
+            essai
         }
 
         fn trace(&self) -> Trace {
@@ -1763,8 +1785,6 @@ mod tests {
             (4.0, 100.0, 1.0),
             (SAISI, 100.0, 1.0),
             (SAISI, -50.0, -0.5),
-            // Sous le pied, la partie saisie suit la main : le haut part de l'autre côté.
-            (-1.0, 100.0, -1.0),
         ] {
             let mut essai = Essai::nouveau();
             glisser_la_droite(&mut essai, &Context::default(), h, points);
@@ -1787,7 +1807,7 @@ mod tests {
         assert!(essai.image(&contexte, evenement_pointeur(sur, Some(false)), 0.05));
         assert_eq!(essai.mesures.courante().unwrap().saisie, avant);
         essai.mesures.annuler();
-        assert_eq!(essai.mesures.courante().unwrap().saisie.visees.len(), 1);
+        assert!(essai.mesures.courante().unwrap().saisie.sommets.is_empty());
     }
 
     #[test]
@@ -1835,10 +1855,19 @@ mod tests {
     fn le_corps_de_la_droite_se_saisit_a_8_px() {
         let essai = Essai::nouveau();
         let trace = essai.trace();
+        let hauteurs = trace.hauteurs_au_repos();
         let haut = trace.position_a(SAISI).unwrap();
-        assert!(trace.corps_a(haut).is_some_and(|h| (h - SAISI).abs() < 0.1));
-        assert!(trace.corps_a(haut + vec2(7.0, 0.0)).is_some());
-        assert!(trace.corps_a(haut + vec2(12.0, 0.0)).is_none());
+        assert!(
+            trace
+                .corps_a(haut, &hauteurs)
+                .is_some_and(|h| (h - SAISI).abs() < 0.1)
+        );
+        assert!(trace.corps_a(haut + vec2(7.0, 0.0), &hauteurs).is_some());
+        assert!(trace.corps_a(haut + vec2(12.0, 0.0), &hauteurs).is_none());
+        let sous_pied = trace.position_a(-1.0).unwrap();
+        assert!(trace.corps_a(sous_pied, &hauteurs).is_none());
+        let au_dessus = trace.position_a(11.0).unwrap();
+        assert!(trace.corps_a(au_dessus, &hauteurs).is_none());
     }
 
     #[test]
@@ -1955,5 +1984,42 @@ mod tests {
             });
         });
         sortie.textures_delta.clear();
+    }
+
+    #[test]
+    fn bornes_droite_du_pied_au_sommet_le_plus_haut() {
+        let hauteurs = Hauteurs {
+            pied: 0.0,
+            sommets: vec![2.5],
+            poses: 1,
+        };
+        assert_eq!(hauteurs.bornes_droite(), (0.0, 2.5));
+
+        let pied_deplace = Hauteurs {
+            pied: -0.4,
+            sommets: vec![2.5],
+            poses: 1,
+        };
+        assert_eq!(pied_deplace.bornes_droite(), (-0.4, 2.5));
+
+        let deux_sommets = Hauteurs {
+            pied: 0.0,
+            sommets: vec![2.5, 4.1],
+            poses: 1,
+        };
+        assert_eq!(deux_sommets.bornes_droite(), (0.0, 4.1));
+    }
+
+    #[test]
+    fn points_entre_coupe_la_droite_aux_bornes() {
+        let essai = Essai::nouveau();
+        let trace = essai.trace();
+        assert!(trace.points_entre(1.0, 1.0).is_empty());
+        assert!(trace.points_entre(2.0, 1.0).is_empty());
+
+        let points = trace.points_entre(0.3, 2.7);
+        assert_eq!(points.first().copied().flatten(), trace.position_a(0.3));
+        assert_eq!(points.last().copied().flatten(), trace.position_a(2.7));
+        assert!(points.len() < trace.points.len());
     }
 }
