@@ -23,8 +23,13 @@ pub(super) const MARGE_GAUCHE: f32 = 52.0;
 pub(super) const MARGE_DROITE: f32 = 26.0;
 const MARGE_BAS: f32 = 38.0;
 /// Titre au-dessus, puis rangs des noms de repères.
-const HAUT_TITRE: f32 = 20.0;
+const HAUT_TITRE: f32 = 26.0;
 const INTERLIGNE: f32 = 14.0;
+/// Police du titre du profil en long.
+const TITRE: Police = Police {
+    taille: 16.0,
+    grasse: true,
+};
 /// Marge de 25 % autour du relief, 2 m au moins : une route plate reste plate.
 const MARGE_RELIEF: f64 = 1.25;
 const RELIEF_MIN: f64 = 2.0;
@@ -50,9 +55,22 @@ pub struct Graphique {
     pub hauteur: f32,
 }
 
-/// Compose le graphique dans la largeur donnée, sur au plus `place` points de haut ; `None` s'il n'y a pas la place
-/// ou sans profil en long. Les points ont pour origine le coin haut gauche du graphique.
-pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) -> Option<Graphique> {
+struct Preparation<'a> {
+    long: &'a EnLong,
+    pw: f32,
+    coupes: Vec<f64>,
+    bande: f64,
+    sol: Option<f64>,
+    haut_camera: Option<f64>,
+    plus_bas: f64,
+    plus_haut: f64,
+    noms: Vec<Nom>,
+    haut: f32,
+    pxm_ref: f64,
+    relief_m: f64,
+}
+
+fn preparer<'a>(sujet: &'a Sujet, largeur: f32, mesurer: Mesure<'_>) -> Option<Preparation<'a>> {
     let long = sujet.profil.en_long.as_ref()?;
     if long.points.is_empty() {
         return None;
@@ -88,20 +106,79 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
             (min.min(z), max.max(z))
         });
     // Repères nommés au-dessus du cadre : fins de route, carrefours et cours d'eau franchis, étagés sans chevauchement
-    let noms = noms_des_reperes(long, sujet, &x, bande, largeur, mesurer);
+    let noms = noms_des_reperes(long, sujet, &x, bande, pw, mesurer);
     let rangs = noms
         .iter()
         .map(|nom| nom.rangee + nom.lignes.len())
         .max()
         .unwrap_or(0);
     let haut = HAUT_TITRE + rangs as f32 * INTERLIGNE + 4.0;
+    let pxm_ref = EXAGERATION * f64::from(pw) / 100.0;
+    let relief_m = (plus_haut - plus_bas).max(RELIEF_MIN) * MARGE_RELIEF;
+    Some(Preparation {
+        long,
+        pw,
+        coupes,
+        bande,
+        sol,
+        haut_camera,
+        plus_bas,
+        plus_haut,
+        noms,
+        haut,
+        pxm_ref,
+        relief_m,
+    })
+}
+
+/// Hauteur souhaitée pour afficher le profil en long à l'exagération nominale `×2`.
+pub(super) fn hauteur_souhaitee(sujet: &Sujet, largeur: f32, mesurer: Mesure<'_>) -> Option<f32> {
+    let p = preparer(sujet, largeur, mesurer)?;
+    let ph_ideal = (p.relief_m * p.pxm_ref)
+        .clamp(f64::from(HAUTEUR_MIN), f64::from(HAUTEUR_MAX))
+        .ceil() as f32;
+    Some(p.haut + ph_ideal + MARGE_BAS)
+}
+
+/// Compose le graphique dans la largeur donnée, sur au plus `place` points de haut ; `None` s'il n'y a pas la place
+/// ou sans profil en long. Les points ont pour origine le coin haut gauche du graphique.
+pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) -> Option<Graphique> {
+    let p = preparer(sujet, largeur, mesurer)?;
+    let (
+        long,
+        pw,
+        coupes,
+        bande,
+        sol,
+        haut_camera,
+        plus_bas,
+        plus_haut,
+        noms,
+        haut,
+        pxm_ref,
+        relief_m,
+    ) = (
+        p.long,
+        p.pw,
+        p.coupes,
+        p.bande,
+        p.sol,
+        p.haut_camera,
+        p.plus_bas,
+        p.plus_haut,
+        p.noms,
+        p.haut,
+        p.pxm_ref,
+        p.relief_m,
+    );
+    let x = |d: f64| {
+        MARGE_GAUCHE + ((d + PORTEE_DESSIN) / (2.0 * PORTEE_DESSIN) * f64::from(pw)) as f32
+    };
     // Hauteur fixe dans `place` : on garde l'exagération ×2 tant que le relief tient, sinon l'échelle se comprime.
     let ph = (place - haut - MARGE_BAS).min(HAUTEUR_MAX).round();
     if ph < HAUTEUR_MIN {
         return None;
     }
-    let pxm_ref = EXAGERATION * f64::from(pw) / 100.0;
-    let relief_m = (plus_haut - plus_bas).max(RELIEF_MIN) * MARGE_RELIEF;
     let span = (f64::from(ph) / pxm_ref).max(relief_m);
     let pxm = f64::from(ph) / span;
     let exag = pxm * 100.0 / f64::from(pw);
@@ -308,9 +385,12 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
                     .copied()
                     .reduce(|p, q| if q.1 < p.1 { q } else { p })
                     .unwrap();
+                let demi_larg = mesurer(mot, Police::LEGERE) / 2.0 + 2.0;
+                let px = x(bas_d).clamp(MARGE_GAUCHE + demi_larg, MARGE_GAUCHE + pw - demi_larg);
+                let py = (ey(bas_z) + 14.0).clamp(haut + 9.0, haut + ph - 9.0);
                 textes.push(Texte {
                     ligne: ligne_mot,
-                    place: (x(bas_d), ey(bas_z) + 14.0),
+                    place: (px, py),
                     align: Align::Milieu,
                     sur_fond: true,
                 });
@@ -348,13 +428,17 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
             }
             let milieu_d = (de + a) / 2.0;
             let signe = if partie.pente < 0.0 { "−" } else { "" };
+            let texte_pente = format!("{signe}{} %", nombre(partie.pente.abs(), 1));
+            let demi_larg = mesurer(&texte_pente, MOYENNE) / 2.0 + 2.0;
+            let px = x(milieu_d).clamp(MARGE_GAUCHE + demi_larg, MARGE_GAUCHE + pw - demi_larg);
+            let py = (ey(altitude_a(milieu_d)) - 14.0).clamp(haut + 9.0, haut + ph - 9.0);
             textes.push(Texte {
                 ligne: Ligne {
-                    texte: format!("{signe}{} %", nombre(partie.pente.abs(), 1)),
+                    texte: texte_pente,
                     police: MOYENNE,
                     encre: Encre::Pente,
                 },
-                place: (x(milieu_d), ey(altitude_a(milieu_d)) - 14.0),
+                place: (px, py),
                 align: Align::Milieu,
                 sur_fond: false,
             });
@@ -433,10 +517,7 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
                         Encre::Discret
                     },
                 },
-                place: (
-                    x(nom.d) + if nom.a_droite { 4.0 } else { -4.0 },
-                    haut_nom + rang as f32 * INTERLIGNE,
-                ),
+                place: (nom.x_texte, haut_nom + rang as f32 * INTERLIGNE),
                 align: if nom.a_droite {
                     Align::Debut
                 } else {
@@ -447,13 +528,18 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
         }
     }
     // Titre : la pente moyenne, ou les deux pentes et la limite si une cassure nette se dessine
+    let texte_titre = titre(long, sujet);
+    let mut police_titre = TITRE;
+    while police_titre.taille > 11.0 && mesurer(&texte_titre, police_titre) > pw {
+        police_titre.taille -= 1.0;
+    }
     textes.push(Texte {
         ligne: Ligne {
-            texte: titre(long, sujet),
-            police: Police::FORTE,
+            texte: texte_titre,
+            police: police_titre,
             encre: Encre::Texte,
         },
-        place: (MARGE_GAUCHE, 10.0),
+        place: (MARGE_GAUCHE, 12.0),
         align: Align::Debut,
         sur_fond: false,
     });
@@ -467,25 +553,22 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
     } else {
         nombre(exag, 1)
     };
-    for (texte, x, align) in [
-        (
-            format!(
-                "hauteurs ×{texte_exag}, 0 = {origine} · le long de {}",
-                long.suivi.texte()
-            ),
-            MARGE_GAUCHE,
-            Align::Debut,
-        ),
-        (
-            "sens de la photo →".to_owned(),
-            MARGE_GAUCHE + pw,
-            Align::Fin,
-        ),
-    ] {
+    let texte_gauche = format!(
+        "hauteurs ×{texte_exag}, 0 = {origine} · le long de {}",
+        long.suivi.texte()
+    );
+    let texte_droite = "sens de la photo →";
+    textes.push(Texte {
+        ligne: legere(texte_gauche.clone()),
+        place: (MARGE_GAUCHE, hauteur - 6.0),
+        align: Align::Debut,
+        sur_fond: false,
+    });
+    if mesurer(&texte_gauche, Police::LEGERE) + mesurer(texte_droite, Police::LEGERE) + 12.0 <= pw {
         textes.push(Texte {
-            ligne: legere(texte),
-            place: (x, hauteur - 6.0),
-            align,
+            ligne: legere(texte_droite),
+            place: (MARGE_GAUCHE + pw, hauteur - 6.0),
+            align: Align::Fin,
             sur_fond: false,
         });
     }
@@ -528,6 +611,8 @@ struct Nom {
     a_droite: bool,
     /// Cours d'eau : triangle bleu au terrain et nom en bleu, au lieu du point gris du repère.
     eau: bool,
+    /// Abscisse du point d'ancrage du texte, bornée dans le cadre du graphique.
+    x_texte: f32,
     /// Extrémités du nom en points d'écran, pour éviter les chevauchements.
     de: f32,
     a: f32,
@@ -535,23 +620,32 @@ struct Nom {
 }
 
 impl Nom {
+    fn police(&self, rang: usize) -> Police {
+        if self.eau || rang > 0 {
+            Police::LEGERE
+        } else {
+            Police::FORTE
+        }
+    }
+
     fn largeur(&self, mesurer: Mesure<'_>) -> f32 {
         self.lignes
             .iter()
-            .map(|ligne| mesurer(ligne, MOYENNE))
+            .enumerate()
+            .map(|(rang, ligne)| mesurer(ligne, self.police(rang)))
             .fold(0.0, f32::max)
             + 4.0
     }
 }
 
 /// Noms des fins de route, carrefours et cours d'eau que la route franchit, à droite s'ils y tiennent, sinon à
-/// gauche, étagés sans chevauchement.
+/// gauche, étagés sans chevauchement et bornés au cadre du graphique.
 fn noms_des_reperes(
     long: &EnLong,
     sujet: &Sujet,
     x: &impl Fn(f64) -> f32,
     bande: f64,
-    largeur: f32,
+    pw: f32,
     mesurer: Mesure<'_>,
 ) -> Vec<Nom> {
     let mut noms: Vec<Nom> = Vec::new();
@@ -589,6 +683,7 @@ fn noms_des_reperes(
                 lignes,
                 a_droite: true,
                 eau: false,
+                x_texte: x(repere.distance),
                 de: x(repere.distance),
                 a: x(repere.distance),
                 rangee: 0,
@@ -605,6 +700,7 @@ fn noms_des_reperes(
                 lignes: vec![nom_du_cours(franchi.nom.as_deref(), &franchi.nature)],
                 a_droite: true,
                 eau: true,
+                x_texte: x(franchi.le_long),
                 de: x(franchi.le_long),
                 a: x(franchi.le_long),
                 rangee: 0,
@@ -628,36 +724,62 @@ fn noms_des_reperes(
                 lignes: vec![o.nom.clone().unwrap_or_else(|| mot.to_owned())],
                 a_droite: true,
                 eau: false,
+                x_texte: 0.0,
                 de: 0.0,
                 a: 0.0,
                 rangee: 0,
             });
         }
     }
+    let (bord_gauche, bord_droite) = (MARGE_GAUCHE, MARGE_GAUCHE + pw);
     for nom in &mut noms {
-        let hors_bande = nom.d.abs() > bande;
-        let room_droite = (if nom.d < -bande {
+        let xd = x(nom.d);
+        let room_droite = ((if nom.d < -bande {
             x(-bande) - 2.0
         } else {
-            largeur - 4.0
-        }) - x(nom.d)
-            - 4.0;
-        let room_gauche = if nom.d > bande { 0.0 } else { x(nom.d) - 8.0 };
-        if hors_bande && nom.largeur(mesurer) > room_droite.max(room_gauche) {
-            // Trop long : coupé en lignes plus courtes, pour ne pas sembler être à la photo
-            nom.lignes = nom
-                .lignes
-                .iter()
-                .flat_map(|ligne| couper(ligne, room_droite.max(room_gauche) - 4.0, mesurer))
-                .collect();
-        }
-        nom.a_droite = nom.d > bande || nom.largeur(mesurer) <= room_droite;
-        let largeur = nom.largeur(mesurer);
-        (nom.de, nom.a) = if nom.a_droite {
-            (x(nom.d), x(nom.d) + 4.0 + largeur)
+            bord_droite
+        }) - xd
+            - 4.0)
+            .max(0.0);
+        let room_gauche =
+            (xd - (if nom.d > bande {
+                x(bande) + 2.0
+            } else {
+                bord_gauche
+            }) - 4.0)
+                .max(0.0);
+        let larg = nom.largeur(mesurer);
+        nom.a_droite = if larg <= room_droite {
+            true
+        } else if larg <= room_gauche {
+            false
         } else {
-            (x(nom.d) - 4.0 - largeur, x(nom.d))
+            room_droite >= room_gauche
         };
+        let place_max = if nom.a_droite {
+            room_droite
+        } else {
+            room_gauche
+        };
+        if larg > place_max && place_max > 20.0 {
+            let mut coupees = Vec::new();
+            for (rang, ligne) in nom.lignes.iter().enumerate() {
+                coupees.extend(couper(ligne, place_max - 4.0, nom.police(rang), mesurer));
+            }
+            nom.lignes = coupees;
+        }
+        let largeur_texte = nom.largeur(mesurer) - 4.0;
+        if nom.a_droite {
+            let x_max = (bord_droite - largeur_texte).max(bord_gauche);
+            nom.x_texte = (xd + 4.0).min(x_max);
+            nom.de = nom.x_texte;
+            nom.a = (nom.x_texte + largeur_texte).min(bord_droite);
+        } else {
+            let x_min = (bord_gauche + largeur_texte).min(bord_droite);
+            nom.x_texte = (xd - 4.0).max(x_min);
+            nom.a = nom.x_texte;
+            nom.de = (nom.x_texte - largeur_texte).max(bord_gauche);
+        }
     }
     for i in 0..noms.len() {
         while noms[i].rangee < 8
@@ -684,11 +806,11 @@ fn se_couvrent(nom: &Nom, autre: &Nom, x: &impl Fn(f64) -> f32) -> bool {
 }
 
 /// Coupe un texte en lignes d'au plus `max` points (mot à mot, un mot trop long reste entier).
-fn couper(texte: &str, max: f32, mesurer: Mesure<'_>) -> Vec<String> {
+fn couper(texte: &str, max: f32, police: Police, mesurer: Mesure<'_>) -> Vec<String> {
     let mut lignes: Vec<String> = Vec::new();
     for mot in texte.split(' ') {
         match lignes.last_mut() {
-            Some(derniere) if mesurer(&format!("{derniere} {mot}"), MOYENNE) <= max => {
+            Some(derniere) if mesurer(&format!("{derniere} {mot}"), police) <= max => {
                 derniere.push(' ');
                 derniere.push_str(mot);
             }

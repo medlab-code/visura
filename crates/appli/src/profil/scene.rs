@@ -420,8 +420,23 @@ pub fn composer_travers(sujet: &Sujet, taille: (f32, f32), mesurer: Mesure) -> O
     composer_avec(sujet, taille, mesurer, false)
 }
 
-/// Part fixe de la hauteur totale réservée au profil en long.
-const PART_EN_LONG: f32 = 0.20;
+/// Part fixe minimale de la hauteur totale réservée au profil en long.
+const PART_EN_LONG: f32 = 0.25;
+/// Hauteur verticale ajoutée au relief du travers pour ses étiquettes (eau, flèches, etc.).
+const MARGE_ETIQUETTES_TRAVERS: f32 = 88.0;
+
+fn hauteur_utile_travers(sujet: &Sujet, largeur: f32) -> f32 {
+    let largeur_cadre = f64::from(largeur - MARGE_GAUCHE - MARGE_DROITE);
+    let portee = sujet.etendue.droite - sujet.etendue.gauche;
+    if largeur_cadre <= 0.0 || portee <= 0.0 {
+        return HAUTEUR_MIN;
+    }
+    let echelle = largeur_cadre / portee;
+    let haut = sujet.etendue.haut.max(sujet.hauteur_camera) + CIEL;
+    let fond = (sujet.etendue.bas - TERRE)
+        .min(sujet.etendue.plateforme_bas - f64::from(SOUS_LA_CHAUSSEE) / echelle);
+    (((haut - fond).max(0.0) * echelle) as f32 + MARGE_ETIQUETTES_TRAVERS).max(HAUTEUR_MIN)
+}
 
 fn composer_avec(
     sujet: &Sujet,
@@ -431,11 +446,19 @@ fn composer_avec(
 ) -> Option<Scene> {
     let photo = sujet.photo()?;
     let hauteur_cle = hauteur_de_la_cle(sujet, largeur, mesurer);
-    // Profil en long sous la clé de lecture : hauteur fixe à 0,20 de la fenêtre (bornée par le minimum du travers).
+    // Profil en long sous la clé de lecture : au moins 0,25 de la fenêtre, et davantage s'il manque de place
+    // alors que le haut du profil en travers reste libre.
     let en_long = if avec_long {
-        let place_long = (hauteur * PART_EN_LONG)
-            .round()
-            .min(hauteur - MARGE_HAUT - MARGE_BAS - ECART - hauteur_cle - HAUTEUR_MIN);
+        let place_base = (hauteur * PART_EN_LONG).round();
+        let disponible = (hauteur - MARGE_HAUT - MARGE_BAS - ECART - hauteur_cle).max(0.0);
+        let plafond = (disponible - HAUTEUR_MIN).max(0.0);
+        let place_long = match en_long::hauteur_souhaitee(sujet, largeur, mesurer) {
+            Some(souhaitee) => {
+                let libre_pour_long = (disponible - hauteur_utile_travers(sujet, largeur)).max(0.0);
+                place_base.max(souhaitee.min(libre_pour_long)).min(plafond)
+            }
+            None => place_base.min(plafond),
+        };
         en_long::composer(sujet, largeur, place_long, mesurer)
     } else {
         None
@@ -2492,15 +2515,126 @@ mod tests {
     }
 
     #[test]
-    fn le_profil_en_long_occupe_vingt_pour_cent_de_la_hauteur() {
+    fn le_profil_en_long_occupe_au_moins_vingt_cinq_pour_cent_de_la_hauteur() {
         let cas = Cas::en_remblai();
         for (largeur, hauteur) in [(760.0_f32, 460.0_f32), (1100.0, 800.0)] {
             let scene = composer(&cas.sujet(), (largeur, hauteur), &largeur_approchee)
                 .expect("scène composée");
             let hauteur_long = scene.boite_du_long.bas - scene.boite_du_long.haut;
             assert!(
-                (hauteur_long - hauteur * 0.20).abs() <= 1.0,
+                hauteur_long >= hauteur * 0.25 - 1.0,
                 "pour {hauteur} pt : obtenu {hauteur_long}"
+            );
+        }
+    }
+
+    #[test]
+    fn le_profil_en_long_recupere_la_place_libre_en_haut_du_travers() {
+        let cas = Cas::en_remblai();
+        let base = cas.sujet();
+        let mut profil = base.profil.clone();
+        // Fort relief en long (~10 m) sur une fenêtre haute : le travers laisse de la place libre en haut.
+        let mut long = profil.en_long.clone().expect("profil en long");
+        long.points = vec![(-50.0, 0.0), (0.0, 5.0), (50.0, 10.0)];
+        long.pente = 10.0;
+        long.cassure = None;
+        profil.en_long = Some(long);
+        let mut sujet = base;
+        sujet.profil = &profil;
+        let scene = composer(&sujet, (1000.0, 700.0), &largeur_approchee).expect("scène composée");
+        let hauteur_long = scene.boite_du_long.bas - scene.boite_du_long.haut;
+        assert!(
+            hauteur_long > 700.0 * 0.25 + 10.0,
+            "devrait dépasser 25 % (175 pt) grâce à la place libre : {hauteur_long}"
+        );
+        // Même sans profil en long, le travers sur une telle hauteur est déjà borné par la largeur :
+        // vérifier que son échelle n'a pas été réduite.
+        let sans_long =
+            composer_travers(&sujet, (1000.0, 700.0), &largeur_approchee).expect("scène sans long");
+        assert!(
+            (scene.cadre.echelle - sans_long.cadre.echelle).abs() < 1e-6,
+            "l'échelle du travers ne doit pas diminuer : {} vs {}",
+            scene.cadre.echelle,
+            sans_long.cadre.echelle
+        );
+    }
+
+    #[test]
+    fn les_etiquettes_du_long_ne_debordent_pas_du_graphique() {
+        let cas = Cas::en_remblai();
+        let base = cas.sujet();
+        let mut profil = base.profil.clone();
+        let mut long = profil.en_long.clone().expect("profil en long");
+        long.points = vec![(-50.0, 0.0), (0.0, 4.0), (50.0, 8.0)];
+        long.pente = 8.0;
+        long.ouvrages = vec![coeur::profil::Ouvrage {
+            de: -20.0,
+            a: 20.0,
+            genre: coeur::profil::GenreOuvrage::Pont,
+            nom: Some("Viaduc de la rivière très long nom".to_owned()),
+            relief: vec![(-20.0, 0.0), (0.0, -2.0), (20.0, 0.0)],
+            fond: Some(coeur::profil::Fond::Eau),
+            tablier: None,
+        }];
+        long.reperes = vec![coeur::profil::Repere {
+            distance: 48.0,
+            genre: coeur::profil::GenreRepere::Carrefour,
+            voie: None,
+            voies: vec!["Chemin rural très long du Moulin".to_owned()],
+        }];
+        profil.en_long = Some(long);
+        let mut sujet = base;
+        sujet.profil = &profil;
+        let largeur = 760.0;
+        let long = en_long::composer(&sujet, largeur, 260.0, &largeur_approchee)
+            .expect("profil en long composé");
+        let bord_gauche = en_long::MARGE_GAUCHE;
+        let bord_droite = largeur - en_long::MARGE_DROITE;
+
+        // Titre plus gros que Police::FORTE (13 pt)
+        let titre = long
+            .textes
+            .iter()
+            .find(|t| t.ligne.texte.starts_with("Profil en long"))
+            .expect("titre présent");
+        assert!(
+            titre.ligne.police.taille > Police::FORTE.taille,
+            "titre trop petit : {}",
+            titre.ligne.police.taille
+        );
+
+        // Aucun texte de repère, de pente ou de titre ne déborde des bords du graphique
+        for t in &long.textes {
+            let l = largeur_approchee(&t.ligne.texte, t.ligne.police);
+            let (de, a) = match t.align {
+                Align::Debut => (t.place.0, t.place.0 + l),
+                Align::Milieu => (t.place.0 - l / 2.0, t.place.0 + l / 2.0),
+                Align::Fin => (t.place.0 - l, t.place.0),
+            };
+            // Les graduations verticales à gauche de MARGE_GAUCHE et les graduations horizontales d'axe
+            // (« −50 m » / « +50 m » centrées sur les bords du cadre) restent dans la largeur totale.
+            if (t.align == Align::Fin && (t.place.0 - (bord_gauche - 6.0)).abs() < 0.1)
+                || (t.align == Align::Milieu
+                    && t.ligne.police == Police::LEGERE
+                    && t.ligne.texte.ends_with(" m"))
+            {
+                assert!(
+                    de >= 0.0 && a <= largeur,
+                    "graduation hors largeur : '{}' [{de}..{a}]",
+                    t.ligne.texte
+                );
+                continue;
+            }
+            assert!(
+                de >= bord_gauche - 2.0 && a <= bord_droite + 2.0,
+                "texte hors cadre : '{}' [{de}..{a}] vs [{bord_gauche}..{bord_droite}]",
+                t.ligne.texte
+            );
+            assert!(
+                t.place.1 >= 0.0 && t.place.1 <= long.hauteur,
+                "texte hors hauteur : '{}' y={}",
+                t.ligne.texte,
+                t.place.1
             );
         }
     }
