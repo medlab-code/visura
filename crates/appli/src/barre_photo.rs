@@ -1,37 +1,43 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Barre d'outils posée en haut de la photo, sans réserver de hauteur : à gauche les mesures de hauteur et de largeur (activer,
-//! annuler, refaire, tout effacer), au centre un message d'une ligne (consigne de mesure, haute définition en cours),
-//! à droite le profil en travers, la vue du dessus, la luminosité et le contraste, la capture et le plein écran. Même style que la grille de commandes ; les icônes sont dessinées au pinceau.
+//! Barre d'outils posée en haut de la photo, sans réserver de hauteur : à gauche les mesures de hauteur et de largeur,
+//! le profil en travers, la vue du dessus, puis annuler, refaire et tout effacer (avec diviseurs verticaux), au centre
+//! un message d'une ligne (consigne de mesure, haute définition en cours), à droite la luminosité et le contraste, la
+//! capture et le plein écran. Même style que la grille de commandes ; les icônes sont dessinées au pinceau.
 //! Dessin et clics seulement : l'état est dans `visionneuse` et `mesure_hauteur`.
 
 use std::f32::consts::FRAC_PI_4;
 use std::sync::Arc;
 
 use eframe::egui::{
-    Align2, Color32, Context, CursorIcon, FontId, Galley, Id, Key, Modifiers, Painter, Pos2, Rect,
-    Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Color32, Context, CursorIcon, FontId, Galley, Id, Key, Modifiers, Painter, Pos2, Rect, Sense,
+    Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
 use crate::commandes_photo::{RAYON_COINS, arc, dessiner_coins, pointe, zone_assez_grande};
 
 /// Côté d'un bouton carré, en points.
 const COTE: f32 = 32.0;
-/// Largeur du bouton « Hauteur » (icône et texte).
-const LARGEUR_HAUTEUR: f32 = 96.0;
 const ESPACE: f32 = 4.0;
+const ECART_SEPARATEUR: f32 = 10.0;
 const REMBOURRAGE: f32 = 6.0;
 /// Marge entre la barre et le bord de la photo.
 const MARGE: f32 = 12.0;
-/// Boutons du groupe de droite.
-const BOUTONS_DROITE: [Demande; 5] = [
+/// Boutons du groupe de gauche.
+const BOUTONS_GAUCHE: [Demande; 7] = [
+    Demande::Hauteur,
+    Demande::Largeur,
     Demande::Profil,
     Demande::VueDuDessus,
-    Demande::Image,
-    Demande::Capture,
-    Demande::PleinEcran,
+    Demande::Annuler,
+    Demande::Refaire,
+    Demande::ToutEffacer,
 ];
+/// Indices dans `BOUTONS_GAUCHE` suivis d'un diviseur vertical.
+const SEPARATEURS_GAUCHE: [usize; 3] = [1, 3, 5];
+/// Boutons du groupe de droite.
+const BOUTONS_DROITE: [Demande; 3] = [Demande::Image, Demande::Capture, Demande::PleinEcran];
 /// Écart minimal entre le message et les groupes de boutons (valeur de départ, à ajuster à l'essai).
 const ECART_MESSAGE: f32 = 12.0;
 /// Largeur du message sous laquelle on ne l'affiche pas (valeur de départ, à ajuster à l'essai).
@@ -142,10 +148,11 @@ impl Etat<'_> {
     }
 }
 
-/// Emplacement des groupes (fonds) et de chaque bouton.
+/// Emplacement des groupes (fonds), de chaque bouton et des diviseurs verticaux.
 struct Disposition {
     groupes: Vec<Rect>,
     boutons: Vec<(Demande, Rect)>,
+    separateurs: Vec<f32>,
     /// Largeur à laisser de chaque côté du centre pour le message, mesurée depuis le bord de la zone.
     reserve_message: f32,
 }
@@ -167,21 +174,29 @@ fn disposition(zone: Rect) -> Option<Disposition> {
         return None;
     }
     let haut_gauche = zone.min + vec2(MARGE, MARGE);
-    let gauche = groupe(haut_gauche, &[LARGEUR_HAUTEUR, COTE, COTE, COTE, COTE]);
-    let x_hauteur = gauche.left() + REMBOURRAGE;
-    let y = gauche.top() + REMBOURRAGE;
-    let case = |x: f32, largeur: f32| Rect::from_min_size(pos2(x, y), vec2(largeur, COTE));
-    let pas = COTE + ESPACE;
-    let x_largeur = x_hauteur + LARGEUR_HAUTEUR + ESPACE;
-    let apres_largeur = x_largeur + pas;
-    let mut boutons = vec![
-        (Demande::Hauteur, case(x_hauteur, LARGEUR_HAUTEUR)),
-        (Demande::Largeur, case(x_largeur, COTE)),
-        (Demande::Annuler, case(apres_largeur, COTE)),
-        (Demande::Refaire, case(apres_largeur + pas, COTE)),
-        (Demande::ToutEffacer, case(apres_largeur + 2.0 * pas, COTE)),
-    ];
+    let y = haut_gauche.y + REMBOURRAGE;
+    let case = |x: f32| Rect::from_min_size(pos2(x, y), Vec2::splat(COTE));
+    let mut x = haut_gauche.x + REMBOURRAGE;
+    let mut boutons = Vec::with_capacity(BOUTONS_GAUCHE.len() + BOUTONS_DROITE.len());
+    let mut separateurs = Vec::with_capacity(SEPARATEURS_GAUCHE.len());
+    for (rang, demande) in BOUTONS_GAUCHE.into_iter().enumerate() {
+        boutons.push((demande, case(x)));
+        x += COTE;
+        if rang + 1 < BOUTONS_GAUCHE.len() {
+            if SEPARATEURS_GAUCHE.contains(&rang) {
+                separateurs.push(x + ECART_SEPARATEUR / 2.0);
+                x += ECART_SEPARATEUR;
+            } else {
+                x += ESPACE;
+            }
+        }
+    }
+    let gauche = Rect::from_min_size(
+        haut_gauche,
+        vec2(x - haut_gauche.x + REMBOURRAGE, COTE + 2.0 * REMBOURRAGE),
+    );
     let mut groupes = vec![gauche];
+    let pas = COTE + ESPACE;
     let largeur_droite = groupe(Pos2::ZERO, &[COTE; BOUTONS_DROITE.len()]).width();
     let droite = Rect::from_min_size(
         pos2(zone.right() - MARGE - largeur_droite, zone.top() + MARGE),
@@ -192,7 +207,7 @@ fn disposition(zone: Rect) -> Option<Disposition> {
         groupes.push(droite);
         for (rang, demande) in BOUTONS_DROITE.into_iter().enumerate() {
             let x = droite.left() + REMBOURRAGE + rang as f32 * pas;
-            boutons.push((demande, case(x, COTE)));
+            boutons.push((demande, case(x)));
         }
     }
     let a_gauche = gauche.right() - zone.left();
@@ -200,6 +215,7 @@ fn disposition(zone: Rect) -> Option<Disposition> {
     Some(Disposition {
         groupes,
         boutons,
+        separateurs,
         reserve_message: a_gauche.max(a_droite) + ECART_MESSAGE,
     })
 }
@@ -316,7 +332,7 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Demande> {
             Color32::WHITE,
         );
     }
-    separateur(&peintre, &disposition);
+    separateurs(&peintre, &disposition);
     let mut demande = None;
     for (quoi, rect) in disposition.boutons {
         if bouton(
@@ -385,24 +401,26 @@ pub fn afficher_en_ligne(ui: &mut Ui, etat: &Etat, demandes: &[Demande]) -> Opti
     demande
 }
 
-/// Trait vertical entre les boutons de mesure (« Hauteur », « ↔ ») et ceux d'annulation.
-fn separateur(peintre: &Painter, disposition: &Disposition) {
-    let Some((_, largeur)) = disposition.boutons.get(1) else {
+/// Traits verticaux entre les sous-groupes de boutons de la barre de gauche.
+fn separateurs(peintre: &Painter, disposition: &Disposition) {
+    let Some(gauche) = disposition.groupes.first() else {
         return;
     };
-    let x = largeur.right() + ESPACE / 2.0;
-    peintre.vline(
-        x,
-        largeur.top() + 4.0..=largeur.bottom() - 4.0,
-        Stroke::new(1.0, Color32::from_white_alpha(70)),
-    );
+    let y = (gauche.top() + REMBOURRAGE + 4.0)..=(gauche.bottom() - REMBOURRAGE - 4.0);
+    for &x in &disposition.separateurs {
+        peintre.vline(
+            x,
+            y.clone(),
+            Stroke::new(1.0, Color32::from_white_alpha(70)),
+        );
+    }
 }
 
 fn dessiner_icone(peintre: &Painter, demande: Demande, rect: Rect, couleur: Color32, etat: &Etat) {
     let centre = rect.center();
     let trait_ = Stroke::new(2.0, couleur);
     match demande {
-        Demande::Hauteur => dessiner_hauteur(peintre, rect, couleur),
+        Demande::Hauteur => dessiner_hauteur(peintre, centre, trait_),
         Demande::Largeur => dessiner_largeur(peintre, centre, trait_),
         Demande::Annuler => dessiner_retour(peintre, centre, 1.0, trait_),
         Demande::Refaire => dessiner_retour(peintre, centre, -1.0, trait_),
@@ -415,22 +433,13 @@ fn dessiner_icone(peintre: &Painter, demande: Demande, rect: Rect, couleur: Colo
     }
 }
 
-/// Double flèche verticale, puis le mot « Hauteur ».
-fn dessiner_hauteur(peintre: &Painter, rect: Rect, couleur: Color32) {
-    let trait_ = Stroke::new(1.5, couleur);
-    let centre = pos2(rect.left() + 14.0, rect.center().y);
+/// Double flèche verticale.
+fn dessiner_hauteur(peintre: &Painter, centre: Pos2, trait_: Stroke) {
     for sens in [-1.0, 1.0] {
-        let bout = centre + vec2(0.0, sens * 9.0);
+        let bout = centre + vec2(0.0, sens * 10.0);
         peintre.line_segment([centre, bout], trait_);
         pointe(peintre, bout, vec2(0.0, sens), trait_);
     }
-    peintre.text(
-        pos2(rect.left() + 28.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        "Hauteur",
-        FontId::proportional(14.0),
-        couleur,
-    );
 }
 
 /// Double flèche horizontale.
@@ -595,7 +604,29 @@ mod tests {
     fn la_barre_tient_dans_la_zone_sans_chevaucher() {
         let zone = zone(800.0);
         let disposition = disposition(zone).expect("zone assez grande");
-        assert_eq!(disposition.boutons.len(), 5 + BOUTONS_DROITE.len());
+        assert_eq!(
+            disposition.boutons.len(),
+            BOUTONS_GAUCHE.len() + BOUTONS_DROITE.len()
+        );
+        assert_eq!(disposition.separateurs.len(), 3);
+        let largeur = rectangle_du_bouton(zone, Demande::Largeur).expect("bouton");
+        let profil = rectangle_du_bouton(zone, Demande::Profil).expect("bouton");
+        let dessus = rectangle_du_bouton(zone, Demande::VueDuDessus).expect("bouton");
+        let annuler = rectangle_du_bouton(zone, Demande::Annuler).expect("bouton");
+        let refaire = rectangle_du_bouton(zone, Demande::Refaire).expect("bouton");
+        let effacer = rectangle_du_bouton(zone, Demande::ToutEffacer).expect("bouton");
+        assert!(
+            largeur.right() < disposition.separateurs[0]
+                && disposition.separateurs[0] < profil.left()
+        );
+        assert!(
+            dessus.right() < disposition.separateurs[1]
+                && disposition.separateurs[1] < annuler.left()
+        );
+        assert!(
+            refaire.right() < disposition.separateurs[2]
+                && disposition.separateurs[2] < effacer.left()
+        );
         for fond in &disposition.groupes {
             assert!(zone.contains_rect(*fond));
             assert!((fond.top() - zone.top() - MARGE).abs() < 1e-3);

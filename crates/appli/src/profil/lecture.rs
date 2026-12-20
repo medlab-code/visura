@@ -4,7 +4,9 @@
 //! Lecture de la route et du terrain sous une photo, en tâche de fond : une fois par photo, jusqu'à la plus grande distance
 //! de la réglette. Tout le reste se calcule ensuite sans requête.
 
+use coeur::au_sol::HAUTEUR_CAMERA_SUPPOSEE;
 use coeur::dessus::cadre::axe_de_la_route;
+use coeur::dessus::profils::profil_de;
 use coeur::geoide::altitude_ngf;
 use coeur::precision::Resultat;
 use coeur::profil::{Lecture, Lue, Origine, Route, SansRoute, Terrain, Troncon};
@@ -150,7 +152,7 @@ pub fn sur_un_pont(client: &ClientWeb, photo: &Photo) -> Result<bool, String> {
 }
 
 /// Altitude NGF du sol sous la caméra, quand la photo est posée sur un tablier et que sa position est vérifiée
-/// précise avec l'écart RTK − sol de la séquence : l'altitude mesurée du tablier (source « rtk » du site).
+/// précise : hauteur du profil de campagne en priorité, sinon écart RTK − sol de la séquence, sinon 2,0 m.
 fn altitude_sous_la_camera(photo: &Photo, sur_un_pont: bool, position: &Resultat) -> Option<f64> {
     if !sur_un_pont || !position.precise() {
         return None;
@@ -160,7 +162,15 @@ fn altitude_sous_la_camera(photo: &Photo, sur_un_pont: bool, position: &Resultat
         photo.position.lat,
         photo.altitude_ellipsoidale?,
     )?;
-    Some(altitude - position.hauteur_camera?)
+    let hauteur = profil_de(
+        &photo.fournisseurs,
+        photo.sequence.as_deref(),
+        photo.date.as_deref(),
+    )
+    .map(|profil| profil.hauteur)
+    .or(position.hauteur_camera)
+    .unwrap_or(HAUTEUR_CAMERA_SUPPOSEE);
+    Some(altitude - hauteur)
 }
 
 /// Direction du déplacement d'après les photos voisines, sinon cap de la photo (degrés).
@@ -413,5 +423,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn altitude_sous_la_camera_privilegie_le_profil_puis_rtk_puis_deux_metres() {
+        use crate::photo::essais::fiche_a_360;
+        use coeur::precision::Terrain;
+        use coeur::sol_vehicule::SourceSol;
+
+        let mut photo = Photo {
+            position: LonLat {
+                lon: 4.8,
+                lat: 47.3,
+            },
+            precision_declaree: Some(0.05),
+            correction_differentielle: true,
+            altitude_ellipsoidale: Some(300.0),
+            ..fiche_a_360(Some(0.0))
+        };
+        let altitude = altitude_ngf(4.8, 47.3, 300.0).expect("géoïde");
+        let position_sans_hauteur = Resultat {
+            precision: Some(0.05),
+            terrain: Terrain::Connu(SourceSol::LidarHd),
+            nombre_photos: 5,
+            dispersion: Some(0.02),
+            hauteur_camera: None,
+            motif: String::new(),
+            provisoire: false,
+        };
+        assert_eq!(
+            altitude_sous_la_camera(&photo, true, &position_sans_hauteur),
+            Some(altitude - HAUTEUR_CAMERA_SUPPOSEE)
+        );
+
+        let position_rtk = Resultat {
+            hauteur_camera: Some(2.3),
+            ..position_sans_hauteur.clone()
+        };
+        assert_eq!(
+            altitude_sous_la_camera(&photo, true, &position_rtk),
+            Some(altitude - 2.3)
+        );
+
+        let profil = &coeur::dessus::profils::profils()[0];
+        photo.fournisseurs = vec![profil.producteur.clone()];
+        photo.date = Some(profil.premier_jour.clone());
+        photo.sequence = profil.sequences.first().cloned();
+        assert_eq!(
+            altitude_sous_la_camera(&photo, true, &position_rtk),
+            Some(altitude - profil.hauteur)
+        );
     }
 }

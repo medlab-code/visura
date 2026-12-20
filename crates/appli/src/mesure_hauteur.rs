@@ -16,14 +16,17 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use coeur::au_sol::HAUTEUR_CAMERA_SUPPOSEE;
 use coeur::calage::{Calage, NON_CALEE};
+use coeur::dessus::profils::profil_de;
 use coeur::hauteur::{
     Direction, ErreurHauteur, Hauteur, INCERTITUDE_RELATIVE_MAX, direction_a_la_hauteur,
     distance_du_pied, hauteur_de_la_direction, mesurer,
 };
+use coeur::precision::Terrain;
 use coeur::repere::{PointLocal, vers_geographique, vers_local};
 use coeur::triangulation::{
-    ErreurTriangulation, LECTURES_SOL_MAX, SolAuPoint, Triangulation, sol_a_lire,
+    ErreurTriangulation, LECTURES_SOL_MAX, SolAuPoint, Triangulation, Visee, sol_a_lire,
     trianguler_avec_sol_lu,
 };
 use coeur::visee::{trace_dans_photo, viser};
@@ -60,8 +63,6 @@ pub const ECART_CURSEURS: f64 = 0.05;
 pub const AXE_MAX: f64 = 45.0;
 /// En deçà, la droite est tenue pour verticale (degrés) : l'affichage ne distingue plus 0,0° de cette inclinaison.
 const AXE_NEGLIGEABLE: f64 = 0.05;
-/// Hauteur de caméra supposée quand elle n'est pas vérifiée (`DEFAULT_CAMERA_HEIGHT` de `web-measures`, m).
-const HAUTEUR_CAMERA_DEFAUT: f64 = 1.9;
 /// Portée (m) du pied supposé au sol plat, pour orienter la vue seulement.
 const PORTEE_VUE_MIN: f64 = 2.0;
 const PORTEE_VUE_MAX: f64 = 60.0;
@@ -1006,15 +1007,8 @@ impl Mesures {
             return Vec::new();
         };
         let calage = preparations.calage();
-        let viser_depuis = |photo: &Photo, direction: Direction| {
-            viser(
-                &photo_visee(photo),
-                direction.cap,
-                direction.elevation,
-                calage,
-                preparations.precision(photo),
-            )
-        };
+        let viser_depuis =
+            |photo: &Photo, direction: Direction| viser_photo(photo, direction, preparations);
         let altitude = viser_depuis(
             fiche,
             Direction {
@@ -1145,12 +1139,43 @@ impl SessionHauteur {
     }
 }
 
-/// Hauteur de la caméra au-dessus du sol (m) : celle de la position vérifiée, sinon une valeur courante.
+/// Hauteur de la caméra au-dessus du sol (m) : profil de campagne en priorité, puis écart RTK − sol LiDAR,
+/// sinon [`HAUTEUR_CAMERA_SUPPOSEE`] (2,0 m).
 pub fn hauteur_camera(preparations: &Preparations, photo: &Photo) -> f64 {
-    preparations
-        .precision(photo)
-        .and_then(|r| r.hauteur_camera)
-        .unwrap_or(HAUTEUR_CAMERA_DEFAUT)
+    profil_de(
+        &photo.fournisseurs,
+        photo.sequence.as_deref(),
+        photo.date.as_deref(),
+    )
+    .map(|profil| profil.hauteur)
+    .or_else(|| preparations.precision(photo).and_then(|r| r.hauteur_camera))
+    .unwrap_or(HAUTEUR_CAMERA_SUPPOSEE)
+}
+
+/// Construit la visée vers un point : si la photo a un profil de campagne et une position vérifiée, son altitude
+/// au sol suit la hauteur du profil en priorité sur l'écart RTK − sol.
+fn viser_photo(photo: &Photo, direction: Direction, preparations: &Preparations) -> Visee {
+    let precision = preparations.precision(photo);
+    let mut visee = viser(
+        &photo_visee(photo),
+        direction.cap,
+        direction.elevation,
+        preparations.calage(),
+        precision,
+    );
+    if let (Some(altitude), Some(r), Some(profil)) = (
+        visee.altitude,
+        precision.filter(|r| r.precise() && matches!(r.terrain, Terrain::Connu(_))),
+        profil_de(
+            &photo.fournisseurs,
+            photo.sequence.as_deref(),
+            photo.date.as_deref(),
+        ),
+    ) {
+        let _ = r;
+        visee.altitude_sol = Some(altitude - profil.hauteur);
+    }
+    visee
 }
 
 /// Distance (m) du pied visé, supposé sur un sol plat ; `None` si la visée est au-dessus de l'horizon.
@@ -1197,15 +1222,7 @@ fn calculer(saisie: &Saisie, preparations: &Preparations, sol_lu: Option<&SolAuP
     let visees: Vec<_> = saisie
         .visees
         .iter()
-        .map(|v| {
-            viser(
-                &photo_visee(&v.fiche),
-                v.direction.cap,
-                v.direction.elevation,
-                calage,
-                preparations.precision(&v.fiche),
-            )
-        })
+        .map(|v| viser_photo(&v.fiche, v.direction, preparations))
         .collect();
     let triangulation = trianguler_avec_sol_lu(&visees, true, sol_lu);
     let Ok(t) = &triangulation else {
@@ -2804,5 +2821,39 @@ mod tests {
         mesures.supprimer_carte(0);
         mesures.annuler();
         assert_eq!(mesures.cartes().len(), 1);
+    }
+
+    #[test]
+    fn hauteur_camera_privilegie_le_profil_puis_rtk_puis_deux_metres() {
+        use coeur::precision::{Resultat, Terrain};
+        use coeur::sol_vehicule::SourceSol;
+
+        let mut a = Photo {
+            sequence: Some("seq".to_owned()),
+            ..photo("a", 0.0, 0.0)
+        };
+        let prep_sans = Preparations::default();
+        assert_eq!(hauteur_camera(&prep_sans, &a), HAUTEUR_CAMERA_SUPPOSEE);
+
+        let mut prep_rtk = Preparations::default();
+        prep_rtk.donner_position(
+            "seq",
+            Resultat {
+                precision: Some(0.05),
+                terrain: Terrain::Connu(SourceSol::LidarHd),
+                nombre_photos: 5,
+                dispersion: Some(0.02),
+                hauteur_camera: Some(2.3),
+                motif: String::new(),
+                provisoire: false,
+            },
+        );
+        assert_eq!(hauteur_camera(&prep_rtk, &a), 2.3);
+
+        let profil = &coeur::dessus::profils::profils()[0];
+        a.fournisseurs = vec![profil.producteur.clone()];
+        a.date = Some(profil.premier_jour.clone());
+        a.sequence = profil.sequences.first().cloned();
+        assert_eq!(hauteur_camera(&prep_rtk, &a), profil.hauteur);
     }
 }
