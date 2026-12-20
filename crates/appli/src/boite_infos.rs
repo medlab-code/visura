@@ -106,14 +106,21 @@ impl ChoixPhoto {
 #[derive(Clone)]
 struct GlisseFavori(String);
 
+/// Favori en cours de renommage : son identifiant, le titre saisi et si le focus reste à donner au champ.
+struct Renommage {
+    id: String,
+    saisie: String,
+    focus_demande: bool,
+}
+
 /// État de la boîte : onglet choisi, repliée ou non.
 pub struct Boite {
     pub onglet: Onglet,
     pub repliee: bool,
     /// Contenu du champ « Aller à une photo » de l'onglet « Photo ».
     id_saisi: String,
-    /// Favori en cours de renommage : son identifiant et le titre saisi.
-    renommage: Option<(String, String)>,
+    /// Favori en cours de renommage.
+    renommage: Option<Renommage>,
     /// Message du dernier export ou import de favoris, tant qu'une autre opération n'a pas commencé.
     message_favoris: Option<String>,
     /// La mesure de hauteur était active à l'image précédente.
@@ -410,8 +417,8 @@ const FICHIER_FAVORIS_EN_COURS: &str = "Opération de fichier en cours";
 /// Infobulle de la saisie du titre d'un favori.
 const TITRE_FAVORI: &str =
     "Titre du favori (vide : nom automatique du lieu). Entrée enregistre, Échap annule";
-/// Infobulle d'une ligne de la liste des favoris.
-const LIGNE_FAVORI: &str = "Un clic ouvre la photo ; glissez la ligne pour changer l'ordre";
+/// Infobulle de la poignée de réorganisation d'un favori.
+const POIGNEE_FAVORI: &str = "Glisser pour changer l'ordre";
 
 /// Onglet Favoris : ajout de la photo affichée, export et import, puis la liste, que l'on renomme, réorganise
 /// au glisser-déposer et ampute, comme dans web-measures.
@@ -419,7 +426,7 @@ fn onglet_favoris(
     ui: &mut Ui,
     favoris: &mut Favoris,
     photo: Option<&PhotoOuverte>,
-    renommage: &mut Option<(String, String)>,
+    renommage: &mut Option<Renommage>,
     message: &mut Option<String>,
     (ajout_en_cours, fichier_en_cours): (bool, bool),
 ) -> ReponseBoite {
@@ -488,27 +495,27 @@ fn onglet_favoris(
     let mut a_retirer: Option<String> = None;
     let mut a_renommer: Option<(String, String)> = None;
     let mut a_deplacer: Option<(String, usize)> = None;
-    for (index, favori) in favoris.liste().iter().enumerate() {
+    for favori in favoris.liste() {
         let actuelle = id_photo == Some(favori.id.as_str());
-        if renommage
-            .as_ref()
-            .is_some_and(|(id, _)| id.as_str() == favori.id)
-        {
+        if renommage.as_ref().is_some_and(|etat| etat.id == favori.id) {
             let ligne = ui.horizontal(|ui| {
-                let Some((_, saisie)) = renommage.as_mut() else {
+                let Some(etat) = renommage.as_mut() else {
                     return;
                 };
                 let champ = ui.add(
-                    TextEdit::singleline(saisie)
+                    TextEdit::singleline(&mut etat.saisie)
                         .desired_width(ui.available_width())
                         .hint_text(&favori.nom),
                 );
-                champ.request_focus();
+                if etat.focus_demande {
+                    champ.request_focus();
+                    etat.focus_demande = false;
+                }
                 let champ = champ.on_hover_text(TITRE_FAVORI);
                 if champ.lost_focus() {
                     let annule = ui.input(|entree| entree.key_pressed(eframe::egui::Key::Escape));
                     if !annule {
-                        a_renommer = Some((favori.id.clone(), saisie.clone()));
+                        a_renommer = Some((favori.id.clone(), etat.saisie.clone()));
                     }
                     *renommage = None;
                 }
@@ -516,9 +523,36 @@ fn onglet_favoris(
             lignes.push(ligne.response.rect);
             continue;
         }
-        let contenu = |ui: &mut Ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
+        let ligne = ui.horizontal(|ui| {
+            ui.dnd_drag_source(
+                Id::unique(("glisser_favori", &favori.id)),
+                GlisseFavori(favori.id.clone()),
+                |ui| {
+                    ui.label(RichText::new("↕").weak());
+                },
+            )
+            .response
+            .on_hover_text(POIGNEE_FAVORI);
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Retirer ce favori")
+                    .clicked()
+                {
+                    a_retirer = Some(favori.id.clone());
+                }
+                if ui
+                    .small_button("✎")
+                    .on_hover_text("Renommer ce favori")
+                    .clicked()
+                {
+                    *renommage = Some(Renommage {
+                        id: favori.id.clone(),
+                        saisie: favori.titre.clone().unwrap_or_default(),
+                        focus_demande: true,
+                    });
+                }
+                ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                     let texte = match &favori.titre {
                         Some(titre) => titre.clone(),
                         None => favori.nom.clone(),
@@ -551,34 +585,9 @@ fn onglet_favoris(
                         ui.add(Label::new(RichText::new(&favori.nom).weak().small()).wrap());
                     }
                 });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .small_button("×")
-                        .on_hover_text("Retirer ce favori")
-                        .clicked()
-                    {
-                        a_retirer = Some(favori.id.clone());
-                    }
-                    if ui
-                        .small_button("✎")
-                        .on_hover_text("Renommer ce favori")
-                        .clicked()
-                    {
-                        *renommage =
-                            Some((favori.id.clone(), favori.titre.clone().unwrap_or_default()));
-                    }
-                });
             });
-        };
-        let ligne = ui
-            .dnd_drag_source(
-                Id::unique(("favori", index)),
-                GlisseFavori(favori.id.clone()),
-                contenu,
-            )
-            .response
-            .on_hover_text(LIGNE_FAVORI);
-        lignes.push(ligne.rect);
+        });
+        lignes.push(ligne.response.rect);
     }
     // Repère d'insertion pendant le glisser, et dépôt au relâchement.
     if let Some(glisse) = DragAndDrop::payload::<GlisseFavori>(ui.ctx())
@@ -1111,5 +1120,222 @@ mod tests {
         assert!((y_du_repere(&lignes, 1, 3.0) - 113.0).abs() < 1e-5);
         // Après la dernière : une demi-marge au-dessous d'elle
         assert!((y_du_repere(&lignes, 4, 3.0) - 161.0).abs() < 1e-5);
+    }
+
+    use crate::favoris::Favori;
+    use eframe::egui::{
+        CentralPanel, Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Shape, pos2,
+        vec2,
+    };
+
+    fn deux_favoris() -> Favoris {
+        let mut favoris = Favoris::default();
+        favoris.ajouter(Favori::de_la_photo(
+            "00000000-0000-0000-0000-000000000001".to_owned(),
+            None,
+            Some("2026-01-01"),
+            Some(90.0),
+        ));
+        favoris.ajouter(Favori::de_la_photo(
+            "00000000-0000-0000-0000-000000000002".to_owned(),
+            None,
+            Some("2026-01-02"),
+            None,
+        ));
+        favoris
+    }
+
+    fn image_favoris(
+        contexte: &Context,
+        favoris: &mut Favoris,
+        renommage: &mut Option<Renommage>,
+        evenements: Vec<Event>,
+    ) -> (ReponseBoite, Vec<eframe::egui::epaint::ClippedShape>) {
+        let mut reponse = ReponseBoite::default();
+        let mut message = None;
+        let entree = RawInput {
+            events: evenements,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320.0, 400.0))),
+            ..RawInput::default()
+        };
+        let mut sortie = contexte.run_ui(entree, |ui| {
+            CentralPanel::default().show(ui, |ui| {
+                reponse =
+                    onglet_favoris(ui, favoris, None, renommage, &mut message, (false, false));
+            });
+        });
+        sortie.textures_delta.clear();
+        (reponse, sortie.shapes)
+    }
+
+    fn centre_du_texte(shapes: &[eframe::egui::epaint::ClippedShape], cible: &str) -> Pos2 {
+        fn chercher(shape: &Shape, cible: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(texte) if texte.galley.text() == cible => {
+                    Some(Rect::from_min_size(texte.pos, texte.galley.size()).center())
+                }
+                Shape::Vec(liste) => liste.iter().find_map(|s| chercher(s, cible)),
+                _ => None,
+            }
+        }
+        shapes
+            .iter()
+            .find_map(|clipped| chercher(&clipped.shape, cible))
+            .unwrap_or_else(|| panic!("texte « {cible} » introuvable"))
+    }
+
+    fn clic(pos: Pos2, presse: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: presse,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn touche(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn cliquer_un_favori_l_ouvre_sans_demarrer_de_glisser() {
+        let contexte = Context::default();
+        let mut favoris = deux_favoris();
+        let mut renommage = None;
+        let (_, shapes) = image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
+        let cible = centre_du_texte(&shapes, "Photo du 2026-01-01");
+
+        image_favoris(
+            &contexte,
+            &mut favoris,
+            &mut renommage,
+            vec![Event::PointerMoved(cible), clic(cible, true)],
+        );
+        let (reponse, _) = image_favoris(
+            &contexte,
+            &mut favoris,
+            &mut renommage,
+            vec![clic(cible, false)],
+        );
+
+        let a_ouvrir = reponse.a_ouvrir.expect("le favori cliqué doit s'ouvrir");
+        assert_eq!(a_ouvrir.id, "00000000-0000-0000-0000-000000000001");
+        assert_eq!(a_ouvrir.cap, Some(90.0));
+        assert!(DragAndDrop::payload::<GlisseFavori>(&contexte).is_none());
+    }
+
+    #[test]
+    fn renommer_un_favori_avec_entree_enregistre_le_titre() {
+        let contexte = Context::default();
+        let mut favoris = deux_favoris();
+        let mut renommage = None;
+        let (_, shapes) = image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
+        let crayon = centre_du_texte(&shapes, "✎");
+
+        image_favoris(
+            &contexte,
+            &mut favoris,
+            &mut renommage,
+            vec![Event::PointerMoved(crayon), clic(crayon, true)],
+        );
+        image_favoris(
+            &contexte,
+            &mut favoris,
+            &mut renommage,
+            vec![clic(crayon, false)],
+        );
+        assert!(renommage.is_some());
+        assert!(DragAndDrop::payload::<GlisseFavori>(&contexte).is_none());
+
+        // Image suivante : le champ de saisie apparaît et prend le focus.
+        image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
+        // Saisie du nouveau titre puis validation par Entrée.
+        image_favoris(
+            &contexte,
+            &mut favoris,
+            &mut renommage,
+            vec![Event::Text("Mon virage".to_owned()), touche(Key::Enter)],
+        );
+
+        assert!(renommage.is_none());
+        assert_eq!(favoris.liste()[0].titre.as_deref(), Some("Mon virage"));
+    }
+
+    #[test]
+    fn echap_annule_le_renommage_du_favori() {
+        let contexte = Context::default();
+        let mut favoris = deux_favoris();
+        favoris.renommer("00000000-0000-0000-0000-000000000001", "Initial");
+        let mut renommage = None;
+        let (_, shapes) = image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
+        let crayon = centre_du_texte(&shapes, "✎");
+
+        image_favoris(
+            &contexte,
+            &mut favoris,
+            &mut renommage,
+            vec![Event::PointerMoved(crayon), clic(crayon, true)],
+        );
+        image_favoris(
+            &contexte,
+            &mut favoris,
+            &mut renommage,
+            vec![clic(crayon, false)],
+        );
+        image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
+        image_favoris(
+            &contexte,
+            &mut favoris,
+            &mut renommage,
+            vec![Event::Text("Autre".to_owned()), touche(Key::Escape)],
+        );
+
+        assert!(renommage.is_none());
+        assert_eq!(favoris.liste()[0].titre.as_deref(), Some("Initial"));
+    }
+
+    #[test]
+    fn glisser_la_poignee_reorganise_les_favoris() {
+        let contexte = Context::default();
+        let mut favoris = deux_favoris();
+        let mut renommage = None;
+        let (_, shapes) = image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
+        let poignee = centre_du_texte(&shapes, "↕");
+        let second = centre_du_texte(&shapes, "Photo du 2026-01-02");
+        let sous_le_second = pos2(second.x, second.y + 20.0);
+
+        image_favoris(
+            &contexte,
+            &mut favoris,
+            &mut renommage,
+            vec![Event::PointerMoved(poignee), clic(poignee, true)],
+        );
+        image_favoris(
+            &contexte,
+            &mut favoris,
+            &mut renommage,
+            vec![Event::PointerMoved(sous_le_second)],
+        );
+        image_favoris(
+            &contexte,
+            &mut favoris,
+            &mut renommage,
+            vec![clic(sous_le_second, false)],
+        );
+
+        assert_eq!(
+            favoris.liste()[0].id,
+            "00000000-0000-0000-0000-000000000002"
+        );
+        assert_eq!(
+            favoris.liste()[1].id,
+            "00000000-0000-0000-0000-000000000001"
+        );
     }
 }
