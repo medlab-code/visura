@@ -89,12 +89,13 @@ pub fn analyser(
     // l'essentiel des points (shortcut du site, essai du 2026-10-27).
     let mut dalles: Vec<Dalle> = Vec::new();
     let mut blocs: Vec<(usize, Noeud)> = Vec::new();
-    for (rang, url) in meta.iter().enumerate() {
+    for url in &meta {
         let dalle = nuage::ouvrir(client, url, suivi)?;
         let noeuds = nuage::noeuds_dans(client, &dalle, boite, Some(bande), suivi)?;
         let Some(la_plus_fine) = noeuds.iter().map(|n| n.profondeur).max() else {
             continue;
         };
+        let rang = dalles.len();
         blocs.extend(
             noeuds
                 .into_iter()

@@ -889,3 +889,46 @@ fn sans_altitude_pas_de_profil() {
         );
     }
 }
+
+#[test]
+fn chute_et_talus_manuels_au_dela_de_la_zone_restent_actifs() {
+    let sol = talus_simple(6.0, 0.5, 4.0);
+    let scene = Scene::nouvelle(&sol);
+    let route = scene.route();
+    let lecture = scene.lecture();
+    let terrain = scene.terrain(&lecture);
+    let reglages = Reglages {
+        zone: 10.0,
+        chute: ParCote {
+            gauche: None,
+            droit: Some(ChuteManuelle {
+                depart: 0.5,
+                arrivee: 9.0,
+            }),
+        },
+        talus: ParCote {
+            gauche: None,
+            droit: Some(TalusManuel {
+                haut: 0.5,
+                pied: 9.0,
+            }),
+        },
+        ..Reglages::default()
+    };
+    let profil = calculer(
+        &lecture,
+        &terrain,
+        &reglages,
+        &route,
+        &Lue::default(),
+        false,
+        None,
+    )
+    .expect("profil calculé");
+    let chute = profil.cotes.droit.chute.expect("chute droite");
+    assert!(chute.manuel);
+    proche(chute.distance, 9.0, 1e-6);
+    let talus = profil.cotes.droit.talus.expect("talus droit");
+    assert!(talus.manuel);
+    proche(talus.pente.pied.distance, 9.0, 1e-6);
+}

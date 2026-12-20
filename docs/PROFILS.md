@@ -37,7 +37,7 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | Plateforme | bande grise entre les bords, « plateforme 6,8 m » | P2 |
 | Dévers de la plateforme | « dévers 3 % → », « toit 2 % » ou un chiffre par demi-chaussée | P2 |
 | Bords | trait plein « bord » (mesuré) ou tirets « bord supposé » ; « rupture de pente », « travers voisins » ou « largeur type » | P2 |
-| Chute | repère horizontal, flèche orange, « chute 2,4 m » ou « chute ≥ 2,4 m » | P2 |
+| Chute | repère horizontal, flèche orange, « chute 2,4 m » ou « chute ≥ 2,4 m », « (recalée) » ; départ réglé sur le terrain au survol, arrivée sur sa droite verticale | P2 |
 | Talus | droite rouge, « dévers 45 % », « talus » puis « paroi » en deux parties, « (recalé) » | P2 |
 | Caméra | point bleu à sa hauteur de prise de vue, avec son trait, à l'échelle du graphique | P2 |
 | Séparateur | petite barre verticale et son nom | P2 |
@@ -84,7 +84,7 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | Bouton « Profil en travers » : lance ou abandonne le calcul, ouvre ou ferme ; raison dite en cas d'échec | P2 |
 | Titre : route, PR et commune de la photo | P2 |
 | Réglette « Jusqu'à » (5 à 30 m, pas de 5 m, 10 m par défaut) | P2 |
-| « Bords automatiques » (remet bords, accotements et talus) | P3 |
+| « Bords automatiques » (remet bords, accotements, talus et chute) | P3 |
 | Options retenues, une case par élément, grisée sans objet | P2, complétées à chaque lot |
 | Coupes à ±5 et ±10 m, retirées du dessin et du calcul | P2 |
 | « Autoriser le profil sur les ponts », décochée par défaut | P5 |
@@ -162,7 +162,7 @@ services/src/voirie.rs           tronçons et eau BD TOPO autour d'un point
 coeur/src/profil/route.rs        route de la photo, prolongement, carrefours, autre chaussée
 coeur/src/profil/travers.rs      points à lire, terrain lu, altitude interpolée
 coeur/src/profil/bord.rs         bord, bombement, marches, séparateur, médiane des voisins
-coeur/src/profil/chute.rs        chute, talus, rupture en deux pentes, talus recalé
+coeur/src/profil/chute.rs        chute, talus, rupture en deux pentes, talus et chute recalés
 coeur/src/profil/plateforme.rs   dévers de la plateforme
 coeur/src/profil/eau.rs          eau du travers (cours, traversées) et franchissements du long (P4)
 coeur/src/profil/long.rs         profil en long, pente, cassure (P4) ; ouvrages.rs (P5)
@@ -179,7 +179,7 @@ appli/src/profil/dessin.rs       peinture de la scène dans egui, survol
 appli/src/profil/legende.rs      résultats et lecture du graphique, en clair
 appli/src/profil/fenetre.rs      fenêtre flottante : commandes, options, légende
 appli/src/profil/trace.rs        tracé sur la carte
-appli/src/profil/recalage.rs     bords, accotements et talus réglés : valeurs par photo, limites
+appli/src/profil/recalage.rs     bords, accotements, talus et chute réglés : valeurs par photo, limites
 appli/src/profil/saisie.rs       geste commun : glisser, molette, flèches
 appli/src/profil/curseurs.rs     curseurs de la carte
 appli/src/profil/poignees.rs     poignées du graphique
@@ -211,7 +211,7 @@ au site, pas l'exactitude.
 | P4, fait | Profil en long, pente, cassure, carrefours ; eau sur le travers et sur le long | une route en pente, un carrefour, un cours d'eau sous un pont |
 | P5, fait | Ponts, creux comblés et tunnels du profil en long ; photo sur un tablier (option, avertissement, bords et mesures) | un pont réel, court et long |
 | P6, fait | Analyse fine du nuage LiDAR HD : bouton avec avancement, herbe au sol, végétation, lignes blanches, eau et séparateur lus dans le nuage | herbe, lignes blanches, végétation |
-| P7, fait | Export PNG double résolution et PDF A4 paysage vectoriel (2e page en long en option, police Inter, lien cliquable et QR code) ; profil en long à hauteur fixe `0,20` de la fenêtre | enregistrer un profil en PNG et en PDF |
+| P7, fait | Export PNG double résolution et PDF A4 paysage vectoriel (2e page en long en option, police Inter, lien cliquable et QR code) ; profil en long à hauteur fixe `0,20` de la fenêtre ; réglage manuel du départ et de l'arrivée de la hauteur de chute sur le travers | enregistrer un profil en PNG et en PDF |
 
 **Résultat de P1** (`cargo test -p coeur --test profil -- --nocapture`) : 60 scènes tirées au sort et les 6 photos du § 5,
 chacune depuis la caméra et depuis l'axe, avec leurs tronçons et leur terrain réels. Bords et séparateurs identiques au

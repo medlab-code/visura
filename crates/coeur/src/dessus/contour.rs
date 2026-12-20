@@ -134,9 +134,7 @@ impl Contour {
                 let vers_le_sol = [point.est, point.nord, denivele_sol - pose.hauteur];
                 let (u, y) = projection.pixel(vers_le_sol);
                 let elevation = (0.5 - y) * 180.0;
-                elevation
-                    < (limite(releve, u) + f64::from(MARGE_MONTAGE))
-                        .max(f64::from(PLANCHER_LATERAL))
+                elevation < limite_avec_plancher(releve, u)
             }
         }
     }
@@ -152,12 +150,24 @@ impl Contour {
 }
 
 /// Élévation du contour (degrés) à la place `u` dans la largeur du panorama (0 au bord gauche, 1 au bord droit),
-/// interpolée entre deux colonnes, la dernière se raccordant à la première : `outlineAt`, `src/dessus-terrain.js:130`.
+/// interpolée entre deux colonnes après application de la marge et du plancher, comme l'échantillonneur GPU.
+fn limite_avec_plancher(releve: &[f32; COLONNES], u: f64) -> f64 {
+    interpoler(releve, u, |e| f64::from(elevation_limite(e)))
+}
+
+#[cfg(test)]
 fn limite(releve: &[f32; COLONNES], u: f64) -> f64 {
+    interpoler(releve, u, f64::from)
+}
+
+fn interpoler(releve: &[f32; COLONNES], u: f64, transformer: impl Fn(f32) -> f64) -> f64 {
     let x = u.rem_euclid(1.0) * COLONNES as f64;
     let colonne = x.floor();
     let k = colonne as usize % COLONNES;
-    let (bas, haut) = (f64::from(releve[k]), f64::from(releve[(k + 1) % COLONNES]));
+    let (bas, haut) = (
+        transformer(releve[k]),
+        transformer(releve[(k + 1) % COLONNES]),
+    );
     bas + (haut - bas) * (x - colonne)
 }
 
@@ -369,5 +379,18 @@ mod tests {
         let tableau = Contour::Releve(&CAPTUR).pour_le_shader().unwrap();
         assert_eq!(tableau, CAPTUR.map(elevation_limite));
         assert_eq!(Contour::Ellipse.pour_le_shader(), None);
+    }
+
+    #[test]
+    fn le_cpu_suit_le_shader_autour_du_plancher_lateral() {
+        // Entre deux colonnes (-38,0° et -46,0°) : -38 + 2,5 = -35,5° (au-dessus du plancher -39,5°),
+        // -46 + 2,5 = -43,5° (plafonné à -39,5°). Le GPU interpole entre -35,5° et -39,5° -> -37,5° au milieu ;
+        // interpoler avant le plancher donnait (-38 - 46)/2 + 2,5 = -39,5°.
+        let mut releve = [-30.0_f32; COLONNES];
+        releve[0] = -38.0;
+        releve[1] = -46.0;
+        assert!((limite_avec_plancher(&releve, 0.0) - (-35.5)).abs() < 1e-6);
+        assert!((limite_avec_plancher(&releve, 1.0 / COLONNES as f64) - (-39.5)).abs() < 1e-6);
+        assert!((limite_avec_plancher(&releve, 0.5 / COLONNES as f64) - (-37.5)).abs() < 1e-6);
     }
 }

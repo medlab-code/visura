@@ -133,14 +133,19 @@ pub fn encoder_png(donnees: &DonneesPng) -> Result<Vec<u8>, String> {
 
     let tf_echelle = Transform::from_scale(ECHELLE, ECHELLE);
     // Titre
-    let base_titre = MARGE + TAILLE_TITRE;
+    let mut taille_titre = TAILLE_TITRE;
+    while taille_titre > 12.0 && polices.largeur(&donnees.titre, taille_titre, true) > largeur_utile
+    {
+        taille_titre -= 1.0;
+    }
+    let base_titre = MARGE + taille_titre;
     dessiner_texte(
         &mut pixmap,
         &polices,
         &donnees.titre,
         MARGE * ECHELLE,
         base_titre * ECHELLE,
-        TAILLE_TITRE * ECHELLE,
+        taille_titre * ECHELLE,
         true,
         palette.texte,
     );
@@ -571,13 +576,18 @@ mod tests {
             polices.mesurer(t, p)
         })
         .expect("scène composée");
+        let lecture = if scene.formes_du_long.is_empty() {
+            legende::lecture_travers(&sujet, scene.canopee)
+        } else {
+            legende::lecture(&sujet, scene.canopee)
+        };
         for sombre in [false, true] {
             let octets = encoder_png(&DonneesPng {
                 titre: "Profil en travers · D17 · Côte-d'Or".to_owned(),
                 scene: scene.clone(),
                 hauteur_scene,
                 resultats: legende::resultats(&sujet),
-                lecture: legende::lecture(&sujet, scene.canopee),
+                lecture: lecture.clone(),
                 sombre,
             })
             .expect("encodage PNG");

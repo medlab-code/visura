@@ -55,10 +55,31 @@ impl Poignees<'_> {
         }
     }
 
+    /// `(pied_sur_terrain, centre_poignee)` d'une poignée ; décale `DepartDeChute` vers le haut s'il chevauche une
+    /// autre poignée ponctuelle du même côté.
+    fn position(&self, curseur: &Curseur) -> Option<(Point, Point)> {
+        let pied = self.pied(curseur)?;
+        let mut centre = pied;
+        if let Poignee::DepartDeChute(cote) = curseur.poignee {
+            let chevauche = self.curseurs.iter().any(|autre| {
+                matches!(
+                    autre.poignee,
+                    Poignee::HautDuTalus(c) | Poignee::PiedDuTalus(c) if c == cote
+                ) && self
+                    .pied(autre)
+                    .is_some_and(|(ax, ay)| (ax - pied.0).hypot(ay - pied.1) < 10.0)
+            });
+            if chevauche {
+                centre.1 = (pied.1 - 14.0).max(self.cadre.boite.haut + 6.0);
+            }
+        }
+        Some((pied, centre))
+    }
+
     /// Une poignée ponctuelle, souvent au pied d'un bord, passe avant le trait vertical.
     fn sous(&self, (x, y): Point) -> Option<Poignee> {
         let portee = |curseur: &Curseur| -> Option<(bool, f32)> {
-            let (cx, cy) = self.pied(curseur)?;
+            let (_, (cx, cy)) = self.position(curseur)?;
             let point = curseur.poignee.est_un_point();
             let distance = if point {
                 (x - cx).hypot(y - cy)
@@ -110,21 +131,29 @@ impl Poignees<'_> {
     ) -> Option<(Pos2, &str)> {
         let mut place_active = None;
         for curseur in self.curseurs {
-            let Some((x, y)) = self.pied(curseur) else {
+            let Some((pied_local, centre_local)) = self.position(curseur) else {
                 continue;
             };
-            let pied = self.origine + vec2(x, y);
+            let pied = self.origine + vec2(pied_local.0, pied_local.1);
+            let centre = self.origine + vec2(centre_local.0, centre_local.1);
             let en_evidence = active == Some(curseur.poignee);
             let couleur = couleur(curseur.poignee);
             if curseur.poignee.est_un_point() {
                 if sur_le_graphique || en_evidence {
+                    if centre != pied {
+                        peintre.line_segment([centre, pied], Stroke::new(1.5, couleur));
+                    }
                     let rayon = if en_evidence { 7.0 } else { 4.5 };
-                    peintre.circle(pied, rayon, couleur, Stroke::new(2.0, Color32::WHITE));
+                    peintre.circle(centre, rayon, couleur, Stroke::new(2.0, Color32::WHITE));
                 }
             } else if let Some(haut_trait) = self.haut_du_trait(curseur) {
                 let haut = self.origine.y + haut_trait;
                 if en_evidence {
-                    peintre.vline(x + self.origine.x, haut..=pied.y, Stroke::new(3.0, couleur));
+                    peintre.vline(
+                        pied_local.0 + self.origine.x,
+                        haut..=pied.y,
+                        Stroke::new(3.0, couleur),
+                    );
                 }
                 // Marque discrète : ce trait se saisit
                 if sur_le_graphique {
@@ -137,7 +166,7 @@ impl Poignees<'_> {
                 }
             }
             if en_evidence {
-                place_active = Some((pied, curseur.texte.as_str()));
+                place_active = Some((centre, curseur.texte.as_str()));
             }
         }
         place_active
@@ -188,8 +217,19 @@ mod tests {
         for poignee in [
             Poignee::HautDuTalus(Cote::Droit),
             Poignee::PiedDuTalus(Cote::Droit),
+            Poignee::DepartDeChute(Cote::Droit),
         ] {
-            assert_eq!(poignees.sous(pied(poignee)), Some(poignee));
+            let centre = poignees
+                .position(
+                    cas.calcule
+                        .curseurs
+                        .iter()
+                        .find(|c| c.poignee == poignee)
+                        .expect("curseur"),
+                )
+                .expect("visible")
+                .1;
+            assert_eq!(poignees.sous(centre), Some(poignee));
         }
         // Une fois le départ de chute déplacé hors du haut du talus, il se saisit sur le terrain
         // et son arrivée se saisit sur son trait vertical.

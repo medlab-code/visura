@@ -452,7 +452,10 @@ fn composer_avec(
         droite: largeur - MARGE_DROITE,
         bas,
     };
-    if boite.droite - boite.gauche < LARGEUR_MIN || boite.bas - boite.haut < HAUTEUR_MIN {
+    if boite.droite - boite.gauche < LARGEUR_MIN
+        || boite.bas - boite.haut < HAUTEUR_MIN
+        || sujet.etendue.droite <= sujet.etendue.gauche
+    {
         return None;
     }
     // La caméra flotte à sa hauteur de prise de vue, dans le cadre aussi
@@ -491,12 +494,14 @@ fn composer_avec(
         let vers_le_bas = hauteur - long.hauteur;
         scene.formes_du_long = long
             .formes
-            .iter()
+            .into_iter()
             .map(|f| decaler(f, vers_le_bas))
             .collect();
-        scene
-            .textes
-            .extend(long.textes.iter().map(|t| decaler_texte(t, vers_le_bas)));
+        scene.textes.extend(
+            long.textes
+                .into_iter()
+                .map(|t| decaler_texte(t, vers_le_bas)),
+        );
         scene.boite_du_long = Boite {
             gauche: en_long::MARGE_GAUCHE,
             haut: vers_le_bas,
@@ -508,63 +513,77 @@ fn composer_avec(
 }
 
 /// Décale une forme de `vers_le_bas` points vers le bas (profil en long, sous le travers).
-fn decaler(forme: &Forme, vers_le_bas: f32) -> Forme {
-    let point = |(x, y): Point| (x, y + vers_le_bas);
+fn decaler(forme: Forme, vers_le_bas: f32) -> Forme {
+    let deplacer = |p: &mut Point| p.1 += vers_le_bas;
     match forme {
         Forme::Trait {
-            points,
+            mut points,
             epaisseur,
             encre,
             tirets,
             resultat,
-        } => Forme::Trait {
-            points: points.iter().copied().map(point).collect(),
-            epaisseur: *epaisseur,
-            encre: *encre,
-            tirets: *tirets,
-            resultat: *resultat,
-        },
-        Forme::Surface { ligne, bas, encre } => Forme::Surface {
-            ligne: ligne.iter().copied().map(point).collect(),
-            bas: bas + vers_le_bas,
-            encre: *encre,
-        },
-        Forme::Triangle(points, encre) => Forme::Triangle(points.map(point), *encre),
+        } => {
+            points.iter_mut().for_each(deplacer);
+            Forme::Trait {
+                points,
+                epaisseur,
+                encre,
+                tirets,
+                resultat,
+            }
+        }
+        Forme::Surface {
+            mut ligne,
+            bas,
+            encre,
+        } => {
+            ligne.iter_mut().for_each(deplacer);
+            Forme::Surface {
+                ligne,
+                bas: bas + vers_le_bas,
+                encre,
+            }
+        }
+        Forme::Triangle(mut points, encre) => {
+            points.iter_mut().for_each(deplacer);
+            Forme::Triangle(points, encre)
+        }
         Forme::Disque {
-            centre,
+            mut centre,
             rayon,
             encre,
-        } => Forme::Disque {
-            centre: point(*centre),
-            rayon: *rayon,
-            encre: *encre,
-        },
+        } => {
+            deplacer(&mut centre);
+            Forme::Disque {
+                centre,
+                rayon,
+                encre,
+            }
+        }
         Forme::Carre {
-            centre,
+            mut centre,
             cote,
             encre,
-        } => Forme::Carre {
-            centre: point(*centre),
-            cote: *cote,
-            encre: *encre,
-        },
-        Forme::Encadre(boite, encre) => Forme::Encadre(
-            Boite {
-                haut: boite.haut + vers_le_bas,
-                bas: boite.bas + vers_le_bas,
-                ..*boite
-            },
-            *encre,
-        ),
+        } => {
+            deplacer(&mut centre);
+            Forme::Carre {
+                centre,
+                cote,
+                encre,
+            }
+        }
+        Forme::Encadre(mut boite, encre) => {
+            boite.haut += vers_le_bas;
+            boite.bas += vers_le_bas;
+            Forme::Encadre(boite, encre)
+        }
     }
 }
 
 /// Décale un texte de `vers_le_bas` points vers le bas.
-fn decaler_texte(texte: &Texte, vers_le_bas: f32) -> Texte {
-    Texte {
-        place: (texte.place.0, texte.place.1 + vers_le_bas),
-        ..texte.clone()
-    }
+fn decaler_texte(mut texte: Texte, vers_le_bas: f32) -> Texte {
+    texte.place.1 += vers_le_bas;
+    texte
 }
 
 /// Scène en construction.
@@ -802,23 +821,6 @@ impl Atelier<'_> {
         if self.montre(Element::Plateforme) {
             self.tracer(Forme::plein(points, 5.5, Encre::Plateforme));
         }
-        let mut lignes = Vec::new();
-        if let Some(largeur) = self.sujet.profil.largeur
-            && self.montre(Element::Largeur)
-        {
-            let texte = format!("plateforme {} m", nombre(largeur.valeur, 1));
-            lignes.push(Ligne::forte(texte, Encre::Texte));
-        }
-        if let Some(devers) = self.sujet.profil.devers.and_then(nom_du_devers)
-            && self.montre(Element::Devers)
-        {
-            lignes.push(Ligne::forte(devers, Encre::Texte));
-        }
-        if lignes.is_empty() {
-            return;
-        }
-        let milieu = (gauche + droite) / 2.0;
-        let altitude = self.photo.tablier.or(self.photo.altitude(milieu));
         // Le nom du pont de la BD TOPO, posé au-dessus de son tablier
         if let (Some(tablier), Some(nom)) = (self.photo.tablier, self.nom_du_pont()) {
             let centre = self.cadre.point((
@@ -838,6 +840,23 @@ impl Atelier<'_> {
                 liaison: Encre::Discret,
             });
         }
+        let mut lignes = Vec::new();
+        if let Some(largeur) = self.sujet.profil.largeur
+            && self.montre(Element::Largeur)
+        {
+            let texte = format!("plateforme {} m", nombre(largeur.valeur, 1));
+            lignes.push(Ligne::forte(texte, Encre::Texte));
+        }
+        if let Some(devers) = self.sujet.profil.devers.and_then(nom_du_devers)
+            && self.montre(Element::Devers)
+        {
+            lignes.push(Ligne::forte(devers, Encre::Texte));
+        }
+        if lignes.is_empty() {
+            return;
+        }
+        let milieu = (gauche + droite) / 2.0;
+        let altitude = self.photo.tablier.or(self.photo.altitude(milieu));
         let ancre = self
             .cadre
             .point((milieu, altitude.unwrap_or(self.sujet.etendue.zero)));
@@ -1485,11 +1504,7 @@ impl Atelier<'_> {
         };
         for posee in etiquettes::placer(etiquettes, obstacles, largeur) {
             if let Some(&bout) = posee.liaison.last() {
-                formes.push(Forme::plein(
-                    posee.liaison.clone(),
-                    1.0,
-                    posee.etiquette.liaison,
-                ));
+                formes.push(Forme::plein(posee.liaison, 1.0, posee.etiquette.liaison));
                 formes.push(Forme::Disque {
                     centre: bout,
                     rayon: 2.5,

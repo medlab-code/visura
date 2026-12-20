@@ -132,7 +132,8 @@ pub struct ChuteManuelle {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct AuDelaDuBord {
     le_long: f64,
-    points: Vec<PointDeTalus>,
+    bord: f64,
+    altitudes: Vec<Option<f64>>,
     chute: Chute,
     /// Distance au bord où le terrain est remonté (m).
     pub arret: Option<f64>,
@@ -154,6 +155,8 @@ pub(super) fn lire(
     let bout = lus[lus.len() - 1].distance;
     Some(AuDelaDuBord {
         le_long,
+        bord,
+        altitudes: altitudes.to_vec(),
         chute: Chute {
             hauteur: z_bord - bas.altitude,
             depart: 0.0,
@@ -172,7 +175,6 @@ pub(super) fn lire(
             le_long,
             manuel: false,
         }),
-        points,
     })
 }
 
@@ -370,15 +372,12 @@ fn separer(points: &[PointDeTalus]) -> Option<[Pente; 2]> {
 
 /// Point du terrain interpolé à `distance` mètres du bord ; `None` hors du terrain lu.
 fn point_a(travers: &AuDelaDuBord, distance: f64) -> Option<PointDeTalus> {
-    let k = travers
-        .points
-        .windows(2)
-        .find(|c| c[0].distance - EPS <= distance && distance <= c[1].distance + EPS)?;
-    let part = (distance - k[0].distance) / (k[1].distance - k[0].distance);
-    Some(PointDeTalus {
-        distance,
-        altitude: k[0].altitude + part * (k[1].altitude - k[0].altitude),
-    })
+    if distance < -EPS {
+        return None;
+    }
+    let distance = distance.max(0.0);
+    let altitude = altitude_a(&travers.altitudes, travers.bord + distance)?;
+    Some(PointDeTalus { distance, altitude })
 }
 
 /// Chute entre les deux points placés par l'utilisateur ; `None` hors du terrain lu ou si l'arrivée n'est pas plus basse.

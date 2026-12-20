@@ -6,6 +6,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -28,6 +30,8 @@ const DELAI_NOUVEL_ESSAI: Duration = Duration::from_secs(5);
 const PAUSES: [Duration; 2] = [Duration::from_millis(200), Duration::from_millis(800)];
 /// Intervalle minimal entre deux mesures de l'espace libre.
 const INTERVALLE_ESPACE: Duration = Duration::from_secs(60);
+#[cfg(not(windows))]
+static COMPTEUR_TMP: AtomicU64 = AtomicU64::new(0);
 
 /// Tuile PNG 1×1 RGBA transparente (utilisée pour les tuiles vides ou hors zoom de surimpression).
 const PNG_TRANSPARENT: &[u8] = &[
@@ -443,7 +447,12 @@ impl Partage {
         }
         #[cfg(not(windows))]
         {
-            let temporaire = chemin.with_extension(format!("{}.tmp", self.couche.extension));
+            let seq = COMPTEUR_TMP.fetch_add(1, Ordering::Relaxed);
+            let temporaire = chemin.with_extension(format!(
+                "{}.{}.{seq}.tmp",
+                self.couche.extension,
+                std::process::id()
+            ));
             let ecrit = chemin
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)

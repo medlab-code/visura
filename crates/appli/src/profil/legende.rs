@@ -134,7 +134,7 @@ fn cote_en_clair(sujet: &Sujet, cote: Cote) -> String {
         };
     };
     let de = if chute.au_moins { "d'au moins" } else { "de" };
-    let place = if chute.depart > 0.0 {
+    let place = if chute.depart >= 0.05 {
         format!(
             " (de {} à {} m du bord)",
             nombre(chute.depart, 1),
@@ -358,16 +358,20 @@ fn lecture_avec_long(sujet: &Sujet, canopee: bool, avec_long: bool) -> Vec<Strin
         lignes.push(lecture_en_long(sujet, long));
     }
     if sujet.montre(Element::Eau) {
+        let eau_bd = !sujet.profil.eau.cours.is_empty() || !sujet.profil.eau.traverses.is_empty();
         let eau_du_nuage = sujet.nuage.is_some_and(|n| !n.eau.is_empty());
-        if !sujet.profil.eau.cours.is_empty()
-            || !sujet.profil.eau.traverses.is_empty()
-            || eau_du_nuage
-        {
-            let mut ligne = lecture_de_l_eau(sujet);
+        if eau_bd || eau_du_nuage {
+            let mut ligne = if eau_bd {
+                lecture_de_l_eau(sujet)
+            } else {
+                "Bleu :".to_owned()
+            };
             if eau_du_nuage {
-                ligne.push_str(
-                    " Surface de l'eau lue dans le nuage LiDAR (ligne bleue), au niveau du jour du relevé.",
-                );
+                ligne.push_str(if eau_bd {
+                    " Surface de l'eau lue dans le nuage LiDAR (ligne bleue), au niveau du jour du relevé."
+                } else {
+                    " surface de l'eau lue dans le nuage LiDAR (ligne bleue), au niveau du jour du relevé."
+                });
             }
             lignes.push(ligne);
         }
@@ -403,17 +407,23 @@ fn lecture_de_l_eau(sujet: &Sujet) -> String {
             .clone()
             .or_else(|| (!traversee.nature.is_empty()).then(|| traversee.nature.to_lowercase()))
             .unwrap_or_else(|| "plan d'eau".to_owned());
-        format!(
-            "{} de {} à {} m {} (bande bleue sur le terrain, au niveau de l'eau)",
-            nom,
-            nombre(traversee.de.min(traversee.a).abs(), 1),
-            nombre(traversee.de.max(traversee.a).abs(), 1),
-            if traversee.de + traversee.a < 0.0 {
-                "à gauche"
-            } else {
-                "à droite"
-            },
-        )
+        let (de, a) = (traversee.de.min(traversee.a), traversee.de.max(traversee.a));
+        let portee = if de < 0.0 && a > 0.0 {
+            format!(
+                "de {} m à gauche à {} m à droite",
+                nombre(de.abs(), 1),
+                nombre(a.abs(), 1)
+            )
+        } else {
+            let (d0, d1) = (de.abs(), a.abs());
+            format!(
+                "de {} à {} m {}",
+                nombre(d0.min(d1), 1),
+                nombre(d0.max(d1), 1),
+                cote((de + a) / 2.0)
+            )
+        };
+        format!("{nom} {portee} (bande bleue sur le terrain, au niveau de l'eau)")
     }));
     format!("Bleu : eau de la BD TOPO ({}).", parties.join(", "))
 }
@@ -442,17 +452,15 @@ fn lecture_en_long(sujet: &Sujet, long: &EnLong) -> String {
     } else {
         "Profil en long.".to_owned()
     };
-    let voisins: Vec<f64> = sujet
+    let reach = sujet
         .coupes
         .iter()
         .map(|c| c.le_long.abs())
-        .filter(|&d| d > 0.0)
-        .collect();
-    let reach = voisins.iter().copied().fold(0.0, f64::max);
+        .fold(0.0, f64::max);
     if reach > 0.0 {
         texte.push_str(&format!(
             " Bande grise : les {} travers du graphique du dessus (−{} à +{} m, la photo à 0).",
-            voisins.len() * 2 + 1,
+            sujet.coupes.len(),
             nombre(reach, 0),
             nombre(reach, 0)
         ));
@@ -510,11 +518,7 @@ fn lecture_en_long(sujet: &Sujet, long: &EnLong) -> String {
     if sujet.montre(Element::Carrefours) {
         marques.extend(["carrefours", "fins de route"]);
     }
-    if sujet.montre(Element::Ouvrages)
-        && ouvrages
-            .iter()
-            .any(|o| (-50.0..=50.0).contains(&o.de) || (-50.0..=50.0).contains(&o.a))
-    {
+    if sujet.montre(Element::Ouvrages) && ouvrages.iter().any(|o| o.de < 50.0 && o.a > -50.0) {
         marques.push("ponts");
     }
     if !marques.is_empty() {

@@ -239,7 +239,9 @@ nuage LiDAR HD (bouton « Analyse fine » avec avancement, herbe au sol, végét
 ni proposés sur un tablier, hauteur de chute cotée du tablier au fond franchi, caméra à sa hauteur de prise de vue et à
 l'échelle dans les graphiques. Fait (20/12/2026) : P7, export PNG double résolution et PDF A4 paysage vectoriel (2e page en
 option pour le profil en long, police Inter intégrée, lien cliquable et QR code vers la photo) ; profil en long à hauteur
-fixe `0,20` de la fenêtre.
+fixe `0,20` de la fenêtre ; réglage manuel du départ et de l'arrivée de la hauteur de chute sur le profil en travers
+(départ saisi sur le terrain au survol comme le talus, arrivée saisie sur sa droite verticale comme les bords et
+accotements, remis à zéro par « Bords automatiques »).
 
 ### 6. Relevé et fiches — en cours
 

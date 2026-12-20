@@ -3,6 +3,8 @@
 
 //! Polices Inter intégrées et mesure/césure de textes pour les exports PNG et PDF.
 
+use std::sync::OnceLock;
+
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use interface::theme::{INTER_GRAS, INTER_NORMAL};
 
@@ -16,12 +18,18 @@ pub struct Polices {
 }
 
 impl Polices {
-    pub fn charger() -> Result<Self, String> {
-        let normal =
-            FontRef::try_from_slice(INTER_NORMAL).map_err(|e| format!("police normale : {e}"))?;
-        let gras =
-            FontRef::try_from_slice(INTER_GRAS).map_err(|e| format!("police grasse : {e}"))?;
-        Ok(Self { normal, gras })
+    pub fn charger() -> Result<&'static Self, String> {
+        static CACHE: OnceLock<Result<Polices, String>> = OnceLock::new();
+        CACHE
+            .get_or_init(|| {
+                let normal = FontRef::try_from_slice(INTER_NORMAL)
+                    .map_err(|e| format!("police normale : {e}"))?;
+                let gras = FontRef::try_from_slice(INTER_GRAS)
+                    .map_err(|e| format!("police grasse : {e}"))?;
+                Ok(Self { normal, gras })
+            })
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     pub fn font(&self, gras: bool) -> &FontRef<'static> {
@@ -96,9 +104,6 @@ pub fn couper_en_lignes<C: Clone + PartialEq>(
                 lignes.push(Vec::new());
                 x = 0.0;
             }
-            if est_blanc && x == 0.0 {
-                continue;
-            }
             let ligne = lignes.last_mut().expect("au moins une ligne");
             if let Some(precedent) = ligne.last_mut()
                 && precedent.gras == morceau.gras
@@ -119,13 +124,19 @@ pub fn couper_en_lignes<C: Clone + PartialEq>(
     lignes
 }
 
-/// Découpe une chaîne en alternant segments non-espaces et segments d'espaces.
+/// Découpe une chaîne en alternant segments non-espaces et segments d'espaces (l'espace devant `:`, `;`, `%`, `?`,
+/// `!` ou `»` reste collé au mot précédent pour respecter la typographie française).
 fn decouper_mots_et_espaces(texte: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut debut = 0;
     let mut en_espace: Option<bool> = None;
     for (idx, c) in texte.char_indices() {
-        let espace = c == ' ';
+        let insecable = c == ' '
+            && matches!(
+                texte[idx..].trim_start_matches(' ').chars().next(),
+                Some(':' | ';' | '%' | '?' | '!' | '»')
+            );
+        let espace = c == ' ' && !insecable;
         match en_espace {
             Some(prev) if prev != espace => {
                 parts.push(&texte[debut..idx]);

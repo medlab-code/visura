@@ -822,7 +822,7 @@ impl Carte {
                 None
             }
         });
-        if reponse.response.dragged() {
+        if reponse.response.dragged() || self.memoire.zoom() != zoom {
             self.suivi = None;
         }
         afficher_attribution(
@@ -888,7 +888,11 @@ fn etape_suivi(
     {
         return (suivi.cible, (0.0, 0.0), true);
     }
-    let dt = dt.clamp(0.0, DT_MAX_SUIVI_S);
+    let dt = if dt.is_finite() {
+        dt.clamp(0.0, DT_MAX_SUIVI_S)
+    } else {
+        0.0
+    };
     let omega = 2.0 / constante_suivi(zoom);
     let facteur = (-omega * dt).exp();
     let pas = |p: f64, cible: f64, v: f64| -> (f64, f64) {

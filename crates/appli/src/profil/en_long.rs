@@ -4,8 +4,8 @@
 //! Graphique du profil en long, sous celui du travers : terrain, pente ou pentes, bande des travers, fins de route et
 //! carrefours.
 //!
-//! Porté de `web-measures` (`src/profil-long.js::drawLong`), sans les ouvrages (ponts, creux comblés et tunnels :
-//! lot P5). Exagération verticale fixe (hauteurs ×2) : c'est la hauteur du graphique qui s'adapte, jamais l'échelle.
+//! Porté de `web-measures` (`src/profil-long.js::drawLong`). Exagération verticale fixe (hauteurs ×2) : c'est la
+//! hauteur du graphique qui s'adapte, jamais l'échelle.
 
 use coeur::profil::{EnLong, Fond, GenreOuvrage, GenreRepere, Origine};
 use interface::theme::nombre;
@@ -54,6 +54,9 @@ pub struct Graphique {
 /// ou sans profil en long. Les points ont pour origine le coin haut gauche du graphique.
 pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) -> Option<Graphique> {
     let long = sujet.profil.en_long.as_ref()?;
+    if long.points.is_empty() {
+        return None;
+    }
     let pw = largeur - MARGE_GAUCHE - MARGE_DROITE;
     if pw < 100.0 {
         return None;
@@ -76,14 +79,14 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
         .map(|&(_, z)| z);
     // La caméra flotte à sa hauteur au-dessus du sol, dans le cadre aussi
     let haut_camera = sol.map(|sol| sol + sujet.hauteur_camera);
-    let altitudes: Vec<f64> = long
+    let (plus_bas, plus_haut) = long
         .points
         .iter()
         .map(|&(_, z)| z)
         .chain(haut_camera)
-        .collect();
-    let plus_bas = altitudes.iter().cloned().fold(f64::INFINITY, f64::min);
-    let plus_haut = altitudes.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), z| {
+            (min.min(z), max.max(z))
+        });
     // Repères nommés au-dessus du cadre : fins de route, carrefours et cours d'eau franchis, étagés sans chevauchement
     let noms = noms_des_reperes(long, sujet, &x, bande, largeur, mesurer);
     let rangs = noms
@@ -149,21 +152,29 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
         .find(|&pas| span / pas <= 5.0)
         .unwrap_or(20.0);
     let base = sol.unwrap_or(milieu);
-    let mut r = ((milieu - span / 2.0 - base) / pas).ceil() * pas;
-    while base + r <= milieu + span / 2.0 {
+    let k_min = ((milieu - span / 2.0 - base) / pas).ceil() as i32;
+    let k_max = ((milieu + span / 2.0 - base) / pas).floor() as i32;
+    for k in k_min..=k_max {
+        let r = f64::from(k) * pas;
         let y = ey(base + r);
         let points = vec![(MARGE_GAUCHE, y), (MARGE_GAUCHE + pw, y)];
         formes.push(trait_forme(
             points,
             1.0,
-            if r == 0.0 {
+            if k == 0 {
                 Encre::Discret
             } else {
                 Encre::Grille
             },
-            (r == 0.0).then_some((4.0, 3.0)),
+            (k == 0).then_some((4.0, 3.0)),
         ));
-        let signe = if r > 0.0 { "+" } else { "" };
+        let signe = if k > 0 {
+            "+"
+        } else if k < 0 {
+            "−"
+        } else {
+            ""
+        };
         textes.push(Texte {
             ligne: legere(format!(
                 "{signe}{}",
@@ -173,7 +184,6 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
             align: Align::Fin,
             sur_fond: false,
         });
-        r += pas;
     }
     // Les travers du graphique du dessus : graduations sur l'axe (la photo plus marquée), mot dessous
     for &d in &coupes {
@@ -240,7 +250,7 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
                 encre: Encre::Terre,
             });
         }
-        de = b_trou;
+        de = de.max(b_trou);
     }
     let ligne: Vec<Point> = long.points.iter().map(|&(d, z)| (x(d), ey(z))).collect();
     formes.push(trait_forme(ligne, 2.5, Encre::Sol, None));
@@ -280,7 +290,7 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
                 bas: haut + ph,
                 encre,
             });
-            formes.push(trait_forme(rel.clone(), 1.0, Encre::Discret, None));
+            formes.push(trait_forme(rel, 1.0, Encre::Discret, None));
             let mot = match o.fond {
                 Some(Fond::Eau) => "surface de l'eau (LiDAR)",
                 _ => "terrain naturel (LiDAR)",
@@ -547,7 +557,7 @@ fn noms_des_reperes(
     let mut noms: Vec<Nom> = Vec::new();
     if sujet.montre(Element::Carrefours) {
         for repere in &long.reperes {
-            if !(-50.0..=50.0).contains(&repere.distance) {
+            if !(-PORTEE_DESSIN..=PORTEE_DESSIN).contains(&repere.distance) {
                 continue;
             }
             // « fin de la D16 » (la route s'arrête : le profil aussi), puis « carrefour avec … »
@@ -587,7 +597,7 @@ fn noms_des_reperes(
     }
     if sujet.montre(Element::Eau) {
         for franchi in &sujet.profil.eau.franchissements {
-            if !(-50.0..=50.0).contains(&franchi.le_long) {
+            if !(-PORTEE_DESSIN..=PORTEE_DESSIN).contains(&franchi.le_long) {
                 continue;
             }
             noms.push(Nom {
@@ -604,7 +614,7 @@ fn noms_des_reperes(
     // Ouvrages : « pont », « creux comblé » ou « tunnel » au milieu de chacun, étagé comme les autres noms
     if sujet.montre(Element::Ouvrages) {
         for o in &long.ouvrages {
-            let (a_vue, b_vue) = (o.de.max(-50.0), o.a.min(50.0));
+            let (a_vue, b_vue) = (o.de.max(-PORTEE_DESSIN), o.a.min(PORTEE_DESSIN));
             if b_vue <= a_vue {
                 continue;
             }

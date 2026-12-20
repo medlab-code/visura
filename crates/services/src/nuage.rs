@@ -182,8 +182,18 @@ pub fn ouvrir(client: &ClientWeb, url: &str, suivi: Suivi) -> Result<Dalle, Stri
     if debut_donnees > entete.len() {
         entete = plage(client, url, 0, debut_donnees, suivi)?.0;
     }
+    if entete.len() < TAILLE_EN_TETE as usize || debut_donnees < 375 || debut_donnees > entete.len()
+    {
+        return Err("nuage LiDAR : en-tête COPC incomplet".to_owned());
+    }
     if &entete[377..381] != b"copc" {
         return Err("nuage LiDAR : dalle illisible (pas au format COPC)".to_owned());
+    }
+    let format = entete[104] & 0x3f;
+    let longueur_point = u16_le(&entete, 105);
+    let min_longueur = if format >= 6 { 17 } else { 16 };
+    if usize::from(longueur_point) < min_longueur {
+        return Err("nuage LiDAR : format de point COPC invalide".to_owned());
     }
     let mut vlr_laszip = Vec::new();
     let mut position = 375;
@@ -193,15 +203,20 @@ pub fn ouvrir(client: &ClientWeb, url: &str, suivi: Suivi) -> Result<Dalle, Stri
             .to_owned();
         let numero = u16_le(&entete, position + 18);
         let longueur = u16_le(&entete, position + 20) as usize;
+        let fin_vlr = position
+            .checked_add(EN_TETE_VLR)
+            .and_then(|d| d.checked_add(longueur))
+            .filter(|&fin| fin <= debut_donnees)
+            .ok_or_else(|| "nuage LiDAR : VLR COPC tronqué".to_owned())?;
         if identifiant == "laszip encoded" && numero == 22204 {
-            vlr_laszip = entete[position + EN_TETE_VLR..position + EN_TETE_VLR + longueur].to_vec();
+            vlr_laszip = entete[position + EN_TETE_VLR..fin_vlr].to_vec();
         }
-        position += EN_TETE_VLR + longueur;
+        position = fin_vlr;
     }
     Ok(Dalle {
         url: url.to_owned(),
-        format: entete[104] & 0x3f,
-        longueur_point: u16_le(&entete, 105),
+        format,
+        longueur_point,
         echelle: [
             f64_le(&entete, 131),
             f64_le(&entete, 139),
@@ -262,15 +277,11 @@ fn page(
     noeuds: &mut Vec<Noeud>,
 ) -> Result<(), String> {
     let (entrees, _) = plage(client, &dalle.url, at, taille as usize, recherche.suivi)?;
-    for position in (0..entrees.len()).step_by(TAILLE_ENTREE) {
-        let (profondeur, x, y) = (
-            i32_le(&entrees, position),
-            i32_le(&entrees, position + 4),
-            i32_le(&entrees, position + 8),
-        );
-        let at = u64_le(&entrees, position + 16);
-        let taille = i32_le(&entrees, position + 24) as i64;
-        let points = i32_le(&entrees, position + 28);
+    for entree in entrees.chunks_exact(TAILLE_ENTREE) {
+        let (profondeur, x, y) = (i32_le(entree, 0), i32_le(entree, 4), i32_le(entree, 8));
+        let at = u64_le(entree, 16);
+        let taille = i32_le(entree, 24) as i64;
+        let points = i32_le(entree, 28);
         let cote = 2.0 * dalle.demi / 2f64.powi(profondeur);
         let x0 = dalle.centre[0] - dalle.demi + f64::from(x) * cote;
         let y0 = dalle.centre[1] - dalle.demi + f64::from(y) * cote;
@@ -324,7 +335,7 @@ pub fn lire_points(
     };
     let mut decomprime = vec![0u8; noeud.points as usize * dalle.longueur_point as usize];
     let source = CurseurSansFin {
-        morceau: [vec![0u8; 16], morceau].concat(),
+        morceau,
         position: 0,
     };
     let mut decompresseur = laz::laszip::LasZipDecompressor::new(source, vlr)
@@ -357,6 +368,9 @@ pub fn lire_points(
     Ok(points)
 }
 
+/// Préfixe nul virtuel attendu par `laszip` au début d'un chunk sans table.
+const ENTETE_NUL: usize = 16;
+
 /// Lecteur d'un tampon en mémoire qui refuse les sauts depuis la fin : le décompresseur `laz` y voit
 /// un fichier sans table des chunks, sans jamais déplacer le curseur d'un vrai saut.
 struct CurseurSansFin {
@@ -366,10 +380,24 @@ struct CurseurSansFin {
 
 impl Read for CurseurSansFin {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        let disponible = (self.morceau.len() - self.position).min(out.len());
-        out[..disponible].copy_from_slice(&self.morceau[self.position..self.position + disponible]);
-        self.position += disponible;
-        Ok(disponible)
+        let mut ecrits = 0;
+        if self.position < ENTETE_NUL && !out.is_empty() {
+            let zeros = (ENTETE_NUL - self.position).min(out.len());
+            out[..zeros].fill(0);
+            self.position += zeros;
+            ecrits += zeros;
+        }
+        if ecrits < out.len() && self.position >= ENTETE_NUL {
+            let dans_morceau = self.position - ENTETE_NUL;
+            if dans_morceau < self.morceau.len() {
+                let reste = (self.morceau.len() - dans_morceau).min(out.len() - ecrits);
+                out[ecrits..ecrits + reste]
+                    .copy_from_slice(&self.morceau[dans_morceau..dans_morceau + reste]);
+                self.position += reste;
+                ecrits += reste;
+            }
+        }
+        Ok(ecrits)
     }
 }
 
@@ -398,6 +426,7 @@ fn plage(
         let cle = cle_de_cache(url, debut, taille);
         if let Some(octets) =
             cache::lire_fichier_si_frais(&racine.join("nuage").join(&cle), AGE_ILLIMITE)
+                .filter(|octets| octets.len() == taille)
         {
             return Ok((octets, false));
         }
@@ -456,6 +485,12 @@ fn telecharger(
             .bytes()
             .map(|octets| octets.to_vec())
             .map_err(|erreur| format!("nuage LiDAR : lecture impossible : {erreur}"))?;
+        if octets.len() != taille {
+            return Err(format!(
+                "nuage LiDAR : plage tronquée ({} octets sur {taille})",
+                octets.len()
+            ));
+        }
         return Ok((octets, requetes));
     }
     unreachable!("la boucle retourne à la dernière tentative")
@@ -579,8 +614,8 @@ mod tests {
             morceau: vec![1, 2, 3, 4],
             position: 0,
         };
-        assert_eq!(curseur.seek(SeekFrom::Start(2)).expect("saut"), 2);
-        assert_eq!(curseur.seek(SeekFrom::Current(1)).expect("saut"), 3);
+        assert_eq!(curseur.seek(SeekFrom::Start(18)).expect("saut"), 18);
+        assert_eq!(curseur.seek(SeekFrom::Current(1)).expect("saut"), 19);
         assert!(curseur.seek(SeekFrom::End(0)).is_err());
         let mut octets = [0u8; 1];
         curseur.read_exact(&mut octets).expect("lecture au bout");
@@ -589,6 +624,18 @@ mod tests {
             [4],
             "la position a suivi les sauts, la fin est refusée"
         );
+    }
+
+    #[test]
+    fn le_curseur_sans_fin_sert_seize_octets_nuls_sans_copie() {
+        let mut curseur = CurseurSansFin {
+            morceau: vec![10, 20, 30],
+            position: 0,
+        };
+        let mut tampon = [0xFFu8; 19];
+        curseur.read_exact(&mut tampon).expect("lecture complète");
+        assert_eq!(&tampon[..16], &[0u8; 16]);
+        assert_eq!(&tampon[16..], &[10, 20, 30]);
     }
 
     /// Une carte pour vérifier que `HashMap` reste suffisant aux pages de hiérarchie.

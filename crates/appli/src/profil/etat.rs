@@ -193,6 +193,10 @@ impl ProfilEnTravers {
         self.echec = None;
         self.affichee = None;
         self.releves.clear();
+        self.analyse = None;
+        self.avancement = Arc::default();
+        self.echec_analyse = None;
+        self.analyses.clear();
     }
 
     /// À chaque image : relève la lecture arrivée, lance celle de la photo affichée quand il est temps, et tient le profil

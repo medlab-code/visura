@@ -178,6 +178,9 @@ impl Boite {
         (ajout_en_cours, fichier_en_cours): (bool, bool),
     ) -> ReponseBoite {
         self.barre(ui, mesures.nombre_total(), favoris.nombre());
+        if self.repliee || self.onglet != Onglet::Favoris {
+            self.renommage = None;
+        }
         if self.repliee {
             return ReponseBoite::default();
         }
@@ -557,24 +560,21 @@ fn onglet_favoris(
                         Some(titre) => titre.clone(),
                         None => favori.nom.clone(),
                     };
-                    let infobulle = if actuelle {
-                        "Photo affichée".to_owned()
-                    } else {
-                        match favori.cap {
-                            Some(cap) => format!(
-                                "Aller à la photo {} · Cap : {}°",
-                                favori.id,
-                                nombre(cap, 1)
-                            ),
-                            None => format!("Aller à la photo {}", favori.id),
-                        }
-                    };
-                    let bouton = ui.add(Button::selectable(actuelle, texte).wrap());
-                    let bouton = if actuelle {
-                        bouton.on_hover_text("Photo affichée")
-                    } else {
-                        bouton.on_hover_text(infobulle)
-                    };
+                    let bouton = ui
+                        .add(Button::selectable(actuelle, texte).wrap())
+                        .on_hover_ui(|ui| {
+                            if actuelle {
+                                ui.label("Photo affichée");
+                            } else if let Some(cap) = favori.cap {
+                                ui.label(format!(
+                                    "Aller à la photo {} · Cap : {}°",
+                                    favori.id,
+                                    nombre(cap, 1)
+                                ));
+                            } else {
+                                ui.label(format!("Aller à la photo {}", favori.id));
+                            }
+                        });
                     if bouton.clicked() {
                         a_ouvrir = Some(ChoixPhoto {
                             id: favori.id.clone(),
@@ -596,6 +596,7 @@ fn onglet_favoris(
             .iter()
             .position(|favori| favori.id == glisse.0)
         && let Some(position) = ui.input(|entree| entree.pointer.interact_pos())
+        && ui.max_rect().x_range().contains(position.x)
     {
         let index = indice_d_insertion(&lignes, position.y);
         // Juste avant ou juste après la ligne glissée : rien ne changerait, pas de repère.
@@ -605,7 +606,7 @@ fn onglet_favoris(
             ui.painter()
                 .hline(ui.max_rect().x_range(), y, ui.visuals().selection.stroke);
         }
-        if ui.input(|entree| entree.pointer.any_released()) {
+        if ui.input(|entree| entree.pointer.primary_released()) {
             a_deplacer = Some((glisse.0.clone(), index));
         }
     }

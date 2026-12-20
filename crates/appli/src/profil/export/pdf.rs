@@ -100,50 +100,29 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
 
         let mut h_mm = 125.0_f32;
         let mut taille_leg = 8.5_f32;
-        let (mut boite_scene, mut mise_en_page) = ajuster_page1(
-            &donnees.taille_scene,
-            largeur_utile,
-            h_mm * PT_PAR_MM,
-            &specs_travers,
-            largeur_col,
-            taille_leg,
-            &polices,
-        );
+        let mut boite_scene = placer_boite(donnees.taille_scene, largeur_utile, h_mm * PT_PAR_MM);
+        let mut mise_en_page =
+            mettre_en_page_legende(&specs_travers, largeur_col, taille_leg, 2, polices);
         while sous_entete + boite_scene.h + 2.5 * PT_PAR_MM + mise_en_page.hauteur
             > y_pied - 1.0 * PT_PAR_MM - reserve_qr_p1
             && h_mm > 70.0
         {
             h_mm -= 5.0;
-            (boite_scene, mise_en_page) = ajuster_page1(
-                &donnees.taille_scene,
-                largeur_utile,
-                h_mm * PT_PAR_MM,
-                &specs_travers,
-                largeur_col,
-                taille_leg,
-                &polices,
-            );
+            boite_scene = placer_boite(donnees.taille_scene, largeur_utile, h_mm * PT_PAR_MM);
         }
         while sous_entete + boite_scene.h + 2.5 * PT_PAR_MM + mise_en_page.hauteur
             > y_pied - 1.0 * PT_PAR_MM - reserve_qr_p1
             && taille_leg > 6.0
         {
             taille_leg -= 0.5;
-            (boite_scene, mise_en_page) = ajuster_page1(
-                &donnees.taille_scene,
-                largeur_utile,
-                h_mm * PT_PAR_MM,
-                &specs_travers,
-                largeur_col,
-                taille_leg,
-                &polices,
-            );
+            mise_en_page =
+                mettre_en_page_legende(&specs_travers, largeur_col, taille_leg, 2, polices);
         }
 
         dessiner_scene(
             &mut surface,
             &palette,
-            &polices,
+            polices,
             &k_normal,
             &k_gras,
             &donnees.scene_travers,
@@ -215,39 +194,29 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
 
             let mut h_long_mm = 150.0_f32;
             let mut taille_long = 10.0_f32;
-            let (mut boite_long, mut layout_long) = ajuster_page2(
+            let mut boite_long = placer_boite(
                 (donnees.largeur_long, long.hauteur),
                 largeur_utile,
                 h_long_mm * PT_PAR_MM,
-                &specs_long,
-                taille_long,
-                &polices,
             );
+            let mut layout_long =
+                mettre_en_page_legende(&specs_long, largeur_utile, taille_long, 1, polices);
             let ecart_long = 3.0 * PT_PAR_MM;
             while boite_long.h + ecart_long + layout_long.hauteur > fin - depart && h_long_mm > 60.0
             {
                 h_long_mm -= 5.0;
-                (boite_long, layout_long) = ajuster_page2(
+                boite_long = placer_boite(
                     (donnees.largeur_long, long.hauteur),
                     largeur_utile,
                     h_long_mm * PT_PAR_MM,
-                    &specs_long,
-                    taille_long,
-                    &polices,
                 );
             }
             while boite_long.h + ecart_long + layout_long.hauteur > fin - depart
                 && taille_long > 6.0
             {
                 taille_long -= 0.5;
-                (boite_long, layout_long) = ajuster_page2(
-                    (donnees.largeur_long, long.hauteur),
-                    largeur_utile,
-                    h_long_mm * PT_PAR_MM,
-                    &specs_long,
-                    taille_long,
-                    &polices,
-                );
+                layout_long =
+                    mettre_en_page_legende(&specs_long, largeur_utile, taille_long, 1, polices);
             }
 
             let contenu_h = boite_long.h + ecart_long + layout_long.hauteur;
@@ -260,6 +229,7 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
                 &k_normal,
                 &k_gras,
                 long,
+                donnees.largeur_long,
                 boite_long.x,
                 y0,
                 boite_long.echelle,
@@ -328,33 +298,6 @@ fn placer_boite(taille_src: (f32, f32), largeur_max: f32, hauteur_max: f32) -> B
     }
 }
 
-fn ajuster_page1(
-    taille_scene: &(f32, f32),
-    largeur_utile: f32,
-    hauteur_max: f32,
-    specs: &[SpecLigne],
-    largeur_col: f32,
-    taille: f32,
-    polices: &Polices,
-) -> (BoitePlacee, MiseEnPageLegende) {
-    let boite = placer_boite(*taille_scene, largeur_utile, hauteur_max);
-    let layout = mettre_en_page_legende(specs, largeur_col, taille, 2, polices);
-    (boite, layout)
-}
-
-fn ajuster_page2(
-    taille_long: (f32, f32),
-    largeur_utile: f32,
-    hauteur_max: f32,
-    specs: &[SpecLigne],
-    taille: f32,
-    polices: &Polices,
-) -> (BoitePlacee, MiseEnPageLegende) {
-    let boite = placer_boite(taille_long, largeur_utile, hauteur_max);
-    let layout = mettre_en_page_legende(specs, largeur_utile, taille, 1, polices);
-    (boite, layout)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn dessiner_entete(
     surface: &mut Surface,
@@ -382,7 +325,7 @@ fn dessiner_entete(
         base += 20.0;
         let place_date = 45.0 * PT_PAR_MM;
         let mut taille = 14.0_f32;
-        while taille >= 9.0 && polices.largeur(lieu, taille, false) > largeur_utile - place_date {
+        while taille > 9.0 && polices.largeur(lieu, taille, false) > largeur_utile - place_date {
             taille -= 0.5;
         }
         surface.set_fill(remplissage(TEXTE_SOMBRE));
@@ -461,6 +404,21 @@ fn dessiner_pied(
     }
 }
 
+fn rectangle_lien(
+    polices: &Polices,
+    lien: &str,
+    y_pied: f32,
+    largeur_utile: f32,
+) -> (f32, f32, f32, f32) {
+    let top = y_pied - MARGE_QR - COTE_QR;
+    let x_qr = MARGE_X + largeur_utile - COTE_QR;
+    let w_lien = polices.largeur(lien, 11.5, false);
+    let lh = 11.5 * 1.21;
+    let y_lien = top + (COTE_QR - lh) * 0.5;
+    let x_lien = x_qr - 4.0 * PT_PAR_MM - w_lien;
+    (x_lien, y_lien, w_lien, lh)
+}
+
 fn dessiner_qr_et_lien(
     surface: &mut Surface,
     k_normal: &KFont,
@@ -493,13 +451,11 @@ fn dessiner_qr_et_lien(
         }
     }
 
-    let w_lien = polices.largeur(lien, 11.5, false);
-    let lh = 11.5 * 1.21;
-    let y_lien = top + (COTE_QR - lh) * 0.5;
+    let (x_lien, y_lien, _, _) = rectangle_lien(polices, lien, y_pied, largeur_utile);
     surface.set_fill(remplissage(BLEU_LIEN));
     surface.set_stroke(None);
     surface.draw_text(
-        KPoint::from_xy(x_qr - 4.0 * PT_PAR_MM - w_lien, y_lien + 0.969 * 11.5),
+        KPoint::from_xy(x_lien, y_lien + 0.969 * 11.5),
         k_normal.clone(),
         11.5,
         lien,
@@ -515,12 +471,7 @@ fn ajouter_annotation_lien(
     y_pied: f32,
     largeur_utile: f32,
 ) {
-    let top = y_pied - MARGE_QR - COTE_QR;
-    let x_qr = MARGE_X + largeur_utile - COTE_QR;
-    let w_lien = polices.largeur(lien, 11.5, false);
-    let lh = 11.5 * 1.21;
-    let y_lien = top + (COTE_QR - lh) * 0.5;
-    let x_lien = x_qr - 4.0 * PT_PAR_MM - w_lien;
+    let (x_lien, y_lien, w_lien, lh) = rectangle_lien(polices, lien, y_pied, largeur_utile);
     if let Some(rect) = Rect::from_xywh(x_lien, y_lien, w_lien.max(1.0), lh) {
         let annot = LinkAnnotation::new(
             rect,
@@ -601,6 +552,7 @@ fn preparer_specs_long(lecture_long: Option<&str>, palette: &Palette) -> Vec<Spe
 struct BlocPlace {
     puce: bool,
     avant_espace: f32,
+    apres_espace: f32,
     lignes: Vec<Vec<MorceauPlace<Color32>>>,
     hauteur: f32,
 }
@@ -634,19 +586,25 @@ fn mettre_en_page_legende(
             let lignes = couper_en_lignes(&spec.morceaux, (largeur - debut).max(10.0), |t, g| {
                 polices.largeur(t, taille, g)
             });
-            let hauteur = lignes.len() as f32 * interligne
-                + if spec.puce { 0.8 * PT_PAR_MM } else { ecart }
-                + spec.avant_espace;
+            let apres_espace = if spec.puce {
+                0.8 * PT_PAR_MM
+            } else if !lignes.is_empty() {
+                ecart
+            } else {
+                0.0
+            };
+            let hauteur = lignes.len() as f32 * interligne + apres_espace + spec.avant_espace;
             BlocPlace {
                 puce: spec.puce,
                 avant_espace: spec.avant_espace,
+                apres_espace,
                 lignes,
                 hauteur,
             }
         })
         .collect();
 
-    if nb_colonnes <= 1 {
+    if nb_colonnes <= 1 || blocs.len() <= 1 {
         let hauteur = blocs.iter().map(|b| b.hauteur).sum();
         return MiseEnPageLegende {
             colonnes: vec![blocs],
@@ -669,7 +627,13 @@ fn mettre_en_page_legende(
         }
         tete += bloc.hauteur;
     }
-    let droite = blocs.split_off(coupure);
+    let mut droite = blocs.split_off(coupure);
+    if let Some(premier) = droite.first_mut()
+        && premier.avant_espace > 0.0
+    {
+        premier.hauteur -= premier.avant_espace;
+        premier.avant_espace = 0.0;
+    }
     let h1: f32 = blocs.iter().map(|b| b.hauteur).sum();
     let h2: f32 = droite.iter().map(|b| b.hauteur).sum();
     MiseEnPageLegende {
@@ -731,13 +695,7 @@ fn dessiner_legende(
                 }
                 top += lh;
             }
-            top += if bloc.puce {
-                0.8 * PT_PAR_MM
-            } else if !bloc.lignes.is_empty() {
-                0.8 * PT_PAR_MM
-            } else {
-                0.0
-            };
+            top += bloc.apres_espace;
         }
     }
 }
@@ -779,13 +737,24 @@ fn dessiner_graphique_long(
     k_normal: &KFont,
     k_gras: &KFont,
     long: &Graphique,
+    largeur_long: f32,
     x: f32,
     y: f32,
     echelle: f32,
 ) {
     surface.push_transform(&Transform::from_row(echelle, 0.0, 0.0, echelle, x, y));
-    for forme in &long.formes {
-        dessiner_forme_pdf(surface, palette, forme);
+    let boite = Boite {
+        gauche: crate::profil::en_long::MARGE_GAUCHE,
+        haut: 0.0,
+        droite: largeur_long - crate::profil::en_long::MARGE_DROITE,
+        bas: long.hauteur,
+    };
+    if let Some(clip) = chemin_boite(&boite) {
+        surface.push_clip_path(&clip, &FillRule::NonZero);
+        for forme in &long.formes {
+            dessiner_forme_pdf(surface, palette, forme);
+        }
+        surface.pop();
     }
     for texte in &long.textes {
         dessiner_texte_scene_pdf(surface, palette, polices, k_normal, k_gras, texte);

@@ -288,7 +288,7 @@ pub struct AjoutFavori {
 
 impl AjoutFavori {
     /// Lance la recherche du lieu de la photo, comme `Lieu.describe` à l'ajout de favoris.js. `cap_vision` :
-    /// cap regardé (radians), gardé seulement si la fiche connaît l'azimut de la photo.
+    /// cap regardé (degrés, 0 à 360), gardé seulement si la fiche connaît l'azimut de la photo.
     pub fn lancer(
         contexte: &Context,
         client: Arc<ClientWeb>,

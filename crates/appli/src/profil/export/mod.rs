@@ -89,9 +89,14 @@ impl ExportProfil {
             self.message = Some(("Graphique indisponible pour l'export".to_owned(), true));
             return;
         };
+        let lecture = if scene_travers.formes_du_long.is_empty() {
+            legende::lecture_travers(sujet, scene_travers.canopee)
+        } else {
+            legende::lecture(sujet, scene_travers.canopee)
+        };
         let donnees = DonneesPng {
             titre,
-            lecture: legende::lecture(sujet, scene_travers.canopee),
+            lecture,
             resultats: legende::resultats(sujet),
             scene: scene_travers,
             hauteur_scene: hauteur,

@@ -122,8 +122,8 @@ pub struct RenduDessus {
     sans_teinte: wgpu::BindGroup,
     /// Panorama de chaque voisine (précédente, suivante) : présent tant qu'elle sert.
     panoramas: [Option<Panorama>; 2],
-    /// Texture du champ de déformation de chaque voisine (`Rg8Snorm`).
-    deformations: [Option<wgpu::Texture>; 2],
+    /// Texture et dernier contenu du champ de déformation de chaque voisine (`Rg8Snorm`).
+    deformations: [Option<DeformationGpu>; 2],
     /// Un uniforme par photo dessinée : la photo affichée, puis ses voisines.
     dessins: [DessinGpu; DESSINS_MAX],
     sommets: wgpu::Buffer,
@@ -131,6 +131,12 @@ pub struct RenduDessus {
     nombre_indices_maillage: u32,
     indices_sol_plat: wgpu::Buffer,
     cible: Option<Cible>,
+}
+
+/// Texture et contenu mémorisé d'un champ de déformation envoyé au GPU.
+struct DeformationGpu {
+    texture: wgpu::Texture,
+    donnees: Vec<[i8; 2]>,
 }
 
 /// Indices des triangles du maillage de `cote` × `cote` sommets : deux triangles par case.
@@ -301,6 +307,9 @@ fn uniforme_de(
     let (sin_cap, cos_cap) = photo.pose.cap.to_radians().sin_cos();
     let camera = photos.camera_dans_les_sommets(photo);
     let (coefficient, ordonnee) = photo.coefficients_de_l_erreur();
+    // Parité avec `dessus.wgsl` (`DEMI_EMPRISE_DEFORMATION` et `DEPLACEMENT_MAX`).
+    const _: () = assert!(coeur::dessus::raccords::deformation::DEMI_EMPRISE == 15.0);
+    const _: () = assert!(coeur::dessus::raccords::deformation::DEPLACEMENT_MAX == 0.15);
     let (genre, contour) = match (masque, photo.contour) {
         (false, _) => (GENRE_AUCUN, [0.0; COLONNES]),
         (true, Contour::Ellipse) => (GENRE_ELLIPSE, [0.0; COLONNES]),
@@ -569,13 +578,33 @@ impl RenduDessus {
             let vue_deformation = match entrees.deformations.get(k).copied().flatten() {
                 Some(champ) => {
                     let cote_tex = champ.cote as u32;
-                    let texture = self.deformations[slot]
-                        .take()
-                        .filter(|t| t.width() == cote_tex && t.height() == cote_tex)
-                        .unwrap_or_else(|| creer_texture_deformation(device, cote_tex));
-                    ecrire_texture_deformation(queue, &texture, cote_tex, &champ.vers_snorm8());
-                    let vue = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                    self.deformations[slot] = Some(texture);
+                    let donnees = champ.vers_snorm8();
+                    let gpu = match self.deformations[slot].take() {
+                        Some(mut existant)
+                            if existant.texture.width() == cote_tex
+                                && existant.texture.height() == cote_tex =>
+                        {
+                            if existant.donnees != donnees {
+                                ecrire_texture_deformation(
+                                    queue,
+                                    &existant.texture,
+                                    cote_tex,
+                                    &donnees,
+                                );
+                                existant.donnees = donnees;
+                            }
+                            existant
+                        }
+                        _ => {
+                            let texture = creer_texture_deformation(device, cote_tex);
+                            ecrire_texture_deformation(queue, &texture, cote_tex, &donnees);
+                            DeformationGpu { texture, donnees }
+                        }
+                    };
+                    let vue = gpu
+                        .texture
+                        .create_view(&wgpu::TextureViewDescriptor::default());
+                    self.deformations[slot] = Some(gpu);
                     Some(vue)
                 }
                 None => None,

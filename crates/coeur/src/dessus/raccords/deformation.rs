@@ -50,7 +50,7 @@ impl ChampDeformation {
     /// Déplacement interpolé en bilinéaire au `point` (m depuis la photo affichée), comme l'échantillonneur GPU
     /// (bords des centres prolongés à l'intérieur de `[-demi_emprise, +demi_emprise]²`, nul au-delà).
     pub fn au_point(&self, point: PointLocal) -> [f64; 2] {
-        if point.est.abs() > self.demi_emprise || point.nord.abs() > self.demi_emprise {
+        if !(point.est.abs() <= self.demi_emprise && point.nord.abs() <= self.demi_emprise) {
             return [0.0, 0.0];
         }
         let pas = 2.0 * self.demi_emprise / self.cote as f64;
@@ -99,6 +99,8 @@ pub fn calculer(ecarts: &[EcartRestant], voisine: usize) -> ChampDeformation {
         .iter()
         .filter(|e| {
             e.paire == (0, voisine)
+                && e.point.est.is_finite()
+                && e.point.nord.is_finite()
                 && e.valeur.is_finite()
                 && e.direction[0].is_finite()
                 && e.direction[1].is_finite()
@@ -301,5 +303,27 @@ mod tests {
         let dx = f64::from(enc[2][0]) / 127.0 * DEPLACEMENT_MAX;
         let dy = f64::from(enc[2][1]) / 127.0 * DEPLACEMENT_MAX;
         assert!((dx - 0.04).abs() < 0.0015 && (dy + 0.07).abs() < 0.0015);
+    }
+
+    #[test]
+    fn ignore_les_nan_dans_calcul_et_lecture() {
+        let ecarts = vec![
+            ecart((0, 1), f64::NAN, 0.0, [1.0, 0.0], 0.05),
+            ecart((0, 1), 0.0, f64::NAN, [1.0, 0.0], 0.05),
+            ecart((0, 1), 0.0, 0.0, [1.0, 0.0], 0.04),
+        ];
+        let champ = calculer(&ecarts, 1);
+        let au_bord = champ.au_point(PointLocal {
+            est: -DEMI_EMPRISE,
+            nord: -DEMI_EMPRISE,
+        });
+        assert!(au_bord[0].is_finite() && au_bord[1].is_finite());
+        assert_eq!(
+            champ.au_point(PointLocal {
+                est: f64::NAN,
+                nord: 0.0,
+            }),
+            [0.0, 0.0]
+        );
     }
 }
