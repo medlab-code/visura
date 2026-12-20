@@ -6,15 +6,15 @@
 use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, Ui, vec2};
 
 use super::curseurs::{ACCOTEMENT, BORD};
-use super::dessin::TALUS;
+use super::dessin::{CHUTE, TALUS};
 use super::etiquettes::Boite;
 use super::recalage::{Curseur, Poignee};
 use super::saisie::{Geste, Saisie, Vue};
 use super::scene::{Cadre, Point, Sujet};
 
-/// Portée de la saisie d'un trait et d'un bout de talus (points).
+/// Portée de la saisie d'un trait et d'un point du terrain (points).
 const PORTEE_TRAIT: f32 = 6.0;
-const PORTEE_TALUS: f32 = 10.0;
+const PORTEE_POINT: f32 = 10.0;
 
 /// Curseurs d'un graphique et leur place.
 pub struct Poignees<'a> {
@@ -39,22 +39,46 @@ impl Poignees<'_> {
         ((gauche..=droite).contains(&x) && (haut..=bas).contains(&y)).then_some((x, y))
     }
 
-    /// Le bout du talus, petit et souvent au pied d'un bord, passe avant le trait du bord, saisi plus haut.
+    /// Ordonnée du haut du trait saisi d'une poignée verticale (dans les coordonnées du graphique).
+    fn haut_du_trait(&self, curseur: &Curseur) -> Option<f32> {
+        let Boite { haut, bas, .. } = self.cadre.boite;
+        match curseur.poignee {
+            Poignee::Bord(_) | Poignee::Accotement(_) => Some(haut),
+            Poignee::ArriveeDeChute(cote) => {
+                let chute = self.sujet.profil.cotes.du(cote).chute?;
+                let coupe = self.sujet.coupe(chute.le_long)?;
+                let bord = coupe.bord(cote)?;
+                let z_depart = coupe.altitude(bord + cote.signe() * chute.depart)?;
+                Some(self.cadre.y(z_depart).clamp(haut, bas))
+            }
+            Poignee::DepartDeChute(_) | Poignee::HautDuTalus(_) | Poignee::PiedDuTalus(_) => None,
+        }
+    }
+
+    /// Une poignée ponctuelle, souvent au pied d'un bord, passe avant le trait vertical.
     fn sous(&self, (x, y): Point) -> Option<Poignee> {
         let portee = |curseur: &Curseur| -> Option<(bool, f32)> {
             let (cx, cy) = self.pied(curseur)?;
-            let talus = curseur.poignee.est_du_talus();
-            let distance = if talus {
+            let point = curseur.poignee.est_un_point();
+            let distance = if point {
                 (x - cx).hypot(y - cy)
             } else {
                 (x - cx).abs()
             };
-            let a_portee = if talus {
-                distance <= PORTEE_TALUS
+            let a_portee = if point {
+                distance <= PORTEE_POINT
             } else {
-                distance <= PORTEE_TRAIT && (self.cadre.boite.haut..=cy).contains(&y)
+                let haut = self.haut_du_trait(curseur)?;
+                let marge = if matches!(curseur.poignee, Poignee::ArriveeDeChute(_)) {
+                    4.0
+                } else {
+                    0.0
+                };
+                let min_y = (haut - marge).max(self.cadre.boite.haut);
+                let max_y = (cy + marge).min(self.cadre.boite.bas);
+                distance <= PORTEE_TRAIT && (min_y..=max_y).contains(&y)
             };
-            a_portee.then_some((!talus, distance))
+            a_portee.then_some((!point, distance))
         };
         self.curseurs
             .iter()
@@ -92,23 +116,25 @@ impl Poignees<'_> {
             let pied = self.origine + vec2(x, y);
             let en_evidence = active == Some(curseur.poignee);
             let couleur = couleur(curseur.poignee);
-            if curseur.poignee.est_du_talus() {
+            if curseur.poignee.est_un_point() {
                 if sur_le_graphique || en_evidence {
                     let rayon = if en_evidence { 7.0 } else { 4.5 };
                     peintre.circle(pied, rayon, couleur, Stroke::new(2.0, Color32::WHITE));
                 }
-            } else if en_evidence {
-                let haut = self.origine.y + self.cadre.boite.haut;
-                peintre.vline(x + self.origine.x, haut..=pied.y, Stroke::new(3.0, couleur));
-            }
-            // Marque discrète : ce trait se saisit
-            if !curseur.poignee.est_du_talus() && sur_le_graphique {
-                let haut = self.origine.y + self.cadre.boite.haut;
-                let prise = Rect::from_center_size(
-                    Pos2::new(pied.x, f32::midpoint(haut, pied.y)),
-                    vec2(6.0, 16.0),
-                );
-                peintre.rect_filled(prise, 2.0, couleur);
+            } else if let Some(haut_trait) = self.haut_du_trait(curseur) {
+                let haut = self.origine.y + haut_trait;
+                if en_evidence {
+                    peintre.vline(x + self.origine.x, haut..=pied.y, Stroke::new(3.0, couleur));
+                }
+                // Marque discrète : ce trait se saisit
+                if sur_le_graphique {
+                    let hauteur = (pied.y - haut).clamp(6.0, 16.0);
+                    let prise = Rect::from_center_size(
+                        Pos2::new(pied.x, f32::midpoint(haut, pied.y)),
+                        vec2(6.0, hauteur),
+                    );
+                    peintre.rect_filled(prise, 2.0, couleur);
+                }
             }
             if en_evidence {
                 place_active = Some((pied, curseur.texte.as_str()));
@@ -122,6 +148,7 @@ fn couleur(poignee: Poignee) -> Color32 {
     match poignee {
         Poignee::Bord(_) => BORD,
         Poignee::Accotement(_) => ACCOTEMENT,
+        Poignee::DepartDeChute(_) | Poignee::ArriveeDeChute(_) => CHUTE,
         Poignee::HautDuTalus(_) | Poignee::PiedDuTalus(_) => TALUS,
     }
 }
@@ -164,5 +191,49 @@ mod tests {
         ] {
             assert_eq!(poignees.sous(pied(poignee)), Some(poignee));
         }
+        // Une fois le départ de chute déplacé hors du haut du talus, il se saisit sur le terrain
+        // et son arrivée se saisit sur son trait vertical.
+        let mut cas_chute = Cas::en_remblai();
+        cas_chute.regler(Poignee::DepartDeChute(Cote::Droit), 4.5);
+        let sujet_chute = cas_chute.sujet();
+        let scene_chute =
+            scene::composer(&sujet_chute, (1100.0, 360.0), &largeur_approchee).expect("place");
+        let poignees_chute = Poignees {
+            sujet: &sujet_chute,
+            curseurs: &cas_chute.calcule.curseurs,
+            cadre: &scene_chute.cadre,
+            origine: Pos2::ZERO,
+        };
+        let pied_chute = |poignee| {
+            let curseur = cas_chute
+                .calcule
+                .curseurs
+                .iter()
+                .find(|c| c.poignee == poignee);
+            poignees_chute
+                .pied(curseur.expect("curseur"))
+                .expect("visible")
+        };
+        assert_eq!(
+            poignees_chute.sous(pied_chute(Poignee::DepartDeChute(Cote::Droit))),
+            Some(Poignee::DepartDeChute(Cote::Droit))
+        );
+        let arrivee = cas_chute
+            .calcule
+            .curseurs
+            .iter()
+            .find(|c| c.poignee == Poignee::ArriveeDeChute(Cote::Droit))
+            .expect("arrivée de chute");
+        let haut_arrivee = poignees_chute
+            .haut_du_trait(arrivee)
+            .expect("haut du trait");
+        let milieu_y = f32::midpoint(
+            haut_arrivee,
+            pied_chute(Poignee::ArriveeDeChute(Cote::Droit)).1,
+        );
+        assert_eq!(
+            poignees_chute.sous((pied_chute(Poignee::ArriveeDeChute(Cote::Droit)).0, milieu_y)),
+            Some(Poignee::ArriveeDeChute(Cote::Droit))
+        );
     }
 }

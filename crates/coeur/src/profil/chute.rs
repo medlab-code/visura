@@ -47,12 +47,16 @@ pub struct PointDeTalus {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Chute {
     pub hauteur: f64,
+    /// Distance au bord du point de départ (m).
+    pub depart: f64,
     /// Distance au bord du point le plus bas (m).
     pub distance: f64,
     /// Le terrain descend encore au bout de la distance examinée : la chute est d'au moins `hauteur`.
     pub au_moins: bool,
     /// Travers où elle est lue (m devant la photo).
     pub le_long: f64,
+    /// Départ et arrivée placés par l'utilisateur.
+    pub manuel: bool,
 }
 
 /// Nature d'une pente, pour la nommer.
@@ -117,6 +121,13 @@ pub struct TalusManuel {
     pub pied: f64,
 }
 
+/// Départ et arrivée d'une chute placés par l'utilisateur (m depuis le bord).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChuteManuelle {
+    pub depart: f64,
+    pub arrivee: f64,
+}
+
 /// Terrain d'un travers au-delà de son bord, avec ce qui y a été lu.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct AuDelaDuBord {
@@ -145,9 +156,11 @@ pub(super) fn lire(
         le_long,
         chute: Chute {
             hauteur: z_bord - bas.altitude,
+            depart: 0.0,
             distance: bas.distance,
             au_moins: remonte.is_none() && bas.distance >= bout - EPS,
             le_long,
+            manuel: false,
         },
         arret: remonte.map(|k| points[k].distance),
         talus: chercher_talus(lus).map(|pente| Talus {
@@ -186,7 +199,8 @@ fn point_le_plus_bas(points: &[PointDeTalus]) -> PointDeTalus {
 /// talus du même travers (les deux chiffres portent sur le même terrain), à défaut le talus médian.
 pub(super) fn retenir(
     travers: &[AuDelaDuBord],
-    manuel: Option<TalusManuel>,
+    chute_manuelle: Option<ChuteManuelle>,
+    talus_manuel: Option<TalusManuel>,
 ) -> (Option<Chute>, Option<Talus>) {
     let plus_haute = travers
         .iter()
@@ -195,6 +209,10 @@ pub(super) fn retenir(
     let Some(chute) = plus_haute.filter(|c| c.hauteur >= HAUTEUR_MIN) else {
         return (None, None);
     };
+    let chute_placee = chute_manuelle.and_then(|m| {
+        let t = travers.iter().find(|t| t.le_long == chute.le_long)?;
+        chute_placee(t, m)
+    });
     let mut talus: Vec<Talus> = travers.iter().filter_map(|t| t.talus).collect();
     talus.sort_by(|a, b| a.pente.valeur().total_cmp(&b.pente.valeur()));
     let calcule = talus
@@ -203,11 +221,11 @@ pub(super) fn retenir(
         .or_else(|| talus.get(talus.len() / 2))
         .copied();
     let le_long = calcule.map_or(chute.le_long, |t| t.le_long);
-    let place = manuel.and_then(|m| {
+    let place = talus_manuel.and_then(|m| {
         let t = travers.iter().find(|t| t.le_long == le_long)?;
         talus_place(t, m)
     });
-    (Some(chute), place.or(calcule))
+    (Some(chute_placee.unwrap_or(chute)), place.or(calcule))
 }
 
 /// Terrain connu, du bord à `etendue` mètres au-delà, interpolé à ces deux extrémités.
@@ -350,22 +368,42 @@ fn separer(points: &[PointDeTalus]) -> Option<[Pente; 2]> {
         .map(|(_, parties)| parties)
 }
 
+/// Point du terrain interpolé à `distance` mètres du bord ; `None` hors du terrain lu.
+fn point_a(travers: &AuDelaDuBord, distance: f64) -> Option<PointDeTalus> {
+    let k = travers
+        .points
+        .windows(2)
+        .find(|c| c[0].distance - EPS <= distance && distance <= c[1].distance + EPS)?;
+    let part = (distance - k[0].distance) / (k[1].distance - k[0].distance);
+    Some(PointDeTalus {
+        distance,
+        altitude: k[0].altitude + part * (k[1].altitude - k[0].altitude),
+    })
+}
+
+/// Chute entre les deux points placés par l'utilisateur ; `None` hors du terrain lu ou si l'arrivée n'est pas plus basse.
+fn chute_placee(travers: &AuDelaDuBord, place: ChuteManuelle) -> Option<Chute> {
+    if place.arrivee <= place.depart {
+        return None;
+    }
+    let depart = point_a(travers, place.depart)?;
+    let arrivee = point_a(travers, place.arrivee)?;
+    let hauteur = depart.altitude - arrivee.altitude;
+    (hauteur > 0.0).then_some(Chute {
+        hauteur,
+        depart: place.depart,
+        distance: place.arrivee,
+        au_moins: false,
+        le_long: travers.le_long,
+        manuel: true,
+    })
+}
+
 /// Talus entre les deux points placés par l'utilisateur ; `None` hors du terrain lu ou si le haut n'est pas plus haut.
 fn talus_place(travers: &AuDelaDuBord, place: TalusManuel) -> Option<Talus> {
-    let a = |distance: f64| {
-        let k = travers
-            .points
-            .windows(2)
-            .find(|c| c[0].distance - EPS <= distance && distance <= c[1].distance + EPS)?;
-        let part = (distance - k[0].distance) / (k[1].distance - k[0].distance);
-        Some(PointDeTalus {
-            distance,
-            altitude: k[0].altitude + part * (k[1].altitude - k[0].altitude),
-        })
-    };
     let pente = Pente {
-        haut: a(place.haut)?,
-        pied: a(place.pied)?,
+        haut: point_a(travers, place.haut)?,
+        pied: point_a(travers, place.pied)?,
     };
     (pente.hauteur() > 0.0 && pente.longueur() > 0.0).then_some(Talus {
         pente,

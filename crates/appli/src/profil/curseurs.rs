@@ -55,7 +55,7 @@ impl Droite {
     fn sous(&self, curseurs: &[Curseur], pointeur: Pos2, portee: f32) -> Option<Poignee> {
         curseurs
             .iter()
-            .filter(|c| !c.poignee.est_du_talus())
+            .filter(|c| c.poignee.sur_la_carte())
             .map(|c| {
                 let [a, b] = self.bouts(c);
                 (projeter_sur_segment(pointeur, a, b).1, c.poignee)
@@ -106,7 +106,10 @@ impl SurLaCarte<'_> {
             let (couleur, finesse) = match curseur.poignee {
                 Poignee::Bord(_) => (BORD, 1.0),
                 Poignee::Accotement(_) => (ACCOTEMENT, 0.7),
-                Poignee::HautDuTalus(_) | Poignee::PiedDuTalus(_) => continue,
+                Poignee::DepartDeChute(_)
+                | Poignee::ArriveeDeChute(_)
+                | Poignee::HautDuTalus(_)
+                | Poignee::PiedDuTalus(_) => continue,
             };
             let en_evidence = active == Some(curseur.poignee);
             let epaisseur = if en_evidence {
@@ -146,7 +149,7 @@ mod tests {
         let projector = Projector::new(zone, &MercatorProjection, &memoire, depart);
         let droite = Droite::new(&cas.calcule.trace, &projector).expect("droite");
         let curseurs = &cas.calcule.curseurs;
-        for curseur in curseurs.iter().filter(|c| !c.poignee.est_du_talus()) {
+        for curseur in curseurs.iter().filter(|c| c.poignee.sur_la_carte()) {
             let centre = droite.point(curseur.abscisse);
             assert!((droite.abscisse(centre) - curseur.abscisse).abs() < 1e-3);
             assert_eq!(

@@ -206,6 +206,9 @@ impl<'a> Sujet<'a> {
     pub fn altitude_de(&self, curseur: &Curseur) -> Option<f64> {
         let coupe = match curseur.poignee {
             Poignee::Bord(_) | Poignee::Accotement(_) => self.photo(),
+            Poignee::DepartDeChute(cote) | Poignee::ArriveeDeChute(cote) => {
+                self.coupe(self.profil.cotes.du(cote).chute?.le_long)
+            }
             Poignee::HautDuTalus(cote) | Poignee::PiedDuTalus(cote) => {
                 self.coupe(self.profil.cotes.du(cote).talus?.le_long)
             }
@@ -1315,14 +1318,15 @@ impl Atelier<'_> {
             let Some(chute) = self.sujet.profil.cotes.du(cote).chute else {
                 continue;
             };
-            let Some((bord, haut)) = self.sujet.coupe(chute.le_long).and_then(|c| {
+            let Some((bord, depart_x, haut)) = self.sujet.coupe(chute.le_long).and_then(|c| {
                 let bord = c.bord(cote)?;
-                Some((bord, c.altitude(bord)?))
+                let depart_x = bord + cote.signe() * chute.depart;
+                Some((bord, depart_x, c.altitude(depart_x)?))
             }) else {
                 continue;
             };
             let pied = bord + cote.signe() * chute.distance;
-            let depart = self.cadre.point((bord, haut));
+            let depart = self.cadre.point((depart_x, haut));
             let coude = self.cadre.point((pied, haut));
             let bout = self.cadre.point((pied, haut - chute.hauteur));
             self.tracer(Forme::en_tirets(
@@ -1347,7 +1351,8 @@ impl Atelier<'_> {
                 Encre::Chute,
             ));
             let au_moins = if chute.au_moins { "≥ " } else { "" };
-            let texte = format!("chute {au_moins}{} m", nombre(chute.hauteur, 1));
+            let recalee = if chute.manuel { " (recalée)" } else { "" };
+            let texte = format!("chute {au_moins}{} m{recalee}", nombre(chute.hauteur, 1));
             let milieu = (bout.0, (coude.1 + bout.1) / 2.0);
             self.etiquettes.push(Etiquette {
                 lignes: vec![Ligne::forte(texte, Encre::Chute)],

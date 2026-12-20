@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use coeur::profil::{Cote, Origine, ParCote, Profil, Reglages, TalusManuel};
+use coeur::profil::{ChuteManuelle, Cote, Origine, ParCote, Profil, Reglages, TalusManuel};
 use interface::theme::nombre;
 
 use super::coupe::Coupe;
@@ -24,13 +24,22 @@ const ECART_MIN: f64 = 0.10;
 pub enum Poignee {
     Bord(Cote),
     Accotement(Cote),
+    DepartDeChute(Cote),
+    ArriveeDeChute(Cote),
     HautDuTalus(Cote),
     PiedDuTalus(Cote),
 }
 
 impl Poignee {
-    pub fn est_du_talus(self) -> bool {
-        matches!(self, Self::HautDuTalus(_) | Self::PiedDuTalus(_))
+    pub fn est_un_point(self) -> bool {
+        matches!(
+            self,
+            Self::HautDuTalus(_) | Self::PiedDuTalus(_) | Self::DepartDeChute(_)
+        )
+    }
+
+    pub fn sur_la_carte(self) -> bool {
+        matches!(self, Self::Bord(_) | Self::Accotement(_))
     }
 }
 
@@ -41,6 +50,8 @@ pub struct Recalage {
     pub bords: ParCote<Option<f64>>,
     /// Largeur (m) : l'accotement suit son bord.
     pub accotements: ParCote<Option<f64>>,
+    /// Distances au bord (m), que la chute suit.
+    pub chute: ParCote<Option<ChuteManuelle>>,
     /// Distances au bord (m), que le talus suit.
     pub talus: ParCote<Option<TalusManuel>>,
 }
@@ -58,6 +69,7 @@ impl Recalage {
     pub fn reglages(&self, preferences: &Preferences) -> Reglages {
         Reglages {
             bords: self.bords,
+            chute: self.chute,
             talus: self.talus,
             ..preferences.reglages()
         }
@@ -95,6 +107,16 @@ impl<'a> Reperes<'a> {
         self.coupes.iter().find(|c| c.le_long == le_long)
     }
 
+    /// Travers où l'on règle la chute d'un côté, et la chute.
+    fn chute(&self, cote: Cote) -> Option<(&'a Coupe, ChuteManuelle)> {
+        let chute = self.profil.cotes.du(cote).chute?;
+        let place = ChuteManuelle {
+            depart: chute.depart,
+            arrivee: chute.distance,
+        };
+        Some((self.coupe(chute.le_long)?, place))
+    }
+
     /// Travers où l'on règle le talus d'un côté, et le talus.
     fn talus(&self, cote: Cote) -> Option<(&'a Coupe, TalusManuel)> {
         let talus = self.profil.cotes.du(cote).talus?;
@@ -114,6 +136,14 @@ impl<'a> Reperes<'a> {
             Poignee::Bord(cote) => self.coupe(0.0)?.bord(cote),
             Poignee::Accotement(cote) => {
                 du_bord(self.coupe(0.0)?, cote, self.recalage.accotement(cote))
+            }
+            Poignee::DepartDeChute(cote) => {
+                let (coupe, chute) = self.chute(cote)?;
+                du_bord(coupe, cote, chute.depart)
+            }
+            Poignee::ArriveeDeChute(cote) => {
+                let (coupe, chute) = self.chute(cote)?;
+                du_bord(coupe, cote, chute.arrivee)
             }
             Poignee::HautDuTalus(cote) => {
                 let (coupe, talus) = self.talus(cote)?;
@@ -145,6 +175,23 @@ impl<'a> Reperes<'a> {
                 let place = portee(coupe, cote)? - bord;
                 let largeur = borner(cote.signe() * abscisse - bord, ACCOTEMENT_MIN, place);
                 *recalage.accotements.du_mut(cote) = Some(largeur);
+            }
+            Poignee::DepartDeChute(cote) | Poignee::ArriveeDeChute(cote) => {
+                let (coupe, mut place) = self.chute(cote)?;
+                let bord = cote.signe() * coupe.bord(cote)?;
+                let distance = cote.signe() * abscisse - bord;
+                if poignee == Poignee::DepartDeChute(cote) {
+                    place.depart = borner(distance, 0.0, place.arrivee - ECART_MIN);
+                } else {
+                    let loin = portee(coupe, cote)? - bord;
+                    place.arrivee = borner(distance, place.depart + ECART_MIN, loin);
+                }
+                // Le départ reste plus haut que l'arrivée, sinon le calcul reviendrait à la chute automatique
+                let altitude = |distance| coupe.altitude(cote.signe() * (bord + distance));
+                if altitude(place.depart)? <= altitude(place.arrivee)? {
+                    return None;
+                }
+                *recalage.chute.du_mut(cote) = Some(place);
             }
             Poignee::HautDuTalus(cote) | Poignee::PiedDuTalus(cote) => {
                 let (coupe, mut place) = self.talus(cote)?;
@@ -217,6 +264,8 @@ pub fn curseurs(
                 ),
                 (Poignee::HautDuTalus(cote), montre(Element::Talus)),
                 (Poignee::PiedDuTalus(cote), montre(Element::Talus)),
+                (Poignee::DepartDeChute(cote), montre(Element::Chute)),
+                (Poignee::ArriveeDeChute(cote), montre(Element::Chute)),
             ]
         })
         .filter(|&(_, montre)| montre)
@@ -234,6 +283,19 @@ fn texte(reperes: &Reperes, poignee: Poignee, origine: Origine) -> Option<String
     let adjectif = |cote| match cote {
         Cote::Gauche => "gauche",
         Cote::Droit => "droit",
+    };
+    let cote_nom = |cote| match cote {
+        Cote::Gauche => "gauche",
+        Cote::Droit => "droite",
+    };
+    let chute = |cote, bout: &str, distance: f64| {
+        let hauteur = reperes.profil.cotes.du(cote).chute?.hauteur;
+        Some(format!(
+            "{bout} de la chute à {} : {} m du bord · chute {} m",
+            cote_nom(cote),
+            nombre(distance, 2),
+            nombre(hauteur, 2)
+        ))
     };
     let talus = |cote, bout: &str, distance: f64| {
         let pente = reperes.profil.cotes.du(cote).talus?.pente.valeur();
@@ -269,6 +331,8 @@ fn texte(reperes: &Reperes, poignee: Poignee, origine: Origine) -> Option<String
             adjectif(cote),
             nombre(reperes.recalage.accotement(cote), 2)
         )),
+        Poignee::DepartDeChute(cote) => chute(cote, "départ", reperes.chute(cote)?.1.depart),
+        Poignee::ArriveeDeChute(cote) => chute(cote, "arrivée", reperes.chute(cote)?.1.arrivee),
         Poignee::HautDuTalus(cote) => talus(cote, "haut", reperes.talus(cote)?.1.haut),
         Poignee::PiedDuTalus(cote) => talus(cote, "pied", reperes.talus(cote)?.1.pied),
     }
@@ -357,9 +421,34 @@ mod tests {
             "bord droit : 3,42 m à droite de la caméra · largeur 6,42 m"
         );
         cas.preferences.montrer(Element::Accotements, false);
+        cas.preferences.montrer(Element::Chute, false);
         cas.preferences.montrer(Element::Talus, false);
         cas.recalculer();
         assert_eq!(cas.calcule.curseurs.len(), 2);
+    }
+
+    #[test]
+    fn la_chute_se_regle_par_son_depart_et_son_arrivee() {
+        let mut cas = Cas::en_remblai();
+        let (depart, arrivee) = (
+            Poignee::DepartDeChute(Cote::Droit),
+            Poignee::ArriveeDeChute(Cote::Droit),
+        );
+        cas.regler(arrivee, 6.0);
+        cas.regler(depart, 5.0);
+        let chute = cas.calcule.profil.cotes.droit.chute.expect("chute");
+        assert!(chute.manuel);
+        assert!((chute.hauteur - 0.5).abs() < 0.02);
+        assert!((abscisse(&cas, depart) - 5.0).abs() < 0.011);
+        assert!((abscisse(&cas, arrivee) - 6.0).abs() < 0.011);
+        // Le départ ne passe pas l'arrivée
+        cas.regler(depart, 12.0);
+        assert!(abscisse(&cas, depart) < abscisse(&cas, arrivee));
+        // Une chute remontante (départ aussi bas que l'arrivée) est refusée
+        cas.regler(arrivee, 9.5);
+        let avant = cas.recalage;
+        assert_eq!(cas.reperes().poser(depart, 9.0), None);
+        assert_eq!(cas.recalage, avant);
     }
 
     /// Sur un tablier, la plateforme est celle du pont : pas d'accotement à régler, même tout affiché.

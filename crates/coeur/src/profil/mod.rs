@@ -23,7 +23,7 @@ use crate::sol_vehicule::SourceSol;
 use crate::triangulation::{ERREUR_LIDAR, ERREUR_RGE_ALTI};
 
 pub use bord::{Bord, OrigineBord, OrigineSeparateur, Separateur};
-pub use chute::{Chute, NaturePente, Pente, PointDeTalus, Talus, TalusManuel};
+pub use chute::{Chute, ChuteManuelle, NaturePente, Pente, PointDeTalus, Talus, TalusManuel};
 pub use eau::{CoursEau, Eau, Franchissement, LigneEau, Lue, SurfaceEau, TraverseeEau};
 pub use long::{CASSURE_MIN_LONG, CASSURE_MIN_PCT, EnLong, GenreRepere, Repere, Suivi};
 pub use nuage::{AnalyseFine, CLASSES_NUAGE, Demande, PointNuage, analyser, etendue_de_lecture};
@@ -97,6 +97,8 @@ pub struct Reglages {
     pub coupes: [bool; COUPES.len()],
     /// Bords réglés à la main (m depuis l'origine) : ils priment sur le relief, sur tous les travers.
     pub bords: ParCote<Option<f64>>,
+    /// Chutes réglées à la main (m depuis le bord, qu'elles suivent).
+    pub chute: ParCote<Option<ChuteManuelle>>,
     /// Talus réglés à la main (m depuis le bord, qu'ils suivent).
     pub talus: ParCote<Option<TalusManuel>>,
 }
@@ -107,6 +109,7 @@ impl Default for Reglages {
             zone: ZONE_DEFAUT,
             coupes: [true; COUPES.len()],
             bords: ParCote::default(),
+            chute: ParCote::default(),
             talus: ParCote::default(),
         }
     }
@@ -246,7 +249,7 @@ pub fn calculer(
         let (chute, talus) = if photo_en_l_air {
             (None, None)
         } else {
-            chute::retenir(du_cote, *reglages.talus.du(cote))
+            chute::retenir(du_cote, *reglages.chute.du(cote), *reglages.talus.du(cote))
         };
         ResultatCote {
             chute,

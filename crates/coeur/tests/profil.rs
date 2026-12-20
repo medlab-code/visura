@@ -83,6 +83,7 @@ fn reglages(entree: &Value) -> Reglages {
             gauche: option_nombre(&entree["bords"]["gauche"]),
             droit: option_nombre(&entree["bords"]["droit"]),
         },
+        chute: ParCote::default(),
         talus: ParCote {
             gauche: talus(Cote::Gauche),
             droit: talus(Cote::Droit),

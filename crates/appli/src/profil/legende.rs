@@ -134,10 +134,23 @@ fn cote_en_clair(sujet: &Sujet, cote: Cote) -> String {
         };
     };
     let de = if chute.au_moins { "d'au moins" } else { "de" };
+    let place = if chute.depart > 0.0 {
+        format!(
+            " (de {} à {} m du bord)",
+            nombre(chute.depart, 1),
+            nombre(chute.distance, 1)
+        )
+    } else {
+        format!(", à {} m du bord", nombre(chute.distance, 1))
+    };
+    let recalee = if chute.manuel {
+        ", recalée à la main"
+    } else {
+        ""
+    };
     let mut texte = format!(
-        "chute {de} {} m, à {} m du bord{}",
+        "chute {de} {} m{place}{}{recalee}",
         nombre(chute.hauteur, 1),
-        nombre(chute.distance, 1),
         ailleurs(chute.le_long)
     );
     if let Some(talus) = resultat.talus {

@@ -271,7 +271,9 @@ fn bords_automatiques(ui: &mut Ui, photo: Option<&PhotoDuProfil>, mesures: &mut 
     let regle = photo.filter(|p| !mesures.recalages().de(p.id).est_automatique());
     let bouton = ui
         .add_enabled(regle.is_some(), Button::new("Bords automatiques"))
-        .on_hover_text("Remettre les bords, les accotements et le talus calculés (Ctrl+Z annule)")
+        .on_hover_text(
+            "Remettre les bords, les accotements, la chute et le talus calculés (Ctrl+Z annule)",
+        )
         .on_disabled_hover_text("Rien n'est réglé à la main sur cette photo");
     if let Some(photo) = regle.filter(|_| bouton.clicked()) {
         mesures.recaler_le_profil(photo.id, Recalage::default(), nouveau_geste());

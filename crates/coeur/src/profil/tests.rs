@@ -738,6 +738,39 @@ fn talus_place_a_la_main() {
 }
 
 #[test]
+fn chute_placee_a_la_main() {
+    let z = talus_simple(6.0, 0.5, 4.0);
+    let scene = Scene::nouvelle(&z);
+    let avec = |depart, arrivee| {
+        scene.calculer(&Reglages {
+            zone: 17.0,
+            chute: ParCote {
+                gauche: None,
+                droit: Some(ChuteManuelle { depart, arrivee }),
+            },
+            ..Reglages::default()
+        })
+    };
+    let auto = scene.calculer(&jusqu_a(17.0));
+    let place = avec(0.75, 2.25);
+    let chute = chute_a_droite(&place);
+    assert!(chute.manuel);
+    assert!(!chute.au_moins);
+    proche(chute.depart, 0.75, 1e-9);
+    proche(chute.distance, 2.25, 1e-9);
+    proche(chute.hauteur, 0.75, 1e-9);
+    assert_eq!(place.cotes.droit.talus, auto.cotes.droit.talus);
+    assert_eq!(place.cotes.gauche, auto.cotes.gauche);
+    // Arrivée avant ou au même niveau que le départ, ou hors du terrain lu : la chute calculée reste
+    for (depart, arrivee) in [(2.0, 1.0), (1.0, 1.0), (8.5, 10.0), (1.0, 40.0)] {
+        assert_eq!(
+            chute_a_droite(&avec(depart, arrivee)),
+            chute_a_droite(&auto)
+        );
+    }
+}
+
+#[test]
 fn coupes_retirees_du_calcul() {
     // Coupes à ±10 m : dévers de 6 % et fossé de 2 m ; ailleurs 2 % et 1 m
     let z = |x: f64, y: f64| {
