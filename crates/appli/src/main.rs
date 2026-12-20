@@ -25,6 +25,7 @@ mod dessin_mesures_carte;
 mod disposition;
 mod espace_carte;
 mod export_dessus;
+mod favoris;
 mod fenetre_carte;
 mod filaire;
 mod lecteur;
@@ -60,10 +61,11 @@ mod voisines;
 mod voisines_dessus;
 mod vue_dessus;
 
+use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use boite_infos::{Boite, Onglet};
+use boite_infos::{Boite, Onglet, ReponseBoite};
 use coeur::dessus::cadre::DEMI_LONG;
 use eframe::egui::{
     Align2, Area, CentralPanel, Color32, Context, Frame, Id, Key, Label, Modifiers, Order, Panel,
@@ -85,19 +87,21 @@ use carte::{ActionCarte, Carte, Fond};
 use chrono::{Chrono, FinImage};
 use disposition::{CLE_DISPOSITION, Disposition};
 use export_dessus::ExportDessus;
+use favoris::{AjoutFavori, Favoris, FichierFavoris};
 use fenetre_carte::{CLE_FORMAT, FenetreCarte, Format};
 use lecteur::{Commande, Lecteur, choisir_pas};
 use lieu_photo::LieuxPhoto;
 use mesure_carte::{Clic, Issue, Outil, OutilsCarte};
 use mesure_hauteur::SessionHauteur;
 use mouvement::{Dosage, Mouvement};
-use photo::{Alentours, PhotoOuverte};
+use photo::{Alentours, CHAMP_OUVERTURE_DEG, PhotoOuverte, Regard};
 use point_pr::{RAYON_POINT_PR_M, choisir_photo_au_point};
 use profil::{CLE_PROFIL, PhotoDuProfil, Preferences, ProfilEnTravers};
 use reglage_dessus::{CLE_REGLAGES_DESSUS, Reglages};
 use reglage_image::{CLE_CONTRASTE, CLE_LUMINOSITE, ReglageImage};
 use rendu_dessus::RenduDessus;
 use rendu_photo::RenduPhoto;
+use rfd::FileDialog;
 use telechargement::Telechargeur;
 use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
 use vignettes::Vignettes;
@@ -187,6 +191,14 @@ struct Visura {
     fenetre_carte: FenetreCarte,
     /// Boîte d'informations, en bas de la colonne.
     boite: Boite,
+    /// Photos favorites, gardées d'une séance à l'autre, nommées d'après leur lieu.
+    favoris: Favoris,
+    /// Ajout d'un favori en cours : la photo à ajouter et la recherche de son lieu.
+    ajout_favori: Option<AjoutFavori>,
+    /// Export ou import des favoris en cours : la fenêtre de fichier, sur un fil de fond.
+    fichier_favoris: Option<Tache<Result<FichierFavoris, String>>>,
+    /// Cap de vision demandé par un favori (identifiant, degrés), à donner à sa photo quand elle s'ouvre.
+    cap_demande: Option<(String, f64)>,
     /// Luminosité et contraste de la photo : préférences gardées d'une séance à l'autre.
     reglage: ReglageImage,
     capture: Capture,
@@ -315,6 +327,13 @@ impl Visura {
                 .storage
                 .and_then(|stockage| stockage.get_string(CLE_COMMANDES_DEPLIEES))
                 .is_none_or(|valeur| valeur != "0"),
+            favoris: creation
+                .storage
+                .and_then(|stockage| stockage.get_string(CLE_FAVORIS))
+                .map_or(Favoris::default(), |texte| Favoris::lire(&texte)),
+            ajout_favori: None,
+            fichier_favoris: None,
+            cap_demande: None,
             reglage: ReglageImage::lu(
                 creation
                     .storage
@@ -460,8 +479,10 @@ impl Visura {
     }
 
     /// Ouverture demandée par l'utilisateur. Une voisine immédiate (flèches, boutons) change seulement le sens de la
-    /// lecture et compte comme un pas ; toute autre photo arrête la lecture.
-    fn aller_a(&mut self, contexte: &Context, id: &str) {
+    /// lecture et compte comme un pas ; toute autre photo arrête la lecture. `cap_demande` : cap de vision demandé par
+    /// un favori (degrés) ; sa photo s'ouvrira tournée vers lui.
+    fn aller_a(&mut self, contexte: &Context, id: &str, cap_demande: Option<f64>) {
+        self.cap_demande = cap_demande.map(|cap| (id.to_owned(), cap));
         let voisine = self.noter_sens(id);
         match &mut self.lecteur {
             Some(lecteur) if voisine => {
@@ -743,6 +764,120 @@ impl Visura {
         }
     }
 
+    /// Lance l'ajout de la photo affichée aux favoris : la recherche de son lieu part sur un fil de fond, le nom
+    /// automatique (« hameau – commune – voie – PR ») en attendra le résultat. Sans effet sans photo, si elle est
+    /// déjà favorite ou si un ajout est déjà en cours.
+    fn ajouter_le_favori(&mut self, contexte: &Context) {
+        let Some(photo) = self.photo.as_ref() else {
+            return;
+        };
+        if self.favoris.contient(&photo.fiche.id)
+            || self.ajout_favori.is_some()
+            || photo.en_chargement()
+        {
+            return;
+        }
+        // Cap regardé gardé seulement si la fiche connaît l'azimut de la photo, comme dans web-measures.
+        let cap_vision = photo
+            .fiche
+            .cap
+            .is_some()
+            .then(|| favoris::cap_de_la_vision(photo.cap_regarde()));
+        self.ajout_favori = Some(AjoutFavori::lancer(
+            contexte,
+            Arc::clone(&self.client),
+            &photo.fiche,
+            cap_vision,
+        ));
+    }
+
+    /// Releve l'ajout de favori en cours : le favori prend son nom automatique (repli sur la date de prise de vue
+    /// si la recherche du lieu a échoué).
+    fn relever_l_ajout_de_favori(&mut self) {
+        let Some(ajout) = &mut self.ajout_favori else {
+            return;
+        };
+        let Some(resultat) = ajout.relever() else {
+            if !ajout.en_cours() {
+                // Le fil a paniqué avant de répondre : plus rien à attendre.
+                self.ajout_favori = None;
+            }
+            return;
+        };
+        let ajout = self.ajout_favori.take().expect("ajout relevé ci-dessus");
+        let lieu = resultat.ok();
+        self.favoris.ajouter(ajout.en_favori(lieu.as_ref()));
+    }
+
+    /// Ouvre la fenêtre « Enregistrer sous » et écrit les favoris en JSON, sur un fil de fond ; le résultat
+    /// s'affiche dans l'onglet « Favoris ».
+    fn exporter_les_favoris(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        if self.fichier_favoris.is_some() {
+            return;
+        }
+        let texte = self.favoris.en_fichier();
+        let dialogue = FileDialog::new()
+            .set_title("Exporter les favoris")
+            .set_file_name("favoris.json")
+            .add_filter("Favoris JSON", &["json"])
+            .set_parent(cadre);
+        self.fichier_favoris = Some(Tache::lancer(contexte, move || {
+            let Some(chemin) = dialogue.save_file() else {
+                return Ok(FichierFavoris::Annule);
+            };
+            fs::write(&chemin, texte)
+                .map_err(|erreur| format!("écriture impossible : {erreur}"))?;
+            Ok(FichierFavoris::Exporte(chemin.display().to_string()))
+        }));
+    }
+
+    /// Ouvre la fenêtre « Ouvrir » et lit un fichier de favoris (export de Visura ou de web-measures), sur un fil
+    /// de fond ; les favoris ajoutés et le résultat s'affichent dans l'onglet « Favoris ».
+    fn importer_des_favoris(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        if self.fichier_favoris.is_some() {
+            return;
+        }
+        let dialogue = FileDialog::new()
+            .set_title("Importer des favoris")
+            .add_filter("Favoris JSON", &["json"])
+            .set_parent(cadre);
+        self.fichier_favoris = Some(Tache::lancer(contexte, move || {
+            let Some(chemin) = dialogue.pick_file() else {
+                return Ok(FichierFavoris::Annule);
+            };
+            let texte = fs::read_to_string(&chemin)
+                .map_err(|erreur| format!("lecture impossible : {erreur}"))?;
+            Ok(FichierFavoris::Importe(texte))
+        }));
+    }
+
+    /// Releve l'opération de fichier des favoris : importe le texte lu ou affiche le chemin écrit.
+    fn relever_le_fichier_des_favoris(&mut self) {
+        let Some(tache) = &mut self.fichier_favoris else {
+            return;
+        };
+        let Some(resultat) = tache.relever() else {
+            if !tache.en_cours() {
+                // Le fil a paniqué avant de répondre : plus rien à attendre.
+                self.fichier_favoris = None;
+            }
+            return;
+        };
+        self.fichier_favoris = None;
+        let message = match resultat {
+            Ok(FichierFavoris::Annule) => return,
+            Ok(FichierFavoris::Exporte(chemin)) => format!("Favoris enregistrés : {chemin}"),
+            Ok(FichierFavoris::Importe(texte)) => match self.favoris.importer(&texte) {
+                Ok(0) => "Favoris importés : rien de nouveau.".to_owned(),
+                Ok(1) => "1 favori importé.".to_owned(),
+                Ok(nombre) => format!("{nombre} favoris importés."),
+                Err(erreur) => erreur,
+            },
+            Err(erreur) => erreur,
+        };
+        self.boite.noter_le_message_de_favoris(message);
+    }
+
     /// Affiche la photo, sauf hors de la Côte-d'Or : l'ancienne reste alors à l'écran. La direction absolue regardée est gardée, sauf si « Suivre le cap » est allumé : la photo s'ouvre alors face à son cap (tangage et zoom gardés).
     /// Quand on regarde vers l'arrière du véhicule (clic au sol derrière, demi-tour), « Suivre le cap » ouvre la photo
     /// dos à son cap : la vue suit la route vers l'arrière au lieu de se retourner vers l'avant.
@@ -777,6 +912,18 @@ impl Visura {
             Orientation::FaceAuCap => regard.face_au_cap(&fiche),
             Orientation::DosAuCap => regard.dos_au_cap(&fiche),
         });
+        // Une photo demandée par un favori avec cap s'ouvre tournée vers lui, vue de niveau ; la demande est
+        // consommée quelle que soit la photo ouverte, pour ne pas resservir plus tard.
+        let cap_demande = self.cap_demande.take();
+        let regard = match &cap_demande {
+            Some((id_attendue, cap)) if *id_attendue == fiche.id => Some(Regard {
+                cap: cap.to_radians(),
+                tangage: 0.0,
+                champ_vertical: regard
+                    .map_or(CHAMP_OUVERTURE_DEG.to_radians(), |r| r.champ_vertical),
+            }),
+            _ => regard,
+        };
         let ancien_lacet = self.photo.as_ref().map(|photo| photo.vue.lacet);
         self.carte.garder_visible(fiche.position);
         self.garder_photo_quittee();
@@ -1085,9 +1232,10 @@ impl Visura {
         !self.plein_ecran && self.disposition == Disposition::Echangee
     }
 
-    /// Boîte d'informations, en bas de la colonne, dont la carte ou la photo garde le reste ; retourne la photo à ouvrir si
-    /// l'utilisateur a cliqué sur une mesure. En plein écran, la colonne est masquée, donc la boîte aussi.
-    fn boite_d_informations(&mut self, ui: &mut Ui) -> Option<String> {
+    /// Boîte d'informations, en bas de la colonne, dont la carte ou la photo garde le reste ; rend ce que l'utilisateur
+    /// y a demandé (ouvrir une photo, ajouter un favori, exporter ou importer les favoris). En plein écran, la colonne
+    /// est masquée, donc la boîte aussi.
+    fn boite_d_informations(&mut self, ui: &mut Ui) -> ReponseBoite {
         let hauteur_colonne = ui.available_height();
         // Repliée, la boîte garde la hauteur de sa barre d'onglets et un autre identifiant : la taille retenue de la
         // boîte dépliée n'est pas écrasée.
@@ -1107,7 +1255,7 @@ impl Visura {
     }
 
     /// Colonne quand la carte est détachée : de quoi la ramener, puis la boîte sur toute la hauteur.
-    fn colonne_sans_carte(&mut self, ui: &mut Ui) -> Option<String> {
+    fn colonne_sans_carte(&mut self, ui: &mut Ui) -> ReponseBoite {
         Frame::side_top_panel(ui.style())
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -1123,11 +1271,12 @@ impl Visura {
             .inner
     }
 
-    fn contenu_de_la_boite(&mut self, ui: &mut Ui) -> Option<String> {
+    fn contenu_de_la_boite(&mut self, ui: &mut Ui) -> ReponseBoite {
         let lieu = self
             .photo
             .as_ref()
             .and_then(|photo| self.lieux.etiquette(&photo.fiche.id));
+        let etat_favoris = (self.ajout_favori.is_some(), self.fichier_favoris.is_some());
         self.boite.afficher(
             ui,
             &mut self.hauteur.mesures,
@@ -1139,6 +1288,8 @@ impl Visura {
                 self.limite_texture,
                 &mut self.export_dessus,
             ),
+            &mut self.favoris,
+            etat_favoris,
         )
     }
 
@@ -1233,6 +1384,9 @@ const CLE_BOITE_REPLIEE: &str = "boite_repliee";
 /// Clé de l'identifiant de la dernière photo ouverte, rouverte au lancement suivant.
 const CLE_DERNIERE_PHOTO: &str = "derniere_photo";
 
+/// Clé des favoris (JSON `[{ id, name, titre, cap, commune, voie }]`) dans le stockage de l'application.
+const CLE_FAVORIS: &str = "favoris";
+
 /// Valeur de la colonne `prechargee` du chronomètre quand la photo n'était pas dans les voisines préparées.
 const PRECHARGEE_A_DEMANDER: u8 = 2;
 
@@ -1257,6 +1411,7 @@ impl eframe::App for Visura {
         );
         stockage.set_string(CLE_REGLAGES_DESSUS, self.vue_dessus.reglages.texte());
         stockage.set_string(CLE_PROFIL, self.profil.preferences.texte());
+        stockage.set_string(CLE_FAVORIS, self.favoris.en_chaine());
         if let Some(photo) = &self.photo {
             stockage.set_string(CLE_DERNIERE_PHOTO, photo.fiche.id.clone());
         }
@@ -1279,6 +1434,8 @@ impl eframe::App for Visura {
             self.ouvrir_par_id(&contexte, &id);
         }
         self.relever_photos();
+        self.relever_l_ajout_de_favori();
+        self.relever_le_fichier_des_favoris();
         self.relever_alentours();
         self.relever_paquet();
         self.relever_vidage_cache(&contexte);
@@ -1326,7 +1483,8 @@ impl eframe::App for Visura {
         let echangees = self.vues_echangees();
         let detachee = self.disposition == Disposition::Detachee;
         let largeur_colonne = (ui.available_width() * PART_COLONNE).max(LARGEUR_MIN_COLONNE);
-        let (mut a_ouvrir, mut action_photo, mut carte) = (None, None, None);
+        let (mut reponse_boite, mut action_photo, mut carte) =
+            (ReponseBoite::default(), None, None);
         if !self.plein_ecran {
             Panel::right("colonne")
                 .resizable(true)
@@ -1335,10 +1493,10 @@ impl eframe::App for Visura {
                 .frame(Frame::NONE)
                 .show(ui, |ui| {
                     if detachee {
-                        a_ouvrir = self.colonne_sans_carte(ui);
+                        reponse_boite = self.colonne_sans_carte(ui);
                         return;
                     }
-                    a_ouvrir = self.boite_d_informations(ui);
+                    reponse_boite = self.boite_d_informations(ui);
                     if echangees {
                         let cadre = Frame::central_panel(ui.style());
                         action_photo = cadre.show(ui, |ui| self.panneau_photo(ui, 0.0)).inner;
@@ -1369,8 +1527,17 @@ impl eframe::App for Visura {
             self.chercher_photo_au_point(&contexte, point);
         }
 
-        if let Some(id) = a_ouvrir {
-            self.aller_a(&contexte, &id);
+        if let Some(choix) = reponse_boite.a_ouvrir {
+            self.aller_a(&contexte, &choix.id, choix.cap);
+        }
+        if reponse_boite.ajouter_favori {
+            self.ajouter_le_favori(&contexte);
+        }
+        if reponse_boite.exporter_favoris {
+            self.exporter_les_favoris(&contexte, cadre);
+        }
+        if reponse_boite.importer_favoris {
+            self.importer_des_favoris(&contexte, cadre);
         }
         if self.export_dessus.prendre_la_demande() {
             self.lancer_l_export_du_dessus(&contexte, cadre);
@@ -1390,7 +1557,7 @@ impl eframe::App for Visura {
             None => {}
         }
         match action_photo.or(clavier.action) {
-            Some(ActionVisionneuse::Aller(id)) => self.aller_a(&contexte, &id),
+            Some(ActionVisionneuse::Aller(id)) => self.aller_a(&contexte, &id, None),
             Some(ActionVisionneuse::Lecteur(commande)) => self.commander_lecteur(commande),
             Some(ActionVisionneuse::PleinEcran) => {
                 self.plein_ecran = !self.plein_ecran;

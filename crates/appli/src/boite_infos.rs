@@ -6,13 +6,14 @@
 
 use coeur::dessus::pose::{REGLETTE_MAX, REGLETTE_MIN, REGLETTE_PAS};
 use eframe::egui::{
-    Align, Button, Checkbox, Event, Grid, Label, Layout, RichText, ScrollArea, Slider, TextEdit,
-    Ui, Vec2,
+    Align, Button, Checkbox, DragAndDrop, Event, Grid, Id, Label, Layout, Rect, RichText,
+    ScrollArea, Slider, TextEdit, Ui, Vec2,
 };
 use interface::theme::{nombre, nombre_signe};
 use services::panoramax::Photo;
 
 use crate::export_dessus::ExportDessus;
+use crate::favoris::Favoris;
 use crate::mesure_hauteur::Mesures;
 use crate::panneau_hauteur;
 use crate::panneau_largeur;
@@ -27,14 +28,16 @@ pub enum Onglet {
     Informations,
     Mesures,
     Photo,
+    Favoris,
     Dessus,
 }
 
 impl Onglet {
-    const TOUS: [Onglet; 4] = [
+    const TOUS: [Onglet; 5] = [
         Onglet::Informations,
         Onglet::Mesures,
         Onglet::Photo,
+        Onglet::Favoris,
         Onglet::Dessus,
     ];
 
@@ -44,6 +47,7 @@ impl Onglet {
             Onglet::Informations => "informations",
             Onglet::Mesures => "mesures",
             Onglet::Photo => "photo",
+            Onglet::Favoris => "favoris",
             Onglet::Dessus => "dessus",
         }
     }
@@ -53,22 +57,54 @@ impl Onglet {
         match chaine {
             "mesures" => Onglet::Mesures,
             "photo" => Onglet::Photo,
+            "favoris" => Onglet::Favoris,
             "dessus" => Onglet::Dessus,
             _ => Onglet::Informations,
         }
     }
 
-    /// Titre de l'onglet ; « Mesures » porte le nombre de mesures faites, s'il y en a.
-    fn titre(self, nombre_de_mesures: usize) -> String {
+    /// Titre de l'onglet ; « Mesures » et « Favoris » portent leur nombre, s'il y en a.
+    fn titre(self, nombre_de_mesures: usize, nombre_de_favoris: usize) -> String {
         match self {
             Onglet::Informations => "Informations".to_owned(),
             Onglet::Mesures if nombre_de_mesures > 0 => format!("Mesures {nombre_de_mesures}"),
             Onglet::Mesures => "Mesures".to_owned(),
             Onglet::Photo => "Photo".to_owned(),
+            Onglet::Favoris if nombre_de_favoris > 0 => format!("Favoris {nombre_de_favoris}"),
+            Onglet::Favoris => "Favoris".to_owned(),
             Onglet::Dessus => "Vue du dessus".to_owned(),
         }
     }
 }
+
+/// Ce que la boîte demande à l'application après une image.
+#[derive(Default)]
+pub struct ReponseBoite {
+    /// Photo à ouvrir : un favori cliqué (avec le cap demandé) ou une mesure de la liste.
+    pub a_ouvrir: Option<ChoixPhoto>,
+    /// La photo affichée est demandée aux favoris.
+    pub ajouter_favori: bool,
+    /// L'enregistrement des favoris dans un fichier est demandé.
+    pub exporter_favoris: bool,
+    /// La lecture des favoris d'un fichier est demandée.
+    pub importer_favoris: bool,
+}
+
+/// Photo à ouvrir depuis la boîte : son identifiant et, pour un favori, le cap de vision demandé (degrés).
+pub struct ChoixPhoto {
+    pub id: String,
+    pub cap: Option<f64>,
+}
+
+impl ChoixPhoto {
+    fn seule(id: String) -> Self {
+        Self { id, cap: None }
+    }
+}
+
+/// Ce que porte le glisser-déposer de la liste des favoris : l'identifiant du favori glissé.
+#[derive(Clone)]
+struct GlisseFavori(String);
 
 /// État de la boîte : onglet choisi, repliée ou non.
 pub struct Boite {
@@ -76,6 +112,10 @@ pub struct Boite {
     pub repliee: bool,
     /// Contenu du champ « Aller à une photo » de l'onglet « Photo ».
     id_saisi: String,
+    /// Favori en cours de renommage : son identifiant et le titre saisi.
+    renommage: Option<(String, String)>,
+    /// Message du dernier export ou import de favoris, tant qu'une autre opération n'a pas commencé.
+    message_favoris: Option<String>,
     /// La mesure de hauteur était active à l'image précédente.
     mesure_active_avant: bool,
 }
@@ -86,8 +126,15 @@ impl Boite {
             onglet,
             repliee,
             id_saisi: String::new(),
+            renommage: None,
+            message_favoris: None,
             mesure_active_avant: false,
         }
+    }
+
+    /// Message du dernier export ou import de favoris, affiché dans l'onglet « Favoris ».
+    pub fn noter_le_message_de_favoris(&mut self, message: String) {
+        self.message_favoris = Some(message);
     }
 
     /// À appeler à chaque image : la mesure qui démarre ouvre « Informations » (boîte dépliée) ; la mesure qui s'arrête
@@ -108,8 +155,10 @@ impl Boite {
         self.repliee = false;
     }
 
-    /// Barre d'onglets puis contenu de l'onglet (rien si la boîte est repliée) ; retourne la photo à ouvrir si
-    /// l'utilisateur a cliqué sur une mesure de la liste.
+    /// Barre d'onglets puis contenu de l'onglet (rien si la boîte est repliée). `favoris` : la liste, que l'onglet
+    /// « Favoris » modifie (renommage, suppression, réorganisation). `(ajout_en_cours, fichier_en_cours)` : l'état
+    /// des opérations de favoris lancées par l'application.
+    #[allow(clippy::too_many_arguments)]
     pub fn afficher(
         &mut self,
         ui: &mut Ui,
@@ -118,10 +167,12 @@ impl Boite {
         photo: Option<&PhotoOuverte>,
         lieu: Option<&str>,
         (dessus, limite_texture, export): (&mut VueDuDessus, u32, &mut ExportDessus),
-    ) -> Option<String> {
-        self.barre(ui, mesures.nombre_total());
+        favoris: &mut Favoris,
+        (ajout_en_cours, fichier_en_cours): (bool, bool),
+    ) -> ReponseBoite {
+        self.barre(ui, mesures.nombre_total(), favoris.nombre());
         if self.repliee {
-            return None;
+            return ReponseBoite::default();
         }
         ui.separator();
         ScrollArea::vertical()
@@ -129,23 +180,31 @@ impl Boite {
             .show(ui, |ui| match self.onglet {
                 Onglet::Informations => {
                     informations(ui, mesures, preparations, photo, lieu);
-                    None
+                    ReponseBoite::default()
                 }
                 Onglet::Mesures => onglet_mesures(ui, mesures),
                 Onglet::Photo => onglet_photo(ui, &mut self.id_saisi, photo),
+                Onglet::Favoris => onglet_favoris(
+                    ui,
+                    favoris,
+                    photo,
+                    &mut self.renommage,
+                    &mut self.message_favoris,
+                    (ajout_en_cours, fichier_en_cours),
+                ),
                 Onglet::Dessus => {
                     onglet_dessus(ui, (dessus, export), preparations, photo, limite_texture);
-                    None
+                    ReponseBoite::default()
                 }
             })
             .inner
     }
 
     /// Onglets à gauche, bouton replier/déplier à droite ; un clic sur un onglet déplie la boîte.
-    fn barre(&mut self, ui: &mut Ui, nombre_de_mesures: usize) {
+    fn barre(&mut self, ui: &mut Ui, nombre_de_mesures: usize, nombre_de_favoris: usize) {
         ui.horizontal(|ui| {
             for onglet in Onglet::TOUS {
-                let titre = onglet.titre(nombre_de_mesures);
+                let titre = onglet.titre(nombre_de_mesures, nombre_de_favoris);
                 let choisi = !self.repliee && self.onglet == onglet;
                 if ui.add(Button::selectable(choisi, titre)).clicked() {
                     self.onglet = onglet;
@@ -208,15 +267,19 @@ fn informations(
         });
 }
 
-fn onglet_mesures(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
+fn onglet_mesures(ui: &mut Ui, mesures: &mut Mesures) -> ReponseBoite {
     if mesures.nombre_total() == 0 {
         texte_grise(
             ui,
             "Aucune mesure. Les boutons « Hauteur » et « ↔ » de la photo lancent une mesure de hauteur ou de largeur ; les boutons « Longueur » et « Surface » de la carte, une mesure au sol.",
         );
-        return None;
+        return ReponseBoite::default();
     }
-    panneau_hauteur::liste(ui, mesures)
+    let mut reponse = ReponseBoite::default();
+    if let Some(id) = panneau_hauteur::liste(ui, mesures) {
+        reponse.a_ouvrir = Some(ChoixPhoto::seule(id));
+    }
+    reponse
 }
 
 /// Infobulle du champ « Aller à une photo ».
@@ -269,14 +332,12 @@ fn aller_a_une_photo(ui: &mut Ui, id_saisi: &mut String) -> Option<String> {
 }
 
 /// Fiche de la photo ouverte, une ligne par valeur connue.
-fn onglet_photo(
-    ui: &mut Ui,
-    id_saisi: &mut String,
-    photo: Option<&PhotoOuverte>,
-) -> Option<String> {
+fn onglet_photo(ui: &mut Ui, id_saisi: &mut String, photo: Option<&PhotoOuverte>) -> ReponseBoite {
+    let mut reponse = ReponseBoite::default();
     if let Some(identifiant) = aller_a_une_photo(ui, id_saisi) {
         id_saisi.clear();
-        return Some(identifiant);
+        reponse.a_ouvrir = Some(ChoixPhoto::seule(identifiant));
+        return reponse;
     }
     ui.separator();
     let Some(photo) = photo else {
@@ -284,7 +345,7 @@ fn onglet_photo(
             ui,
             "Aucune photo ouverte : cliquez sur une ligne orange de la carte.",
         );
-        return None;
+        return reponse;
     };
     let fiche = &photo.fiche;
     let lignes = [
@@ -332,7 +393,249 @@ fn onglet_photo(
         ui.label("Photo : contributeurs ");
         ui.hyperlink_to("Panoramax", "https://panoramax.fr");
     });
-    None
+    reponse
+}
+
+/// Infobulle du bouton « Ajouter la photo affichée ».
+const AJOUTER_FAVORI: &str =
+    "Ajoute la photo affichée aux favoris, nommée d'après son lieu (hameau, commune, voie, PR)";
+/// Pourquoi le bouton d'ajout de favori est grisé pendant la recherche du lieu.
+const AJOUT_FAVORI_EN_COURS: &str = "Recherche du lieu en cours";
+/// Infobulle du bouton « Exporter… ».
+const EXPORTER_FAVORIS: &str = "Enregistre les favoris dans un fichier JSON, à reprendre sur un autre poste ou dans web-measures";
+/// Infobulle du bouton « Importer… ».
+const IMPORTER_FAVORIS: &str = "Ajoute les favoris d'un fichier JSON (export de Visura ou de web-measures) ; les photos déjà favorites restent une fois chacune";
+/// Pourquoi les boutons d'export et d'import sont grisés pendant une opération de fichier.
+const FICHIER_FAVORIS_EN_COURS: &str = "Opération de fichier en cours";
+/// Infobulle de la saisie du titre d'un favori.
+const TITRE_FAVORI: &str =
+    "Titre du favori (vide : nom automatique du lieu). Entrée enregistre, Échap annule";
+/// Infobulle d'une ligne de la liste des favoris.
+const LIGNE_FAVORI: &str = "Un clic ouvre la photo ; glissez la ligne pour changer l'ordre";
+
+/// Onglet Favoris : ajout de la photo affichée, export et import, puis la liste, que l'on renomme, réorganise
+/// au glisser-déposer et ampute, comme dans web-measures.
+fn onglet_favoris(
+    ui: &mut Ui,
+    favoris: &mut Favoris,
+    photo: Option<&PhotoOuverte>,
+    renommage: &mut Option<(String, String)>,
+    message: &mut Option<String>,
+    (ajout_en_cours, fichier_en_cours): (bool, bool),
+) -> ReponseBoite {
+    let mut reponse = ReponseBoite::default();
+    let id_photo = photo.map(|photo| photo.fiche.id.as_str());
+    let deja_favorite = id_photo.is_some_and(|id| favoris.contient(id));
+    // Bouton « Ajouter la photo affichée », grisée tant qu'il ne peut pas avoir d'effet.
+    let (actif, raison) = match (id_photo, deja_favorite) {
+        (None, _) => (false, "Aucune photo affichée"),
+        (Some(_), true) => (
+            false,
+            "Photo déjà en favori (la croix de sa ligne, dans la liste, la retire)",
+        ),
+        (Some(_), false) if ajout_en_cours => (false, AJOUT_FAVORI_EN_COURS),
+        (Some(_), false) => (true, ""),
+    };
+    let bouton = ui.add_enabled(actif, Button::new("Ajouter la photo affichée"));
+    let bouton = if actif {
+        bouton.on_hover_text(AJOUTER_FAVORI)
+    } else {
+        bouton.on_disabled_hover_text(raison)
+    };
+    if bouton.clicked() {
+        reponse.ajouter_favori = true;
+    }
+    // Export et import.
+    ui.horizontal(|ui| {
+        let export = ui.add_enabled(
+            !favoris.vide() && !fichier_en_cours,
+            Button::new("Exporter…"),
+        );
+        let export = if favoris.vide() {
+            export.on_disabled_hover_text("Aucun favori à enregistrer")
+        } else if fichier_en_cours {
+            export.on_disabled_hover_text(FICHIER_FAVORIS_EN_COURS)
+        } else {
+            export.on_hover_text(EXPORTER_FAVORIS)
+        };
+        if export.clicked() {
+            reponse.exporter_favoris = true;
+        }
+        let import = ui.add_enabled(!fichier_en_cours, Button::new("Importer…"));
+        let import = if fichier_en_cours {
+            import.on_disabled_hover_text(FICHIER_FAVORIS_EN_COURS)
+        } else {
+            import.on_hover_text(IMPORTER_FAVORIS)
+        };
+        if import.clicked() {
+            reponse.importer_favoris = true;
+        }
+    });
+    if let Some(message) = message {
+        texte_grise(ui, message);
+    }
+    ui.separator();
+    if favoris.vide() {
+        texte_grise(
+            ui,
+            "Aucun favori. Le bouton « Ajouter la photo affichée » retient la photo ouverte.",
+        );
+        return reponse;
+    }
+    // Liste : une ligne par favori, réorganisable au glisser-déposer (sauf pendant la saisie d'un titre).
+    let mut lignes: Vec<Rect> = Vec::new();
+    let mut a_ouvrir: Option<ChoixPhoto> = None;
+    let mut a_retirer: Option<String> = None;
+    let mut a_renommer: Option<(String, String)> = None;
+    let mut a_deplacer: Option<(String, usize)> = None;
+    for (index, favori) in favoris.liste().iter().enumerate() {
+        let actuelle = id_photo == Some(favori.id.as_str());
+        if renommage
+            .as_ref()
+            .is_some_and(|(id, _)| id.as_str() == favori.id)
+        {
+            let ligne = ui.horizontal(|ui| {
+                let Some((_, saisie)) = renommage.as_mut() else {
+                    return;
+                };
+                let champ = ui.add(
+                    TextEdit::singleline(saisie)
+                        .desired_width(ui.available_width())
+                        .hint_text(&favori.nom),
+                );
+                champ.request_focus();
+                let champ = champ.on_hover_text(TITRE_FAVORI);
+                if champ.lost_focus() {
+                    let annule = ui.input(|entree| entree.key_pressed(eframe::egui::Key::Escape));
+                    if !annule {
+                        a_renommer = Some((favori.id.clone(), saisie.clone()));
+                    }
+                    *renommage = None;
+                }
+            });
+            lignes.push(ligne.response.rect);
+            continue;
+        }
+        let contenu = |ui: &mut Ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    let texte = match &favori.titre {
+                        Some(titre) => titre.clone(),
+                        None => favori.nom.clone(),
+                    };
+                    let infobulle = if actuelle {
+                        "Photo affichée".to_owned()
+                    } else {
+                        match favori.cap {
+                            Some(cap) => format!(
+                                "Aller à la photo {} · Cap : {}°",
+                                favori.id,
+                                nombre(cap, 1)
+                            ),
+                            None => format!("Aller à la photo {}", favori.id),
+                        }
+                    };
+                    let bouton = ui.add(Button::selectable(actuelle, texte).wrap());
+                    let bouton = if actuelle {
+                        bouton.on_hover_text("Photo affichée")
+                    } else {
+                        bouton.on_hover_text(infobulle)
+                    };
+                    if bouton.clicked() {
+                        a_ouvrir = Some(ChoixPhoto {
+                            id: favori.id.clone(),
+                            cap: favori.cap,
+                        });
+                    }
+                    if favori.titre.is_some() {
+                        ui.add(Label::new(RichText::new(&favori.nom).weak().small()).wrap());
+                    }
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .small_button("×")
+                        .on_hover_text("Retirer ce favori")
+                        .clicked()
+                    {
+                        a_retirer = Some(favori.id.clone());
+                    }
+                    if ui
+                        .small_button("✎")
+                        .on_hover_text("Renommer ce favori")
+                        .clicked()
+                    {
+                        *renommage =
+                            Some((favori.id.clone(), favori.titre.clone().unwrap_or_default()));
+                    }
+                });
+            });
+        };
+        let ligne = ui
+            .dnd_drag_source(
+                Id::unique(("favori", index)),
+                GlisseFavori(favori.id.clone()),
+                contenu,
+            )
+            .response
+            .on_hover_text(LIGNE_FAVORI);
+        lignes.push(ligne.rect);
+    }
+    // Repère d'insertion pendant le glisser, et dépôt au relâchement.
+    if let Some(glisse) = DragAndDrop::payload::<GlisseFavori>(ui.ctx())
+        && let Some(depart) = favoris
+            .liste()
+            .iter()
+            .position(|favori| favori.id == glisse.0)
+        && let Some(position) = ui.input(|entree| entree.pointer.interact_pos())
+    {
+        let index = indice_d_insertion(&lignes, position.y);
+        // Juste avant ou juste après la ligne glissée : rien ne changerait, pas de repère.
+        if index != depart && index != depart + 1 {
+            let demi_espace = ui.spacing().item_spacing.y / 2.0;
+            let y = y_du_repere(&lignes, index, demi_espace);
+            ui.painter()
+                .hline(ui.max_rect().x_range(), y, ui.visuals().selection.stroke);
+        }
+        if ui.input(|entree| entree.pointer.any_released()) {
+            a_deplacer = Some((glisse.0.clone(), index));
+        }
+    }
+    if let Some((id, index)) = a_deplacer {
+        favoris.deplacer(&id, index);
+    }
+    if let Some(id) = a_retirer {
+        favoris.retirer(&id);
+    }
+    if let Some((id, titre)) = a_renommer {
+        favoris.renommer(&id, &titre);
+    }
+    let n = favoris.nombre();
+    let pluriel = if n > 1 { "s" } else { "" };
+    texte_grise(
+        ui,
+        &format!("{n} photo{pluriel} · gardée{pluriel} dans Visura"),
+    );
+    reponse.a_ouvrir = a_ouvrir;
+    reponse
+}
+
+/// Index d'insertion (0 à n) sous le pointeur, comme `insertionIndex` de favoris.js : avant la première ligne
+/// dont le milieu est au-dessous du pointeur.
+fn indice_d_insertion(lignes: &[Rect], y: f32) -> usize {
+    lignes
+        .iter()
+        .position(|ligne| y < ligne.center().y)
+        .unwrap_or(lignes.len())
+}
+
+/// Ordonnée du repère d'insertion : au milieu de l'intervalle entre deux lignes, une demi-marge au-dessus de la
+/// première ou au-dessous de la dernière, comme `showMarker` de favoris.js.
+fn y_du_repere(lignes: &[Rect], index: usize, demi_espace: f32) -> f32 {
+    match index {
+        0 => lignes[0].top() - demi_espace,
+        index if index >= lignes.len() => lignes[lignes.len() - 1].bottom() + demi_espace,
+        index => (lignes[index - 1].bottom() + lignes[index].top()) / 2.0,
+    }
 }
 
 /// Texte du presse-papiers ; `None` s'il est vide ou illisible.
@@ -681,10 +984,12 @@ mod tests {
 
     #[test]
     fn le_titre_des_mesures_porte_leur_nombre() {
-        assert_eq!(Onglet::Mesures.titre(0), "Mesures");
-        assert_eq!(Onglet::Mesures.titre(3), "Mesures 3");
-        assert_eq!(Onglet::Photo.titre(3), "Photo");
-        assert_eq!(Onglet::Dessus.titre(3), "Vue du dessus");
+        assert_eq!(Onglet::Mesures.titre(0, 0), "Mesures");
+        assert_eq!(Onglet::Mesures.titre(3, 0), "Mesures 3");
+        assert_eq!(Onglet::Photo.titre(3, 0), "Photo");
+        assert_eq!(Onglet::Dessus.titre(3, 0), "Vue du dessus");
+        assert_eq!(Onglet::Favoris.titre(0, 0), "Favoris");
+        assert_eq!(Onglet::Favoris.titre(0, 2), "Favoris 2");
     }
 
     #[test]
@@ -770,5 +1075,41 @@ mod tests {
             texte_producteur(&fiche).as_deref(),
             Some("Département (etalab-2.0)")
         );
+    }
+
+    /// Quatre lignes empilées de 10 px de haut, espacées de 6 px (3 px de marge de chaque côté).
+    fn lignes_pour_essai() -> Vec<Rect> {
+        (0..4)
+            .map(|index| {
+                let top = index as f32 * 16.0 + 100.0;
+                Rect::from_min_size(eframe::egui::pos2(0.0, top), eframe::egui::vec2(50.0, 10.0))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn l_index_d_insertion_suit_le_pointeur() {
+        let lignes = lignes_pour_essai();
+        // Au-dessus du milieu de la première ligne : avant elle
+        assert_eq!(indice_d_insertion(&lignes, 104.0), 0);
+        // Juste au-dessous de son milieu : après elle
+        assert_eq!(indice_d_insertion(&lignes, 106.0), 1);
+        // Dans l'intervalle entre deux lignes : avant la suivante
+        assert_eq!(indice_d_insertion(&lignes, 112.0), 1);
+        // Au-dessous de la dernière : après elle
+        assert_eq!(indice_d_insertion(&lignes, 1000.0), 4);
+        // Liste vide : après tout
+        assert_eq!(indice_d_insertion(&[], 0.0), 0);
+    }
+
+    #[test]
+    fn le_repere_d_insertion_est_entre_les_lignes() {
+        let lignes = lignes_pour_essai();
+        // Au-dessus de la première : une demi-marge au-dessus d'elle
+        assert!((y_du_repere(&lignes, 0, 3.0) - 97.0).abs() < 1e-5);
+        // Entre les lignes 0 et 1 : au milieu de l'intervalle
+        assert!((y_du_repere(&lignes, 1, 3.0) - 113.0).abs() < 1e-5);
+        // Après la dernière : une demi-marge au-dessous d'elle
+        assert!((y_du_repere(&lignes, 4, 3.0) - 161.0).abs() < 1e-5);
     }
 }

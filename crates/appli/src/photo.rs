@@ -24,7 +24,7 @@ use coeur::dessus::projection::lignes_de_tuiles_du_sol;
 /// doit s'y fier.
 const CHAMP_PLAN_DEFAUT_DEG: f64 = 70.0;
 /// Champ vertical d'ouverture d'une photo à 360°.
-const CHAMP_OUVERTURE_DEG: f64 = 70.0;
+pub(crate) const CHAMP_OUVERTURE_DEG: f64 = 70.0;
 /// Plus grande dimension d'une image HD entière affichée.
 const DIMENSION_HD_MAX: u32 = 8192;
 /// Rapport largeur/hauteur de la zone d'affichage avant sa première image.

@@ -238,9 +238,17 @@ nuage LiDAR HD (bouton « Analyse fine » avec avancement, herbe au sol, végét
 ni proposés sur un tablier, hauteur de chute cotée du tablier au fond franchi, caméra à sa hauteur de prise de vue et à
 l'échelle dans les graphiques. Ensuite : P7, export.
 
-### 6. Relevé et fiches — à faire
+### 6. Relevé et fiches — en cours
 
-Relevé d'objets, couches importées, favoris et fiches PDF.
+Relevé d'objets, couches importées et fiches PDF.
+
+Fait (20/12/2026) : favoris, portés de `favoris.js` de `web-measures`. Onglet « Favoris » de la boîte
+d'informations : ajout de la photo affichée (nom automatique « hameau – commune – voie – PR », cherché en tâche de
+fond, cap regardé gardé si la fiche connaît l'azimut), renommage en place (titre de 200 caractères au plus, vide =
+retour au nom automatique), suppression, réorganisation au glisser-déposer avec repère d'insertion, export et
+import d'un fichier JSON au format de web-measures (identifiants valides seuls, une fois chacun). Un clic ouvre la
+photo, tournée vers le cap gardé. Écarts assumés : le nom du pont ne fait pas partie du nom automatique, commune et
+voie ne s'affichent pas en gras dans la liste.
 
 ### 7. Livraison — à faire
 

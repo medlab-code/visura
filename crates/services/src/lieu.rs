@@ -106,7 +106,7 @@ impl Lieu {
 }
 
 /// « PR 4 +0185 » (« PR 4 -0185 » avant le PR) : distance arrondie au mètre, sur 4 chiffres au moins (`repereText`).
-fn texte_pr(numero: u32, distance_m: f64) -> String {
+pub fn texte_pr(numero: u32, distance_m: f64) -> String {
     let metres = distance_m.round() as i64;
     let signe = if metres < 0 { '-' } else { '+' };
     format!("PR {numero} {signe}{:04}", metres.abs())
