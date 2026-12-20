@@ -73,6 +73,8 @@ pub struct Donnees {
     pub version_ortho_plus: Option<u64>,
     /// Identité du contour de recherche : change quand il est remplacé ou effacé.
     pub version_contour_recherche: u64,
+    /// Route sélectionnée à faire ressortir (normalisée).
+    pub route_active: Option<String>,
 }
 
 /// Tout ce qui influence les couches fixes : si la clé ne change pas, les maillages restent valables.
@@ -175,6 +177,7 @@ mod tests {
                 contour_territoire: true,
                 version_ortho_plus: None,
                 version_contour_recherche: 1,
+                route_active: None,
             },
         }
     }

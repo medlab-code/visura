@@ -14,17 +14,20 @@ mod emprise;
 use std::sync::Arc;
 
 use eframe::egui::{
-    Align2, Color32, Context, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2,
+    Align2, Color32, Context, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind,
+    Vec2,
 };
 use eframe::emath::GuiRounding;
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use services::ClientWeb;
+use services::admin::{InfoCommune, normaliser_nom_commune};
+use services::requeteur::normaliser_route;
 use walkers::{Projector, TileId, lon_lat};
 
 use crate::masque::FiltreTerritoire;
-use crate::theme::famille_cartouche;
+use crate::theme::{COULEUR_ACCENT, famille_cartouche, famille_grasse, famille_italique};
 use crate::tuiles::emprise_tuile;
-use chargement::{Chargeur, Demande, Donnees, emprise_maille, maille};
+use chargement::{Chargeur, Demande, Localite, RangLocalite, emprise_maille, maille};
 pub use emprise::EmpriseLibre;
 
 /// Zooms de la carte où chaque couche apparaît.
@@ -39,7 +42,11 @@ const DONNEES_ROUTES_MAX: u8 = 13;
 const DONNEES_VOIES: u8 = 15;
 
 const PAS_DECIMATION: f32 = 1.5;
-const TAILLE_LOCALITE: f32 = 14.3;
+const TAILLE_GRANDE_VILLE_MAX: f32 = 17.0;
+const TAILLE_GRANDE_VILLE: f32 = 15.5;
+const TAILLE_CHEF_LIEU: f32 = 15.0;
+const TAILLE_LOCALITE: f32 = 14.0;
+const TAILLE_LIEU_DIT: f32 = 13.0;
 const TAILLE_RUE: f32 = 12.35;
 const TAILLE_REPERE: f32 = 10.0;
 /// Texte d'un cartouche : à cette taille, les majuscules d'Inter (0,7275 fois la taille) font 10 pixels juste sur un écran
@@ -125,6 +132,7 @@ struct DemandesDeLaVue {
     routes: Vec<Demande>,
     noms: Vec<Demande>,
     communes: Vec<Demande>,
+    hierarchie: Option<Demande>,
     reperes: Vec<Demande>,
 }
 
@@ -142,6 +150,7 @@ impl DemandesDeLaVue {
             } else {
                 DONNEES_VOIES
             });
+            demandes.hierarchie = Some(Demande::HierarchieCommunes);
         }
         if zoom >= ZOOM_ROUTES_PRINCIPALES {
             demandes.routes = plan_ign(zoom_entier.min(DONNEES_ROUTES_MAX));
@@ -171,6 +180,9 @@ impl DemandesDeLaVue {
         let mut toutes = self.reperes;
         for liste in [self.communes, self.noms, self.routes, self.voies] {
             toutes.extend(liste);
+        }
+        if let Some(hierarchie) = self.hierarchie {
+            toutes.push(hierarchie);
         }
         toutes
     }
@@ -207,6 +219,47 @@ impl CouchesOrthoPlus {
         self.chargeur.demander(self.demandes(vue).toutes());
     }
 
+    /// Demande uniquement les routes numérotées de la vue (pour surligner la route active sur tout fond).
+    pub fn demander_routes(&self, vue: &VueOrthoPlus) {
+        self.chargeur.demander(self.demandes(vue).routes);
+    }
+
+    /// Surligne la route sélectionnée dans le style de Trajecta : halo translucide 9 px puis cœur 3,5 px.
+    pub fn formes_route_surlignee(&self, vue: &VueOrthoPlus, route_active: &str) -> Vec<Shape> {
+        let cible = normaliser_route(route_active);
+        if cible.is_empty() {
+            return Vec::new();
+        }
+        let demandes = self.demandes(vue);
+        let stroke_halo = Stroke::new(
+            9.0,
+            Color32::from_rgba_unmultiplied(
+                COULEUR_ACCENT.r(),
+                COULEUR_ACCENT.g(),
+                COULEUR_ACCENT.b(),
+                90,
+            ),
+        );
+        let stroke_coeur = Stroke::new(3.5, COULEUR_ACCENT);
+        let mut halos = Vec::new();
+        let mut coeurs = Vec::new();
+        for donnees in self.chargeur.pretes(&demandes.routes) {
+            for route in &donnees.routes {
+                if !correspond_route(&route.numero, &cible) {
+                    continue;
+                }
+                for ligne in &route.lignes {
+                    for points in morceaux(vue, ligne, COULEUR_ACCENT) {
+                        halos.push(Shape::line(points.1.clone(), stroke_halo));
+                        coeurs.push(Shape::line(points.1, stroke_coeur));
+                    }
+                }
+            }
+        }
+        halos.extend(coeurs);
+        halos
+    }
+
     /// Voies sans numéro, routes numérotées et limites des communes, de bas en haut.
     pub fn formes_voies_et_communes(&self, vue: &VueOrthoPlus) -> Vec<Shape> {
         let demandes = self.demandes(vue);
@@ -216,18 +269,27 @@ impl CouchesOrthoPlus {
                 voies.extend(morceaux(vue, ligne, GRIS_VOIE));
             }
         }
-        let mut routes = Vec::new();
+        let mut routes_classees: Vec<(u8, Color32, Vec<Pos2>)> = Vec::new();
         for donnees in self.chargeur.pretes(&demandes.routes) {
             for route in &donnees.routes {
                 if !route_visible(&route.numero, vue.zoom) {
                     continue;
                 }
+                let prio = priorite_route(&route.numero, None);
                 let couleur = couleur_route(&route.numero);
                 for ligne in &route.lignes {
-                    routes.extend(morceaux(vue, ligne, couleur));
+                    for points in morceaux(vue, ligne, couleur) {
+                        routes_classees.push((prio, points.0, points.1));
+                    }
                 }
             }
         }
+        // Petites routes d'abord, grands axes par-dessus aux carrefours.
+        routes_classees.sort_by_key(|(prio, _, _)| *prio);
+        let routes: Vec<(Color32, Vec<Pos2>)> = routes_classees
+            .into_iter()
+            .map(|(_, couleur, points)| (couleur, points))
+            .collect();
         let mut formes = formes_avec_lisere(voies, vue.zoom);
         formes.extend(formes_avec_lisere(routes, vue.zoom));
         let visible = vue.emprise_wgs84();
@@ -241,28 +303,112 @@ impl CouchesOrthoPlus {
         formes
     }
 
-    /// Cartouches des numéros de route, noms et points de repère ; un texte qui en toucherait un autre est omis.
+    /// Cartouches des numéros de route, noms et points de repère, posés par priorité globale décroissante.
     pub fn dessiner_textes(&self, peintre: &Painter, vue: &VueOrthoPlus) {
+        self.dessiner_textes_avec_route(peintre, vue, None);
+    }
+
+    /// Comme [`Self::dessiner_textes`], en donnant la priorité maximale aux cartouches de `route_active`.
+    pub fn dessiner_textes_avec_route(
+        &self,
+        peintre: &Painter,
+        vue: &VueOrthoPlus,
+        route_active: Option<&str>,
+    ) {
+        let cible_route = route_active.map(normaliser_route).filter(|r| !r.is_empty());
         let demandes = self.demandes(vue);
         let mut place = Place {
             peintre,
             vue,
             occupes: Vec::new(),
         };
-        let numeros = if vue.zoom < ZOOM_VOIES {
+        let pretes_hierarchie = demandes
+            .hierarchie
+            .map(|d| self.chargeur.pretes(&[d]))
+            .unwrap_or_default();
+        let hierarchie = pretes_hierarchie.first().map(|d| &d.infos_communes);
+
+        let mut grandes_et_chefs: Vec<(u32, Pos2, &str, FontId)> = Vec::new();
+        let mut communes: Vec<(u32, Pos2, &str, FontId)> = Vec::new();
+        let mut lieux_dits: Vec<(u32, Pos2, &str, FontId)> = Vec::new();
+        let pretes_noms = self.chargeur.pretes(&demandes.noms);
+        for donnees in &pretes_noms {
+            for loc in &donnees.localites {
+                let Some(centre) = place.centre(loc.position) else {
+                    continue;
+                };
+                let (bande, prio, police) = classer_localite(loc, hierarchie);
+                match bande {
+                    BandeLocalite::GrandeVille | BandeLocalite::ChefLieuCanton => {
+                        grandes_et_chefs.push((prio, centre, &loc.texte, police));
+                    }
+                    BandeLocalite::Commune => {
+                        communes.push((prio, centre, &loc.texte, police));
+                    }
+                    BandeLocalite::LieuDit => {
+                        lieux_dits.push((prio, centre, &loc.texte, police));
+                    }
+                }
+            }
+        }
+        grandes_et_chefs.sort_by(|a, b| b.0.cmp(&a.0));
+        communes.sort_by(|a, b| b.0.cmp(&a.0));
+
+        let numeros_demandes = if vue.zoom < ZOOM_VOIES {
             &demandes.routes
         } else {
             &demandes.voies
         };
-        for donnees in self.chargeur.pretes(numeros) {
+        let pretes_numeros = self.chargeur.pretes(numeros_demandes);
+        let mut routes_principales: Vec<(u8, bool, LonLat, &str)> = Vec::new();
+        let mut routes_secondaires: Vec<(u8, LonLat, &str)> = Vec::new();
+        for donnees in &pretes_numeros {
             for numero in &donnees.numeros {
-                if route_visible(&numero.texte, vue.zoom) {
-                    place.cartouche(numero.position, &numero.texte);
+                let active = cible_route
+                    .as_deref()
+                    .is_some_and(|cible| correspond_route(&numero.texte, cible));
+                if !active && !route_visible(&numero.texte, vue.zoom) {
+                    continue;
+                }
+                let prio = if active {
+                    u8::MAX
+                } else {
+                    priorite_route(&numero.texte, numero.importance)
+                };
+                if prio >= 60 {
+                    routes_principales.push((prio, active, numero.position, &numero.texte));
+                } else {
+                    routes_secondaires.push((prio, numero.position, &numero.texte));
                 }
             }
         }
-        for donnees in self.chargeur.pretes(&demandes.noms) {
-            place.noms(&donnees, vue.zoom >= ZOOM_VOIES);
+        routes_principales.sort_by(|a, b| b.0.cmp(&a.0));
+        routes_secondaires.sort_by(|a, b| b.0.cmp(&a.0));
+
+        for (_, centre, texte, police) in grandes_et_chefs {
+            place.nom(centre, texte, police);
+        }
+        for (_, active, pos, texte) in routes_principales {
+            place.cartouche(pos, texte, active);
+        }
+        for (_, centre, texte, police) in communes {
+            place.nom(centre, texte, police);
+        }
+        for (_, pos, texte) in routes_secondaires {
+            place.cartouche(pos, texte, false);
+        }
+        for (_, centre, texte, police) in lieux_dits {
+            place.nom(centre, texte, police);
+        }
+        if vue.zoom >= ZOOM_VOIES {
+            let police_rue = FontId::proportional(TAILLE_RUE);
+            for donnees in &pretes_noms {
+                for rue in &donnees.rues {
+                    if let Some(centre) = place.centre(rue.position) {
+                        place.nom(centre, &rue.texte, police_rue.clone());
+                    }
+                }
+            }
         }
         for donnees in self.chargeur.pretes(&demandes.reperes) {
             for repere in &donnees.reperes {
@@ -404,7 +550,7 @@ impl Place<'_> {
         libre
     }
 
-    fn cartouche(&mut self, position: LonLat, numero: &str) {
+    fn cartouche(&mut self, position: LonLat, numero: &str, active: bool) {
         let Some(centre) = self.centre(position) else {
             return;
         };
@@ -418,6 +564,18 @@ impl Place<'_> {
             .round_to_pixels(self.peintre.pixels_per_point());
         if !self.reserver(cadre, ECART_CARTOUCHES) {
             return;
+        }
+        if active {
+            for (ecart, alpha) in [(7.5_f32, 35_u8), (5.5, 80), (3.8, 145), (2.2, 240)] {
+                let halo = Color32::from_rgba_unmultiplied(
+                    COULEUR_ACCENT.r(),
+                    COULEUR_ACCENT.g(),
+                    COULEUR_ACCENT.b(),
+                    alpha,
+                );
+                self.peintre
+                    .rect_filled(cadre.expand(ecart), ARRONDI_CARTOUCHE + ecart, halo);
+            }
         }
         // Sans listel, un fin contour sombre détache le cartouche de l'orthophoto.
         let contour = if listel {
@@ -436,22 +594,8 @@ impl Place<'_> {
             .galley(cadre.min + MARGE_CARTOUCHE, texte, couleur);
     }
 
-    fn noms(&mut self, donnees: &Donnees, avec_rues: bool) {
-        for nom in &donnees.localites {
-            if let Some(centre) = self.centre(nom.position) {
-                self.nom(centre, &nom.texte, TAILLE_LOCALITE);
-            }
-        }
-        for nom in donnees.rues.iter().filter(|_| avec_rues) {
-            if let Some(centre) = self.centre(nom.position) {
-                self.nom(centre, &nom.texte, TAILLE_RUE);
-            }
-        }
-    }
-
     /// Texte blanc détouré de noir.
-    fn nom(&mut self, centre: Pos2, texte: &str, taille: f32) {
-        let police = FontId::proportional(taille);
+    fn nom(&mut self, centre: Pos2, texte: &str, police: FontId) {
         let contour = self
             .peintre
             .layout_no_wrap(texte.to_owned(), police.clone(), Color32::BLACK);
@@ -481,7 +625,96 @@ impl Place<'_> {
         self.peintre
             .circle_stroke(centre, rayon, Stroke::new(1.0, Color32::WHITE));
         let au_dessus = centre - Vec2::new(0.0, rayon + 8.0);
-        self.nom(au_dessus, &format!("PR {numero}"), TAILLE_REPERE);
+        self.nom(
+            au_dessus,
+            &format!("PR {numero}"),
+            FontId::proportional(TAILLE_REPERE),
+        );
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BandeLocalite {
+    GrandeVille,
+    ChefLieuCanton,
+    Commune,
+    LieuDit,
+}
+
+fn classer_localite(
+    loc: &Localite,
+    hierarchie: Option<&std::collections::HashMap<String, InfoCommune>>,
+) -> (BandeLocalite, u32, FontId) {
+    if loc.rang_ign == RangLocalite::LieuDit {
+        return (
+            BandeLocalite::LieuDit,
+            0,
+            FontId::new(TAILLE_LIEU_DIT, famille_italique()),
+        );
+    }
+    let info = hierarchie.and_then(|h| h.get(&normaliser_nom_commune(&loc.texte)));
+    let pop = info.map_or(0, |i| i.population);
+    let est_pref = info.is_some_and(|i| i.prefecture || i.sous_prefecture);
+    let est_chef_lieu = info.is_some_and(|i| i.chef_lieu_canton);
+
+    if est_pref || pop >= 10_000 || loc.rang_ign == RangLocalite::GrandeVille {
+        let taille = if info.is_some_and(|i| i.prefecture) || pop >= 20_000 {
+            TAILLE_GRANDE_VILLE_MAX
+        } else {
+            TAILLE_GRANDE_VILLE
+        };
+        let bonus = if info.is_some_and(|i| i.prefecture) {
+            50_000
+        } else if info.is_some_and(|i| i.sous_prefecture) {
+            20_000
+        } else {
+            0
+        };
+        return (
+            BandeLocalite::GrandeVille,
+            400_000 + pop + bonus,
+            FontId::new(taille, famille_grasse()),
+        );
+    }
+    if est_chef_lieu {
+        return (
+            BandeLocalite::ChefLieuCanton,
+            300_000 + pop,
+            FontId::new(TAILLE_CHEF_LIEU, famille_grasse()),
+        );
+    }
+    let bonus_ign = if loc.rang_ign == RangLocalite::Ville {
+        5_000
+    } else {
+        0
+    };
+    (
+        BandeLocalite::Commune,
+        100_000 + pop + bonus_ign,
+        FontId::new(TAILLE_LOCALITE, FontFamily::Proportional),
+    )
+}
+
+/// Vrai si le libellé d'une tuile (« D 974 », « E17 A31 ») correspond à `route_active_norm` (« D974 », « A31 »).
+fn correspond_route(numero_tuile: &str, route_active_norm: &str) -> bool {
+    let norm = normaliser_route(numero_tuile);
+    if norm == route_active_norm {
+        return true;
+    }
+    numero_tuile
+        .split_whitespace()
+        .any(|morceau| normaliser_route(morceau) == route_active_norm)
+}
+
+/// Priorité d'une route pour le dessin des traits et le placement des cartouches.
+fn priorite_route(numero: &str, importance: Option<u8>) -> u8 {
+    match categorie(numero) {
+        Some('A') => 100,
+        Some('E') => 95,
+        Some('N') => 90,
+        Some('M') => importance.map_or(72, |i| 76 - i.clamp(1, 5)),
+        Some('D') => importance.map_or(60, |i| 75 - i.clamp(1, 5) * 5),
+        _ => 30,
     }
 }
 
@@ -639,5 +872,80 @@ mod tests {
     fn les_departementales_apparaissent_au_zoom_10() {
         assert!(route_visible("A31", 7.0) && !route_visible("D974", 9.9));
         assert!(route_visible("D974", 10.0));
+    }
+
+    #[test]
+    fn priorite_des_routes_et_localites() {
+        assert!(priorite_route("A31", Some(1)) > priorite_route("N74", Some(2)));
+        assert!(priorite_route("N74", None) > priorite_route("D974", Some(2)));
+        assert!(priorite_route("D974", Some(2)) > priorite_route("D104a", Some(5)));
+        assert!(priorite_route("D104a", Some(5)) > priorite_route("C12", None));
+
+        let mut hierarchie = std::collections::HashMap::new();
+        hierarchie.insert(
+            normaliser_nom_commune("Dijon"),
+            InfoCommune {
+                population: 161_830,
+                prefecture: true,
+                sous_prefecture: false,
+                chef_lieu_canton: true,
+            },
+        );
+        hierarchie.insert(
+            normaliser_nom_commune("Is-sur-Tille"),
+            InfoCommune {
+                population: 4_350,
+                prefecture: false,
+                sous_prefecture: false,
+                chef_lieu_canton: true,
+            },
+        );
+        hierarchie.insert(
+            normaliser_nom_commune("Pont"),
+            InfoCommune {
+                population: 157,
+                prefecture: false,
+                sous_prefecture: false,
+                chef_lieu_canton: false,
+            },
+        );
+        let loc = |texte: &str, rang_ign| Localite {
+            position: LonLat {
+                lon: 5.0,
+                lat: 47.0,
+            },
+            texte: texte.to_owned(),
+            rang_ign,
+        };
+
+        let (b_dijon, p_dijon, f_dijon) =
+            classer_localite(&loc("DIJON", RangLocalite::GrandeVille), Some(&hierarchie));
+        let (b_is, p_is, f_is) =
+            classer_localite(&loc("Is-sur-Tille", RangLocalite::Ville), Some(&hierarchie));
+        let (b_pont, p_pont, f_pont) =
+            classer_localite(&loc("Pont", RangLocalite::Commune), Some(&hierarchie));
+        let (b_ld, p_ld, f_ld) = classer_localite(
+            &loc("Les Granges", RangLocalite::LieuDit),
+            Some(&hierarchie),
+        );
+
+        assert_eq!(b_dijon, BandeLocalite::GrandeVille);
+        assert_eq!(b_is, BandeLocalite::ChefLieuCanton);
+        assert_eq!(b_pont, BandeLocalite::Commune);
+        assert_eq!(b_ld, BandeLocalite::LieuDit);
+        assert!(p_dijon > p_is && p_is > p_pont && p_pont > p_ld);
+        assert_eq!(f_dijon.family, famille_grasse());
+        assert_eq!(f_is.family, famille_grasse());
+        assert_eq!(f_pont.family, FontFamily::Proportional);
+        assert_eq!(f_ld.family, famille_italique());
+        assert!(f_ld.size < f_pont.size && f_pont.size < f_is.size);
+    }
+
+    #[test]
+    fn correspondance_route_selectionnee() {
+        assert!(correspond_route("D 974", "D974"));
+        assert!(correspond_route("E17 A31", "A31"));
+        assert!(!correspond_route("D974A", "D974"));
+        assert!(!correspond_route("D 74", "D974"));
     }
 }

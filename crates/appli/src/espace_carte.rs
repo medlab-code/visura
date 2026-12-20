@@ -33,6 +33,12 @@ impl Visura {
             .mesures
             .dessins_carte(self.hauteur.preparations.calage());
         let marqueur = self.marqueur();
+        let route_active = self
+            .photo
+            .as_ref()
+            .and_then(|photo| self.lieux.voie(&photo.fiche.id))
+            .or_else(|| self.requeteur.route_choisie())
+            .map(str::to_owned);
         let depart = Instant::now();
         let action = self.carte.afficher(
             ui,
@@ -51,6 +57,7 @@ impl Visura {
                     largeurs: self.hauteur.mesures.largeurs(),
                     droite: self.hauteur.mesures.droite_de_la_carte(),
                 },
+                route_active: route_active.as_deref(),
             },
         );
         let duree_s = depart.elapsed().as_secs_f32();

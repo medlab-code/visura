@@ -121,6 +121,10 @@ impl RequeteurGeo {
         }
     }
 
+    pub fn route_choisie(&self) -> Option<&str> {
+        self.route_choisie.as_deref()
+    }
+
     fn relever_taches(&mut self, ctx: &Context, actions: &mut Vec<ActionRequeteur>) {
         if let Some(instant) = self.en_attente_lieu {
             let maintenant = Instant::now();

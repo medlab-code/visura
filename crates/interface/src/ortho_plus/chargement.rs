@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 use eframe::egui::Context;
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use services::ClientWeb;
-use services::admin::{PointRepere, charger_communes_cote_dor, charger_pr_emprise};
+use services::admin::{
+    InfoCommune, PointRepere, charger_communes_cote_dor, charger_infos_communes_cote_dor,
+    charger_pr_emprise,
+};
 use services::mvt::{CoucheMvt, EntiteMvt, GeometrieMvt, tuile_geoplateforme};
 use walkers::TileId;
 
@@ -34,6 +37,8 @@ pub enum Demande {
     BdTopo(TileId),
     /// Limites de toutes les communes du département.
     Communes,
+    /// Statuts administratifs, chefs-lieux de canton et populations des communes.
+    HierarchieCommunes,
     /// Points de repère d'une maille (latitude, longitude, en mailles).
     Reperes(i32, i32),
 }
@@ -60,7 +65,30 @@ pub struct Route {
     pub lignes: Vec<Vec<LonLat>>,
 }
 
-/// Texte posé en un point : numéro de route, nom de lieu ou de rue.
+/// Rang d'une localité déduit du Plan IGN (`toponyme_localite_ponc`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangLocalite {
+    GrandeVille,
+    Ville,
+    Commune,
+    LieuDit,
+}
+
+/// Localité (ville, commune ou lieu-dit) issue du Plan IGN.
+pub struct Localite {
+    pub position: LonLat,
+    pub texte: String,
+    pub rang_ign: RangLocalite,
+}
+
+/// Numéro de route posé en un point, avec son importance BD TOPO (1 à 5) si connue.
+pub struct NumeroRoute {
+    pub position: LonLat,
+    pub texte: String,
+    pub importance: Option<u8>,
+}
+
+/// Texte posé en un point : nom de rue.
 pub struct Etiquette {
     pub position: LonLat,
     pub texte: String,
@@ -78,10 +106,11 @@ pub struct Donnees {
     /// Voies sans numéro.
     pub voies: Vec<Vec<LonLat>>,
     pub routes: Vec<Route>,
-    pub numeros: Vec<Etiquette>,
-    pub localites: Vec<Etiquette>,
+    pub numeros: Vec<NumeroRoute>,
+    pub localites: Vec<Localite>,
     pub rues: Vec<Etiquette>,
     pub communes: Vec<Commune>,
+    pub infos_communes: HashMap<String, InfoCommune>,
     pub reperes: Vec<PointRepere>,
 }
 
@@ -120,6 +149,52 @@ fn etiquette(texte: &str, position: Option<LonLat>) -> Option<Etiquette> {
     })
 }
 
+/// Classement d'une localité à partir des attributs `symbo` et `txt_typo` du Plan IGN.
+pub fn rang_localite_ign(symbo: &str, txt_typo: &str) -> RangLocalite {
+    let est_lieu_dit_ou_quartier = matches!(symbo, "LIEU-DIT-HABITE" | "QUARTIER")
+        || txt_typo.starts_with("BAT_HAMEAU")
+        || txt_typo.starts_with("BAT_QUARTIER")
+        || txt_typo.starts_with("TYPO_E_")
+        || matches!(txt_typo, "TYPO_A_9" | "TYPO_A_10");
+    if est_lieu_dit_ou_quartier {
+        return RangLocalite::LieuDit;
+    }
+    if matches!(
+        txt_typo,
+        "commune 1"
+            | "TYPO_A_1"
+            | "BAT_COMMUNE_1"
+            | "BAT_COMMUNE_1_T"
+            | "commune 2"
+            | "commune 2 capitale"
+            | "TYPO_A_2"
+            | "BAT_COMMUNE_2"
+            | "BAT_COMMUNE-2"
+            | "BAT_COMMUNE_2_T"
+    ) {
+        return RangLocalite::GrandeVille;
+    }
+    if matches!(
+        txt_typo,
+        "commune 3"
+            | "commune 3 capitale"
+            | "TYPO_A_3"
+            | "BAT_COMMUNE_3"
+            | "BAT_COMMUNE_3_T"
+            | "TYPO_A_4"
+            | "BAT_COMMUNE_4"
+            | "BAT_COMMUNE_4_T"
+    ) {
+        return RangLocalite::Ville;
+    }
+    if matches!(txt_typo, "TYPO_A_6" | "TYPO_A_7" | "TYPO_A_8")
+        && !matches!(symbo, "COMMUNE_CHEF_LIEU" | "COMMUNE_FUSIONNEE")
+    {
+        return RangLocalite::LieuDit;
+    }
+    RangLocalite::Commune
+}
+
 impl Donnees {
     fn du_plan_ign(couches: &[CoucheMvt], filtre: &FiltreTerritoire) -> Self {
         let mut donnees = Self::default();
@@ -129,7 +204,13 @@ impl Donnees {
                 let lignes = lignes_du_territoire(entite, filtre);
                 match couche.nom.as_str() {
                     "toponyme_routier_numero_lin" => {
-                        donnees.numeros.extend(etiquette(texte, milieu(&lignes)));
+                        if let Some(position) = milieu(&lignes).filter(|_| !texte.is_empty()) {
+                            donnees.numeros.push(NumeroRoute {
+                                position,
+                                texte: texte.to_owned(),
+                                importance: None,
+                            });
+                        }
                         donnees.routes.push(Route {
                             numero: texte.to_owned(),
                             lignes,
@@ -143,8 +224,17 @@ impl Donnees {
                             continue;
                         };
                         let position = points.first().copied();
-                        let position = position.filter(|&p| filtre.contient_point(p));
-                        donnees.localites.extend(etiquette(texte, position));
+                        if let Some(position) =
+                            position.filter(|&p| !texte.is_empty() && filtre.contient_point(p))
+                        {
+                            let symbo = attribut(entite, "symbo");
+                            let txt_typo = attribut(entite, "txt_typo");
+                            donnees.localites.push(Localite {
+                                position,
+                                texte: texte.to_owned(),
+                                rang_ign: rang_localite_ign(symbo, txt_typo),
+                            });
+                        }
                     }
                     _ => {}
                 }
@@ -160,11 +250,17 @@ impl Donnees {
             let nature = attribut(entite, "nature");
             let numero = attribut(entite, "cpx_numero");
             let europeen = attribut(entite, "cpx_numero_route_europeenne");
+            let importance = attribut(entite, "importance").parse::<u8>().ok();
             if !matches!(nature, "Bretelle" | "Rond-point") {
                 let texte = format!("{europeen} {numero}");
-                donnees
-                    .numeros
-                    .extend(etiquette(texte.trim(), milieu(&lignes)));
+                let texte = texte.trim();
+                if let Some(position) = milieu(&lignes).filter(|_| !texte.is_empty()) {
+                    donnees.numeros.push(NumeroRoute {
+                        position,
+                        texte: texte.to_owned(),
+                        importance,
+                    });
+                }
             }
             let a_dessiner = !matches!(nature, "Sentier" | "Escalier" | "Bac ou liaison maritime");
             if numero.is_empty() && a_dessiner {
@@ -230,6 +326,12 @@ fn charger(
             filtre,
         )),
         Demande::Communes => charger_communes_cote_dor(client).map(Donnees::des_communes),
+        Demande::HierarchieCommunes => {
+            charger_infos_communes_cote_dor(client).map(|infos_communes| Donnees {
+                infos_communes,
+                ..Donnees::default()
+            })
+        }
         Demande::Reperes(lat, lon) => {
             let e = emprise_maille(lat, lon);
             let mut reperes =
@@ -433,6 +535,14 @@ mod tests {
         etiquettes.iter().map(|e| e.texte.as_str()).collect()
     }
 
+    fn numeros(numeros: &[NumeroRoute]) -> Vec<&str> {
+        numeros.iter().map(|n| n.texte.as_str()).collect()
+    }
+
+    fn localites(localites: &[Localite]) -> Vec<&str> {
+        localites.iter().map(|l| l.texte.as_str()).collect()
+    }
+
     #[test]
     fn une_ligne_est_coupee_au_territoire() {
         let dehors = p(6.5, 47.5);
@@ -459,7 +569,11 @@ mod tests {
                 entite(ligne(), &[("nature", "Sentier")]),
                 entite(
                     ligne(),
-                    &[("nature", "Route à 1 chaussée"), ("cpx_numero", "D974")],
+                    &[
+                        ("nature", "Route à 1 chaussée"),
+                        ("cpx_numero", "D974"),
+                        ("importance", "2"),
+                    ],
                 ),
                 entite(ligne(), &[("nature", "Rond-point"), ("cpx_numero", "D700")]),
                 entite(
@@ -468,13 +582,15 @@ mod tests {
                         ("nature", "Type autoroutier"),
                         ("cpx_numero", "A31"),
                         ("cpx_numero_route_europeenne", "E17"),
+                        ("importance", "1"),
                     ],
                 ),
             ],
         }];
         let donnees = Donnees::de_la_bd_topo(&couches, &filtre());
         assert_eq!(donnees.voies.len(), 1);
-        assert_eq!(textes(&donnees.numeros), ["D974", "E17 A31"]);
+        assert_eq!(numeros(&donnees.numeros), ["D974", "E17 A31"]);
+        assert_eq!(donnees.numeros[0].importance, Some(2));
         assert_eq!(donnees.numeros[0].position, p(5.2, 47.5));
     }
 
@@ -493,7 +609,22 @@ mod tests {
             couche(
                 "toponyme_localite_ponc",
                 vec![
-                    entite(point(5.5), &[("texte", "Dijon")]),
+                    entite(
+                        point(5.5),
+                        &[
+                            ("texte", "Dijon"),
+                            ("txt_typo", "TYPO_A_2"),
+                            ("symbo", "COMMUNE_CHEF_LIEU"),
+                        ],
+                    ),
+                    entite(
+                        point(5.5),
+                        &[
+                            ("texte", "Les Granges"),
+                            ("symbo", "LIEU-DIT-HABITE"),
+                            ("txt_typo", "TYPO_E_GE"),
+                        ],
+                    ),
                     entite(point(6.5), &[("texte", "Dole")]),
                     entite(point(5.5), &[]),
                 ],
@@ -505,8 +636,10 @@ mod tests {
         ];
         let donnees = Donnees::du_plan_ign(&couches, &filtre());
         assert_eq!(donnees.routes[0].numero, "D 996");
-        assert_eq!(textes(&donnees.numeros), ["D 996"]);
-        assert_eq!(textes(&donnees.localites), ["Dijon"]);
+        assert_eq!(numeros(&donnees.numeros), ["D 996"]);
+        assert_eq!(localites(&donnees.localites), ["Dijon", "Les Granges"]);
+        assert_eq!(donnees.localites[0].rang_ign, RangLocalite::GrandeVille);
+        assert_eq!(donnees.localites[1].rang_ign, RangLocalite::LieuDit);
         assert_eq!(textes(&donnees.rues), ["Rue de la Liberté"]);
     }
 

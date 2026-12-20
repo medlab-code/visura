@@ -620,6 +620,11 @@ pub fn famille_grasse() -> FontFamily {
     FontFamily::Name("gras".into())
 }
 
+/// Famille de la police Inter en italique.
+pub fn famille_italique() -> FontFamily {
+    FontFamily::Name("italique".into())
+}
+
 /// Famille de la police Inter la plus grasse (« Black »), pour le cartouche de la route.
 pub fn famille_tres_grasse() -> FontFamily {
     FontFamily::Name("tres_gras".into())
@@ -635,6 +640,8 @@ pub fn famille_cartouche() -> FontFamily {
 pub const INTER_NORMAL: &[u8] = include_bytes!("../../../assets/polices/Inter-Regular.ttf");
 /// Police Inter grasse, intégrée au programme (interface, PNG et PDF).
 pub const INTER_GRAS: &[u8] = include_bytes!("../../../assets/polices/Inter-Bold.ttf");
+/// Police Inter italique, intégrée au programme.
+pub const INTER_ITALIQUE: &[u8] = include_bytes!("../../../assets/polices/Inter-Italic.ttf");
 
 /// Police Inter, intégrée au programme pour être identique sous Linux et Windows. Les polices
 /// d'egui restent derrière, pour les glyphes manquants.
@@ -645,9 +652,10 @@ fn definitions_polices() -> FontDefinitions {
         .get(&FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
-    let inter: [(&str, &[u8], FontFamily); 4] = [
+    let inter: [(&str, &[u8], FontFamily); 5] = [
         ("Inter", INTER_NORMAL, FontFamily::Proportional),
         ("Inter gras", INTER_GRAS, famille_grasse()),
+        ("Inter italique", INTER_ITALIQUE, famille_italique()),
         ("Inter cartouche", INTER_GRAS, famille_cartouche()),
         (
             "Inter très gras",

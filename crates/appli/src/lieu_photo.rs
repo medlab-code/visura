@@ -51,6 +51,8 @@ fn decision(
 struct LieuConnu {
     /// Étiquette (`None` si la recherche a échoué ou n'a rien trouvé, ou si elle est en cours).
     etiquette: Option<String>,
+    /// Numéro de route (« D974 »), s'il est connu.
+    voie: Option<String>,
     /// Aucune requête n'a échoué : l'étiquette est définitive.
     complet: bool,
     /// Déjà redemandé une fois parce qu'incomplet.
@@ -63,8 +65,8 @@ fn a_redemander(connu: &LieuConnu) -> bool {
     !connu.complet && !connu.redemande
 }
 
-/// Lieu trouvé pour une photo : son identifiant, son étiquette et s'il est complet.
-type LieuTrouve = (String, Option<String>, bool);
+/// Lieu trouvé pour une photo : son identifiant, son étiquette, sa route et s'il est complet.
+type LieuTrouve = (String, Option<String>, Option<String>, bool);
 
 pub struct LieuxPhoto {
     client: Arc<ClientWeb>,
@@ -91,6 +93,11 @@ impl LieuxPhoto {
     /// Étiquette de la photo d'identifiant `id`, si elle est connue.
     pub fn etiquette(&self, id: &str) -> Option<&str> {
         self.etiquettes.get(id)?.etiquette.as_deref()
+    }
+
+    /// Numéro de route de la photo d'identifiant `id`, s'il est connu.
+    pub fn voie(&self, id: &str) -> Option<&str> {
+        self.etiquettes.get(id)?.voie.as_deref()
     }
 
     /// Relève le lieu arrivé et lance la recherche de celui de `fiche` (la photo affichée, `None` si aucune ou en
@@ -136,7 +143,7 @@ impl LieuxPhoto {
         let Some(tache) = &mut self.en_cours else {
             return;
         };
-        let Some((id, etiquette, complet)) = tache.relever() else {
+        let Some((id, etiquette, voie, complet)) = tache.relever() else {
             // Fil mort sans résultat : plus rien à attendre.
             if !tache.en_cours() {
                 self.en_cours = None;
@@ -148,6 +155,9 @@ impl LieuxPhoto {
         // Un nouvel essai qui échoue tout à fait ne retire pas l'étiquette partielle déjà affichée.
         if etiquette.is_some() {
             connu.etiquette = etiquette;
+        }
+        if voie.is_some() {
+            connu.voie = voie;
         }
         connu.complet = complet;
     }
@@ -174,8 +184,11 @@ impl LieuxPhoto {
                 sequence.as_deref(),
             );
             match lieu {
-                Ok(lieu) => (id, lieu.texte(), lieu.complet),
-                Err(_) => (id, None, false),
+                Ok(lieu) => {
+                    let texte = lieu.texte();
+                    (id, texte, lieu.voie, lieu.complet)
+                }
+                Err(_) => (id, None, None, false),
             }
         }));
     }

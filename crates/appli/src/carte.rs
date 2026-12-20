@@ -91,6 +91,7 @@ pub struct Surimpressions<'a> {
     pub vue_du_dessus: Option<VueSurCarte>,
     pub profil: Option<SurLaCarte<'a>>,
     pub mesurage: Mesurage<'a>,
+    pub route_active: Option<&'a str>,
 }
 
 /// Fond de carte au choix de l'utilisateur.
@@ -686,14 +687,17 @@ impl Carte {
             vue_du_dessus,
             profil,
             mesurage,
+            route_active,
         } = surimpressions;
+        let route_active = route_active.map(str::trim).filter(|r| !r.is_empty());
         self.ajuster_vue_ouverture(ui.available_size());
         let depart = lon_lat(LONGITUDE_DEPART, LATITUDE_DEPART);
         self.avancer_suivi(ui, depart);
         let reglage = self.regler_le_profil(ui, depart, profil, &mesurage);
         // Un curseur du profil sous le pointeur : la carte ne glisse ni ne zoome
         let curseur_actif = self.saisie_du_profil.active();
-        if fond == Fond::OrthophotoPlus
+        let besoin_ortho_plus = fond == Fond::OrthophotoPlus || route_active.is_some();
+        if besoin_ortho_plus
             && self.ortho_plus.is_none()
             && let Some(contour) = territoire.contour()
         {
@@ -703,10 +707,7 @@ impl Carte {
                 Arc::clone(&contour.filtre),
             ));
         }
-        let ortho_plus = self
-            .ortho_plus
-            .as_ref()
-            .filter(|_| fond == Fond::OrthophotoPlus);
+        let ortho_plus = self.ortho_plus.as_ref().filter(|_| besoin_ortho_plus);
         let zoom = self.memoire.zoom();
         let sources = match fond {
             Fond::PlanIgn => &mut self.plan_ign,
@@ -749,7 +750,11 @@ impl Carte {
                 emprise: &EmpriseLibre::default(),
             };
             if let Some(couches) = ortho_plus {
-                couches.demander_visibles(&vue_ortho_plus);
+                if fond == Fond::OrthophotoPlus {
+                    couches.demander_visibles(&vue_ortho_plus);
+                } else {
+                    couches.demander_routes(&vue_ortho_plus);
+                }
             }
             let cle = CleCouches {
                 vue: VueCarte::new(projector, zone, decoupe, zoom),
@@ -759,13 +764,16 @@ impl Carte {
                     contour_territoire: territoire.contour().is_some(),
                     version_ortho_plus: ortho_plus.map(CouchesOrthoPlus::version),
                     version_contour_recherche: version_contour,
+                    route_active: route_active.map(services::requeteur::normaliser_route),
                 },
             };
             let maillages = couches_fixes.obtenir(cle, || {
-                let voies = ortho_plus.map(|couches| FormesDecoupees {
-                    decoupe,
-                    formes: couches.formes_voies_et_communes(&vue_ortho_plus),
-                });
+                let voies = ortho_plus
+                    .filter(|_| fond == Fond::OrthophotoPlus)
+                    .map(|couches| FormesDecoupees {
+                        decoupe,
+                        formes: couches.formes_voies_et_communes(&vue_ortho_plus),
+                    });
                 let mut groupes = Vec::from_iter(voies);
                 groupes.extend(formes_couches_fixes(
                     filaire,
@@ -776,11 +784,19 @@ impl Carte {
                     decoupe,
                     zoom,
                 ));
+                if let (Some(couches), Some(route)) = (ortho_plus, route_active) {
+                    let formes = couches.formes_route_surlignee(&vue_ortho_plus, route);
+                    if !formes.is_empty() {
+                        groupes.push(FormesDecoupees { decoupe, formes });
+                    }
+                }
                 trianguler(ui.ctx(), groupes)
             });
             peindre(peintre, maillages);
-            if let Some(couches) = ortho_plus {
-                couches.dessiner_textes(peintre, &vue_ortho_plus);
+            if fond == Fond::OrthophotoPlus
+                && let Some(couches) = ortho_plus
+            {
+                couches.dessiner_textes_avec_route(peintre, &vue_ortho_plus, route_active);
             }
             if let Some(vue) = vue_du_dessus {
                 dessiner_vue_du_dessus(peintre, projector, vue);

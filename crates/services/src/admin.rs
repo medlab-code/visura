@@ -15,6 +15,7 @@ use crate::{ClientWeb, URL_WFS};
 const COUCHE_DEPARTEMENT: &str = "ADMINEXPRESS-COG-CARTO-PE.LATEST:departement";
 const COUCHE_EPCI: &str = "ADMINEXPRESS-COG-CARTO-PE.LATEST:epci";
 const COUCHE_COMMUNE: &str = "ADMINEXPRESS-COG-CARTO-PE.LATEST:commune";
+const COUCHE_CANTON: &str = "ADMINEXPRESS-COG-CARTO-PE.LATEST:canton";
 const COUCHE_PR: &str = "BDTOPO_V3:point_de_repere";
 const PAUSES_ESSAIS: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(2)];
 
@@ -31,6 +32,15 @@ pub struct PointRepere {
     pub position: LonLat,
     pub numero: String,
     pub route: String,
+}
+
+/// Statut administratif et population d'une commune (ADMIN EXPRESS).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InfoCommune {
+    pub population: u32,
+    pub prefecture: bool,
+    pub sous_prefecture: bool,
+    pub chef_lieu_canton: bool,
 }
 
 #[derive(Deserialize)]
@@ -216,6 +226,139 @@ fn parser_noms_communes_geojson(json: &str) -> Result<HashMap<String, String>, S
     Ok(table)
 }
 
+/// Normalise un nom de commune ou de canton pour la correspondance (casse, accents, tirets et apostrophes).
+pub fn normaliser_nom_commune(nom: &str) -> String {
+    let mut out = String::with_capacity(nom.len());
+    for c in nom.trim().chars() {
+        let mapped = match c {
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'e',
+            'à' | 'â' | 'ä' | 'À' | 'Â' | 'Ä' => 'a',
+            'î' | 'ï' | 'Î' | 'Ï' => 'i',
+            'ô' | 'ö' | 'Ô' | 'Ö' => 'o',
+            'ù' | 'û' | 'ü' | 'Ù' | 'Û' | 'Ü' => 'u',
+            'ç' | 'Ç' => 'c',
+            'ÿ' | 'Ÿ' => 'y',
+            'œ' | 'Œ' => {
+                out.push_str("oe");
+                continue;
+            }
+            'æ' | 'Æ' => {
+                out.push_str("ae");
+                continue;
+            }
+            '-' | '’' | '\'' | ' ' => ' ',
+            _ => c.to_ascii_lowercase(),
+        };
+        if mapped != ' ' || !out.ends_with(' ') {
+            out.push(mapped);
+        }
+    }
+    out.trim().to_owned()
+}
+
+/// Retire un éventuel suffixe numérique final d'un nom de canton (« Dijon-1 » → « Dijon »).
+fn nom_bureau_canton(nom: &str) -> &str {
+    let nom = nom.trim();
+    if let Some((gauche, droite)) = nom.rsplit_once('-')
+        && !droite.is_empty()
+        && droite.chars().all(|c| c.is_ascii_digit())
+    {
+        return gauche;
+    }
+    nom
+}
+
+fn parser_infos_communes_geojson(
+    json_communes: &str,
+    json_cantons: &str,
+) -> Result<HashMap<String, InfoCommune>, String> {
+    let communes: CollectionGeoJson = serde_json::from_str(json_communes)
+        .map_err(|erreur| format!("réponse communes illisible : {erreur}"))?;
+    let cantons: CollectionGeoJson = serde_json::from_str(json_cantons)
+        .map_err(|erreur| format!("réponse cantons illisible : {erreur}"))?;
+
+    let mut table: HashMap<String, InfoCommune> = HashMap::new();
+    for feature in communes.features {
+        let Some(props) = feature.properties else {
+            continue;
+        };
+        let nom = props
+            .get("nom_officiel")
+            .or_else(|| props.get("nom"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let cle = normaliser_nom_commune(nom);
+        if cle.is_empty() {
+            continue;
+        }
+        let statut = props
+            .get("statut")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let population = props
+            .get("population")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|p| u32::try_from(p).ok())
+            .unwrap_or(0);
+        let statut_bas = statut.to_ascii_lowercase();
+        let prefecture =
+            statut_bas.contains("préfecture") && !statut_bas.contains("sous-préfecture");
+        let sous_prefecture = statut_bas.contains("sous-préfecture");
+        table
+            .entry(cle)
+            .and_modify(|info| {
+                info.population = info.population.max(population);
+                info.prefecture |= prefecture;
+                info.sous_prefecture |= sous_prefecture;
+            })
+            .or_insert(InfoCommune {
+                population,
+                prefecture,
+                sous_prefecture,
+                chef_lieu_canton: false,
+            });
+    }
+
+    for feature in cantons.features {
+        let Some(props) = feature.properties else {
+            continue;
+        };
+        let nom = props
+            .get("nom_officiel")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let cle = normaliser_nom_commune(nom_bureau_canton(nom));
+        if let Some(info) = table.get_mut(&cle) {
+            info.chef_lieu_canton = true;
+        }
+    }
+    Ok(table)
+}
+
+/// Charge les statuts (préfecture, sous-préfecture, chef-lieu de canton) et populations des communes de Côte-d'Or (21),
+/// mis en cache sur disque.
+pub fn charger_infos_communes_cote_dor(
+    client: &ClientWeb,
+) -> Result<HashMap<String, InfoCommune>, String> {
+    let url_communes = format!(
+        "{URL_WFS}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature\
+         &TYPENAMES={COUCHE_COMMUNE}&OUTPUTFORMAT=application/json\
+         &PROPERTYNAME=nom_officiel,statut,population\
+         &CQL_FILTER=code_insee_du_departement%3D%2721%27"
+    );
+    let url_cantons = format!(
+        "{URL_WFS}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature\
+         &TYPENAMES={COUCHE_CANTON}&OUTPUTFORMAT=application/json\
+         &PROPERTYNAME=nom_officiel\
+         &CQL_FILTER=code_insee_du_departement%3D%2721%27"
+    );
+    let json_communes =
+        telecharger_wfs_avec_cache(client, "admin", "infos_communes_21", &url_communes)?;
+    let json_cantons = telecharger_wfs_avec_cache(client, "admin", "cantons_21", &url_cantons)?;
+    parser_infos_communes_geojson(&json_communes, &json_cantons)
+}
+
 /// Charge la correspondance `code_insee -> nom` des communes de Côte-d'Or (21), mise en cache.
 pub fn charger_noms_communes_cote_dor(
     client: &ClientWeb,
@@ -365,5 +508,49 @@ mod tests {
         let table = parser_noms_communes_geojson(json).expect("GeoJSON valide");
         assert_eq!(table.get("21231").map(String::as_str), Some("Dijon"));
         assert_eq!(table.get("21054").map(String::as_str), Some("Beaune"));
+    }
+
+    #[test]
+    fn parse_infos_communes_et_cantons_synthetiques() {
+        let json_communes = r#"{
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": null,
+                    "properties": { "nom_officiel": "Dijon", "statut": "Préfecture de région", "population": 161830 }
+                },
+                {
+                    "type": "Feature",
+                    "geometry": null,
+                    "properties": { "nom_officiel": "Châtillon-sur-Seine", "statut": "Commune simple", "population": 5443 }
+                },
+                {
+                    "type": "Feature",
+                    "geometry": null,
+                    "properties": { "nom_officiel": "Pont", "statut": "Commune simple", "population": 157 }
+                }
+            ]
+        }"#;
+        let json_cantons = r#"{
+            "type": "FeatureCollection",
+            "features": [
+                { "type": "Feature", "geometry": null, "properties": { "nom_officiel": "Dijon-1" } },
+                { "type": "Feature", "geometry": null, "properties": { "nom_officiel": "Châtillon-sur-Seine" } }
+            ]
+        }"#;
+        let table =
+            parser_infos_communes_geojson(json_communes, json_cantons).expect("GeoJSON valide");
+        let dijon = table.get(&normaliser_nom_commune("DIJON")).expect("Dijon");
+        assert!(dijon.prefecture);
+        assert!(dijon.chef_lieu_canton);
+        assert_eq!(dijon.population, 161830);
+        let chatillon = table
+            .get(&normaliser_nom_commune("CHATILLON-SUR-SEINE"))
+            .expect("Châtillon");
+        assert!(!chatillon.prefecture);
+        assert!(chatillon.chef_lieu_canton);
+        let pont = table.get(&normaliser_nom_commune("Pont")).expect("Pont");
+        assert!(!pont.chef_lieu_canton);
     }
 }
