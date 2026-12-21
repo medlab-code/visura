@@ -196,7 +196,7 @@ impl Visura {
             });
     }
 
-    /// Menu « hamburger » : thème et vidage du cache.
+    /// Menu « hamburger » : thème, filaire Panoramax et vidage du cache.
     fn menu(&mut self, ui: &mut Ui) {
         use eframe::egui::containers::menu::MenuButton;
         // Bouton sans texte : les trois barres sont dessinées par-dessus.
@@ -204,6 +204,16 @@ impl Visura {
         let bouton = Button::new("").min_size(vec2(34.0, hauteur));
         let (reponse, _) = MenuButton::from_button(bouton).ui(ui, |ui| {
             theme::choix_jour_nuit(ui);
+            ui.separator();
+            if ui
+                .checkbox(&mut self.carte.afficher_filaire, "Filaire Panoramax")
+                .on_hover_text(
+                    "Afficher ou masquer les lignes orange des photos Panoramax sur la carte",
+                )
+                .changed()
+            {
+                ui.ctx().request_repaint();
+            }
             ui.separator();
             let libre = self.vidage_cache.is_none();
             if ui
@@ -228,7 +238,12 @@ impl Visura {
         } else if let Some((texte, _)) = &self.message_cache {
             theme::statut(ui, texte);
         } else if self.photo.is_none() {
-            theme::statut(ui, "Cliquez sur une ligne orange");
+            let invite = if self.carte.afficher_filaire {
+                "Cliquez sur une ligne orange"
+            } else {
+                "Cliquez sur la carte"
+            };
+            theme::statut(ui, invite);
         }
         if self.carte.filaire_en_panne() {
             ui.colored_label(theme::COULEUR_VIGILANCE, "⚠ Panoramax ne répond pas")

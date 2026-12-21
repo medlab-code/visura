@@ -311,13 +311,18 @@ impl Visura {
                 .is_some_and(|valeur| valeur == "1"),
         );
         boite.initialiser_filtres(&filtres);
+        let mut carte = Carte::new(
+            contexte,
+            Arc::clone(&client),
+            filtres.api(),
+            filtres.criteres.clone(),
+        );
+        carte.afficher_filaire = creation
+            .storage
+            .and_then(|stockage| stockage.get_string(CLE_AFFICHER_FILAIRE))
+            .is_none_or(|valeur| valeur != "0");
         Self {
-            carte: Carte::new(
-                contexte,
-                Arc::clone(&client),
-                filtres.api(),
-                filtres.criteres.clone(),
-            ),
+            carte,
             fond: Fond::default(),
             territoire: Territoire::new(Arc::clone(&client)),
             telechargeur: Telechargeur::new(Arc::clone(&client), contexte.clone()),
@@ -1535,6 +1540,9 @@ const CLE_FAVORIS: &str = "favoris";
 /// Clé de l'instance Panoramax et des filtres des photos (JSON) dans le stockage de l'application.
 const CLE_FILTRES: &str = "filtres";
 
+/// Affichage du filaire Panoramax sur la carte (`"1"` ou `"0"`).
+const CLE_AFFICHER_FILAIRE: &str = "afficher_filaire";
+
 /// Valeur de la colonne `prechargee` du chronomètre quand la photo n'était pas dans les voisines préparées.
 const PRECHARGEE_A_DEMANDER: u8 = 2;
 
@@ -1561,6 +1569,15 @@ impl eframe::App for Visura {
         stockage.set_string(CLE_PROFIL, self.profil.preferences.texte());
         stockage.set_string(CLE_FAVORIS, self.favoris.en_chaine());
         stockage.set_string(CLE_FILTRES, self.filtres.en_chaine());
+        stockage.set_string(
+            CLE_AFFICHER_FILAIRE,
+            if self.carte.afficher_filaire {
+                "1"
+            } else {
+                "0"
+            }
+            .to_owned(),
+        );
         if let Some(photo) = &self.photo {
             stockage.set_string(CLE_DERNIERE_PHOTO, photo.fiche.id.clone());
         }

@@ -66,8 +66,8 @@ impl Ecran {
 /// Versions des données dessinées.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Donnees {
-    /// Version de ce que le filaire dessine (tuiles arrivées ou échouées, remise à zéro).
-    pub version_filaire: u64,
+    /// Version de ce que le filaire dessine (tuiles arrivées ou échouées, remise à zéro), ou `None` quand le filaire est masqué.
+    pub version_filaire: Option<u64>,
     pub contour_territoire: bool,
     /// Version des voies d'« Orthophoto + », `None` sur un autre fond.
     pub version_ortho_plus: Option<u64>,
@@ -173,7 +173,7 @@ mod tests {
                 taille_atlas: [256, 256],
             },
             donnees: Donnees {
-                version_filaire: 3,
+                version_filaire: Some(3),
                 contour_territoire: true,
                 version_ortho_plus: None,
                 version_contour_recherche: 1,
@@ -239,7 +239,8 @@ mod tests {
         for modifier in [
             (|c: &mut CleCouches| c.ecran.pixels_par_point = 2.0) as fn(&mut CleCouches),
             |c| c.ecran.taille_atlas = [512, 256],
-            |c| c.donnees.version_filaire += 1,
+            |c| c.donnees.version_filaire = Some(4),
+            |c| c.donnees.version_filaire = None,
             |c| c.donnees.contour_territoire = false,
             |c| c.donnees.version_ortho_plus = Some(0),
             |c| c.donnees.version_contour_recherche += 1,
@@ -279,7 +280,7 @@ mod tests {
         assert_eq!(cache.reconstructions, 1);
 
         let mut autre = cle();
-        autre.donnees.version_filaire += 1;
+        autre.donnees.version_filaire = Some(4);
         cache.obtenir(autre.clone(), maillage_vide);
         assert!(!cache.reutilises());
         assert_eq!(cache.reconstructions, 2);

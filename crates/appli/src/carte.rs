@@ -194,6 +194,8 @@ pub struct Carte {
     cache: Option<PathBuf>,
     memoire: MapMemory,
     filaire: Filaire,
+    /// Indique si le filaire Panoramax est dessiné sur la carte.
+    pub afficher_filaire: bool,
     /// Dernier zoom calculé pour l'ouverture.
     zoom_ouverture: Option<f64>,
     /// Vrai tant que la vue d'ouverture s'adapte à la taille de la carte.
@@ -484,7 +486,7 @@ fn formes_masque(projector: &Projector, contour: &Contour, zoom: f64) -> Vec<Sha
 
 /// Couches fixes au-dessus des voies d'« Orthophoto + », dans l'ordre de superposition : filaire, masque et contour du territoire, contour de recherche.
 fn formes_couches_fixes(
-    filaire: &Filaire,
+    filaire: Option<&Filaire>,
     territoire: &Territoire,
     contour_recherche: Option<&Vec<Vec<LonLat>>>,
     projector: &Projector,
@@ -492,7 +494,9 @@ fn formes_couches_fixes(
     decoupe: Rect,
     zoom: f64,
 ) -> Vec<FormesDecoupees> {
-    let mut groupes = filaire.formes(projector, zone, decoupe, zoom);
+    let mut groupes = filaire
+        .map(|f| f.formes(projector, zone, decoupe, zoom))
+        .unwrap_or_default();
     if let Some(contour) = territoire.contour() {
         groupes.push(FormesDecoupees {
             decoupe,
@@ -555,6 +559,7 @@ impl Carte {
             cache,
             memoire: MapMemory::default(),
             filaire: Filaire::new(client, contexte.clone(), api, filtre),
+            afficher_filaire: true,
             zoom_ouverture: None,
             vue_ouverture: true,
             repere_recherche: None,
@@ -705,9 +710,9 @@ impl Carte {
         self.couches_fixes.reutilises()
     }
 
-    /// Vrai si le serveur Panoramax ne fournit plus le filaire.
+    /// Vrai si le serveur Panoramax ne fournit plus le filaire (quand il est affiché).
     pub fn filaire_en_panne(&self) -> bool {
-        self.filaire.en_panne()
+        self.afficher_filaire && self.filaire.en_panne()
     }
 
     /// Recrée les sources de tuiles et vide le filaire, après le vidage du cache disque.
@@ -777,8 +782,9 @@ impl Carte {
             .double_click_to_zoom(false)
             .double_click_to_zoom_out(false)
             .with_layer(sources, 1.0);
-        let (filaire, repere, contour_recherche, couches_fixes, version_contour) = (
+        let (filaire, afficher_filaire, repere, contour_recherche, couches_fixes, version_contour) = (
             &self.filaire,
+            self.afficher_filaire,
             self.repere_recherche,
             &self.contour_recherche,
             &mut self.couches_fixes,
@@ -788,7 +794,9 @@ impl Carte {
             // Découpé à la carte : la découpe du panneau couvre aussi la boîte d'informations, en dessous.
             let peintre = &ui.painter().with_clip_rect(reponse.rect);
             let (zone, decoupe) = (reponse.rect, peintre.clip_rect());
-            filaire.demander_visibles(projector, zone, zoom);
+            if afficher_filaire {
+                filaire.demander_visibles(projector, zone, zoom);
+            }
             let vue_ortho_plus = VueOrthoPlus {
                 projector,
                 zone,
@@ -806,7 +814,7 @@ impl Carte {
                 vue: VueCarte::new(projector, zone, decoupe, zoom),
                 ecran: Ecran::du_contexte(ui.ctx()),
                 donnees: Donnees {
-                    version_filaire: filaire.version(),
+                    version_filaire: afficher_filaire.then(|| filaire.version()),
                     contour_territoire: territoire.contour().is_some(),
                     version_ortho_plus: ortho_plus.map(CouchesOrthoPlus::version),
                     version_contour_recherche: version_contour,
@@ -822,7 +830,7 @@ impl Carte {
                     });
                 let mut groupes = Vec::from_iter(voies);
                 groupes.extend(formes_couches_fixes(
-                    filaire,
+                    afficher_filaire.then_some(filaire),
                     territoire,
                     contour_recherche.as_ref(),
                     projector,
@@ -900,7 +908,7 @@ impl Carte {
             &format!("{attribution} · Panoramax"),
         );
         let en_cours = self.plan_ign.stats().in_progress + self.orthophotos.stats().in_progress > 0
-            || self.filaire.en_cours()
+            || (self.afficher_filaire && self.filaire.en_cours())
             || ortho_plus.is_some_and(CouchesOrthoPlus::en_cours);
         if en_cours {
             ui.ctx()
