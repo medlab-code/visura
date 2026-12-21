@@ -379,14 +379,16 @@ fn bouton(ui: &Ui, peintre: &Painter, id: Id, quoi: Demande, rect: Rect, etat: &
 /// Quelques boutons de la barre, dans une pastille posée à la suite des éléments de `ui` ; retourne celui sur lequel
 /// l'utilisateur vient de cliquer.
 pub fn afficher_en_ligne(ui: &mut Ui, etat: &Etat, demandes: &[Demande]) -> Option<Demande> {
-    let taille = vec2(COTE * demandes.len() as f32, COTE);
+    let hauteur = ui.spacing().interact_size.y.max(24.0);
+    let largeur_case = 28.0_f32.max(hauteur);
+    let taille = vec2(largeur_case * demandes.len() as f32, hauteur);
     let (fond, _) = ui.allocate_exact_size(taille, Sense::hover());
     let peintre = ui.painter();
     peintre.rect_filled(fond, RAYON_COINS, FOND_EN_LIGNE);
     let mut demande = None;
     for (rang, &quoi) in demandes.iter().enumerate() {
-        let coin = fond.min + vec2(rang as f32 * COTE, 0.0);
-        let rect = Rect::from_min_size(coin, Vec2::splat(COTE)).shrink(2.0);
+        let coin = fond.min + vec2(rang as f32 * largeur_case, 0.0);
+        let rect = Rect::from_min_size(coin, vec2(largeur_case, hauteur)).shrink(1.0);
         if bouton(
             ui,
             peintre,

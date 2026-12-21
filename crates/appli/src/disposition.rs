@@ -62,7 +62,8 @@ impl Disposition {
 pub fn bouton_echange(ui: &mut Ui, disposition: Disposition) -> bool {
     let echangee = disposition == Disposition::Echangee;
     // Bouton sans texte : les flèches sont dessinées par-dessus.
-    let bouton = Button::selectable(echangee, "").min_size(vec2(34.0, 0.0));
+    let hauteur = ui.spacing().interact_size.y.max(24.0);
+    let bouton = Button::selectable(echangee, "").min_size(vec2(34.0, hauteur));
     let reponse = ui
         .add_enabled(disposition != Disposition::Detachee, bouton)
         .on_hover_text(if echangee {
@@ -89,7 +90,8 @@ pub fn bouton_echange(ui: &mut Ui, disposition: Disposition) -> bool {
 /// cliqué.
 pub fn bouton_detacher(ui: &mut Ui, disposition: Disposition) -> bool {
     let detachee = disposition == Disposition::Detachee;
-    let bouton = Button::selectable(detachee, "").min_size(vec2(34.0, 0.0));
+    let hauteur = ui.spacing().interact_size.y.max(24.0);
+    let bouton = Button::selectable(detachee, "").min_size(vec2(34.0, hauteur));
     let reponse = ui.add(bouton).on_hover_text(if detachee {
         "Remettre la carte dans la fenêtre principale"
     } else {

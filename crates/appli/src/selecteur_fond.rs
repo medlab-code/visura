@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Choix du fond de carte : un bouton au nom du fond affiché, et la liste verticale des fonds, ouverte tant que le
-//! pointeur est sur le bouton ou sur elle.
+//! Choix du fond de carte : un bouton en icône de couches, et la liste des fonds ouverte tant que le pointeur est sur
+//! le bouton ou sur elle (au-dessous en barre horizontale, à droite en barre verticale).
 
 use eframe::egui::{
     Align, Button, Id, Layout, Popup, Pos2, Rect, RectAlign, Response, Shape, Stroke, Ui, vec2,
@@ -35,16 +35,11 @@ fn tient_ouverte(bouton: Rect, liste: Rect, pointeur: Pos2) -> bool {
     false
 }
 
-/// Affiche le bouton textuel et la liste au-dessous ; change `fond` au clic.
-pub fn afficher(ui: &mut Ui, fond: &mut Fond) -> Response {
-    let bouton = ui.button(format!("{} ⏷", fond.nom()));
-    afficher_avec_bouton(ui, fond, bouton, RectAlign::BOTTOM_START)
-}
-
-/// Affiche le bouton en icône seule et la liste à droite ; change `fond` au clic.
-pub fn afficher_icone(ui: &mut Ui, fond: &mut Fond) -> Response {
+/// Affiche le bouton en icône seule et la liste (à droite si `a_droite`, sinon au-dessous) ; change `fond` au clic.
+pub fn afficher(ui: &mut Ui, fond: &mut Fond, a_droite: bool) -> Response {
+    let hauteur = ui.spacing().interact_size.y.max(24.0);
     let bouton = ui
-        .add(Button::new("").min_size(vec2(34.0, 0.0)))
+        .add(Button::new("").min_size(vec2(34.0, hauteur)))
         .on_hover_text(format!("Fond de carte : {}", fond.nom()));
     let couleur = ui.style().interact(&bouton).text_color();
     let trait_ = Stroke::new(1.6, couleur);
@@ -62,15 +57,11 @@ pub fn afficher_icone(ui: &mut Ui, fond: &mut Fond) -> Response {
             .collect();
         ui.painter().add(Shape::line(chevron, trait_));
     }
-    afficher_avec_bouton(ui, fond, bouton, RectAlign::RIGHT_START)
-}
-
-fn afficher_avec_bouton(
-    ui: &mut Ui,
-    fond: &mut Fond,
-    bouton: Response,
-    alignement: RectAlign,
-) -> Response {
+    let alignement = if a_droite {
+        RectAlign::RIGHT_START
+    } else {
+        RectAlign::BOTTOM_START
+    };
     let id = Id::unique("liste_des_fonds");
     let id_cadre = id.with("cadre");
     let precedente = ui.data(|d| d.get_temp::<Option<Rect>>(id_cadre)).flatten();
@@ -105,7 +96,7 @@ mod tests {
         contexte: &Context,
         fond: &mut Fond,
         evenements: Vec<Event>,
-        icone_seule: bool,
+        a_droite: bool,
     ) -> (Rect, Option<Rect>) {
         let mut bouton = Rect::NOTHING;
         let entree = RawInput {
@@ -114,11 +105,7 @@ mod tests {
             ..RawInput::default()
         };
         let mut sortie = contexte.run_ui(entree, |ui| {
-            bouton = if icone_seule {
-                afficher_icone(ui, fond).rect
-            } else {
-                afficher(ui, fond).rect
-            };
+            bouton = afficher(ui, fond, a_droite).rect;
         });
         sortie.textures_delta.clear();
         let id = Id::unique("liste_des_fonds").with("cadre");

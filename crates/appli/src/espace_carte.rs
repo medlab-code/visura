@@ -16,7 +16,6 @@ use crate::carte::{ActionCarte, Marqueur, Surimpressions};
 use crate::dessin_mesures_carte::Mesurage;
 use crate::disposition::{self, Disposition};
 use crate::selecteur_fond;
-use crate::vue_dessus;
 
 /// Ce que rend l'espace de la carte à chaque image.
 pub struct CarteAffichee {
@@ -137,11 +136,7 @@ impl Visura {
     }
 
     fn contenu_barre(&mut self, ui: &mut Ui, verticale: bool) {
-        if verticale {
-            selecteur_fond::afficher_icone(ui, &mut self.fond);
-        } else {
-            selecteur_fond::afficher(ui, &mut self.fond);
-        }
+        selecteur_fond::afficher(ui, &mut self.fond, verticale);
         self.menu(ui);
         if disposition::bouton_echange(ui, self.disposition) {
             self.disposition = self.disposition.echangee();
@@ -204,7 +199,8 @@ impl Visura {
     fn menu(&mut self, ui: &mut Ui) {
         use eframe::egui::containers::menu::MenuButton;
         // Bouton sans texte : les trois barres sont dessinées par-dessus.
-        let bouton = Button::new("").min_size(eframe::egui::vec2(34.0, 0.0));
+        let hauteur = ui.spacing().interact_size.y.max(24.0);
+        let bouton = Button::new("").min_size(vec2(34.0, hauteur));
         let (reponse, _) = MenuButton::from_button(bouton).ui(ui, |ui| {
             theme::choix_jour_nuit(ui);
             ui.separator();
@@ -246,26 +242,17 @@ impl Visura {
         }
     }
 
-    /// Profil, vue du dessus, annuler, refaire et tout effacer : repris sur la carte en grand (la petite photo n'a pas sa barre)
-    /// et sur la carte détachée (la barre de la photo est sur l'autre écran).
+    /// Annuler, refaire et tout effacer : repris sur la carte en grand (la petite photo n'a pas sa barre) et sur la
+    /// carte détachée (la barre de la photo est sur l'autre écran).
     fn outils_repris_de_la_photo(&mut self, ui: &mut Ui) {
         let mesures = &mut self.hauteur.mesures;
         let etat = barre_photo::Etat {
             peut_annuler: mesures.peut_annuler(),
             peut_refaire: mesures.peut_refaire(),
             peut_tout_effacer: mesures.peut_tout_effacer(),
-            // Ouverte, la fenêtre peut toujours être fermée.
-            profil_possible: self.photo.is_some() || self.profil.ouvert(),
-            profil_ouvert: self.profil.ouvert(),
-            // Allumée, la vue peut toujours être éteinte, même sur une photo qui ne s'y prête pas.
-            dessus_possible: self.vue_dessus.allumee
-                || self.photo.as_ref().is_some_and(vue_dessus::possible),
-            dessus_allume: self.vue_dessus.allumee,
             ..barre_photo::Etat::default()
         };
         match barre_photo::afficher_en_ligne(ui, &etat, &OUTILS_REPRIS) {
-            Some(Demande::Profil) => self.basculer_le_profil(),
-            Some(Demande::VueDuDessus) => self.basculer_la_vue_du_dessus(),
             Some(Demande::Annuler) => mesures.annuler(),
             Some(Demande::Refaire) => mesures.refaire(),
             Some(Demande::ToutEffacer) => mesures.tout_effacer(),
@@ -275,10 +262,4 @@ impl Visura {
 }
 
 /// Boutons de la barre de la photo que la carte en grand ou détachée reprend.
-const OUTILS_REPRIS: [Demande; 5] = [
-    Demande::Profil,
-    Demande::VueDuDessus,
-    Demande::Annuler,
-    Demande::Refaire,
-    Demande::ToutEffacer,
-];
+const OUTILS_REPRIS: [Demande; 3] = [Demande::Annuler, Demande::Refaire, Demande::ToutEffacer];
