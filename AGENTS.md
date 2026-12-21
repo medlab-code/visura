@@ -10,6 +10,7 @@ Application de bureau en Rust (egui) de mesure sur les photos Panoramax, en Côt
 
 - Code simple, clair et maintenable : la solution la plus directe, des noms explicites, des fonctions courtes à un seul
   rôle, pas d'abstraction sans usage présent, pas de dépendance sans nécessité.
+- CodeGraph (`codegraph_explore`, règle détaillée dans `.agents/rules/codegraph.md`) : ne l'utiliser que lorsque c'est plus économe en tokens que `grep` + lecture directe bornée (flux multi-fichiers inconnu ou rayon d'impact).
 - Français partout : interface, messages, commentaires, documentation, commits. Typographie française.
 - En-tête SPDX dans chaque fichier (`GPL-2.0-or-later`, © Cédric COCHART).
 - `coeur` : calculs purs, sans entrées-sorties ; tests sur des scènes synthétiques à réponse connue ; tout correctif
