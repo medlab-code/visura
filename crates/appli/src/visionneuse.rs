@@ -76,6 +76,8 @@ pub struct Interrupteurs {
     pub reduite: bool,
     /// Rotation des touches ← et → tenues dans la fenêtre de la carte détachée (voir [`ClavierDeLaCarte`]).
     pub rotation_de_la_carte: f64,
+    /// Vrai lorsqu'une saisie de texte ou une fenêtre modale/menu bloque les raccourcis clavier de la photo.
+    pub saisie_texte: bool,
 }
 
 /// Ce que la visionneuse emprunte à l'application pour charger des images.
@@ -108,6 +110,7 @@ struct Navigation<'a> {
     sens: Sens,
     lecteur: Option<Lecteur>,
     rotation_de_la_carte: f64,
+    saisie_texte: bool,
 }
 
 impl<'a> Navigation<'a> {
@@ -127,6 +130,7 @@ impl<'a> Navigation<'a> {
             sens: interrupteurs.lecteur.map_or(interrupteurs.sens, |l| l.sens),
             lecteur: interrupteurs.lecteur,
             rotation_de_la_carte: interrupteurs.rotation_de_la_carte,
+            saisie_texte: interrupteurs.saisie_texte,
         }
     }
 }
@@ -756,9 +760,13 @@ fn gerer_gestes(
     );
 }
 
+fn saisie_texte_active(ui: &Ui, saisie_au_debut: bool) -> bool {
+    saisie_au_debut || ui.ctx().text_edit_focused()
+}
+
 /// Rotation des touches ← et → tenues dans la fenêtre de `ui`, nulle pendant une saisie de texte.
 fn rotation_demandee(ui: &Ui, navigation: &Navigation) -> f64 {
-    if ui.ctx().egui_wants_keyboard_input() {
+    if saisie_texte_active(ui, navigation.saisie_texte) {
         return 0.0;
     }
     let animee = navigation.mouvement.rotation_animee();
@@ -1003,7 +1011,7 @@ fn touches(
     hauteur: &mut SessionHauteur,
     navigation: &mut Navigation,
 ) -> Option<ActionVisionneuse> {
-    if ui.ctx().egui_wants_keyboard_input() {
+    if saisie_texte_active(ui, navigation.saisie_texte) {
         return None;
     }
     if hauteur.mesures.peut_annuler() || hauteur.mesures.peut_refaire() {
@@ -1583,11 +1591,36 @@ mod tests {
         let mut banc = Banc::nouveau();
         banc.image(Vec::new());
         let depart = banc.photo.vue.lacet;
-        banc.contexte
-            .memory_mut(|m| m.request_focus(Id::unique("champ_de_texte")));
+        let id = Id::unique("champ_de_texte");
+        eframe::egui::text_edit::TextEditState::default().store(&banc.contexte, id);
+        banc.contexte.memory_mut(|m| m.request_focus(id));
         banc.image(touche(Key::ArrowRight).events);
         assert_eq!(banc.photo.vue.lacet, depart);
         assert!(!banc.mouvement.en_cours());
+    }
+
+    #[test]
+    fn entree_declenche_la_lecture_meme_si_un_bouton_a_le_focus() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        banc.contexte
+            .memory_mut(|m| m.request_focus(Id::unique("bouton_quelconque")));
+        let action = banc.image(touche(Key::Enter).events);
+        assert!(matches!(
+            action,
+            Some(ActionVisionneuse::Lecteur(Commande::Lecture))
+        ));
+    }
+
+    #[test]
+    fn entree_ne_declenche_pas_la_lecture_pendant_une_saisie_de_texte() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        let id = Id::unique("champ_de_texte_entree");
+        eframe::egui::text_edit::TextEditState::default().store(&banc.contexte, id);
+        banc.contexte.memory_mut(|m| m.request_focus(id));
+        let action = banc.image(touche(Key::Enter).events);
+        assert!(action.is_none());
     }
 
     #[test]

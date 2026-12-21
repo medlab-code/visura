@@ -74,7 +74,7 @@ use boite_infos::{Boite, Onglet, ReponseBoite};
 use coeur::dessus::cadre::DEMI_LONG;
 use eframe::egui::{
     Align2, Area, CentralPanel, Color32, Context, Frame, Id, Key, Label, Modifiers, Order, Panel,
-    Rect, RichText, Ui, Vec2, ViewportCommand,
+    Popup, Rect, RichText, Ui, Vec2, ViewportCommand,
 };
 use geo::geodesie::LonLat;
 use interface::requeteur::RequeteurGeo;
@@ -240,6 +240,8 @@ struct Visura {
     sens: Sens,
     /// Lecture de la séquence, en cours ou en pause ; `None` si elle est arrêtée.
     lecteur: Option<Lecteur>,
+    /// Vrai sur l'image courante quand une saisie de texte, une modale ou un popup bloque les raccourcis photo.
+    clavier_photo_bloque: bool,
     /// Photos alentour de la photo ouverte (numéro d'ouverture, résultat), pour la navigation au sol.
     recherche_alentours: Option<RechercheAlentours>,
     /// Numéro de la dernière ouverture dont les alentours ont été cherchés : une recherche par photo ouverte.
@@ -399,13 +401,24 @@ impl Visura {
             recherche: None,
             recherche_point_pr: false,
             cible_sig: None,
-            sig: SessionSig::default(),
+            sig: {
+                let mut sig = SessionSig::default();
+                if let Some(texte) = creation
+                    .storage
+                    .and_then(|stockage| stockage.get_string(CLE_SIG))
+                    && let Some(chemin) = chemin_couche_sig()
+                {
+                    sig.restaurer_depuis_session(&texte, &chemin);
+                }
+                sig
+            },
             fiches_sig: SessionFichesSig::default(),
             derniere_zone_photo: None,
             ouverture: None,
             voisines: Voisines::default(),
             sens: Sens::default(),
             lecteur: None,
+            clavier_photo_bloque: false,
             recherche_alentours: None,
             alentours_cherches: 0,
             alentours_affichee: None,
@@ -576,6 +589,22 @@ impl Visura {
         match (commande, &mut self.lecteur) {
             (Commande::Lecture, Some(lecteur)) => lecteur.basculer_pause(Instant::now()),
             (Commande::Lecture, None) => {
+                if let Some(photo) = &self.photo {
+                    let a_devant = match self.sens {
+                        Sens::Avant => photo.fiche.suivante.is_some(),
+                        Sens::Arriere => photo.fiche.precedente.is_some(),
+                    };
+                    let a_oppose = match self.sens {
+                        Sens::Avant => photo.fiche.precedente.is_some(),
+                        Sens::Arriere => photo.fiche.suivante.is_some(),
+                    };
+                    if !a_devant && a_oppose {
+                        self.sens = match self.sens {
+                            Sens::Avant => Sens::Arriere,
+                            Sens::Arriere => Sens::Avant,
+                        };
+                    }
+                }
                 self.lecteur = Some(Lecteur::nouveau(self.sens, Instant::now()));
             }
             (Commande::Sens(sens), lecteur) => {
@@ -1493,6 +1522,7 @@ impl Visura {
             lecteur: self.lecteur,
             reduite: self.vues_echangees(),
             rotation_de_la_carte: 0.0,
+            saisie_texte: self.clavier_photo_bloque,
         }
     }
 
@@ -1585,6 +1615,14 @@ const CLE_FILTRES: &str = "filtres";
 /// Affichage du filaire Panoramax sur la carte (`"1"` ou `"0"`).
 const CLE_AFFICHER_FILAIRE: &str = "afficher_filaire";
 
+/// Réglages et métadonnées de la couche SIG chargée (JSON) dans le stockage de l'application.
+const CLE_SIG: &str = "couche_sig";
+
+/// Fichier GeoJSON où la couche SIG en cours est conservée entre séances (dans le dossier de données d'eframe).
+fn chemin_couche_sig() -> Option<std::path::PathBuf> {
+    eframe::storage_dir("Visura").map(|dossier| dossier.join("couche-sig.geojson"))
+}
+
 /// Valeur de la colonne `prechargee` du chronomètre quand la photo n'était pas dans les voisines préparées.
 const PRECHARGEE_A_DEMANDER: u8 = 2;
 
@@ -1623,10 +1661,30 @@ impl eframe::App for Visura {
         if let Some(photo) = &self.photo {
             stockage.set_string(CLE_DERNIERE_PHOTO, photo.fiche.id.clone());
         }
+        if let Some(chemin) = chemin_couche_sig() {
+            stockage.set_string(CLE_SIG, self.sig.sauvegarder_session(&chemin));
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, cadre: &mut eframe::Frame) {
         let contexte = ui.ctx().clone();
+        let saisie_texte = contexte.text_edit_focused();
+        self.clavier_photo_bloque = saisie_texte
+            || self.accueil_ouvert
+            || self.a_propos
+            || self.fiches_sig.est_occupee()
+            || Popup::is_any_open(&contexte);
+        if !self.clavier_photo_bloque
+            && self.photo.is_some()
+            && contexte.memory(|m| m.focused().is_some())
+            && contexte.input(|i| !i.modifiers.any() && i.key_pressed(Key::Enter))
+        {
+            contexte.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
         if let Some(chrono) = &mut self.chrono {
             chrono.ajouter(Instant::now(), cadre.info().cpu_usage);
         }
@@ -1886,7 +1944,10 @@ impl eframe::App for Visura {
         }
         match action_photo.or(clavier.action) {
             Some(ActionVisionneuse::Aller(id)) => self.aller_a(&contexte, &id, None),
-            Some(ActionVisionneuse::Lecteur(commande)) => self.commander_lecteur(commande),
+            Some(ActionVisionneuse::Lecteur(commande)) => {
+                self.commander_lecteur(commande);
+                contexte.request_repaint();
+            }
             Some(ActionVisionneuse::PleinEcran) => {
                 self.plein_ecran = !self.plein_ecran;
                 contexte.send_viewport_cmd(ViewportCommand::Fullscreen(self.plein_ecran));

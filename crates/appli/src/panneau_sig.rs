@@ -337,7 +337,7 @@ pub fn afficher(
                                 "verif_note".to_owned(),
                                 Valeur::depuis_texte_saisi(&note_courante),
                             );
-                            couche.modifiee = true;
+                            couche.marquer_modifiee();
                             style_a_recalculer = true;
                         }
                     }
@@ -349,7 +349,7 @@ pub fn afficher(
                             "verif".to_owned(),
                             Valeur::depuis_texte_saisi(&statut_courant),
                         );
-                        couche.modifiee = true;
+                        couche.marquer_modifiee();
                         style_a_recalculer = true;
                     }
                 }
@@ -383,7 +383,7 @@ pub fn afficher(
                                 {
                                     obj.attributs
                                         .insert(col, Valeur::depuis_texte_saisi(&val_texte));
-                                    couche.modifiee = true;
+                                    couche.marquer_modifiee();
                                     style_a_recalculer = true;
                                 }
                                 ui.end_row();
@@ -426,7 +426,7 @@ pub fn afficher(
                     && couche.couche.supprimer_objet(idx)
                 {
                     couche.objet_selectionne = None;
-                    couche.modifiee = true;
+                    couche.marquer_modifiee();
                     style_a_recalculer = true;
                 }
             });

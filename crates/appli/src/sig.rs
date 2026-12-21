@@ -4,7 +4,7 @@
 //! État applicatif de la couche SIG : import/export non bloquant (GeoJSON, Shapefile, CSV), altimétrie sol LiDAR HD,
 //! dessin sur la carte, projection et recalage interactif dans la photo Panoramax.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,18 +18,22 @@ use coeur::sig::projection::{
     points_proches_sans_z, projeter_dans_photo,
 };
 use coeur::sig::shapefile::{lire_shapefile, lire_shapefile_zip};
-use coeur::sig::style::{FiltreAttribut, StyleCalcule, StyleCouche, calculer_style, eclaircir};
-use coeur::sig::{CoucheSig, Geometrie, PointGeo, Recalage, est_uuid};
+use coeur::sig::style::{
+    FiltreAttribut, OperateurFiltre, ReglageEtiquette, StyleCalcule, StyleCouche, calculer_style,
+    eclaircir,
+};
+use coeur::sig::{CoucheSig, Crs, Geometrie, PointGeo, Recalage, est_uuid};
 use coeur::vue::normaliser_angle;
 use eframe::egui::epaint::PathShape;
 use eframe::egui::{
-    Align2, Color32, Context, FontId, Key, Painter, Pos2, Rect, Response, Shape, Stroke, Ui, Vec2,
-    pos2, vec2,
+    Align2, Color32, Context, FontId, Key, Modifiers, Painter, Pos2, Rect, Response, Shape, Stroke,
+    Ui, Vec2, pos2, vec2,
 };
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use interface::tache::Tache;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use rfd::FileDialog;
+use serde::{Deserialize, Serialize};
 use services::ClientWeb;
 use services::altimetrie::altitudes_sol;
 use walkers::Projector;
@@ -59,6 +63,7 @@ pub struct CoucheChargee {
     pub champs_fiche: Vec<(String, bool)>,
     pub altitudes_sol: HashMap<(i64, i64), Option<f64>>,
     pub altitudes_demandees: HashSet<(i64, i64)>,
+    donnees_a_sauver: bool,
 }
 
 impl CoucheChargee {
@@ -88,7 +93,14 @@ impl CoucheChargee {
             champs_fiche: Vec::new(),
             altitudes_sol: HashMap::new(),
             altitudes_demandees: HashSet::new(),
+            donnees_a_sauver: true,
         }
+    }
+
+    /// Marque la couche comme modifiée (active « Enregistrer » et planifie la sauvegarde de session).
+    pub fn marquer_modifiee(&mut self) {
+        self.modifiee = true;
+        self.donnees_a_sauver = true;
     }
 
     pub fn recalculer_style(&mut self) {
@@ -530,7 +542,7 @@ impl SessionSig {
         if let Some(c) = &mut self.couche {
             let idx = c.couche.ajouter_point(pos);
             c.ajout_sur_carte = false;
-            c.modifiee = true;
+            c.marquer_modifiee();
             c.objet_selectionne = Some(idx);
             c.recalculer_style();
         }
@@ -804,10 +816,10 @@ impl SessionSig {
                 entree.decalage[0] = normaliser_angle(entree.decalage[0] + dl);
                 entree.decalage[1] = (entree.decalage[1] + dt)
                     .clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
-                c.modifiee = true;
+                c.marquer_modifiee();
                 ui.ctx().request_repaint();
             }
-            if ui.input(|i| i.key_pressed(Key::Enter)) {
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
                 self.recalage_photo = None;
                 ui.ctx().request_repaint();
             } else if ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -819,6 +831,7 @@ impl SessionSig {
                     } else {
                         objet.recalages.remove(&rec.id_photo);
                     }
+                    c.donnees_a_sauver = true;
                 }
                 self.recalage_photo = None;
                 ui.ctx().request_repaint();
@@ -907,7 +920,7 @@ impl SessionSig {
                         sequence: photo.fiche.sequence.clone().filter(|s| est_uuid(s)),
                     },
                 );
-                c.modifiee = true;
+                c.marquer_modifiee();
                 self.recalage_photo = None;
                 ui.ctx().request_repaint();
             }
@@ -1191,4 +1204,471 @@ fn base_nom(nom: &str) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or("couche")
         .to_owned()
+}
+
+fn vrai() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CrsSauve {
+    #[default]
+    Wgs84,
+    Lambert93,
+}
+
+impl CrsSauve {
+    fn depuis_coeur(crs: Crs) -> Self {
+        match crs {
+            Crs::Wgs84 => Self::Wgs84,
+            Crs::Lambert93 => Self::Lambert93,
+        }
+    }
+
+    fn vers_coeur(self) -> Crs {
+        match self {
+            Self::Wgs84 => Crs::Wgs84,
+            Self::Lambert93 => Crs::Lambert93,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OperateurFiltreSauve {
+    #[default]
+    Egal,
+    Different,
+    Inferieur,
+    Superieur,
+    Vide,
+    NonVide,
+}
+
+impl OperateurFiltreSauve {
+    fn depuis_coeur(op: OperateurFiltre) -> Self {
+        match op {
+            OperateurFiltre::Egal => Self::Egal,
+            OperateurFiltre::Different => Self::Different,
+            OperateurFiltre::Inferieur => Self::Inferieur,
+            OperateurFiltre::Superieur => Self::Superieur,
+            OperateurFiltre::Vide => Self::Vide,
+            OperateurFiltre::NonVide => Self::NonVide,
+        }
+    }
+
+    fn vers_coeur(self) -> OperateurFiltre {
+        match self {
+            Self::Egal => OperateurFiltre::Egal,
+            Self::Different => OperateurFiltre::Different,
+            Self::Inferieur => OperateurFiltre::Inferieur,
+            Self::Superieur => OperateurFiltre::Superieur,
+            Self::Vide => OperateurFiltre::Vide,
+            Self::NonVide => OperateurFiltre::NonVide,
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct EtiquetteSauvee {
+    colonne: String,
+    avec_intitule: bool,
+    suffixe: String,
+}
+
+impl EtiquetteSauvee {
+    fn depuis_coeur(r: &ReglageEtiquette) -> Self {
+        Self {
+            colonne: r.colonne.clone(),
+            avec_intitule: r.avec_intitule,
+            suffixe: r.suffixe.clone(),
+        }
+    }
+
+    fn vers_coeur(&self) -> ReglageEtiquette {
+        ReglageEtiquette {
+            colonne: self.colonne.clone(),
+            avec_intitule: self.avec_intitule,
+            suffixe: self.suffixe.clone(),
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct StyleSauve {
+    colonne_couleur: String,
+    couleurs_perso: BTreeMap<String, BTreeMap<String, [u8; 3]>>,
+    masques: BTreeMap<String, BTreeSet<String>>,
+    etiquette1: EtiquetteSauvee,
+    etiquette2: EtiquetteSauvee,
+    etiquette_carte: String,
+}
+
+impl StyleSauve {
+    fn depuis_coeur(s: &StyleCouche) -> Self {
+        Self {
+            colonne_couleur: s.colonne_couleur.clone(),
+            couleurs_perso: s.couleurs_perso.clone(),
+            masques: s.masques.clone(),
+            etiquette1: EtiquetteSauvee::depuis_coeur(&s.etiquette1),
+            etiquette2: EtiquetteSauvee::depuis_coeur(&s.etiquette2),
+            etiquette_carte: s.etiquette_carte.clone(),
+        }
+    }
+
+    fn vers_coeur(&self) -> StyleCouche {
+        StyleCouche {
+            colonne_couleur: self.colonne_couleur.clone(),
+            couleurs_perso: self.couleurs_perso.clone(),
+            masques: self.masques.clone(),
+            etiquette1: self.etiquette1.vers_coeur(),
+            etiquette2: self.etiquette2.vers_coeur(),
+            etiquette_carte: self.etiquette_carte.clone(),
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct FiltreSauve {
+    colonne: String,
+    operateur: OperateurFiltreSauve,
+    valeur: String,
+}
+
+impl FiltreSauve {
+    fn depuis_coeur(f: &FiltreAttribut) -> Self {
+        Self {
+            colonne: f.colonne.clone(),
+            operateur: OperateurFiltreSauve::depuis_coeur(f.operateur),
+            valeur: f.valeur.clone(),
+        }
+    }
+
+    fn vers_coeur(&self) -> FiltreAttribut {
+        FiltreAttribut {
+            colonne: self.colonne.clone(),
+            operateur: self.operateur.vers_coeur(),
+            valeur: self.valeur.clone(),
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct EtatSigSauve {
+    nom: String,
+    chemin_geojson: Option<PathBuf>,
+    modifiee: bool,
+    #[serde(default = "vrai")]
+    visible: bool,
+    crs_origine: CrsSauve,
+    colonnes: Vec<String>,
+    style: StyleSauve,
+    filtre: FiltreSauve,
+    champs_fiche: Vec<(String, bool)>,
+}
+
+impl SessionSig {
+    /// Sauvegarde la couche chargée (données GeoJSON dans `chemin_couche`) et retourne le JSON des réglages pour le
+    /// stockage d'eframe ; si aucune couche n'est chargée, supprime `chemin_couche` et retourne une chaîne vide.
+    pub fn sauvegarder_session(&mut self, chemin_couche: &Path) -> String {
+        let Some(c) = &mut self.couche else {
+            if chemin_couche.exists() {
+                let _ = fs::remove_file(chemin_couche);
+            }
+            return String::new();
+        };
+        if c.donnees_a_sauver || !chemin_couche.exists() {
+            if let Some(parent) = chemin_couche.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Ok(contenu) = ecrire_geojson(&c.couche)
+                && ecrire_atomique(chemin_couche, contenu.as_bytes()).is_ok()
+            {
+                c.donnees_a_sauver = false;
+            }
+        }
+        let etat = EtatSigSauve {
+            nom: c.nom.clone(),
+            chemin_geojson: c.chemin_geojson.clone(),
+            modifiee: c.modifiee,
+            visible: c.visible,
+            crs_origine: CrsSauve::depuis_coeur(c.couche.crs_origine),
+            colonnes: c.couche.colonnes.clone(),
+            style: StyleSauve::depuis_coeur(&c.style),
+            filtre: FiltreSauve::depuis_coeur(&c.filtre),
+            champs_fiche: c.champs_fiche.clone(),
+        };
+        serde_json::to_string(&etat).unwrap_or_default()
+    }
+
+    /// Restaure silencieusement la couche SIG et ses réglages depuis la session précédente (sans recadrer la carte).
+    pub fn restaurer_depuis_session(&mut self, texte_reglages: &str, chemin_couche: &Path) {
+        if texte_reglages.trim().is_empty() {
+            return;
+        }
+        let Ok(etat) = serde_json::from_str::<EtatSigSauve>(texte_reglages) else {
+            return;
+        };
+        let Ok(contenu) = fs::read_to_string(chemin_couche) else {
+            return;
+        };
+        let Ok(mut couche) = lire_geojson(&contenu) else {
+            return;
+        };
+        couche.crs_origine = etat.crs_origine.vers_coeur();
+        let mut colonnes_ordonnees: Vec<String> = etat
+            .colonnes
+            .into_iter()
+            .filter(|col| couche.colonnes.iter().any(|c| c == col))
+            .collect();
+        for col in &couche.colonnes {
+            if !colonnes_ordonnees.iter().any(|c| c == col) {
+                colonnes_ordonnees.push(col.clone());
+            }
+        }
+        couche.colonnes = colonnes_ordonnees;
+
+        let style = etat.style.vers_coeur();
+        let filtre = etat.filtre.vers_coeur();
+        let cache_style = calculer_style(&couche, &style, &filtre);
+        let nom = if etat.nom.is_empty() {
+            nom_fichier(chemin_couche)
+        } else {
+            etat.nom
+        };
+        self.couche = Some(CoucheChargee {
+            couche,
+            nom,
+            chemin_geojson: etat.chemin_geojson,
+            modifiee: etat.modifiee,
+            visible: etat.visible,
+            style,
+            filtre,
+            cache_style,
+            objet_selectionne: None,
+            ajout_sur_carte: false,
+            recherche: String::new(),
+            champs_fiche: etat.champs_fiche,
+            altitudes_sol: HashMap::new(),
+            altitudes_demandees: HashSet::new(),
+            donnees_a_sauver: false,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use coeur::sig::{ObjetSig, Valeur};
+
+    use super::*;
+
+    static COMPTEUR: AtomicUsize = AtomicUsize::new(0);
+
+    fn chemin_test(prefixe: &str) -> PathBuf {
+        let n = COMPTEUR.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "visura_test_sig_{prefixe}_{}_{n}.geojson",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn session_sig_sauvegarde_et_restaure_couche_et_reglages() {
+        let chemin = chemin_test("aller_retour");
+        let _ = fs::remove_file(&chemin);
+
+        let uuid_photo = "7af95369-e007-4f15-b189-a908a82a78c7";
+        let mut attrs1 = BTreeMap::new();
+        attrs1.insert("Z_col".to_owned(), Valeur::Texte("rouge".to_owned()));
+        attrs1.insert("A_col".to_owned(), Valeur::Nombre(42.5));
+        let mut recalages = BTreeMap::new();
+        recalages.insert(
+            uuid_photo.to_owned(),
+            Recalage {
+                decalage: [0.12, -0.04],
+                position: Some([4.84, 47.02]),
+                sequence: Some("11111111-2222-3333-4444-555555555555".to_owned()),
+            },
+        );
+        let couche = CoucheSig {
+            objets: vec![ObjetSig {
+                id: 0,
+                geometrie: Geometrie::Point(PointGeo {
+                    lon: 4.839,
+                    lat: 47.023,
+                    z: Some(215.4),
+                }),
+                attributs: attrs1,
+                recalages,
+            }],
+            colonnes: vec!["Z_col".to_owned(), "A_col".to_owned()],
+            crs_origine: Crs::Lambert93,
+        };
+
+        let mut chargee = CoucheChargee::nouvelle(
+            couche,
+            "panneaux.geojson".to_owned(),
+            Some(PathBuf::from("/tmp/origine/panneaux.geojson")),
+        );
+        chargee.visible = false;
+        chargee.marquer_modifiee();
+        chargee.style.colonne_couleur = "Z_col".to_owned();
+        chargee
+            .style
+            .couleurs_perso
+            .entry("Z_col".to_owned())
+            .or_default()
+            .insert("= rouge".to_owned(), [200, 10, 20]);
+        chargee
+            .style
+            .masques
+            .entry("Z_col".to_owned())
+            .or_default()
+            .insert("= bleu".to_owned());
+        chargee.style.etiquette1 = ReglageEtiquette {
+            colonne: "A_col".to_owned(),
+            avec_intitule: true,
+            suffixe: "cm".to_owned(),
+        };
+        chargee.style.etiquette2 = ReglageEtiquette {
+            colonne: "Z_col".to_owned(),
+            avec_intitule: false,
+            suffixe: String::new(),
+        };
+        chargee.style.etiquette_carte = "Z_col".to_owned();
+        chargee.filtre = FiltreAttribut {
+            colonne: "A_col".to_owned(),
+            operateur: OperateurFiltre::Superieur,
+            valeur: "10".to_owned(),
+        };
+        chargee.champs_fiche = vec![("A_col".to_owned(), true), ("Z_col".to_owned(), false)];
+        chargee.recalculer_style();
+
+        let mut session = SessionSig {
+            couche: Some(chargee),
+            ..Default::default()
+        };
+        let json = session.sauvegarder_session(&chemin);
+        assert!(!json.is_empty());
+        assert!(chemin.exists());
+        assert!(!session.couche().unwrap().donnees_a_sauver);
+
+        let mut restauree = SessionSig::default();
+        restauree.restaurer_depuis_session(&json, &chemin);
+        assert!(restauree.prendre_emprise_a_cadrer().is_none());
+        assert!(restauree.message().is_none());
+
+        let c = restauree.couche().expect("couche restaurée");
+        assert_eq!(c.nom, "panneaux.geojson");
+        assert_eq!(
+            c.chemin_geojson,
+            Some(PathBuf::from("/tmp/origine/panneaux.geojson"))
+        );
+        assert!(c.modifiee);
+        assert!(!c.visible);
+        assert!(!c.donnees_a_sauver);
+        assert_eq!(c.couche.crs_origine, Crs::Lambert93);
+        assert_eq!(c.couche.colonnes, vec!["Z_col", "A_col"]);
+        assert_eq!(c.couche.objets.len(), 1);
+        let obj = &c.couche.objets[0];
+        assert_eq!(
+            obj.geometrie,
+            Geometrie::Point(PointGeo {
+                lon: 4.839,
+                lat: 47.023,
+                z: Some(215.4),
+            })
+        );
+        assert_eq!(
+            obj.recalages.get(uuid_photo).map(|r| r.decalage),
+            Some([0.12, -0.04])
+        );
+        assert_eq!(c.style.colonne_couleur, "Z_col");
+        assert_eq!(
+            c.style
+                .couleurs_perso
+                .get("Z_col")
+                .and_then(|m| m.get("= rouge")),
+            Some(&[200, 10, 20])
+        );
+        assert!(
+            c.style
+                .masques
+                .get("Z_col")
+                .is_some_and(|s| s.contains("= bleu"))
+        );
+        assert_eq!(c.style.etiquette1.colonne, "A_col");
+        assert!(c.style.etiquette1.avec_intitule);
+        assert_eq!(c.style.etiquette1.suffixe, "cm");
+        assert_eq!(c.style.etiquette2.colonne, "Z_col");
+        assert_eq!(c.style.etiquette_carte, "Z_col");
+        assert_eq!(c.filtre.operateur, OperateurFiltre::Superieur);
+        assert_eq!(c.filtre.valeur, "10");
+        assert_eq!(
+            c.champs_fiche,
+            vec![("A_col".to_owned(), true), ("Z_col".to_owned(), false)]
+        );
+        assert_eq!(c.cache_style.objets[0].couleur, [200, 10, 20]);
+        assert_eq!(c.cache_style.objets[0].etiquette_carte, "rouge");
+
+        let _ = fs::remove_file(&chemin);
+    }
+
+    #[test]
+    fn session_sig_retirer_efface_fichier_de_session() {
+        let chemin = chemin_test("retirer");
+        let _ = fs::remove_file(&chemin);
+        let couche = CoucheSig {
+            objets: vec![ObjetSig {
+                id: 0,
+                geometrie: Geometrie::Point(PointGeo {
+                    lon: 4.8,
+                    lat: 47.0,
+                    z: None,
+                }),
+                attributs: BTreeMap::new(),
+                recalages: BTreeMap::new(),
+            }],
+            colonnes: Vec::new(),
+            crs_origine: Crs::Wgs84,
+        };
+        let mut session = SessionSig {
+            couche: Some(CoucheChargee::nouvelle(
+                couche,
+                "test.geojson".to_owned(),
+                None,
+            )),
+            ..Default::default()
+        };
+        assert!(!session.sauvegarder_session(&chemin).is_empty());
+        assert!(chemin.exists());
+
+        session.retirer();
+        let json = session.sauvegarder_session(&chemin);
+        assert!(json.is_empty());
+        assert!(!chemin.exists());
+    }
+
+    #[test]
+    fn session_sig_restauration_ignore_json_ou_fichier_invalide() {
+        let chemin = chemin_test("absent");
+        let _ = fs::remove_file(&chemin);
+
+        let mut session = SessionSig::default();
+        session.restaurer_depuis_session("", &chemin);
+        assert!(session.couche().is_none());
+
+        session.restaurer_depuis_session("{invalide", &chemin);
+        assert!(session.couche().is_none());
+
+        session.restaurer_depuis_session("{}", &chemin);
+        assert!(session.couche().is_none());
+    }
 }
