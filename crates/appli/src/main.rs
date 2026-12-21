@@ -1531,8 +1531,8 @@ impl Visura {
             None => {
                 if !interrupteurs.reduite {
                     ui.horizontal(|ui| {
-                        visionneuse::bouton_hauteur(ui, false, &mut self.hauteur);
                         visionneuse::bouton_largeur(ui, false, &mut self.hauteur);
+                        visionneuse::bouton_hauteur(ui, false, &mut self.hauteur);
                     });
                 }
                 ui.centered_and_justified(|ui| {

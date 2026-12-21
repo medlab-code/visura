@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Barre d'outils posée en haut de la photo, sans réserver de hauteur : à gauche les mesures de hauteur et de largeur,
+//! Barre d'outils posée en haut de la photo, sans réserver de hauteur : à gauche les mesures de largeur et de hauteur,
 //! le profil en travers, la vue du dessus, puis annuler, refaire et tout effacer (avec diviseurs verticaux), au centre
 //! un message d'une ligne (consigne de mesure, haute définition en cours), à droite la luminosité et le contraste, la
 //! capture et le plein écran. Même style que la grille de commandes ; les icônes sont dessinées au pinceau.
@@ -26,8 +26,8 @@ const REMBOURRAGE: f32 = 6.0;
 const MARGE: f32 = 12.0;
 /// Boutons du groupe de gauche.
 const BOUTONS_GAUCHE: [Demande; 7] = [
-    Demande::Hauteur,
     Demande::Largeur,
+    Demande::Hauteur,
     Demande::Profil,
     Demande::VueDuDessus,
     Demande::Annuler,
@@ -612,13 +612,15 @@ mod tests {
         );
         assert_eq!(disposition.separateurs.len(), 3);
         let largeur = rectangle_du_bouton(zone, Demande::Largeur).expect("bouton");
+        let hauteur = rectangle_du_bouton(zone, Demande::Hauteur).expect("bouton");
         let profil = rectangle_du_bouton(zone, Demande::Profil).expect("bouton");
         let dessus = rectangle_du_bouton(zone, Demande::VueDuDessus).expect("bouton");
         let annuler = rectangle_du_bouton(zone, Demande::Annuler).expect("bouton");
         let refaire = rectangle_du_bouton(zone, Demande::Refaire).expect("bouton");
         let effacer = rectangle_du_bouton(zone, Demande::ToutEffacer).expect("bouton");
+        assert!(largeur.right() < hauteur.left());
         assert!(
-            largeur.right() < disposition.separateurs[0]
+            hauteur.right() < disposition.separateurs[0]
                 && disposition.separateurs[0] < profil.left()
         );
         assert!(
