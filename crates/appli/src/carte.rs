@@ -35,6 +35,7 @@ use crate::filaire::Filaire;
 use crate::filtres::FiltrePhotos;
 use crate::mesure_carte::{Clic, Outil};
 use crate::profil::{Geste, Saisie, SurLaCarte};
+use crate::sig::SessionSig;
 use crate::territoire::{Contour, Territoire};
 use crate::vue_dessus::VueSurCarte;
 
@@ -83,6 +84,8 @@ pub enum ActionCarte {
     Abandonner,
     /// Curseur du profil en travers déplacé.
     ReglerLeProfil(Geste),
+    /// Clic pour ajouter un point à la couche SIG.
+    AjouterObjetSig(LonLat),
 }
 
 /// Ce que la carte dessine par-dessus le fond, de bas en haut : la vue du dessus, le profil en travers, le repère de recherche, les dessins de
@@ -95,6 +98,7 @@ pub struct Surimpressions<'a> {
     pub profil: Option<SurLaCarte<'a>>,
     pub mesurage: Mesurage<'a>,
     pub route_active: Option<&'a str>,
+    pub sig: Option<&'a SessionSig>,
 }
 
 /// Fond de carte au choix de l'utilisateur.
@@ -317,6 +321,7 @@ fn action_du_clic(
     projector: &Projector,
     zoom: f64,
     mesurage: &Mesurage,
+    ajout_sig: bool,
 ) -> Option<ActionCarte> {
     if mesurage.outil.is_some() && reponse.clicked_by(PointerButton::Secondary) {
         return Some(ActionCarte::Abandonner);
@@ -326,6 +331,9 @@ fn action_du_clic(
     }
     let pointeur = reponse.interact_pointer_pos()?;
     let position = terre(projector, pointeur);
+    if ajout_sig {
+        return Some(ActionCarte::AjouterObjetSig(position));
+    }
     if mesurage.outil.is_none() {
         return Some(ActionCarte::Cliquer {
             position,
@@ -725,6 +733,7 @@ impl Carte {
             profil,
             mesurage,
             route_active,
+            sig,
         } = surimpressions;
         let route_active = route_active.map(str::trim).filter(|r| !r.is_empty());
         self.ajuster_vue_ouverture(ui.available_size());
@@ -858,11 +867,18 @@ impl Carte {
                 ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
             }
             dessin_mesures_carte::dessiner(peintre, projector, reponse.rect, &mesurage, pointeur);
+            if let Some(sig) = sig {
+                sig.dessiner_sur_carte(projector, peintre, reponse.rect, zoom);
+            }
             if let Some(marqueur) = marqueur {
                 dessiner_marqueur(peintre, projector, marqueur);
             }
             if let Some(profil) = profil {
                 profil.dessiner_les_curseurs(peintre, projector, curseur_actif);
+            }
+            let ajout_sig = sig.is_some_and(SessionSig::ajout_sur_carte_actif);
+            if ajout_sig && sur_la_carte && reponse.hover_pos().is_some() {
+                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
             }
             let clic_rate = curseur_actif.is_some()
                 || mesurage.outil.is_none()
@@ -870,7 +886,7 @@ impl Carte {
                         .zip(reponse.interact_pointer_pos())
                         .is_some_and(|(profil, pointeur)| profil.clic_rate(projector, pointeur));
             if sur_la_carte && !clic_rate {
-                action_du_clic(reponse, projector, zoom, &mesurage)
+                action_du_clic(reponse, projector, zoom, &mesurage, ajout_sig)
             } else {
                 None
             }

@@ -40,6 +40,7 @@ mod mouvement;
 mod navigation_sol;
 mod panneau_hauteur;
 mod panneau_largeur;
+mod panneau_sig;
 mod panorama;
 mod photo;
 mod point_pr;
@@ -52,6 +53,7 @@ mod rendu_dessus;
 mod rendu_photo;
 mod selecteur_fond;
 mod services_reseau;
+mod sig;
 mod table_couches;
 mod teinte;
 mod telechargement;
@@ -95,6 +97,7 @@ use lieu_photo::LieuxPhoto;
 use mesure_carte::{Clic, Issue, Outil, OutilsCarte};
 use mesure_hauteur::SessionHauteur;
 use mouvement::{Dosage, Mouvement};
+use panneau_sig::ActionSig;
 use photo::{Alentours, CHAMP_OUVERTURE_DEG, PhotoOuverte, Regard};
 use point_pr::{RAYON_POINT_PR_M, choisir_photo_au_point};
 use profil::{CLE_PROFIL, PhotoDuProfil, Preferences, ProfilEnTravers};
@@ -104,6 +107,7 @@ use rendu_dessus::RenduDessus;
 use rendu_photo::RenduPhoto;
 use rfd::FileDialog;
 use services_reseau::VerificationServices;
+use sig::SessionSig;
 use telechargement::Telechargeur;
 use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
 use vignettes::Vignettes;
@@ -218,6 +222,10 @@ struct Visura {
     recherche: Option<Tache<Result<Option<Photo>, String>>>,
     /// La recherche en cours vient du requêteur (route, PR, distance) : la photo s'ouvre face à son cap.
     recherche_point_pr: bool,
+    /// Position d'un objet SIG vers laquelle orienter la photo une fois trouvée.
+    cible_sig: Option<LonLat>,
+    /// Couche vectorielle SIG importée.
+    sig: SessionSig,
     /// Photo voisine demandée par son identifiant (identifiant, chargement).
     ouverture: Option<(String, ChargementPhoto)>,
     /// Photos précédente et suivante, préparées à l'avance.
@@ -379,6 +387,8 @@ impl Visura {
             ),
             recherche: None,
             recherche_point_pr: false,
+            cible_sig: None,
+            sig: SessionSig::default(),
             ouverture: None,
             voisines: Voisines::default(),
             sens: Sens::default(),
@@ -430,6 +440,7 @@ impl Visura {
                 }))
         }));
         self.recherche_point_pr = false;
+        self.cible_sig = None;
         // La dernière demande l'emporte : le résultat de l'autre est ignoré.
         self.ouverture = None;
         // Une autre photo demandée par l'utilisateur arrête la lecture.
@@ -817,14 +828,20 @@ impl Visura {
             self.recherche = None;
             let face_au_cap = std::mem::take(&mut self.recherche_point_pr);
             match resultat {
-                Ok(Some(fiche)) => self.ouvrir_photo_selon(
-                    PhotoPrete { fiche, sd: None },
-                    if face_au_cap || self.suivre_le_cap {
-                        Orientation::FaceAuCap
-                    } else {
-                        Orientation::Garder
-                    },
-                ),
+                Ok(Some(fiche)) => {
+                    if let Some(cible) = self.cible_sig.take() {
+                        let cap = coeur::vue::azimut(fiche.position, cible).to_degrees();
+                        self.cap_demande = Some((fiche.id.clone(), cap));
+                    }
+                    self.ouvrir_photo_selon(
+                        PhotoPrete { fiche, sd: None },
+                        if face_au_cap || self.suivre_le_cap {
+                            Orientation::FaceAuCap
+                        } else {
+                            Orientation::Garder
+                        },
+                    );
+                }
                 Ok(None) if face_au_cap => {
                     self.message = Some("Aucune photo à moins de 30 m de ce point.".to_owned());
                 }
@@ -1391,6 +1408,7 @@ impl Visura {
             etat_favoris,
             (&self.services, self.vidage_cache.is_some()),
             &mut self.filtres,
+            &mut self.sig,
         )
     }
 
@@ -1456,6 +1474,7 @@ impl Visura {
                     lieu: self.lieux.etiquette(&photo.fiche.id),
                     reglage: &mut self.reglage,
                     capture: &mut self.capture,
+                    sig: &mut self.sig,
                 },
                 &mut self.hauteur,
                 &mut self.mouvement,
@@ -1571,6 +1590,60 @@ impl eframe::App for Visura {
         self.services.relever();
         self.relever_vidage_cache(&contexte);
         self.export_dessus.relever();
+        self.sig.relever();
+        if let Some(emprise) = self.sig.prendre_emprise_a_cadrer() {
+            self.carte.cadrer_emprise(emprise);
+        }
+        let fichiers_deposes: Vec<_> = contexte.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| {
+                    p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "geojson"
+                                | "json"
+                                | "zip"
+                                | "shp"
+                                | "dbf"
+                                | "prj"
+                                | "cpg"
+                                | "csv"
+                                | "txt"
+                        )
+                    })
+                })
+                .collect()
+        });
+        if !fichiers_deposes.is_empty() {
+            self.sig.importer_chemins(&contexte, fichiers_deposes);
+            self.boite.ouvrir(Onglet::Sig);
+        }
+        if let Some(photo) = self.photo.as_ref() {
+            let mut cameras = vec![photo.fiche.position];
+            let mut suivant = photo.fiche.suivante.clone();
+            for _ in 0..5 {
+                let Some(v) = suivant else { break };
+                let Some(f) = self.fiches_connues.trouver(&v.id) else {
+                    break;
+                };
+                cameras.push(f.position);
+                suivant = f.suivante;
+            }
+            let mut precedent = photo.fiche.precedente.clone();
+            for _ in 0..5 {
+                let Some(v) = precedent else { break };
+                let Some(f) = self.fiches_connues.trouver(&v.id) else {
+                    break;
+                };
+                cameras.push(f.position);
+                precedent = f.precedente;
+            }
+            self.sig
+                .actualiser_altitudes(&contexte, &self.client, &cameras);
+        }
         if let Some(sequence) = self.filtres.avancer() {
             self.boite.synchroniser_sequence(&sequence.id);
             self.appliquer_filtres(false);
@@ -1703,6 +1776,27 @@ impl eframe::App for Visura {
         if self.export_dessus.prendre_la_demande() {
             self.lancer_l_export_du_dessus(&contexte, cadre);
         }
+        if let Some(action_sig) = reponse_boite.action_sig {
+            match action_sig {
+                ActionSig::Importer => self.sig.lancer_import(&contexte, cadre),
+                ActionSig::Enregistrer => self.sig.lancer_enregistrement(&contexte, cadre),
+                ActionSig::ExporterGeoJson => self.sig.lancer_export_geojson(&contexte, cadre),
+                ActionSig::ExporterCsv => self.sig.lancer_export_csv(&contexte, cadre),
+                ActionSig::Retirer => self.sig.retirer(),
+                ActionSig::AllerObjet(index) => {
+                    if let Some(pos) = self
+                        .sig
+                        .couche()
+                        .and_then(|c| c.couche.objets.get(index))
+                        .and_then(|o| o.geometrie.centre())
+                    {
+                        self.carte.suivre(pos);
+                        self.chercher_photo(&contexte, pos, 100.0);
+                        self.cible_sig = Some(pos);
+                    }
+                }
+            }
+        }
         match carte.as_ref().and_then(|carte| carte.action) {
             Some(ActionCarte::Cliquer { position, rayon_m }) => {
                 self.chercher_photo(&contexte, position, rayon_m);
@@ -1713,6 +1807,11 @@ impl eframe::App for Visura {
             }
             Some(ActionCarte::ReglerLeProfil(geste)) => {
                 self.profil.regler(geste, &mut self.hauteur.mesures);
+                contexte.request_repaint();
+            }
+            Some(ActionCarte::AjouterObjetSig(position)) => {
+                self.sig.ajouter_point_carte(position);
+                self.boite.ouvrir(Onglet::Sig);
                 contexte.request_repaint();
             }
             None => {}

@@ -119,6 +119,50 @@ impl Vue {
         ))
     }
 
+    /// Segment entre deux directions `(lacet, tangage)` découpé au plan proche devant la caméra, projeté en
+    /// coordonnées écran normalisées `((ax, ay), (bx, by))` ; `None` si les deux bouts sont derrière la caméra.
+    pub fn segment(
+        &self,
+        a: (f64, f64),
+        b: (f64, f64),
+        rapport: f64,
+    ) -> Option<((f64, f64), (f64, f64))> {
+        const EPS: f64 = 1e-3;
+        let (droite, haut, avant) = self.axes();
+        let mut va = vecteur(a.0, a.1);
+        let mut vb = vecteur(b.0, b.1);
+        let mut pa = produit_scalaire(va, avant);
+        let mut pb = produit_scalaire(vb, avant);
+        if pa <= EPS && pb <= EPS {
+            return None;
+        }
+        if pa <= EPS {
+            let t = (EPS - pa) / (pb - pa);
+            va = [
+                va[0] + t * (vb[0] - va[0]),
+                va[1] + t * (vb[1] - va[1]),
+                va[2] + t * (vb[2] - va[2]),
+            ];
+            pa = EPS;
+        } else if pb <= EPS {
+            let t = (EPS - pb) / (pa - pb);
+            vb = [
+                vb[0] + t * (va[0] - vb[0]),
+                vb[1] + t * (va[1] - vb[1]),
+                vb[2] + t * (va[2] - vb[2]),
+            ];
+            pb = EPS;
+        }
+        let demi = self.demi_hauteur();
+        let proj = |v: [f64; 3], p: f64| {
+            (
+                produit_scalaire(v, droite) / (p * rapport * demi),
+                produit_scalaire(v, haut) / (p * demi),
+            )
+        };
+        Some((proj(va, pa), proj(vb, pb)))
+    }
+
     /// Vue tournée de `delta_lacet` et `delta_tangage` (radians) ; le tangage reste dans ±90°.
     pub fn tourner(&self, delta_lacet: f64, delta_tangage: f64) -> Self {
         Self {
@@ -434,5 +478,29 @@ mod tests {
         assert!(proches(normaliser_angle(-PI), PI));
         assert!(proches(normaliser_angle(TAU + 0.5), 0.5));
         assert!(proches(normaliser_angle(-0.5), -0.5));
+    }
+
+    #[test]
+    fn segment_traversant_le_plan_proche_est_decoupe() {
+        let v = vue(0.0, 0.0, 60.0);
+        // Un bout devant à droite (+30°), un bout derrière à droite (+150°)
+        let seg = v.segment(
+            (30.0_f64.to_radians(), 0.0),
+            (150.0_f64.to_radians(), 0.0),
+            RAPPORT,
+        );
+        assert!(seg.is_some());
+        let ((ax, ay), (bx, by)) = seg.unwrap();
+        assert!(ax > 0.0 && ay.abs() < 1e-9);
+        assert!(bx > ax && by.abs() < 1e-9);
+        // Les deux bouts derrière : rien
+        assert!(
+            v.segment(
+                (150.0_f64.to_radians(), 0.0),
+                (-150.0_f64.to_radians(), 0.0),
+                RAPPORT
+            )
+            .is_none()
+        );
     }
 }

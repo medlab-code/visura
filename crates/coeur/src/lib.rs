@@ -16,6 +16,7 @@ pub mod precision;
 pub mod profil;
 pub mod relief;
 pub mod repere;
+pub mod sig;
 pub mod sol;
 pub mod sol_vehicule;
 mod somme;

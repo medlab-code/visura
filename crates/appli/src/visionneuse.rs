@@ -88,6 +88,8 @@ pub struct Outils<'a> {
     pub reglage: &'a mut ReglageImage,
     /// Captures de la photo.
     pub capture: &'a mut Capture,
+    /// Couche SIG affichée et recalée dans la photo.
+    pub sig: &'a mut crate::sig::SessionSig,
 }
 
 /// Mouvement de la vue, son dosage et l'état de la fenêtre, pour les gestes, les touches et les commandes.
@@ -260,6 +262,22 @@ pub fn afficher(
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
     }
     if let Some(cadre) = cadre.filter(|_| !image_seule) {
+        let hauteur_camera = hauteur
+            .preparations
+            .precision(&photo.fiche)
+            .and_then(|r| r.hauteur_camera)
+            .unwrap_or(2.0);
+        let interactif_sig =
+            !reduite && !hauteur.mesures.active() && !sur_commandes && masque.is_none();
+        outils.sig.dessiner_et_recaler_dans_photo(
+            ui,
+            photo,
+            &cadre,
+            &reponse,
+            hauteur.preparations.calage(),
+            hauteur_camera,
+            interactif_sig,
+        );
         dessiner_mesures(
             ui,
             photo,
@@ -1077,6 +1095,7 @@ mod tests {
                         lieu: None,
                         reglage: &mut ReglageImage::default(),
                         capture: &mut Capture::default(),
+                        sig: &mut crate::sig::SessionSig::default(),
                     },
                     &mut SessionHauteur::default(),
                     &mut Mouvement::default(),
@@ -1245,6 +1264,7 @@ mod tests {
                             lieu: None,
                             reglage: &mut ReglageImage::default(),
                             capture: &mut Capture::default(),
+                            sig: &mut crate::sig::SessionSig::default(),
                         },
                         hauteur,
                         mouvement,

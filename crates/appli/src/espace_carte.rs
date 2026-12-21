@@ -57,6 +57,7 @@ impl Visura {
                     droite: self.hauteur.mesures.droite_de_la_carte(),
                 },
                 route_active: route_active.as_deref(),
+                sig: Some(&self.sig),
             },
         );
         let duree_s = depart.elapsed().as_secs_f32();

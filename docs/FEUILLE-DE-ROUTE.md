@@ -3,7 +3,7 @@
 
 # Feuille de route
 
-Date : 20/12/2026. Statut de chaque étape : fait, en cours ou à faire.
+Date : 21/12/2026. Statut de chaque étape : fait, en cours ou à faire.
 
 ## Objet
 
@@ -76,13 +76,20 @@ Priorités fixées par l'auteur (17/12/2026) ; elles passent avant l'ordre des �
    (18/12/2026) : colonne à droite comme sur le site, carte en haut et boîte à onglets « Informations » (commandes de
    la mesure, lieu, producteur), « Mesures » et « Photo » (fiche de la photo) ; poignée réglable et boîte repliable,
    retenues d'une séance à l'autre ; la mesure qui démarre ouvre « Informations », celle qui s'arrête « Mesures ».
-   « Couche » et « Réglages » viendront avec le SIG. Sauvegarde automatique des mesures écartée par l'auteur :
+   Les onglets « Favoris », « Vue du dessus », « SIG », « Filtres » et « Services » sont désormais en place (20 et
+   21/12/2026), avec dates françaises JJ/MM/AAAA, « À propos » déplacé dans « Informations » et barre flottante de la
+   carte verticale (sélecteur de fond en icône, hauteurs alignées). Sauvegarde automatique des mesures écartée par l'auteur :
    personne ne se sert de Visura avant la fin du portage ;
 3. vue du dessus. Fait (18/12/2026) : lot D1 (une photo vue du dessus, posée sur la carte) ; lot D2 : calcul (D2a) et interface
    des mesures et des réglettes (D2b) ; lot D3 : calcul du véhicule masqué (D3a) puis chargement, rendu et case (D3b), puis teinte des voisines (D3c) ; lot D4 : recalage
    des photos (D4a, D4b) et déformation légère (D4c, 20/12/2026) ; lot D5 : export GeoTIFF (`docs/VUE-DU-DESSUS.md`), teintes multi-échelles et masque élargi (validées par l'auteur le 20/12/2026) ;
 4. mesure en largeur (`docs/LARGEUR.md`). Fait (19/12/2026) : étude de précision, lots L1 (calcul) et L2 (outil) ; L3 (seconde photo) selon les essais ;
-5. import et export SIG (reporté par l'auteur le 19/12/2026 : pas ce jour-là) ;
+5. import et export SIG. Fait (21/12/2026) : onglet « SIG » (import GeoJSON, Shapefile `.zip` ou
+   `.shp`/`.dbf`/`.prj`/`.cpg` en Rust pur, CSV avec X/Y, lon/lat ou WKT, en WGS 84 ou Lambert 93 ; export GeoJSON et
+   CSV français `;` ; glisser-déposer ; dessin sur la carte et projection dans les photos à moins de 100 m avec sol
+   LiDAR HD si l'altitude est absente ; recalage interactif dans la photo et ajout de point sur la carte ; style par
+   colonne avec légende interactive, étiquettes carte/photo, filtre par attribut, recherche, parcours des objets et
+   statut de vérification) ;
 6. le reste.
 
 Fait aussi (19/12/2026) : fond « Orthophoto + » par défaut, liste des fonds ouverte au survol. Ses couches sont dans la
@@ -252,6 +259,15 @@ retour au nom automatique), suppression, réorganisation au glisser-déposer ave
 import d'un fichier JSON au format de web-measures (identifiants valides seuls, une fois chacun). Un clic ouvre la
 photo, tournée vers le cap gardé. Écarts assumés : le nom du pont ne fait pas partie du nom automatique, commune et
 voie ne s'affichent pas en gras dans la liste.
+
+Fait (21/12/2026) : couches SIG importées et exportées, portées de `couche.js`, `objets.js` et `overlay_marks` de
+`web-measures` (`coeur::sig` : `geojson`, `shapefile`, `csv`, `style`, `projection` ; `appli` : onglet « SIG »,
+import/export non bloquant et glisser-déposer, projection et recalage interactif dans la photo, altimétrie sol LiDAR HD,
+dessin et ajout sur la carte).
+
+Fait (21/12/2026) : onglet « Filtres » et ergonomie de la carte (filtres par instance Panoramax, producteur,
+précision GPS, type de photo, date minimale et séquence avec persistance et décodage flottant MVT ; dates françaises
+JJ/MM/AAAA ; barre verticale de la carte avec sélecteur de fond en icône et hauteurs alignées).
 
 ### 7. Livraison — à faire
 

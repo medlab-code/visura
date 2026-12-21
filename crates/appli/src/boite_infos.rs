@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Boîte d'informations sous la carte : sept onglets (« Informations », « Mesures », « Photo », « Favoris »,
-//! « Vue du dessus », « Filtres », « Services »), repliable. Elle suit la mesure de hauteur : l'onglet change tout seul
-//! quand la mesure démarre ou s'arrête.
+//! Boîte d'informations sous la carte : huit onglets (« Informations », « Mesures », « Photo », « Favoris »,
+//! « Vue du dessus », « SIG », « Filtres », « Services »), repliable. Elle suit la mesure de hauteur : l'onglet
+//! change tout seul quand la mesure démarre ou s'arrête.
 
 use coeur::dessus::pose::{REGLETTE_MAX, REGLETTE_MIN, REGLETTE_PAS};
 use eframe::egui::text::LayoutJob;
@@ -20,10 +20,12 @@ use crate::filtres::{Filtres, TypePhoto, formater_date_fr, valider_date};
 use crate::mesure_hauteur::Mesures;
 use crate::panneau_hauteur;
 use crate::panneau_largeur;
+use crate::panneau_sig::{self, ActionSig};
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
 use crate::reglage_dessus::{crans_de_molette, regler_par_crans};
 use crate::services_reseau::{EtatService, VerificationServices};
+use crate::sig::SessionSig;
 use crate::vue_dessus::{TEXTURE_HAUTE_RESOLUTION, VueDuDessus};
 
 /// Onglet de la boîte.
@@ -34,17 +36,19 @@ pub enum Onglet {
     Photo,
     Favoris,
     Dessus,
+    Sig,
     Filtres,
     Services,
 }
 
 impl Onglet {
-    const TOUS: [Onglet; 7] = [
+    const TOUS: [Onglet; 8] = [
         Onglet::Informations,
         Onglet::Mesures,
         Onglet::Photo,
         Onglet::Favoris,
         Onglet::Dessus,
+        Onglet::Sig,
         Onglet::Filtres,
         Onglet::Services,
     ];
@@ -57,6 +61,7 @@ impl Onglet {
             Onglet::Photo => "photo",
             Onglet::Favoris => "favoris",
             Onglet::Dessus => "dessus",
+            Onglet::Sig => "sig",
             Onglet::Filtres => "filtres",
             Onglet::Services => "services",
         }
@@ -69,14 +74,20 @@ impl Onglet {
             "photo" => Onglet::Photo,
             "favoris" => Onglet::Favoris,
             "dessus" => Onglet::Dessus,
+            "sig" => Onglet::Sig,
             "filtres" => Onglet::Filtres,
             "services" => Onglet::Services,
             _ => Onglet::Informations,
         }
     }
 
-    /// Titre de l'onglet ; « Mesures » et « Favoris » portent leur nombre, s'il y en a.
-    fn titre(self, nombre_de_mesures: usize, nombre_de_favoris: usize) -> String {
+    /// Titre de l'onglet ; « Mesures », « Favoris » et « SIG » portent leur nombre, s'il y en a.
+    fn titre(
+        self,
+        nombre_de_mesures: usize,
+        nombre_de_favoris: usize,
+        nombre_sig: usize,
+    ) -> String {
         match self {
             Onglet::Informations => "Informations".to_owned(),
             Onglet::Mesures if nombre_de_mesures > 0 => format!("Mesures {nombre_de_mesures}"),
@@ -85,6 +96,8 @@ impl Onglet {
             Onglet::Favoris if nombre_de_favoris > 0 => format!("Favoris {nombre_de_favoris}"),
             Onglet::Favoris => "Favoris".to_owned(),
             Onglet::Dessus => "Vue du dessus".to_owned(),
+            Onglet::Sig if nombre_sig > 0 => format!("SIG {nombre_sig}"),
+            Onglet::Sig => "SIG".to_owned(),
             Onglet::Filtres => "Filtres".to_owned(),
             Onglet::Services => "Services".to_owned(),
         }
@@ -116,6 +129,8 @@ pub struct ReponseBoite {
     pub appliquer_sequence: Option<String>,
     /// Le filtre par séquence doit être retiré.
     pub retirer_sequence: bool,
+    /// Action demandée dans l'onglet « SIG ».
+    pub action_sig: Option<ActionSig>,
 }
 
 /// Photo à ouvrir depuis la boîte : son identifiant et, pour un favori, le cap de vision demandé (degrés).
@@ -228,6 +243,7 @@ impl Boite {
         (ajout_en_cours, fichier_en_cours): (bool, bool),
         (services, vidage_cache_en_cours): (&VerificationServices, bool),
         filtres: &mut Filtres,
+        sig: &mut SessionSig,
     ) -> ReponseBoite {
         let resume_filtres = filtres
             .criteres
@@ -237,6 +253,7 @@ impl Boite {
             ui,
             mesures.nombre_total(),
             favoris.nombre(),
+            sig.nombre_objets(),
             services.a_un_echec(),
             resume_filtres.as_deref(),
         );
@@ -265,6 +282,10 @@ impl Boite {
                     onglet_dessus(ui, (dessus, export), preparations, photo, limite_texture);
                     ReponseBoite::default()
                 }
+                Onglet::Sig => ReponseBoite {
+                    action_sig: panneau_sig::afficher(ui, sig),
+                    ..ReponseBoite::default()
+                },
                 Onglet::Filtres => onglet_filtres(
                     ui,
                     filtres,
@@ -283,6 +304,7 @@ impl Boite {
         ui: &mut Ui,
         nombre_de_mesures: usize,
         nombre_de_favoris: usize,
+        nombre_sig: usize,
         alerte_services: bool,
         resume_filtres: Option<&str>,
     ) {
@@ -313,7 +335,8 @@ impl Boite {
                                 ui.add(Button::selectable(choisi, texte))
                                     .on_hover_text(resume)
                             } else {
-                                let titre = onglet.titre(nombre_de_mesures, nombre_de_favoris);
+                                let titre =
+                                    onglet.titre(nombre_de_mesures, nombre_de_favoris, nombre_sig);
                                 ui.add(Button::selectable(choisi, titre))
                             };
                             if reponse.clicked() {
@@ -1437,13 +1460,15 @@ mod tests {
 
     #[test]
     fn le_titre_des_mesures_porte_leur_nombre() {
-        assert_eq!(Onglet::Mesures.titre(0, 0), "Mesures");
-        assert_eq!(Onglet::Mesures.titre(3, 0), "Mesures 3");
-        assert_eq!(Onglet::Photo.titre(3, 0), "Photo");
-        assert_eq!(Onglet::Dessus.titre(3, 0), "Vue du dessus");
-        assert_eq!(Onglet::Filtres.titre(0, 0), "Filtres");
-        assert_eq!(Onglet::Favoris.titre(0, 0), "Favoris");
-        assert_eq!(Onglet::Favoris.titre(0, 2), "Favoris 2");
+        assert_eq!(Onglet::Mesures.titre(0, 0, 0), "Mesures");
+        assert_eq!(Onglet::Mesures.titre(3, 0, 0), "Mesures 3");
+        assert_eq!(Onglet::Photo.titre(3, 0, 0), "Photo");
+        assert_eq!(Onglet::Dessus.titre(3, 0, 0), "Vue du dessus");
+        assert_eq!(Onglet::Sig.titre(0, 0, 0), "SIG");
+        assert_eq!(Onglet::Sig.titre(0, 0, 5), "SIG 5");
+        assert_eq!(Onglet::Filtres.titre(0, 0, 0), "Filtres");
+        assert_eq!(Onglet::Favoris.titre(0, 0, 0), "Favoris");
+        assert_eq!(Onglet::Favoris.titre(0, 2, 0), "Favoris 2");
     }
 
     #[test]
