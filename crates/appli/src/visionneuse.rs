@@ -90,6 +90,10 @@ pub struct Outils<'a> {
     pub capture: &'a mut Capture,
     /// Couche SIG affichée et recalée dans la photo.
     pub sig: &'a mut crate::sig::SessionSig,
+    /// Capture pour fiche PDF en cours : masque les barres, flèches au sol, carte des dates et halos de recalage.
+    pub masque_fiche: bool,
+    /// Rectangle occupé par la photo dans la fenêtre principale, mis à jour à chaque image.
+    pub zone_photo: &'a mut Option<Rect>,
 }
 
 /// Mouvement de la vue, son dosage et l'état de la fenêtre, pour les gestes, les touches et les commandes.
@@ -169,6 +173,7 @@ pub fn afficher(
     let mut action = None;
     let taille = vec2(ui.available_width(), ui.available_height().max(80.0));
     let (zone, reponse) = ui.allocate_exact_size(taille, Sense::click_and_drag());
+    *outils.zone_photo = Some(zone);
     #[cfg(test)]
     tests::noter_la_zone(ui, zone);
     let rapport = f64::from(zone.width() / zone.height());
@@ -209,7 +214,10 @@ pub fn afficher(
     let depliees = navigation.commandes_depliees;
     let sur_barre = navigation.lecteur.is_some()
         && barre_lecture::pointeur_dessus(ui, zone, depliees, largeur_encart);
-    let masque = outils.capture.masque();
+    let masque = outils
+        .capture
+        .masque()
+        .or_else(|| outils.masque_fiche.then_some(Mode::Fiche));
     let message = outils
         .capture
         .message()
@@ -290,7 +298,7 @@ pub fn afficher(
         dessiner_largeurs(ui, photo, &cadre, trace_largeur.as_ref(), hauteur, facteurs);
     }
     let navigable = reduite || !hauteur.mesures.outil_de_photo_actif();
-    if navigable && affichable(photo) && !image_seule {
+    if navigable && affichable(photo) && !image_seule && masque != Some(Mode::Fiche) {
         let projection = Projection {
             vue: photo.vue,
             zone,
@@ -299,7 +307,10 @@ pub fn afficher(
         let a_ouvrir = navigation_sol::afficher(ui, photo, &projection, &reponse, sur_commandes);
         action = action.or(a_ouvrir.map(ActionVisionneuse::Aller));
     }
-    if let Some(dates) = dates.as_ref().filter(|_| !image_seule) {
+    if let Some(dates) = dates
+        .as_ref()
+        .filter(|_| !image_seule && masque != Some(Mode::Fiche))
+    {
         let a_ouvrir = carte_dates::afficher(ui, zone, dates, outils.lieu, outils.vignettes);
         action = action.or(a_ouvrir.map(ActionVisionneuse::Aller));
     }
@@ -1096,6 +1107,8 @@ mod tests {
                         reglage: &mut ReglageImage::default(),
                         capture: &mut Capture::default(),
                         sig: &mut crate::sig::SessionSig::default(),
+                        masque_fiche: false,
+                        zone_photo: &mut None,
                     },
                     &mut SessionHauteur::default(),
                     &mut Mouvement::default(),
@@ -1265,6 +1278,8 @@ mod tests {
                             reglage: &mut ReglageImage::default(),
                             capture: &mut Capture::default(),
                             sig: &mut crate::sig::SessionSig::default(),
+                            masque_fiche: false,
+                            zone_photo: &mut None,
                         },
                         hauteur,
                         mouvement,

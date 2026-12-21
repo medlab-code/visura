@@ -27,6 +27,7 @@ mod espace_carte;
 mod export_dessus;
 mod favoris;
 mod fenetre_carte;
+mod fiche_sig;
 mod filaire;
 mod filtres;
 mod lecteur;
@@ -73,7 +74,7 @@ use boite_infos::{Boite, Onglet, ReponseBoite};
 use coeur::dessus::cadre::DEMI_LONG;
 use eframe::egui::{
     Align2, Area, CentralPanel, Color32, Context, Frame, Id, Key, Label, Modifiers, Order, Panel,
-    RichText, Ui, Vec2, ViewportCommand,
+    Rect, RichText, Ui, Vec2, ViewportCommand,
 };
 use geo::geodesie::LonLat;
 use interface::requeteur::RequeteurGeo;
@@ -91,6 +92,7 @@ use disposition::{CLE_DISPOSITION, Disposition};
 use export_dessus::ExportDessus;
 use favoris::{AjoutFavori, Favoris, FichierFavoris};
 use fenetre_carte::{CLE_FORMAT, FenetreCarte, Format};
+use fiche_sig::{ActionFiches, ContexteFiches, SessionFichesSig};
 use filtres::Filtres;
 use lecteur::{Commande, Lecteur, choisir_pas};
 use lieu_photo::LieuxPhoto;
@@ -222,10 +224,14 @@ struct Visura {
     recherche: Option<Tache<Result<Option<Photo>, String>>>,
     /// La recherche en cours vient du requêteur (route, PR, distance) : la photo s'ouvre face à son cap.
     recherche_point_pr: bool,
-    /// Position d'un objet SIG vers laquelle orienter la photo une fois trouvée.
-    cible_sig: Option<LonLat>,
+    /// Position et indice éventuel d'un objet SIG vers lequel orienter la photo une fois trouvée.
+    cible_sig: Option<(Option<usize>, LonLat)>,
     /// Couche vectorielle SIG importée.
     sig: SessionSig,
+    /// Fiches PDF des objets SIG.
+    fiches_sig: SessionFichesSig,
+    /// Dernier rectangle occupé par la photo dans la fenêtre principale.
+    derniere_zone_photo: Option<Rect>,
     /// Photo voisine demandée par son identifiant (identifiant, chargement).
     ouverture: Option<(String, ChargementPhoto)>,
     /// Photos précédente et suivante, préparées à l'avance.
@@ -394,6 +400,8 @@ impl Visura {
             recherche_point_pr: false,
             cible_sig: None,
             sig: SessionSig::default(),
+            fiches_sig: SessionFichesSig::default(),
+            derniere_zone_photo: None,
             ouverture: None,
             voisines: Voisines::default(),
             sens: Sens::default(),
@@ -834,9 +842,34 @@ impl Visura {
             let face_au_cap = std::mem::take(&mut self.recherche_point_pr);
             match resultat {
                 Ok(Some(fiche)) => {
-                    if let Some(cible) = self.cible_sig.take() {
-                        let cap = coeur::vue::azimut(fiche.position, cible).to_degrees();
-                        self.cap_demande = Some((fiche.id.clone(), cap));
+                    let mut vue_sig = None;
+                    if let Some((idx_opt, cible)) = self.cible_sig.take() {
+                        if let Some(idx) = idx_opt
+                            && let Some(c) = self.sig.couche()
+                            && let Some(obj) = c.couche.objets.get(idx)
+                        {
+                            let dirs = coeur::sig::projection::directions_objet(
+                                obj,
+                                &fiche.id,
+                                fiche.position,
+                                fiche.cap_de_mesure().unwrap_or(0.0),
+                                self.hauteur
+                                    .preparations
+                                    .precision(&fiche)
+                                    .and_then(|r| r.hauteur_camera)
+                                    .unwrap_or(2.0),
+                                self.hauteur.preparations.calage(),
+                                &c.altitudes_sol,
+                            );
+                            let rapport = self
+                                .derniere_zone_photo
+                                .map_or(1.5, |z| f64::from(z.width() / z.height().max(1.0)));
+                            vue_sig = coeur::sig::projection::cadrer_directions(&dirs, rapport);
+                        }
+                        if vue_sig.is_none() {
+                            let cap = coeur::vue::azimut(fiche.position, cible).to_degrees();
+                            self.cap_demande = Some((fiche.id.clone(), cap));
+                        }
                     }
                     self.ouvrir_photo_selon(
                         PhotoPrete { fiche, sd: None },
@@ -846,6 +879,9 @@ impl Visura {
                             Orientation::Garder
                         },
                     );
+                    if let (Some(vue), Some(photo)) = (vue_sig, &mut self.photo) {
+                        photo.vue = vue;
+                    }
                 }
                 Ok(None) if face_au_cap => {
                     self.message = Some("Aucune photo à moins de 30 m de ce point.".to_owned());
@@ -1413,7 +1449,11 @@ impl Visura {
             etat_favoris,
             (&self.services, self.vidage_cache.is_some()),
             &mut self.filtres,
-            &mut self.sig,
+            (
+                &mut self.sig,
+                self.fiches_sig.est_occupee(),
+                self.fiches_sig.message(),
+            ),
         )
     }
 
@@ -1480,6 +1520,8 @@ impl Visura {
                     reglage: &mut self.reglage,
                     capture: &mut self.capture,
                     sig: &mut self.sig,
+                    masque_fiche: self.fiches_sig.capture_en_cours(),
+                    zone_photo: &mut self.derniere_zone_photo,
                 },
                 &mut self.hauteur,
                 &mut self.mouvement,
@@ -1809,10 +1851,19 @@ impl eframe::App for Visura {
                     {
                         self.carte.suivre(pos);
                         self.chercher_photo(&contexte, pos, 100.0);
-                        self.cible_sig = Some(pos);
+                        self.cible_sig = Some((Some(index), pos));
                     }
                 }
+                ActionSig::FicheObjet(index) => {
+                    self.fiches_sig.ouvrir_dialogue_objet(&self.sig, index);
+                }
+                ActionSig::FichesTous => {
+                    self.fiches_sig.ouvrir_dialogue_tous(&self.sig);
+                }
             }
+        }
+        if let Some(idx) = self.sig.prendre_demande_fiche_objet() {
+            self.fiches_sig.ouvrir_dialogue_objet(&self.sig, idx);
         }
         match carte.as_ref().and_then(|carte| carte.action) {
             Some(ActionCarte::Cliquer { position, rayon_m }) => {
@@ -1863,6 +1914,25 @@ impl eframe::App for Visura {
         }
         a_propos::fenetre(&contexte, &mut self.a_propos);
         accueil::afficher(&contexte, &mut self.accueil_ouvert);
+        let api_filtres = self.filtres.api();
+        let action_fiches = self.fiches_sig.avancer(ContexteFiches {
+            ctx: &contexte,
+            cadre,
+            client: &self.client,
+            api: &api_filtres,
+            filtre: &self.filtres.criteres,
+            sig: &mut self.sig,
+            carte: &mut self.carte,
+            fond: self.fond,
+            disposition: self.disposition,
+            photo: self.photo.as_mut(),
+            preparations: &self.hauteur.preparations,
+            zone_photo: self.derniere_zone_photo,
+        });
+        if let Some(ActionFiches::OuvrirPhoto(fiche)) = action_fiches {
+            self.ouvrir_photo_selon(PhotoPrete { fiche, sd: None }, Orientation::FaceAuCap);
+            self.mouvement.arreter();
+        }
         if let Some(chrono) = &mut self.chrono {
             chrono.terminer(&FinImage {
                 carte_s: carte.as_ref().map(|carte| carte.duree_s),

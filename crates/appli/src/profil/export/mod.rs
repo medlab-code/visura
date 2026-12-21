@@ -8,7 +8,7 @@
 
 mod pdf;
 mod png;
-mod polices;
+pub(crate) mod polices;
 
 use std::fs;
 use std::path::{Path, PathBuf};

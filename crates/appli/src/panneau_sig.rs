@@ -23,6 +23,8 @@ pub enum ActionSig {
     ExporterCsv,
     Retirer,
     AllerObjet(usize),
+    FicheObjet(usize),
+    FichesTous,
 }
 
 const STATUTS_VERIF: [&str; 4] = ["", "vérifié", "à revoir", "absent"];
@@ -32,11 +34,16 @@ fn libelle_statut(s: &str) -> &str {
 }
 
 /// Affiche l'onglet « SIG » et retourne l'action éventuelle demandée à l'application.
-pub fn afficher(ui: &mut Ui, sig: &mut SessionSig) -> Option<ActionSig> {
+pub fn afficher(
+    ui: &mut Ui,
+    sig: &mut SessionSig,
+    fiche_en_cours: bool,
+    message_fiche: Option<&str>,
+) -> Option<ActionSig> {
     let mut action = None;
     let en_cours = sig.en_cours_fichier();
 
-    if let Some(msg) = sig.message() {
+    if let Some(msg) = message_fiche.or_else(|| sig.message()) {
         ui.add(eframe::egui::Label::new(RichText::new(msg).color(theme::COULEUR_ACCENT)).wrap());
         ui.add_space(4.0);
     }
@@ -125,6 +132,16 @@ pub fn afficher(ui: &mut Ui, sig: &mut SessionSig) -> Option<ActionSig> {
             .clicked()
         {
             action = Some(ActionSig::ExporterCsv);
+        }
+        if ui
+            .add_enabled(
+                nb_total > 0 && !en_cours && !fiche_en_cours,
+                Button::new("Fiches PDF"),
+            )
+            .on_hover_text("Générer les fiches PDF des objets de la couche")
+            .clicked()
+        {
+            action = Some(ActionSig::FichesTous);
         }
         if ui
             .add_enabled(!en_cours, Button::new("Remplacer"))
@@ -387,6 +404,17 @@ pub fn afficher(ui: &mut Ui, sig: &mut SessionSig) -> Option<ActionSig> {
                     .clicked()
                 {
                     couche.ajout_sur_carte = !couche.ajout_sur_carte;
+                }
+                if ui
+                    .add_enabled(
+                        sel_idx.is_some() && !fiche_en_cours,
+                        Button::new("Fiche PDF"),
+                    )
+                    .on_hover_text("Générer la fiche PDF de l'objet sélectionné")
+                    .clicked()
+                    && let Some(idx) = sel_idx
+                {
+                    action = Some(ActionSig::FicheObjet(idx));
                 }
                 if ui
                     .add_enabled(

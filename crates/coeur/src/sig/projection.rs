@@ -4,15 +4,16 @@
 //! Projection des objets SIG dans une photo Panoramax (porté de `web_app.py::overlay_marks`).
 
 use std::collections::{HashMap, HashSet};
+use std::f64::consts::FRAC_PI_2;
 
 use geo::geodesie::LonLat;
 
 use crate::calage::Calage;
 use crate::repere::vers_local;
-use crate::vue::normaliser_angle;
+use crate::vue::{CHAMP_MIN, Vue, normaliser_angle};
 
 use super::style::StyleCalcule;
-use super::{CoucheSig, Geometrie, PointGeo};
+use super::{CoucheSig, Geometrie, ObjetSig, PointGeo};
 
 /// Distance maximale (m) à la caméra pour afficher un objet dans la photo.
 pub const PORTEE_PHOTO_M: f64 = 100.0;
@@ -22,6 +23,16 @@ pub const PORTEE_SOL_M: f64 = 150.0;
 pub const DISTANCE_MIN_M: f64 = 0.5;
 /// Nombre maximal de points d'altimétrie demandés par photo.
 pub const MAX_POINTS_SOL_PAR_PHOTO: usize = 150;
+/// Proportions de la photo dans la fiche PDF (`web-measures/src/fiche.js`).
+pub const LARGEUR_PHOTO_FICHE: f64 = 698.0;
+pub const HAUTEUR_PHOTO_FICHE: f64 = 356.0;
+/// Proportions de la mini-carte dans la fiche PDF (`web-measures/src/fiche.js`).
+pub const LARGEUR_CARTE_FICHE: f64 = 230.0;
+pub const HAUTEUR_CARTE_FICHE: f64 = 300.0;
+/// Champ vertical (degrés) retenu pour cadrer un point seul.
+pub const CHAMP_POINT_SEUL_DEG: f64 = 35.0;
+/// Champ vertical maximal (degrés) retenu lors d'un cadrage automatique.
+pub const CHAMP_CADRAGE_MAX_DEG: f64 = 90.0;
 
 /// Type géométrique d'une marque projetée dans la photo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +197,146 @@ pub fn projeter_dans_photo(
     marques
 }
 
+/// Projette les sommets d'un objet dans le repère `(lacet, tangage)` de la photo (recalage inclus si présent).
+#[allow(clippy::too_many_arguments)]
+pub fn directions_objet(
+    objet: &ObjetSig,
+    id_photo: &str,
+    camera: LonLat,
+    cap_photo_deg: f64,
+    hauteur_camera_m: f64,
+    calage: &Calage,
+    altitudes_sol: &HashMap<(i64, i64), Option<f64>>,
+) -> Vec<(f64, f64)> {
+    let z_camera_opt = altitude_sol_camera(camera, altitudes_sol);
+    let decalage = objet
+        .recalages
+        .get(id_photo)
+        .map(|r| r.decalage)
+        .unwrap_or([0.0, 0.0]);
+    let mut dirs = Vec::new();
+    objet.geometrie.pour_chaque_point(&mut |p| {
+        let (lacet, tangage) = direction_point(
+            p,
+            camera,
+            z_camera_opt,
+            cap_photo_deg,
+            hauteur_camera_m,
+            calage,
+            id_photo,
+            altitudes_sol,
+            decalage,
+        );
+        dirs.push((lacet, tangage));
+    });
+    dirs
+}
+
+/// Moyenne circulaire des lacets `(lacet, tangage)` en radians (`meanYaw` de `web-measures/src/fiche.js`).
+pub fn lacet_moyen(points: &[(f64, f64)]) -> Option<f64> {
+    if points.is_empty() {
+        return None;
+    }
+    let (s, c) = points.iter().fold((0.0_f64, 0.0_f64), |(s, c), &(l, _)| {
+        (s + l.sin(), c + l.cos())
+    });
+    Some(s.atan2(c))
+}
+
+/// Vue cadrée sur des directions `(lacet, tangage)` en radians (`frameView` de `web-measures/src/mesure.js`).
+pub fn cadrer_directions(points: &[(f64, f64)], rapport: f64) -> Option<Vue> {
+    let lacet = lacet_moyen(points)?;
+    let (mut min_t, mut max_t) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut demi_ecart_lacet = 0.0_f64;
+    for &(l, t) in points {
+        min_t = min_t.min(t);
+        max_t = max_t.max(t);
+        demi_ecart_lacet = demi_ecart_lacet.max(normaliser_angle(l - lacet).abs());
+    }
+    let tangage = ((min_t + max_t) * 0.5).clamp(-FRAC_PI_2, FRAC_PI_2);
+    let spread_yaw = 2.0 * demi_ecart_lacet;
+    let spread_pitch = max_t - min_t;
+    let vfov_deg = if points.len() <= 1 {
+        CHAMP_POINT_SEUL_DEG
+    } else {
+        20.0_f64
+            .max(spread_pitch.to_degrees() * 1.3)
+            .max(spread_yaw.to_degrees() * 1.3 / rapport.max(0.2))
+    };
+    let champ_vertical = vfov_deg
+        .to_radians()
+        .clamp(CHAMP_MIN, CHAMP_CADRAGE_MAX_DEG.to_radians());
+    Some(Vue {
+        lacet: normaliser_angle(lacet),
+        tangage,
+        champ_vertical,
+    })
+}
+
+/// Rectangle de découpe `(gauche, haut, largeur, hauteur)` dans une image de `largeur_src × hauteur_src` au rapport
+/// `rapport` (`largeur / hauteur`), limité à `largeur_max` et centré sur `centre` (`cropBox` de `fiche.js`).
+pub fn boite_recadrage(
+    largeur_src: u32,
+    hauteur_src: u32,
+    rapport: f64,
+    largeur_max: Option<f64>,
+    centre: Option<(f64, f64)>,
+) -> Option<(u32, u32, u32, u32)> {
+    if largeur_src == 0 || hauteur_src == 0 || !rapport.is_finite() || rapport <= 0.0 {
+        return None;
+    }
+    let src_w = f64::from(largeur_src);
+    let src_h = f64::from(hauteur_src);
+    let mut w = largeur_max.map_or(src_w, |m| src_w.min(m)).max(1.0);
+    let mut h = src_h;
+    if w / h > rapport {
+        w = (h * rapport).round().max(1.0).min(src_w);
+    } else {
+        h = (w / rapport).round().max(1.0).min(src_h);
+    }
+    let (cx, cy) = centre.unwrap_or((src_w * 0.5, src_h * 0.5));
+    let gauche = (cx - w * 0.5).clamp(0.0, (src_w - w).max(0.0)).round() as u32;
+    let haut = (cy - h * 0.5).clamp(0.0, (src_h - h).max(0.0)).round() as u32;
+    let larg = (w.round() as u32).clamp(1, largeur_src - gauche);
+    let haut_px = (h.round() as u32).clamp(1, hauteur_src - haut);
+    Some((gauche, haut, larg, haut_px))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn direction_point(
+    p: PointGeo,
+    camera: LonLat,
+    z_camera_opt: Option<f64>,
+    cap_photo_deg: f64,
+    hauteur_camera_m: f64,
+    calage: &Calage,
+    id_photo: &str,
+    altitudes_sol: &HashMap<(i64, i64), Option<f64>>,
+    decalage: [f64; 2],
+) -> (f64, f64) {
+    let z =
+        p.z.or_else(|| altitudes_sol.get(&cle_sol(p.lon, p.lat)).copied().flatten());
+    let local = vers_local(p.lon_lat(), camera);
+    let dist = local.est.hypot(local.nord);
+    let chute = match (z_camera_opt, z) {
+        (Some(base), Some(zs)) => hauteur_camera_m + base - zs,
+        _ => hauteur_camera_m,
+    };
+    let (lacet, tangage) = direction_dans_photo(
+        local.est,
+        local.nord,
+        chute,
+        dist,
+        cap_photo_deg,
+        id_photo,
+        calage,
+    );
+    (
+        normaliser_angle(lacet + decalage[0]),
+        (tangage + decalage[1]).clamp(-FRAC_PI_2, FRAC_PI_2),
+    )
+}
+
 /// Direction théorique `(lacet, tangage)` en radians dans le repère de la photo (sans recalage manuel).
 pub fn direction_theorique(
     p: PointGeo,
@@ -261,7 +412,7 @@ mod tests {
 
     use crate::repere::{PointLocal, vers_geographique};
     use crate::sig::style::{FiltreAttribut, StyleCouche, calculer_style};
-    use crate::sig::{Crs, ObjetSig, Recalage};
+    use crate::sig::{Crs, ObjetSig, Recalage, Valeur, attributs_fiche};
 
     use super::*;
 
@@ -413,5 +564,92 @@ mod tests {
         let (_, tangage_proche) = marques_repli[0].parties[0][0];
         let tangage_attendu = -(1.0_f64).atan2(20.0);
         assert!((tangage_proche - tangage_attendu).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cadrage_et_lacet_moyen_sur_point_seul_et_ligne() {
+        use std::f64::consts::PI;
+
+        // Moyenne circulaire autour de ±π
+        let autour_pi = [(PI - 0.1, 0.0), (-PI + 0.1, 0.0)];
+        let moy = lacet_moyen(&autour_pi).expect("non vide");
+        assert!(moy.abs() > 3.0, "moyenne autour de ±π : {moy}");
+
+        // Point seul : champ vertical 35°
+        let vue_pt = cadrer_directions(&[(0.2, -0.1)], 1.5).expect("vue point");
+        assert!((vue_pt.lacet - 0.2).abs() < 1e-9);
+        assert!((vue_pt.tangage + 0.1).abs() < 1e-9);
+        assert!((vue_pt.champ_vertical.to_degrees() - CHAMP_POINT_SEUL_DEG).abs() < 1e-9);
+
+        // Plusieurs points : marge 1,3× et plafond 90°
+        let vue_ligne = cadrer_directions(&[(-0.3, -0.1), (0.3, 0.1)], 1.5).expect("vue ligne");
+        let attendu_deg = (0.6_f64.to_degrees() * 1.3 / 1.5).max(20.0);
+        assert!((vue_ligne.champ_vertical.to_degrees() - attendu_deg).abs() < 1e-6);
+
+        let tres_large = cadrer_directions(&[(-1.4, -0.5), (1.4, 0.5)], 1.0).expect("plafond");
+        assert!((tres_large.champ_vertical.to_degrees() - CHAMP_CADRAGE_MAX_DEG).abs() < 1e-6);
+    }
+
+    #[test]
+    fn boite_recadrage_centre_et_bords() {
+        let rapport = LARGEUR_PHOTO_FICHE / HAUTEUR_PHOTO_FICHE;
+        // Source 1200×900, centrée
+        let b = boite_recadrage(1200, 900, rapport, None, None).unwrap();
+        assert_eq!(b.2, 1200);
+        assert_eq!(b.0, 0);
+        assert!((f64::from(b.3) - 1200.0 / rapport).abs() <= 1.0);
+
+        // Décentrée tout en haut à gauche -> collée à (0, 0)
+        let bord = boite_recadrage(1200, 900, rapport, None, Some((10.0, 10.0))).unwrap();
+        assert_eq!((bord.0, bord.1), (0, 0));
+
+        // Largeur max 230 sur 1000×800
+        let carte = boite_recadrage(
+            1000,
+            800,
+            LARGEUR_CARTE_FICHE / HAUTEUR_CARTE_FICHE,
+            Some(LARGEUR_CARTE_FICHE),
+            None,
+        )
+        .unwrap();
+        assert_eq!(carte.2, 230);
+        assert_eq!(carte.3, 300);
+    }
+
+    #[test]
+    fn nom_et_attributs_fiche_avec_suffixes() {
+        use crate::sig::style::{ReglageEtiquette, StyleCouche};
+
+        let mut attrs = BTreeMap::new();
+        attrs.insert("ID".to_owned(), Valeur::Texte("P-42".to_owned()));
+        attrs.insert("hauteur".to_owned(), Valeur::Nombre(4.5));
+        let obj = ObjetSig {
+            id: 7,
+            geometrie: Geometrie::Point(PointGeo {
+                lon: 5.0,
+                lat: 47.0,
+                z: None,
+            }),
+            attributs: attrs,
+            recalages: BTreeMap::new(),
+        };
+        assert_eq!(obj.nom_affichage(7), "P-42");
+
+        let style = StyleCouche {
+            etiquette1: ReglageEtiquette {
+                colonne: "hauteur".to_owned(),
+                avec_intitule: false,
+                suffixe: " m ".to_owned(),
+            },
+            ..StyleCouche::default()
+        };
+        let res = attributs_fiche(&obj, &["ID".to_owned(), "hauteur".to_owned()], &style);
+        assert_eq!(
+            res,
+            vec![
+                ("ID".to_owned(), "P-42".to_owned()),
+                ("hauteur".to_owned(), "4,5 m".to_owned()),
+            ]
+        );
     }
 }

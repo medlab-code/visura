@@ -65,12 +65,19 @@ impl Visura {
             .carte
             .derniere_zone()
             .unwrap_or_else(|| ui.ctx().content_rect());
-        let barre = self.barre_flottante(ui, zone);
-        if self.disposition == Disposition::Normale {
-            self.barre_etat(ui, zone);
-        }
-        for action in self.requeteur.afficher(ui.ctx(), zone, barre) {
-            self.suivre_le_requeteur(action);
+        let (barre, requeteur) = if !self.fiches_sig.capture_en_cours() {
+            let barre = self.barre_flottante(ui, zone);
+            if self.disposition == Disposition::Normale {
+                self.barre_etat(ui, zone);
+            }
+            (Some(barre), true)
+        } else {
+            (None, false)
+        };
+        if requeteur && let Some(barre) = barre {
+            for action in self.requeteur.afficher(ui.ctx(), zone, barre) {
+                self.suivre_le_requeteur(action);
+            }
         }
         CarteAffichee { action, duree_s }
     }

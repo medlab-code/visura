@@ -295,6 +295,70 @@ pub struct ObjetSig {
     pub recalages: BTreeMap<String, Recalage>,
 }
 
+impl ObjetSig {
+    /// Nom d'affichage dans la fiche : colonne `id` ou `nom` (insensible à la casse, non vide), sinon `index + 1`.
+    pub fn nom_affichage(&self, index: usize) -> String {
+        for cible in ["id", "nom"] {
+            if let Some(val) = self
+                .attributs
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(cible))
+                .map(|(_, v)| v.formater())
+                .filter(|t| !t.trim().is_empty())
+            {
+                return val;
+            }
+        }
+        (index + 1).to_string()
+    }
+
+    /// Premier sommet de la géométrie de l'objet.
+    pub fn premier_sommet(&self) -> Option<PointGeo> {
+        let mut premier = None;
+        self.geometrie.pour_chaque_point(&mut |p| {
+            if premier.is_none() {
+                premier = Some(p);
+            }
+        });
+        premier
+    }
+}
+
+/// Attributs formatés d'un objet pour sa fiche PDF, dans l'ordre des `colonnes` demandées, avec suffixes
+/// d'étiquettes éventuels (`etiquette1` prioritaire sur `etiquette2`).
+pub fn attributs_fiche(
+    objet: &ObjetSig,
+    colonnes: &[String],
+    style: &style::StyleCouche,
+) -> Vec<(String, String)> {
+    let suffixe_pour = |col: &str| -> Option<&str> {
+        for reglage in [&style.etiquette1, &style.etiquette2] {
+            if reglage.colonne == col {
+                let s = reglage.suffixe.trim();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+        }
+        None
+    };
+
+    colonnes
+        .iter()
+        .map(|col| {
+            let texte = objet
+                .attributs
+                .get(col)
+                .map_or_else(String::new, Valeur::formater);
+            let valeur = match suffixe_pour(col) {
+                Some(s) if !texte.is_empty() => format!("{texte} {s}"),
+                _ => texte,
+            };
+            (col.clone(), valeur)
+        })
+        .collect()
+}
+
 /// Système de coordonnées reconnu à l'import.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Crs {

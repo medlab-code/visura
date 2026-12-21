@@ -243,7 +243,7 @@ impl Boite {
         (ajout_en_cours, fichier_en_cours): (bool, bool),
         (services, vidage_cache_en_cours): (&VerificationServices, bool),
         filtres: &mut Filtres,
-        sig: &mut SessionSig,
+        (sig, fiche_en_cours, message_fiche): (&mut SessionSig, bool, Option<&str>),
     ) -> ReponseBoite {
         let resume_filtres = filtres
             .criteres
@@ -283,7 +283,7 @@ impl Boite {
                     ReponseBoite::default()
                 }
                 Onglet::Sig => ReponseBoite {
-                    action_sig: panneau_sig::afficher(ui, sig),
+                    action_sig: panneau_sig::afficher(ui, sig, fiche_en_cours, message_fiche),
                     ..ReponseBoite::default()
                 },
                 Onglet::Filtres => onglet_filtres(

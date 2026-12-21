@@ -122,6 +122,14 @@ impl Fond {
             Fond::OrthophotoPlus => "Orthophoto +",
         }
     }
+
+    pub fn nom_officiel(self) -> &'static str {
+        match self {
+            Fond::PlanIgn => "Plan IGN (IGN)",
+            Fond::Orthophotos => "Photographies aériennes (IGN)",
+            Fond::OrthophotoPlus => "Orthophoto + (IGN)",
+        }
+    }
 }
 
 /// Photo affichée, telle que la carte la montre.
@@ -584,6 +592,52 @@ impl Carte {
         if self.vue_ouverture && self.memoire.set_zoom(zoom_ouverture(taille)).is_ok() {
             self.zoom_ouverture = Some(self.memoire.zoom());
         }
+    }
+
+    /// Position et zoom actuels de la carte.
+    pub fn vue_actuelle(&self) -> (LonLat, f64) {
+        let pos = self
+            .memoire
+            .detached()
+            .unwrap_or_else(|| lon_lat(LONGITUDE_DEPART, LATITUDE_DEPART));
+        (
+            LonLat {
+                lon: pos.x(),
+                lat: pos.y(),
+            },
+            self.memoire.zoom(),
+        )
+    }
+
+    /// Vrai tant que des tuiles IGN, du filaire ou d'« Orthophoto + » sont en cours de chargement.
+    pub fn en_cours(&mut self) -> bool {
+        self.plan_ign.stats().in_progress + self.orthophotos.stats().in_progress > 0
+            || (self.afficher_filaire && self.filaire.en_cours())
+            || self
+                .ortho_plus
+                .as_ref()
+                .is_some_and(CouchesOrthoPlus::en_cours)
+    }
+
+    /// Projette une position WGS 84 à l'écran dans la dernière zone connue de la carte.
+    pub fn projet_ecran(&self, position: LonLat) -> Option<Pos2> {
+        let zone = self.derniere_zone?;
+        let depart = lon_lat(LONGITUDE_DEPART, LATITUDE_DEPART);
+        let projector = Projector::new(zone, &MercatorProjection, &self.memoire, depart);
+        Some(projeter(&projector, position))
+    }
+
+    /// Centre la carte à `zoom` de façon à placer `position` à `decalage_px` du centre de la carte.
+    pub fn centrer_avec_decalage(&mut self, position: LonLat, zoom: f64, decalage_px: (f32, f32)) {
+        self.centrer_sur(position, zoom);
+        let Some(zone) = self.derniere_zone else {
+            return;
+        };
+        let depart = lon_lat(LONGITUDE_DEPART, LATITUDE_DEPART);
+        let projector = Projector::new(zone, &MercatorProjection, &self.memoire, depart);
+        let centre_voulu = zone.center() - Vec2::new(decalage_px.0, decalage_px.1);
+        let geo = terre(&projector, centre_voulu);
+        self.centrer_sur(geo, zoom);
     }
 
     pub fn centrer_sur(&mut self, position: LonLat, zoom: f64) {

@@ -56,6 +56,7 @@ pub struct CoucheChargee {
     pub objet_selectionne: Option<usize>,
     pub ajout_sur_carte: bool,
     pub recherche: String,
+    pub champs_fiche: Vec<(String, bool)>,
     pub altitudes_sol: HashMap<(i64, i64), Option<f64>>,
     pub altitudes_demandees: HashSet<(i64, i64)>,
 }
@@ -84,6 +85,7 @@ impl CoucheChargee {
             objet_selectionne: None,
             ajout_sur_carte: false,
             recherche: String::new(),
+            champs_fiche: Vec::new(),
             altitudes_sol: HashMap::new(),
             altitudes_demandees: HashSet::new(),
         }
@@ -198,6 +200,7 @@ pub struct SessionSig {
     message: Option<String>,
     emprise_a_cadrer: Option<EmpriseWgs84>,
     recalage_photo: Option<RecalageEnCours>,
+    demande_fiche_objet: Option<usize>,
 }
 
 impl SessionSig {
@@ -217,6 +220,10 @@ impl SessionSig {
         self.tache_fichier.is_some()
     }
 
+    pub fn tache_altitudes_en_cours(&self) -> bool {
+        self.tache_altitudes.is_some()
+    }
+
     pub fn ajout_sur_carte_actif(&self) -> bool {
         self.couche
             .as_ref()
@@ -229,6 +236,10 @@ impl SessionSig {
 
     pub fn prendre_emprise_a_cadrer(&mut self) -> Option<EmpriseWgs84> {
         self.emprise_a_cadrer.take()
+    }
+
+    pub fn prendre_demande_fiche_objet(&mut self) -> Option<usize> {
+        self.demande_fiche_objet.take()
     }
 
     /// Relève les tâches de fond terminées (import, export, altimétrie).
@@ -720,11 +731,12 @@ impl SessionSig {
             };
             let [r, g, b] = style.couleur;
             let couleur = Color32::from_rgb(r, g, b);
-            let en_recalage = self
-                .recalage_photo
-                .as_ref()
-                .is_some_and(|rec| rec.index_objet == marque.index_objet);
-            let selectionne = c.objet_selectionne == Some(marque.index_objet);
+            let en_recalage = interactif
+                && self
+                    .recalage_photo
+                    .as_ref()
+                    .is_some_and(|rec| rec.index_objet == marque.index_objet);
+            let selectionne = interactif && c.objet_selectionne == Some(marque.index_objet);
 
             let pos_etiquette = dessiner_marque_photo(
                 &peintre,
@@ -811,6 +823,25 @@ impl SessionSig {
                 self.recalage_photo = None;
                 ui.ctx().request_repaint();
             }
+        }
+
+        // Clic droit sur une pastille : demander la fiche PDF de l'objet.
+        if reponse.secondary_clicked()
+            && let Some(pos_clic) = reponse.interact_pointer_pos()
+            && let Some((idx_clique, _)) = pastilles
+                .iter()
+                .filter_map(|&(idx, p)| {
+                    let d = p.distance(pos_clic);
+                    (d <= RAYON_CLIC_MARQUE_PX).then_some((idx, d))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+        {
+            if let Some(c) = &mut self.couche {
+                c.objet_selectionne = Some(idx_clique);
+            }
+            self.demande_fiche_objet = Some(idx_clique);
+            ui.ctx().request_repaint();
+            return;
         }
 
         // Gestion du clic sur une pastille ou sur la nouvelle position en mode recalage.

@@ -40,6 +40,8 @@ pub enum Mode {
     ImageSeule,
     /// La vue sans les barres d'outils, la grille de commandes ni la barre de lecture.
     Annotee,
+    /// Capture pour une fiche PDF d'objet SIG : photo et marques SIG/mesures sans barres, flèches ni dates.
+    Fiche,
 }
 
 enum Etape {
@@ -345,7 +347,7 @@ fn date_heure_utc(secondes: u64) -> DateHeure {
 fn nom_de_fichier(date: DateHeure, id: &str, mode: Mode) -> String {
     let [an, mois, jour, heure, minute, seconde] = date;
     let suffixe = match mode {
-        Mode::ImageSeule => "",
+        Mode::ImageSeule | Mode::Fiche => "",
         Mode::Annotee => "-annotee",
     };
     format!(
@@ -355,7 +357,11 @@ fn nom_de_fichier(date: DateHeure, id: &str, mode: Mode) -> String {
 
 /// Rectangle de la photo dans l'image de la fenêtre : `[x, y, largeur, hauteur]` en pixels, arrondi vers l'extérieur
 /// et borné à l'image ; `None` s'il n'en reste rien.
-fn rectangle_en_pixels(zone: Rect, pixels_par_point: f32, image: [usize; 2]) -> Option<[usize; 4]> {
+pub(crate) fn rectangle_en_pixels(
+    zone: Rect,
+    pixels_par_point: f32,
+    image: [usize; 2],
+) -> Option<[usize; 4]> {
     let borne = |valeur: f32, maximum: usize| (valeur.max(0.0) as usize).min(maximum);
     let x0 = borne((zone.left() * pixels_par_point).floor(), image[0]);
     let y0 = borne((zone.top() * pixels_par_point).floor(), image[1]);
@@ -365,7 +371,10 @@ fn rectangle_en_pixels(zone: Rect, pixels_par_point: f32, image: [usize; 2]) -> 
 }
 
 /// Pixels RGBA du rectangle `[x, y, largeur, hauteur]` de `image` (qui doit le contenir) : largeur, hauteur, octets.
-fn decouper(image: &ColorImage, [x, y, largeur, hauteur]: [usize; 4]) -> (u32, u32, Vec<u8>) {
+pub(crate) fn decouper(
+    image: &ColorImage,
+    [x, y, largeur, hauteur]: [usize; 4],
+) -> (u32, u32, Vec<u8>) {
     let ligne = image.width() * 4;
     let brut = image.as_raw();
     let mut octets = Vec::with_capacity(largeur * hauteur * 4);
