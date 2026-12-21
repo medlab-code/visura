@@ -111,6 +111,18 @@ fn decoder_valeur(donnees: &[u8]) -> Option<String> {
                 let s = lire_octets(donnees, &mut c)?;
                 return Some(String::from_utf8_lossy(s).into_owned());
             }
+            (2, 5) => {
+                let tranche: [u8; 4] = donnees.get(c..c + 4)?.try_into().ok()?;
+                c += 4;
+                let _ = c;
+                return Some(f32::from_le_bytes(tranche).to_string());
+            }
+            (3, 1) => {
+                let tranche: [u8; 8] = donnees.get(c..c + 8)?.try_into().ok()?;
+                c += 8;
+                let _ = c;
+                return Some(f64::from_le_bytes(tranche).to_string());
+            }
             (4, 0) => return Some(lire_varint(donnees, &mut c)?.to_string()),
             (5, 0) => return Some(lire_varint(donnees, &mut c)?.to_string()),
             (6, 0) => return Some(zigzag64(lire_varint(donnees, &mut c)?).to_string()),
@@ -451,5 +463,18 @@ mod tests {
             }
             GeometrieMvt::Points(_) => panic!("ligne attendue"),
         }
+    }
+
+    #[test]
+    fn decode_valeurs_flottantes_mvt() {
+        let mut val_float = Vec::new();
+        push_varint(&mut val_float, (2 << 3) | 5);
+        val_float.extend_from_slice(&2.5f32.to_le_bytes());
+        assert_eq!(decoder_valeur(&val_float).as_deref(), Some("2.5"));
+
+        let mut val_double = Vec::new();
+        push_varint(&mut val_double, (3 << 3) | 1);
+        val_double.extend_from_slice(&1.25f64.to_le_bytes());
+        assert_eq!(decoder_valeur(&val_double).as_deref(), Some("1.25"));
     }
 }

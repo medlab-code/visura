@@ -85,7 +85,7 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
         let mut surface = page1.surface();
         let sous_entete = dessiner_entete(
             &mut surface,
-            &polices,
+            polices,
             &k_normal,
             &k_gras,
             "Profil en travers",
@@ -143,7 +143,7 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
         dessiner_pied(
             &mut surface,
             &k_normal,
-            &polices,
+            polices,
             y_pied,
             largeur_utile,
             &donnees.photo_id,
@@ -152,7 +152,7 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
             dessiner_qr_et_lien(
                 &mut surface,
                 &k_normal,
-                &polices,
+                polices,
                 qr_code,
                 &donnees.lien_photo,
                 y_pied,
@@ -164,7 +164,7 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
     if !a_deuxieme_page && qr.is_some() {
         ajouter_annotation_lien(
             &mut page1,
-            &polices,
+            polices,
             &donnees.lien_photo,
             y_pied,
             largeur_utile,
@@ -181,7 +181,7 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
             let mut surface = page2.surface();
             let depart = dessiner_entete(
                 &mut surface,
-                &polices,
+                polices,
                 &k_normal,
                 &k_gras,
                 "Profil en long",
@@ -225,7 +225,7 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
             dessiner_graphique_long(
                 &mut surface,
                 &palette,
-                &polices,
+                polices,
                 &k_normal,
                 &k_gras,
                 long,
@@ -247,7 +247,7 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
             dessiner_pied(
                 &mut surface,
                 &k_normal,
-                &polices,
+                polices,
                 y_pied,
                 largeur_utile,
                 &donnees.photo_id,
@@ -256,7 +256,7 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
                 dessiner_qr_et_lien(
                     &mut surface,
                     &k_normal,
-                    &polices,
+                    polices,
                     qr_code,
                     &donnees.lien_photo,
                     y_pied,
@@ -268,7 +268,7 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
         if qr.is_some() {
             ajouter_annotation_lien(
                 &mut page2,
-                &polices,
+                polices,
                 &donnees.lien_photo,
                 y_pied,
                 largeur_utile,

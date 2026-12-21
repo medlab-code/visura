@@ -118,9 +118,7 @@ impl VerificationServices {
     pub fn lancer(&mut self, contexte: &Context, client: &Arc<ClientWeb>) {
         self.generation += 1;
         let generation = self.generation;
-        for etat in &mut self.etats {
-            *etat = EtatService::EnAttente;
-        }
+        self.etats.fill(EtatService::EnAttente);
         let (emetteur, recepteur) = mpsc::channel();
         self.recepteur = Some(recepteur);
 
@@ -295,9 +293,7 @@ mod tests {
             )
         );
 
-        for etat in &mut verif.etats {
-            *etat = EtatService::Accessible;
-        }
+        verif.etats.fill(EtatService::Accessible);
         assert!(!verif.en_cours());
         assert!(!verif.a_un_echec());
         assert_eq!(verif.resume(), format!("{total} services accessibles"));

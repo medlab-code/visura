@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use eframe::egui::{Area, Button, Frame, Id, Order, Rect, Ui, Vec2};
+use eframe::egui::{Align2, Area, Button, Frame, Id, Order, Rect, Ui, Vec2, vec2};
 use interface::requeteur::{self, ActionRequeteur};
 use interface::theme;
 
@@ -66,6 +66,9 @@ impl Visura {
             .derniere_zone()
             .unwrap_or_else(|| ui.ctx().content_rect());
         let barre = self.barre_flottante(ui, zone);
+        if self.disposition == Disposition::Normale {
+            self.barre_etat(ui, zone);
+        }
         for action in self.requeteur.afficher(ui.ctx(), zone, barre) {
             self.suivre_le_requeteur(action);
         }
@@ -108,48 +111,96 @@ impl Visura {
         })
     }
 
-    /// Barre d'outils en haut à gauche de la carte : fonds, menu et état.
+    /// Barre d'outils en haut à gauche de la carte : verticale en icônes seules quand la carte est dans la colonne,
+    /// horizontale avec libellés et état sinon.
     fn barre_flottante(&mut self, ui: &Ui, zone_carte: Rect) -> Rect {
         let marge = requeteur::MARGE_CARTE;
         let cadre = Frame::window(ui.style());
         let largeur_contenu =
             (zone_carte.width() - 2.0 * marge - cadre.total_margin().sum().x).max(0.0);
+        let verticale = self.disposition == Disposition::Normale;
         Area::new(Id::unique("barre_flottante"))
             .order(Order::Middle)
             .fixed_pos(zone_carte.min + Vec2::splat(marge))
             .show(ui.ctx(), |ui| {
                 cadre.show(ui, |ui| {
                     ui.set_max_width(largeur_contenu);
-                    ui.horizontal_wrapped(|ui| {
-                        selecteur_fond::afficher(ui, &mut self.fond);
-                        self.menu(ui);
-                        if disposition::bouton_echange(ui, self.disposition) {
-                            self.disposition = self.disposition.echangee();
-                            ui.ctx().request_repaint();
-                        }
-                        if disposition::bouton_detacher(ui, self.disposition) {
-                            self.disposition = self.disposition.detachee();
-                            // Seule dans la colonne, la boîte s'ouvre.
-                            self.boite.repliee &= self.disposition != Disposition::Detachee;
-                            ui.ctx().request_repaint();
-                        }
-                        if let Some(outil) =
-                            barre_outils_carte::afficher(ui, self.outils_carte.outil())
-                        {
-                            self.outils_carte.basculer(outil);
-                        }
-                        if self.disposition != Disposition::Normale {
-                            self.outils_repris_de_la_photo(ui);
-                        }
-                        self.etat(ui);
-                    });
+                    if verticale {
+                        ui.vertical(|ui| self.contenu_barre(ui, true));
+                    } else {
+                        ui.horizontal_wrapped(|ui| self.contenu_barre(ui, false));
+                    }
                 });
             })
             .response
             .rect
     }
 
-    /// Menu « hamburger » : thème, vidage du cache et fenêtre « À propos ».
+    fn contenu_barre(&mut self, ui: &mut Ui, verticale: bool) {
+        if verticale {
+            selecteur_fond::afficher_icone(ui, &mut self.fond);
+        } else {
+            selecteur_fond::afficher(ui, &mut self.fond);
+        }
+        self.menu(ui);
+        if disposition::bouton_echange(ui, self.disposition) {
+            self.disposition = self.disposition.echangee();
+            ui.ctx().request_repaint();
+        }
+        if disposition::bouton_detacher(ui, self.disposition) {
+            self.disposition = self.disposition.detachee();
+            // Seule dans la colonne, la boîte s'ouvre.
+            self.boite.repliee &= self.disposition != Disposition::Detachee;
+            ui.ctx().request_repaint();
+        }
+        let outil = if verticale {
+            barre_outils_carte::afficher_verticale(ui, self.outils_carte.outil())
+        } else {
+            barre_outils_carte::afficher(ui, self.outils_carte.outil())
+        };
+        if let Some(outil) = outil {
+            self.outils_carte.basculer(outil);
+        }
+        if !verticale {
+            if self.disposition != Disposition::Normale {
+                self.outils_repris_de_la_photo(ui);
+            }
+            self.etat(ui);
+        }
+    }
+
+    fn a_un_etat(&self) -> bool {
+        self.recherche.is_some()
+            || self.ouverture.is_some()
+            || self.vidage_cache.is_some()
+            || self.message_cache.is_some()
+            || self.photo.is_none()
+            || self.carte.filaire_en_panne()
+            || self.carte.avertissement_cache.is_some()
+    }
+
+    /// Messages d'état en bas à gauche de la carte (quand la barre d'outils du haut est verticale).
+    fn barre_etat(&self, ui: &Ui, zone_carte: Rect) {
+        if !self.a_un_etat() {
+            return;
+        }
+        let marge = requeteur::MARGE_CARTE;
+        let cadre = Frame::window(ui.style());
+        let largeur_contenu =
+            (zone_carte.width() - 2.0 * marge - cadre.total_margin().sum().x).max(0.0);
+        Area::new(Id::unique("etat_carte"))
+            .order(Order::Middle)
+            .fixed_pos(zone_carte.left_bottom() + vec2(marge, -marge))
+            .pivot(Align2::LEFT_BOTTOM)
+            .show(ui.ctx(), |ui| {
+                cadre.show(ui, |ui| {
+                    ui.set_max_width(largeur_contenu);
+                    ui.horizontal_wrapped(|ui| self.etat(ui));
+                });
+            });
+    }
+
+    /// Menu « hamburger » : thème et vidage du cache.
     fn menu(&mut self, ui: &mut Ui) {
         use eframe::egui::containers::menu::MenuButton;
         // Bouton sans texte : les trois barres sont dessinées par-dessus.
@@ -164,10 +215,6 @@ impl Visura {
                 .clicked()
             {
                 self.lancer_vidage_cache(ui.ctx());
-                ui.close();
-            }
-            if ui.button("À propos").clicked() {
-                self.a_propos = true;
                 ui.close();
             }
         });

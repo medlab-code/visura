@@ -18,6 +18,7 @@ const FOND: Color32 = Color32::from_rgb(52, 53, 57);
 const RAYON: u8 = 12;
 const MARGE: f32 = 8.0;
 const LARGEUR_ICONE: f32 = 20.0;
+const LARGEUR_ICONE_SEULE: f32 = 34.0;
 const ECART_ICONE: f32 = 5.0;
 
 fn libelle(outil: Outil) -> &'static str {
@@ -54,7 +55,32 @@ pub fn afficher(ui: &mut Ui, actif: Option<Outil>) -> Option<Outil> {
         ui.spacing_mut().item_spacing.x = 0.0;
         let mut clique = None;
         for (outil, coins) in [(Outil::Longueur, gauche), (Outil::Surface, droite)] {
-            if bouton(ui, outil, actif == Some(outil), coins) {
+            if bouton(ui, outil, actif == Some(outil), coins, true) {
+                clique = Some(outil);
+            }
+        }
+        clique
+    })
+    .inner
+}
+
+/// Les deux boutons empilés en icônes seules ; retourne celui sur lequel l'utilisateur vient de cliquer.
+pub fn afficher_verticale(ui: &mut Ui, actif: Option<Outil>) -> Option<Outil> {
+    let haut = CornerRadius {
+        nw: RAYON,
+        ne: RAYON,
+        ..CornerRadius::ZERO
+    };
+    let bas = CornerRadius {
+        sw: RAYON,
+        se: RAYON,
+        ..CornerRadius::ZERO
+    };
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut clique = None;
+        for (outil, coins) in [(Outil::Longueur, haut), (Outil::Surface, bas)] {
+            if bouton(ui, outil, actif == Some(outil), coins, false) {
                 clique = Some(outil);
             }
         }
@@ -64,14 +90,19 @@ pub fn afficher(ui: &mut Ui, actif: Option<Outil>) -> Option<Outil> {
 }
 
 /// Un bouton de la pastille ; vrai s'il vient d'être cliqué.
-fn bouton(ui: &mut Ui, outil: Outil, actif: bool, coins: CornerRadius) -> bool {
+fn bouton(ui: &mut Ui, outil: Outil, actif: bool, coins: CornerRadius, avec_libelle: bool) -> bool {
     let couleur = if actif { JAUNE } else { Color32::WHITE };
-    let texte = ui.painter().layout_no_wrap(
-        libelle(outil).to_owned(),
-        FontId::proportional(13.0),
-        couleur,
-    );
-    let largeur = 2.0 * MARGE + LARGEUR_ICONE + ECART_ICONE + texte.size().x;
+    let texte = avec_libelle.then(|| {
+        ui.painter().layout_no_wrap(
+            libelle(outil).to_owned(),
+            FontId::proportional(13.0),
+            couleur,
+        )
+    });
+    let largeur = match &texte {
+        Some(galley) => 2.0 * MARGE + LARGEUR_ICONE + ECART_ICONE + galley.size().x,
+        None => LARGEUR_ICONE_SEULE,
+    };
     let hauteur = ui.spacing().interact_size.y.max(24.0);
     let (rect, reponse) = ui.allocate_exact_size(vec2(largeur, hauteur), Sense::click());
     reponse.widget_info(|| WidgetInfo::selected(Role::Button, true, actif, libelle(outil)));
@@ -82,16 +113,22 @@ fn bouton(ui: &mut Ui, outil: Outil, actif: bool, coins: CornerRadius) -> bool {
     } else if reponse.hovered() || reponse.has_focus() {
         peintre.rect_filled(rect, coins, Color32::from_white_alpha(51));
     }
-    let icone = rect.left_center() + vec2(MARGE + LARGEUR_ICONE / 2.0, 0.0);
+    let icone = if texte.is_some() {
+        rect.left_center() + vec2(MARGE + LARGEUR_ICONE / 2.0, 0.0)
+    } else {
+        rect.center()
+    };
     let trait_ = Stroke::new(1.6, couleur);
     match outil {
         Outil::Longueur => dessiner_regle(peintre, icone, trait_),
         Outil::Surface => dessiner_polygone(peintre, icone, trait_),
     }
-    let place = Align2::RIGHT_CENTER
-        .anchor_size(rect.right_center() - vec2(MARGE, 0.0), texte.size())
-        .min;
-    peintre.galley(place, texte, couleur);
+    if let Some(galley) = texte {
+        let place = Align2::RIGHT_CENTER
+            .anchor_size(rect.right_center() - vec2(MARGE, 0.0), galley.size())
+            .min;
+        peintre.galley(place, galley, couleur);
+    }
     reponse.on_hover_text(infobulle(outil)).clicked()
 }
 

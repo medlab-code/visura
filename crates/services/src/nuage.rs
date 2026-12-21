@@ -277,7 +277,7 @@ fn page(
     noeuds: &mut Vec<Noeud>,
 ) -> Result<(), String> {
     let (entrees, _) = plage(client, &dalle.url, at, taille as usize, recherche.suivi)?;
-    for entree in entrees.chunks_exact(TAILLE_ENTREE) {
+    for entree in entrees.as_chunks::<TAILLE_ENTREE>().0 {
         let (profondeur, x, y) = (i32_le(entree, 0), i32_le(entree, 4), i32_le(entree, 8));
         let at = u64_le(entree, 16);
         let taille = i32_le(entree, 24) as i64;

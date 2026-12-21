@@ -8,7 +8,9 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use geo::geodesie::LonLat;
-use services::mvt::{CoucheMvt, EntiteMvt, GeometrieMvt};
+use services::mvt::{CoucheMvt, GeometrieMvt};
+
+use crate::filtres::FiltrePhotos;
 
 /// Position en Mercator : le monde entier va de 0 à 1, x vers l'est et y vers le sud.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -60,16 +62,15 @@ pub struct TraceTuile {
 
 impl TraceTuile {
     /// Prépare les séquences et les photos d'une tuile. `pas` : écart en dessous duquel deux sommets se confondent ;
-    /// `None` garde tout. `compte` : seules les entités de ce compte (`account_id`) sont gardées ; sans filtre
-    /// (`None`), tout l'est.
-    pub fn preparer(couches: &[CoucheMvt], pas: Option<f64>, compte: Option<&str>) -> Self {
+    /// `None` garde tout. Seules les entités acceptées par `filtre` sont gardées.
+    pub fn preparer(couches: &[CoucheMvt], pas: Option<f64>, filtre: &FiltrePhotos) -> Self {
         let mut trace = Self::default();
         let mut simplifieur = pas.map(Simplifieur::new);
         for couche in couches {
             for entite in couche
                 .entites
                 .iter()
-                .filter(|entite| entite_du_compte(entite, compte))
+                .filter(|entite| filtre.accepte_entite_mvt(&couche.nom, entite))
             {
                 match (couche.nom.as_str(), &entite.geometrie) {
                     ("sequences", GeometrieMvt::Lignes(lignes)) => {
@@ -92,13 +93,6 @@ impl TraceTuile {
         }
         trace
     }
-}
-
-/// Vrai si l'entité est du compte `compte` ; sans filtre (`None`), toute entité l'est. Avec un filtre, une entité sans
-/// `account_id` (grille vue de loin, par exemple) est écartée.
-fn entite_du_compte(entite: &EntiteMvt, compte: Option<&str>) -> bool {
-    compte
-        .is_none_or(|compte| entite.attributs.get("account_id").map(String::as_str) == Some(compte))
 }
 
 type Case = (i64, i64);
@@ -177,6 +171,10 @@ mod tests {
         lignes
     }
 
+    use services::mvt::EntiteMvt;
+
+    use crate::filtres::Producteur;
+
     fn entite(compte: Option<&str>) -> EntiteMvt {
         EntiteMvt {
             geometrie: GeometrieMvt::Points(Vec::new()),
@@ -186,13 +184,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn filtre_des_entites_par_compte() {
-        assert!(entite_du_compte(&entite(Some("a")), Some("a")));
-        assert!(!entite_du_compte(&entite(Some("b")), Some("a")));
-        assert!(!entite_du_compte(&entite(None), Some("a")));
-        assert!(entite_du_compte(&entite(Some("b")), None));
-        assert!(entite_du_compte(&entite(None), None));
+    fn filtre_compte(id: &str) -> FiltrePhotos {
+        FiltrePhotos {
+            producteur: Some(Producteur {
+                id: id.to_owned(),
+                nom: id.to_owned(),
+            }),
+            ..FiltrePhotos::default()
+        }
     }
 
     #[test]
@@ -210,10 +209,56 @@ mod tests {
             entites: vec![photo("a"), photo("b")],
         }];
         assert_eq!(
-            TraceTuile::preparer(&couches, None, Some("a")).photos.len(),
+            TraceTuile::preparer(&couches, None, &filtre_compte("a"))
+                .photos
+                .len(),
             1
         );
-        assert_eq!(TraceTuile::preparer(&couches, None, None).photos.len(), 2);
+        assert_eq!(
+            TraceTuile::preparer(&couches, None, &FiltrePhotos::default())
+                .photos
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn la_tuile_filtre_par_date_gps_et_sequence() {
+        let mut ok = entite(Some("a"));
+        ok.geometrie = GeometrieMvt::Points(vec![LonLat {
+            lon: 5.0,
+            lat: 47.0,
+        }]);
+        ok.attributs
+            .insert("ts".to_owned(), "2025-05-10T10:00:00Z".to_owned());
+        ok.attributs
+            .insert("gps_accuracy".to_owned(), "1.5".to_owned());
+        ok.attributs
+            .insert("first_sequence".to_owned(), "seq-1".to_owned());
+
+        let mut hors_gps = ok.clone();
+        hors_gps
+            .attributs
+            .insert("gps_accuracy".to_owned(), "3.5".to_owned());
+
+        let couches = [CoucheMvt {
+            nom: "pictures".to_owned(),
+            entites: vec![ok, hors_gps],
+        }];
+        let filtre = FiltrePhotos {
+            producteur: Some(Producteur {
+                id: "a".to_owned(),
+                nom: "a".to_owned(),
+            }),
+            precision_gps_max: Some(2.0),
+            type_photo: None,
+            depuis: Some("2025-05-01".to_owned()),
+            sequence: Some("seq-1".to_owned()),
+        };
+        assert_eq!(
+            TraceTuile::preparer(&couches, None, &filtre).photos.len(),
+            1
+        );
     }
 
     #[test]

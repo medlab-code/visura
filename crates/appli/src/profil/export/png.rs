@@ -141,7 +141,7 @@ pub fn encoder_png(donnees: &DonneesPng) -> Result<Vec<u8>, String> {
     let base_titre = MARGE + taille_titre;
     dessiner_texte(
         &mut pixmap,
-        &polices,
+        polices,
         &donnees.titre,
         MARGE * ECHELLE,
         base_titre * ECHELLE,
@@ -176,12 +176,12 @@ pub fn encoder_png(donnees: &DonneesPng) -> Result<Vec<u8>, String> {
         peindre_forme(&mut pixmap, &palette, forme, tf_scene, None);
     }
     for texte in &donnees.scene.textes {
-        peindre_texte_scene(&mut pixmap, &polices, &palette, texte, HAUT_TITRE);
+        peindre_texte_scene(&mut pixmap, polices, &palette, texte, HAUT_TITRE);
     }
 
     // Légende
     for bloc in &blocs {
-        peindre_bloc_legende(&mut pixmap, &polices, bloc, MARGE);
+        peindre_bloc_legende(&mut pixmap, polices, bloc, MARGE);
     }
 
     let mut rgba = pixmap.take();
@@ -549,7 +549,7 @@ fn couleur_skia(c: Color32) -> Color {
 }
 
 fn depremultiplier(rgba: &mut [u8]) {
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         let a = pixel[3];
         if a > 0 && a < 255 {
             let k = 255.0 / f32::from(a);

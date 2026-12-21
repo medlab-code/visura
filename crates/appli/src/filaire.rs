@@ -12,10 +12,11 @@ use eframe::egui::epaint::CircleShape;
 use eframe::egui::{Color32, Context, Pos2, Rect, Shape, Stroke, vec2};
 use geo::geodesie::LonLat;
 use services::ClientWeb;
-use services::panoramax::tuile_filaire;
+use services::panoramax::ApiPanoramax;
 use walkers::Projector;
 
 use crate::couches_fixes::FormesDecoupees;
+use crate::filtres::FiltrePhotos;
 use crate::trace_filaire::{PointMercator, TraceTuile, en_mercator};
 
 const FILS: usize = 4;
@@ -61,9 +62,28 @@ struct Etat {
     arret: bool,
     /// Augmente à chaque changement de ce qui est dessiné : le cache de la carte s'en sert pour savoir s'il est périmé.
     version: u64,
+    /// Génération de configuration : toute tuile chargée pour une ancienne génération est ignorée.
+    generation: u64,
+    api: ApiPanoramax,
+    filtre: FiltrePhotos,
 }
 
 impl Etat {
+    fn new(api: ApiPanoramax, filtre: FiltrePhotos) -> Self {
+        Self {
+            tuiles: HashMap::new(),
+            arrivees: VecDeque::new(),
+            attente: Vec::new(),
+            echecs: HashMap::new(),
+            en_panne: false,
+            travail_nouveau: false,
+            arret: false,
+            version: 0,
+            generation: 0,
+            api,
+            filtre,
+        }
+    }
     /// Tuile arrivée, ou `None` en la mettant en attente de chargement.
     fn consulter(&mut self, cle: CleTuile) -> Option<Arc<TraceTuile>> {
         if let Some(entree) = self.tuiles.get(&cle) {
@@ -104,7 +124,10 @@ impl Etat {
         })
     }
 
-    fn ranger(&mut self, cle: CleTuile, resultat: Result<TraceTuile, String>) {
+    fn ranger(&mut self, cle: CleTuile, generation: u64, resultat: Result<TraceTuile, String>) {
+        if generation != self.generation {
+            return;
+        }
         self.version += 1;
         self.en_panne = resultat.is_err();
         match resultat {
@@ -139,7 +162,7 @@ fn verrouiller(etat: &Mutex<Etat>) -> MutexGuard<'_, Etat> {
 impl Partage {
     fn boucle(&self) {
         loop {
-            let cle = {
+            let (cle, generation, api, filtre) = {
                 let mut etat = verrouiller(&self.etat);
                 loop {
                     if etat.arret {
@@ -147,7 +170,7 @@ impl Partage {
                     }
                     // La demande la plus récente (la dernière arrivée) est celle de la vue courante.
                     if let Some(cle) = etat.attente.pop() {
-                        break cle;
+                        break (cle, etat.generation, etat.api.clone(), etat.filtre.clone());
                     }
                     etat = self
                         .reveil
@@ -156,14 +179,12 @@ impl Partage {
                 }
             };
             // Tracé préparé ici, une seule fois : le fil de l'interface n'a plus qu'à le placer à l'écran.
-            let resultat = tuile_filaire(&self.client, cle.z, cle.x, cle.y).map(|couches| {
-                TraceTuile::preparer(
-                    &couches,
-                    pas_de_simplification(cle.z),
-                    crate::COMPTE_PAR_DEFAUT,
-                )
-            });
-            verrouiller(&self.etat).ranger(cle, resultat);
+            let resultat = api
+                .tuile_filaire(&self.client, cle.z, cle.x, cle.y)
+                .map(|couches| {
+                    TraceTuile::preparer(&couches, pas_de_simplification(cle.z), &filtre)
+                });
+            verrouiller(&self.etat).ranger(cle, generation, resultat);
             self.contexte.request_repaint();
         }
     }
@@ -262,9 +283,14 @@ fn rect_tuile(cadrage: &Cadrage, cle: CleTuile) -> Rect {
 }
 
 impl Filaire {
-    pub fn new(client: Arc<ClientWeb>, contexte: Context) -> Self {
+    pub fn new(
+        client: Arc<ClientWeb>,
+        contexte: Context,
+        api: ApiPanoramax,
+        filtre: FiltrePhotos,
+    ) -> Self {
         let partage = Arc::new(Partage {
-            etat: Mutex::new(Etat::default()),
+            etat: Mutex::new(Etat::new(api, filtre)),
             reveil: Condvar::new(),
             client,
             contexte,
@@ -296,6 +322,27 @@ impl Filaire {
         etat.arrivees.clear();
         etat.echecs.clear();
         etat.version += 1;
+    }
+
+    /// Change l'instance Panoramax ou le filtre des tuiles ; écarte les tuiles déjà chargées et ignore celles
+    /// qui arriveraient de l'ancienne configuration.
+    pub fn reconfigurer(&self, api: ApiPanoramax, filtre: FiltrePhotos) {
+        let mut etat = verrouiller(&self.partage.etat);
+        if etat.api == api && etat.filtre == filtre {
+            return;
+        }
+        etat.api = api;
+        etat.filtre = filtre;
+        etat.generation += 1;
+        etat.version += 1;
+        etat.tuiles.clear();
+        etat.arrivees.clear();
+        etat.attente.clear();
+        etat.echecs.clear();
+        etat.en_panne = false;
+        drop(etat);
+        self.partage.reveil.notify_all();
+        self.partage.contexte.request_repaint();
     }
 
     /// Version de ce qui est dessiné : change quand une tuile arrive ou échoue, et à la remise à zéro.
@@ -432,7 +479,7 @@ mod tests {
         assert!(etat.consulter(cle(1)).is_none());
         assert_eq!(etat.attente, vec![cle(1)]);
         etat.attente.clear();
-        etat.ranger(cle(1), Ok(TraceTuile::default()));
+        etat.ranger(cle(1), 0, Ok(TraceTuile::default()));
         assert!(etat.consulter(cle(1)).is_some());
         assert!(etat.attente.is_empty());
     }
@@ -441,10 +488,10 @@ mod tests {
     fn la_version_augmente_a_l_arrivee_ou_a_l_echec_d_une_tuile() {
         let mut etat = Etat::default();
         let v0 = etat.version;
-        etat.ranger(cle(1), Ok(TraceTuile::default()));
+        etat.ranger(cle(1), 0, Ok(TraceTuile::default()));
         let v1 = etat.version;
         assert!(v1 > v0, "tuile arrivée");
-        etat.ranger(cle(2), Err("panne".to_owned()));
+        etat.ranger(cle(2), 0, Err("panne".to_owned()));
         assert!(etat.version > v1, "tuile échouée");
     }
 
@@ -467,7 +514,7 @@ mod tests {
         let mut etat = Etat::default();
         etat.consulter(cle(2));
         etat.attente.clear();
-        etat.ranger(cle(2), Err("panne".to_owned()));
+        etat.ranger(cle(2), 0, Err("panne".to_owned()));
         assert!(etat.consulter(cle(2)).is_none());
         assert!(
             etat.attente.is_empty(),
@@ -483,10 +530,10 @@ mod tests {
     fn une_tuile_en_echec_est_remplacee_par_sa_parente_chargee() {
         let mut etat = Etat::default();
         let parente = CleTuile { z: 13, x: 1, y: 0 };
-        etat.ranger(parente, Ok(TraceTuile::default()));
+        etat.ranger(parente, 0, Ok(TraceTuile::default()));
         assert!(!etat.en_panne);
         etat.consulter(cle(5));
-        etat.ranger(cle(5), Err("panne".to_owned()));
+        etat.ranger(cle(5), 0, Err("panne".to_owned()));
         assert!(etat.en_panne);
         assert!(etat.remplacante(cle(5)).is_some(), "5 >> 2 = 1");
         assert!(etat.remplacante(cle(9)).is_none(), "9 >> 2 = 2");
@@ -521,7 +568,7 @@ mod tests {
     fn la_memoire_est_bornee() {
         let mut etat = Etat::default();
         for x in 0..(TUILES_MAX + 10) as u32 {
-            etat.ranger(cle(x), Ok(TraceTuile::default()));
+            etat.ranger(cle(x), 0, Ok(TraceTuile::default()));
         }
         assert_eq!(etat.tuiles.len(), TUILES_MAX);
         assert!(
@@ -550,5 +597,20 @@ mod tests {
         assert!((largeur_trait(17.0) - 3.0).abs() < 1e-6);
         assert!((largeur_trait(19.0) - 3.0).abs() < 1e-6);
         assert!(largeur_trait(9.0) > 0.6 && largeur_trait(9.0) < 1.5);
+    }
+
+    #[test]
+    fn une_tuile_d_une_ancienne_generation_est_ignoree() {
+        let mut etat = Etat {
+            generation: 2,
+            ..Default::default()
+        };
+        let v0 = etat.version;
+        etat.ranger(cle(1), 1, Ok(TraceTuile::default()));
+        assert_eq!(etat.version, v0);
+        assert!(etat.tuiles.is_empty());
+        etat.ranger(cle(1), 2, Ok(TraceTuile::default()));
+        assert_eq!(etat.version, v0 + 1);
+        assert!(etat.tuiles.contains_key(&cle(1)));
     }
 }

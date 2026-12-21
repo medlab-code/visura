@@ -20,6 +20,7 @@ use interface::theme::COULEUR_ACCENT;
 use interface::tuiles::{Couche, SourceIgn};
 use services::ClientWeb;
 use services::cache::dossier_cache;
+use services::panoramax::ApiPanoramax;
 use walkers::{
     Map, MapMemory, MercatorProjection, Position, Projector, Style, StyledSources, lon_lat,
 };
@@ -31,6 +32,7 @@ use crate::couches_fixes::{
 };
 use crate::dessin_mesures_carte::{self, Mesurage, RAYON_FERMETURE_PX};
 use crate::filaire::Filaire;
+use crate::filtres::FiltrePhotos;
 use crate::mesure_carte::{Clic, Outil};
 use crate::profil::{Geste, Saisie, SurLaCarte};
 use crate::territoire::{Contour, Territoire};
@@ -527,7 +529,12 @@ fn afficher_attribution(ui: &Ui, zone: Rect, texte: &str) {
 }
 
 impl Carte {
-    pub fn new(contexte: &Context, client: Arc<ClientWeb>) -> Self {
+    pub fn new(
+        contexte: &Context,
+        client: Arc<ClientWeb>,
+        api: ApiPanoramax,
+        filtre: FiltrePhotos,
+    ) -> Self {
         let (cache, avertissement_cache) = match dossier_cache(APPLICATION, "tuiles") {
             Ok(dossier) => (Some(dossier), None),
             Err(raison) => (None, Some(format!("Cache disque désactivé : {raison}."))),
@@ -539,7 +546,7 @@ impl Carte {
             client: Arc::clone(&client),
             cache,
             memoire: MapMemory::default(),
-            filaire: Filaire::new(client, contexte.clone()),
+            filaire: Filaire::new(client, contexte.clone(), api, filtre),
             zoom_ouverture: None,
             vue_ouverture: true,
             repere_recherche: None,
@@ -579,6 +586,35 @@ impl Carte {
         };
         let points = f64::from(zone.width().min(zone.height()));
         self.centrer_sur(position, zoom_pour_metres(position.lat, metres, points));
+    }
+
+    /// Met à jour l'instance Panoramax et le filtre appliqués au filaire.
+    pub fn reconfigurer_filaire(&mut self, api: ApiPanoramax, filtre: FiltrePhotos) {
+        self.filaire.reconfigurer(api, filtre);
+    }
+
+    /// Cadre la carte sur une emprise WGS 84 (avec marge), en plafonnant au zoom 19.
+    pub fn cadrer_emprise(&mut self, emprise: EmpriseWgs84) {
+        let centre = LonLat {
+            lon: (emprise.lon_min + emprise.lon_max) * 0.5,
+            lat: (emprise.lat_min + emprise.lat_max) * 0.5,
+        };
+        let Some(zone) = self.derniere_zone else {
+            self.centrer_sur(centre, 15.0);
+            return;
+        };
+        let metres_par_degre = 111_320.0;
+        let largeur_m = ((emprise.lon_max - emprise.lon_min).abs()
+            * centre.lat.to_radians().cos()
+            * metres_par_degre)
+            .max(20.0);
+        let hauteur_m = ((emprise.lat_max - emprise.lat_min).abs() * metres_par_degre).max(20.0);
+        let points_x = f64::from((zone.width() - 80.0).max(60.0));
+        let points_y = f64::from((zone.height() - 80.0).max(60.0));
+        let zoom = zoom_pour_metres(centre.lat, largeur_m, points_x)
+            .min(zoom_pour_metres(centre.lat, hauteur_m, points_y))
+            .min(19.0);
+        self.centrer_sur(centre, zoom);
     }
 
     /// Fait glisser doucement la carte pour centrer `position` au milieu (recentrage direct seulement sur un grand saut).

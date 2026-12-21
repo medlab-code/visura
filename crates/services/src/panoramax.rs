@@ -9,13 +9,15 @@
 
 use std::time::Duration;
 
-use geo::geodesie::LonLat;
+use geo::geodesie::{EmpriseWgs84, LonLat};
 use serde_json::Value;
 
 use crate::mvt::{CoucheMvt, decoder_tuile_mvt};
 use crate::{ClientWeb, duree_attente_429};
 
 pub const URL_API: &str = "https://api.panoramax.xyz/api";
+/// Site de l'instance Panoramax de l'IGN, utilisée par défaut dans Visura.
+pub const SITE_IGN: &str = "https://panoramax.ign.fr";
 /// Nombre de photos demandées à la recherche par emprise.
 const PHOTOS_PAR_RECHERCHE: usize = 50;
 /// Photos demandées à l'API quand on ne garde que celles d'un compte, tri fait après la réponse.
@@ -426,14 +428,227 @@ pub fn distance_m(a: LonLat, b: LonLat) -> f64 {
     dx.hypot(dy) * METRES_PAR_DEGRE
 }
 
+/// Instance Panoramax connue du méta-catalogue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Instance {
+    pub nom: String,
+    pub url: String,
+}
+
+/// Séquence résolue depuis un identifiant de séquence ou de photo, avec son emprise si l'API la fournit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SequenceResolue {
+    pub id: String,
+    pub emprise: Option<EmpriseWgs84>,
+}
+
+/// Adresse d'une instance Panoramax (API STAC). Par défaut, le méta-catalogue (`URL_API`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApiPanoramax {
+    base: String,
+}
+
+impl Default for ApiPanoramax {
+    fn default() -> Self {
+        Self::meta()
+    }
+}
+
+impl ApiPanoramax {
+    /// Instance « méta-catalogue » (`https://api.panoramax.xyz/api`).
+    pub fn meta() -> Self {
+        Self {
+            base: URL_API.to_owned(),
+        }
+    }
+
+    /// Construit l'API depuis l'adresse d'un site (ex. `https://panoramax.ign.fr`). `None` ou chaîne vide donne le
+    /// méta-catalogue. Un éventuel suffixe `/api` ou `/` final est normalisé.
+    pub fn depuis_site(site: Option<&str>) -> Self {
+        let Some(site) = site else {
+            return Self::meta();
+        };
+        let mut nettoye = site.trim().trim_end_matches('/');
+        if let Some(sans_api) = nettoye.strip_suffix("/api") {
+            nettoye = sans_api.trim_end_matches('/');
+        }
+        if nettoye.is_empty() {
+            Self::meta()
+        } else {
+            Self {
+                base: format!("{nettoye}/api"),
+            }
+        }
+    }
+
+    /// Adresse de base de l'API (avec `/api`).
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// Adresse du site de l'instance (sans `/api`).
+    pub fn site(&self) -> &str {
+        self.base.trim_end_matches("/api")
+    }
+
+    /// Photos d'un carré de `rayon_m` mètres de demi-côté autour de `centre`, au plus `limite`, éventuellement d'une
+    /// seule séquence (UUID entier).
+    pub fn photos_autour(
+        &self,
+        client: &ClientWeb,
+        centre: LonLat,
+        rayon_m: f64,
+        sequence: Option<&str>,
+        limite: usize,
+    ) -> Result<Vec<Photo>, String> {
+        if let Some(sequence) = sequence
+            && !identifiant_valide(sequence)
+        {
+            return Err(format!("identifiant de séquence invalide : {sequence}"));
+        }
+        let url = url_recherche_sur(&self.base, centre, rayon_m, sequence, limite);
+        parser_recherche(&json(client, &url)?)
+    }
+
+    /// Photo d'identifiant `id` (UUID entier) ; erreur si elle n'existe pas.
+    pub fn photo_par_id(&self, client: &ClientWeb, id: &str) -> Result<Photo, String> {
+        if !identifiant_valide(id) {
+            return Err(format!("identifiant de photo invalide : {id}"));
+        }
+        let url = format!("{}/search?ids={id}", self.base);
+        parser_recherche(&json(client, &url)?)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("photo {id} introuvable"))
+    }
+
+    /// Fiches des `limite` photos de la séquence `sequence` (UUID entier) prises après `apres` (champ `date` d'une
+    /// photo), dans l'ordre de la prise de vue : un seul appel pour les voisines suivantes.
+    pub fn photos_suivantes_de_la_sequence(
+        &self,
+        client: &ClientWeb,
+        sequence: &str,
+        apres: &str,
+        limite: usize,
+    ) -> Result<Vec<Photo>, String> {
+        if !identifiant_valide(sequence) {
+            return Err(format!("identifiant de séquence invalide : {sequence}"));
+        }
+        let url = url_photos_suivantes_sur(&self.base, sequence, apres, limite);
+        parser_recherche(&json(client, &url)?)
+    }
+
+    /// Couches « sequences » (lignes) et « pictures » (points) de la tuile vectorielle du filaire ; vide si la tuile
+    /// n'a rien.
+    pub fn tuile_filaire(
+        &self,
+        client: &ClientWeb,
+        z: u8,
+        x: u32,
+        y: u32,
+    ) -> Result<Vec<CoucheMvt>, String> {
+        let url = format!("{}/map/{z}/{x}/{y}.mvt", self.base);
+        Ok(obtenir(client, &url, true)?
+            .map(|octets| decoder_tuile_mvt(&octets, z, x, y, &["sequences", "pictures"]))
+            .unwrap_or_default())
+    }
+
+    /// Résout un identifiant de séquence ou de photo (dans ce cas, lit sa séquence dans sa fiche STAC), et renvoie
+    /// l'emprise de la séquence si l'API la fournit.
+    pub fn resoudre_sequence(
+        &self,
+        client: &ClientWeb,
+        id: &str,
+    ) -> Result<SequenceResolue, String> {
+        if !identifiant_valide(id) {
+            return Err(format!("identifiant de séquence invalide : {id}"));
+        }
+        let url_collection = format!("{}/collections/{id}", self.base);
+        if let Some(octets) = obtenir(client, &url_collection, true)? {
+            let emprise = parser_emprise_collection(&octets);
+            return Ok(SequenceResolue {
+                id: id.to_owned(),
+                emprise,
+            });
+        }
+        // Peut-être l'identifiant d'une photo : sa fiche donne la séquence (`collection`).
+        let photo = self
+            .photo_par_id(client, id)
+            .map_err(|_| "Séquence introuvable sur l'instance choisie.".to_owned())?;
+        let Some(sequence) = photo.sequence else {
+            return Err("Séquence introuvable sur l'instance choisie.".to_owned());
+        };
+        let url_sequence = format!("{}/collections/{sequence}", self.base);
+        let emprise = obtenir(client, &url_sequence, true)?
+            .and_then(|octets| parser_emprise_collection(&octets));
+        Ok(SequenceResolue {
+            id: sequence,
+            emprise,
+        })
+    }
+}
+
+/// Liste les instances Panoramax connues du méta-catalogue, triées par nom.
+pub fn lister_instances(client: &ClientWeb) -> Result<Vec<Instance>, String> {
+    let url = format!("{URL_API}/instances");
+    let texte = json(client, &url)?;
+    parser_instances(&texte)
+}
+
+fn parser_instances(texte: &str) -> Result<Vec<Instance>, String> {
+    let racine: Value = serde_json::from_str(texte)
+        .map_err(|erreur| format!("réponse instances illisible : {erreur}"))?;
+    let mut instances: Vec<Instance> = racine
+        .get("instances")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entree| {
+            let url = entree
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let nom = entree
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(url);
+            Some(Instance {
+                nom: nom.to_owned(),
+                url: url.to_owned(),
+            })
+        })
+        .collect();
+    instances.sort_by_key(|a| a.nom.to_lowercase());
+    Ok(instances)
+}
+
+fn parser_emprise_collection(octets: &[u8]) -> Option<EmpriseWgs84> {
+    let racine: Value = serde_json::from_slice(octets).ok()?;
+    let bbox = racine
+        .get("extent")?
+        .get("spatial")?
+        .get("bbox")?
+        .as_array()?
+        .first()?
+        .as_array()?;
+    if bbox.len() < 4 {
+        return None;
+    }
+    Some(EmpriseWgs84 {
+        lon_min: bbox[0].as_f64()?,
+        lat_min: bbox[1].as_f64()?,
+        lon_max: bbox[2].as_f64()?,
+        lat_max: bbox[3].as_f64()?,
+    })
+}
+
 /// Réponse d'une adresse : `None` pour « pas de contenu » ou « introuvable » (tuile vide). Un serveur trop lent n'est pas
 /// relancé : l'attente serait doublée pour rien.
-fn obtenir(client: &ClientWeb, url: &str) -> Result<Option<Vec<u8>>, String> {
-    let ecart = if url.starts_with(URL_API) {
-        ECART_API
-    } else {
-        Duration::ZERO
-    };
+fn obtenir(client: &ClientWeb, url: &str, cadencer: bool) -> Result<Option<Vec<u8>>, String> {
+    let ecart = if cadencer { ECART_API } else { Duration::ZERO };
     let mut derniere_erreur = String::new();
     let mut essais_429 = 0;
     let mut essai = 0;
@@ -485,17 +700,23 @@ fn obtenir(client: &ClientWeb, url: &str) -> Result<Option<Vec<u8>>, String> {
 }
 
 fn json(client: &ClientWeb, url: &str) -> Result<String, String> {
-    let octets = obtenir(client, url)?.ok_or("Panoramax n'a rien répondu")?;
+    let octets = obtenir(client, url, true)?.ok_or("Panoramax n'a rien répondu")?;
     String::from_utf8(octets).map_err(|_| "réponse Panoramax illisible".to_owned())
 }
 
 /// Adresse de recherche des photos d'un carré de `rayon_m` mètres de demi-côté autour de `centre`, éventuellement d'une
 /// seule séquence (mêmes paramètres que `metadata.search_url` du Python : `bbox`, `limit`, `collections`).
-fn url_recherche(centre: LonLat, rayon_m: f64, sequence: Option<&str>, limite: usize) -> String {
+fn url_recherche_sur(
+    base: &str,
+    centre: LonLat,
+    rayon_m: f64,
+    sequence: Option<&str>,
+    limite: usize,
+) -> String {
     let dlat = rayon_m / METRES_PAR_DEGRE;
     let dlon = dlat / centre.lat.to_radians().cos().max(0.01);
     let mut url = format!(
-        "{URL_API}/search?bbox={:.7},{:.7},{:.7},{:.7}&limit={limite}",
+        "{base}/search?bbox={:.7},{:.7},{:.7},{:.7}&limit={limite}",
         centre.lon - dlon,
         centre.lat - dlat,
         centre.lon + dlon,
@@ -505,6 +726,10 @@ fn url_recherche(centre: LonLat, rayon_m: f64, sequence: Option<&str>, limite: u
         url.push_str(&format!("&collections={sequence}"));
     }
     url
+}
+
+fn url_recherche(centre: LonLat, rayon_m: f64, sequence: Option<&str>, limite: usize) -> String {
+    url_recherche_sur(URL_API, centre, rayon_m, sequence, limite)
 }
 
 /// Réponse brute (GeoJSON) de la recherche des photos de la séquence `sequence` dans un carré de `rayon_m` mètres de
@@ -616,14 +841,7 @@ pub fn photo_la_plus_proche_du_compte(
 
 /// Photo d'identifiant `id` (UUID entier) ; erreur si elle n'existe pas.
 pub fn photo_par_id(client: &ClientWeb, id: &str) -> Result<Photo, String> {
-    if !identifiant_valide(id) {
-        return Err(format!("identifiant de photo invalide : {id}"));
-    }
-    let url = format!("{URL_API}/search?ids={id}");
-    parser_recherche(&json(client, &url)?)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| format!("photo {id} introuvable"))
+    ApiPanoramax::meta().photo_par_id(client, id)
 }
 
 /// Texte encodé pour une adresse : tout octet autre qu'une lettre, un chiffre, `-`, `.`, `_` ou `~` devient `%XX`.
@@ -641,9 +859,14 @@ fn encoder_pour_adresse(texte: &str) -> String {
 
 /// Adresse de la page de `limite` photos de la séquence `sequence` prises strictement après `apres` (date ISO 8601 d'une
 /// photo, avec son décalage horaire). Même forme que le lien `next` rendu par l'API.
-fn url_photos_suivantes(sequence: &str, apres: &str, limite: usize) -> String {
+fn url_photos_suivantes_sur(base: &str, sequence: &str, apres: &str, limite: usize) -> String {
     let page = encoder_pour_adresse(&format!("ts>'{apres}'"));
-    format!("{URL_API}/collections/{sequence}/items?limit={limite}&page={page}")
+    format!("{base}/collections/{sequence}/items?limit={limite}&page={page}")
+}
+
+#[cfg(test)]
+fn url_photos_suivantes(sequence: &str, apres: &str, limite: usize) -> String {
+    url_photos_suivantes_sur(URL_API, sequence, apres, limite)
 }
 
 /// Fiches des `limite` photos de la séquence `sequence` (UUID entier) prises après `apres` (champ `date` d'une photo),
@@ -654,25 +877,18 @@ pub fn photos_suivantes_de_la_sequence(
     apres: &str,
     limite: usize,
 ) -> Result<Vec<Photo>, String> {
-    if !identifiant_valide(sequence) {
-        return Err(format!("identifiant de séquence invalide : {sequence}"));
-    }
-    let url = url_photos_suivantes(sequence, apres, limite);
-    parser_recherche(&json(client, &url)?)
+    ApiPanoramax::meta().photos_suivantes_de_la_sequence(client, sequence, apres, limite)
 }
 
 /// Couches « sequences » (lignes) et « pictures » (points) de la tuile vectorielle du filaire ; vide si la tuile
 /// n'a rien.
 pub fn tuile_filaire(client: &ClientWeb, z: u8, x: u32, y: u32) -> Result<Vec<CoucheMvt>, String> {
-    let url = format!("{URL_API}/map/{z}/{x}/{y}.mvt");
-    Ok(obtenir(client, &url)?
-        .map(|octets| decoder_tuile_mvt(&octets, z, x, y, &["sequences", "pictures"]))
-        .unwrap_or_default())
+    ApiPanoramax::meta().tuile_filaire(client, z, x, y)
 }
 
 /// Octets d'une adresse (image JPEG) ; rien n'est écrit sur disque.
 pub fn octets(client: &ClientWeb, url: &str) -> Result<Vec<u8>, String> {
-    obtenir(client, url)?.ok_or_else(|| "image introuvable".to_owned())
+    obtenir(client, url, false)?.ok_or_else(|| "image introuvable".to_owned())
 }
 
 #[cfg(test)]
@@ -1100,6 +1316,55 @@ mod tests {
             vec![photo]
         );
         assert_eq!(photos_du_compte(toutes.clone(), None), toutes);
+    }
+
+    #[test]
+    fn normalisation_adresse_instance() {
+        assert_eq!(ApiPanoramax::depuis_site(None).base(), URL_API);
+        assert_eq!(ApiPanoramax::depuis_site(Some("")).base(), URL_API);
+        assert_eq!(
+            ApiPanoramax::depuis_site(Some("https://panoramax.ign.fr")).base(),
+            "https://panoramax.ign.fr/api"
+        );
+        assert_eq!(
+            ApiPanoramax::depuis_site(Some("https://panoramax.ign.fr/")).base(),
+            "https://panoramax.ign.fr/api"
+        );
+        assert_eq!(
+            ApiPanoramax::depuis_site(Some("https://panoramax.ign.fr/api/")).base(),
+            "https://panoramax.ign.fr/api"
+        );
+        assert_eq!(ApiPanoramax::depuis_site(Some(SITE_IGN)).site(), SITE_IGN);
+    }
+
+    #[test]
+    fn lecture_liste_instances_triees() {
+        let json = r#"{
+          "instances": [
+            {"name": "OSM France", "url": "https://panoramax.openstreetmap.fr"},
+            {"name": "IGN", "url": "https://panoramax.ign.fr"},
+            {"name": "Invalide", "url": ""}
+          ]
+        }"#;
+        let liste = parser_instances(json).unwrap();
+        assert_eq!(liste.len(), 2);
+        assert_eq!(liste[0].nom, "IGN");
+        assert_eq!(liste[1].nom, "OSM France");
+    }
+
+    #[test]
+    fn lecture_emprise_collection() {
+        let json = br#"{"extent": {"spatial": {"bbox": [[4.5, 47.0, 4.8, 47.3]]}}}"#;
+        assert_eq!(
+            parser_emprise_collection(json),
+            Some(EmpriseWgs84 {
+                lon_min: 4.5,
+                lat_min: 47.0,
+                lon_max: 4.8,
+                lat_max: 47.3,
+            })
+        );
+        assert_eq!(parser_emprise_collection(br"{}"), None);
     }
 
     #[test]

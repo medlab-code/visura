@@ -351,8 +351,8 @@ impl CouchesOrthoPlus {
                 }
             }
         }
-        grandes_et_chefs.sort_by(|a, b| b.0.cmp(&a.0));
-        communes.sort_by(|a, b| b.0.cmp(&a.0));
+        grandes_et_chefs.sort_by_key(|a| std::cmp::Reverse(a.0));
+        communes.sort_by_key(|a| std::cmp::Reverse(a.0));
 
         let numeros_demandes = if vue.zoom < ZOOM_VOIES {
             &demandes.routes
@@ -382,8 +382,8 @@ impl CouchesOrthoPlus {
                 }
             }
         }
-        routes_principales.sort_by(|a, b| b.0.cmp(&a.0));
-        routes_secondaires.sort_by(|a, b| b.0.cmp(&a.0));
+        routes_principales.sort_by_key(|a| std::cmp::Reverse(a.0));
+        routes_secondaires.sort_by_key(|a| std::cmp::Reverse(a.0));
 
         for (_, centre, texte, police) in grandes_et_chefs {
             place.nom(centre, texte, police);

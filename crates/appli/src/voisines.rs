@@ -9,7 +9,7 @@ use std::sync::Arc;
 use eframe::egui::Context;
 use interface::tache::Tache;
 use services::ClientWeb;
-use services::panoramax::{Photo, octets, photo_par_id};
+use services::panoramax::{ApiPanoramax, Photo, octets};
 
 use crate::rendu_photo::Image;
 use crate::telechargement::{Contenu, decoder};
@@ -59,12 +59,13 @@ fn fiche_connue_ou_demandee(
 pub fn charger(
     contexte: &Context,
     client: &Arc<ClientWeb>,
+    api: &ApiPanoramax,
     id: &str,
     connue: Option<Photo>,
 ) -> ChargementPhoto {
-    let (client, id) = (Arc::clone(client), id.to_owned());
+    let (client, api, id) = (Arc::clone(client), api.clone(), id.to_owned());
     Tache::lancer(contexte, move || {
-        let fiche = fiche_connue_ou_demandee(connue, || photo_par_id(&client, &id))?;
+        let fiche = fiche_connue_ou_demandee(connue, || api.photo_par_id(&client, &id))?;
         let sd = octets(&client, &fiche.url_sd)
             .and_then(|octets| decoder(&octets, Contenu::Sd))
             .ok()

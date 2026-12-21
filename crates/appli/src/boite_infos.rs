@@ -1,21 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Boîte d'informations sous la carte : six onglets (« Informations », « Mesures », « Photo », « Favoris »,
-//! « Vue du dessus », « Services »), repliable. Elle suit la mesure de hauteur : l'onglet change tout seul quand
-//! la mesure démarre ou s'arrête.
+//! Boîte d'informations sous la carte : sept onglets (« Informations », « Mesures », « Photo », « Favoris »,
+//! « Vue du dessus », « Filtres », « Services »), repliable. Elle suit la mesure de hauteur : l'onglet change tout seul
+//! quand la mesure démarre ou s'arrête.
 
 use coeur::dessus::pose::{REGLETTE_MAX, REGLETTE_MIN, REGLETTE_PAS};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    Align, Button, Checkbox, DragAndDrop, Event, Grid, Id, Label, Layout, Rect, RichText,
-    ScrollArea, Sense, Slider, TextEdit, TextFormat, TextStyle, Ui, Vec2, vec2,
+    Align, Button, Checkbox, Color32, ComboBox, DragAndDrop, Event, Grid, Id, Label, Layout, Rect,
+    RichText, ScrollArea, Sense, Slider, TextEdit, TextFormat, TextStyle, Ui, Vec2, vec2,
 };
 use interface::theme::{self, nombre, nombre_signe};
-use services::panoramax::Photo;
+use services::panoramax::{Photo, SITE_IGN};
 
 use crate::export_dessus::ExportDessus;
 use crate::favoris::Favoris;
+use crate::filtres::{Filtres, TypePhoto, formater_date_fr, valider_date};
 use crate::mesure_hauteur::Mesures;
 use crate::panneau_hauteur;
 use crate::panneau_largeur;
@@ -33,16 +34,18 @@ pub enum Onglet {
     Photo,
     Favoris,
     Dessus,
+    Filtres,
     Services,
 }
 
 impl Onglet {
-    const TOUS: [Onglet; 6] = [
+    const TOUS: [Onglet; 7] = [
         Onglet::Informations,
         Onglet::Mesures,
         Onglet::Photo,
         Onglet::Favoris,
         Onglet::Dessus,
+        Onglet::Filtres,
         Onglet::Services,
     ];
 
@@ -54,6 +57,7 @@ impl Onglet {
             Onglet::Photo => "photo",
             Onglet::Favoris => "favoris",
             Onglet::Dessus => "dessus",
+            Onglet::Filtres => "filtres",
             Onglet::Services => "services",
         }
     }
@@ -65,6 +69,7 @@ impl Onglet {
             "photo" => Onglet::Photo,
             "favoris" => Onglet::Favoris,
             "dessus" => Onglet::Dessus,
+            "filtres" => Onglet::Filtres,
             "services" => Onglet::Services,
             _ => Onglet::Informations,
         }
@@ -80,6 +85,7 @@ impl Onglet {
             Onglet::Favoris if nombre_de_favoris > 0 => format!("Favoris {nombre_de_favoris}"),
             Onglet::Favoris => "Favoris".to_owned(),
             Onglet::Dessus => "Vue du dessus".to_owned(),
+            Onglet::Filtres => "Filtres".to_owned(),
             Onglet::Services => "Services".to_owned(),
         }
     }
@@ -100,6 +106,16 @@ pub struct ReponseBoite {
     pub verifier_services: bool,
     /// Le vidage du cache disque est demandé.
     pub vider_cache: bool,
+    /// La fenêtre « À propos » est demandée.
+    pub ouvrir_a_propos: bool,
+    /// Au moins un critère de filtrage des photos a changé.
+    pub filtres_modifies: bool,
+    /// L'instance Panoramax sélectionnée a changé.
+    pub instance_modifiee: bool,
+    /// Identifiant (UUID) saisi pour le filtre par séquence.
+    pub appliquer_sequence: Option<String>,
+    /// Le filtre par séquence doit être retiré.
+    pub retirer_sequence: bool,
 }
 
 /// Photo à ouvrir depuis la boîte : son identifiant et, pour un favori, le cap de vision demandé (degrés).
@@ -131,6 +147,10 @@ pub struct Boite {
     pub repliee: bool,
     /// Contenu du champ « Aller à une photo » de l'onglet « Photo ».
     id_saisi: String,
+    /// Contenu du champ « Depuis le » de l'onglet « Filtres ».
+    date_saisie: String,
+    /// Contenu du champ « Séquence » de l'onglet « Filtres ».
+    sequence_saisie: String,
     /// Favori en cours de renommage.
     renommage: Option<Renommage>,
     /// Message du dernier export ou import de favoris, tant qu'une autre opération n'a pas commencé.
@@ -145,10 +165,27 @@ impl Boite {
             onglet,
             repliee,
             id_saisi: String::new(),
+            date_saisie: String::new(),
+            sequence_saisie: String::new(),
             renommage: None,
             message_favoris: None,
             mesure_active_avant: false,
         }
+    }
+
+    /// Initialise le champ date depuis la configuration chargée.
+    pub fn initialiser_filtres(&mut self, filtres: &Filtres) {
+        self.date_saisie = filtres
+            .criteres
+            .depuis
+            .as_deref()
+            .map(formater_date_fr)
+            .unwrap_or_default();
+    }
+
+    /// Met à jour le champ séquence avec l'UUID résolu.
+    pub fn synchroniser_sequence(&mut self, id: &str) {
+        self.sequence_saisie = id.to_owned();
     }
 
     /// Message du dernier export ou import de favoris, affiché dans l'onglet « Favoris ».
@@ -190,12 +227,18 @@ impl Boite {
         favoris: &mut Favoris,
         (ajout_en_cours, fichier_en_cours): (bool, bool),
         (services, vidage_cache_en_cours): (&VerificationServices, bool),
+        filtres: &mut Filtres,
     ) -> ReponseBoite {
+        let resume_filtres = filtres
+            .criteres
+            .est_actif()
+            .then(|| filtres.criteres.resume());
         self.barre(
             ui,
             mesures.nombre_total(),
             favoris.nombre(),
             services.a_un_echec(),
+            resume_filtres.as_deref(),
         );
         if self.repliee || self.onglet != Onglet::Favoris {
             self.renommage = None;
@@ -207,10 +250,7 @@ impl Boite {
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| match self.onglet {
-                Onglet::Informations => {
-                    informations(ui, mesures, preparations, photo, lieu);
-                    ReponseBoite::default()
-                }
+                Onglet::Informations => informations(ui, mesures, preparations, photo, lieu),
                 Onglet::Mesures => onglet_mesures(ui, mesures),
                 Onglet::Photo => onglet_photo(ui, &mut self.id_saisi, photo),
                 Onglet::Favoris => onglet_favoris(
@@ -225,6 +265,12 @@ impl Boite {
                     onglet_dessus(ui, (dessus, export), preparations, photo, limite_texture);
                     ReponseBoite::default()
                 }
+                Onglet::Filtres => onglet_filtres(
+                    ui,
+                    filtres,
+                    &mut self.date_saisie,
+                    &mut self.sequence_saisie,
+                ),
                 Onglet::Services => onglet_services(ui, services, vidage_cache_en_cours),
             })
             .inner
@@ -238,6 +284,7 @@ impl Boite {
         nombre_de_mesures: usize,
         nombre_de_favoris: usize,
         alerte_services: bool,
+        resume_filtres: Option<&str>,
     ) {
         ui.horizontal_top(|ui| {
             ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
@@ -254,9 +301,17 @@ impl Boite {
                         for onglet in Onglet::TOUS {
                             let choisi = !self.repliee && self.onglet == onglet;
                             let reponse = if onglet == Onglet::Services && alerte_services {
-                                let texte = texte_services_alerte(ui);
+                                let texte =
+                                    texte_avec_pastille(ui, "Services ", theme::COULEUR_DANGER);
                                 ui.add(Button::selectable(choisi, texte))
                                     .on_hover_text("Un service ne répond pas")
+                            } else if let Some(resume) =
+                                resume_filtres.filter(|_| onglet == Onglet::Filtres)
+                            {
+                                let texte =
+                                    texte_avec_pastille(ui, "Filtres ", theme::COULEUR_ACCENT);
+                                ui.add(Button::selectable(choisi, texte))
+                                    .on_hover_text(resume)
                             } else {
                                 let titre = onglet.titre(nombre_de_mesures, nombre_de_favoris);
                                 ui.add(Button::selectable(choisi, titre))
@@ -273,17 +328,17 @@ impl Boite {
     }
 }
 
-/// Libellé de l'onglet « Services » suivi d'un point rouge quand un service ne répond pas.
-fn texte_services_alerte(ui: &Ui) -> LayoutJob {
+/// Libellé d'onglet suivi d'une pastille colorée (`●`).
+fn texte_avec_pastille(ui: &Ui, libelle: &str, couleur: Color32) -> LayoutJob {
     let fonte = TextStyle::Button.resolve(ui.style());
     let couleur_texte = ui.visuals().text_color();
     let mut job = LayoutJob::default();
     job.append(
-        "Services ",
+        libelle,
         0.0,
         TextFormat::simple(fonte.clone(), couleur_texte),
     );
-    job.append("●", 0.0, TextFormat::simple(fonte, theme::COULEUR_DANGER));
+    job.append("●", 0.0, TextFormat::simple(fonte, couleur));
     job
 }
 
@@ -292,41 +347,51 @@ fn texte_grise(ui: &mut Ui, texte: &str) {
     ui.add(Label::new(RichText::new(texte).weak()).wrap());
 }
 
-/// Commandes et alertes de la mesure, lieu et producteur de la photo ouverte.
+/// Commandes et alertes de la mesure, lieu et producteur de la photo ouverte, et accès à « À propos ».
 fn informations(
     ui: &mut Ui,
     mesures: &mut Mesures,
     preparations: &mut Preparations,
     photo: Option<&PhotoOuverte>,
     lieu: Option<&str>,
-) {
-    let Some(photo) = photo else {
+) -> ReponseBoite {
+    let mut reponse = ReponseBoite::default();
+    if let Some(photo) = photo {
+        if mesures.visible() {
+            panneau_hauteur::commandes_et_alertes(ui, mesures, preparations, photo);
+            ui.separator();
+        }
+        if mesures.largeur_visible() {
+            panneau_largeur::commandes_et_bilan(ui, mesures);
+            ui.separator();
+        }
+        Grid::new("informations_photo")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Lieu");
+                ui.add(Label::new(lieu.unwrap_or("recherche…")).wrap());
+                ui.end_row();
+                if let Some(producteur) = texte_producteur(&photo.fiche) {
+                    ui.label("Producteur");
+                    ui.add(Label::new(producteur).wrap());
+                    ui.end_row();
+                }
+            });
+    } else {
         texte_grise(
             ui,
             "Aucune photo ouverte : cliquez sur une ligne orange de la carte.",
         );
-        return;
-    };
-    if mesures.visible() {
-        panneau_hauteur::commandes_et_alertes(ui, mesures, preparations, photo);
-        ui.separator();
     }
-    if mesures.largeur_visible() {
-        panneau_largeur::commandes_et_bilan(ui, mesures);
-        ui.separator();
+    ui.separator();
+    if ui
+        .button("À propos")
+        .on_hover_text("Version, licence, sources de données et bibliothèques externes")
+        .clicked()
+    {
+        reponse.ouvrir_a_propos = true;
     }
-    Grid::new("informations_photo")
-        .num_columns(2)
-        .show(ui, |ui| {
-            ui.label("Lieu");
-            ui.add(Label::new(lieu.unwrap_or("recherche…")).wrap());
-            ui.end_row();
-            if let Some(producteur) = texte_producteur(&photo.fiche) {
-                ui.label("Producteur");
-                ui.add(Label::new(producteur).wrap());
-                ui.end_row();
-            }
-        });
+    reponse
 }
 
 fn onglet_mesures(ui: &mut Ui, mesures: &mut Mesures) -> ReponseBoite {
@@ -981,6 +1046,265 @@ fn texte_dimensions(largeur: u32, hauteur: u32) -> String {
     format!("{largeur} × {hauteur} px")
 }
 
+/// Onglet « Filtres » : instance Panoramax, critères sur les photos et filtre par séquence.
+fn onglet_filtres(
+    ui: &mut Ui,
+    filtres: &mut Filtres,
+    date_saisie: &mut String,
+    sequence_saisie: &mut String,
+) -> ReponseBoite {
+    let mut reponse = ReponseBoite::default();
+
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new("Filtres appliqués").strong());
+            ui.add(Label::new(RichText::new(filtres.criteres.resume()).weak()).wrap());
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add_enabled(!filtres.est_par_defaut(), Button::new("Réinitialiser"))
+                .on_hover_text(
+                    "Rétablir les filtres par défaut (IGN, Conseil départemental de la Côte-d'Or)",
+                )
+                .clicked()
+            {
+                filtres.reinitialiser();
+                date_saisie.clear();
+                sequence_saisie.clear();
+                reponse.instance_modifiee = true;
+                reponse.filtres_modifies = true;
+            }
+        });
+    });
+
+    ui.add_space(4.0);
+    let instance_avant = filtres.instance.clone();
+    ui.horizontal(|ui| {
+        ui.label("Instance Panoramax");
+        ComboBox::from_id_salt("filtre_instance")
+            .selected_text(filtres.nom_instance_courante())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut filtres.instance,
+                    None,
+                    "Toutes les instances (méta-catalogue)",
+                );
+                if filtres.instances_connues.is_empty() {
+                    ui.selectable_value(
+                        &mut filtres.instance,
+                        Some(SITE_IGN.to_owned()),
+                        "IGN (panoramax.ign.fr)",
+                    );
+                    if let Some(url) = instance_avant.as_ref().filter(|u| u.as_str() != SITE_IGN) {
+                        ui.selectable_value(&mut filtres.instance, Some(url.clone()), url);
+                    }
+                } else {
+                    for instance in &filtres.instances_connues {
+                        ui.selectable_value(
+                            &mut filtres.instance,
+                            Some(instance.url.clone()),
+                            &instance.nom,
+                        );
+                    }
+                }
+            });
+    });
+    if filtres.instance != instance_avant {
+        reponse.instance_modifiee = true;
+    }
+    texte_grise(
+        ui,
+        "Par défaut : l'IGN, qui sert les photos du conseil départemental (plus rapide que le méta-catalogue).",
+    );
+
+    ui.separator();
+    ui.label(RichText::new("Photos").strong());
+
+    Grid::new("grille_filtres").num_columns(2).show(ui, |ui| {
+        ui.label("Producteur");
+        let producteur_avant = filtres.criteres.producteur.clone();
+        let nom_producteur = filtres
+            .criteres
+            .producteur
+            .as_ref()
+            .map_or("Tous", |p| p.nom.as_str());
+        ComboBox::from_id_salt("filtre_producteur")
+            .selected_text(nom_producteur)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut filtres.criteres.producteur, None, "Tous");
+                for producteur in &filtres.producteurs_connus {
+                    ui.selectable_value(
+                        &mut filtres.criteres.producteur,
+                        Some(producteur.clone()),
+                        &producteur.nom,
+                    );
+                }
+            });
+        if filtres.criteres.producteur != producteur_avant {
+            reponse.filtres_modifies = true;
+        }
+        ui.end_row();
+
+        ui.label("Précision GPS");
+        let gps_avant = filtres.criteres.precision_gps_max;
+        let nom_gps = match filtres.criteres.precision_gps_max {
+            None => "Toute précision GPS",
+            Some(v) if (v - 2.0).abs() < 1e-6 => "GPS ≤ 2 m (relevé)",
+            Some(v) if (v - 4.0).abs() < 1e-6 => "GPS ≤ 4 m",
+            Some(_) => "Personnalisée",
+        };
+        ComboBox::from_id_salt("filtre_gps")
+            .selected_text(nom_gps)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut filtres.criteres.precision_gps_max,
+                    None,
+                    "Toute précision GPS",
+                );
+                ui.selectable_value(
+                    &mut filtres.criteres.precision_gps_max,
+                    Some(2.0),
+                    "GPS ≤ 2 m (relevé)",
+                );
+                ui.selectable_value(
+                    &mut filtres.criteres.precision_gps_max,
+                    Some(4.0),
+                    "GPS ≤ 4 m",
+                );
+            });
+        if filtres.criteres.precision_gps_max != gps_avant {
+            reponse.filtres_modifies = true;
+        }
+        ui.end_row();
+
+        ui.label("Type");
+        let type_avant = filtres.criteres.type_photo;
+        let nom_type = filtres
+            .criteres
+            .type_photo
+            .map_or("Tous types", TypePhoto::libelle);
+        ComboBox::from_id_salt("filtre_type")
+            .selected_text(nom_type)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut filtres.criteres.type_photo, None, "Tous types");
+                ui.selectable_value(
+                    &mut filtres.criteres.type_photo,
+                    Some(TypePhoto::Panoramique),
+                    TypePhoto::Panoramique.libelle(),
+                );
+                ui.selectable_value(
+                    &mut filtres.criteres.type_photo,
+                    Some(TypePhoto::Classique),
+                    TypePhoto::Classique.libelle(),
+                );
+            });
+        if filtres.criteres.type_photo != type_avant {
+            reponse.filtres_modifies = true;
+        }
+        ui.end_row();
+
+        ui.label("Depuis le");
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                let edit = TextEdit::singleline(date_saisie)
+                    .desired_width(110.0)
+                    .hint_text("JJ/MM/AAAA")
+                    .show(ui)
+                    .response;
+                if edit.changed() {
+                    if date_saisie.trim().is_empty() {
+                        if filtres.criteres.depuis.is_some() {
+                            filtres.criteres.depuis = None;
+                            reponse.filtres_modifies = true;
+                        }
+                    } else if let Some(iso) = valider_date(date_saisie)
+                        && filtres.criteres.depuis.as_deref() != Some(iso.as_str())
+                    {
+                        filtres.criteres.depuis = Some(iso);
+                        reponse.filtres_modifies = true;
+                    }
+                }
+                let peut_effacer = !date_saisie.is_empty() || filtres.criteres.depuis.is_some();
+                if ui
+                    .add_enabled(peut_effacer, Button::new("Effacer"))
+                    .clicked()
+                {
+                    date_saisie.clear();
+                    if filtres.criteres.depuis.is_some() {
+                        filtres.criteres.depuis = None;
+                        reponse.filtres_modifies = true;
+                    }
+                }
+            });
+            if !date_saisie.trim().is_empty() && valider_date(date_saisie).is_none() {
+                ui.label(
+                    RichText::new("Format : JJ/MM/AAAA")
+                        .small()
+                        .color(theme::COULEUR_DANGER),
+                );
+            }
+        });
+        ui.end_row();
+    });
+
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label("Séquence");
+        let identifiant = identifiant_photo(sequence_saisie);
+        let champ = TextEdit::singleline(sequence_saisie)
+            .desired_width(210.0)
+            .hint_text("UUID de la séquence ou de la photo")
+            .show(ui)
+            .response;
+        let mut colle = None;
+        champ.context_menu(|ui| {
+            if ui.button("Coller").clicked() {
+                colle = texte_du_presse_papiers();
+                ui.close();
+            }
+        });
+        if let Some(texte) = colle {
+            *sequence_saisie = texte;
+        }
+        let entree = champ.lost_focus()
+            && ui.input(|i| i.key_pressed(eframe::egui::Key::Enter));
+        let peut_appliquer = identifiant.is_some() && !filtres.resolution_en_cours();
+        if (entree && peut_appliquer)
+            || ui
+                .add_enabled(peut_appliquer, Button::new("Afficher"))
+                .on_hover_text("Afficher cette séquence seule sur la carte")
+                .on_disabled_hover_text(
+                    "Collez l'identifiant (UUID) d'une séquence ou d'une photo, ou un lien Panoramax",
+                )
+                .clicked()
+        {
+            reponse.appliquer_sequence = identifiant;
+        }
+        if ui
+            .add_enabled(filtres.criteres.sequence.is_some(), Button::new("Retirer"))
+            .on_hover_text("Retirer le filtre par séquence : tout le filaire est de nouveau affiché")
+            .clicked()
+        {
+            sequence_saisie.clear();
+            reponse.retirer_sequence = true;
+        }
+    });
+    if let Some((message, est_erreur)) = &filtres.message_sequence {
+        if *est_erreur {
+            ui.add(Label::new(RichText::new(message).color(theme::COULEUR_DANGER)).wrap());
+        } else {
+            texte_grise(ui, message);
+        }
+    }
+
+    ui.separator();
+    texte_grise(
+        ui,
+        "S'applique au filaire et aux photos ouvertes par un clic sur la carte. Par défaut : photos RTK du conseil départemental de la Côte-d'Or, ce que demandent les calculs (autres producteurs : mesures peu fiables).",
+    );
+    reponse
+}
+
 /// État d'accès aux services web et vidage du cache disque.
 fn onglet_services(
     ui: &mut Ui,
@@ -1097,6 +1421,8 @@ mod tests {
         // Chaîne enregistrée par l'application pour cet onglet
         assert_eq!(Onglet::Dessus.en_chaine(), "dessus");
         assert_eq!(Onglet::depuis_chaine("dessus"), Onglet::Dessus);
+        assert_eq!(Onglet::Filtres.en_chaine(), "filtres");
+        assert_eq!(Onglet::depuis_chaine("filtres"), Onglet::Filtres);
         assert_eq!(Onglet::Services.en_chaine(), "services");
         assert_eq!(Onglet::depuis_chaine("services"), Onglet::Services);
     }
@@ -1115,6 +1441,7 @@ mod tests {
         assert_eq!(Onglet::Mesures.titre(3, 0), "Mesures 3");
         assert_eq!(Onglet::Photo.titre(3, 0), "Photo");
         assert_eq!(Onglet::Dessus.titre(3, 0), "Vue du dessus");
+        assert_eq!(Onglet::Filtres.titre(0, 0), "Filtres");
         assert_eq!(Onglet::Favoris.titre(0, 0), "Favoris");
         assert_eq!(Onglet::Favoris.titre(0, 2), "Favoris 2");
     }
@@ -1327,7 +1654,7 @@ mod tests {
         let mut favoris = deux_favoris();
         let mut renommage = None;
         let (_, shapes) = image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
-        let cible = centre_du_texte(&shapes, "Photo du 2026-01-01");
+        let cible = centre_du_texte(&shapes, "Photo du 01/01/2026");
 
         image_favoris(
             &contexte,
@@ -1425,7 +1752,7 @@ mod tests {
         let mut renommage = None;
         let (_, shapes) = image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
         let poignee = centre_du_texte(&shapes, "↕");
-        let second = centre_du_texte(&shapes, "Photo du 2026-01-02");
+        let second = centre_du_texte(&shapes, "Photo du 02/01/2026");
         let sous_le_second = pos2(second.x, second.y + 20.0);
 
         image_favoris(
@@ -1547,5 +1874,34 @@ mod tests {
             vec![clic(btn_cache, false)],
         );
         assert!(rep_cache.vider_cache);
+    }
+
+    #[test]
+    fn onglet_informations_ouvre_a_propos() {
+        let contexte = Context::default();
+        let mut mesures = Mesures::default();
+        let mut preparations = Preparations::default();
+        let mut image_info =
+            |evenements: Vec<Event>| -> (ReponseBoite, Vec<eframe::egui::epaint::ClippedShape>) {
+                let mut reponse = ReponseBoite::default();
+                let entree = RawInput {
+                    events: evenements,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320.0, 300.0))),
+                    ..RawInput::default()
+                };
+                let mut sortie = contexte.run_ui(entree, |ui| {
+                    CentralPanel::default().show(ui, |ui| {
+                        reponse = informations(ui, &mut mesures, &mut preparations, None, None);
+                    });
+                });
+                sortie.textures_delta.clear();
+                (reponse, sortie.shapes)
+            };
+
+        let (_, shapes) = image_info(Vec::new());
+        let btn = centre_du_texte(&shapes, "À propos");
+        image_info(vec![Event::PointerMoved(btn), clic(btn, true)]);
+        let (rep, _) = image_info(vec![clic(btn, false)]);
+        assert!(rep.ouvrir_a_propos);
     }
 }

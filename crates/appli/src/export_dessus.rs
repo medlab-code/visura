@@ -151,14 +151,14 @@ fn dialogue_enregistrer(nom_propose: &str) -> FileDialog {
     }
 }
 
-/// Date `AAAA-MM-JJ` au début de la date de la fiche ; `None` si elle n'a pas cette forme (jamais inventée).
-fn jour_de(date: Option<&str>) -> Option<&str> {
+/// Date `JJ/MM/AAAA` tirée du début ISO `AAAA-MM-JJ` de la fiche ; `None` si elle n'a pas cette forme (jamais inventée).
+fn jour_de(date: Option<&str>) -> Option<String> {
     let jour = date?.get(..10)?;
     let forme_ok = jour.bytes().enumerate().all(|(rang, octet)| match rang {
         4 | 7 => octet == b'-',
         _ => octet.is_ascii_digit(),
     });
-    forme_ok.then_some(jour)
+    forme_ok.then(|| format!("{}/{}/{}", &jour[8..10], &jour[5..7], &jour[0..4]))
 }
 
 /// Description inscrite dans le fichier : photo, jour (s'il est connu) et dimensions du cadre en mètres.
@@ -255,11 +255,11 @@ mod tests {
     fn la_description_donne_la_photo_entiere_le_jour_et_les_dimensions() {
         assert_eq!(
             description(UUID, Some("2024-05-17T10:20:30+00:00"), 16.0, 30.0),
-            format!("Vue du dessus, photo Panoramax {UUID} du 2024-05-17, 16 x 30 m")
+            format!("Vue du dessus, photo Panoramax {UUID} du 17/05/2024, 16 x 30 m")
         );
         assert_eq!(
             description(UUID, Some("2024-05-17T10:20:30Z"), 30.0, 30.0),
-            format!("Vue du dessus, photo Panoramax {UUID} du 2024-05-17, 30 x 30 m")
+            format!("Vue du dessus, photo Panoramax {UUID} du 17/05/2024, 30 x 30 m")
         );
     }
 

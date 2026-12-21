@@ -28,6 +28,7 @@ mod export_dessus;
 mod favoris;
 mod fenetre_carte;
 mod filaire;
+mod filtres;
 mod lecteur;
 mod lectures;
 mod lieu_photo;
@@ -77,9 +78,7 @@ use interface::requeteur::RequeteurGeo;
 use interface::tache::Tache;
 use interface::theme;
 use services::cache::dossier_cache;
-use services::panoramax::{
-    Photo, photo_la_plus_proche_du_compte, photos_autour_du_compte, photos_suivantes_de_la_sequence,
-};
+use services::panoramax::{Photo, distance_m};
 use services::requeteur::PointPr;
 use services::{Application, ClientWeb};
 
@@ -90,6 +89,7 @@ use disposition::{CLE_DISPOSITION, Disposition};
 use export_dessus::ExportDessus;
 use favoris::{AjoutFavori, Favoris, FichierFavoris};
 use fenetre_carte::{CLE_FORMAT, FenetreCarte, Format};
+use filtres::Filtres;
 use lecteur::{Commande, Lecteur, choisir_pas};
 use lieu_photo::LieuxPhoto;
 use mesure_carte::{Clic, Issue, Outil, OutilsCarte};
@@ -131,14 +131,11 @@ const HAUTEUR_MIN_BOITE: f32 = 120.0;
 /// Hauteur laissée à la carte (ou à la photo, vues échangées) au minimum quand on agrandit la boîte, en points (valeur de départ, à ajuster à l'essai).
 const HAUTEUR_MIN_VUE: f32 = 200.0;
 /// Demi-côté du carré où l'on cherche les photos alentour, en mètres (valeur de départ, à ajuster à l'essai).
-/// Compte Panoramax dont on n'affiche et ne propose que les photos : « Département de la Côte-d'Or » (même défaut que
-/// `DEFAULT_PRODUCER` de `web-measures`), en attendant la boîte de filtres. `None` désactive tout filtrage.
-/// Le filtre est une constante : les tuiles du filaire préparées n'ont donc pas à être indexées par compte.
-pub const COMPTE_PAR_DEFAUT: Option<&str> = Some("8f943f10-a781-4e03-a18c-de035be6f6f8");
-
 const RAYON_ALENTOURS_M: f64 = 25.0;
 /// Nombre maximal de photos alentour demandées (valeur de départ, à ajuster à l'essai).
 const LIMITE_ALENTOURS: usize = 200;
+/// Photos demandées à l'API lorsqu'un filtre est actif, pour ne pas perdre les photos retenues avant le tri.
+const LIMITE_AVANT_TRI: usize = 500;
 /// Demi-côté du carré où l'on cherche les photos de la séquence ouverte, en mètres (valeur de départ, à ajuster à
 /// l'essai).
 const RAYON_SEQUENCE_M: f64 = 80.0;
@@ -193,6 +190,8 @@ struct Visura {
     fenetre_carte: FenetreCarte,
     /// Boîte d'informations, en bas de la colonne.
     boite: Boite,
+    /// Instance Panoramax et filtres des photos, gardés d'une séance à l'autre (sauf la séquence).
+    filtres: Filtres,
     /// Photos favorites, gardées d'une séance à l'autre, nommées d'après leur lieu.
     favoris: Favoris,
     /// Ajout d'un favori en cours : la photo à ajouter et la recherche de son lieu.
@@ -286,8 +285,31 @@ impl Visura {
         }
         let mut services = VerificationServices::new();
         services.lancer(contexte, &client);
+        let mut filtres = creation
+            .storage
+            .and_then(|stockage| stockage.get_string(CLE_FILTRES))
+            .map_or_else(Filtres::par_defaut, |texte| Filtres::lire(&texte));
+        filtres.lancer_chargement_instances(contexte, &client);
+        let mut boite = Boite::new(
+            creation
+                .storage
+                .and_then(|s| s.get_string(CLE_ONGLET))
+                .map_or(Onglet::Informations, |chaine| {
+                    Onglet::depuis_chaine(&chaine)
+                }),
+            creation
+                .storage
+                .and_then(|s| s.get_string(CLE_BOITE_REPLIEE))
+                .is_some_and(|valeur| valeur == "1"),
+        );
+        boite.initialiser_filtres(&filtres);
         Self {
-            carte: Carte::new(contexte, Arc::clone(&client)),
+            carte: Carte::new(
+                contexte,
+                Arc::clone(&client),
+                filtres.api(),
+                filtres.criteres.clone(),
+            ),
             fond: Fond::default(),
             territoire: Territoire::new(Arc::clone(&client)),
             telechargeur: Telechargeur::new(Arc::clone(&client), contexte.clone()),
@@ -317,18 +339,8 @@ impl Visura {
                     .and_then(|texte| Format::lire(&texte))
                     .unwrap_or_default(),
             ),
-            boite: Boite::new(
-                creation
-                    .storage
-                    .and_then(|s| s.get_string(CLE_ONGLET))
-                    .map_or(Onglet::Informations, |chaine| {
-                        Onglet::depuis_chaine(&chaine)
-                    }),
-                creation
-                    .storage
-                    .and_then(|s| s.get_string(CLE_BOITE_REPLIEE))
-                    .is_some_and(|valeur| valeur == "1"),
-            ),
+            boite,
+            filtres,
             commandes_depliees: creation
                 .storage
                 .and_then(|stockage| stockage.get_string(CLE_COMMANDES_DEPLIEES))
@@ -392,9 +404,30 @@ impl Visura {
     }
 
     fn chercher_photo(&mut self, contexte: &Context, position: LonLat, rayon_m: f64) {
-        let client = Arc::clone(&self.client);
+        let (client, api, criteres) = (
+            Arc::clone(&self.client),
+            self.filtres.api(),
+            self.filtres.criteres.clone(),
+        );
         self.recherche = Some(Tache::lancer(contexte, move || {
-            photo_la_plus_proche_du_compte(&client, position, rayon_m, COMPTE_PAR_DEFAUT)
+            let limite = if criteres.est_actif() {
+                LIMITE_AVANT_TRI
+            } else {
+                50
+            };
+            let photos = api.photos_autour(
+                &client,
+                position,
+                rayon_m,
+                criteres.sequence.as_deref(),
+                limite,
+            )?;
+            Ok(photos
+                .into_iter()
+                .filter(|photo| criteres.accepte_photo(photo))
+                .min_by(|a, b| {
+                    distance_m(position, a.position).total_cmp(&distance_m(position, b.position))
+                }))
         }));
         self.recherche_point_pr = false;
         // La dernière demande l'emporte : le résultat de l'autre est ignoré.
@@ -409,16 +442,28 @@ impl Visura {
 
     /// Cherche la photo à ouvrir pour un point localisé par le requêteur ; la dernière demande l'emporte.
     fn chercher_photo_au_point(&mut self, contexte: &Context, point: PointPr) {
-        let client = Arc::clone(&self.client);
+        let (client, api, criteres) = (
+            Arc::clone(&self.client),
+            self.filtres.api(),
+            self.filtres.criteres.clone(),
+        );
         self.recherche = Some(Tache::lancer(contexte, move || {
-            let photos = photos_autour_du_compte(
-                &client,
-                point.position,
-                RAYON_POINT_PR_M,
-                None,
-                LIMITE_ALENTOURS,
-                COMPTE_PAR_DEFAUT,
-            )?;
+            let limite = if criteres.est_actif() {
+                LIMITE_AVANT_TRI
+            } else {
+                LIMITE_ALENTOURS
+            };
+            let photos: Vec<Photo> = api
+                .photos_autour(
+                    &client,
+                    point.position,
+                    RAYON_POINT_PR_M,
+                    criteres.sequence.as_deref(),
+                    limite,
+                )?
+                .into_iter()
+                .filter(|photo| criteres.accepte_photo(photo))
+                .collect();
             Ok(
                 choisir_photo_au_point(&photos, point.position, point.cap_pr_croissants_deg)
                     .cloned(),
@@ -461,7 +506,8 @@ impl Visura {
             }
             None => {
                 let connue = self.fiches_connues.trouver(id);
-                let chargement = voisines::charger(contexte, &self.client, id, connue);
+                let api = self.filtres.api();
+                let chargement = voisines::charger(contexte, &self.client, &api, id, connue);
                 self.ouverture = Some((id.to_owned(), chargement));
             }
         }
@@ -606,9 +652,10 @@ impl Visura {
                 .or_else(|| self.fiches_connues.trouver(id))
         });
         let ids: Vec<&str> = a_preparer.ids.iter().map(String::as_str).collect();
+        let api = self.filtres.api();
         self.voisines.preparer(&ids, |id| {
             let connue = self.fiches_connues.trouver(id);
-            voisines::charger(contexte, &self.client, id, connue)
+            voisines::charger(contexte, &self.client, &api, id, connue)
         });
         if a_preparer.fiche_manquante.is_some() {
             self.demander_paquet(contexte, &courante);
@@ -625,22 +672,34 @@ impl Visura {
         if self.paquet.is_some() || self.paquet_demande_pour.as_deref() == Some(&courante.id) {
             return;
         }
-        let (client, sens, depart) = (Arc::clone(&self.client), self.sens, courante.clone());
+        let (client, api, criteres, sens, depart) = (
+            Arc::clone(&self.client),
+            self.filtres.api(),
+            self.filtres.criteres.clone(),
+            self.sens,
+            courante.clone(),
+        );
         self.paquet_demande_pour = Some(courante.id.clone());
         self.paquet = Some(Tache::lancer(contexte, move || {
             let fiches = match (sens, &depart.date) {
                 (Sens::Avant, Some(date)) => {
-                    photos_suivantes_de_la_sequence(&client, &sequence, date, TAILLE_PAQUET)
+                    api.photos_suivantes_de_la_sequence(&client, &sequence, date, TAILLE_PAQUET)
                 }
                 (Sens::Avant, None) => Ok(Vec::new()),
-                (Sens::Arriere, _) => photos_autour_du_compte(
-                    &client,
-                    depart.position,
-                    RAYON_SEQUENCE_M,
-                    Some(&sequence),
-                    LIMITE_SEQUENCE,
-                    COMPTE_PAR_DEFAUT,
-                ),
+                (Sens::Arriere, _) => api
+                    .photos_autour(
+                        &client,
+                        depart.position,
+                        RAYON_SEQUENCE_M,
+                        Some(&sequence),
+                        LIMITE_SEQUENCE,
+                    )
+                    .map(|photos| {
+                        photos
+                            .into_iter()
+                            .filter(|photo| criteres.accepte_photo(photo))
+                            .collect()
+                    }),
             };
             // Un échec est ignoré : les fiches manquantes se demandent une à une, comme sans paquet.
             fiches.unwrap_or_default()
@@ -680,30 +739,50 @@ impl Visura {
             return;
         }
         self.alentours_cherches = generation;
-        let client = Arc::clone(&self.client);
+        let (client, api, criteres) = (
+            Arc::clone(&self.client),
+            self.filtres.api(),
+            self.filtres.criteres.clone(),
+        );
         // Une nouvelle recherche remplace la précédente, dont le résultat est alors ignoré.
         self.recherche_alentours = Some(Tache::lancer(contexte, move || {
             // Chaque recherche peut échouer sans gêner l'autre : une erreur donne une liste vide.
             let de_la_sequence = fiche.sequence.as_deref().and_then(|sequence| {
-                photos_autour_du_compte(
+                api.photos_autour(
                     &client,
                     fiche.position,
                     RAYON_SEQUENCE_M,
                     Some(sequence),
                     LIMITE_SEQUENCE,
-                    COMPTE_PAR_DEFAUT,
                 )
                 .ok()
+                .map(|photos| {
+                    photos
+                        .into_iter()
+                        .filter(|photo| criteres.accepte_photo(photo))
+                        .collect::<Vec<_>>()
+                })
             });
-            let toutes = photos_autour_du_compte(
-                &client,
-                fiche.position,
-                RAYON_ALENTOURS_M,
-                None,
-                LIMITE_ALENTOURS,
-                COMPTE_PAR_DEFAUT,
-            )
-            .ok();
+            let limite_toutes = if criteres.est_actif() {
+                LIMITE_AVANT_TRI
+            } else {
+                LIMITE_ALENTOURS
+            };
+            let toutes = api
+                .photos_autour(
+                    &client,
+                    fiche.position,
+                    RAYON_ALENTOURS_M,
+                    criteres.sequence.as_deref(),
+                    limite_toutes,
+                )
+                .ok()
+                .map(|photos| {
+                    photos
+                        .into_iter()
+                        .filter(|photo| criteres.accepte_photo(photo))
+                        .collect::<Vec<_>>()
+                });
             let de_la_sequence = de_la_sequence.unwrap_or_default();
             let alentours =
                 Alentours::trier(&fiche, de_la_sequence.clone(), toutes.unwrap_or_default());
@@ -750,9 +829,14 @@ impl Visura {
                     self.message = Some("Aucune photo à moins de 30 m de ce point.".to_owned());
                 }
                 Ok(None) => {
-                    self.message = Some(
-                        "Aucune photo à cet endroit : cliquez sur une ligne orange.".to_owned(),
-                    );
+                    self.message = Some(if self.filtres.criteres.est_actif() {
+                        format!(
+                            "Aucune photo à cet endroit avec le filtre ({}).",
+                            self.filtres.criteres.resume()
+                        )
+                    } else {
+                        "Aucune photo à cet endroit : cliquez sur une ligne orange.".to_owned()
+                    });
                 }
                 Err(erreur) => self.message = Some(erreur),
             }
@@ -912,6 +996,7 @@ impl Visura {
             self.message = Some(MESSAGE_HORS_TERRITOIRE.to_owned());
             return;
         }
+        self.filtres.noter_producteur_photo(&fiche);
         self.generation += 1;
         let regard = self.photo.as_ref().map(PhotoOuverte::regard);
         let regard = regard.map(|regard| match orientation {
@@ -1305,7 +1390,33 @@ impl Visura {
             &mut self.favoris,
             etat_favoris,
             (&self.services, self.vidage_cache.is_some()),
+            &mut self.filtres,
         )
+    }
+
+    /// Reconfigure le filaire et ferme la photo ouverte si elle ne passe plus le filtre.
+    fn appliquer_filtres(&mut self, instance_changee: bool) {
+        self.carte
+            .reconfigurer_filaire(self.filtres.api(), self.filtres.criteres.clone());
+        if instance_changee {
+            self.fiches_connues = FichesConnues::default();
+            self.voisines = Voisines::default();
+            self.paquet = None;
+            self.paquet_demande_pour = None;
+            self.recherche_alentours = None;
+        }
+        if let Some(photo) = &self.photo
+            && !self.filtres.criteres.accepte_photo(&photo.fiche)
+        {
+            self.photo = None;
+            self.lecteur = None;
+            self.recherche_alentours = None;
+            self.alentours_affichee = None;
+            self.message = Some(format!(
+                "Photo fermée : hors du filtre ({}).",
+                self.filtres.criteres.resume()
+            ));
+        }
     }
 
     fn interrupteurs(&self) -> Interrupteurs {
@@ -1402,6 +1513,9 @@ const CLE_DERNIERE_PHOTO: &str = "derniere_photo";
 /// Clé des favoris (JSON `[{ id, name, titre, cap, commune, voie }]`) dans le stockage de l'application.
 const CLE_FAVORIS: &str = "favoris";
 
+/// Clé de l'instance Panoramax et des filtres des photos (JSON) dans le stockage de l'application.
+const CLE_FILTRES: &str = "filtres";
+
 /// Valeur de la colonne `prechargee` du chronomètre quand la photo n'était pas dans les voisines préparées.
 const PRECHARGEE_A_DEMANDER: u8 = 2;
 
@@ -1427,6 +1541,7 @@ impl eframe::App for Visura {
         stockage.set_string(CLE_REGLAGES_DESSUS, self.vue_dessus.reglages.texte());
         stockage.set_string(CLE_PROFIL, self.profil.preferences.texte());
         stockage.set_string(CLE_FAVORIS, self.favoris.en_chaine());
+        stockage.set_string(CLE_FILTRES, self.filtres.en_chaine());
         if let Some(photo) = &self.photo {
             stockage.set_string(CLE_DERNIERE_PHOTO, photo.fiche.id.clone());
         }
@@ -1456,6 +1571,13 @@ impl eframe::App for Visura {
         self.services.relever();
         self.relever_vidage_cache(&contexte);
         self.export_dessus.relever();
+        if let Some(sequence) = self.filtres.avancer() {
+            self.boite.synchroniser_sequence(&sequence.id);
+            self.appliquer_filtres(false);
+            if let Some(emprise) = sequence.emprise {
+                self.carte.cadrer_emprise(emprise);
+            }
+        }
         // Le profil et la vue du dessus savent si la photo est posée sur un pont : le sol plat s'y impose et le
         // LiDAR du fond franchi est écarté, et tout retombe dès qu'une lecture tranche pour une photo hors pont.
         if let Some(photo) = self.photo.as_ref() {
@@ -1517,7 +1639,10 @@ impl eframe::App for Visura {
                         let cadre = Frame::central_panel(ui.style());
                         action_photo = cadre.show(ui, |ui| self.panneau_photo(ui, 0.0)).inner;
                     } else {
-                        carte = Some(self.afficher_la_carte(ui));
+                        // Isoler la carte dans son propre Ui : `boite_d_informations` a élargi le `min_rect` de `ui`
+                        // en bas ; sans ce cadre, `walkers::Map::ui_contains_pointer()` resterait vrai sur la boîte
+                        // d'informations et la molette zoomerait la carte en fin de défilement.
+                        carte = Some(Frame::NONE.show(ui, |ui| self.afficher_la_carte(ui)).inner);
                     }
                 });
         }
@@ -1560,6 +1685,20 @@ impl eframe::App for Visura {
         }
         if reponse_boite.vider_cache {
             self.lancer_vidage_cache(&contexte);
+        }
+        if reponse_boite.ouvrir_a_propos {
+            self.a_propos = true;
+        }
+        if reponse_boite.filtres_modifies || reponse_boite.instance_modifiee {
+            self.appliquer_filtres(reponse_boite.instance_modifiee);
+        }
+        if let Some(id) = reponse_boite.appliquer_sequence {
+            self.filtres
+                .lancer_resolution_sequence(&contexte, &self.client, id);
+        }
+        if reponse_boite.retirer_sequence {
+            self.filtres.retirer_sequence();
+            self.appliquer_filtres(false);
         }
         if self.export_dessus.prendre_la_demande() {
             self.lancer_l_export_du_dessus(&contexte, cadre);
@@ -1698,5 +1837,46 @@ mod tests {
         assert_eq!(reste_avant_recherche(debut, debut), Some(DELAI_ALENTOURS));
         assert!(reste_avant_recherche(debut, debut + DELAI_ALENTOURS / 2).is_some());
         assert_eq!(reste_avant_recherche(debut, debut + DELAI_ALENTOURS), None);
+    }
+
+    #[test]
+    fn la_boite_d_informations_n_entre_pas_dans_le_survol_de_la_carte() {
+        use eframe::egui::{Event, Pos2, RawInput, Rect, pos2};
+
+        let tester = |pointeur: Pos2| {
+            let contexte = Context::default();
+            let entree = RawInput {
+                screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 800.0))),
+                events: vec![Event::PointerMoved(pointeur)],
+                ..Default::default()
+            };
+            let mut parent_contient = false;
+            let mut cadre_carte_contient = false;
+            let mut sortie = contexte.run_ui(entree, |ui| {
+                Panel::right("colonne").default_size(300.0).show(ui, |ui| {
+                    Panel::bottom("boite_infos")
+                        .default_size(250.0)
+                        .show(ui, |ui| {
+                            ui.allocate_space(ui.available_size());
+                        });
+                    parent_contient = ui.ui_contains_pointer();
+                    Frame::NONE.show(ui, |ui| {
+                        ui.allocate_space(ui.available_size());
+                        cadre_carte_contient = ui.ui_contains_pointer();
+                    });
+                });
+            });
+            sortie.textures_delta.clear();
+            (parent_contient, cadre_carte_contient)
+        };
+
+        // Pointeur dans la boîte d'informations (en bas à droite) : le parent le voit, pas la carte.
+        let (parent_boite, carte_boite) = tester(pos2(850.0, 700.0));
+        assert!(parent_boite);
+        assert!(!carte_boite);
+
+        // Pointeur dans la zone de la carte (en haut à droite) : la carte le voit.
+        let (_, carte_dessus) = tester(pos2(850.0, 200.0));
+        assert!(carte_dessus);
     }
 }

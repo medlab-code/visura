@@ -28,7 +28,7 @@ const LIMITE_COMMUNE_VOIE: usize = 100;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Favori {
     pub id: String,
-    /// Nom automatique (« Lieu-dit – Commune – D16 – PR 27 +0185 ») ou de repli (« Photo du 2026-12-19 »).
+    /// Nom automatique (« Lieu-dit – Commune – D16 – PR 27 +0185 ») ou de repli (« Photo du 19/12/2026 »).
     #[serde(rename = "name")]
     pub nom: String,
     /// Commune et voie, gardées à l'ajout pour la présentation de la liste.
@@ -239,7 +239,7 @@ impl Favoris {
 }
 
 /// Nom automatique d'un favori : « Lieu-dit – Commune – D16 – PR 27 +0185 » (l'ordre de l'ajout de favoris.js ;
-/// une voie sans numéro de route prend son nom). Sans lieu : « Photo du 2026-12-19 », « Photo » sans date lisible.
+/// une voie sans numéro de route prend son nom). Sans lieu : « Photo du 19/12/2026 », « Photo » sans date lisible.
 pub fn nom_de_lieu(lieu: Option<&Lieu>, date: Option<&str>) -> String {
     let Some(lieu) = lieu else {
         return nom_de_repli(date);
@@ -260,15 +260,17 @@ pub fn nom_de_lieu(lieu: Option<&Lieu>, date: Option<&str>) -> String {
 
 /// Nom de repli d'un favori sans lieu.
 fn nom_de_repli(date: Option<&str>) -> String {
-    match date.and_then(|date| date.get(..10)) {
-        Some(jour)
-            if jour
-                .bytes()
-                .all(|octet| octet.is_ascii_digit() || octet == b'-') =>
-        {
-            format!("Photo du {jour}")
-        }
-        _ => "Photo".to_owned(),
+    let Some(jour) = date.and_then(|date| date.get(..10)) else {
+        return "Photo".to_owned();
+    };
+    let forme_ok = jour.bytes().enumerate().all(|(rang, octet)| match rang {
+        4 | 7 => octet == b'-',
+        _ => octet.is_ascii_digit(),
+    });
+    if forme_ok {
+        format!("Photo du {}/{}/{}", &jour[8..10], &jour[5..7], &jour[0..4])
+    } else {
+        "Photo".to_owned()
     }
 }
 
@@ -523,7 +525,7 @@ mod tests {
         // Sans lieu : repli sur la date, sans elle « Photo »
         assert_eq!(
             nom_de_lieu(None, Some("2026-12-19T16:52:10+01:00")),
-            "Photo du 2026-12-19"
+            "Photo du 19/12/2026"
         );
         assert_eq!(nom_de_lieu(None, Some("bientôt")), "Photo");
         assert_eq!(nom_de_lieu(None, None), "Photo");
