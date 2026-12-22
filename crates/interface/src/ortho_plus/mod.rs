@@ -3,21 +3,22 @@
 
 //! Couches vectorielles du fond « Orthophoto + », posées sur l'orthophoto, au style de `web-measures` : voies sans numéro
 //! (BD TOPO), routes numérotées (Plan IGN), limites des communes en tirets, numéros de route en cartouche, noms détourés de
-//! noir et points de repère (PR).
+//! noir, noms des voies sans numéro le long de leur courbe (BD TOPO) et points de repère (PR).
 //!
 //! Les voies et les communes sont rendues en formes, que l'appelant peut garder tant que la vue et [`CouchesOrthoPlus::version`]
 //! ne changent pas. Les textes se dessinent à chaque image (la texture des polices peut changer à tout moment).
 
 mod chargement;
 mod emprise;
+mod noms_voies;
 
 use std::sync::Arc;
 
 use eframe::egui::{
-    Align2, Color32, Context, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind,
-    Vec2,
+    Align2, Color32, Context, FontFamily, FontId, Galley, Painter, Pos2, Rect, Shape, Stroke,
+    StrokeKind, Vec2,
 };
-use eframe::emath::GuiRounding;
+use eframe::emath::{GuiRounding, Rot2};
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use services::ClientWeb;
 use services::admin::{InfoCommune, normaliser_nom_commune};
@@ -29,6 +30,7 @@ use crate::theme::{COULEUR_ACCENT, famille_cartouche, famille_grasse, famille_it
 use crate::tuiles::emprise_tuile;
 use chargement::{Chargeur, Demande, Localite, RangLocalite, emprise_maille, maille};
 pub use emprise::EmpriseLibre;
+use noms_voies::{ECART_MEME_NOM, LigneEcran, Rue, TexteSurLigne, places_possibles};
 
 /// Zooms de la carte où chaque couche apparaît.
 const ZOOM_NOMS: f64 = 6.0;
@@ -37,6 +39,7 @@ const ZOOM_ROUTES_SECONDAIRES: f64 = 10.0;
 const ZOOM_COMMUNES: f64 = 11.0;
 const ZOOM_REPERES: f64 = 13.0;
 const ZOOM_VOIES: f64 = 15.0;
+const ZOOM_NOMS_VOIES: f64 = 17.0;
 /// Zooms de données les plus forts ; au-delà, la même tuile est agrandie.
 const DONNEES_ROUTES_MAX: u8 = 13;
 const DONNEES_VOIES: u8 = 15;
@@ -47,7 +50,7 @@ const TAILLE_GRANDE_VILLE: f32 = 15.5;
 const TAILLE_CHEF_LIEU: f32 = 15.0;
 const TAILLE_LOCALITE: f32 = 14.0;
 const TAILLE_LIEU_DIT: f32 = 13.0;
-const TAILLE_RUE: f32 = 12.35;
+const TAILLE_RUE: f32 = 12.0;
 const TAILLE_REPERE: f32 = 10.0;
 /// Texte d'un cartouche : à cette taille, les majuscules d'Inter (0,7275 fois la taille) font 10 pixels juste sur un écran
 /// à l'échelle 1 ; leurs bords haut et bas sont nets.
@@ -329,6 +332,7 @@ impl CouchesOrthoPlus {
             vue,
             occupes: Vec::new(),
             routes_nommees: Vec::new(),
+            voies_nommees: Vec::new(),
         };
         let pretes_hierarchie = demandes
             .hierarchie
@@ -414,13 +418,10 @@ impl CouchesOrthoPlus {
         for (_, centre, texte, police) in lieux_dits {
             place.nom(centre, texte, police);
         }
-        if vue.zoom >= ZOOM_VOIES {
-            let police_rue = FontId::proportional(TAILLE_RUE);
-            for donnees in &pretes_noms {
+        if vue.zoom >= ZOOM_NOMS_VOIES {
+            for donnees in self.chargeur.pretes(&demandes.voies) {
                 for rue in &donnees.rues {
-                    if let Some(centre) = place.centre(rue.position) {
-                        place.nom(centre, &rue.texte, police_rue.clone());
-                    }
+                    place.nom_de_voie(rue);
                 }
             }
         }
@@ -545,6 +546,8 @@ struct Place<'a> {
     occupes: Vec<Rect>,
     /// Numéros déjà posés (normalisés) et leur place à l'écran.
     routes_nommees: Vec<(String, Pos2)>,
+    /// Noms de voies déjà posés et leur place à l'écran.
+    voies_nommees: Vec<(String, Pos2)>,
 }
 
 impl Place<'_> {
@@ -635,6 +638,81 @@ impl Place<'_> {
             .text(centre, Align2::CENTER_CENTER, texte, police, Color32::WHITE);
     }
 
+    /// Nom d'une voie, lettre par lettre le long de sa ligne, une fois par section assez longue.
+    fn nom_de_voie(&mut self, rue: &Rue) {
+        let Some(points) = self.vue.ligne(&rue.ligne) else {
+            return;
+        };
+        let police = FontId::proportional(TAILLE_RUE);
+        let mise_en_page = self
+            .peintre
+            .layout_no_wrap(rue.nom.clone(), police, Color32::WHITE);
+        let avances: Vec<f32> = mise_en_page
+            .rows
+            .iter()
+            .flat_map(|rangee| &rangee.glyphs)
+            .map(|glyphe| glyphe.advance_width)
+            .collect();
+        let ligne = LigneEcran::new(points);
+        for mut places in places_possibles(&ligne, &avances) {
+            // La zone visible ne choisit pas la place, sinon le nom glisserait avec la carte : elle la montre ou non.
+            let libre = places.find(|texte| self.est_libre(&rue.nom, texte));
+            let Some(texte) = libre.filter(|texte| self.vue.zone.contains(texte.centre)) else {
+                continue;
+            };
+            self.occupes.extend(
+                texte
+                    .lettres
+                    .iter()
+                    .map(|&(centre, _)| cadre_de_lettre(centre)),
+            );
+            self.voies_nommees.push((rue.nom.clone(), texte.centre));
+            self.ecrire_sur_ligne(&mise_en_page, &texte);
+        }
+    }
+
+    /// Vrai si aucune lettre ne touche un autre texte, et si le même nom n'est pas trop près.
+    fn est_libre(&self, nom: &str, texte: &TexteSurLigne) -> bool {
+        let repete = self
+            .voies_nommees
+            .iter()
+            .any(|(nomme, place)| nomme == nom && place.distance(texte.centre) <= ECART_MEME_NOM);
+        if repete {
+            return false;
+        }
+        // Les textes voisins d'abord : comparer chaque lettre à tous ceux de la carte prend l'essentiel du temps.
+        let boite = texte
+            .lettres
+            .iter()
+            .fold(Rect::NOTHING, |boite, &(centre, _)| {
+                boite.union(cadre_de_lettre(centre))
+            });
+        let voisins: Vec<Rect> = self
+            .occupes
+            .iter()
+            .filter(|occupe| occupe.intersects(boite))
+            .copied()
+            .collect();
+        texte.lettres.iter().all(|&(centre, _)| {
+            let cadre = cadre_de_lettre(centre);
+            !self.vue.emprise.touche(cadre)
+                && !voisins.iter().any(|voisin| voisin.intersects(cadre))
+        })
+    }
+
+    /// Nom blanc détouré de noir, comme [`Self::nom`].
+    fn ecrire_sur_ligne(&self, mise_en_page: &Galley, texte: &TexteSurLigne) {
+        let courbe = Arc::new(courber(mise_en_page, texte));
+        for (dx, dy) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+            self.peintre.galley_with_override_text_color(
+                texte.centre + Vec2::new(dx, dy),
+                Arc::clone(&courbe),
+                Color32::BLACK,
+            );
+        }
+        self.peintre.galley(texte.centre, courbe, Color32::WHITE);
+    }
+
     /// Place à l'écran d'un point de repère, hors de l'emprise à laisser libre.
     fn centre_de_repere(&self, position: LonLat) -> Option<Pos2> {
         self.centre(position)
@@ -667,6 +745,40 @@ impl Place<'_> {
             FontId::proportional(TAILLE_REPERE),
         );
     }
+}
+
+/// Texte d'une seule rangée dont chaque lettre est tournée à sa place, autour de `texte.centre` pris pour origine.
+///
+/// Un seul texte plutôt qu'un par lettre : egui cale chaque texte sur un pixel entier, et les lettres trembleraient les
+/// unes par rapport aux autres quand la carte bouge.
+fn courber(mise_en_page: &Galley, texte: &TexteSurLigne) -> Galley {
+    let mut courbe = mise_en_page.clone();
+    for rangee in &mut courbe.rows {
+        rangee.pos = Pos2::ZERO;
+        let rangee = Arc::make_mut(&mut rangee.row);
+        let milieu = rangee.size.y / 2.0;
+        let mut sommets = rangee.visuals.mesh.vertices.iter_mut();
+        for (glyphe, &(centre, angle)) in rangee.glyphs.iter().zip(&texte.lettres) {
+            // Une espace n'a pas de dessin ; toute autre lettre est un rectangle de quatre sommets.
+            if glyphe.uv_rect.is_nothing() {
+                continue;
+            }
+            let pivot = Pos2::new(glyphe.pos.x + glyphe.advance_width / 2.0, milieu);
+            let rotation = Rot2::from_angle(angle);
+            for sommet in sommets.by_ref().take(4) {
+                sommet.pos = (centre - texte.centre).to_pos2() + rotation * (sommet.pos - pivot);
+            }
+        }
+        rangee.visuals.mesh_bounds = rangee.visuals.mesh.calc_bounds();
+        courbe.rect = rangee.visuals.mesh_bounds;
+        courbe.mesh_bounds = courbe.rect;
+    }
+    courbe
+}
+
+/// Petit carré qu'occupe une lettre d'un nom de voie : un grand cadre autour d'un nom en biais bloquerait trop.
+fn cadre_de_lettre(centre: Pos2) -> Rect {
+    Rect::from_center_size(centre, Vec2::splat(TAILLE_RUE))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1031,6 +1143,7 @@ mod tests {
                 vue,
                 occupes: Vec::new(),
                 routes_nommees: Vec::new(),
+                voies_nommees: Vec::new(),
             };
             let a_l_ecran = |x: f32| {
                 let p = vue.projector.unproject(Vec2::new(x, 500.0));
@@ -1049,18 +1162,100 @@ mod tests {
         });
     }
 
+    fn couches_d_essai() -> CouchesOrthoPlus {
+        let application = services::Application {
+            dossier_cache: "essai",
+            agent: "essai",
+        };
+        let client = Arc::new(ClientWeb::new(application, None));
+        CouchesOrthoPlus::new(client, Context::default(), Arc::new(filtre()), "21")
+    }
+
+    /// Voie d'ouest en est ou du sud au nord, passant au centre de la vue.
+    fn rue(nom: &str, d_ouest_en_est: bool) -> Rue {
+        let (dlon, dlat) = if d_ouest_en_est {
+            (0.001, 0.0)
+        } else {
+            (0.0, 0.001)
+        };
+        let bout = |signe: f64| LonLat {
+            lon: 5.5 + signe * dlon,
+            lat: 47.5 + signe * dlat,
+        };
+        Rue {
+            nom: nom.to_owned(),
+            ligne: vec![bout(-1.0), bout(1.0)],
+        }
+    }
+
+    #[test]
+    fn les_noms_de_voies_apparaissent_au_zoom_17() {
+        let couches = couches_d_essai();
+        for (zoom, attendu) in [(16.9, false), (17.0, true)] {
+            let formes = dans_une_vue(zoom, |peintre, vue| {
+                let donnees = Donnees {
+                    rues: vec![rue("Rue Haute", true)],
+                    ..Donnees::default()
+                };
+                couches
+                    .chargeur
+                    .poser(couches.demandes(vue).voies[0], donnees);
+                couches.dessiner_textes(peintre, vue);
+            });
+            let ecrit = formes.iter().any(|f| matches!(f, Shape::Text(_)));
+            assert_eq!(ecrit, attendu, "zoom {zoom}");
+        }
+    }
+
+    #[test]
+    fn un_nom_courbe_tourne_ses_lettres_en_un_seul_texte() {
+        dans_une_vue(17.0, |peintre, _| {
+            let police = FontId::proportional(TAILLE_RUE);
+            let droit = peintre.layout_no_wrap("l l".to_owned(), police, Color32::WHITE);
+            let centre = Pos2::new(500.0, 500.0);
+            let texte = TexteSurLigne {
+                centre,
+                lettres: [-10.0, 0.0, 10.0]
+                    .map(|dy| (centre + Vec2::new(0.0, dy), std::f32::consts::FRAC_PI_2))
+                    .to_vec(),
+            };
+            let courbe = courber(&droit, &texte);
+            let sommets = &courbe.rows[0].visuals.mesh.vertices;
+            assert_eq!(sommets.len(), 8, "deux lettres, et rien pour l'espace");
+            let boite =
+                |rang: usize| Rect::from_points(&[sommets[rang].pos, sommets[rang + 3].pos]);
+            for (rang, hauteur) in [(0, -10.0), (4, 10.0)] {
+                let boite = boite(rang);
+                assert!(boite.width() > boite.height(), "« l » couché");
+                assert!((boite.center().y - hauteur).abs() < 1.5);
+            }
+        });
+    }
+
+    #[test]
+    fn de_deux_noms_qui_se_croisent_un_seul_est_pose() {
+        dans_une_vue(17.0, |peintre, vue| {
+            let mut place = Place {
+                peintre,
+                vue,
+                occupes: Vec::new(),
+                routes_nommees: Vec::new(),
+                voies_nommees: Vec::new(),
+            };
+            // Voies courtes : aucune autre place n'évite le croisement.
+            place.nom_de_voie(&rue("Rue des Hautes Vignes", true));
+            place.nom_de_voie(&rue("Rue des Basses Vignes", false));
+            assert_eq!(place.voies_nommees.len(), 1);
+        });
+    }
+
     #[test]
     fn un_point_de_repere_ne_cache_pas_un_numero_de_route() {
         let position = LonLat {
             lon: 5.5,
             lat: 47.5,
         };
-        let application = services::Application {
-            dossier_cache: "essai",
-            agent: "essai",
-        };
-        let client = Arc::new(ClientWeb::new(application, None));
-        let couches = CouchesOrthoPlus::new(client, Context::default(), Arc::new(filtre()), "21");
+        let couches = couches_d_essai();
         let formes = dans_une_vue(13.5, |peintre, vue| {
             let demandes = couches.demandes(vue);
             let numeros = Donnees {

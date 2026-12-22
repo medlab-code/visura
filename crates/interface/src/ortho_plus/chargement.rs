@@ -17,6 +17,7 @@ use services::admin::{
 use services::mvt::{CoucheMvt, EntiteMvt, GeometrieMvt, tuile_geoplateforme};
 use walkers::TileId;
 
+use super::noms_voies::{Rue, nom_de_voie, souder};
 use crate::masque::FiltreTerritoire;
 
 const FILS: usize = 4;
@@ -32,7 +33,7 @@ const COTE_MAILLE: f64 = 0.1;
 pub enum Demande {
     /// Tuile du Plan IGN : routes numérotées et noms.
     PlanIgn(TileId),
-    /// Tuile de la BD TOPO : voies et leurs numéros.
+    /// Tuile de la BD TOPO : voies, leurs noms et leurs numéros.
     BdTopo(TileId),
     /// Limites de toutes les communes du département.
     Communes,
@@ -87,12 +88,6 @@ pub struct NumeroRoute {
     pub importance: Option<u8>,
 }
 
-/// Texte posé en un point : nom de rue.
-pub struct Etiquette {
-    pub position: LonLat,
-    pub texte: String,
-}
-
 /// Limite d'une commune (un de ses anneaux).
 pub struct Commune {
     pub emprise: EmpriseWgs84,
@@ -107,7 +102,8 @@ pub struct Donnees {
     pub routes: Vec<Route>,
     pub numeros: Vec<NumeroRoute>,
     pub localites: Vec<Localite>,
-    pub rues: Vec<Etiquette>,
+    /// Voies sans numéro qui ont un nom.
+    pub rues: Vec<Rue>,
     pub communes: Vec<Commune>,
     pub infos_communes: HashMap<String, InfoCommune>,
     pub reperes: Vec<PointRepere>,
@@ -138,14 +134,6 @@ fn lignes_du_territoire(entite: &EntiteMvt, filtre: &FiltreTerritoire) -> Vec<Ve
 fn milieu(lignes: &[Vec<LonLat>]) -> Option<LonLat> {
     let ligne = lignes.first()?;
     ligne.get(ligne.len() / 2).copied()
-}
-
-fn etiquette(texte: &str, position: Option<LonLat>) -> Option<Etiquette> {
-    let position = position.filter(|_| !texte.is_empty())?;
-    Some(Etiquette {
-        position,
-        texte: texte.to_owned(),
-    })
 }
 
 /// Classement d'une localité à partir des attributs `symbo` et `txt_typo` du Plan IGN.
@@ -215,9 +203,6 @@ impl Donnees {
                             lignes,
                         });
                     }
-                    "toponyme_routier_odonyme_lin" => {
-                        donnees.rues.extend(etiquette(texte, milieu(&lignes)));
-                    }
                     "toponyme_localite_ponc" => {
                         let GeometrieMvt::Points(points) = &entite.geometrie else {
                             continue;
@@ -244,6 +229,7 @@ impl Donnees {
 
     fn de_la_bd_topo(couches: &[CoucheMvt], filtre: &FiltreTerritoire) -> Self {
         let mut donnees = Self::default();
+        let mut troncons_nommes = Vec::new();
         for entite in couches.iter().flat_map(|couche| &couche.entites) {
             let lignes = lignes_du_territoire(entite, filtre);
             let nature = attribut(entite, "nature");
@@ -263,9 +249,19 @@ impl Donnees {
             }
             let a_dessiner = !matches!(nature, "Sentier" | "Escalier" | "Bac ou liaison maritime");
             if numero.is_empty() && a_dessiner {
+                let nom = nom_de_voie(
+                    attribut(entite, "nom_voie_ban_gauche"),
+                    attribut(entite, "nom_voie_ban_droite"),
+                    attribut(entite, "nom_collaboratif_gauche"),
+                    attribut(entite, "nom_collaboratif_droite"),
+                );
+                if !nom.is_empty() {
+                    troncons_nommes.extend(lignes.iter().map(|l| (nom.clone(), l.clone())));
+                }
                 donnees.voies.extend(lignes);
             }
         }
+        donnees.rues = souder(troncons_nommes);
         donnees
     }
 
@@ -311,11 +307,7 @@ fn charger(
     };
     match demande {
         Demande::PlanIgn(t) => {
-            let couches = [
-                "toponyme_routier_numero_lin",
-                "toponyme_localite_ponc",
-                "toponyme_routier_odonyme_lin",
-            ];
+            let couches = ["toponyme_routier_numero_lin", "toponyme_localite_ponc"];
             Ok(Donnees::du_plan_ign(
                 &tuile("PLAN.IGN", t, &couches)?,
                 filtre,
@@ -546,10 +538,6 @@ mod tests {
         GeometrieMvt::Lignes(vec![vec![p(5.1, 47.5), p(5.2, 47.5), p(5.3, 47.5)]])
     }
 
-    fn textes(etiquettes: &[Etiquette]) -> Vec<&str> {
-        etiquettes.iter().map(|e| e.texte.as_str()).collect()
-    }
-
     fn numeros(numeros: &[NumeroRoute]) -> Vec<&str> {
         numeros.iter().map(|n| n.texte.as_str()).collect()
     }
@@ -610,6 +598,25 @@ mod tests {
     }
 
     #[test]
+    fn seules_les_voies_sans_numero_donnent_un_nom() {
+        let nommee = |attributs: &[(&str, &str)]| entite(ligne(), attributs);
+        let couches = [CoucheMvt {
+            nom: "troncon_de_route".to_owned(),
+            entites: vec![
+                nommee(&[("nom_collaboratif_droite", "R DES LILAS")]),
+                nommee(&[("nom_voie_ban_gauche", "Rue Haute"), ("cpx_numero", "D974")]),
+                nommee(&[
+                    ("nom_voie_ban_gauche", "Sente Basse"),
+                    ("nature", "Sentier"),
+                ]),
+            ],
+        }];
+        let donnees = Donnees::de_la_bd_topo(&couches, &filtre());
+        let noms: Vec<&str> = donnees.rues.iter().map(|rue| rue.nom.as_str()).collect();
+        assert_eq!(noms, ["Rue des Lilas"]);
+    }
+
+    #[test]
     fn le_plan_ign_donne_les_routes_et_les_noms_du_territoire() {
         let couche = |nom: &str, entites| CoucheMvt {
             nom: nom.to_owned(),
@@ -644,10 +651,6 @@ mod tests {
                     entite(point(5.5), &[]),
                 ],
             ),
-            couche(
-                "toponyme_routier_odonyme_lin",
-                vec![entite(ligne(), &[("texte", "Rue de la Liberté")])],
-            ),
         ];
         let donnees = Donnees::du_plan_ign(&couches, &filtre());
         assert_eq!(donnees.routes[0].numero, "D 996");
@@ -655,7 +658,6 @@ mod tests {
         assert_eq!(localites(&donnees.localites), ["Dijon", "Les Granges"]);
         assert_eq!(donnees.localites[0].rang_ign, RangLocalite::GrandeVille);
         assert_eq!(donnees.localites[1].rang_ign, RangLocalite::LieuDit);
-        assert_eq!(textes(&donnees.rues), ["Rue de la Liberté"]);
     }
 
     #[test]

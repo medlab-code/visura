@@ -92,7 +92,8 @@ Priorités fixées par l'auteur (17/12/2026) ; elles passent avant l'ordre des �
 6. le reste.
 
 Fait aussi (19/12/2026) : fond « Orthophoto + » par défaut, liste des fonds ouverte au survol. Ses couches sont dans la
-crate commune `interface` (`ortho_plus`), utilisée par Trajecta.
+crate commune `interface` (`ortho_plus`), utilisée par Trajecta. À partir du zoom 17, noms des voies sans numéro (BD TOPO,
+BAN d'abord) en Inter blanche à liseré noir, le long de leur courbe (22/12/2026, typographie choisie par l'auteur sur maquettes).
 
 Fait aussi (19/12/2026) : carte et photo échangées d'un clic (`disposition`), carte détachée dans sa propre fenêtre
 (`fenetre_carte`), disposition et taille de la fenêtre retenues. Essayé par l'auteur sous Linux sur un seul
