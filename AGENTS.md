@@ -40,5 +40,5 @@ Après un changement de version : relancer `assets/composer-accueil.py` (voir `a
 
 ## Git
 
-Branche de travail `dev`, publication sur `main` ; dépôt privé `medlab-code/visura`. Committer seulement à la demande
+Branche de travail `dev`, publication sur `main` ; dépôt public `medlab-code/visura`. Committer seulement à la demande
 de l'auteur. « ok » de l'auteur : le point est clos.
