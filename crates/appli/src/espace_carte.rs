@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use eframe::egui::{Align2, Area, Button, Checkbox, Frame, Id, Order, Rect, Ui, Vec2, vec2};
+use eframe::egui::{Align2, Area, Frame, Id, Order, Rect, Ui, Vec2, vec2};
 use interface::requeteur::{self, ActionRequeteur};
 use interface::theme;
 
@@ -16,7 +16,13 @@ use crate::carte::{ActionCarte, Marqueur, Surimpressions};
 use crate::dessin_mesures_carte::Mesurage;
 use crate::disposition::{self, Disposition};
 use crate::historique;
+use crate::menu_carte::{self, Reglages};
 use crate::selecteur_fond;
+
+/// Espace entre les boutons de la barre d'outils.
+const ECART_BOUTONS: f32 = 2.0;
+/// Espace entre les boutons et les messages d'état.
+const ECART_ETAT: f32 = 6.0;
 
 /// Ce que rend l'espace de la carte à chaque image.
 pub struct CarteAffichee {
@@ -135,6 +141,7 @@ impl Visura {
                 cadre.show(ui, |ui| {
                     ui.set_max_width(largeur_contenu);
                     if verticale {
+                        ui.set_max_width(barre_outils_carte::LARGEUR_ICONE_SEULE);
                         ui.vertical(|ui| self.contenu_barre(ui, true));
                     } else {
                         ui.horizontal_wrapped(|ui| self.contenu_barre(ui, false));
@@ -146,6 +153,7 @@ impl Visura {
     }
 
     fn contenu_barre(&mut self, ui: &mut Ui, verticale: bool) {
+        ui.spacing_mut().item_spacing = Vec2::splat(ECART_BOUTONS);
         selecteur_fond::afficher(ui, &mut self.fond, verticale);
         self.menu(ui);
         if disposition::bouton_echange(ui, self.disposition) {
@@ -158,18 +166,17 @@ impl Visura {
             self.boite.repliee &= self.disposition != Disposition::Detachee;
             ui.ctx().request_repaint();
         }
-        let outil = if verticale {
-            barre_outils_carte::afficher_verticale(ui, self.outils_carte.outil())
-        } else {
-            barre_outils_carte::afficher(ui, self.outils_carte.outil())
-        };
+        ui.separator();
+        let outil = barre_outils_carte::afficher(ui, self.outils_carte.outil(), !verticale);
         if let Some(outil) = outil {
             self.outils_carte.basculer(outil);
         }
         if !verticale {
             if self.disposition != Disposition::Normale {
+                ui.separator();
                 self.outils_repris_de_la_photo(ui);
             }
+            ui.add_space(ECART_ETAT);
             self.etat(ui);
         }
     }
@@ -206,62 +213,25 @@ impl Visura {
             });
     }
 
-    /// Menu « hamburger » : thème, filaire Panoramax, cadastre et vidage du cache.
+    /// Menu : thème, filaire Panoramax, cadastre et vidage du cache.
     fn menu(&mut self, ui: &mut Ui) {
-        use eframe::egui::containers::menu::MenuButton;
-        // Bouton sans texte : les trois barres sont dessinées par-dessus.
-        let hauteur = ui.spacing().interact_size.y.max(24.0);
-        let bouton = Button::new("").min_size(vec2(34.0, hauteur));
-        let (reponse, _) = MenuButton::from_button(bouton).ui(ui, |ui| {
-            theme::choix_jour_nuit(ui);
-            ui.separator();
-            if ui
-                .checkbox(&mut self.carte.afficher_filaire, "Filaire Panoramax")
-                .on_hover_text(
-                    "Afficher ou masquer les lignes orange des photos Panoramax sur la carte",
-                )
-                .changed()
-            {
-                ui.ctx().request_repaint();
-            }
-            self.options_du_cadastre(ui);
-            ui.separator();
-            let libre = self.vidage_cache.is_none();
-            if ui
-                .add_enabled(libre, Button::new("Vider le cache"))
-                .on_hover_text("Supprimer les tuiles et données IGN mises en cache")
-                .clicked()
-            {
-                self.lancer_vidage_cache(ui.ctx());
-                ui.close();
-            }
-        });
-        theme::icone_menu(ui, reponse.rect);
-        reponse.on_hover_text("Menu");
-    }
-
-    fn options_du_cadastre(&mut self, ui: &mut Ui) {
-        ui.checkbox(&mut self.carte.afficher_cadastre, "Cadastre sur la carte")
-            .on_hover_text(
-                "Parcelles et, de plus près, bâtiments, bornes et numéros du Parcellaire Express (IGN). \
-                 Limites indicatives. En vert, la parcelle regardée par la photo, à 50 m au plus ; en jaune, \
-                 celle où se tient la caméra.",
-            );
-        ui.add_enabled(
-            self.carte.afficher_cadastre,
-            Checkbox::new(
-                &mut self.numero_de_parcelle,
-                "Parcelle visée dans la visionneuse",
-            ),
-        )
-        .on_hover_text(
-            "Section et numéro de la parcelle regardée, à 1,50 m du sol dans la photo, et croix au centre de la vue",
-        )
-        .on_disabled_hover_text("Affichez d'abord le cadastre sur la carte");
+        let vider = menu_carte::afficher(
+            ui,
+            Reglages {
+                filaire: &mut self.carte.afficher_filaire,
+                cadastre: &mut self.carte.afficher_cadastre,
+                parcelle: &mut self.numero_de_parcelle,
+                cache_libre: self.vidage_cache.is_none(),
+            },
+        );
+        if vider {
+            self.lancer_vidage_cache(ui.ctx());
+        }
     }
 
     /// Consigne, recherche en cours, vidage du cache et avertissement du cache.
     fn etat(&self, ui: &mut Ui) {
+        let vigilance = theme::texte_colore(ui, theme::COULEUR_VIGILANCE);
         if self.recherche.is_some() || self.ouverture.is_some() {
             theme::statut(ui, "Recherche de la photo…");
         } else if self.vidage_cache.is_some() {
@@ -277,20 +247,20 @@ impl Visura {
             theme::statut(ui, invite);
         }
         if self.carte.filaire_en_panne() {
-            ui.colored_label(theme::COULEUR_VIGILANCE, "⚠ Panoramax ne répond pas")
+            ui.colored_label(vigilance, "⚠ Panoramax ne répond pas")
                 .on_hover_text(
                     "Les lignes orange peuvent être incomplètes et les photos ne pas s'ouvrir. \
                      Nouvel essai automatique toutes les dix secondes.",
                 );
         }
         if self.carte.cadastre_en_panne() {
-            ui.colored_label(theme::COULEUR_VIGILANCE, "⚠ Cadastre indisponible")
+            ui.colored_label(vigilance, "⚠ Cadastre indisponible")
                 .on_hover_text(
                     "L'IGN ne fournit pas toutes les parcelles. Nouvel essai automatique toutes les dix secondes.",
                 );
         }
         if let Some(avertissement) = &self.carte.avertissement_cache {
-            ui.colored_label(theme::COULEUR_VIGILANCE, "⚠ Cache disque inactif")
+            ui.colored_label(vigilance, "⚠ Cache disque inactif")
                 .on_hover_text(avertissement);
         }
     }

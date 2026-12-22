@@ -1,22 +1,27 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Boîte d'informations sous la carte : huit onglets (« Informations », « Mesures », « Photo », « Favoris »,
-//! « Vue du dessus », « SIG », « Filtres », « Services »), repliable. Elle suit la mesure de hauteur : l'onglet
+//! Boîte d'informations sous la carte, repliable : en haut les onglets « Informations », « Mesures », « Photo » et
+//! « SIG », en bas les outils « Favoris », « Vue du dessus », « Filtres » et « Services » (`barre_onglets`). Elle suit la mesure de hauteur : l'onglet
 //! change tout seul quand la mesure démarre ou s'arrête.
 
 use coeur::dessus::pose::{REGLETTE_MAX, REGLETTE_MIN, REGLETTE_PAS};
-use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    Align, Button, Checkbox, Color32, Event, Grid, Label, Layout, RichText, ScrollArea, Sense,
-    Slider, TextEdit, TextFormat, TextStyle, Ui, Vec2, vec2,
+    Align, Button, Color32, Event, Frame, Label, Layout, Margin, RichText, ScrollArea, Sense,
+    Slider, TextEdit, Ui, Vec2, vec2,
 };
 use interface::theme::{self, nombre, nombre_signe};
 use services::panoramax::Photo;
 
+use crate::barre_onglets::{Clic, HAUTEUR_BAS, Signaux, barre_du_bas, barre_du_haut};
 use crate::export_dessus::ExportDessus;
 use crate::favoris::Favoris;
+use crate::fiche::{
+    ESPACE_FICHES, Ligne, MARGE_CONTENU, bouton_icone, bouton_icone_ou_raison, fiche, fiche_selon,
+    fiche_titree, fiche_vide, interrupteur, intertitre, lignes, reglage_au_libelle_de,
+};
 use crate::filtres::{Filtres, formater_date_fr};
+use crate::icones::Icone;
 use crate::mesure_hauteur::Mesures;
 use crate::onglet_favoris::{Renommage, onglet_favoris};
 use crate::onglet_filtres::onglet_filtres;
@@ -44,13 +49,17 @@ pub enum Onglet {
 }
 
 impl Onglet {
-    const TOUS: [Onglet; 8] = [
+    /// Onglets de la barre du haut.
+    pub const HAUT: [Onglet; 4] = [
         Onglet::Informations,
         Onglet::Mesures,
         Onglet::Photo,
+        Onglet::Sig,
+    ];
+    /// Outils de la barre du bas.
+    pub const BAS: [Onglet; 4] = [
         Onglet::Favoris,
         Onglet::Dessus,
-        Onglet::Sig,
         Onglet::Filtres,
         Onglet::Services,
     ];
@@ -83,25 +92,38 @@ impl Onglet {
         }
     }
 
-    /// Titre de l'onglet ; « Mesures », « Favoris » et « SIG » portent leur nombre, s'il y en a.
-    fn titre(
-        self,
-        nombre_de_mesures: usize,
-        nombre_de_favoris: usize,
-        nombre_sig: usize,
-    ) -> String {
+    /// Nom affiché dans la barre d'onglets.
+    pub fn nom(self) -> &'static str {
         match self {
-            Onglet::Informations => "Informations".to_owned(),
-            Onglet::Mesures if nombre_de_mesures > 0 => format!("Mesures {nombre_de_mesures}"),
-            Onglet::Mesures => "Mesures".to_owned(),
-            Onglet::Photo => "Photo".to_owned(),
-            Onglet::Favoris if nombre_de_favoris > 0 => format!("Favoris {nombre_de_favoris}"),
-            Onglet::Favoris => "Favoris".to_owned(),
-            Onglet::Dessus => "Vue du dessus".to_owned(),
-            Onglet::Sig if nombre_sig > 0 => format!("SIG {nombre_sig}"),
-            Onglet::Sig => "SIG".to_owned(),
-            Onglet::Filtres => "Filtres".to_owned(),
-            Onglet::Services => "Services".to_owned(),
+            Onglet::Informations => "Informations",
+            Onglet::Mesures => "Mesures",
+            Onglet::Photo => "Photo",
+            Onglet::Favoris => "Favoris",
+            Onglet::Dessus => "Dessus",
+            Onglet::Sig => "SIG",
+            Onglet::Filtres => "Filtres",
+            Onglet::Services => "Services",
+        }
+    }
+
+    /// Nom en toutes lettres, pour l'infobulle.
+    pub fn nom_complet(self) -> &'static str {
+        match self {
+            Onglet::Dessus => "Vue du dessus",
+            autre => autre.nom(),
+        }
+    }
+
+    pub fn icone(self) -> Icone {
+        match self {
+            Onglet::Informations => Icone::Informations,
+            Onglet::Mesures => Icone::Mesures,
+            Onglet::Photo => Icone::Photo,
+            Onglet::Favoris => Icone::Favoris,
+            Onglet::Dessus => Icone::Dessus,
+            Onglet::Sig => Icone::Sig,
+            Onglet::Filtres => Icone::Filtres,
+            Onglet::Services => Icone::Services,
         }
     }
 }
@@ -217,7 +239,7 @@ impl Boite {
         self.repliee = false;
     }
 
-    /// Barre d'onglets puis contenu de l'onglet (rien si la boîte est repliée). `favoris` : la liste, que l'onglet
+    /// Barre du haut, contenu de l'onglet, barre du bas (les deux barres seules si la boîte est repliée). `favoris` : la liste, que l'onglet
     /// « Favoris » modifie (renommage, suppression, réorganisation). `(ajout_en_cours, fichier_en_cours)` : l'état
     /// des opérations de favoris lancées par l'application. `(services, vidage_cache_en_cours)` : état de la
     /// vérification réseau et du vidage du cache disque.
@@ -240,24 +262,22 @@ impl Boite {
             .criteres
             .est_actif()
             .then(|| filtres.criteres.resume());
-        self.barre(
-            ui,
-            mesures.nombre_total(),
-            favoris.nombre(),
-            sig.nombre_objets(),
-            services.a_un_echec(),
-            resume_filtres.as_deref(),
-        );
-        if self.repliee || self.onglet != Onglet::Favoris {
-            self.renommage = None;
-        }
-        if self.repliee {
-            return ReponseBoite::default();
-        }
-        ui.separator();
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| match self.onglet {
+        let signaux = Signaux {
+            mesures: mesures.nombre_total(),
+            favoris: favoris.nombre(),
+            objets_sig: sig.nombre_objets(),
+            alerte_services: services.a_un_echec(),
+            filtres: resume_filtres.as_deref(),
+        };
+        let espacement = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
+        let choisi = (!self.repliee).then_some(self.onglet);
+        let largeur = ui.available_width();
+        let mut clic = barre_du_haut(ui, choisi, &signaux, self.repliee);
+        let hauteur = ui.available_height() - HAUTEUR_BAS;
+        let mut reponse = ReponseBoite::default();
+        if !self.repliee {
+            let onglet = self.onglet;
+            reponse = zone_du_contenu(ui, hauteur, espacement, onglet, |ui| match onglet {
                 Onglet::Informations => informations(ui, mesures, preparations, photo, lieu),
                 Onglet::Mesures => onglet_mesures(ui, mesures),
                 Onglet::Photo => onglet_photo(ui, &mut self.id_saisi, photo),
@@ -284,76 +304,48 @@ impl Boite {
                     &mut self.sequence_saisie,
                 ),
                 Onglet::Services => onglet_services(ui, services, vidage_cache_en_cours),
-            })
-            .inner
+            });
+        }
+        clic = barre_du_bas(ui, largeur, choisi, &signaux).or(clic);
+        self.suivre_le_clic(clic);
+        if self.repliee || self.onglet != Onglet::Favoris {
+            self.renommage = None;
+        }
+        reponse
     }
 
-    /// Onglets à gauche (en retour à la ligne si la colonne est étroite), bouton replier/déplier à droite ; un clic
-    /// sur un onglet déplie la boîte.
-    fn barre(
-        &mut self,
-        ui: &mut Ui,
-        nombre_de_mesures: usize,
-        nombre_de_favoris: usize,
-        nombre_sig: usize,
-        alerte_services: bool,
-        resume_filtres: Option<&str>,
-    ) {
-        ui.horizontal_top(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-                let (fleche, infobulle) = if self.repliee {
-                    ("⏶", "Déplier la boîte")
-                } else {
-                    ("⏷", "Replier la boîte")
-                };
-                if ui.small_button(fleche).on_hover_text(infobulle).clicked() {
-                    self.repliee = !self.repliee;
-                }
-                ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for onglet in Onglet::TOUS {
-                            let choisi = !self.repliee && self.onglet == onglet;
-                            let reponse = if onglet == Onglet::Services && alerte_services {
-                                let texte =
-                                    texte_avec_pastille(ui, "Services ", theme::COULEUR_DANGER);
-                                ui.add(Button::selectable(choisi, texte))
-                                    .on_hover_text("Un service ne répond pas")
-                            } else if let Some(resume) =
-                                resume_filtres.filter(|_| onglet == Onglet::Filtres)
-                            {
-                                let texte =
-                                    texte_avec_pastille(ui, "Filtres ", theme::COULEUR_ACCENT);
-                                ui.add(Button::selectable(choisi, texte))
-                                    .on_hover_text(resume)
-                            } else {
-                                let titre =
-                                    onglet.titre(nombre_de_mesures, nombre_de_favoris, nombre_sig);
-                                ui.add(Button::selectable(choisi, titre))
-                            };
-                            if reponse.clicked() {
-                                self.onglet = onglet;
-                                self.repliee = false;
-                            }
-                        }
-                    });
-                });
-            });
-        });
+    /// Un clic sur un onglet le choisit et déplie la boîte.
+    fn suivre_le_clic(&mut self, clic: Option<Clic>) {
+        match clic {
+            Some(Clic::Onglet(onglet)) => self.ouvrir(onglet),
+            Some(Clic::Replier) => self.repliee = !self.repliee,
+            None => {}
+        }
     }
 }
 
-/// Libellé d'onglet suivi d'une pastille colorée (`●`).
-fn texte_avec_pastille(ui: &Ui, libelle: &str, couleur: Color32) -> LayoutJob {
-    let fonte = TextStyle::Button.resolve(ui.style());
-    let couleur_texte = ui.visuals().text_color();
-    let mut job = LayoutJob::default();
-    job.append(
-        libelle,
-        0.0,
-        TextFormat::simple(fonte.clone(), couleur_texte),
-    );
-    job.append("●", 0.0, TextFormat::simple(fonte, couleur));
-    job
+/// Contenu d'un onglet, entre les deux barres : il défile seul, et chaque onglet garde sa position.
+fn zone_du_contenu<R>(
+    ui: &mut Ui,
+    hauteur: f32,
+    espacement: f32,
+    onglet: Onglet,
+    contenu: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    ScrollArea::vertical()
+        .id_salt(onglet.en_chaine())
+        .max_height(hauteur)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            Frame::NONE
+                .inner_margin(Margin::same(MARGE_CONTENU))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = espacement;
+                    contenu(ui)
+                })
+                .inner
+        })
+        .inner
 }
 
 /// Texte grisé qui renvoie à l'action utile.
@@ -369,50 +361,91 @@ fn informations(
     photo: Option<&PhotoOuverte>,
     lieu: Option<&str>,
 ) -> ReponseBoite {
+    ui.spacing_mut().item_spacing.y = ESPACE_FICHES;
     let mut reponse = ReponseBoite::default();
     if let Some(photo) = photo {
-        if mesures.visible() {
-            panneau_hauteur::commandes_et_alertes(ui, mesures, preparations, photo);
-            ui.separator();
+        // La mesure en cours d'abord : l'autre, arrêtée, ne fait que rester affichée.
+        if mesures.largeur_active() {
+            fiche_de_la_largeur(ui, mesures);
+            fiche_de_la_hauteur(ui, mesures, preparations, photo);
+        } else {
+            fiche_de_la_hauteur(ui, mesures, preparations, photo);
+            fiche_de_la_largeur(ui, mesures);
         }
-        if mesures.largeur_visible() {
-            panneau_largeur::commandes_et_bilan(ui, mesures);
-            ui.separator();
-        }
-        Grid::new("informations_photo")
-            .num_columns(2)
-            .show(ui, |ui| {
-                ui.label("Lieu");
-                ui.add(Label::new(lieu.unwrap_or("recherche…")).wrap());
-                ui.end_row();
-                if let Some(producteur) = texte_producteur(&photo.fiche) {
-                    ui.label("Producteur");
-                    ui.add(Label::new(producteur).wrap());
-                    ui.end_row();
-                }
-            });
+        fiches_de_la_photo(ui, &photo.fiche, lieu);
     } else {
         texte_grise(
             ui,
             "Aucune photo ouverte : cliquez sur une ligne orange de la carte.",
         );
     }
-    ui.separator();
-    if ui
-        .button("À propos")
-        .on_hover_text("Version, licence, sources de données et bibliothèques externes")
-        .clicked()
-    {
-        reponse.ouvrir_a_propos = true;
-    }
+    let version = concat!("Visura ", env!("CARGO_PKG_VERSION"));
+    reponse.ouvrir_a_propos = fiche_titree(
+        ui,
+        Icone::Informations,
+        version,
+        "Version, licence, sources de données",
+        |ui| {
+            ui.button("À propos")
+                .on_hover_text("Version, licence, sources de données et bibliothèques externes")
+                .clicked()
+        },
+    );
     reponse
 }
 
+/// Mesure de hauteur, si elle est en cours ou s'il y en a.
+fn fiche_de_la_hauteur(
+    ui: &mut Ui,
+    mesures: &mut Mesures,
+    preparations: &mut Preparations,
+    photo: &PhotoOuverte,
+) {
+    if mesures.visible() {
+        fiche_selon(ui, mesures.active(), |ui| {
+            panneau_hauteur::commandes_et_alertes(ui, mesures, preparations, photo);
+        });
+    }
+}
+
+/// Mesure de largeur, si elle est en cours ou s'il y en a.
+fn fiche_de_la_largeur(ui: &mut Ui, mesures: &mut Mesures) {
+    if mesures.largeur_visible() {
+        fiche_selon(ui, mesures.largeur_active(), |ui| {
+            panneau_largeur::commandes_et_bilan(ui, mesures);
+        });
+    }
+}
+
+/// Lieu, puis date et producteur de la photo.
+fn fiches_de_la_photo(ui: &mut Ui, fiche: &Photo, lieu: Option<&str>) {
+    intertitre(ui, "Cette photo");
+    let (route, commune) = route_et_commune(lieu.unwrap_or("Recherche du lieu…"));
+    fiche_titree(ui, Icone::Lieu, route, commune, |_| {});
+    let date = fiche.date.as_deref().map(texte_date);
+    let producteur = texte_producteur(fiche);
+    fiche_titree(
+        ui,
+        Icone::Photo,
+        date.as_deref().unwrap_or("Date inconnue"),
+        producteur.as_deref().unwrap_or("Producteur inconnu"),
+        |_| {},
+    );
+}
+
+/// Le lieu coupé avant la commune, son dernier élément : « D981 – PR 28 +1619 » et « Pouilly-en-Auxois ».
+fn route_et_commune(lieu: &str) -> (&str, &str) {
+    lieu.rsplit_once(" – ").unwrap_or((lieu, ""))
+}
+
 fn onglet_mesures(ui: &mut Ui, mesures: &mut Mesures) -> ReponseBoite {
+    ui.spacing_mut().item_spacing.y = ESPACE_FICHES;
     if mesures.nombre_total() == 0 {
-        texte_grise(
+        fiche_vide(
             ui,
-            "Aucune mesure. Les boutons « Hauteur » et « ↔ » de la photo lancent une mesure de hauteur ou de largeur ; les boutons « Longueur » et « Surface » de la carte, une mesure au sol.",
+            Icone::Mesures,
+            "Aucune mesure pour l'instant",
+            "Hauteur et largeur se lancent depuis la photo ; longueur et surface, depuis la carte.",
         );
         return ReponseBoite::default();
     }
@@ -426,14 +459,18 @@ fn onglet_mesures(ui: &mut Ui, mesures: &mut Mesures) -> ReponseBoite {
 /// Infobulle du champ « Aller à une photo ».
 const ALLER_A_UNE_PHOTO: &str = "Ouvre la photo par son identifiant (l'identifiant de la photo ouverte peut être copié plus bas)";
 
-/// Première ligne de l'onglet : un identifiant de photo (ou un lien qui en contient un) à ouvrir, comme dans
+/// Place gardée à droite du champ pour le bouton « Aller ».
+const LARGEUR_ALLER: f32 = 60.0;
+
+/// Bas de l'onglet : un identifiant de photo (ou un lien qui en contient un) à ouvrir, comme dans
 /// web-measures. Utile pour déboguer, même sans photo ouverte ; retourne l'identifiant à ouvrir.
 fn aller_a_une_photo(ui: &mut Ui, id_saisi: &mut String) -> Option<String> {
     let identifiant = identifiant_photo(id_saisi);
+    intertitre(ui, "Aller à une photo");
     ui.horizontal(|ui| {
-        ui.label("Aller à la photo");
+        let largeur = (ui.available_width() - LARGEUR_ALLER).max(LARGEUR_ALLER);
         let reponse_champ = TextEdit::singleline(id_saisi)
-            .desired_width(280.0)
+            .desired_width(largeur)
             .hint_text("Identifiant ou lien Panoramax")
             .show(ui)
             .response;
@@ -472,69 +509,86 @@ fn aller_a_une_photo(ui: &mut Ui, id_saisi: &mut String) -> Option<String> {
     .inner
 }
 
-/// Fiche de la photo ouverte, une ligne par valeur connue.
+/// Fiche de la photo ouverte (date et producteur, position, détails), puis l'ouverture d'une autre photo.
 fn onglet_photo(ui: &mut Ui, id_saisi: &mut String, photo: Option<&PhotoOuverte>) -> ReponseBoite {
+    ui.spacing_mut().item_spacing.y = ESPACE_FICHES;
+    match photo {
+        Some(photo) => details_de_la_photo(ui, &photo.fiche),
+        None => fiche_vide(
+            ui,
+            Icone::Photo,
+            "Aucune photo ouverte",
+            "Cliquez sur une ligne orange de la carte.",
+        ),
+    }
     let mut reponse = ReponseBoite::default();
     if let Some(identifiant) = aller_a_une_photo(ui, id_saisi) {
         id_saisi.clear();
         reponse.a_ouvrir = Some(ChoixPhoto::seule(identifiant));
-        return reponse;
     }
-    ui.separator();
-    let Some(photo) = photo else {
-        texte_grise(
-            ui,
-            "Aucune photo ouverte : cliquez sur une ligne orange de la carte.",
-        );
-        return reponse;
-    };
-    let fiche = &photo.fiche;
-    let lignes = [
-        ("Date", fiche.date.as_deref().map(texte_date)),
-        ("Appareil", fiche.appareil.clone()),
-        ("Précision GPS", texte_precision(fiche)),
-        ("Cap", fiche.cap.map(|cap| texte_cap(cap, fiche.cap_precis))),
-        (
-            "Altitude GPS",
-            fiche
-                .altitude_ellipsoidale
-                .map(|altitude| format!("{} m", nombre(altitude, 1))),
-        ),
-        (
-            "Dimensions",
-            fiche.dimensions.map(|(l, h)| texte_dimensions(l, h)),
-        ),
-        ("Séquence", fiche.sequence.clone()),
-        ("Licence", fiche.licence.clone()),
-    ];
-    Grid::new("fiche_photo").num_columns(2).show(ui, |ui| {
-        for (libelle, valeur) in lignes {
-            let Some(valeur) = valeur else { continue };
-            ui.label(libelle);
-            // Libellé sélectionnable : l'identifiant et la séquence peuvent être copiés.
-            ui.add(Label::new(valeur).wrap().selectable(true));
-            ui.end_row();
-        }
-        // Identifiant avec bouton copier.
-        ui.label("Identifiant");
-        ui.horizontal(|ui| {
-            ui.add(Label::new(fiche.id.clone()).wrap().selectable(true));
-            if ui
-                .small_button("Copier")
-                .on_hover_text("Copier l'identifiant de la photo")
-                .clicked()
-            {
-                ui.ctx().copy_text(fiche.id.clone());
-            }
-        });
-        ui.end_row();
-    });
-    ui.separator();
     ui.horizontal(|ui| {
-        ui.label("Photo : contributeurs ");
-        ui.hyperlink_to("Panoramax", "https://panoramax.fr");
+        ui.label(RichText::new("Photos : contributeurs").small().weak());
+        ui.hyperlink_to(RichText::new("Panoramax").small(), "https://panoramax.fr");
     });
     reponse
+}
+
+/// Ce que l'on sait de la photo ; une valeur inconnue n'a pas de ligne.
+fn details_de_la_photo(ui: &mut Ui, photo: &Photo) {
+    let date = photo.date.as_deref().map(texte_date);
+    fiche_titree(
+        ui,
+        Icone::Photo,
+        date.as_deref().unwrap_or("Date inconnue"),
+        photo.producteur.as_deref().unwrap_or("Producteur inconnu"),
+        |ui| {
+            if bouton_icone(ui, Icone::Copier, "Copier l'identifiant de la photo").clicked() {
+                ui.ctx().copy_text(photo.id.clone());
+            }
+        },
+    );
+    let position = lignes_de_la_position(photo);
+    if !position.is_empty() {
+        intertitre(ui, "Position");
+        fiche(ui, |ui| lignes(ui, &position));
+    }
+    let details: Vec<Ligne> = [
+        ("Appareil", photo.appareil.clone()),
+        (
+            "Dimensions",
+            photo.dimensions.map(|(l, h)| texte_dimensions(l, h)),
+        ),
+        ("Licence", photo.licence.clone()),
+        ("Séquence", photo.sequence.clone()),
+        ("Identifiant", Some(photo.id.clone())),
+    ]
+    .into_iter()
+    .filter_map(|(libelle, valeur)| Some(Ligne::new(libelle, valeur?)))
+    .collect();
+    intertitre(ui, "Détails");
+    fiche(ui, |ui| lignes(ui, &details));
+}
+
+/// Précision GPS, cap et altitude, avec un voyant vert pour une position corrigée et un cap précis.
+fn lignes_de_la_position(photo: &Photo) -> Vec<Ligne<'static>> {
+    let voyant = |sur: bool| {
+        if sur {
+            theme::COULEUR_CONFORT
+        } else {
+            theme::COULEUR_VIGILANCE
+        }
+    };
+    let precision = texte_precision(photo).map(|texte| {
+        Ligne::new("Précision GPS", texte).avec_voyant(voyant(photo.correction_differentielle))
+    });
+    let cap = photo.cap.map(|cap| {
+        Ligne::new("Cap", texte_cap(cap, photo.cap_precis))
+            .avec_voyant(voyant(photo.cap_precis.is_some()))
+    });
+    let altitude = photo.altitude_ellipsoidale.map(|altitude| {
+        Ligne::new("Altitude GPS", format!("{} m", nombre(altitude, 1))).avec_voyant(Color32::GRAY)
+    });
+    [precision, cap, altitude].into_iter().flatten().collect()
 }
 
 /// Texte du presse-papiers ; `None` s'il est vide ou illisible.
@@ -578,71 +632,75 @@ fn onglet_dessus(
     photo: Option<&PhotoOuverte>,
     limite_texture: u32,
 ) {
+    ui.spacing_mut().item_spacing.y = ESPACE_FICHES;
     if !dessus.allumee {
-        texte_grise(
+        fiche_vide(
             ui,
-            "Vue du dessus éteinte : le bouton « Vue du dessus » de la photo l'allume.",
+            Icone::Dessus,
+            "Vue du dessus éteinte",
+            "Le bouton « Vue du dessus » de la photo l'allume.",
         );
         return;
     }
-    let sur_un_pont = preparations.sur_un_pont();
-    // « Sur un pont » impose le sol plat : la case est alors cochée et grisée.
-    let mut sol_plat = dessus.sol_plat || sur_un_pont;
-    let reponse = ui
-        .add_enabled(!sur_un_pont, Checkbox::new(&mut sol_plat, "Sol plat"))
-        .on_hover_text("Suppose le sol plat, à la hauteur de la caméra, sans lire le LiDAR HD");
-    let reponse = if sur_un_pont {
-        reponse.on_disabled_hover_text(
-            "La photo est détectée posée sur un tablier : le sol plat s'impose tant qu'on y reste",
-        )
-    } else {
-        reponse
-    };
-    if reponse.changed() {
-        dessus.sol_plat = sol_plat;
+    fiche(ui, |ui| {
+        options_du_dessus(ui, dessus, preparations, limite_texture);
+    });
+    if let Some(photo) = photo {
+        reglettes(ui, dessus, &photo.fiche);
     }
-    ui.checkbox(&mut dessus.image_complete, "Image complète")
-        .on_hover_text("±15 m dans les deux sens, sans la découpe à ±8 m de l'axe de la route");
+    intertitre(ui, "Calcul");
+    match photo.and_then(|photo| dessus.lignes(preparations, &photo.fiche)) {
+        Some(calcul) => {
+            let calcul = [
+                Ligne::new("Terrain", calcul.terrain),
+                Ligne::new("Relief", calcul.relief),
+                Ligne::new("Hauteur", calcul.hauteur),
+                Ligne::new("Inclinaison", calcul.inclinaison),
+                Ligne::new("Part du dévers", calcul.part_du_devers),
+                Ligne::new("Raccords", calcul.raccords).avec_aide(RACCORDS),
+            ];
+            fiche(ui, |ui| lignes(ui, &calcul));
+        }
+        None => texte_grise(ui, "Aucune photo à 360° munie de son cap."),
+    }
+    bouton_export(ui, export, dessus.sur_la_carte().is_some());
+}
+
+/// Ce que montre la vue du dessus.
+fn options_du_dessus(
+    ui: &mut Ui,
+    dessus: &mut VueDuDessus,
+    preparations: &Preparations,
+    limite_texture: u32,
+) {
+    let largeur = ui.available_width();
+    vehicule_masque(ui, dessus);
+    ui.add(interrupteur(
+        largeur,
+        &mut dessus.image_complete,
+        "Image complète",
+    ))
+    .on_hover_text("±15 m dans les deux sens, sans la découpe à ±8 m de l'axe de la route");
     ui.add_enabled(
         limite_texture >= TEXTURE_HAUTE_RESOLUTION,
-        Checkbox::new(&mut dessus.haute_resolution, "Haute résolution"),
+        interrupteur(largeur, &mut dessus.haute_resolution, "Haute résolution"),
     )
-    .on_hover_text(if limite_texture >= TEXTURE_HAUTE_RESOLUTION {
-        "4 096 px pour 30 m au lieu de 2 048"
-    } else {
-        "La carte graphique n'accepte pas les images de 4 096 px"
-    });
-    vehicule_masque(ui, dessus);
-    bouton_export(ui, export, dessus.sur_la_carte().is_some());
-    ui.separator();
-    let lignes = photo.and_then(|photo| dessus.lignes(preparations, &photo.fiche));
-    let Some(lignes) = lignes else {
-        texte_grise(ui, "Aucune photo à 360° munie de son cap.");
-        return;
-    };
-    Grid::new("informations_dessus")
-        .num_columns(2)
-        .show(ui, |ui| {
-            for (libelle, valeur, aide) in [
-                ("Terrain", lignes.terrain, None),
-                ("Relief", lignes.relief, None),
-                ("Hauteur", lignes.hauteur, None),
-                ("Inclinaison", lignes.inclinaison, None),
-                ("Part du dévers", lignes.part_du_devers, None),
-                ("Raccords", lignes.raccords, Some(RACCORDS)),
-            ] {
-                let etiquette = ui.label(libelle);
-                let valeur = ui.add(Label::new(valeur).wrap());
-                if let Some(aide) = aide {
-                    etiquette.on_hover_text(aide);
-                    valeur.on_hover_text(aide);
-                }
-                ui.end_row();
-            }
-        });
-    if let Some(photo) = photo {
-        ui.separator();
-        reglettes(ui, dessus, &photo.fiche);
+    .on_hover_text("4 096 px pour 30 m au lieu de 2 048")
+    .on_disabled_hover_text("La carte graphique n'accepte pas les images de 4 096 px");
+    // « Sur un pont » impose le sol plat : l'interrupteur est alors allumé et grisé.
+    let sur_un_pont = preparations.sur_un_pont();
+    let mut sol_plat = dessus.sol_plat || sur_un_pont;
+    let reponse = ui
+        .add_enabled(
+            !sur_un_pont,
+            interrupteur(largeur, &mut sol_plat, "Sol plat"),
+        )
+        .on_hover_text("Suppose le sol plat, à la hauteur de la caméra, sans lire le LiDAR HD")
+        .on_disabled_hover_text(
+            "La photo est détectée posée sur un tablier : le sol plat s'impose tant qu'on y reste",
+        );
+    if reponse.changed() {
+        dessus.sol_plat = sol_plat;
     }
 }
 
@@ -668,18 +726,19 @@ fn bouton_export(ui: &mut Ui, export: &mut ExportDessus, vue_sur_la_carte: bool)
 /// Infobulle de la ligne « Raccords ».
 const RACCORDS: &str = "Les photos voisines servent à lire l'inclinaison du véhicule et à ajuster les raccords entre photos. En cas de refus, la vue garde les positions d'origine.";
 
-/// Infobulle de la case « Véhicule masqué » quand elle peut servir.
+/// Infobulle de l'interrupteur « Véhicule masqué » quand il peut servir.
 const VEHICULE_MASQUE: &str =
     "Le sol que cache le véhicule vient des photos précédente et suivante, à 15 m au plus";
-/// Pourquoi la case « Véhicule masqué » est grisée.
+/// Pourquoi l'interrupteur « Véhicule masqué » est grisé.
 const VEHICULE_MASQUE_GRISE: &str = "Aucune photo voisine ne peut servir : pas de photo précédente ni suivante, ou toutes à plus de 15 m, sans cap ou pas à 360°";
 
-/// Case « Véhicule masqué », grisée quand aucune voisine ne peut servir, et sa ligne d'état une fois cochée.
+/// Interrupteur « Véhicule masqué », grisé quand aucune voisine ne peut servir, et sa ligne d'état une fois allumé.
 fn vehicule_masque(ui: &mut Ui, dessus: &mut VueDuDessus) {
     let possible = dessus.vehicule_masque_possible();
+    let largeur = ui.available_width();
     ui.add_enabled(
         possible,
-        Checkbox::new(&mut dessus.vehicule_masque, "Véhicule masqué"),
+        interrupteur(largeur, &mut dessus.vehicule_masque, "Véhicule masqué"),
     )
     .on_hover_text(VEHICULE_MASQUE)
     .on_disabled_hover_text(VEHICULE_MASQUE_GRISE);
@@ -692,32 +751,45 @@ fn vehicule_masque(ui: &mut Ui, dessus: &mut VueDuDessus) {
 const REGLETTES: &str = "Correction à la main, ajoutée à l'inclinaison trouvée (verticales, route ou raccords) et retenue pour toute la séquence";
 
 /// Réglettes de tangage et de roulis, retenues pour la séquence : la vue est refaite à chaque changement.
-fn reglettes(ui: &mut Ui, dessus: &mut VueDuDessus, fiche: &Photo) {
-    let Some(reglage) = dessus.reglage(fiche) else {
+fn reglettes(ui: &mut Ui, dessus: &mut VueDuDessus, photo: &Photo) {
+    let Some(actuel) = dessus.reglage(photo) else {
         return;
     };
-    let mut nouveau = reglage;
-    Grid::new("reglettes_dessus").num_columns(3).show(ui, |ui| {
-        for (libelle, valeur) in [
-            ("Tangage", &mut nouveau.tangage),
-            ("Roulis", &mut nouveau.roulis),
-        ] {
-            ui.label(libelle).on_hover_text(REGLETTES);
-            reglette(ui, valeur);
-            let remise = ui
-                .add_enabled(*valeur != 0.0, Button::new("Remettre"))
-                .on_hover_text("Revenir à l'inclinaison trouvée")
-                .on_disabled_hover_text("Aucune correction sur cet axe");
-            if remise.clicked() {
-                *valeur = 0.0;
-            }
-            ui.end_row();
-        }
+    let mut nouveau = actuel;
+    intertitre(ui, "Correction à la main");
+    fiche(ui, |ui| {
+        ligne_de_reglette(ui, "Tangage", &mut nouveau.tangage);
+        ligne_de_reglette(ui, "Roulis", &mut nouveau.roulis);
     });
-    if nouveau != reglage {
-        dessus.regler(fiche, nouveau);
+    if nouveau != actuel {
+        dessus.regler(photo, nouveau);
         ui.ctx().request_repaint();
     }
+}
+
+/// Place de la valeur à droite d'une réglette, « +0,45° ».
+const LARGEUR_DEGRES: f32 = 64.0;
+
+/// Place de « Tangage » et de « Roulis ».
+const LARGEUR_AXE: f32 = 62.0;
+
+/// Libellé, réglette sur la place restante et remise à zéro, grisée sans correction.
+fn ligne_de_reglette(ui: &mut Ui, libelle: &str, valeur: &mut f64) {
+    reglage_au_libelle_de(ui, LARGEUR_AXE, libelle, |ui| {
+        // Un point de plus : à l'arrondi près, la remise à zéro tient sur la ligne.
+        let espaces = 2.0 * ui.spacing().item_spacing.x + 1.0;
+        let place = LARGEUR_DEGRES + ui.spacing().interact_size.y + espaces;
+        ui.spacing_mut().interact_size.x = LARGEUR_DEGRES;
+        ui.spacing_mut().slider_width = (ui.available_width() - place).max(40.0);
+        reglette(ui, valeur);
+        let sans_correction = (*valeur == 0.0).then_some("Aucune correction sur cet axe");
+        let infobulle = "Revenir à l'inclinaison trouvée";
+        if bouton_icone_ou_raison(ui, Icone::Remettre, infobulle, sans_correction).clicked() {
+            *valeur = 0.0;
+        }
+    })
+    .response
+    .on_hover_text(REGLETTES);
 }
 
 /// Une réglette de −3 à +3°, au pas de 0,05° ; la molette la change d'un pas par cran sans faire défiler la boîte.
@@ -825,60 +897,65 @@ fn onglet_services(
     vidage_cache_en_cours: bool,
 ) -> ReponseBoite {
     let mut reponse = ReponseBoite::default();
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new("Accès aux services").strong());
-            ui.label(RichText::new(services.resume()).weak());
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add_enabled(!services.en_cours(), Button::new("Vérifier à nouveau"))
+    ui.spacing_mut().item_spacing.y = ESPACE_FICHES;
+    reponse.verifier_services = fiche_titree(
+        ui,
+        Icone::Services,
+        &services.resume(),
+        "Vérifiés depuis ce poste, proxy et pare-feu compris",
+        |ui| {
+            ui.add_enabled(!services.en_cours(), Button::new("Vérifier"))
+                .on_hover_text("Vérifier à nouveau tous les services")
+                .on_disabled_hover_text("Vérification en cours")
                 .clicked()
-            {
-                reponse.verifier_services = true;
-            }
-        });
+        },
+    );
+    fiche(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (nom, etat) in services.lignes() {
+            ligne_de_service(ui, nom, etat);
+        }
     });
-    texte_grise(ui, "Vérifiés depuis ce poste, proxy et pare-feu compris.");
-    ui.add_space(4.0);
+    reponse.vider_cache = fiche_titree(
+        ui,
+        Icone::Cache,
+        "Cache des données et tuiles",
+        "Tuiles, routes, PR, ponts, communes et altitudes déjà demandés",
+        |ui| {
+            ui.add_enabled(!vidage_cache_en_cours, Button::new("Vider"))
+                .on_hover_text(
+                    "Le cache rend l'affichage plus rapide, et possible même si un service ne répond pas",
+                )
+                .on_disabled_hover_text("Vidage en cours")
+                .clicked()
+        },
+    );
+    reponse
+}
 
-    for (nom, etat) in services.lignes() {
-        ui.horizontal(|ui| {
-            let (rect_voyant, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
-            let couleur_voyant = match etat {
-                EtatService::Accessible => theme::COULEUR_CONFORT,
-                EtatService::Echec(_) => theme::COULEUR_DANGER,
-                EtatService::EnAttente | EtatService::NouvelEssai(_) => theme::COULEUR_VIGILANCE,
-            };
-            ui.painter()
-                .circle_filled(rect_voyant.center(), 4.0, couleur_voyant);
-            ui.label(nom);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let libelle = RichText::new(etat.libelle());
-                let texte = if matches!(etat, EtatService::Echec(_)) {
-                    libelle.color(theme::COULEUR_DANGER)
-                } else {
-                    libelle.weak()
-                };
-                ui.label(texte);
+/// Voyant, nom et état d'un service.
+fn ligne_de_service(ui: &mut Ui, nom: &str, etat: &EtatService) {
+    ui.horizontal(|ui| {
+        let (rect_voyant, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
+        let couleur_voyant = match etat {
+            EtatService::Accessible => theme::COULEUR_CONFORT,
+            EtatService::Echec(_) => theme::COULEUR_DANGER,
+            EtatService::EnAttente | EtatService::NouvelEssai(_) => theme::COULEUR_VIGILANCE,
+        };
+        ui.painter()
+            .circle_filled(rect_voyant.center(), 4.0, couleur_voyant);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let libelle = RichText::new(etat.libelle()).small();
+            ui.label(if matches!(etat, EtatService::Echec(_)) {
+                libelle.color(theme::COULEUR_DANGER)
+            } else {
+                libelle.weak()
+            });
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(Label::new(nom).truncate());
             });
         });
-    }
-
-    ui.separator();
-    ui.label(RichText::new("Cache des données et tuiles").strong());
-    texte_grise(
-        ui,
-        "Tuiles, routes, PR, ponts, communes et altitudes déjà demandés : plus rapides, \
-         et disponibles même si un service ne répond pas.",
-    );
-    if ui
-        .add_enabled(!vidage_cache_en_cours, Button::new("Vider le cache"))
-        .clicked()
-    {
-        reponse.vider_cache = true;
-    }
-    reponse
+    });
 }
 
 #[cfg(test)]
@@ -963,7 +1040,7 @@ mod tests {
 
     #[test]
     fn l_onglet_fait_l_aller_retour_par_sa_chaine() {
-        for onglet in Onglet::TOUS {
+        for onglet in Onglet::HAUT.into_iter().chain(Onglet::BAS) {
             assert_eq!(Onglet::depuis_chaine(onglet.en_chaine()), onglet);
         }
         assert_eq!(Onglet::depuis_chaine("inconnu"), Onglet::Informations);
@@ -985,16 +1062,24 @@ mod tests {
     }
 
     #[test]
-    fn le_titre_des_mesures_porte_leur_nombre() {
-        assert_eq!(Onglet::Mesures.titre(0, 0, 0), "Mesures");
-        assert_eq!(Onglet::Mesures.titre(3, 0, 0), "Mesures 3");
-        assert_eq!(Onglet::Photo.titre(3, 0, 0), "Photo");
-        assert_eq!(Onglet::Dessus.titre(3, 0, 0), "Vue du dessus");
-        assert_eq!(Onglet::Sig.titre(0, 0, 0), "SIG");
-        assert_eq!(Onglet::Sig.titre(0, 0, 5), "SIG 5");
-        assert_eq!(Onglet::Filtres.titre(0, 0, 0), "Filtres");
-        assert_eq!(Onglet::Favoris.titre(0, 0, 0), "Favoris");
-        assert_eq!(Onglet::Favoris.titre(0, 2, 0), "Favoris 2");
+    fn un_clic_sur_un_onglet_deplie_la_boite() {
+        let mut boite = Boite::new(Onglet::Photo, false);
+        boite.suivre_le_clic(Some(Clic::Replier));
+        assert!(boite.repliee);
+        boite.suivre_le_clic(None);
+        assert!(boite.repliee);
+        boite.suivre_le_clic(Some(Clic::Onglet(Onglet::Filtres)));
+        assert!(!boite.repliee);
+        assert_eq!(boite.onglet, Onglet::Filtres);
+    }
+
+    #[test]
+    fn le_lieu_se_coupe_avant_la_commune() {
+        assert_eq!(
+            route_et_commune("D981 – PR 28 +1619 – Pouilly-en-Auxois"),
+            ("D981 – PR 28 +1619", "Pouilly-en-Auxois")
+        );
+        assert_eq!(route_et_commune("Vandenesse"), ("Vandenesse", ""));
     }
 
     #[test]
@@ -1108,8 +1193,8 @@ mod tests {
         let contexte = Context::default();
         let services_en_cours = VerificationServices::new();
         let (_, shapes) = image_services(&contexte, &services_en_cours, true, Vec::new());
-        let btn_verif = centre_du_texte(&shapes, "Vérifier à nouveau");
-        let btn_cache = centre_du_texte(&shapes, "Vider le cache");
+        let btn_verif = centre_du_texte(&shapes, "Vérifier");
+        let btn_cache = centre_du_texte(&shapes, "Vider");
 
         // Boutons désactivés tant que la vérification ou le vidage est en cours.
         image_services(
@@ -1142,8 +1227,8 @@ mod tests {
         // Une fois la vérification terminée et le cache libre, les deux actions se déclenchent.
         let services_prets = VerificationServices::avec_etats_pour_essai();
         let (_, shapes) = image_services(&contexte, &services_prets, false, Vec::new());
-        let btn_verif = centre_du_texte(&shapes, "Vérifier à nouveau");
-        let btn_cache = centre_du_texte(&shapes, "Vider le cache");
+        let btn_verif = centre_du_texte(&shapes, "Vérifier");
+        let btn_cache = centre_du_texte(&shapes, "Vider");
 
         image_services(
             &contexte,

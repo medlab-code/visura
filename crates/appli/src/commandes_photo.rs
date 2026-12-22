@@ -6,7 +6,7 @@
 //!   quart de tour à gauche, boussole, quart de tour à droite ;
 //!   lecture ou pause, photo précédente (flèche bas).
 //! Un clic sur la boussole replie les commandes : il ne reste qu'elle, et un nouveau clic les déplie.
-//! Les icônes sont dessinées au pinceau : aucune police n'est nécessaire.
+//! Les icônes sont dessinées au pinceau : la boussole tourne, le témoin s'allume.
 
 use std::f32::consts::{PI, TAU};
 
@@ -14,22 +14,16 @@ use eframe::egui::{
     Color32, CursorIcon, Id, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2,
 };
 
-/// Côté d'un bouton, en points.
+use crate::barre_sombre::{self, ESPACE, MARGE, REMBOURRAGE};
+
+/// Côté d'un bouton : un peu plus grand que dans les barres, on y clique sans cesse pour avancer.
 const COTE: f32 = 34.0;
-/// Espace entre deux boutons.
-const ESPACE: f32 = 4.0;
-/// Marge entre le panneau et le bord de la photo.
-const MARGE: f32 = 12.0;
-/// Marge entre le panneau et ses boutons.
-const REMBOURRAGE: f32 = 6.0;
 /// Bande ajoutée au-dessus de la boussole repliée pour le chevron « déplier » (valeur de départ, à ajuster à l'essai).
 const BANDE_CHEVRON: f32 = 12.0;
 /// Hauteur de zone sous laquelle les commandes sont masquées.
 const HAUTEUR_MIN_ZONE: f32 = 230.0;
 /// Largeur de zone sous laquelle les commandes sont masquées.
 const LARGEUR_MIN_ZONE: f32 = 200.0;
-/// Rayon des coins du panneau.
-pub const RAYON_COINS: f32 = 10.0;
 const RAYON_BOUSSOLE: f32 = 14.0;
 
 /// Ce que l'utilisateur demande à la vue, par une commande ou par le clavier.
@@ -248,7 +242,7 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Ordre> {
     let disposition = disposition(zone, etat.depliees)?;
     let peintre = ui.painter_at(zone);
     for panneau in &disposition.panneaux {
-        peintre.rect_filled(*panneau, RAYON_COINS, Color32::from_black_alpha(150));
+        barre_sombre::fond(&peintre, *panneau);
     }
     let mut demande = None;
     for (ordre, rect) in disposition.boutons {
@@ -262,11 +256,12 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Ordre> {
                 Sense::click_and_drag(),
             )
             .on_hover_text(aide.unwrap_or_else(|raison| raison));
-        if reponse.hovered() && actif {
+        let survole = reponse.hovered() && actif;
+        if survole {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            peintre.rect_filled(rect, 6.0, Color32::from_white_alpha(45));
         }
-        let couleur = Color32::from_white_alpha(if actif { 235 } else { 80 });
+        barre_sombre::fond_du_bouton(&peintre, rect, false, survole);
+        let couleur = barre_sombre::encre(actif);
         dessiner_icone(&peintre, ordre, rect.center(), couleur, etat);
         if reponse.clicked() && actif {
             demande = Some(ordre);
@@ -276,11 +271,10 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Ordre> {
 }
 
 fn dessiner_icone(peintre: &Painter, ordre: Ordre, centre: Pos2, couleur: Color32, etat: &Etat) {
-    let trait_ = Stroke::new(2.0, couleur);
+    let trait_ = Stroke::new(barre_sombre::TRAIT, couleur);
     match ordre {
-        // Le zoom n'a pas de bouton.
-        Ordre::ZoomPlus | Ordre::ZoomMoins => {}
-        Ordre::PleinEcran => dessiner_coins(peintre, centre, trait_, etat.plein_ecran),
+        // Le zoom et le plein écran n'ont pas de bouton ici.
+        Ordre::ZoomPlus | Ordre::ZoomMoins | Ordre::PleinEcran => {}
         // Dépliée, la boussole seule ; repliée, un chevron vers le haut au-dessus d'elle, dans la bande ajoutée.
         Ordre::Replier => dessiner_boussole(peintre, centre, couleur, etat),
         Ordre::Deplier => {
@@ -346,18 +340,8 @@ fn dessiner_chevron(peintre: &Painter, centre: Pos2, sens: f32, trait_: Stroke) 
     peintre.line_segment([pointe, centre + vec2(4.0, -sens * 3.0)], trait_);
 }
 
-/// Quatre coins aux bras tournés vers le centre ; l'inverse, près du centre, quand on est déjà en plein écran.
-pub fn dessiner_coins(peintre: &Painter, centre: Pos2, trait_: Stroke, plein_ecran: bool) {
-    let (ecart, bras) = if plein_ecran { (3.0, 5.0) } else { (8.0, -5.0) };
-    for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-        let coin = centre + vec2(sx * ecart, sy * ecart);
-        peintre.line_segment([coin, coin + vec2(sx * bras, 0.0)], trait_);
-        peintre.line_segment([coin, coin + vec2(0.0, sy * bras)], trait_);
-    }
-}
-
 /// Points d'un arc de cercle, de l'angle `debut` à l'angle `fin` (radians, y vers le bas).
-pub fn arc(centre: Pos2, rayon: f32, debut: f32, fin: f32) -> Vec<Pos2> {
+fn arc(centre: Pos2, rayon: f32, debut: f32, fin: f32) -> Vec<Pos2> {
     const SEGMENTS: usize = 16;
     (0..=SEGMENTS)
         .map(|i| {
@@ -368,7 +352,7 @@ pub fn arc(centre: Pos2, rayon: f32, debut: f32, fin: f32) -> Vec<Pos2> {
 }
 
 /// Pointe de flèche au point `bout`, dirigée selon `direction` (non nulle).
-pub fn pointe(peintre: &Painter, bout: Pos2, direction: Vec2, trait_: Stroke) {
+fn pointe(peintre: &Painter, bout: Pos2, direction: Vec2, trait_: Stroke) {
     let direction = direction.normalized();
     for ecart in [-0.5_f32, 0.5] {
         let (sin, cos) = (PI - ecart).sin_cos();

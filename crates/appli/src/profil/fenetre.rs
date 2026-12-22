@@ -5,10 +5,9 @@
 
 use std::sync::Arc;
 
-use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{
-    Align, Button, Context, Frame, Id, Label, Layout, PopupCloseBehavior, ProgressBar, RichText,
-    ScrollArea, Sense, Slider, Ui, Vec2, Window, pos2, vec2,
+    Align, Button, Context, Frame, Id, Label, Layout, Popup, PopupCloseBehavior, ProgressBar,
+    RichText, ScrollArea, Sense, Slider, Ui, Vec2, Window, pos2, vec2,
 };
 use interface::theme;
 use services::ClientWeb;
@@ -20,6 +19,9 @@ use super::preferences::{COUPES_VOISINES, Element, PAS_ZONE, ZONES};
 use super::recalage::Recalage;
 use super::saisie::{Saisie, nouveau_geste};
 use super::scene::Sujet;
+use crate::barre_outils_carte::{self, bouton_de_barre};
+use crate::fiche::{interrupteur, intertitre};
+use crate::icones::Icone;
 use crate::mesure_hauteur::Mesures;
 
 /// Taille à la première ouverture (valeur de départ, à ajuster à l'essai) : egui retient ensuite taille et place.
@@ -33,6 +35,13 @@ const HAUTEUR_TITRE: f32 = 40.0;
 const PART_LEGENDE: f32 = 0.28;
 const LARGEUR_LEGENDE: std::ops::RangeInclusive<f32> = 240.0..=380.0;
 const ECART: f32 = 8.0;
+/// Réglette courte : les commandes tiennent sur une rangée à la taille de départ.
+const LARGEUR_REGLETTE: f32 = 84.0;
+/// Le plus long libellé tient à côté de son interrupteur.
+const LARGEUR_OPTIONS: f32 = 400.0;
+const HAUTEUR_OPTION: f32 = 24.0;
+/// Hauteur du menu des options, en part de la fenêtre de l'application ; au-delà, il défile.
+const PART_OPTIONS: f32 = 0.6;
 
 /// Photo dont la fenêtre montre le profil.
 pub struct PhotoDuProfil<'a> {
@@ -73,21 +82,43 @@ pub fn afficher(
             .resizable(true)
     };
     fenetre.show(contexte, |ui| {
-        commandes(ui, fenetre_parente, profil, photo.as_ref(), mesures);
-        rangee_analyse(ui, client, profil, photo.as_ref());
+        commandes(
+            ui,
+            (fenetre_parente, client),
+            profil,
+            photo.as_ref(),
+            mesures,
+        );
+        analyse_et_export(ui, profil, photo.as_ref());
         contenu(ui, profil, photo.as_ref(), mesures);
     });
     !ouverte
 }
 
-/// Réglette, options, retour au calcul, légende, agrandissement et export.
+/// Réglette, options, retour au calcul, légende, agrandissement, analyse fine et export.
 fn commandes(
     ui: &mut Ui,
-    fenetre_parente: Option<&eframe::Frame>,
+    (fenetre_parente, client): (Option<&eframe::Frame>, &Arc<ClientWeb>),
     profil: &mut ProfilEnTravers,
     photo: Option<&PhotoDuProfil>,
     mesures: &mut Mesures,
 ) {
+    ui.scope(|ui| {
+        // Texte, réglette et boutons à la même hauteur, donc sur la même ligne de base.
+        ui.spacing_mut().interact_size.y = barre_outils_carte::HAUTEUR;
+        rangee_de_commandes(ui, (fenetre_parente, client), profil, photo, mesures);
+    });
+}
+
+fn rangee_de_commandes(
+    ui: &mut Ui,
+    (fenetre_parente, client): (Option<&eframe::Frame>, &Arc<ClientWeb>),
+    profil: &mut ProfilEnTravers,
+    photo: Option<&PhotoDuProfil>,
+    mesures: &mut Mesures,
+) {
+    ui.spacing_mut().item_spacing.x = 4.0;
+    ui.spacing_mut().slider_width = LARGEUR_REGLETTE;
     ui.horizontal_wrapped(|ui| {
         ui.label("Jusqu'à");
         ui.add(
@@ -101,11 +132,24 @@ fn commandes(
         );
         options(ui, profil, photo);
         bords_automatiques(ui, photo, mesures);
-        ui.toggle_value(&mut profil.legende_ouverte, "Légende")
-            .on_hover_text("Résultats en clair et lecture du graphique");
-        ui.toggle_value(&mut profil.agrandi, "Agrandir")
-            .on_hover_text("Donner au graphique presque toute la place");
+        let aide = "Résultats en clair et lecture du graphique";
+        let legende = profil.legende_ouverte;
+        if bouton_de_barre(ui, Icone::Informations, Some("Légende"), legende, aide).clicked() {
+            profil.legende_ouverte = !legende;
+        }
+        let (icone, aide) = if profil.agrandi {
+            (Icone::QuitterPleinEcran, "Rendre à la fenêtre sa taille")
+        } else {
+            (
+                Icone::PleinEcran,
+                "Donner au graphique presque toute la place",
+            )
+        };
+        if bouton_de_barre(ui, icone, None, profil.agrandi, aide).clicked() {
+            profil.agrandi = !profil.agrandi;
+        }
         ui.separator();
+        bouton_d_analyse(ui, client, profil, photo);
         commandes_export(ui, fenetre_parente, profil, photo);
     });
 }
@@ -134,20 +178,6 @@ fn commandes_export(
         .on_hover_text("Enregistrer le graphique et sa légende sur une page A4 paysage vectorielle")
         .on_disabled_hover_text(raison)
         .clicked();
-
-    let a_long = pret.is_some_and(|p| match profil.etape(p.id) {
-        Etape::Pret(sujet) => sujet.profil.en_long.is_some(),
-        _ => false,
-    });
-    ui.add_enabled(
-        a_long,
-        eframe::egui::Checkbox::new(
-            &mut profil.preferences.pdf_en_long,
-            "Profil en long (2e page)",
-        ),
-    )
-    .on_hover_text("Ajouter au PDF une 2e page avec le profil en long (choix retenu)")
-    .on_disabled_hover_text("Ce profil n'a pas de profil en long");
 
     let Some(photo) = pret.filter(|_| clic_png || clic_pdf) else {
         return;
@@ -186,9 +216,8 @@ fn commandes_export(
     profil.export = export;
 }
 
-/// Remet bords, accotements et talus à leur valeur calculée.
-/// Rangée de l'analyse fine du nuage LiDAR HD : bouton, puis avancement, bilan ou échec.
-fn rangee_analyse(
+/// Bouton de l'analyse fine du nuage LiDAR HD.
+fn bouton_d_analyse(
     ui: &mut Ui,
     client: &Arc<ClientWeb>,
     profil: &mut ProfilEnTravers,
@@ -221,6 +250,23 @@ fn rangee_analyse(
         profil.lancer_analyse(ui.ctx(), client, photo.id);
         ui.ctx().request_repaint();
     }
+}
+
+/// Avancement, bilan ou échec de l'analyse fine, puis message du dernier export.
+fn analyse_et_export(ui: &mut Ui, profil: &ProfilEnTravers, photo: Option<&PhotoDuProfil>) {
+    if let Some(photo) = photo {
+        suite_de_l_analyse(ui, profil, photo);
+    }
+    if let Some((texte, erreur)) = profil.export.message() {
+        if erreur {
+            ui.label(RichText::new(texte).color(theme::texte_colore(ui, theme::COULEUR_VIGILANCE)));
+        } else {
+            theme::note(ui, texte);
+        }
+    }
+}
+
+fn suite_de_l_analyse(ui: &mut Ui, profil: &ProfilEnTravers, photo: &PhotoDuProfil) {
     if let Some(avancement) = profil.analyse_en_cours(photo.id) {
         // La barre et le texte vivent pendant la lecture : l'interface se redessine d'elle-même.
         ui.ctx()
@@ -248,32 +294,27 @@ fn rangee_analyse(
         theme::note(
             ui,
             &format!(
-                "Nuage LiDAR HD : {} points du sol, {} requêtes, {:.1} Mo, {} s.",
+                "Nuage LiDAR HD : {} points du sol, {} requêtes, {} Mo, {} s.",
                 profil
                     .points_du_sol(photo.id)
                     .map_or("…".to_owned(), |points| points.to_string()),
                 bilan.requetes,
-                bilan.octets as f64 / 1e6,
+                theme::nombre(bilan.octets as f64 / 1e6, 1),
                 theme::nombre(bilan.secondes, 0)
             ),
         );
     }
-    if let Some((texte, erreur)) = profil.export.message() {
-        if erreur {
-            ui.label(RichText::new(texte).color(theme::texte_colore(ui, theme::COULEUR_VIGILANCE)));
-        } else {
-            theme::note(ui, texte);
-        }
-    }
 }
 
+/// Remet bords, accotements et talus à leur valeur calculée.
 fn bords_automatiques(ui: &mut Ui, photo: Option<&PhotoDuProfil>, mesures: &mut Mesures) {
     let regle = photo.filter(|p| !mesures.recalages().de(p.id).est_automatique());
     let bouton = ui
-        .add_enabled(regle.is_some(), Button::new("Bords automatiques"))
-        .on_hover_text(
-            "Remettre les bords, les accotements, la chute et le talus calculés (Ctrl+Z annule)",
-        )
+        .add_enabled_ui(regle.is_some(), |ui| {
+            let aide = "Remettre les bords, les accotements, la chute et le talus calculés (Ctrl+Z annule)";
+            bouton_de_barre(ui, Icone::Remettre, Some("Bords"), false, aide)
+        })
+        .inner
         .on_disabled_hover_text("Rien n'est réglé à la main sur cette photo");
     if let Some(photo) = regle.filter(|_| bouton.clicked()) {
         mesures.recaler_le_profil(photo.id, Recalage::default(), nouveau_geste());
@@ -291,53 +332,93 @@ fn titre(profil: &ProfilEnTravers, photo: Option<&PhotoDuProfil>) -> String {
 
 /// Menu des coupes et des éléments ; un élément que ce profil ne contient pas est grisé.
 fn options(ui: &mut Ui, profil: &mut ProfilEnTravers, photo: Option<&PhotoDuProfil>) {
-    let presents = match photo.map(|p| profil.etape(p.id)) {
-        Some(Etape::Pret(sujet)) => Element::TOUS.map(|element| sujet.contient(element)),
-        _ => [false; Element::TOUS.len()],
+    let (presents, a_long) = match photo.map(|p| profil.etape(p.id)) {
+        Some(Etape::Pret(sujet)) => (
+            Element::TOUS.map(|element| sujet.contient(element)),
+            sujet.profil.en_long.is_some(),
+        ),
+        _ => ([false; Element::TOUS.len()], false),
     };
-    let au_clic_dehors = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
-    MenuButton::from_button(Button::new("Options"))
-        .config(au_clic_dehors)
-        .ui(ui, |ui| {
-            theme::note(ui, "Coupes voisines, devant et derrière");
-            for (distance, retenue) in COUPES_VOISINES
-                .iter()
-                .zip(&mut profil.preferences.coupes_voisines)
-            {
-                ui.checkbox(retenue, format!("À {distance:.0} m"))
-                    .on_hover_text(
-                        "Décochée, elle ne compte plus dans la chute, le talus ni le dévers",
-                    );
-            }
-            ui.separator();
-            theme::note(ui, "Éléments du graphique");
-            for (element, present) in Element::TOUS.into_iter().zip(presents) {
-                let mut montre = profil.preferences.montre(element);
-                let case = ui.add_enabled(
-                    present,
-                    eframe::egui::Checkbox::new(&mut montre, element.libelle()),
-                );
-                if case
-                    .on_disabled_hover_text("Ce profil n'en contient pas")
-                    .changed()
-                {
-                    profil.preferences.montrer(element, montre);
-                }
-            }
-            ui.separator();
-            theme::note(ui, "Photo posée sur un pont");
-            let mut ponts = profil.preferences.ponts_autorises;
-            if ui
-                .checkbox(&mut ponts, "Autoriser le profil sur les ponts")
-                .on_hover_text(
-                    "La route suit le tablier : le terrain du fond franchi reste dessous, \
-                     bords à la largeur type, chutes de bord et dévers non mesurés",
-                )
-                .changed()
-            {
-                profil.poser_ponts_autorises(ponts);
-            }
+    let bouton = bouton_de_barre(
+        ui,
+        Icone::Filtres,
+        Some("Options"),
+        false,
+        "Coupes voisines, éléments du graphique, ponts et contenu du PDF",
+    );
+    Popup::menu(&bouton)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(LARGEUR_OPTIONS);
+            // Lignes serrées : la rangée des commandes, dont le menu hérite, est plus haute.
+            ui.spacing_mut().interact_size.y = HAUTEUR_OPTION;
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ScrollArea::vertical()
+                .max_height(ui.ctx().content_rect().height() * PART_OPTIONS)
+                .show(ui, |ui| contenu_des_options(ui, profil, presents, a_long));
         });
+}
+
+/// Les réglages du menu ; les éléments du graphique, les plus nombreux, en dernier.
+fn contenu_des_options(
+    ui: &mut Ui,
+    profil: &mut ProfilEnTravers,
+    presents: [bool; Element::TOUS.len()],
+    a_long: bool,
+) {
+    intertitre(ui, "Coupes voisines, devant et derrière");
+    for (distance, retenue) in COUPES_VOISINES
+        .iter()
+        .zip(&mut profil.preferences.coupes_voisines)
+    {
+        ui.add(interrupteur(
+            LARGEUR_OPTIONS,
+            retenue,
+            &format!("À {distance:.0} m"),
+        ))
+        .on_hover_text("Éteinte, elle ne compte plus dans la chute, le talus ni le dévers");
+    }
+    intertitre(ui, "Photo posée sur un pont");
+    let mut ponts = profil.preferences.ponts_autorises;
+    if ui
+        .add(interrupteur(
+            LARGEUR_OPTIONS,
+            &mut ponts,
+            "Autoriser le profil sur les ponts",
+        ))
+        .on_hover_text(
+            "La route suit le tablier : le terrain du fond franchi reste dessous, \
+                     bords à la largeur type, chutes de bord et dévers non mesurés",
+        )
+        .changed()
+    {
+        profil.poser_ponts_autorises(ponts);
+    }
+    intertitre(ui, "Export en PDF");
+    ui.add_enabled(
+        a_long,
+        interrupteur(
+            LARGEUR_OPTIONS,
+            &mut profil.preferences.pdf_en_long,
+            "Profil en long (2e page)",
+        ),
+    )
+    .on_hover_text("Ajouter au PDF une 2e page avec le profil en long (choix retenu)")
+    .on_disabled_hover_text("Ce profil n'a pas de profil en long");
+    intertitre(ui, "Éléments du graphique");
+    for (element, present) in Element::TOUS.into_iter().zip(presents) {
+        let mut montre = profil.preferences.montre(element);
+        let case = ui.add_enabled(
+            present,
+            interrupteur(LARGEUR_OPTIONS, &mut montre, element.libelle()),
+        );
+        if case
+            .on_disabled_hover_text("Ce profil n'en contient pas")
+            .changed()
+        {
+            profil.preferences.montrer(element, montre);
+        }
+    }
 }
 
 /// Graphique, ou ce qui l'empêche d'être là.
@@ -460,11 +541,31 @@ fn legende_en_clair(ui: &mut Ui, sujet: &Sujet, survol: Option<Survol>, canopee:
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::{Pos2, RawInput, Rect};
+    use eframe::egui::{Pos2, RawInput, Rect, TextStyle};
 
     use super::*;
+    use crate::fiche::TAILLE_INTERRUPTEUR;
     use crate::profil::etat::ProfilEnTravers;
     use crate::profil::preferences::Preferences;
+
+    #[test]
+    fn les_options_tiennent_a_cote_de_leur_interrupteur() {
+        let contexte = Context::default();
+        theme::appliquer(&contexte);
+        let mut sortie = contexte.run_ui(RawInput::default(), |ui| {
+            for element in Element::TOUS {
+                let police = TextStyle::Body.resolve(ui.style());
+                let texte = ui.painter().layout_no_wrap(
+                    element.libelle().to_owned(),
+                    police,
+                    ui.visuals().text_color(),
+                );
+                let place = LARGEUR_OPTIONS - TAILLE_INTERRUPTEUR.x;
+                assert!(texte.size().x < place, "{}", element.libelle());
+            }
+        });
+        sortie.textures_delta.clear();
+    }
 
     /// Un contenu plus grand que sa place élargirait la fenêtre à chaque image.
     #[test]

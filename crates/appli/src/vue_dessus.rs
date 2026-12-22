@@ -1524,6 +1524,20 @@ mod tests {
         assert_eq!(vue.reglage(&fiche).map(|r| r.roulis), Some(0.5));
     }
 
+    impl VueDuDessus {
+        /// Vue allumée, avec la pose de `photo` et une correction du tangage à la main.
+        pub fn allumee_pour_essai(photo: &str) -> Self {
+            let mut scene =
+                scene_d_essai(photo, Avancement::SansVoisine, OrigineInclinaison::Route);
+            scene.reglage.tangage = 0.45;
+            VueDuDessus {
+                allumee: true,
+                scene: Some(scene),
+                ..VueDuDessus::default()
+            }
+        }
+    }
+
     fn scene_d_essai(photo: &str, raccords: Avancement, origine: OrigineInclinaison) -> Scene {
         Scene {
             photo: photo.to_owned(),

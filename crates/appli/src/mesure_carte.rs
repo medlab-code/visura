@@ -13,6 +13,7 @@ use geo::geodesie::LonLat;
 use interface::theme::nombre;
 use services::panoramax::Photo;
 
+use crate::valeur_mesuree::ValeurMesuree;
 use crate::vue_dessus::VueAffichee;
 
 /// Infobulle de l'incertitude (deux écarts-types, `docs/VUE-DU-DESSUS.md` § 3ter).
@@ -39,22 +40,21 @@ pub enum Resultat {
 }
 
 impl Resultat {
-    /// Texte de la liste des mesures.
-    pub fn texte(&self) -> String {
+    /// Valeur de la liste des mesures.
+    pub fn valeur(&self) -> ValeurMesuree {
         match *self {
             Resultat::Longueur {
                 metres,
                 incertitude: None,
-            } => format!("{} m (sur le fond de carte)", nombre(metres, 2)),
+            } => ValeurMesuree::sans_incertitude(metres, "sur le fond de carte"),
             Resultat::Longueur {
                 metres,
                 incertitude: Some(incertitude),
-            } => format!("{} m ± {} m", nombre(metres, 2), nombre(incertitude, 2)),
-            Resultat::Surface { aire, perimetre } => format!(
-                "{} m² · périmètre {} m",
-                nombre(aire, 1),
-                nombre(perimetre, 1)
-            ),
+            } => ValeurMesuree::en_metres(metres, incertitude),
+            Resultat::Surface { aire, perimetre } => ValeurMesuree {
+                valeur: format!("{} m²", nombre(aire, 1)),
+                precision: format!("· périmètre {} m", nombre(perimetre, 1)),
+            },
         }
     }
 
@@ -484,7 +484,13 @@ mod tests {
                 }
             ));
             assert_eq!(mesure.photo, None);
-            assert!(mesure.resultat.texte().ends_with("(sur le fond de carte)"));
+            assert!(
+                mesure
+                    .resultat
+                    .valeur()
+                    .texte()
+                    .ends_with("(sur le fond de carte)")
+            );
         }
     }
 
@@ -535,19 +541,19 @@ mod tests {
             incertitude: Some(0.123),
         };
         assert_eq!(avec.etiquette(), "4,32 m");
-        assert_eq!(avec.texte(), "4,32 m ± 0,12 m");
+        assert_eq!(avec.valeur().texte(), "4,32 m ± 0,12 m");
         let sans = Resultat::Longueur {
             metres: 4.321,
             incertitude: None,
         };
         assert_eq!(sans.etiquette(), "4,32 m");
-        assert_eq!(sans.texte(), "4,32 m (sur le fond de carte)");
+        assert_eq!(sans.valeur().texte(), "4,32 m (sur le fond de carte)");
         let surface = Resultat::Surface {
             aire: 12.46,
             perimetre: 15.23,
         };
         assert_eq!(surface.etiquette(), "12,5 m²");
-        assert_eq!(surface.texte(), "12,5 m² · périmètre 15,2 m");
+        assert_eq!(surface.valeur().texte(), "12,5 m² · périmètre 15,2 m");
     }
 
     /// Fiche à `nord` mètres au nord de la caméra, prise à `seconde` secondes d'une heure fixe.

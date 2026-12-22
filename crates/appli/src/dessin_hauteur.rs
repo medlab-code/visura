@@ -19,7 +19,7 @@ use eframe::egui::{
 };
 use interface::theme::{COULEUR_ACCENT, nombre, nombre_signe};
 
-use crate::commandes_photo::RAYON_COINS;
+use crate::barre_sombre;
 use crate::mesure_hauteur::{
     DROITE_BAS, DROITE_HAUT, DROITE_PAS, Mesure, Mesures, Verticale, direction_brute_a,
     est_inclinee, hauteur_du_pied_permise, hauteur_permise, metres_par_pixel_hd,
@@ -904,7 +904,7 @@ pub(crate) fn etiquette_a(
         return;
     }
     placees.push(fond);
-    painter.rect_filled(fond, RAYON_COINS, Color32::from_black_alpha(150));
+    barre_sombre::fond(painter, fond);
     painter.galley(fond.min + rembourrage, galerie, Color32::WHITE);
 }
 

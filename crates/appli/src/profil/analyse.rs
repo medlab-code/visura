@@ -15,6 +15,7 @@ use coeur::profil::{
 };
 use coeur::repere::vers_geographique;
 use geo::geodesie::wgs84_vers_lambert93;
+use interface::theme;
 use services::ClientWeb;
 use services::nuage::{self, Bande, Dalle, Noeud, PointNuage, Suivi};
 use services::panoramax::Photo;
@@ -113,9 +114,9 @@ pub fn analyser(
     for (fait, (rang, noeud)) in blocs.iter().enumerate() {
         dire(
             format!(
-                "Lecture du nuage LiDAR HD {} % ({:.1} Mo)",
+                "Lecture du nuage LiDAR HD {} % ({} Mo)",
                 (100.0 * fait as f64 / blocs.len() as f64).round(),
-                octets.load(Ordering::Relaxed) as f64 / 1e6
+                theme::nombre(octets.load(Ordering::Relaxed) as f64 / 1e6, 1)
             ),
             Some(fait as f32 / blocs.len() as f32),
         );

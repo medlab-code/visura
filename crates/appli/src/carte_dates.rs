@@ -6,19 +6,21 @@
 
 use std::sync::Arc;
 
+#[cfg(test)]
+use eframe::egui::Pos2;
 use eframe::egui::{
-    Align2, Color32, CursorIcon, FontId, Galley, Id, Painter, Pos2, Rect, Sense, Shape, Stroke,
-    StrokeKind, Ui, Vec2, pos2, text::LayoutJob, vec2,
+    Align2, Color32, CursorIcon, FontId, Galley, Id, Painter, Rect, Sense, Stroke, StrokeKind, Ui,
+    Vec2, pos2, text::LayoutJob, vec2,
 };
-use interface::theme::famille_grasse;
+use interface::theme::{COULEUR_ACTION, famille_grasse};
 use services::panoramax::mois_annee;
 
-use crate::commandes_photo::{RAYON_COINS, zone_assez_grande};
+use crate::barre_sombre::{self, MARGE};
+use crate::commandes_photo::zone_assez_grande;
 use crate::dates::{Dates, Passage};
+use crate::icones::{COTE, Icone};
 use crate::vignettes::Vignettes;
 
-/// Marge entre la carte et le bord de la photo.
-const MARGE: f32 = 12.0;
 const HAUTEUR_CARTE: f32 = 28.0;
 /// Hauteur de la ligne du lieu, au-dessus de la carte.
 const HAUTEUR_LIEU: f32 = 22.0;
@@ -35,7 +37,6 @@ const TAILLE_VIGNETTE: Vec2 = vec2(96.0, 58.0);
 const HAUTEUR_DATE: f32 = 16.0;
 /// Largeur laissée libre à droite de la rangée pour le panneau de commandes.
 const LARGEUR_RESERVEE: f32 = 150.0;
-const BLEU_OUVERTE: Color32 = Color32::from_rgb(0x3b, 0x82, 0xf6);
 const GRIS_ATTENTE: Color32 = Color32::from_gray(70);
 
 /// Emplacements de la carte et de la rangée de vignettes.
@@ -120,6 +121,11 @@ fn id_etat() -> Id {
 /// La carte est dépliée (l'état survit au changement de photo).
 fn depliee(ui: &Ui) -> bool {
     ui.data(|d| d.get_temp(id_etat())).unwrap_or(false)
+}
+
+#[cfg(test)]
+pub fn deplier_pour_essai(ui: &Ui) {
+    ui.data_mut(|d| d.insert_temp(id_etat(), true));
 }
 
 /// Textes de l'encart : la date et, si le lieu est connu, son étiquette.
@@ -213,11 +219,7 @@ pub fn afficher(
     let a_ouvrir = disposition.rangee.and_then(|(rangee, visibles)| {
         afficher_rangee(ui, &peintre, rangee, dates, visibles, vignettes)
     });
-    peintre.rect_filled(
-        disposition.encart(),
-        RAYON_COINS,
-        Color32::from_black_alpha(150),
-    );
+    barre_sombre::fond(&peintre, disposition.encart());
     if let (Some(rect), Some(galley), Some(texte)) = (disposition.lieu, textes.lieu, lieu) {
         afficher_lieu(ui, &peintre, rect, galley, texte);
     }
@@ -268,20 +270,16 @@ fn afficher_carte(
     );
     peintre.galley(position, galley, Color32::WHITE);
     if depliable {
-        let centre = pos2(carte.right() - REMBOURRAGE - 4.0, carte.center().y);
-        peintre.add(fleche(centre, depliee));
+        let centre = pos2(carte.right() - REMBOURRAGE - 5.0, carte.center().y);
+        let zone = Rect::from_center_size(centre, Vec2::splat(COTE));
+        // La rangée s'ouvre au-dessus de la carte.
+        let fleche = if depliee {
+            Icone::Replier
+        } else {
+            Icone::Deplier
+        };
+        fleche.dessiner(ui, zone, Color32::WHITE);
     }
-}
-
-/// Petit triangle plein, tourné vers la droite (carte repliée) ou vers le bas (dépliée), en sens horaire à l'écran.
-fn fleche(centre: Pos2, depliee: bool) -> Shape {
-    let points = if depliee {
-        [(-5.0, -3.0), (5.0, -3.0), (0.0, 3.0)]
-    } else {
-        [(-3.0, -5.0), (3.0, 0.0), (-3.0, 5.0)]
-    };
-    let points = points.map(|(x, y)| centre + vec2(x, y)).to_vec();
-    Shape::convex_polygon(points, Color32::WHITE, Stroke::NONE)
 }
 
 /// Dessine la rangée de vignettes (les `visibles` plus récentes) ; rend la photo de la vignette cliquée.
@@ -293,7 +291,7 @@ fn afficher_rangee(
     visibles: usize,
     vignettes: &mut Vignettes,
 ) -> Option<String> {
-    peintre.rect_filled(rangee, RAYON_COINS, Color32::from_black_alpha(150));
+    barre_sombre::fond(peintre, rangee);
     // Sous les vignettes : le fond de la rangée garde clics et glissés.
     ui.interact(rangee, Id::unique("rangee_dates"), Sense::click_and_drag());
     let premier = dates.passages.len() - visibles;
@@ -329,12 +327,12 @@ fn afficher_vignette(
             peintre.image(texture.id(), rect, uv, Color32::WHITE);
         }
         None => {
-            peintre.rect_filled(rect, 2.0, GRIS_ATTENTE);
+            peintre.rect_filled(rect, 4.0, GRIS_ATTENTE);
         }
     }
     if passage.ouvert {
-        let trait_ = Stroke::new(2.5, BLEU_OUVERTE);
-        peintre.rect_stroke(rect, 2.0, trait_, StrokeKind::Outside);
+        let trait_ = Stroke::new(2.5, COULEUR_ACTION);
+        peintre.rect_stroke(rect, 4.0, trait_, StrokeKind::Outside);
     }
     peintre.text(
         pos2(rect.center().x, rect.bottom() + 2.0),

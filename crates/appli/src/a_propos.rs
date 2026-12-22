@@ -11,6 +11,8 @@ use eframe::egui::{
 };
 use interface::theme;
 
+use crate::fiche::{Ligne, fiche, lignes};
+
 /// Bibliothèques intégrées (Linux et Windows) : nom, version, licence ; produite par `tools/licences.sh`.
 const BIBLIOTHEQUES: &str = include_str!("../licences.tsv");
 
@@ -40,7 +42,7 @@ pub fn fenetre(contexte: &Context, ouverte: &mut bool) {
             ui.set_width(LARGEUR);
             ui.vertical_centered(afficher_presentation);
             ui.add_space(ESPACE);
-            theme::encadre(ui, |ui| {
+            fiche(ui, |ui| {
                 ui.with_layout(Layout::top_down(Align::Min), afficher_mentions);
             });
             ui.add_space(8.0);
@@ -62,16 +64,18 @@ fn afficher_presentation(ui: &mut Ui) {
 }
 
 fn afficher_mentions(ui: &mut Ui) {
-    theme::ligne_info(
+    let auteur = format!("© 2026 {}", env!("CARGO_PKG_AUTHORS"));
+    lignes(
         ui,
-        "Auteur",
-        &format!("© 2026 {}", env!("CARGO_PKG_AUTHORS")),
+        &[
+            Ligne::new("Auteur", auteur),
+            Ligne::new("Licence", "GNU GPL version 2 ou ultérieure"),
+            Ligne::new("Fonds de carte", "© IGN"),
+            Ligne::new("Photos", "Panoramax, selon la licence de chaque photo"),
+            Ligne::new("Police", "Inter, © The Inter Project Authors"),
+            Ligne::new("Licence de la police", "SIL Open Font License 1.1"),
+        ],
     );
-    theme::ligne_info(ui, "Licence", "GNU GPL version 2 ou ultérieure");
-    theme::ligne_info(ui, "Fonds de carte", "© IGN");
-    theme::ligne_info(ui, "Photos", "Panoramax, selon la licence de chaque photo");
-    theme::ligne_info(ui, "Police", "Inter, © The Inter Project Authors");
-    theme::ligne_info(ui, "Licence de la police", "SIL Open Font License 1.1");
 }
 
 fn afficher_bibliotheques(ui: &mut Ui) {

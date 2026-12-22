@@ -3,7 +3,10 @@
 
 //! Place de la carte et de la photo, et les boutons de la carte qui les échangent ou détachent la carte.
 
-use eframe::egui::{Button, Pos2, Response, Shape, Stroke, Ui, vec2};
+use eframe::egui::Ui;
+
+use crate::barre_outils_carte::bouton_de_barre;
+use crate::icones::Icone;
 
 /// Clé de la disposition dans le stockage de l'application (voir [`Disposition::en_chaine`]).
 pub const CLE_DISPOSITION: &str = "disposition";
@@ -57,76 +60,31 @@ impl Disposition {
     }
 }
 
-/// Bouton « échanger la carte et la photo » (deux flèches opposées), enfoncé quand elles le sont ; vrai s'il vient
-/// d'être cliqué.
+/// Bouton « échanger la carte et la photo », allumé quand elles le sont ; vrai s'il vient d'être cliqué.
 pub fn bouton_echange(ui: &mut Ui, disposition: Disposition) -> bool {
     let echangee = disposition == Disposition::Echangee;
-    // Bouton sans texte : les flèches sont dessinées par-dessus.
-    let hauteur = ui.spacing().interact_size.y.max(24.0);
-    let bouton = Button::selectable(echangee, "").min_size(vec2(34.0, hauteur));
-    let reponse = ui
-        .add_enabled(disposition != Disposition::Detachee, bouton)
-        .on_hover_text(if echangee {
-            "Remettre la carte au-dessus du panneau et la photo en grand"
-        } else {
-            "Échanger la carte et la photo (place et taille)"
-        })
-        .on_disabled_hover_text("La carte est déjà dans sa propre fenêtre");
-    let trait_ = trait_d_icone(ui, &reponse, echangee);
-    let centre = reponse.rect.center();
-    for sens in [1.0, -1.0] {
-        // Flèche du haut vers la droite, flèche du bas vers la gauche.
-        let point = |x: f32, y: f32| -> Pos2 { centre + sens * vec2(x, y) };
-        let bout = point(8.0, -3.5);
-        let segments = [point(-7.0, -3.5), point(4.5, -7.0), point(4.5, 0.0)];
-        for depart in segments {
-            ui.painter().line_segment([depart, bout], trait_);
-        }
-    }
-    reponse.clicked()
+    let aide = if echangee {
+        "Remettre la carte au-dessus du panneau et la photo en grand"
+    } else {
+        "Échanger la carte et la photo (place et taille)"
+    };
+    ui.add_enabled_ui(disposition != Disposition::Detachee, |ui| {
+        bouton_de_barre(ui, Icone::Echanger, None, echangee, aide)
+    })
+    .inner
+    .on_disabled_hover_text("La carte est déjà dans sa propre fenêtre")
+    .clicked()
 }
 
-/// Bouton « détacher la carte » (un cadre et une flèche qui en sort), enfoncé quand elle l'est ; vrai s'il vient d'être
-/// cliqué.
+/// Bouton « détacher la carte », allumé quand elle l'est ; vrai s'il vient d'être cliqué.
 pub fn bouton_detacher(ui: &mut Ui, disposition: Disposition) -> bool {
     let detachee = disposition == Disposition::Detachee;
-    let hauteur = ui.spacing().interact_size.y.max(24.0);
-    let bouton = Button::selectable(detachee, "").min_size(vec2(34.0, hauteur));
-    let reponse = ui.add(bouton).on_hover_text(if detachee {
+    let aide = if detachee {
         "Remettre la carte dans la fenêtre principale"
     } else {
         "Détacher la carte dans une fenêtre à part (second écran)"
-    });
-    let trait_ = trait_d_icone(ui, &reponse, detachee);
-    let centre = reponse.rect.center();
-    let ligne = |points: &[(f32, f32)]| {
-        let points = points.iter().map(|&(x, y)| centre + vec2(x, y)).collect();
-        ui.painter().add(Shape::line(points, trait_));
     };
-    ligne(&[
-        (-1.0, -5.0),
-        (-7.0, -5.0),
-        (-7.0, 7.0),
-        (5.0, 7.0),
-        (5.0, 1.0),
-    ]);
-    ligne(&[(-1.0, 1.0), (7.0, -7.0)]);
-    ligne(&[(2.0, -7.0), (7.0, -7.0), (7.0, -2.0)]);
-    reponse.clicked()
-}
-
-/// Trait des icônes, à la couleur du texte du bouton.
-fn trait_d_icone(ui: &Ui, reponse: &Response, enfonce: bool) -> Stroke {
-    let visuels = ui.style().interact_selectable(reponse, enfonce);
-    let couleur = visuels.text_color();
-    Stroke::new(
-        1.8,
-        if reponse.enabled() {
-            couleur
-        } else {
-            couleur.gamma_multiply(0.4)
-        },
-    )
+    bouton_de_barre(ui, Icone::Detacher, None, detachee, aide).clicked()
 }
 
 #[cfg(test)]

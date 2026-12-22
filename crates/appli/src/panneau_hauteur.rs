@@ -5,14 +5,22 @@
 //! des mesures.
 //! La consigne d'étape est dans la barre en haut de la photo.
 
+use std::cmp::Ordering;
+
 use coeur::precision::texte_etat;
 use coeur::triangulation::{
     ANGLE_FAIBLE, ECART_ALERTE, Methode, PRECISION_GPS_ALERTE, PRECISION_GPS_SUPPOSEE,
     Triangulation,
 };
-use eframe::egui::{Align, Button, Checkbox, Label, Layout, RichText, Ui};
-use interface::theme::{self, COULEUR_VIGILANCE, nombre};
+use eframe::egui::{Align, Button, Color32, Label, Layout, RichText, Ui, Vec2, vec2};
+use interface::theme::{self, COULEUR_CONFORT, COULEUR_VIGILANCE, nombre};
 
+use crate::fiche::{
+    Ligne, bouton_bleu, bouton_icone, grande_valeur, gras, interrupteur, largeur_de_bouton, lignes,
+    voyant,
+};
+use crate::icones::Icone;
+use crate::ligne_de_mesure::{ActionDeMesure, LigneDeMesure};
 use crate::mesure_carte::{INFOBULLE_INCERTITUDE, MesureCarte, Resultat};
 use crate::mesure_hauteur::{Detail, Mesure, Mesures, est_inclinee};
 use crate::panneau_largeur;
@@ -20,7 +28,9 @@ use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
 
 /// Retrait (points) des lignes de détail sous une mesure.
-const RETRAIT_DETAIL: f32 = 16.0;
+const RETRAIT_DETAIL: f32 = 20.0;
+/// Espace vertical entre les éléments de la fiche d'une mesure en cours.
+const ESPACE_LIGNES: f32 = 6.0;
 
 /// Ce qu'il reste à faire pour la mesure courante.
 pub fn consigne(mesures: &Mesures) -> &'static str {
@@ -108,25 +118,102 @@ pub fn commandes_et_alertes(
     preparations: &mut Preparations,
     photo: &PhotoOuverte,
 ) {
-    ui.spacing_mut().item_spacing.y = 4.0;
-    entete(ui, mesures, preparations, &photo.fiche.id);
-    ui.add(
-        Label::new(
-            RichText::new(etat_de_la_photo(preparations, photo))
-                .small()
-                .weak(),
-        )
-        .wrap(),
-    );
+    ui.spacing_mut().item_spacing.y = ESPACE_LIGNES;
+    entete(ui, mesures);
+    resultat(ui, mesures);
+    ui.horizontal_top(|ui| {
+        voyant(ui, couleur_de_l_etat(preparations, photo));
+        let etat = etat_de_la_photo(preparations, photo);
+        // Le voyant orange remplace le signe d'alerte du texte.
+        let etat = etat.trim_start_matches("⚠ ");
+        ui.add(Label::new(RichText::new(etat).small()).wrap());
+    });
     if let Some(mesure) = mesures.courante() {
         let axe = mesure.axe_qui_compte(&photo.fiche.id);
         if est_inclinee(axe) {
             ui.add(Label::new(RichText::new(information_inclinaison(axe)).small()).wrap());
         }
         for alerte in alertes(mesure) {
-            theme::alerte(ui, COULEUR_VIGILANCE, &alerte);
+            let couleur = theme::texte_colore(ui, COULEUR_VIGILANCE);
+            theme::alerte(ui, couleur, &alerte);
         }
     }
+    commandes(ui, mesures, preparations, &photo.fiche.id);
+}
+
+/// Vert si la position et l'inclinaison de la photo sont sûres, orange sinon ou en attendant de le savoir.
+fn couleur_de_l_etat(preparations: &Preparations, photo: &PhotoOuverte) -> Color32 {
+    let fiche = &photo.fiche;
+    let position_sure = preparations
+        .precision(fiche)
+        .is_some_and(|resultat| !resultat.degrade());
+    if position_sure && preparations.calage().inclinaison(&fiche.id).is_some() {
+        COULEUR_CONFORT
+    } else {
+        COULEUR_VIGILANCE
+    }
+}
+
+/// Étapes d'une mesure de hauteur, dans l'ordre.
+const ETAPES: [&str; 3] = ["Pied", "2e photo", "Sommet"];
+
+/// Rang dans [`ETAPES`] de ce qu'il reste à faire ; `ETAPES.len()` si tout est posé.
+fn etape_en_cours(mesures: &Mesures) -> usize {
+    let Some(mesure) = mesures.courante().filter(|m| !m.est_vide()) else {
+        return 0;
+    };
+    if mesure.calcul.triangulation.is_err() {
+        1
+    } else if mesure.saisie.curseur_en_attente() {
+        2
+    } else {
+        ETAPES.len()
+    }
+}
+
+/// Icône, nom de la mesure courante et ses étapes : faites en vert, celle en cours dans une pastille bleue.
+fn entete(ui: &mut Ui, mesures: &Mesures) {
+    ui.horizontal_wrapped(|ui| {
+        Icone::Hauteur.afficher(ui, theme::bleu_texte(ui));
+        let nom = mesures.courante().map_or("Hauteur", |m| &m.saisie.nom);
+        ui.label(gras(nom));
+        if !mesures.active() {
+            ui.label(
+                RichText::new("Arrêtée : les mesures restent affichées")
+                    .small()
+                    .weak(),
+            );
+            return;
+        }
+        let en_cours = etape_en_cours(mesures);
+        for (rang, etape) in ETAPES.into_iter().enumerate() {
+            let vert = theme::texte_colore(ui, COULEUR_CONFORT);
+            let texte = match rang.cmp(&en_cours) {
+                Ordering::Less => RichText::new(format!("✓ {etape}")).color(vert),
+                Ordering::Equal => RichText::new(format!(" {etape} "))
+                    .color(Color32::WHITE)
+                    .background_color(theme::COULEUR_ACTION),
+                Ordering::Greater => RichText::new(etape).weak(),
+            };
+            ui.label(texte.small());
+        }
+    });
+}
+
+/// Hauteur mesurée, en grand ; à plusieurs sommets, une ligne pour chacun et pour chaque écart.
+fn resultat(ui: &mut Ui, mesures: &Mesures) {
+    let Some(mesure) = mesures.courante() else {
+        return;
+    };
+    if let Some(valeur) = mesure.valeur() {
+        grande_valeur(ui, &valeur);
+    }
+    let details = mesure.details();
+    let details: Vec<Ligne> = details
+        .iter()
+        .map(|detail| Ligne::new(&detail.nom, detail.texte.as_str()))
+        .collect();
+    ui.scope(|ui| lignes(ui, &details));
 }
 
 /// Ce que veut dire une droite inclinée de `axe` degrés pour la mesure.
@@ -138,36 +225,28 @@ fn information_inclinaison(axe: f64) -> String {
     )
 }
 
-/// « Nouvelle mesure », « Ajouter un sommet », « Droite verticale » et « Sur un pont » sur une ligne (« Annuler » est
-/// dans la barre en haut de la photo).
-/// `photo` : identifiant de la photo affichée.
-fn entete(ui: &mut Ui, mesures: &mut Mesures, preparations: &mut Preparations, photo: &str) {
-    // La consigne de l'étape est affichée en haut de la photo (`visionneuse`).
-    if !mesures.active() {
-        ui.add(
-            Label::new(
-                RichText::new("Mesure arrêtée : les mesures faites restent affichées").strong(),
-            )
-            .wrap(),
-        );
-    }
+/// « Nouvelle mesure », « Ajouter un sommet », « Droite verticale » et « Sur un pont » (« Annuler » est dans la barre en
+/// haut de la photo). `photo` : identifiant de la photo affichée.
+fn commandes(ui: &mut Ui, mesures: &mut Mesures, preparations: &mut Preparations, photo: &str) {
+    let taille = vec2(largeur_de_bouton(ui), 0.0);
+    ui.spacing_mut().item_spacing.y = ui.spacing().item_spacing.x;
     ui.horizontal_wrapped(|ui| {
         let vide = mesures.courante().is_none_or(Mesure::est_vide);
         if ui
-            .add_enabled(!vide, Button::new("Nouvelle mesure"))
+            .add_enabled(!vide, bouton_bleu("Nouvelle mesure").min_size(taille))
             .on_hover_text("Garde cette mesure et en commence une autre")
             .on_disabled_hover_text("La mesure en cours est vide : visez d'abord le pied d'un objet")
             .clicked()
         {
             mesures.nouvelle_mesure();
         }
-        bouton_ajouter_un_sommet(ui, mesures);
+        bouton_ajouter_un_sommet(ui, mesures, taille);
         let axe = mesures
             .courante()
             .and_then(|m| m.calcul.verticale(photo))
             .map(|v| v.axe);
         if ui
-            .add_enabled(axe.is_some_and(est_inclinee), Button::new("Droite verticale"))
+            .add_enabled(axe.is_some_and(est_inclinee), Button::new("Droite verticale").min_size(taille))
             .on_hover_text("Remet la droite verte à la verticale (double clic sur la droite : de même)")
             .on_disabled_hover_text(
                 "La droite est déjà verticale : glissez-la entre les curseurs pour suivre un objet penché",
@@ -176,11 +255,11 @@ fn entete(ui: &mut Ui, mesures: &mut Mesures, preparations: &mut Preparations, p
         {
             mesures.incliner_droite(preparations.calage(), photo, 0.0, true);
         }
-        // La détection (photo posée sur un tablier) coche la case et la grise : la décocher n'aurait pas d'effet.
+        // La détection (photo posée sur un tablier) allume l'interrupteur et le grise : l'éteindre n'aurait pas d'effet.
         let automatique = preparations.sur_un_pont_automatique();
         let mut pont = preparations.sur_un_pont();
         let case = ui
-            .add_enabled(!automatique, Checkbox::new(&mut pont, "Sur un pont"))
+            .add_enabled(!automatique, interrupteur(taille.x, &mut pont, "Sur un pont"))
             .on_hover_text(
                 "Le LiDAR décrit le sol sous l'ouvrage : ni inclinaison déduite du sol, ni lecture du sol au point",
             );
@@ -199,7 +278,7 @@ fn entete(ui: &mut Ui, mesures: &mut Mesures, preparations: &mut Preparations, p
 }
 
 /// « Ajouter un sommet » : grisé tant qu'aucun sommet n'est posé et tant qu'un curseur attend déjà.
-fn bouton_ajouter_un_sommet(ui: &mut Ui, mesures: &mut Mesures) {
+fn bouton_ajouter_un_sommet(ui: &mut Ui, mesures: &mut Mesures, taille: Vec2) {
     let saisie = mesures.courante().map(|m| &m.saisie);
     let aucun_sommet = saisie.is_none_or(|s| s.sommets.is_empty());
     let possible = saisie.is_some_and(|s| !s.sommets.is_empty() && !s.ajout);
@@ -209,7 +288,7 @@ fn bouton_ajouter_un_sommet(ui: &mut Ui, mesures: &mut Mesures) {
         "Un curseur attend déjà : glissez-le jusqu'au sommet à mesurer"
     };
     if ui
-        .add_enabled(possible, Button::new("Ajouter un sommet"))
+        .add_enabled(possible, Button::new("Ajouter un sommet").min_size(taille))
         .on_hover_text(
             "Mesure un autre point du même objet, par exemple le haut et le bas d'un panneau",
         )
@@ -227,30 +306,31 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
     let mut sommet_a_supprimer = None;
     let courante = mesures.indice_courante();
     for (indice, mesure) in mesures.liste().iter().enumerate() {
-        ui.horizontal(|ui| {
-            let nom = RichText::new(&mesure.saisie.nom);
-            if ui
-                .add(Button::selectable(courante == Some(indice), nom))
-                .on_hover_text("Rendre cette mesure courante et ouvrir sa photo")
-                .clicked()
-            {
-                a_ouvrir = Some(indice);
-            }
-            ui.add(Label::new(mesure.resume()).wrap());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .small_button("×")
-                    .on_hover_text("Supprimer cette mesure")
-                    .clicked()
-                {
-                    a_supprimer = Some(indice);
+        let valeur = mesure.valeur();
+        // Plusieurs sommets : les lignes de détail disent tout.
+        let resume = if mesure.saisie.sommets.len() >= 2 {
+            String::new()
+        } else {
+            mesure.resume()
+        };
+        let ligne = LigneDeMesure {
+            icone: Icone::Hauteur,
+            nom: &mesure.saisie.nom,
+            resultat: valeur.as_ref().ok_or(resume.as_str()),
+            choisie: courante == Some(indice),
+            infobulle: Some("Rendre cette mesure courante et ouvrir sa photo"),
+        };
+        let clic = ligne.afficher(ui, |ui| {
+            for detail in mesure.details() {
+                if ligne_de_detail(ui, &detail) {
+                    sommet_a_supprimer = detail.sommet.map(|sommet| (indice, sommet));
                 }
-            });
-        });
-        for detail in mesure.details() {
-            if ligne_de_detail(ui, &detail) {
-                sommet_a_supprimer = detail.sommet.map(|sommet| (indice, sommet));
             }
+        });
+        match clic.action {
+            Some(ActionDeMesure::Ouvrir) => a_ouvrir = Some(indice),
+            Some(ActionDeMesure::Supprimer) => a_supprimer = Some(indice),
+            None => {}
         }
     }
     let largeur_a_ouvrir = panneau_largeur::liste(ui, mesures);
@@ -276,56 +356,53 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
     mesures.courante()?.photo_a_ouvrir().map(str::to_owned)
 }
 
-/// Une ligne par mesure de la carte : nom, résultat (avec l'infobulle de l'incertitude), « × ». Retourne la mesure dont
-/// le « × » est cliqué et celle que le pointeur survole.
+/// Une fiche par mesure de la carte (l'infobulle dit d'où vient l'incertitude). Retourne la mesure à supprimer et celle
+/// que le pointeur survole.
 fn lignes_des_mesures_de_la_carte(
     ui: &mut Ui,
     cartes: &[MesureCarte],
 ) -> (Option<usize>, Option<usize>) {
     let (mut a_supprimer, mut survolee) = (None, None);
     for (indice, mesure) in cartes.iter().enumerate() {
-        let ligne = ui.horizontal(|ui| {
-            ui.label(RichText::new(&mesure.nom).strong());
-            let texte = ui.add(Label::new(mesure.resultat.texte()).wrap());
-            if matches!(
-                mesure.resultat,
-                Resultat::Longueur {
-                    incertitude: Some(_),
-                    ..
-                }
-            ) {
-                texte.on_hover_text(INFOBULLE_INCERTITUDE);
+        let (icone, infobulle) = match mesure.resultat {
+            Resultat::Longueur { incertitude, .. } => {
+                (Icone::Mesures, incertitude.map(|_| INFOBULLE_INCERTITUDE))
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .small_button("×")
-                    .on_hover_text("Supprimer cette mesure")
-                    .clicked()
-                {
-                    a_supprimer = Some(indice);
-                }
-            });
-        });
-        if ligne.response.contains_pointer() {
+            Resultat::Surface { .. } => (Icone::Surface, None),
+        };
+        let ligne = LigneDeMesure {
+            icone,
+            nom: &mesure.nom,
+            resultat: Ok(&mesure.resultat.valeur()),
+            choisie: false,
+            infobulle,
+        };
+        let clic = ligne.afficher(ui, |_| {});
+        if clic.action == Some(ActionDeMesure::Supprimer) {
+            a_supprimer = Some(indice);
+        }
+        if clic.survolee {
             survolee = Some(indice);
         }
     }
     (a_supprimer, survolee)
 }
 
-/// Ligne en retrait d'un sommet, du curseur en attente ou d'un écart. Vrai si son « × » est cliqué.
+/// Ligne en retrait d'un sommet, du curseur en attente ou d'un écart. Vrai si sa croix est cliquée.
 fn ligne_de_detail(ui: &mut Ui, detail: &Detail) -> bool {
     ui.horizontal(|ui| {
         ui.add_space(RETRAIT_DETAIL);
-        let texte = format!("{} : {}", detail.nom, detail.texte);
-        ui.add(Label::new(RichText::new(texte).small()).wrap());
-        if detail.sommet.is_none() {
-            return false;
-        }
+        ui.label(RichText::new(&detail.nom).small().weak());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.small_button("×")
-                .on_hover_text("Supprimer ce sommet")
-                .clicked()
+            let supprimer = if detail.sommet.is_some() {
+                bouton_icone(ui, Icone::Croix, "Supprimer ce sommet").clicked()
+            } else {
+                // Même alignement que les lignes qui ont une croix.
+                ui.add_space(ui.spacing().interact_size.y + ui.spacing().item_spacing.x);
+                false
+            };
+            ui.add(Label::new(RichText::new(&detail.texte).small()).truncate());
+            supprimer
         })
         .inner
     })
@@ -333,35 +410,17 @@ fn ligne_de_detail(ui: &mut Ui, detail: &Detail) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub mod essais {
     use coeur::hauteur::Direction;
     use coeur::repere::{PointLocal, vers_geographique};
     use geo::geodesie::LonLat;
     use services::panoramax::Photo;
 
+    use super::*;
     use crate::photo::essais::fiche_a_360;
 
-    #[test]
-    fn la_consigne_suit_les_etapes() {
-        let mut mesures = Mesures::default();
-        assert_eq!(consigne(&mesures), "Cliquez au pied de l'objet");
-        let fiche = fiche_a_360(Some(0.0));
-        mesures.poser_visee(
-            &fiche,
-            Direction {
-                cap: 0.0,
-                elevation: -5.0,
-            },
-        );
-        assert_eq!(
-            consigne(&mesures),
-            "Passez à une autre photo et cliquez au même pied"
-        );
-    }
-
     /// Mesure de deux photos visant le même pied à 2 m sous les caméras.
-    fn mesures_a_deux_visees() -> (Mesures, Preparations) {
+    pub fn mesures_a_deux_visees() -> (Mesures, Preparations) {
         let origine = LonLat {
             lon: 5.0415,
             lat: 47.322,
@@ -387,6 +446,35 @@ mod tests {
         mesures.actualiser(&preparations);
         (mesures, preparations)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::essais::mesures_a_deux_visees;
+    use super::*;
+    use coeur::hauteur::Direction;
+
+    use crate::photo::essais::fiche_a_360;
+
+    #[test]
+    fn la_consigne_suit_les_etapes() {
+        let mut mesures = Mesures::default();
+        assert_eq!(consigne(&mesures), "Cliquez au pied de l'objet");
+        assert_eq!(etape_en_cours(&mesures), 0);
+        let fiche = fiche_a_360(Some(0.0));
+        mesures.poser_visee(
+            &fiche,
+            Direction {
+                cap: 0.0,
+                elevation: -5.0,
+            },
+        );
+        assert_eq!(
+            consigne(&mesures),
+            "Passez à une autre photo et cliquez au même pied"
+        );
+        assert_eq!(etape_en_cours(&mesures), 1);
+    }
 
     #[test]
     fn la_consigne_demande_le_nouveau_curseur_apres_un_premier_sommet() {
@@ -395,7 +483,9 @@ mod tests {
             consigne(&mesures),
             "Glissez le curseur rouge jusqu'au sommet"
         );
+        assert_eq!(etape_en_cours(&mesures), 2);
         mesures.poser_sommet(preparations.calage(), "a", 0, 3.0);
+        assert_eq!(etape_en_cours(&mesures), ETAPES.len());
         assert!(consigne(&mesures).starts_with("Réglez le sommet ou le pied"));
         mesures.ajouter_sommet();
         assert_eq!(

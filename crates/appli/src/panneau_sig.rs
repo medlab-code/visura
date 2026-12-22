@@ -5,13 +5,19 @@
 //! modification des objets, couleur par colonne (légende interactive) et étiquettes carte/photo.
 
 use coeur::sig::Valeur;
-use coeur::sig::style::{CHOIX_PALETTE, OperateurFiltre, ReglageEtiquette};
+use coeur::sig::style::{CHOIX_PALETTE, FiltreAttribut, OperateurFiltre, ReglageEtiquette};
 use eframe::egui::{
-    Button, Checkbox, CollapsingHeader, Color32, ComboBox, Grid, RichText, ScrollArea, TextEdit,
-    Ui, vec2,
+    Align, Button, Checkbox, Color32, ComboBox, CursorIcon, Label, Layout, Popup, Response,
+    RichText, Role, ScrollArea, Sense, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, vec2,
 };
 use interface::theme;
 
+use crate::fiche::{
+    ESPACE_FICHES, Ligne, bouton_bleu, bouton_de_champ, bouton_icone, bouton_icone_ou_raison,
+    fiche, fiche_repliable, fiche_vide, fond_choisi, gras, intertitre, largeur_de_champ, lignes,
+    reglage, voyant,
+};
+use crate::icones::Icone;
 use crate::sig::{CoucheChargee, SessionSig};
 
 /// Actions demandées à l'application depuis l'onglet « SIG ».
@@ -28,10 +34,29 @@ pub enum ActionSig {
     Supprimer(usize),
 }
 
+/// Espace entre deux boutons réduits à leur icône.
+const ECART_BOUTONS: f32 = 2.0;
+/// Largeur à partir de laquelle les actions de la couche tiennent à droite de son nom.
+const LARGEUR_ACTIONS_A_DROITE: f32 = 340.0;
+/// Place du bouton « Effacer » à droite de la valeur du filtre.
+const PLACE_EFFACER: f32 = 80.0;
+/// Place du bouton « Ajouter un objet » à droite de la recherche.
+const PLACE_AJOUTER: f32 = 150.0;
+const FICHE_EN_COURS: &str = "Fiche PDF en cours";
+
 const STATUTS_VERIF: [&str; 4] = ["", "vérifié", "à revoir", "absent"];
 
 fn libelle_statut(s: &str) -> &str {
     if s.is_empty() { "non vérifié" } else { s }
+}
+
+fn couleur_statut(statut: &str) -> Color32 {
+    match statut {
+        "vérifié" => theme::COULEUR_CONFORT,
+        "à revoir" => theme::COULEUR_VIGILANCE,
+        "absent" => theme::COULEUR_DANGER,
+        _ => Color32::GRAY,
+    }
 }
 
 /// Affiche l'onglet « SIG » et retourne l'action éventuelle demandée à l'application.
@@ -41,171 +66,228 @@ pub fn afficher(
     fiche_en_cours: bool,
     message_fiche: Option<&str>,
 ) -> Option<ActionSig> {
+    ui.spacing_mut().item_spacing.y = ESPACE_FICHES;
     let en_cours = sig.en_cours_fichier();
 
-    if let Some(msg) = message_fiche.or_else(|| sig.message()) {
-        ui.add(eframe::egui::Label::new(RichText::new(msg).color(theme::COULEUR_ACCENT)).wrap());
-        ui.add_space(4.0);
+    if let Some(message) = message_fiche.or_else(|| sig.message()) {
+        let couleur = theme::bleu_texte(ui);
+        ui.add(Label::new(RichText::new(message).color(couleur)).wrap());
     }
     let Some(couche) = sig.couche_mut() else {
         return accueil(ui, en_cours);
     };
     couche.terminer_saisie_ailleurs();
 
-    resume_de_la_couche(ui, couche);
-    let action_couche = barre_d_actions(ui, couche, en_cours, fiche_en_cours);
-    ui.separator();
-    let mut style_a_recalculer = reglage_du_filtre(ui, couche);
-    ui.separator();
-    let action_objet = CollapsingHeader::new("Parcours et modification des objets")
-        .default_open(true)
-        .show(ui, |ui| parcours(ui, couche, fiche_en_cours))
-        .body_returned
-        .flatten();
-    ui.separator();
-    style_a_recalculer |= reglage_de_la_couleur(ui, couche);
-    ui.separator();
-    style_a_recalculer |= reglage_des_etiquettes(ui, couche);
-    ui.add_space(6.0);
-    ui.label(
-        RichText::new(
-            "Recaler un objet : hors mesure, cliquez-le dans la photo, puis sa vraie place : il y reste. \
-             Flèches pour ajuster, Entrée pour valider, Échap pour annuler, \
-             Suppr pour supprimer l'objet.",
-        )
-        .weak()
-        .small(),
-    );
-
-    if style_a_recalculer {
+    let action_couche = fiche(ui, |ui| {
+        en_tete_de_la_couche(ui, couche, en_cours, fiche_en_cours)
+    });
+    let visibles = couche.indices_visibles();
+    let action_objet = fiche(ui, |ui| objet_choisi(ui, couche, &visibles, fiche_en_cours));
+    recherche_et_ajout(ui, couche);
+    let action_liste = fiche(ui, |ui| liste_des_objets(ui, couche, &visibles));
+    if reglages_de_la_couche(ui, couche) {
         couche.recalculer();
     }
-    action_objet.or(action_couche)
+    note(
+        ui,
+        "Recaler un objet : hors mesure, cliquez-le dans la photo, puis sa vraie place : il y reste. \
+         Flèches pour ajuster, Entrée pour valider, Échap pour annuler, \
+         Suppr pour supprimer l'objet.",
+    );
+    action_liste.or(action_objet).or(action_couche)
+}
+
+fn note(ui: &mut Ui, texte: &str) {
+    ui.add(Label::new(RichText::new(texte).small().weak()).wrap());
 }
 
 /// Onglet sans couche : import et formats acceptés.
 fn accueil(ui: &mut Ui, en_cours: bool) -> Option<ActionSig> {
-    let mut action = None;
-    ui.heading("Afficher vos objets sur les photos");
-    ui.add_space(4.0);
-    ui.label(
-            "Bornes, panneaux, réseaux… dessinés sur la carte et posés au sol dans la photo, à moins de 100 m.",
-        );
-    ui.add_space(8.0);
-    if ui
-        .add_enabled(!en_cours, Button::new("Importer un fichier…"))
-        .clicked()
-    {
-        action = Some(ActionSig::Importer);
-    }
-    ui.label(RichText::new("ou glissez-le dans la fenêtre").weak());
-    ui.add_space(8.0);
-    Grid::new("sig_formats").num_columns(2).show(ui, |ui| {
-        ui.strong("GeoJSON");
-        ui.label(".geojson, .json");
-        ui.end_row();
-        ui.strong("Shapefile");
-        ui.label(".zip, ou .shp avec .dbf et .prj");
-        ui.end_row();
-        ui.strong("CSV");
-        ui.label(".csv, .txt : colonnes X et Y (ou lon et lat), ou wkt");
-        ui.end_row();
-    });
-    ui.add_space(6.0);
-    ui.label(
-        RichText::new(
-            "En WGS 84 ou Lambert 93. Altitude du fichier si elle existe, sinon le sol LiDAR HD.",
-        )
-        .weak()
-        .small(),
+    fiche_vide(
+        ui,
+        Icone::Sig,
+        "Vos objets sur les photos",
+        "Bornes, panneaux, réseaux… dessinés sur la carte et posés au sol dans la photo, à moins de 100 m.",
     );
+    let importer = bouton_bleu("Importer un fichier…").min_size(vec2(ui.available_width(), 0.0));
+    let clic = ui
+        .vertical_centered(|ui| {
+            let clic = ui.add_enabled(!en_cours, importer).clicked();
+            note(ui, "ou glissez-le dans la fenêtre");
+            clic
+        })
+        .inner;
+    intertitre(ui, "Formats acceptés");
+    fiche(ui, |ui| {
+        lignes(
+            ui,
+            &[
+                Ligne::new("GeoJSON", ".geojson, .json"),
+                Ligne::new("Shapefile", ".zip, ou .shp avec .dbf et .prj"),
+                Ligne::new(
+                    "CSV",
+                    ".csv, .txt : colonnes X et Y (ou lon et lat), ou wkt",
+                ),
+            ],
+        );
+    });
+    note(
+        ui,
+        "En WGS 84 ou Lambert 93. Altitude du fichier si elle existe, sinon le sol LiDAR HD.",
+    );
+    clic.then_some(ActionSig::Importer)
+}
+
+/// Visibilité, nom et résumé de la couche, puis ses actions : à droite, ou dessous si la place manque.
+fn en_tete_de_la_couche(
+    ui: &mut Ui,
+    couche: &mut CoucheChargee,
+    en_cours: bool,
+    fiche_en_cours: bool,
+) -> Option<ActionSig> {
+    let resume = resume_de_la_couche(couche);
+    let sur_une_ligne = ui.available_width() >= LARGEUR_ACTIONS_A_DROITE;
+    let mut action = None;
+    ui.horizontal(|ui| {
+        let (oeil, infobulle) = if couche.visible {
+            (Icone::Oeil, "Masquer la couche (carte et photo)")
+        } else {
+            (Icone::OeilFerme, "Afficher la couche (carte et photo)")
+        };
+        if bouton_icone(ui, oeil, infobulle).clicked() {
+            couche.visible = !couche.visible;
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if sur_une_ligne {
+                action = actions_de_la_couche(ui, couche, en_cours, fiche_en_cours);
+            }
+            titre_et_sous_titre(ui, &couche.nom, &resume);
+        });
+    });
+    if !sur_une_ligne {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                action = actions_de_la_couche(ui, couche, en_cours, fiche_en_cours);
+            });
+        });
+    }
     action
 }
 
-/// Visibilité, nom, nombre et genre des objets de la couche.
-fn resume_de_la_couche(ui: &mut Ui, couche: &mut CoucheChargee) {
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut couche.visible, "Afficher")
-            .on_hover_text("Afficher ou masquer la couche (carte et photo)");
-        ui.strong(&couche.nom);
-    });
-    let nb_total = couche.couche.objets.len();
-    let nb_visibles = couche.cache_style.visibles;
-    let resume_geom = couche.couche.resume_geometries();
-    let resume = if nb_visibles == nb_total {
-        format!(
-            "{nb_total} objet{} · {resume_geom} · {}",
-            if nb_total > 1 { "s" } else { "" },
-            couche.couche.crs_origine.nom()
-        )
+/// Nombre et genre des objets, système de coordonnées du fichier.
+fn resume_de_la_couche(couche: &CoucheChargee) -> String {
+    let total = couche.couche.objets.len();
+    let visibles = couche.cache_style.visibles;
+    let nombre = if visibles == total {
+        format!("{total} objet{}", if total > 1 { "s" } else { "" })
     } else {
-        format!(
-            "{nb_visibles} / {nb_total} visibles · {resume_geom} · {}",
-            couche.couche.crs_origine.nom()
-        )
+        format!("{visibles} / {total} visibles")
     };
-    ui.label(RichText::new(resume).weak().small());
-    ui.add_space(4.0);
+    format!(
+        "{nombre} · {} · {}",
+        couche.couche.resume_geometries(),
+        couche.couche.crs_origine.nom()
+    )
 }
 
-fn barre_d_actions(
+/// Boutons de la couche, de droite à gauche.
+fn actions_de_la_couche(
     ui: &mut Ui,
     couche: &CoucheChargee,
     en_cours: bool,
     fiche_en_cours: bool,
 ) -> Option<ActionSig> {
+    ui.spacing_mut().item_spacing.x = ECART_BOUTONS;
     let mut action = None;
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .add_enabled(couche.modifiee && !en_cours, Button::new("Enregistrer"))
-            .on_hover_text("Enregistrer les modifications et recalages (GeoJSON)")
-            .clicked()
-        {
-            action = Some(ActionSig::Enregistrer);
+    let fichier = en_cours.then_some("Opération de fichier en cours");
+    let occupe = fichier.or(fiche_en_cours.then_some(FICHE_EN_COURS));
+    let sans_objet = couche
+        .couche
+        .objets
+        .is_empty()
+        .then_some("La couche n'a pas d'objet");
+    let rien_a_enregistrer = (!couche.modifiee).then_some("Aucune modification à enregistrer");
+    for (icone, infobulle, raison, demande) in [
+        (
+            Icone::Supprimer,
+            "Retirer la couche",
+            occupe,
+            ActionSig::Retirer,
+        ),
+        (
+            Icone::Importer,
+            "Remplacer par un autre fichier",
+            occupe,
+            ActionSig::Importer,
+        ),
+        (
+            Icone::Pdf,
+            "Générer les fiches PDF des objets de la couche",
+            sans_objet.or(occupe),
+            ActionSig::FichesTous,
+        ),
+    ] {
+        if bouton_icone_ou_raison(ui, icone, infobulle, raison).clicked() {
+            action = Some(demande);
         }
-        if ui
-            .add_enabled(!en_cours, Button::new("GeoJSON"))
-            .on_hover_text("Exporter en GeoJSON avec les objets recalés")
-            .clicked()
-        {
+    }
+    let exporter = bouton_icone_ou_raison(ui, Icone::Exporter, "Exporter la couche", fichier);
+    Popup::menu(&exporter).show(|ui| {
+        if ui.button("GeoJSON, avec les objets recalés").clicked() {
             action = Some(ActionSig::ExporterGeoJson);
         }
-        if ui
-            .add_enabled(!en_cours, Button::new("CSV"))
-            .on_hover_text("Exporter en CSV (tableur français)")
-            .clicked()
-        {
+        if ui.button("CSV (tableur français)").clicked() {
             action = Some(ActionSig::ExporterCsv);
         }
-        if ui
-            .add_enabled(
-                !couche.couche.objets.is_empty() && !en_cours && !fiche_en_cours,
-                Button::new("Fiches PDF"),
-            )
-            .on_hover_text("Générer les fiches PDF des objets de la couche")
-            .clicked()
-        {
-            action = Some(ActionSig::FichesTous);
-        }
-        if ui
-            .add_enabled(!en_cours && !fiche_en_cours, Button::new("Remplacer"))
-            .on_hover_text("Importer un autre fichier")
-            .clicked()
-        {
-            action = Some(ActionSig::Importer);
-        }
-        if ui
-            .add_enabled(
-                !en_cours && !fiche_en_cours,
-                Button::new(RichText::new("Retirer").color(theme::COULEUR_DANGER)),
-            )
-            .on_hover_text("Retirer la couche")
-            .clicked()
-        {
-            action = Some(ActionSig::Retirer);
-        }
     });
+    let enregistrer = bouton_icone_ou_raison(
+        ui,
+        Icone::Enregistrer,
+        "Enregistrer les modifications et recalages (GeoJSON)",
+        fichier.or(rien_a_enregistrer),
+    );
+    if enregistrer.clicked() {
+        action = Some(ActionSig::Enregistrer);
+    }
     action
+}
+
+/// Filtre, couleurs et étiquettes, repliés ; vrai si l'un a changé.
+fn reglages_de_la_couche(ui: &mut Ui, couche: &mut CoucheChargee) -> bool {
+    let filtre = resume_du_filtre(&couche.filtre);
+    let couleur = ou_defaut(&couche.style.colonne_couleur, "couleur unique").to_owned();
+    let etiquettes = format!(
+        "photo : {} · carte : {}",
+        ou_defaut(&couche.style.etiquette1.colonne, "aucune"),
+        ou_defaut(&couche.style.etiquette_carte, "aucune")
+    );
+    let change = [
+        fiche_repliable(ui, "Filtre", &filtre, |ui| reglage_du_filtre(ui, couche)),
+        fiche_repliable(ui, "Couleurs et légende", &couleur, |ui| {
+            reglage_de_la_couleur(ui, couche)
+        }),
+        fiche_repliable(ui, "Étiquettes", &etiquettes, |ui| {
+            reglage_des_etiquettes(ui, couche)
+        }),
+    ];
+    change.contains(&Some(true))
+}
+
+fn ou_defaut<'a>(texte: &'a str, defaut: &'a str) -> &'a str {
+    if texte.is_empty() { defaut } else { texte }
+}
+
+/// « diametre ≥ 100 », ou « aucun ».
+fn resume_du_filtre(filtre: &FiltreAttribut) -> String {
+    if filtre.colonne.is_empty() {
+        return "aucun".to_owned();
+    }
+    let operateur = filtre.operateur.libelle();
+    if filtre.operateur.sans_valeur() {
+        format!("{} {operateur}", filtre.colonne)
+    } else {
+        format!("{} {operateur} {}", filtre.colonne, filtre.valeur)
+    }
 }
 
 /// Liste déroulante des colonnes, précédée de `aucune` (colonne vide). Vrai si le choix a changé.
@@ -223,6 +305,8 @@ fn choix_de_colonne(
         choisie.as_str()
     };
     ComboBox::from_id_salt(id_salt)
+        .width(ui.available_width())
+        .truncate()
         .selected_text(texte)
         .show_ui(ui, |ui| {
             change |= ui
@@ -239,26 +323,19 @@ fn choix_de_colonne(
 
 /// Filtre par attribut ; vrai s'il a changé.
 fn reglage_du_filtre(ui: &mut Ui, couche: &mut CoucheChargee) -> bool {
-    ui.strong("Filtre");
-    let mut change = false;
-    ui.horizontal(|ui| {
-        ui.label("Colonne");
-        change = choix_de_colonne(
+    let mut change = reglage(ui, "Colonne", |ui| {
+        choix_de_colonne(
             ui,
             "sig_filtre_col",
-            "Aucun",
+            "Aucune",
             &couche.couche.colonnes,
             &mut couche.filtre.colonne,
-        );
-    });
-
+        )
+    })
+    .inner;
     let a_colonne_filtre = !couche.filtre.colonne.is_empty();
-    let besoin_valeur = a_colonne_filtre
-        && !matches!(
-            couche.filtre.operateur,
-            OperateurFiltre::Vide | OperateurFiltre::NonVide
-        );
-    ui.horizontal(|ui| {
+    let besoin_valeur = a_colonne_filtre && !couche.filtre.operateur.sans_valeur();
+    reglage(ui, "Condition", |ui| {
         ui.add_enabled_ui(a_colonne_filtre, |ui| {
             ComboBox::from_id_salt("sig_filtre_op")
                 .width(80.0)
@@ -274,20 +351,20 @@ fn reglage_du_filtre(ui: &mut Ui, couche: &mut CoucheChargee) -> bool {
                     }
                 });
         });
-        ui.add_enabled_ui(besoin_valeur, |ui| {
-            if ui
-                .add(
-                    TextEdit::singleline(&mut couche.filtre.valeur)
-                        .desired_width(110.0)
-                        .hint_text("valeur"),
-                )
-                .changed()
-            {
-                change = true;
-            }
-        });
+        let largeur = largeur_de_champ(ui, PLACE_EFFACER);
+        change |= ui
+            .add_enabled(
+                besoin_valeur,
+                TextEdit::singleline(&mut couche.filtre.valeur)
+                    .desired_width(largeur)
+                    .hint_text("valeur"),
+            )
+            .changed();
         if ui
-            .add_enabled(a_colonne_filtre, Button::new("Effacer"))
+            .add_enabled(
+                a_colonne_filtre,
+                bouton_de_champ(ui, "Effacer", PLACE_EFFACER),
+            )
             .clicked()
         {
             couche.filtre = Default::default();
@@ -297,70 +374,130 @@ fn reglage_du_filtre(ui: &mut Ui, couche: &mut CoucheChargee) -> bool {
     change
 }
 
-/// Parcours des objets : navigation, valeurs de l'objet choisi, boutons et liste.
-fn parcours(ui: &mut Ui, couche: &mut CoucheChargee, fiche_en_cours: bool) -> Option<ActionSig> {
-    let visibles = couche.indices_visibles();
-    let action_navigation = navigation(ui, couche, &visibles);
+/// Objet choisi : son titre, son rang et ses actions, puis son statut, son commentaire et ses autres attributs.
+fn objet_choisi(
+    ui: &mut Ui,
+    couche: &mut CoucheChargee,
+    visibles: &[usize],
+    fiche_en_cours: bool,
+) -> Option<ActionSig> {
+    let rang = couche
+        .objet_selectionne
+        .and_then(|choisi| visibles.iter().position(|&index| index == choisi));
+    let titre = match couche.objet_selectionne {
+        Some(index) => couche.titre_objet(index),
+        None => "Aucun objet choisi".to_owned(),
+    };
+    let sous_titre = match rang {
+        Some(rang) => format!("{} / {}", rang + 1, visibles.len()),
+        None if visibles.is_empty() => "Aucun objet à parcourir".to_owned(),
+        None => format!("— / {}", visibles.len()),
+    };
+    let action = ui
+        .horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let action = actions_de_l_objet(ui, couche, (visibles, rang), fiche_en_cours);
+                titre_et_sous_titre(ui, &titre, &sous_titre);
+                action
+            })
+            .inner
+        })
+        .inner;
     statut_et_commentaire(ui, couche);
     if let Some(index) = couche.objet_selectionne
         && !couche.couche.colonnes.is_empty()
     {
         attributs_de_l_objet(ui, couche, index);
     }
-    let action_bouton = boutons_de_l_objet(ui, couche, fiche_en_cours);
-    ui.add_space(4.0);
-    ui.add(
-        TextEdit::singleline(&mut couche.recherche)
-            .desired_width(f32::INFINITY)
-            .hint_text("Rechercher (identifiant, attribut)"),
-    );
-    let action_liste = liste_des_objets(ui, couche, &visibles);
-    action_liste.or(action_bouton).or(action_navigation)
+    action
 }
 
-/// Objet précédent ou suivant, et rang de l'objet choisi.
-fn navigation(ui: &mut Ui, couche: &mut CoucheChargee, visibles: &[usize]) -> Option<ActionSig> {
-    let mut action = None;
-    let pos_courante = couche
-        .objet_selectionne
-        .and_then(|sel| visibles.iter().position(|&idx| idx == sel));
+/// Titre en gras et sous-titre atténué, sur la place qui reste à gauche des boutons.
+fn titre_et_sous_titre(ui: &mut Ui, titre: &str, sous_titre: &str) {
+    ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add(Label::new(gras(titre)).truncate());
+        ui.add(Label::new(RichText::new(sous_titre).small().weak()).truncate());
+    });
+}
 
-    ui.horizontal(|ui| {
-        let peut_naviguer = !visibles.is_empty();
-        if ui
-            .add_enabled(peut_naviguer, Button::new("◀"))
-            .on_hover_text("Objet précédent : photo la plus proche, tournée vers lui")
-            .clicked()
-        {
-            let cible = match pos_courante {
-                Some(p) if p > 0 => visibles[p - 1],
-                _ => *visibles.last().expect("non vide"),
-            };
+/// Suppression, fiche, objet suivant et précédent, de droite à gauche. `rang` : celui de l'objet choisi dans
+/// `visibles`.
+fn actions_de_l_objet(
+    ui: &mut Ui,
+    couche: &mut CoucheChargee,
+    (visibles, rang): (&[usize], Option<usize>),
+    fiche_en_cours: bool,
+) -> Option<ActionSig> {
+    ui.spacing_mut().item_spacing.x = ECART_BOUTONS;
+    let mut action = None;
+    let raison = if couche.objet_selectionne.is_none() {
+        Some("Choisissez d'abord un objet dans la liste, sur la carte ou sur la photo")
+    } else {
+        fiche_en_cours.then_some(FICHE_EN_COURS)
+    };
+    let supprimer = "Supprimer l'objet sélectionné (touche Suppr)";
+    if bouton_icone_ou_raison(ui, Icone::Supprimer, supprimer, raison).clicked() {
+        action = couche.objet_selectionne.map(ActionSig::Supprimer);
+    }
+    let fiche_pdf = "Générer la fiche PDF de l'objet sélectionné";
+    if bouton_icone_ou_raison(ui, Icone::Pdf, fiche_pdf, raison).clicked() {
+        action = couche.objet_selectionne.map(ActionSig::FicheObjet);
+    }
+    let (Some(&premier), Some(&dernier)) = (visibles.first(), visibles.last()) else {
+        for icone in [Icone::Suivant, Icone::Precedent] {
+            bouton_icone_ou_raison(ui, icone, "", Some("Aucun objet à parcourir"));
+        }
+        return action;
+    };
+    let suivant = rang.and_then(|rang| visibles.get(rang + 1));
+    let precedent = rang.and_then(|rang| visibles.get(rang.checked_sub(1)?));
+    for (icone, infobulle, cible) in [
+        (
+            Icone::Suivant,
+            "Objet suivant : photo la plus proche, tournée vers lui",
+            suivant.copied().unwrap_or(premier),
+        ),
+        (
+            Icone::Precedent,
+            "Objet précédent : photo la plus proche, tournée vers lui",
+            precedent.copied().unwrap_or(dernier),
+        ),
+    ] {
+        if bouton_icone(ui, icone, infobulle).clicked() {
             couche.objet_selectionne = Some(cible);
             action = Some(ActionSig::AllerObjet(cible));
         }
+    }
+    action
+}
 
-        let libelle_rang = match pos_courante {
-            Some(p) => format!("{} / {}", p + 1, visibles.len()),
-            None if visibles.is_empty() => "Aucun objet".to_owned(),
-            None => format!("— / {}", visibles.len()),
+/// Champ de recherche, puis ajout d'un objet par un clic sur la carte.
+fn recherche_et_ajout(ui: &mut Ui, couche: &mut CoucheChargee) {
+    ui.horizontal_wrapped(|ui| {
+        ui.add(
+            TextEdit::singleline(&mut couche.recherche)
+                .desired_width(largeur_de_champ(ui, PLACE_AJOUTER))
+                .hint_text("Rechercher"),
+        )
+        .on_hover_text("Par identifiant ou par attribut");
+        let texte = if couche.ajout_sur_carte {
+            "Annuler l'ajout"
+        } else {
+            "Ajouter un objet"
         };
-        ui.label(libelle_rang);
-
         if ui
-            .add_enabled(peut_naviguer, Button::new("▶"))
-            .on_hover_text("Objet suivant : photo la plus proche, tournée vers lui")
+            .add(bouton_de_champ(ui, texte, PLACE_AJOUTER))
+            .on_hover_text("Cliquer sur la carte pour poser un nouveau point")
             .clicked()
         {
-            let cible = match pos_courante {
-                Some(p) if p + 1 < visibles.len() => visibles[p + 1],
-                _ => visibles[0],
-            };
-            couche.objet_selectionne = Some(cible);
-            action = Some(ActionSig::AllerObjet(cible));
+            couche.ajout_sur_carte = !couche.ajout_sur_carte;
         }
     });
-    action
+    if couche.ajout_sur_carte {
+        let consigne = RichText::new("Cliquez sur la carte pour poser le point.");
+        ui.label(consigne.color(theme::bleu_texte(ui)).small());
+    }
 }
 
 /// Statut et commentaire de l'objet choisi (colonnes `verif` et `verif_note`).
@@ -368,14 +505,13 @@ fn statut_et_commentaire(ui: &mut Ui, couche: &mut CoucheChargee) {
     let sel_idx = couche.objet_selectionne;
     ui.add_enabled_ui(sel_idx.is_some(), |ui| {
         let mut statut_courant = sel_idx
-            .and_then(|i| couche.couche.objets.get(i))
-            .and_then(|o| o.attributs.get("verif"))
-            .map(Valeur::formater)
+            .map(|index| statut_de_l_objet(couche, index))
             .unwrap_or_default();
         let mut statut_modifie = false;
-        ui.horizontal(|ui| {
+        reglage(ui, "Statut", |ui| {
+            voyant(ui, couleur_statut(&statut_courant));
             ComboBox::from_id_salt("sig_objet_statut")
-                .width(105.0)
+                .width(ui.available_size_before_wrap().x)
                 .selected_text(libelle_statut(&statut_courant))
                 .show_ui(ui, |ui| {
                     for s in STATUTS_VERIF {
@@ -387,7 +523,9 @@ fn statut_et_commentaire(ui: &mut Ui, couche: &mut CoucheChargee) {
                         }
                     }
                 });
-            champ_attribut(ui, couche, sel_idx, "verif_note", 140.0, "Commentaire");
+        });
+        reglage(ui, "Commentaire", |ui| {
+            champ_attribut(ui, couche, sel_idx, "verif_note");
         });
         if statut_modifie && let Some(idx) = sel_idx {
             couche.poser_attribut(idx, "verif", Valeur::depuis_texte_saisi(&statut_courant));
@@ -401,97 +539,38 @@ fn attributs_de_l_objet(ui: &mut Ui, couche: &mut CoucheChargee, index: usize) {
         .id_salt("sig_attributs_objet")
         .max_height(140.0)
         .show(ui, |ui| {
-            Grid::new("sig_grid_attrs").num_columns(2).show(ui, |ui| {
-                let colonnes = couche.couche.colonnes.clone();
-                for col in colonnes {
-                    if col == "verif" || col == "verif_note" {
-                        continue;
-                    }
-                    ui.label(&col);
-                    champ_attribut(ui, couche, Some(index), &col, 150.0, "");
-                    ui.end_row();
+            let colonnes = couche.couche.colonnes.clone();
+            for colonne in &colonnes {
+                if colonne != "verif" && colonne != "verif_note" {
+                    reglage(ui, colonne, |ui| {
+                        champ_attribut(ui, couche, Some(index), colonne);
+                    })
+                    .response
+                    .on_hover_text(colonne);
                 }
-            });
+            }
         });
 }
 
-/// Ajout d'un objet, fiche et suppression de l'objet choisi.
-fn boutons_de_l_objet(
-    ui: &mut Ui,
-    couche: &mut CoucheChargee,
-    fiche_en_cours: bool,
-) -> Option<ActionSig> {
-    let mut action = None;
-    let sel_idx = couche.objet_selectionne;
-    // À la ligne si la colonne est étroite : « Supprimer » reste visible.
-    ui.horizontal_wrapped(|ui| {
-        let libelle_ajout = if couche.ajout_sur_carte {
-            "Annuler l'ajout"
-        } else {
-            "+ Ajouter un objet"
-        };
-        if ui
-            .selectable_label(couche.ajout_sur_carte, libelle_ajout)
-            .on_hover_text("Cliquer sur la carte pour poser un nouveau point")
-            .clicked()
-        {
-            couche.ajout_sur_carte = !couche.ajout_sur_carte;
-        }
-        if ui
-            .add_enabled(
-                sel_idx.is_some() && !fiche_en_cours,
-                Button::new("Fiche PDF"),
-            )
-            .on_hover_text("Générer la fiche PDF de l'objet sélectionné")
-            .clicked()
-            && let Some(idx) = sel_idx
-        {
-            action = Some(ActionSig::FicheObjet(idx));
-        }
-        if ui
-            .add_enabled(
-                sel_idx.is_some() && !fiche_en_cours,
-                Button::new(RichText::new("Supprimer").color(theme::COULEUR_DANGER)),
-            )
-            .on_hover_text("Supprimer l'objet sélectionné (touche Suppr)")
-            .on_disabled_hover_text(
-                "Choisissez d'abord un objet dans la liste, sur la carte ou sur la photo",
-            )
-            .clicked()
-            && let Some(idx) = sel_idx
-        {
-            action = Some(ActionSig::Supprimer(idx));
-        }
-    });
-    if couche.ajout_sur_carte {
-        ui.label(
-            RichText::new("Cliquez sur la carte pour poser le point.")
-                .color(theme::COULEUR_ACCENT)
-                .small(),
-        );
-    }
-    action
-}
-
+/// Objets visibles ; un clic choisit l'objet et va à sa photo.
 fn liste_des_objets(
     ui: &mut Ui,
     couche: &mut CoucheChargee,
     visibles: &[usize],
 ) -> Option<ActionSig> {
     let mut action = None;
+    if visibles.is_empty() {
+        note(ui, "Aucun objet ne correspond au filtre et à la recherche.");
+        return None;
+    }
+    ui.spacing_mut().item_spacing.y = 0.0;
     let hauteur_ligne = ui.spacing().interact_size.y;
     ScrollArea::vertical()
         .id_salt("sig_liste_objets")
-        .max_height(150.0)
+        .max_height(6.0 * hauteur_ligne)
         .show_rows(ui, hauteur_ligne, visibles.len(), |ui, lignes| {
             for &idx in &visibles[lignes] {
-                let titre = couche.titre_objet(idx);
-                let choisi = couche.objet_selectionne == Some(idx);
-                // Sur une seule ligne : `show_rows` attend des lignes de même hauteur.
-                if ui
-                    .add(Button::selectable(choisi, titre).truncate())
-                    .clicked()
-                {
+                if ligne_de_l_objet(ui, couche, idx).clicked() {
                     couche.objet_selectionne = Some(idx);
                     action = Some(ActionSig::AllerObjet(idx));
                 }
@@ -500,19 +579,70 @@ fn liste_des_objets(
     action
 }
 
+/// Pastille de la couleur de l'objet, titre et, à droite, statut de vérification.
+fn ligne_de_l_objet(ui: &mut Ui, couche: &CoucheChargee, index: usize) -> Response {
+    // Sur une seule ligne : `show_rows` attend des lignes de même hauteur.
+    let taille = vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let (zone, _) = ui.allocate_exact_size(taille, Sense::hover());
+    let reponse = ui
+        .interact(zone, ui.scope_id().with(("objet", index)), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let titre = couche.titre_objet(index);
+    let choisi = couche.objet_selectionne == Some(index);
+    reponse.widget_info(|| WidgetInfo::selected(Role::Button, true, choisi, &titre));
+    if choisi {
+        ui.painter().rect_filled(zone, 5, fond_choisi());
+    } else if reponse.hovered() || reponse.has_focus() {
+        let fond = ui.visuals().widgets.hovered.weak_bg_fill;
+        ui.painter().rect_filled(zone, 5, fond);
+    }
+    let [r, v, b] = couche
+        .cache_style
+        .objets
+        .get(index)
+        .map_or([128; 3], |style| style.couleur);
+    let ligne = UiBuilder::new()
+        .max_rect(zone.shrink2(vec2(4.0, 0.0)))
+        .layout(Layout::left_to_right(Align::Center));
+    let mut ligne = ui.new_child(ligne);
+    let (pastille, _) = ligne.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+    ligne
+        .painter()
+        .rect_filled(pastille, 2, Color32::from_rgb(r, v, b));
+    ligne.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let statut = statut_de_l_objet(couche, index);
+        let statut = RichText::new(libelle_statut(&statut)).small().weak();
+        ui.add(Label::new(statut).selectable(false));
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.add(Label::new(titre).selectable(false).truncate());
+        });
+    });
+    reponse
+}
+
+/// Statut de vérification saisi (colonne `verif`) ; vide s'il n'y en a pas.
+fn statut_de_l_objet(couche: &CoucheChargee, index: usize) -> String {
+    couche
+        .couche
+        .objets
+        .get(index)
+        .and_then(|objet| objet.attributs.get("verif"))
+        .map(Valeur::formater)
+        .unwrap_or_default()
+}
+
 /// Colonne de couleur et légende ; vrai si l'une a changé.
 fn reglage_de_la_couleur(ui: &mut Ui, couche: &mut CoucheChargee) -> bool {
-    let mut change = false;
-    ui.horizontal(|ui| {
-        ui.label("Couleur");
-        change = choix_de_colonne(
+    let change = reglage(ui, "Colonne", |ui| {
+        choix_de_colonne(
             ui,
             "sig_col_couleur",
             "Couleur unique",
             &couche.couche.colonnes,
             &mut couche.style.colonne_couleur,
-        );
-    });
+        )
+    })
+    .inner;
     afficher_legende(ui, couche) || change
 }
 
@@ -521,27 +651,27 @@ fn reglage_des_etiquettes(ui: &mut Ui, couche: &mut CoucheChargee) -> bool {
     let colonnes = &couche.couche.colonnes;
     let style = &mut couche.style;
     let mut change =
-        afficher_etiquette_reglage(ui, "Étiquette", "sig_etq1", colonnes, &mut style.etiquette1);
+        afficher_etiquette_reglage(ui, "Photo", "sig_etq1", colonnes, &mut style.etiquette1);
     change |= afficher_etiquette_reglage(
         ui,
-        "Étiquette 2",
+        "Photo, ligne 2",
         "sig_etq2",
         colonnes,
         &mut style.etiquette2,
     );
-    ui.horizontal(|ui| {
-        ui.label("Carte").on_hover_text(
-            "Colonne affichée près de chaque objet sur la carte (à partir du zoom 16)",
-        );
-        change |= choix_de_colonne(
+    let carte = reglage(ui, "Carte", |ui| {
+        choix_de_colonne(
             ui,
             "sig_etq_carte",
             "Aucune",
             colonnes,
             &mut style.etiquette_carte,
-        );
+        )
     });
-    change
+    carte
+        .response
+        .on_hover_text("Colonne affichée près de chaque objet sur la carte (à partir du zoom 16)");
+    change | carte.inner
 }
 
 /// Champ de saisie d'un attribut : la valeur n'est interprétée qu'à la sortie du champ, jamais à chaque frappe.
@@ -550,16 +680,13 @@ fn champ_attribut(
     couche: &mut CoucheChargee,
     index_objet: Option<usize>,
     colonne: &str,
-    largeur: f32,
-    indication: &str,
 ) {
     let mut texte = index_objet.map_or_else(String::new, |i| couche.texte_attribut(i, colonne));
     // Un champ par objet et par colonne : le curseur ne passe pas d'un objet à l'autre.
     let reponse = ui.add(
         TextEdit::singleline(&mut texte)
             .id_salt(("sig_attribut", index_objet, colonne))
-            .desired_width(largeur)
-            .hint_text(indication),
+            .desired_width(largeur_de_champ(ui, 0.0)),
     );
     if reponse.changed()
         && let Some(index) = index_objet
@@ -581,14 +708,16 @@ fn afficher_legende(ui: &mut Ui, couche: &mut CoucheChargee) -> bool {
         .is_some_and(|m| !m.is_empty());
 
     ui.horizontal(|ui| {
-        ui.strong("Légende");
-        if ui
-            .add_enabled(a_perso, Button::new("Couleurs par défaut"))
-            .clicked()
-        {
-            couche.style.couleurs_perso.remove(&col);
-            modifie = true;
-        }
+        ui.label(gras("Légende"));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add_enabled(a_perso, Button::new("Couleurs par défaut"))
+                .clicked()
+            {
+                couche.style.couleurs_perso.remove(&col);
+                modifie = true;
+            }
+        });
     });
 
     let legende = couche.cache_style.legende.clone();
@@ -646,18 +775,17 @@ fn afficher_etiquette_reglage(
     titre: &str,
     id_salt: &str,
     colonnes: &[String],
-    reglage: &mut ReglageEtiquette,
+    etiquette: &mut ReglageEtiquette,
 ) -> bool {
     let mut modifie = false;
-    ui.horizontal(|ui| {
-        ui.label(titre);
-        modifie = choix_de_colonne(ui, id_salt, "Aucune", colonnes, &mut reglage.colonne);
+    reglage(ui, titre, |ui| {
+        modifie = choix_de_colonne(ui, id_salt, "Aucune", colonnes, &mut etiquette.colonne);
     });
-    let actif = !reglage.colonne.is_empty();
+    let actif = !etiquette.colonne.is_empty();
     ui.add_enabled_ui(actif, |ui| {
-        ui.horizontal(|ui| {
+        reglage(ui, "", |ui| {
             if ui
-                .checkbox(&mut reglage.avec_intitule, "Avec l'intitulé")
+                .checkbox(&mut etiquette.avec_intitule, "Avec l'intitulé")
                 .changed()
             {
                 modifie = true;
@@ -665,8 +793,8 @@ fn afficher_etiquette_reglage(
             ui.label("Suffixe");
             if ui
                 .add(
-                    TextEdit::singleline(&mut reglage.suffixe)
-                        .desired_width(60.0)
+                    TextEdit::singleline(&mut etiquette.suffixe)
+                        .desired_width(largeur_de_champ(ui, 0.0))
                         .hint_text("ex. cm"),
                 )
                 .changed()
@@ -700,7 +828,7 @@ mod tests {
                 let mut sortie = contexte.run_ui(entree, |ui| {
                     CentralPanel::default().show(ui, |ui| {
                         let couche = sig.couche_mut().unwrap();
-                        champ_attribut(ui, couche, Some(0), "verif_note", 140.0, "");
+                        champ_attribut(ui, couche, Some(0), "verif_note");
                     });
                 });
                 sortie.textures_delta.clear();

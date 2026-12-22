@@ -26,8 +26,8 @@ use walkers::{
 };
 
 use crate::APPLICATION;
+use crate::barre_sombre;
 use crate::cadastre_carte::{CadastreCarte, ParcellesEnEvidence};
-use crate::commandes_photo::RAYON_COINS;
 use crate::couches_fixes::{
     CacheCouches, CleCouches, Donnees, Ecran, FormesDecoupees, VueCarte, peindre, trianguler,
 };
@@ -176,7 +176,7 @@ fn dessiner_supplement(peintre: &Painter, projector: &Projector, dessin: &Dessin
                 let place = centre + Vec2::new(15.0, 0.0);
                 let fond =
                     Align2::LEFT_CENTER.anchor_size(place, galerie.size() + 2.0 * rembourrage);
-                peintre.rect_filled(fond, RAYON_COINS, Color32::from_black_alpha(150));
+                barre_sombre::fond(peintre, fond);
                 peintre.galley(fond.min + rembourrage, galerie, Color32::WHITE);
             }
         }

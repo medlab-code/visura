@@ -66,7 +66,7 @@ fichiers d'interface.
 
 Chaque étape donne une application utilisable ou un résultat vérifiable.
 
-Priorités fixées par l'auteur (17/12/2026) ; elles passent avant l'ordre des étapes 3 à 7 ci-dessous :
+Priorités fixées par l'auteur (17/12/2026) ; elles passent avant l'ordre des étapes 3 à 8 ci-dessous :
 
 1. visionneuse : mêmes fonctions que le site et meilleure navigation, inspirée de Google Street View. Lot A : se
    déplacer, d'abord le dosage des mouvements (regarder sur les côtés et derrière), jugé fondamental par l'auteur, puis
@@ -272,7 +272,35 @@ dans la visionneuse » (section et numéro à 1,50 m du sol, croix au centre). L
 visée, à 50 m au plus (`coeur::cadastre`). Écarts assumés : les zooms de `web-measures` valent un de plus ici, à la même
 échelle au sol ; si la lecture des parcelles échoue, elle est retentée, sans repli sur les tuiles de la carte.
 
-### 7. Livraison — à faire
+### 7. Polissage de l'interface — en cours
+
+Demandé par l'auteur le 22/12/2026 : régler finement les éléments graphiques (taille, alignement, centrage) et redessiner
+les onglets du panneau d'informations, pour les rendre jolis et agréables, dans le style de `web-measures`
+(référence : `src/style.css` et `index.html`). Couleur d'accent : le bleu actuel de Visura, sans reprendre l'orange du
+site (choix de l'auteur). Maquette retenue le 22/12/2026, disposition A : `docs/maquettes/panneau.html` (à ouvrir dans un
+navigateur). Pour voir le vrai panneau en images : `cargo test -p appli planche -- --ignored`, puis `target/planches`.
+
+Découpage proposé, un lot validé à l'écran par l'auteur avant le suivant :
+
+- U1, bases communes, et U2, barres d'onglets. Fait (22/12/2026), reste à valider à l'écran : icônes au même trait
+  (`icones`), fiche de `web-measures` (`fiche` : cadre fin arrondi, icône, titre en gras, sous-titre discret, actions à
+  droite), « Informations », « Mesures », « Photo » et « SIG » en haut, « Favoris », « Dessus », « Filtres » et « Services »
+  en bas (`barre_onglets`), onglet choisi souligné en bleu, nombre dans une pastille, noms réduits aux icônes quand la
+  place manque. Les fiches servent déjà à « Services » et aux informations de la photo ;
+- U3, onglets « Informations », « Mesures » et « Photo ». Fait (22/12/2026), reste à valider à l'écran : mesure en cours
+  dans une fiche à liseré bleu, étapes visibles, valeur en grand, voyants d'état ; une fiche par mesure dans la liste ;
+- U4, onglets « Favoris », « Vue du dessus », « SIG », « Filtres » et « Services ». Fait (22/12/2026), reste à valider à
+  l'écran : mêmes fiches, accueil quand la liste est vide, réglages alignés, interrupteurs, actions en icônes ; dans
+  « SIG », filtre, couleurs et étiquettes repliés, avec leur réglage visible à droite ;
+- U5, le reste : barres de la visionneuse et de la carte, menus, pastilles, graphiques des profils et fenêtres.
+  Fait (22/12/2026), reste à valider à l'écran : fond, icônes et bleu communs à toutes les barres (plus de jaune, ni
+  dans les outils de la carte, ni dans le liseré et les croix de ses mesures) ; menu de la carte en interrupteurs ;
+  commandes du profil sur une rangée, 2e page du PDF rangée dans « Options » ; confirmations et « À propos » assortis.
+
+À vérifier à chaque lot : thèmes clair et sombre, panneau étroit et large, carte détachée, échelles d'affichage de
+100 à 200 %, Linux et Windows. Aucune fonction ni aucun calcul ne change ; les boutons sans effet restent grisés.
+
+### 8. Livraison — à faire
 
 Finitions reportées ici par l'auteur (18/12/2026) : petits défauts de teinte au bord du sol comblé par « Véhicule
 masqué ». L'écart de teinte étendu à plusieurs échelles (0,5 / 1,5 / 3,5 m), précis au bord et doux sous le véhicule,

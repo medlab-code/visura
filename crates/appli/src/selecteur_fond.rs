@@ -4,11 +4,11 @@
 //! Choix du fond de carte : un bouton en icône de couches, et la liste des fonds ouverte tant que le pointeur est sur
 //! le bouton ou sur elle (au-dessous en barre horizontale, à droite en barre verticale).
 
-use eframe::egui::{
-    Align, Button, Id, Layout, Popup, Pos2, Rect, RectAlign, Response, Shape, Stroke, Ui, vec2,
-};
+use eframe::egui::{Align, Id, Layout, Popup, Pos2, Rect, RectAlign, Response, Ui};
 
+use crate::barre_outils_carte::bouton_de_barre;
 use crate::carte::Fond;
+use crate::icones::Icone;
 
 /// Écart entre le bouton et la liste.
 const ECART: f32 = 4.0;
@@ -37,26 +37,8 @@ fn tient_ouverte(bouton: Rect, liste: Rect, pointeur: Pos2) -> bool {
 
 /// Affiche le bouton en icône seule et la liste (à droite si `a_droite`, sinon au-dessous) ; change `fond` au clic.
 pub fn afficher(ui: &mut Ui, fond: &mut Fond, a_droite: bool) -> Response {
-    let hauteur = ui.spacing().interact_size.y.max(24.0);
-    let bouton = ui
-        .add(Button::new("").min_size(vec2(34.0, hauteur)))
-        .on_hover_text(format!("Fond de carte : {}", fond.nom()));
-    let couleur = ui.style().interact(&bouton).text_color();
-    let trait_ = Stroke::new(1.6, couleur);
-    let centre = bouton.rect.center();
-    let point = |(x, y): (f32, f32)| centre + vec2(x, y);
-    let haut: Vec<Pos2> = [(0.0, -7.0), (8.0, -3.5), (0.0, 0.0), (-8.0, -3.5)]
-        .into_iter()
-        .map(point)
-        .collect();
-    ui.painter().add(Shape::closed_line(haut, trait_));
-    for decalage in [0.0, 3.5] {
-        let chevron: Vec<Pos2> = [(-8.0, decalage), (0.0, decalage + 3.5), (8.0, decalage)]
-            .into_iter()
-            .map(point)
-            .collect();
-        ui.painter().add(Shape::line(chevron, trait_));
-    }
+    let aide = format!("Fond de carte : {}", fond.nom());
+    let bouton = bouton_de_barre(ui, Icone::Sig, None, false, &aide);
     let alignement = if a_droite {
         RectAlign::RIGHT_START
     } else {

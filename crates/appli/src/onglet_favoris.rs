@@ -3,11 +3,19 @@
 
 //! Onglet « Favoris » de la boîte d'informations : ajout, export, import et liste réorganisable.
 
-use eframe::egui::{Align, Button, DragAndDrop, Id, Label, Layout, Rect, RichText, TextEdit, Ui};
+use eframe::egui::{
+    Align, CursorIcon, DragAndDrop, Id, Label, Layout, Rect, Response, RichText, Sense, Shape,
+    TextEdit, TextStyle, Ui, UiBuilder, vec2,
+};
 use interface::theme::nombre;
 
 use crate::boite_infos::{ChoixPhoto, ReponseBoite, texte_grise};
 use crate::favoris::{Favori, Favoris};
+use crate::fiche::{
+    ESPACE_FICHES, bouton_bleu, bouton_icone, bouton_icone_ou_raison, fiche, fiche_titree,
+    fiche_vide, filet, fond_choisi,
+};
+use crate::icones::{COTE, Icone};
 use crate::photo::PhotoOuverte;
 
 /// Ce que porte le glisser-déposer de la liste des favoris : l'identifiant du favori glissé.
@@ -21,14 +29,17 @@ pub struct Renommage {
     focus_demande: bool,
 }
 
-/// Infobulle du bouton « Ajouter la photo affichée ».
+/// Espace entre les boutons d'une ligne.
+const ECART_BOUTONS: f32 = 2.0;
+
+/// Infobulle du bouton « Ajouter ».
 const AJOUTER_FAVORI: &str =
     "Ajoute la photo affichée aux favoris, nommée d'après son lieu (hameau, commune, voie, PR)";
 /// Pourquoi le bouton d'ajout de favori est grisé pendant la recherche du lieu.
 const AJOUT_FAVORI_EN_COURS: &str = "Recherche du lieu en cours";
-/// Infobulle du bouton « Exporter… ».
+/// Infobulle du bouton d'export.
 const EXPORTER_FAVORIS: &str = "Enregistre les favoris dans un fichier JSON, à reprendre sur un autre poste ou dans web-measures";
-/// Infobulle du bouton « Importer… ».
+/// Infobulle du bouton d'import.
 const IMPORTER_FAVORIS: &str = "Ajoute les favoris d'un fichier JSON (export de Visura ou de web-measures) ; les photos déjà favorites restent une fois chacune";
 /// Pourquoi les boutons d'export et d'import sont grisés pendant une opération de fichier.
 const FICHIER_FAVORIS_EN_COURS: &str = "Opération de fichier en cours";
@@ -48,61 +59,107 @@ pub fn onglet_favoris(
     message: &mut Option<String>,
     (ajout_en_cours, fichier_en_cours): (bool, bool),
 ) -> ReponseBoite {
+    ui.spacing_mut().item_spacing.y = ESPACE_FICHES;
     let mut reponse = ReponseBoite::default();
     let id_photo = photo.map(|photo| photo.fiche.id.as_str());
-    reponse.ajouter_favori = bouton_d_ajout(ui, favoris, id_photo, ajout_en_cours);
-    (reponse.exporter_favoris, reponse.importer_favoris) =
-        boutons_de_fichier(ui, favoris.vide(), fichier_en_cours);
+    let nombre = match favoris.nombre() {
+        0 => "Aucune photo".to_owned(),
+        1 => "1 photo".to_owned(),
+        n => format!("{n} photos"),
+    };
+    fiche_titree(ui, Icone::Favoris, "Favoris", &nombre, |ui| {
+        ui.spacing_mut().item_spacing.x = ECART_BOUTONS;
+        reponse.ajouter_favori = bouton_d_ajout(ui, favoris, id_photo, ajout_en_cours);
+        (reponse.exporter_favoris, reponse.importer_favoris) =
+            boutons_de_fichier(ui, favoris.vide(), fichier_en_cours);
+    });
     if let Some(message) = message {
         texte_grise(ui, message);
     }
-    ui.separator();
     if favoris.vide() {
-        texte_grise(
+        fiche_vide(
             ui,
-            "Aucun favori. Le bouton « Ajouter la photo affichée » retient la photo ouverte.",
+            Icone::Favoris,
+            "Aucun favori pour l'instant",
+            "Le bouton « Ajouter » retient la photo affichée, pour y revenir d'un clic.",
         );
         return reponse;
     }
-    // Liste : une ligne par favori, réorganisable au glisser-déposer (sauf pendant la saisie d'un titre).
-    let mut lignes: Vec<Rect> = Vec::new();
-    let mut a_ouvrir: Option<ChoixPhoto> = None;
-    let mut a_retirer: Option<String> = None;
-    let mut a_renommer: Option<(String, String)> = None;
-    for favori in favoris.liste() {
-        let actuelle = id_photo == Some(favori.id.as_str());
-        if renommage.as_ref().is_some_and(|etat| etat.id == favori.id) {
-            let ligne = ui.horizontal(|ui| {
-                if let Some(titre) = saisie_du_titre(ui, &favori.nom, renommage) {
-                    a_renommer = Some((favori.id.clone(), titre));
-                }
-            });
-            lignes.push(ligne.response.rect);
-            continue;
+    if let Some(action) = fiche(ui, |ui| liste(ui, favoris, id_photo, renommage)) {
+        match action {
+            ActionFavori::Ouvrir(choix) => reponse.a_ouvrir = Some(choix),
+            ActionFavori::Retirer(id) => favoris.retirer(&id),
+            ActionFavori::Renommer(id, titre) => favoris.renommer(&id, &titre),
+            ActionFavori::Deplacer(id, index) => favoris.deplacer(&id, index),
         }
-        let ligne = ui.horizontal(|ui| {
-            ui.dnd_drag_source(
-                Id::unique(("glisser_favori", &favori.id)),
-                GlisseFavori(favori.id.clone()),
-                |ui| {
-                    ui.label(RichText::new("↕").weak());
-                },
-            )
-            .response
-            .on_hover_text(POIGNEE_FAVORI);
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                if ui
-                    .small_button("×")
-                    .on_hover_text("Retirer ce favori")
-                    .clicked()
-                {
-                    a_retirer = Some(favori.id.clone());
+    }
+    reponse
+}
+
+/// Ce que demande un geste dans la liste ; les favoris y sont désignés par leur identifiant.
+enum ActionFavori {
+    Ouvrir(ChoixPhoto),
+    Retirer(String),
+    Renommer(String, String),
+    /// Nouveau rang du favori glissé.
+    Deplacer(String, usize),
+}
+
+/// Une ligne par favori, réorganisable au glisser-déposer (sauf pendant la saisie d'un titre).
+fn liste(
+    ui: &mut Ui,
+    favoris: &Favoris,
+    id_photo: Option<&str>,
+    renommage: &mut Option<Renommage>,
+) -> Option<ActionFavori> {
+    let mut action = None;
+    let mut lignes: Vec<Rect> = Vec::new();
+    for favori in favoris.liste() {
+        if let Some(precedente) = lignes.last() {
+            let y = precedente.bottom() + ui.spacing().item_spacing.y / 2.0;
+            let trait_fin = filet(ui.visuals());
+            ui.painter().hline(ui.max_rect().x_range(), y, trait_fin);
+        }
+        let ligne = if renommage.as_ref().is_some_and(|etat| etat.id == favori.id) {
+            ui.horizontal(|ui| {
+                if let Some(titre) = saisie_du_titre(ui, &favori.nom, renommage) {
+                    action = Some(ActionFavori::Renommer(favori.id.clone(), titre));
                 }
-                if ui
-                    .small_button("✎")
-                    .on_hover_text("Renommer ce favori")
-                    .clicked()
-                {
+            })
+            .response
+        } else {
+            let actuelle = id_photo == Some(favori.id.as_str());
+            let (ligne, demande) = ligne_du_favori(ui, favori, actuelle, renommage);
+            action = action.or(demande);
+            ligne
+        };
+        lignes.push(ligne.rect);
+    }
+    let depot = depot_du_glisser(ui, favoris, &lignes);
+    action.or(depot.map(|(id, index)| ActionFavori::Deplacer(id, index)))
+}
+
+/// Poignée, titre, crayon et croix d'un favori ; un clic ailleurs que sur les boutons ouvre sa photo.
+fn ligne_du_favori(
+    ui: &mut Ui,
+    favori: &Favori,
+    actuelle: bool,
+    renommage: &mut Option<Renommage>,
+) -> (Response, Option<ActionFavori>) {
+    let mut action = None;
+    let fond = ui.painter().add(Shape::Noop);
+    let zone = UiBuilder::new()
+        .id_salt(("favori", &favori.id))
+        .sense(Sense::click());
+    let ligne = ui.scope_builder(zone, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = ECART_BOUTONS;
+            poignee(ui, favori);
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                if bouton_icone(ui, Icone::Croix, "Retirer ce favori").clicked() {
+                    action = Some(ActionFavori::Retirer(favori.id.clone()));
+                }
+                if bouton_icone(ui, Icone::Crayon, "Renommer ce favori").clicked() {
                     *renommage = Some(Renommage {
                         id: favori.id.clone(),
                         saisie: favori.titre.clone().unwrap_or_default(),
@@ -110,37 +167,45 @@ pub fn onglet_favoris(
                     });
                 }
                 ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
-                    if bouton_du_favori(ui, favori, actuelle) {
-                        a_ouvrir = Some(ChoixPhoto {
-                            id: favori.id.clone(),
-                            cap: favori.cap,
-                        });
-                    }
+                    titre_du_favori(ui, favori);
                 });
             });
         });
-        lignes.push(ligne.response.rect);
+    });
+    let ligne = ligne
+        .response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(infobulle_du_favori(favori, actuelle));
+    if actuelle {
+        let zone = ligne.rect.expand2(vec2(4.0, 2.0));
+        ui.painter()
+            .set(fond, Shape::rect_filled(zone, 5, fond_choisi()));
     }
-    if let Some((id, index)) = depot_du_glisser(ui, favoris, &lignes) {
-        favoris.deplacer(&id, index);
+    if ligne.clicked() {
+        action = Some(ActionFavori::Ouvrir(ChoixPhoto {
+            id: favori.id.clone(),
+            cap: favori.cap,
+        }));
     }
-    if let Some(id) = a_retirer {
-        favoris.retirer(&id);
-    }
-    if let Some((id, titre)) = a_renommer {
-        favoris.renommer(&id, &titre);
-    }
-    let n = favoris.nombre();
-    let pluriel = if n > 1 { "s" } else { "" };
-    texte_grise(
-        ui,
-        &format!("{n} photo{pluriel} · gardée{pluriel} dans Visura"),
-    );
-    reponse.a_ouvrir = a_ouvrir;
-    reponse
+    (ligne, action)
 }
 
-/// Bouton « Ajouter la photo affichée », grisé tant qu'il ne peut pas avoir d'effet ; vrai s'il est cliqué.
+/// Poignée du glisser-déposer.
+fn poignee(ui: &mut Ui, favori: &Favori) {
+    ui.dnd_drag_source(
+        Id::unique(("glisser_favori", &favori.id)),
+        GlisseFavori(favori.id.clone()),
+        |ui| {
+            let cote = ui.spacing().interact_size.y;
+            let (zone, _) = ui.allocate_exact_size(vec2(COTE, cote), Sense::hover());
+            Icone::Poignee.dessiner(ui, zone, ui.visuals().weak_text_color());
+        },
+    )
+    .response
+    .on_hover_text(POIGNEE_FAVORI);
+}
+
+/// Bouton « Ajouter » (la photo affichée), grisé tant qu'il ne peut pas avoir d'effet ; vrai s'il est cliqué.
 fn bouton_d_ajout(
     ui: &mut Ui,
     favoris: &Favoris,
@@ -157,7 +222,7 @@ fn bouton_d_ajout(
         (Some(_), false) if ajout_en_cours => (false, AJOUT_FAVORI_EN_COURS),
         (Some(_), false) => (true, ""),
     };
-    let bouton = ui.add_enabled(actif, Button::new("Ajouter la photo affichée"));
+    let bouton = ui.add_enabled(actif, bouton_bleu("Ajouter"));
     let bouton = if actif {
         bouton.on_hover_text(AJOUTER_FAVORI)
     } else {
@@ -166,26 +231,17 @@ fn bouton_d_ajout(
     bouton.clicked()
 }
 
-/// Boutons « Exporter… » et « Importer… » ; vrai pour celui qui est cliqué.
+/// Boutons d'export et d'import ; vrai pour celui qui est cliqué.
 fn boutons_de_fichier(ui: &mut Ui, liste_vide: bool, fichier_en_cours: bool) -> (bool, bool) {
-    ui.horizontal(|ui| {
-        let export = ui.add_enabled(!liste_vide && !fichier_en_cours, Button::new("Exporter…"));
-        let export = if liste_vide {
-            export.on_disabled_hover_text("Aucun favori à enregistrer")
-        } else if fichier_en_cours {
-            export.on_disabled_hover_text(FICHIER_FAVORIS_EN_COURS)
-        } else {
-            export.on_hover_text(EXPORTER_FAVORIS)
-        };
-        let import = ui.add_enabled(!fichier_en_cours, Button::new("Importer…"));
-        let import = if fichier_en_cours {
-            import.on_disabled_hover_text(FICHIER_FAVORIS_EN_COURS)
-        } else {
-            import.on_hover_text(IMPORTER_FAVORIS)
-        };
-        (export.clicked(), import.clicked())
-    })
-    .inner
+    let en_cours = fichier_en_cours.then_some(FICHIER_FAVORIS_EN_COURS);
+    let sans_export = if liste_vide {
+        Some("Aucun favori à enregistrer")
+    } else {
+        en_cours
+    };
+    let export = bouton_icone_ou_raison(ui, Icone::Exporter, EXPORTER_FAVORIS, sans_export);
+    let import = bouton_icone_ou_raison(ui, Icone::Importer, IMPORTER_FAVORIS, en_cours);
+    (export.clicked(), import.clicked())
 }
 
 /// Champ de saisie du titre ; rend le titre validé. La fin de la saisie efface `renommage`.
@@ -209,31 +265,31 @@ fn saisie_du_titre(ui: &mut Ui, nom: &str, renommage: &mut Option<Renommage>) ->
     (!annule).then_some(titre)
 }
 
-/// Titre du favori (et son lieu, s'il a été renommé) ; vrai s'il est cliqué.
-fn bouton_du_favori(ui: &mut Ui, favori: &Favori, actuelle: bool) -> bool {
-    let texte = match &favori.titre {
-        Some(titre) => titre.clone(),
-        None => favori.nom.clone(),
-    };
-    let bouton = ui
-        .add(Button::selectable(actuelle, texte).wrap())
-        .on_hover_ui(|ui| {
-            if actuelle {
-                ui.label("Photo affichée");
-            } else if let Some(cap) = favori.cap {
-                ui.label(format!(
-                    "Aller à la photo {} · Cap : {}°",
-                    favori.id,
-                    nombre(cap, 1)
-                ));
-            } else {
-                ui.label(format!("Aller à la photo {}", favori.id));
-            }
-        });
-    if favori.titre.is_some() {
-        ui.add(Label::new(RichText::new(&favori.nom).weak().small()).wrap());
+/// Titre du favori et, s'il a été renommé, son lieu. Le clic va à la ligne.
+fn titre_du_favori(ui: &mut Ui, favori: &Favori) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let titre = favori.titre.as_ref().unwrap_or(&favori.nom);
+    if favori.titre.is_none() {
+        // Une seule ligne : à mi-hauteur des boutons.
+        let vide = ui.spacing().interact_size.y - ui.text_style_height(&TextStyle::Body);
+        ui.add_space((vide / 2.0).max(0.0));
     }
-    bouton.clicked()
+    ui.add(Label::new(titre).selectable(false).wrap());
+    if favori.titre.is_some() {
+        let lieu = RichText::new(&favori.nom).weak().small();
+        ui.add(Label::new(lieu).selectable(false).wrap());
+    }
+}
+
+fn infobulle_du_favori(favori: &Favori, actuelle: bool) -> String {
+    if actuelle {
+        return "Photo affichée".to_owned();
+    }
+    let cap = favori
+        .cap
+        .map(|cap| format!(" · Cap : {}°", nombre(cap, 1)))
+        .unwrap_or_default();
+    format!("Aller à la photo {}{cap}", favori.id)
 }
 
 /// Repère d'insertion pendant le glisser ; au relâchement, rend l'identifiant du favori glissé et son nouvel index.
@@ -282,7 +338,9 @@ fn y_du_repere(lignes: &[Rect], index: usize, demi_espace: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::{CentralPanel, Context, Event, Key, Modifiers, Pos2, RawInput, pos2, vec2};
+    use eframe::egui::{CentralPanel, Context, Event, Key, Modifiers, Pos2, RawInput, pos2};
+
+    use eframe::egui::epaint::ClippedShape;
 
     use super::*;
     use crate::boite_infos::essais::{centre_du_texte, clic};
@@ -345,12 +403,12 @@ mod tests {
         favoris: &mut Favoris,
         renommage: &mut Option<Renommage>,
         evenements: Vec<Event>,
-    ) -> (ReponseBoite, Vec<eframe::egui::epaint::ClippedShape>) {
+    ) -> (ReponseBoite, Vec<ClippedShape>) {
         let mut reponse = ReponseBoite::default();
         let mut message = None;
         let entree = RawInput {
             events: evenements,
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320.0, 400.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(LARGEUR, 400.0))),
             ..RawInput::default()
         };
         let mut sortie = contexte.run_ui(entree, |ui| {
@@ -361,6 +419,21 @@ mod tests {
         });
         sortie.textures_delta.clear();
         (reponse, sortie.shapes)
+    }
+
+    const LARGEUR: f32 = 320.0;
+    /// Marges du panneau (8) et de la fiche (10) dans les essais.
+    const BORD: f32 = 18.0;
+
+    fn poignee_du_premier(shapes: &[ClippedShape]) -> Pos2 {
+        let titre = centre_du_texte(shapes, "Photo du 01/01/2026");
+        pos2(BORD + COTE / 2.0, titre.y)
+    }
+
+    /// Le crayon est juste à gauche de la croix ; les boutons ont ici le côté par défaut d'egui, 18 points.
+    fn crayon_du_premier(shapes: &[ClippedShape]) -> Pos2 {
+        let titre = centre_du_texte(shapes, "Photo du 01/01/2026");
+        pos2(LARGEUR - BORD - 18.0 - ECART_BOUTONS - 9.0, titre.y)
     }
 
     fn touche(key: Key) -> Event {
@@ -406,7 +479,7 @@ mod tests {
         let mut favoris = deux_favoris();
         let mut renommage = None;
         let (_, shapes) = image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
-        let crayon = centre_du_texte(&shapes, "✎");
+        let crayon = crayon_du_premier(&shapes);
 
         image_favoris(
             &contexte,
@@ -444,7 +517,7 @@ mod tests {
         favoris.renommer("00000000-0000-0000-0000-000000000001", "Initial");
         let mut renommage = None;
         let (_, shapes) = image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
-        let crayon = centre_du_texte(&shapes, "✎");
+        let crayon = crayon_du_premier(&shapes);
 
         image_favoris(
             &contexte,
@@ -476,7 +549,7 @@ mod tests {
         let mut favoris = deux_favoris();
         let mut renommage = None;
         let (_, shapes) = image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
-        let poignee = centre_du_texte(&shapes, "↕");
+        let poignee = poignee_du_premier(&shapes);
         let second = centre_du_texte(&shapes, "Photo du 02/01/2026");
         let sous_le_second = pos2(second.x, second.y + 20.0);
 

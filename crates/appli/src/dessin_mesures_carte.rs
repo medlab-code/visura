@@ -3,8 +3,8 @@
 
 //! Dessin des mesures de la carte (longueurs et surfaces) et du tracé en cours, au-dessus de la vue du dessus et du
 //! filaire. Style du site (`src/carte-styles.js`, `src/dessus.js` et `src/style.css` de web-measures) : mesure faite en
-//! trait rouge, croix jaunes à ses points, étiquette sombre à côté ; tracé en cours en tirets rouges, étiquette blanche
-//! au pointeur ; liseré jaune autour de la carte tant qu'un outil est actif. Dessin seulement : l'état est dans
+//! trait rouge, croix bleues à ses points, étiquette sombre à côté ; tracé en cours en tirets rouges, étiquette blanche
+//! au pointeur ; liseré bleu autour de la carte tant qu'un outil est actif. Dessin seulement : l'état est dans
 //! `mesure_carte`.
 
 use coeur::dessus::surface::{MESURE_MIN, aire, longueur};
@@ -15,16 +15,16 @@ use geo::geodesie::LonLat;
 use interface::theme::nombre;
 use walkers::Projector;
 
+use interface::theme::COULEUR_ACTION;
+
+use crate::barre_sombre;
 use crate::carte::projeter;
-use crate::commandes_photo::RAYON_COINS;
 use crate::dessin_hauteur::{EPAISSEUR_CURSEUR, trait_de_curseur};
 use crate::mesure_carte::{MesureCarte, Outil, Resultat};
 use crate::mesure_largeur::{DroiteDeLaCarte, Largeur};
 
 /// Trait d'une mesure et tracé en cours (`ROUGE` du site).
 const ROUGE: Color32 = Color32::from_rgb(0xe5, 0x39, 0x35);
-/// Croix des points et liseré de la carte (`JAUNE` du site).
-const JAUNE: Color32 = Color32::from_rgb(0xff, 0xeb, 0x00);
 const EPAISSEUR: f32 = 3.0;
 /// Droite de largeur en cours, plus fine que la largeur entre ses bords.
 const EPAISSEUR_DROITE: f32 = 1.5;
@@ -35,7 +35,7 @@ const EPAISSEUR_TRACE: f32 = 2.0;
 /// Tirets du tracé en cours : trois et deux fois son épaisseur.
 const TIRET: f32 = 6.0;
 const ECART_TIRET: f32 = 4.0;
-/// Croix d'un point : demi-longueur, puis épaisseurs du bord sombre et du trait jaune.
+/// Croix d'un point : demi-longueur, puis épaisseurs du bord blanc et du trait bleu.
 const DEMI_CROIX: f32 = 8.0;
 const EPAISSEUR_BORD_CROIX: f32 = 4.0;
 const EPAISSEUR_CROIX: f32 = 2.0;
@@ -101,7 +101,7 @@ pub fn dessiner(
     }
     if let Some(outil) = mesurage.outil {
         dessiner_trace(peintre, projector, outil, mesurage.trace, pointeur);
-        let lisere = Stroke::new(EPAISSEUR_LISERE, JAUNE);
+        let lisere = Stroke::new(EPAISSEUR_LISERE, COULEUR_ACTION);
         peintre.rect_stroke(zone, 0.0, lisere, StrokeKind::Inside);
     }
 }
@@ -165,7 +165,7 @@ fn dessiner_etiquette(peintre: &Painter, points: &[Pos2], etiquette: String) {
         _ => centre_des_points(points) - vec2(0.0, ECART_SURFACE),
     };
     let fond = Rect::from_center_size(centre, taille);
-    peintre.rect_filled(fond, RAYON_COINS, Color32::from_black_alpha(150));
+    barre_sombre::fond(peintre, fond);
     peintre.galley(fond.min + rembourrage, galerie, Color32::WHITE);
 }
 
@@ -226,11 +226,11 @@ fn etiquette_du_trace(peintre: &Painter, centre: Pos2, texte: String) {
     peintre.galley(place.min, galerie, couleur);
 }
 
-/// Croix jaune à bord sombre, sur un point de mesure.
+/// Croix bleue à bord blanc, sur un point de mesure.
 fn dessiner_croix(peintre: &Painter, centre: Pos2) {
     for trait_ in [
-        Stroke::new(EPAISSEUR_BORD_CROIX, Color32::from_black_alpha(178)),
-        Stroke::new(EPAISSEUR_CROIX, JAUNE),
+        Stroke::new(EPAISSEUR_BORD_CROIX, Color32::WHITE),
+        Stroke::new(EPAISSEUR_CROIX, COULEUR_ACTION),
     ] {
         for bras in [vec2(DEMI_CROIX, 0.0), vec2(0.0, DEMI_CROIX)] {
             peintre.line_segment([centre - bras, centre + bras], trait_);

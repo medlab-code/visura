@@ -31,6 +31,7 @@ const DUREE_MESSAGE: Duration = Duration::from_secs(3);
 const DELAI_CAPTURE: Duration = Duration::from_secs(3);
 /// Écart entre le bouton de la barre et le menu (valeur de départ, à ajuster à l'essai).
 const ECART_MENU: f32 = 6.0;
+const LARGEUR_MENU: f32 = 170.0;
 /// Sous-dossier du dossier Images de l'utilisateur.
 const SOUS_DOSSIER: &str = "Visura";
 
@@ -281,13 +282,17 @@ pub fn afficher_menu(ui: &Ui, bouton: Rect, ancre: Pos2, capture: &mut Capture) 
         .sense(Sense::click_and_drag())
         .show(contexte, |ui| {
             Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(LARGEUR_MENU);
                 for (mode, nom) in [
                     (Mode::ImageSeule, "Image seule"),
                     (Mode::Annotee, "Avec annotations"),
                 ] {
                     let libre = !capture.occupee();
                     if ui
-                        .add_enabled(libre, Button::new(nom).frame(false))
+                        .add_enabled(
+                            libre,
+                            Button::selectable(false, nom).min_size(vec2(LARGEUR_MENU, 0.0)),
+                        )
                         .clicked()
                     {
                         choix = Some(mode);

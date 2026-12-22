@@ -2560,6 +2560,29 @@ mod tests {
     }
 
     #[test]
+    fn les_hauteurs_du_long_ne_se_chevauchent_pas_dans_une_bande_basse() {
+        let cas = Cas::en_remblai();
+        let place = (60..400)
+            .map(|place| place as f32)
+            .find(|&place| {
+                en_long::composer(&cas.sujet(), 500.0, place, &largeur_approchee).is_some()
+            })
+            .expect("place minimale");
+        let long = en_long::composer(&cas.sujet(), 500.0, place, &largeur_approchee)
+            .expect("profil en long composé");
+        let hauteurs: Vec<f32> = long
+            .textes
+            .iter()
+            .filter(|t| t.align == Align::Fin && t.place.0 < en_long::MARGE_GAUCHE)
+            .map(|t| t.place.1)
+            .collect();
+        assert!(!hauteurs.is_empty(), "le 0 reste chiffré");
+        for paire in hauteurs.windows(2) {
+            assert!((paire[0] - paire[1]).abs() >= 12.0, "{hauteurs:?}");
+        }
+    }
+
+    #[test]
     fn les_etiquettes_du_long_ne_debordent_pas_du_graphique() {
         let cas = Cas::en_remblai();
         let base = cas.sujet();

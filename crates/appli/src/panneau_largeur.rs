@@ -4,9 +4,12 @@
 //! Mesure de largeur dans la boîte d'informations (`boite_infos`) : valeur, distances de la droite, source de la pose,
 //! commandes, liste des largeurs. La consigne est dans la barre en haut de la photo.
 
-use eframe::egui::{Align, Button, Label, Layout, RichText, Ui};
-use interface::theme::{self, COULEUR_VIGILANCE, nombre, nombre_signe};
+use eframe::egui::{Button, Label, RichText, Ui, vec2};
+use interface::theme::{self, COULEUR_CONFORT, COULEUR_VIGILANCE, nombre, nombre_signe};
 
+use crate::fiche::{Ligne, bouton_bleu, grande_valeur, gras, largeur_de_bouton, lignes, voyant};
+use crate::icones::Icone;
+use crate::ligne_de_mesure::{ActionDeMesure, LigneDeMesure};
 use crate::mesure_carte::INFOBULLE_INCERTITUDE;
 use crate::mesure_hauteur::Mesures;
 use crate::mesure_largeur::{Bilan, ROTATION_NEGLIGEABLE};
@@ -26,17 +29,23 @@ pub fn consigne(mesures: &Mesures) -> &'static str {
 }
 
 /// Distances de la droite à la photo, une ligne chacune.
-fn lignes_du_bilan(bilan: &Bilan) -> Vec<String> {
+fn lignes_du_bilan(bilan: &Bilan) -> Vec<Ligne<'static>> {
     let [gauche, droit] = bilan.bords;
     let mut lignes = vec![
-        format!(
-            "Bords à {} m et {} m de l'axe du véhicule (positif à droite)",
-            nombre_signe(gauche, 2),
-            nombre_signe(droit, 2)
+        Ligne::new(
+            "Bords",
+            format!(
+                "{} m et {} m de l'axe du véhicule",
+                nombre_signe(gauche, 2),
+                nombre_signe(droit, 2)
+            ),
         ),
-        format!(
-            "Droite à {} m devant la photo, le long de la route",
-            nombre(bilan.distance, 1)
+        Ligne::new(
+            "Droite",
+            format!(
+                "à {} m devant la photo, le long de la route",
+                nombre(bilan.distance, 1)
+            ),
         ),
     ];
     if bilan.rotation.abs() >= ROTATION_NEGLIGEABLE {
@@ -45,9 +54,12 @@ fn lignes_du_bilan(bilan: &Bilan) -> Vec<String> {
         } else {
             "droite"
         };
-        lignes.push(format!(
-            "Droite tournée de {}° vers la {sens} par rapport à la perpendiculaire à la route",
-            nombre(bilan.rotation.abs(), 1)
+        lignes.push(Ligne::new(
+            "Rotation",
+            format!(
+                "{}° vers la {sens} par rapport à la perpendiculaire à la route",
+                nombre(bilan.rotation.abs(), 1)
+            ),
         ));
     }
     lignes
@@ -56,51 +68,62 @@ fn lignes_du_bilan(bilan: &Bilan) -> Vec<String> {
 /// Valeur, distances, source de la pose, alerte et commandes de la largeur : l'onglet « Informations » de la boîte ;
 /// la visionneuse les montre dans un panneau flottant quand la colonne de la carte est masquée.
 pub fn commandes_et_bilan(ui: &mut Ui, mesures: &mut Mesures) {
-    ui.spacing_mut().item_spacing.y = 4.0;
-    if !mesures.largeur_active() {
-        ui.add(
-            Label::new(
-                RichText::new("Mesure arrêtée : les largeurs faites restent affichées").strong(),
-            )
-            .wrap(),
-        );
-    }
+    ui.spacing_mut().item_spacing.y = 6.0;
+    entete(ui, mesures);
     valeur(ui, mesures);
-    if let Some(bilan) = mesures.bilan() {
-        for ligne in lignes_du_bilan(&bilan) {
-            ui.add(Label::new(RichText::new(ligne).small()).wrap());
-        }
+    let mut details = mesures
+        .bilan()
+        .map_or_else(Vec::new, |bilan| lignes_du_bilan(&bilan));
+    let description = mesures.description();
+    if let Some(description) = &description {
+        let hauteur = texte_hauteur_de_la_photo(description.pose, description.fiche);
+        details.push(Ligne::new("Caméra", format!("hauteur {hauteur}")));
+        details.push(Ligne::new(
+            "Inclinaison",
+            texte_inclinaison(description.pose),
+        ));
     }
-    if let Some(description) = mesures.description() {
-        let petit = |texte: String| Label::new(RichText::new(texte).small().weak()).wrap();
-        ui.add(petit(format!(
-            "Hauteur de la caméra : {}",
-            texte_hauteur_de_la_photo(description.pose, description.fiche)
-        )));
-        ui.add(petit(format!(
-            "Inclinaison : {}",
-            texte_inclinaison(description.pose)
-        )));
-        if !description.calee {
-            theme::alerte(
-                ui,
-                COULEUR_VIGILANCE,
-                "Photo non calée : l'inclinaison n'a été lue ni sur la route, ni sur les verticales, ni sur les raccords. \
-                 La largeur est peu sûre.",
-            );
-        }
+    ui.scope(|ui| lignes(ui, &details));
+    if description.is_some_and(|description| !description.calee) {
+        theme::alerte(
+            ui,
+            theme::texte_colore(ui, COULEUR_VIGILANCE),
+            "Photo non calée : l'inclinaison n'a été lue ni sur la route, ni sur les verticales, ni sur les raccords. \
+             La largeur est peu sûre.",
+        );
     }
     commandes(ui, mesures);
 }
 
-/// « 6,42 m ± 0,38 m », ou ce qu'il faut faire pour l'obtenir.
+/// Icône, nom de la largeur en cours, et l'état du calage de la photo.
+fn entete(ui: &mut Ui, mesures: &Mesures) {
+    ui.horizontal_wrapped(|ui| {
+        Icone::Largeur.afficher(ui, theme::bleu_texte(ui));
+        let nom = mesures.largeur_courante().map_or("Largeur", |l| &l.nom);
+        ui.label(gras(nom));
+        if !mesures.largeur_active() {
+            ui.label(
+                RichText::new("Arrêtée : les largeurs restent affichées")
+                    .small()
+                    .weak(),
+            );
+        } else if let Some(description) = mesures.description() {
+            let (couleur, texte) = if description.calee {
+                (COULEUR_CONFORT, "photo calée")
+            } else {
+                (COULEUR_VIGILANCE, "photo non calée")
+            };
+            voyant(ui, couleur);
+            ui.label(RichText::new(texte).small());
+        }
+    });
+}
+
+/// La largeur en grand, ou ce qu'il faut faire pour l'obtenir.
 fn valeur(ui: &mut Ui, mesures: &Mesures) {
     match mesures.largeur_courante() {
         Some(largeur) => {
-            ui.add(Label::new(
-                RichText::new(largeur.resume()).strong().size(18.0),
-            ))
-            .on_hover_text(INFOBULLE_INCERTITUDE);
+            grande_valeur(ui, &largeur.resume()).on_hover_text(INFOBULLE_INCERTITUDE);
         }
         None => {
             ui.add(
@@ -116,10 +139,12 @@ fn valeur(ui: &mut Ui, mesures: &Mesures) {
 
 /// « Nouvelle largeur » et « Remettre perpendiculaire ».
 fn commandes(ui: &mut Ui, mesures: &mut Mesures) {
+    let taille = vec2(largeur_de_bouton(ui), 0.0);
+    ui.spacing_mut().item_spacing.y = ui.spacing().item_spacing.x;
     ui.horizontal_wrapped(|ui| {
         let a_garder = mesures.largeur_courante().is_some();
         if ui
-            .add_enabled(a_garder, Button::new("Nouvelle largeur"))
+            .add_enabled(a_garder, bouton_bleu("Nouvelle largeur").min_size(taille))
             .on_hover_text("Garde cette largeur et propose une nouvelle droite devant la photo")
             .on_disabled_hover_text("Déplacez d'abord un bord : la largeur en cours est vide")
             .clicked()
@@ -130,7 +155,10 @@ fn commandes(ui: &mut Ui, mesures: &mut Mesures) {
             .rotation_de_la_droite()
             .is_some_and(|rotation| rotation.abs() >= ROTATION_NEGLIGEABLE);
         if ui
-            .add_enabled(tournee, Button::new("Remettre perpendiculaire"))
+            .add_enabled(
+                tournee,
+                Button::new("Remettre perpendiculaire").min_size(taille),
+            )
             .on_hover_text(
                 "Remet la droite perpendiculaire à la route (double clic sur la droite : de même)",
             )
@@ -142,33 +170,23 @@ fn commandes(ui: &mut Ui, mesures: &mut Mesures) {
     });
 }
 
-/// Une ligne par largeur : nom, résultat (avec l'infobulle de l'incertitude), « × ». Retourne la photo à ouvrir après un
-/// clic sur le nom.
+/// Une fiche par largeur (l'infobulle dit d'où vient l'incertitude). Retourne la photo à ouvrir après un clic.
 pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
     let (mut a_ouvrir, mut a_supprimer) = (None, None);
     let courante = mesures.indice_largeur_courante();
     for (indice, largeur) in mesures.largeurs().iter().enumerate() {
-        ui.horizontal(|ui| {
-            let nom = RichText::new(&largeur.nom);
-            if ui
-                .add(Button::selectable(courante == Some(indice), nom))
-                .on_hover_text("Rendre cette largeur courante et ouvrir sa photo")
-                .clicked()
-            {
-                a_ouvrir = Some(indice);
-            }
-            ui.add(Label::new(largeur.resume()).wrap())
-                .on_hover_text(INFOBULLE_INCERTITUDE);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .small_button("×")
-                    .on_hover_text("Supprimer cette largeur")
-                    .clicked()
-                {
-                    a_supprimer = Some(indice);
-                }
-            });
-        });
+        let ligne = LigneDeMesure {
+            icone: Icone::Largeur,
+            nom: &largeur.nom,
+            resultat: Ok(&largeur.resume()),
+            choisie: courante == Some(indice),
+            infobulle: Some("Rendre cette largeur courante et ouvrir sa photo"),
+        };
+        match ligne.afficher(ui, |_| {}).action {
+            Some(ActionDeMesure::Ouvrir) => a_ouvrir = Some(indice),
+            Some(ActionDeMesure::Supprimer) => a_supprimer = Some(indice),
+            None => {}
+        }
     }
     if let Some(indice) = a_supprimer {
         mesures.supprimer_largeur(indice);
@@ -198,22 +216,19 @@ mod tests {
         };
         let lignes = lignes_du_bilan(&bilan);
         assert_eq!(lignes.len(), 2);
+        assert_eq!(lignes[0].valeur, "−3,33 m et +1,67 m de l'axe du véhicule");
         assert_eq!(
-            lignes[0],
-            "Bords à −3,33 m et +1,67 m de l'axe du véhicule (positif à droite)"
-        );
-        assert_eq!(
-            lignes[1],
-            "Droite à 5,0 m devant la photo, le long de la route"
+            lignes[1].valeur,
+            "à 5,0 m devant la photo, le long de la route"
         );
         bilan.rotation = -12.34;
         let lignes = lignes_du_bilan(&bilan);
         assert_eq!(lignes.len(), 3);
         assert_eq!(
-            lignes[2],
-            "Droite tournée de 12,3° vers la droite par rapport à la perpendiculaire à la route"
+            lignes[2].valeur,
+            "12,3° vers la droite par rapport à la perpendiculaire à la route"
         );
         bilan.rotation = 3.0;
-        assert!(lignes_du_bilan(&bilan)[2].contains("vers la gauche"));
+        assert!(lignes_du_bilan(&bilan)[2].valeur.contains("vers la gauche"));
     }
 }

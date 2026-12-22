@@ -8,6 +8,7 @@
 use eframe::egui::{Align2, Area, Button, Frame, Id, Order, Pos2, Rect, Sense, Slider, Ui, vec2};
 
 use crate::barre_photo;
+use crate::fiche::reglage_au_libelle_de;
 
 /// Bornes des curseurs, en pour cent (celles du site d'origine).
 pub const MIN: u32 = 50;
@@ -18,11 +19,12 @@ pub const NEUTRE: u32 = 100;
 pub const CLE_LUMINOSITE: &str = "luminosite";
 pub const CLE_CONTRASTE: &str = "contraste";
 /// Largeur du panneau, en points (valeur de départ, à ajuster à l'essai).
-const LARGEUR_PANNEAU: f32 = 240.0;
+const LARGEUR_PANNEAU: f32 = 320.0;
+const LARGEUR_LIBELLE: f32 = 78.0;
 /// Écart entre le bouton de la barre et le panneau (valeur de départ, à ajuster à l'essai).
 const ECART_PANNEAU: f32 = 6.0;
 /// Place laissée à droite du curseur pour sa valeur (« 150 % »), en points (valeur de départ, à ajuster à l'essai).
-const LARGEUR_VALEUR: f32 = 56.0;
+const LARGEUR_VALEUR: f32 = 60.0;
 
 /// Réglage de l'image et état du panneau.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,16 +96,18 @@ pub fn afficher(ui: &Ui, bouton: Rect, ancre: Pos2, reglage: &mut ReglageImage) 
         .show(contexte, |ui| {
             Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(LARGEUR_PANNEAU);
-                // Titres et bouton centrés ; les curseurs prennent toute la largeur, moins leur valeur.
-                ui.spacing_mut().slider_width = LARGEUR_PANNEAU - LARGEUR_VALEUR;
-                ui.vertical_centered(|ui| {
-                    curseur(ui, "Luminosité", &mut reglage.luminosite);
-                    curseur(ui, "Contraste", &mut reglage.contraste);
-                    let modifie = reglage.modifie();
-                    if ui.add_enabled(modifie, Button::new("100 %")).clicked() {
-                        reglage.remettre();
-                    }
-                });
+                curseur(ui, "Luminosité", &mut reglage.luminosite);
+                curseur(ui, "Contraste", &mut reglage.contraste);
+                let taille = vec2(LARGEUR_PANNEAU, ui.spacing().interact_size.y);
+                let clic = ui
+                    .add_enabled_ui(reglage.modifie(), |ui| {
+                        ui.add_sized(taille, Button::new("Remettre à 100 %"))
+                    })
+                    .inner
+                    .clicked();
+                if clic {
+                    reglage.remettre();
+                }
             });
         })
         .response;
@@ -114,13 +118,18 @@ pub fn afficher(ui: &Ui, bouton: Rect, ancre: Pos2, reglage: &mut ReglageImage) 
 
 /// Un curseur étiqueté de `MIN` à `MAX` % ; un double-clic le remet à 100 %.
 fn curseur(ui: &mut Ui, nom: &str, valeur: &mut u32) {
-    ui.label(nom);
-    let reponse = ui.add(
-        Slider::new(valeur, MIN..=MAX)
-            .suffix(" %")
-            .step_by(1.0)
-            .trailing_fill(false),
-    );
+    let reponse = reglage_au_libelle_de(ui, LARGEUR_LIBELLE, nom, |ui| {
+        ui.spacing_mut().interact_size.x = LARGEUR_VALEUR;
+        let place = LARGEUR_VALEUR + ui.spacing().item_spacing.x + 1.0;
+        ui.spacing_mut().slider_width = ui.available_width() - place;
+        ui.add(
+            Slider::new(valeur, MIN..=MAX)
+                .suffix(" %")
+                .step_by(1.0)
+                .trailing_fill(false),
+        )
+    })
+    .inner;
     if reponse.double_clicked() {
         *valeur = NEUTRE;
     }

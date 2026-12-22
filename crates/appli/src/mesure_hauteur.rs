@@ -44,6 +44,7 @@ use crate::mesure_carte::MesureCarte;
 use crate::mesure_largeur::{EtatLargeur, InstantaneLargeur};
 use crate::preparation::{Preparations, photo_visee};
 use crate::profil::{Recalage, Recalages};
+use crate::valeur_mesuree::ValeurMesuree;
 
 /// Début de la verticale tracée : sous le pied (m).
 pub const DROITE_BAS: f64 = -2.0;
@@ -184,13 +185,17 @@ pub struct Detail {
     pub sommet: Option<usize>,
 }
 
+fn valeur_de(hauteur: &Hauteur) -> ValeurMesuree {
+    match hauteur.incertitude {
+        Some(incertitude) => ValeurMesuree::en_metres(hauteur.valeur, incertitude),
+        None => ValeurMesuree::sans_incertitude(hauteur.valeur, "incertitude non calculable"),
+    }
+}
+
 /// Texte d'un résultat : « 4,00 m ± 0,12 m », « 4,00 m (incertitude non calculable) » ou le motif du refus.
 fn texte_du_resultat(resultat: &Result<Hauteur, ErreurHauteur>) -> String {
     match resultat {
-        Ok(h) => match h.incertitude {
-            Some(u) => format!("{} m ± {} m", nombre(h.valeur, 2), nombre(u, 2)),
-            None => format!("{} m (incertitude non calculable)", nombre(h.valeur, 2)),
-        },
+        Ok(hauteur) => valeur_de(hauteur).texte(),
         Err(erreur) => erreur.to_string(),
     }
 }
@@ -296,6 +301,14 @@ impl Mesure {
         match self.saisie.sommets.first() {
             Some(sommet) => Some(&sommet.photo),
             None => self.saisie.visees.first().map(|v| v.fiche.id.as_str()),
+        }
+    }
+
+    /// Hauteur du seul sommet posé ; `None` s'il n'y en a pas, s'il est refusé ou s'il y en a plusieurs.
+    pub fn valeur(&self) -> Option<ValeurMesuree> {
+        match self.calcul.sommets.as_slice() {
+            [seul] => seul.hauteur.as_ref().ok().map(valeur_de),
+            _ => None,
         }
     }
 

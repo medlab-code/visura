@@ -4,7 +4,7 @@
 //! Barre d'outils posée en haut de la photo, sans réserver de hauteur : à gauche les mesures de largeur et de hauteur,
 //! le profil en travers, la vue du dessus, puis annuler, refaire et tout effacer (avec diviseurs verticaux), au centre
 //! un message d'une ligne (consigne de mesure, haute définition en cours), à droite la luminosité et le contraste, la
-//! capture et le plein écran. Même style que la grille de commandes ; les icônes sont dessinées au pinceau.
+//! capture et le plein écran. Même style que la grille de commandes (`barre_sombre`).
 //! Dessin et clics seulement : l'état est dans `visionneuse` et `mesure_hauteur`.
 
 use std::f32::consts::FRAC_PI_4;
@@ -12,18 +12,16 @@ use std::sync::Arc;
 
 use eframe::egui::{
     Color32, Context, CursorIcon, FontId, Galley, Id, Key, Modifiers, Painter, Pos2, Rect, Sense,
-    Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Shape, Stroke, Ui, Vec2, pos2, vec2,
 };
 
-use crate::commandes_photo::{RAYON_COINS, arc, dessiner_coins, pointe, zone_assez_grande};
+use crate::barre_outils_carte::bouton_de_barre;
+use crate::barre_sombre::{self, COTE, COTE_ICONE, ESPACE, MARGE, REMBOURRAGE};
+use crate::commandes_photo::zone_assez_grande;
+use crate::icones::Icone;
 
-/// Côté d'un bouton carré, en points.
-const COTE: f32 = 32.0;
-const ESPACE: f32 = 4.0;
+/// Place d'un diviseur vertical entre deux boutons.
 const ECART_SEPARATEUR: f32 = 10.0;
-const REMBOURRAGE: f32 = 6.0;
-/// Marge entre la barre et le bord de la photo.
-const MARGE: f32 = 12.0;
 /// Boutons du groupe de gauche.
 const BOUTONS_GAUCHE: [Demande; 7] = [
     Demande::Largeur,
@@ -42,10 +40,6 @@ const BOUTONS_DROITE: [Demande; 3] = [Demande::Image, Demande::Capture, Demande:
 const ECART_MESSAGE: f32 = 12.0;
 /// Largeur du message sous laquelle on ne l'affiche pas (valeur de départ, à ajuster à l'essai).
 const LARGEUR_MESSAGE_MIN: f32 = 120.0;
-/// Fond de la pastille de la carte : celui de ses outils de mesure (`barre_outils_carte`).
-const FOND_EN_LIGNE: Color32 = Color32::from_rgb(52, 53, 57);
-const BLEU_ACTIF: Color32 = Color32::from_rgba_premultiplied(34, 76, 144, 150);
-
 /// Ce que l'utilisateur demande par la barre.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Demande {
@@ -94,7 +88,38 @@ pub struct Etat<'a> {
     pub message: Option<&'a str>,
 }
 
+impl Demande {
+    /// Icône du bouton ; `None` pour la vue du dessus, dont le faucon est dessiné au pinceau.
+    fn icone(self, plein_ecran: bool) -> Option<Icone> {
+        Some(match self {
+            Self::Hauteur => Icone::Hauteur,
+            Self::Largeur => Icone::Largeur,
+            Self::Annuler => Icone::Annuler,
+            Self::Refaire => Icone::Refaire,
+            Self::ToutEffacer => Icone::Supprimer,
+            Self::Profil => Icone::Profil,
+            Self::VueDuDessus => return None,
+            Self::Image => Icone::Luminosite,
+            Self::Capture => Icone::Photo,
+            Self::PleinEcran if plein_ecran => Icone::QuitterPleinEcran,
+            Self::PleinEcran => Icone::PleinEcran,
+        })
+    }
+}
+
 impl Etat<'_> {
+    /// Le bouton est allumé : son outil est actif, ou sa fenêtre ouverte.
+    fn allume(&self, demande: Demande) -> bool {
+        match demande {
+            Demande::Hauteur => self.hauteur_active && self.hauteur_possible,
+            Demande::Largeur => self.largeur_active && self.largeur_possible,
+            Demande::Profil => self.profil_ouvert && self.profil_possible,
+            Demande::VueDuDessus => self.dessus_allume && self.dessus_possible,
+            Demande::Image => self.image_modifiee,
+            _ => false,
+        }
+    }
+
     /// Le bouton peut-il agir, et sinon, pourquoi ; sinon, son infobulle.
     fn aide(&self, demande: Demande) -> Result<&'static str, &'static str> {
         match demande {
@@ -238,10 +263,10 @@ fn message(
         largeur_max,
     );
     let taille = galerie.size() + vec2(4.0 * REMBOURRAGE, 2.0 * REMBOURRAGE);
-    let fond = Rect::from_min_size(
-        pos2(zone.center().x - taille.x / 2.0, zone.top() + MARGE),
-        taille,
-    );
+    // Une ligne : à mi-hauteur des boutons ; plusieurs : vers le bas, depuis le haut de la barre.
+    let hauteur_barre = COTE + 2.0 * REMBOURRAGE;
+    let haut = zone.top() + MARGE + ((hauteur_barre - taille.y) / 2.0).max(0.0);
+    let fond = Rect::from_min_size(pos2(zone.center().x - taille.x / 2.0, haut), taille);
     Some((fond, galerie))
 }
 
@@ -312,7 +337,7 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Demande> {
     let disposition = disposition(zone)?;
     let peintre = ui.painter_at(zone);
     for (indice, fond) in disposition.groupes.iter().enumerate() {
-        peintre.rect_filled(*fond, RAYON_COINS, Color32::from_black_alpha(150));
+        barre_sombre::fond(&peintre, *fond);
         // Sous les boutons : le fond garde clics et glissés, qui ne doivent jamais atteindre la photo dessous.
         ui.interact(
             *fond,
@@ -324,7 +349,7 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Demande> {
         .message
         .and_then(|texte| message(ui, zone, &disposition, texte))
     {
-        peintre.rect_filled(fond, RAYON_COINS, Color32::from_black_alpha(150));
+        barre_sombre::fond(&peintre, fond);
         ui.interact(fond, Id::unique("message_photo"), Sense::click_and_drag());
         peintre.galley(
             fond.min + vec2(2.0 * REMBOURRAGE, REMBOURRAGE),
@@ -356,47 +381,35 @@ fn bouton(ui: &Ui, peintre: &Painter, id: Id, quoi: Demande, rect: Rect, etat: &
     let reponse = ui
         .interact(rect, id, Sense::click_and_drag())
         .on_hover_text(aide.unwrap_or_else(|raison| raison));
-    let allume = match quoi {
-        Demande::Hauteur => etat.hauteur_active && etat.hauteur_possible,
-        Demande::Largeur => etat.largeur_active && etat.largeur_possible,
-        Demande::Profil => etat.profil_ouvert && etat.profil_possible,
-        Demande::VueDuDessus => etat.dessus_allume && etat.dessus_possible,
-        Demande::Image => etat.image_modifiee,
-        _ => false,
-    };
-    if allume {
-        peintre.rect_filled(rect, 6.0, BLEU_ACTIF);
-    }
-    if reponse.hovered() && actif {
+    let survole = reponse.hovered() && actif;
+    if survole {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        peintre.rect_filled(rect, 6.0, Color32::from_white_alpha(45));
     }
-    let couleur = Color32::from_white_alpha(if actif { 235 } else { 80 });
-    dessiner_icone(peintre, quoi, rect, couleur, etat);
+    barre_sombre::fond_du_bouton(peintre, rect, etat.allume(quoi), survole);
+    let couleur = barre_sombre::encre(actif);
+    match quoi.icone(etat.plein_ecran) {
+        Some(icone) => icone.dessiner_a_la_taille(ui, rect, couleur, COTE_ICONE),
+        None => dessiner_faucon(peintre, rect.center(), couleur),
+    }
     reponse.clicked() && actif
 }
 
-/// Quelques boutons de la barre, dans une pastille posée à la suite des éléments de `ui` ; retourne celui sur lequel
-/// l'utilisateur vient de cliquer.
+/// Quelques boutons de la barre, repris à la suite des éléments de `ui` ; retourne celui sur lequel l'utilisateur vient
+/// de cliquer.
 pub fn afficher_en_ligne(ui: &mut Ui, etat: &Etat, demandes: &[Demande]) -> Option<Demande> {
-    let hauteur = ui.spacing().interact_size.y.max(24.0);
-    let largeur_case = 28.0_f32.max(hauteur);
-    let taille = vec2(largeur_case * demandes.len() as f32, hauteur);
-    let (fond, _) = ui.allocate_exact_size(taille, Sense::hover());
-    let peintre = ui.painter();
-    peintre.rect_filled(fond, RAYON_COINS, FOND_EN_LIGNE);
     let mut demande = None;
-    for (rang, &quoi) in demandes.iter().enumerate() {
-        let coin = fond.min + vec2(rang as f32 * largeur_case, 0.0);
-        let rect = Rect::from_min_size(coin, vec2(largeur_case, hauteur)).shrink(1.0);
-        if bouton(
-            ui,
-            peintre,
-            Id::unique(("barre_carte", quoi)),
-            quoi,
-            rect,
-            etat,
-        ) {
+    for &quoi in demandes {
+        let Some(icone) = quoi.icone(etat.plein_ecran) else {
+            continue;
+        };
+        let aide = etat.aide(quoi);
+        let clic = ui
+            .add_enabled_ui(aide.is_ok(), |ui| {
+                bouton_de_barre(ui, icone, None, etat.allume(quoi), aide.unwrap_or_default())
+            })
+            .inner
+            .on_disabled_hover_text(aide.err().unwrap_or_default());
+        if clic.clicked() {
             demande = Some(quoi);
         }
     }
@@ -416,92 +429,6 @@ fn separateurs(peintre: &Painter, disposition: &Disposition) {
             Stroke::new(1.0, Color32::from_white_alpha(70)),
         );
     }
-}
-
-fn dessiner_icone(peintre: &Painter, demande: Demande, rect: Rect, couleur: Color32, etat: &Etat) {
-    let centre = rect.center();
-    let trait_ = Stroke::new(2.0, couleur);
-    match demande {
-        Demande::Hauteur => dessiner_hauteur(peintre, centre, trait_),
-        Demande::Largeur => dessiner_largeur(peintre, centre, trait_),
-        Demande::Annuler => dessiner_retour(peintre, centre, 1.0, trait_),
-        Demande::Refaire => dessiner_retour(peintre, centre, -1.0, trait_),
-        Demande::ToutEffacer => dessiner_corbeille(peintre, centre, trait_),
-        Demande::Profil => dessiner_profil(peintre, centre, trait_),
-        Demande::VueDuDessus => dessiner_faucon(peintre, centre, couleur),
-        Demande::Image => dessiner_soleil(peintre, centre, trait_),
-        Demande::Capture => dessiner_appareil(peintre, centre, trait_),
-        Demande::PleinEcran => dessiner_coins(peintre, centre, trait_, etat.plein_ecran),
-    }
-}
-
-/// Double flèche verticale.
-fn dessiner_hauteur(peintre: &Painter, centre: Pos2, trait_: Stroke) {
-    for sens in [-1.0, 1.0] {
-        let bout = centre + vec2(0.0, sens * 10.0);
-        peintre.line_segment([centre, bout], trait_);
-        pointe(peintre, bout, vec2(0.0, sens), trait_);
-    }
-}
-
-/// Double flèche horizontale.
-fn dessiner_largeur(peintre: &Painter, centre: Pos2, trait_: Stroke) {
-    for sens in [-1.0, 1.0] {
-        let bout = centre + vec2(sens * 10.0, 0.0);
-        peintre.line_segment([centre, bout], trait_);
-        pointe(peintre, bout, vec2(sens, 0.0), trait_);
-    }
-}
-
-/// Flèche courbe qui revient en arrière ; `sens` vaut +1 pour annuler (pointe à gauche), -1 pour refaire (pointe à
-/// droite).
-fn dessiner_retour(peintre: &Painter, centre: Pos2, sens: f32, trait_: Stroke) {
-    let points: Vec<Pos2> = arc(
-        Pos2::ZERO,
-        7.0,
-        80.0_f32.to_radians(),
-        -170.0_f32.to_radians(),
-    )
-    .into_iter()
-    .map(|p| centre + vec2(sens * p.x, p.y + 2.0))
-    .collect();
-    let [.., avant_bout, bout] = points[..] else {
-        return;
-    };
-    peintre.add(Shape::line(points, trait_));
-    pointe(peintre, bout, bout - avant_bout, trait_);
-}
-
-/// Corbeille : couvercle avec sa poignée, seau trapézoïdal, deux rainures.
-fn dessiner_corbeille(peintre: &Painter, centre: Pos2, trait_: Stroke) {
-    let point = |x: f32, y: f32| centre + vec2(x, y);
-    peintre.hline(centre.x - 8.0..=centre.x + 8.0, centre.y - 6.0, trait_);
-    peintre.hline(centre.x - 3.0..=centre.x + 3.0, centre.y - 9.0, trait_);
-    peintre.add(Shape::line(
-        vec![
-            point(-6.0, -6.0),
-            point(-5.0, 8.0),
-            point(5.0, 8.0),
-            point(6.0, -6.0),
-        ],
-        trait_,
-    ));
-    for x in [-2.0, 2.0] {
-        peintre.vline(
-            centre.x + x,
-            centre.y - 3.0..=centre.y + 5.0,
-            Stroke::new(1.5, trait_.color),
-        );
-    }
-}
-
-/// Route en travers : talus qui monte à gauche, chaussée épaisse, talus qui descend à droite.
-fn dessiner_profil(peintre: &Painter, centre: Pos2, trait_: Stroke) {
-    let terrain = [(-11.0, -6.0), (-6.0, 0.0), (5.0, 0.0), (11.0, 7.0)];
-    let terrain = terrain.map(|(x, y)| centre + vec2(x, y));
-    peintre.add(Shape::line(terrain.to_vec(), trait_));
-    let chaussee = Stroke::new(2.0 * trait_.width, trait_.color);
-    peintre.line_segment([terrain[1], terrain[2]], chaussee);
 }
 
 /// Faucon vu de dessous, penché à 45°, comme le bouton de la vue du dessus du site (`Attente.icones.faucon`,
@@ -544,34 +471,6 @@ fn tourner(v: Vec2) -> Vec2 {
     const ECHELLE: f32 = 0.95;
     let (s, c) = FRAC_PI_4.sin_cos();
     vec2(c * v.x - s * v.y, s * v.x + c * v.y) * ECHELLE
-}
-
-/// Soleil : un disque et huit rayons.
-fn dessiner_soleil(peintre: &Painter, centre: Pos2, trait_: Stroke) {
-    peintre.circle_stroke(centre, 4.0, trait_);
-    for rang in 0..8 {
-        let direction = Vec2::angled(rang as f32 * FRAC_PI_4);
-        peintre.line_segment(
-            [centre + direction * 7.0, centre + direction * 10.0],
-            Stroke::new(1.5, trait_.color),
-        );
-    }
-}
-
-/// Appareil photo : boîtier avec sa bosse de visée, et l'objectif.
-fn dessiner_appareil(peintre: &Painter, centre: Pos2, trait_: Stroke) {
-    let boitier = Rect::from_center_size(centre + vec2(0.0, 1.0), vec2(20.0, 13.0));
-    peintre.rect_stroke(boitier, 3.0, trait_, StrokeKind::Middle);
-    peintre.add(Shape::line(
-        vec![
-            pos2(centre.x - 4.0, boitier.top()),
-            pos2(centre.x - 2.5, boitier.top() - 3.0),
-            pos2(centre.x + 2.5, boitier.top() - 3.0),
-            pos2(centre.x + 4.0, boitier.top()),
-        ],
-        Stroke::new(1.5, trait_.color),
-    ));
-    peintre.circle_stroke(boitier.center(), 3.5, trait_);
 }
 
 #[cfg(test)]

@@ -105,6 +105,11 @@ impl OperateurFiltre {
             Self::NonVide => "non vide",
         }
     }
+
+    /// « vide » et « non vide » ne se comparent à aucune valeur.
+    pub fn sans_valeur(self) -> bool {
+        matches!(self, Self::Vide | Self::NonVide)
+    }
 }
 
 /// Filtre par attribut appliqué à la couche.

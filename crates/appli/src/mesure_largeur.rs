@@ -28,6 +28,7 @@ use interface::theme::nombre;
 use services::panoramax::Photo;
 
 use crate::mesure_hauteur::Mesures;
+use crate::valeur_mesuree::ValeurMesuree;
 use crate::vue_dessus::{EtatCalage, PhotoCalee};
 
 /// Largeur (m) de la route proposée au départ.
@@ -91,12 +92,8 @@ impl Largeur {
     }
 
     /// « 6,42 m ± 0,38 m » : texte de la liste et du panneau.
-    pub fn resume(&self) -> String {
-        format!(
-            "{} m ± {} m",
-            nombre(self.valeur(), 2),
-            nombre(self.incertitude, 2)
-        )
+    pub fn resume(&self) -> ValeurMesuree {
+        ValeurMesuree::en_metres(self.valeur(), self.incertitude)
     }
 
     /// « 6,42 m » : étiquette de la photo et de la carte (l'incertitude reste dans le panneau et la liste).
@@ -1473,7 +1470,7 @@ mod tests {
         assert!(largeur.etiquette().ends_with(" m"));
         assert!(!largeur.etiquette().contains('±'));
         assert_eq!(
-            largeur.resume(),
+            largeur.resume().texte(),
             format!(
                 "{} m ± {} m",
                 nombre(valeur, 2),

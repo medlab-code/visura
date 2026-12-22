@@ -25,6 +25,8 @@ const MARGE_BAS: f32 = 38.0;
 /// Titre au-dessus, puis rangs des noms de repères.
 const HAUT_TITRE: f32 = 26.0;
 const INTERLIGNE: f32 = 14.0;
+/// Écart minimal entre deux graduations chiffrées en hauteur.
+const ECART_GRADUATIONS: f32 = 12.0;
 /// Police du titre du profil en long.
 const TITRE: Police = Police {
     taille: 16.0,
@@ -282,6 +284,9 @@ impl<'a> Trace<'a> {
         let base = self.p.sol.unwrap_or(self.milieu);
         let k_min = ((self.milieu - self.span / 2.0 - base) / pas).ceil() as i32;
         let k_max = ((self.milieu + self.span / 2.0 - base) / pas).floor() as i32;
+        // Bande basse : une graduation sur deux ou plus est chiffrée, toujours à partir de 0.
+        let ecart = (pas * self.pxm) as f32;
+        let une_sur = (ECART_GRADUATIONS / ecart).ceil().max(1.0) as i32;
         for k in k_min..=k_max {
             let r = f64::from(k) * pas;
             let y = self.ey(base + r);
@@ -296,6 +301,9 @@ impl<'a> Trace<'a> {
                 },
                 (k == 0).then_some((4.0, 3.0)),
             ));
+            if k % une_sur != 0 {
+                continue;
+            }
             self.textes.push(Texte {
                 ligne: legere(format!(
                     "{}{}",

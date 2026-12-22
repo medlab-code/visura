@@ -9,8 +9,10 @@
 mod a_propos;
 mod accueil;
 mod barre_lecture;
+mod barre_onglets;
 mod barre_outils_carte;
 mod barre_photo;
+mod barre_sombre;
 mod boite_infos;
 mod cadastre_carte;
 mod capture;
@@ -29,15 +31,19 @@ mod espace_carte;
 mod export_dessus;
 mod favoris;
 mod fenetre_carte;
+mod fiche;
 mod fiche_sig;
 mod filaire;
 mod filtres;
 mod historique;
 mod horloge;
+mod icones;
 mod lecteur;
 mod lectures;
 mod lieu_photo;
+mod ligne_de_mesure;
 mod loupe;
+mod menu_carte;
 mod mesure_carte;
 mod mesure_hauteur;
 mod mesure_largeur;
@@ -51,6 +57,10 @@ mod panneau_sig;
 mod panorama;
 mod parcelle_visee;
 mod photo;
+#[cfg(test)]
+mod planche;
+#[cfg(test)]
+mod planche_barres;
 mod point_pr;
 mod preparation;
 mod profil;
@@ -70,6 +80,7 @@ mod telechargement;
 mod territoire;
 mod trace_filaire;
 mod tuiles_vectorielles;
+mod valeur_mesuree;
 mod vignettes;
 mod visionneuse;
 mod voisines;
@@ -83,8 +94,8 @@ use std::time::{Duration, Instant};
 use boite_infos::{Boite, Onglet, ReponseBoite};
 use coeur::dessus::cadre::DEMI_LONG;
 use eframe::egui::{
-    Align2, Area, CentralPanel, Color32, Context, Frame, Id, Key, Label, Modifiers, Order, Panel,
-    Popup, Rect, RichText, Ui, Vec2, ViewportCommand,
+    Align2, Area, CentralPanel, Color32, Context, Frame, Id, Key, Label, Margin, Modifiers, Order,
+    Panel, Popup, Rect, RichText, Ui, Vec2, ViewportCommand,
 };
 use geo::geodesie::LonLat;
 use interface::requeteur::RequeteurGeo;
@@ -146,7 +157,7 @@ const LARGEUR_MIN_COLONNE: f32 = 280.0;
 /// ajuster à l'essai).
 const PART_BOITE: f32 = 0.3;
 /// Hauteur minimale de la boîte d'informations dépliée, en points (valeur de départ, à ajuster à l'essai).
-const HAUTEUR_MIN_BOITE: f32 = 120.0;
+const HAUTEUR_MIN_BOITE: f32 = 180.0;
 /// Hauteur laissée à la carte (ou à la photo, vues échangées) au minimum quand on agrandit la boîte, en points (valeur de départ, à ajuster à l'essai).
 const HAUTEUR_MIN_VUE: f32 = 200.0;
 /// Demi-côté du carré où l'on cherche les photos alentour, en mètres (valeur de départ, à ajuster à l'essai).
@@ -1431,14 +1442,15 @@ impl Visura {
                 .max_size((hauteur_colonne - HAUTEUR_MIN_VUE).max(HAUTEUR_MIN_BOITE))
         };
         panneau
-            .frame(Frame::side_top_panel(ui.style()))
+            .frame(Frame::side_top_panel(ui.style()).inner_margin(Margin::ZERO))
             .show(ui, |ui| self.contenu_de_la_boite(ui))
             .inner
     }
 
     /// Colonne quand la carte est détachée : de quoi la ramener, puis la boîte sur toute la hauteur.
     fn colonne_sans_carte(&mut self, ui: &mut Ui) -> ReponseBoite {
-        Frame::side_top_panel(ui.style())
+        Frame::NONE
+            .inner_margin(Margin::symmetric(fiche::MARGE_CONTENU, 6))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     theme::note(ui, "Carte dans sa propre fenêtre");
@@ -1447,10 +1459,8 @@ impl Visura {
                         ui.ctx().request_repaint();
                     }
                 });
-                ui.separator();
-                self.contenu_de_la_boite(ui)
-            })
-            .inner
+            });
+        self.contenu_de_la_boite(ui)
     }
 
     fn contenu_de_la_boite(&mut self, ui: &mut Ui) -> ReponseBoite {

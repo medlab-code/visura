@@ -10,24 +10,19 @@ use eframe::egui::{
     vec2,
 };
 
-use crate::commandes_photo::{RAYON_COINS, largeur_occupee, zone_assez_grande};
+use crate::barre_sombre::{self, COTE, COTE_ICONE, ESPACE, MARGE, REMBOURRAGE};
+use crate::commandes_photo::{largeur_occupee, zone_assez_grande};
+use crate::icones::Icone;
 use crate::lecteur::{Commande, Lecteur, VITESSES};
 use crate::voisines::Sens;
 
-/// Côté d'un bouton.
-const COTE: f32 = 30.0;
 /// Largeur du badge de vitesse.
 const LARGEUR_VITESSE: f32 = 44.0;
-const ESPACE: f32 = 4.0;
-const REMBOURRAGE: f32 = 6.0;
-/// Marge entre la barre et le bas de la photo (celle de la carte des dates).
-const MARGE: f32 = 12.0;
 /// Largeur laissée libre à gauche pour la carte des dates, au moins ; la barre tient compte de l'encart réel s'il est
 /// plus large (valeur de départ, à ajuster à l'essai).
 const RESERVE_GAUCHE: f32 = 260.0;
 /// Écart laissé entre la barre et les commandes de droite (valeur de départ, à ajuster à l'essai).
 const ECART_COMMANDES: f32 = 16.0;
-const BLEU_SENS: Color32 = Color32::from_rgba_premultiplied(34, 76, 144, 150);
 
 /// Emplacement de la barre et de ses boutons, dans l'ordre : lire en arrière, pause, lire en avant, vitesse, arrêt.
 struct Disposition {
@@ -156,11 +151,7 @@ pub fn afficher(
 ) -> Option<Commande> {
     let disposition = disposition(zone, commandes_depliees, largeur_encart)?;
     let peintre = ui.painter_at(zone);
-    peintre.rect_filled(
-        disposition.barre,
-        RAYON_COINS,
-        Color32::from_black_alpha(150),
-    );
+    barre_sombre::fond(&peintre, disposition.barre);
     // Sous les boutons : le fond de la barre garde clics et glissés.
     ui.interact(
         disposition.barre,
@@ -182,14 +173,13 @@ pub fn afficher(
         } else {
             reponse.on_hover_text(aide(commande, lecteur))
         };
-        if actif && reponse.hovered() {
+        let survole = actif && reponse.hovered();
+        if survole {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            peintre.rect_filled(rect, 6.0, Color32::from_white_alpha(45));
         }
-        if commande == Commande::Sens(lecteur.sens) {
-            peintre.rect_filled(rect, 6.0, BLEU_SENS);
-        }
-        dessiner_icone(&peintre, commande, rect, lecteur, actif);
+        let choisi = commande == Commande::Sens(lecteur.sens);
+        barre_sombre::fond_du_bouton(&peintre, rect, choisi, survole);
+        dessiner_icone(ui, &peintre, commande, rect, lecteur, actif);
         if actif && reponse.clicked() {
             demande = Some(commande);
         }
@@ -209,13 +199,13 @@ fn afficher_selecteur(
 ) -> Option<Commande> {
     let badge = badge(disposition);
     let (fond, cases) = selecteur(disposition.barre, badge);
-    peintre.rect_filled(fond, RAYON_COINS, Color32::from_black_alpha(150));
+    barre_sombre::fond(peintre, fond);
     ui.interact(
         fond,
         Id::unique("selecteur_vitesse"),
         Sense::click_and_drag(),
     );
-    let blanc = Color32::from_white_alpha(235);
+    let blanc = barre_sombre::encre(true);
     for (vitesse, case) in cases {
         let reponse = ui
             .interact(
@@ -224,13 +214,11 @@ fn afficher_selecteur(
                 Sense::click_and_drag(),
             )
             .on_hover_text(format!("{vitesse} photo(s) par seconde"));
-        if vitesse == lecteur.vitesse() {
-            peintre.rect_filled(case, 6.0, BLEU_SENS);
-        }
         if reponse.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            peintre.rect_filled(case, 6.0, Color32::from_white_alpha(45));
         }
+        let choisie = vitesse == lecteur.vitesse();
+        barre_sombre::fond_du_bouton(peintre, case, choisie, reponse.hovered());
         peintre.text(
             case.center(),
             Align2::CENTER_CENTER,
@@ -258,6 +246,7 @@ fn aide(commande: Commande, lecteur: &Lecteur) -> String {
 }
 
 fn dessiner_icone(
+    ui: &Ui,
     peintre: &Painter,
     commande: Commande,
     rect: Rect,
@@ -265,7 +254,7 @@ fn dessiner_icone(
     actif: bool,
 ) {
     let centre = rect.center();
-    let blanc = Color32::from_white_alpha(if actif { 235 } else { 70 });
+    let blanc = barre_sombre::encre(actif);
     match commande {
         Commande::Sens(Sens::Arriere) => {
             triangle(peintre, centre - vec2(4.0, 0.0), -1.0, blanc);
@@ -288,9 +277,7 @@ fn dessiner_icone(
         // Pas de bouton dans la barre : cases du sélecteur, dessinées à part.
         Commande::ChoisirVitesse(_) => {}
         Commande::Arreter => {
-            let trait_ = Stroke::new(2.0, blanc);
-            peintre.line_segment([centre + vec2(-5.0, -5.0), centre + vec2(5.0, 5.0)], trait_);
-            peintre.line_segment([centre + vec2(-5.0, 5.0), centre + vec2(5.0, -5.0)], trait_);
+            Icone::Croix.dessiner_a_la_taille(ui, rect, blanc, COTE_ICONE);
         }
     }
 }
