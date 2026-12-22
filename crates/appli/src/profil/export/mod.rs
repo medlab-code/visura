@@ -22,6 +22,7 @@ use self::pdf::{DonneesPdf, encoder_pdf};
 use self::png::{DonneesPng, encoder_png, hauteur_scene_cible, largeur_logique};
 use self::polices::Polices;
 use crate::horloge;
+use crate::profil::fenetre::titre_du_lieu;
 use crate::profil::scene::Sujet;
 use crate::profil::{en_long, legende, scene};
 
@@ -71,8 +72,7 @@ impl ExportProfil {
         contexte: &Context,
         fenetre: Option<&eframe::Frame>,
         sujet: &Sujet,
-        titre: String,
-        photo_id: &str,
+        lieu: Option<&str>,
         sombre: bool,
     ) {
         if self.tache.is_some() {
@@ -94,6 +94,8 @@ impl ExportProfil {
         } else {
             legende::lecture(sujet, scene_travers.canopee)
         };
+        let titre = titre_du_lieu(lieu);
+        let nom = nom_propose(&titre, "png");
         let donnees = DonneesPng {
             titre,
             lecture,
@@ -102,12 +104,7 @@ impl ExportProfil {
             hauteur_scene: hauteur,
             sombre,
         };
-        let dialogue = dialogue_enregistrer(
-            &nom_propose(photo_id, "png"),
-            "Image PNG",
-            &["png"],
-            fenetre,
-        );
+        let dialogue = dialogue_enregistrer(&nom, "Image PNG", &["png"], fenetre);
         self.message = None;
         self.tache = Some(Tache::lancer(contexte, move || {
             exporter(dialogue, "png", || encoder_png(&donnees))
@@ -160,7 +157,7 @@ impl ExportProfil {
             lecture_long,
         };
         let dialogue = dialogue_enregistrer(
-            &nom_propose(photo_id, "pdf"),
+            &nom_propose(&titre_du_lieu(lieu), "pdf"),
             "Document PDF",
             &["pdf"],
             fenetre,
@@ -172,8 +169,17 @@ impl ExportProfil {
     }
 }
 
-fn nom_propose(photo_id: &str, extension: &str) -> String {
-    format!("profil-{photo_id}.{extension}")
+/// Nom de fichier tiré du titre de la fenêtre : les mots joints par « _ », sans les séparateurs isolés (« · », « – »),
+/// sans le « + » du PR, et les caractères interdits par Windows en « - ».
+fn nom_propose(titre: &str, extension: &str) -> String {
+    let permis = titre
+        .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "-")
+        .replace('+', "");
+    let mots: Vec<&str> = permis
+        .split_whitespace()
+        .filter(|mot| !matches!(*mot, "·" | "–" | "—" | "-"))
+        .collect();
+    format!("{}.{extension}", mots.join("_"))
 }
 
 fn lien_photo(photo_id: &str) -> String {
@@ -244,9 +250,17 @@ mod tests {
     const UUID: &str = "7af95369-e007-4f15-b189-a908a82a78c7";
 
     #[test]
-    fn le_nom_propose_porte_l_uuid_entier() {
-        assert_eq!(nom_propose(UUID, "png"), format!("profil-{UUID}.png"));
-        assert_eq!(nom_propose(UUID, "pdf"), format!("profil-{UUID}.pdf"));
+    fn le_nom_propose_est_le_titre_de_la_fenetre_sans_espaces_ni_separateurs() {
+        let titre = titre_du_lieu(Some("Pouilly-en-Auxois – D981 – PR\u{a0}28 +1619"));
+        assert_eq!(
+            nom_propose(&titre, "png"),
+            "Profil_en_travers_Pouilly-en-Auxois_D981_PR_28_1619.png"
+        );
+        assert_eq!(
+            nom_propose(&titre_du_lieu(None), "pdf"),
+            "Profil_en_travers.pdf"
+        );
+        assert_eq!(nom_propose("D1/D2 : pont", "pdf"), "D1-D2_pont.pdf");
     }
 
     #[test]

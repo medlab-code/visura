@@ -182,25 +182,14 @@ fn commandes_export(
     let Some(photo) = pret.filter(|_| clic_png || clic_pdf) else {
         return;
     };
-    let titre_fenetre = titre(profil, Some(photo));
-    let lieu = photo
-        .lieu
-        .or_else(|| profil.nom_de_la_route(photo.id))
-        .map(ToOwned::to_owned);
+    let lieu = lieu(profil, photo).map(ToOwned::to_owned);
     let sombre = ui.visuals().dark_mode;
     let photo_id = photo.id.to_owned();
     let ctx = ui.ctx().clone();
     let mut export = std::mem::take(&mut profil.export);
     if let Etape::Pret(sujet) = profil.etape(&photo_id) {
         if clic_png {
-            export.lancer_png(
-                &ctx,
-                fenetre_parente,
-                &sujet,
-                titre_fenetre,
-                &photo_id,
-                sombre,
-            );
+            export.lancer_png(&ctx, fenetre_parente, &sujet, lieu.as_deref(), sombre);
         } else if clic_pdf {
             let avec_long = profil.preferences.pdf_en_long && sujet.profil.en_long.is_some();
             export.lancer_pdf(
@@ -323,7 +312,16 @@ fn bords_automatiques(ui: &mut Ui, photo: Option<&PhotoDuProfil>, mesures: &mut 
 }
 
 fn titre(profil: &ProfilEnTravers, photo: Option<&PhotoDuProfil>) -> String {
-    let lieu = photo.and_then(|p| p.lieu.or_else(|| profil.nom_de_la_route(p.id)));
+    titre_du_lieu(photo.and_then(|photo| lieu(profil, photo)))
+}
+
+/// Lieu de la photo, à défaut le nom de sa route.
+fn lieu<'a>(profil: &'a ProfilEnTravers, photo: &PhotoDuProfil<'a>) -> Option<&'a str> {
+    photo.lieu.or_else(|| profil.nom_de_la_route(photo.id))
+}
+
+/// Titre de la fenêtre et de l'image exportée ; les fichiers enregistrés en prennent le nom.
+pub(super) fn titre_du_lieu(lieu: Option<&str>) -> String {
     match lieu {
         Some(lieu) => format!("Profil en travers · {lieu}"),
         None => "Profil en travers".to_owned(),
