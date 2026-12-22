@@ -1438,23 +1438,18 @@ fn trouver_photo_objet(
     {
         return Ok(Some(p));
     }
-    let mut candidats = api.photos_autour(client, position, RAYON_PHOTO_OBJET_M, sequence, 50)?;
-    candidats.retain(|p| filtre.accepte_photo(p));
-    candidats.sort_by(|a, b| {
-        distance_m(a.position, position).total_cmp(&distance_m(b.position, position))
-    });
-    if let Some(p) = candidats.into_iter().next() {
-        return Ok(Some(p));
-    }
-    if sequence.is_some() {
-        let mut repli = api.photos_autour(client, position, RAYON_PHOTO_OBJET_M, None, 50)?;
-        repli.retain(|p| filtre.accepte_photo(p));
-        repli.sort_by(|a, b| {
+    let plus_proche = |sequence| -> Result<Option<Photo>, String> {
+        let photos =
+            filtre.photos_autour(api, client, position, RAYON_PHOTO_OBJET_M, sequence, 50)?;
+        Ok(photos.into_iter().min_by(|a, b| {
             distance_m(a.position, position).total_cmp(&distance_m(b.position, position))
-        });
-        return Ok(repli.into_iter().next());
+        }))
+    };
+    let photo = plus_proche(sequence)?;
+    if photo.is_none() && sequence.is_some() {
+        return plus_proche(None);
     }
-    Ok(None)
+    Ok(photo)
 }
 
 fn distance_en_rangs(client: &ClientWeb, api: &ApiPanoramax, base: &Photo, cible: &Photo) -> i32 {

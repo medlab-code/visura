@@ -9,6 +9,7 @@ use std::f64::consts::FRAC_PI_2;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use coeur::calage::Calage;
@@ -20,10 +21,10 @@ use coeur::sig::projection::{
 };
 use coeur::sig::shapefile::{lire_shapefile, lire_shapefile_zip};
 use coeur::sig::style::{
-    FiltreAttribut, OperateurFiltre, ReglageEtiquette, StyleCalcule, StyleCouche, calculer_style,
-    eclaircir,
+    FiltreAttribut, OperateurFiltre, ReglageEtiquette, StyleCalcule, StyleCouche, StyleObjet,
+    calculer_style, eclaircir,
 };
-use coeur::sig::{CoucheSig, Crs, Geometrie, PointGeo, Recalage, Valeur, est_uuid};
+use coeur::sig::{CoucheSig, Crs, Geometrie, ObjetSig, PointGeo, Recalage, Valeur, est_uuid};
 use coeur::vue::normaliser_angle;
 use eframe::egui::{
     Align2, Color32, Context, CursorIcon, FontId, Key, Modifiers, Painter, Pos2, Rect, Response,
@@ -50,6 +51,8 @@ const RAYON_CLIC_MARQUE_PX: f32 = 12.0;
 /// Tolérances du clic sur la carte. Celle des traits est courte : ils longent souvent les lignes de photos.
 const RAYON_CLIC_POINT_CARTE_PX: f32 = 10.0;
 const RAYON_CLIC_TRAIT_CARTE_PX: f32 = 5.0;
+/// Un objet juste hors de la carte se dessine encore : son point ou son trait peut y dépasser.
+const MARGE_DESSIN_PX: f32 = 12.0;
 const PAS_FLECHE_DEG: f64 = 0.1;
 const PAS_FLECHE_RAPIDE_DEG: f64 = 0.5;
 const ZOOM_ETIQUETTES_CARTE: f64 = 16.0;
@@ -71,6 +74,10 @@ pub struct CoucheChargee {
     pub style: StyleCouche,
     pub filtre: FiltreAttribut,
     pub cache_style: StyleCalcule,
+    /// Emprise de chaque objet, pour écarter vite ceux qui sont hors de vue.
+    emprises: Vec<Option<EmpriseWgs84>>,
+    /// Objets visibles, avec la recherche qui les a donnés ; `None` : à refaire.
+    visibles: Option<(String, Arc<[usize]>)>,
     pub objet_selectionne: Option<usize>,
     pub ajout_sur_carte: bool,
     pub recherche: String,
@@ -97,6 +104,7 @@ impl CoucheChargee {
         }
         let filtre = FiltreAttribut::default();
         let cache_style = calculer_style(&couche, &style, &filtre);
+        let emprises = couche.emprises();
         Self {
             couche,
             nom,
@@ -110,6 +118,8 @@ impl CoucheChargee {
             ajout_sur_carte: false,
             recherche: String::new(),
             champs_fiche: Vec::new(),
+            emprises,
+            visibles: None,
             altitudes_sol: HashMap::new(),
             altitudes_demandees: HashSet::new(),
             donnees_a_sauver: true,
@@ -188,7 +198,7 @@ impl CoucheChargee {
             .insert(colonne.to_owned(), valeur);
         self.couche.assurer_colonne(colonne);
         self.marquer_modifiee();
-        self.recalculer_style();
+        self.recalculer();
     }
 
     /// Retient l'objet avant de le modifier ; rend le numéro du geste.
@@ -202,12 +212,15 @@ impl CoucheChargee {
         let (inverse, selection) = geste.appliquer(&mut self.couche);
         self.objet_selectionne = selection;
         self.marquer_modifiee();
-        self.recalculer_style();
+        self.recalculer();
         inverse
     }
 
-    pub fn recalculer_style(&mut self) {
+    /// Refait ce qui se déduit des objets, du style et du filtre : à appeler après tout changement de l'un d'eux.
+    pub fn recalculer(&mut self) {
         self.cache_style = calculer_style(&self.couche, &self.style, &self.filtre);
+        self.emprises = self.couche.emprises();
+        self.visibles = None;
         if let Some(sel) = self.objet_selectionne
             && sel >= self.couche.objets.len()
         {
@@ -215,68 +228,73 @@ impl CoucheChargee {
         }
     }
 
-    /// Indices des objets visibles (filtrés par légende, attribut et champ de recherche).
-    pub fn indices_visibles(&self) -> Vec<usize> {
+    /// Indices des objets visibles (filtrés par légende, attribut et champ de recherche), cherchés seulement si la
+    /// recherche ou la couche a changé.
+    pub fn indices_visibles(&mut self) -> Arc<[usize]> {
+        if let Some((recherche, indices)) = &self.visibles
+            && *recherche == self.recherche
+        {
+            return Arc::clone(indices);
+        }
+        let indices: Arc<[usize]> = self.chercher_les_visibles().into();
+        self.visibles = Some((self.recherche.clone(), Arc::clone(&indices)));
+        indices
+    }
+
+    fn chercher_les_visibles(&self) -> Vec<usize> {
         let q = self.recherche.trim().to_lowercase();
-        self.couche
-            .objets
-            .iter()
-            .enumerate()
-            .filter(|(i, objet)| {
-                let visible = self.cache_style.objets.get(*i).is_some_and(|s| s.visible);
-                if !visible {
-                    return false;
-                }
-                if q.is_empty() {
-                    return true;
-                }
-                if objet.id.to_string().contains(&q) {
-                    return true;
-                }
-                objet
+        let correspond = |objet: &ObjetSig| {
+            q.is_empty()
+                || objet.id.to_string().contains(&q)
+                || objet
                     .attributs
                     .values()
                     .any(|v| v.formater().to_lowercase().contains(&q))
-            })
-            .map(|(i, _)| i)
+        };
+        self.objets_affiches()
+            .filter(|(_, objet, _)| correspond(objet))
+            .map(|(index, ..)| index)
             .collect()
     }
 
-    /// Titre court d'un objet pour la liste de parcours.
+    /// Objets que la légende et le filtre laissent voir, avec leur indice et leur style.
+    fn objets_affiches(&self) -> impl Iterator<Item = (usize, &ObjetSig, &StyleObjet)> {
+        let styles = &self.cache_style.objets;
+        let objets = self.couche.objets.iter().zip(styles).enumerate();
+        objets
+            .filter(|(_, (_, style))| style.visible)
+            .map(|(index, (objet, style))| (index, objet, style))
+    }
+
+    /// Vrai si l'emprise de l'objet touche `zone` à l'écran.
+    fn touche(&self, index: usize, projector: &Projector, zone: Rect) -> bool {
+        let Some(e) = self.emprises.get(index).copied().flatten() else {
+            return false;
+        };
+        let coin = |lon, lat| projeter(projector, LonLat { lon, lat });
+        Rect::from_two_pos(coin(e.lon_min, e.lat_min), coin(e.lon_max, e.lat_max)).intersects(zone)
+    }
+
+    /// Titre court d'un objet pour la liste de parcours : son étiquette de carte, sinon sa première colonne, sinon son
+    /// type.
     pub fn titre_objet(&self, index: usize) -> String {
         let Some(objet) = self.couche.objets.get(index) else {
             return String::new();
         };
-        let label = self
-            .cache_style
-            .objets
-            .get(index)
-            .map(|s| s.etiquette_carte.as_str())
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                self.couche
-                    .colonnes
-                    .first()
-                    .and_then(|c| objet.attributs.get(c))
-                    .map(|v| {
-                        let _ = v;
-                        ""
-                    })
-            });
-        if let Some(l) = label
-            && !l.is_empty()
-        {
-            return format!("#{} — {l}", index + 1);
+        let numero = index + 1;
+        let style = self.cache_style.objets.get(index);
+        if let Some(style) = style.filter(|s| !s.etiquette_carte.is_empty()) {
+            return format!("#{numero} — {}", style.etiquette_carte);
         }
-        if let Some(col) = self.couche.colonnes.first()
-            && let Some(val) = objet.attributs.get(col)
-        {
-            let txt = val.formater();
-            if !txt.is_empty() {
-                return format!("#{} — {txt}", index + 1);
-            }
+        let premiere_colonne = self.couche.colonnes.first();
+        let texte = premiere_colonne
+            .and_then(|colonne| objet.attributs.get(colonne))
+            .map(Valeur::formater)
+            .filter(|texte| !texte.is_empty());
+        match texte {
+            Some(texte) => format!("#{numero} — {texte}"),
+            None => format!("#{numero} ({})", objet.geometrie.nom_type()),
         }
-        format!("#{} ({})", index + 1, objet.geometrie.nom_type())
     }
 }
 
@@ -324,6 +342,8 @@ pub struct SessionSig {
     couche: Option<CoucheChargee>,
     tache_fichier: Option<Tache<Result<Option<ResultatFichier>, String>>>,
     tache_altitudes: Option<TacheAltitudes>,
+    /// Écriture de la couche de la séance ; rend vrai si elle a réussi.
+    sauvegarde: Option<JoinHandle<bool>>,
     cles_altitudes_en_vol: Vec<(i64, i64)>,
     prochain_essai_altitudes: Option<Instant>,
     message: Option<String>,
@@ -422,7 +442,7 @@ impl SessionSig {
                 c.couche.supprimer_objet(index);
                 c.objet_selectionne = None;
                 c.marquer_modifiee();
-                c.recalculer_style();
+                c.recalculer();
             }
         }
     }
@@ -794,8 +814,9 @@ impl SessionSig {
     /// ouvre ainsi la photo la plus proche, comme ailleurs sur la carte.
     pub fn objet_a_selectionner(&self, projector: &Projector, clic: Pos2) -> Option<usize> {
         let c = self.couche.as_ref().filter(|c| c.visible)?;
-        let distances = c.couche.objets.iter().enumerate().filter_map(|(i, objet)| {
-            if !c.cache_style.objets.get(i)?.visible {
+        let autour = Rect::from_center_size(clic, Vec2::splat(2.0 * RAYON_CLIC_POINT_CARTE_PX));
+        let distances = c.objets_affiches().filter_map(|(i, objet, _)| {
+            if !c.touche(i, projector, autour) {
                 return None;
             }
             distance_au_clic(&objet.geometrie, projector, clic).map(|distance| (i, distance))
@@ -816,7 +837,7 @@ impl SessionSig {
             c.ajout_sur_carte = false;
             c.marquer_modifiee();
             c.objet_selectionne = Some(idx);
-            c.recalculer_style();
+            c.recalculer();
         }
     }
 
@@ -840,7 +861,7 @@ impl SessionSig {
         if !c.visible {
             return;
         }
-        let a_demander: Vec<LonLat> = points_proches_sans_z(&c.couche, cameras)
+        let a_demander: Vec<LonLat> = points_proches_sans_z(&c.couche, &c.emprises, cameras)
             .into_iter()
             .filter(|p| {
                 let k = cle_sol(p.lon, p.lat);
@@ -884,11 +905,9 @@ impl SessionSig {
             return;
         }
         let afficher_etiquettes = zoom >= ZOOM_ETIQUETTES_CARTE;
-        for (i, objet) in c.couche.objets.iter().enumerate() {
-            let Some(style) = c.cache_style.objets.get(i) else {
-                continue;
-            };
-            if !style.visible {
+        let zone_elargie = zone.expand(MARGE_DESSIN_PX);
+        for (i, objet, style) in c.objets_affiches() {
+            if !c.touche(i, projector, zone_elargie) {
                 continue;
             }
             let selectionne = c.objet_selectionne == Some(i);
@@ -955,16 +974,13 @@ impl SessionSig {
             {
                 let pos = projeter(projector, centre);
                 if zone.contains(pos) {
+                    let [r_clair, g_clair, b_clair] = eclaircir(style.couleur);
                     dessiner_etiquette(
                         peintre,
                         pos + vec2(8.0, -8.0),
                         Align2::LEFT_BOTTOM,
                         &style.etiquette_carte,
-                        Color32::from_rgb(
-                            eclaircir(style.couleur)[0],
-                            eclaircir(style.couleur)[1],
-                            eclaircir(style.couleur)[2],
-                        ),
+                        Color32::from_rgb(r_clair, g_clair, b_clair),
                     );
                 }
             }
@@ -1036,6 +1052,7 @@ impl SessionSig {
         };
         let marques = projeter_dans_photo(
             &c.couche,
+            &c.emprises,
             &c.cache_style,
             &vue.photo.id,
             vue.photo.position,
@@ -1353,7 +1370,7 @@ fn dessiner_point_carte(
     couleur: Color32,
     selectionne: bool,
 ) {
-    if !zone.expand(12.0).contains(pos) {
+    if !zone.expand(MARGE_DESSIN_PX).contains(pos) {
         return;
     }
     let rayon = if selectionne { 7.0 } else { 5.0 };
@@ -1713,12 +1730,24 @@ fn couche_sans_objet(contenu: &str, colonnes: &[String]) -> Option<CoucheSig> {
     })
 }
 
+/// Écrit la couche de la séance ; vrai si c'est fait.
+fn ecrire_couche_de_seance(couche: &CoucheSig, chemin: &Path) -> bool {
+    if let Some(parent) = chemin.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    ecrire_geojson(couche).is_ok_and(|contenu| ecrire_atomique(chemin, contenu.as_bytes()).is_ok())
+}
+
 impl SessionSig {
     /// Sauvegarde la couche chargée (données GeoJSON dans `chemin_couche`) et retourne le JSON des réglages pour le
     /// stockage d'eframe ; si aucune couche n'est chargée, supprime `chemin_couche` et retourne une chaîne vide, sauf si
     /// c'est la couche de la séance précédente qui n'a pas pu être relue.
+    ///
+    /// La couche est écrite en tâche de fond : [`Self::terminer_sauvegarde`] l'attend.
     pub fn sauvegarder_session(&mut self, chemin_couche: &Path) -> String {
         self.appliquer_saisie();
+        // Une seule écriture à la fois : la précédente ne doit finir ni après celle-ci, ni après une suppression.
+        self.terminer_sauvegarde();
         let Some(c) = &mut self.couche else {
             if let Some(reglages) = &self.reglages_non_restaures {
                 return reglages.clone();
@@ -1729,14 +1758,11 @@ impl SessionSig {
             return String::new();
         };
         if c.donnees_a_sauver || !chemin_couche.exists() {
-            if let Some(parent) = chemin_couche.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Ok(contenu) = ecrire_geojson(&c.couche)
-                && ecrire_atomique(chemin_couche, contenu.as_bytes()).is_ok()
-            {
-                c.donnees_a_sauver = false;
-            }
+            c.donnees_a_sauver = false;
+            let (couche, chemin) = (c.couche.clone(), chemin_couche.to_owned());
+            self.sauvegarde = Some(thread::spawn(move || {
+                ecrire_couche_de_seance(&couche, &chemin)
+            }));
         }
         let etat = EtatSigSauve {
             nom: c.nom.clone(),
@@ -1750,6 +1776,17 @@ impl SessionSig {
             champs_fiche: c.champs_fiche.clone(),
         };
         serde_json::to_string(&etat).unwrap_or_default()
+    }
+
+    /// Attend la fin de l'écriture de la couche ; si elle a échoué, la prochaine sauvegarde la refera.
+    pub fn terminer_sauvegarde(&mut self) {
+        let Some(ecriture) = self.sauvegarde.take() else {
+            return;
+        };
+        let reussie = ecriture.join().unwrap_or(false);
+        if !reussie && let Some(c) = &mut self.couche {
+            c.donnees_a_sauver = true;
+        }
     }
 
     /// Restaure silencieusement la couche SIG et ses réglages depuis la session précédente (sans recadrer la carte).
@@ -1781,42 +1818,28 @@ impl SessionSig {
         }
         couche.colonnes = colonnes_ordonnees;
 
-        let style = etat.style.vers_coeur();
-        let filtre = etat.filtre.vers_coeur();
-        let cache_style = calculer_style(&couche, &style, &filtre);
         let nom = if etat.nom.is_empty() {
             nom_fichier(chemin_couche)
         } else {
             etat.nom
         };
-        self.couche = Some(CoucheChargee {
-            couche,
-            nom,
-            chemin_geojson: etat.chemin_geojson,
+        let mut chargee = CoucheChargee {
             modifiee: etat.modifiee,
             visible: etat.visible,
-            style,
-            filtre,
-            cache_style,
-            objet_selectionne: None,
-            ajout_sur_carte: false,
-            recherche: String::new(),
+            style: etat.style.vers_coeur(),
+            filtre: etat.filtre.vers_coeur(),
             champs_fiche: etat.champs_fiche,
-            altitudes_sol: HashMap::new(),
-            altitudes_demandees: HashSet::new(),
             donnees_a_sauver: false,
-            saisie: None,
-            historique: Historique::default(),
-            revision: 0,
-        });
+            ..CoucheChargee::nouvelle(couche, nom, etat.chemin_geojson)
+        };
+        chargee.recalculer();
+        self.couche = Some(chargee);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use coeur::sig::ObjetSig;
 
     use super::*;
 
@@ -1903,13 +1926,14 @@ mod tests {
             valeur: "10".to_owned(),
         };
         chargee.champs_fiche = vec![("A_col".to_owned(), true), ("Z_col".to_owned(), false)];
-        chargee.recalculer_style();
+        chargee.recalculer();
 
         let mut session = SessionSig {
             couche: Some(chargee),
             ..Default::default()
         };
         let json = session.sauvegarder_session(&chemin);
+        session.terminer_sauvegarde();
         assert!(!json.is_empty());
         assert!(chemin.exists());
         assert!(!session.couche().unwrap().donnees_a_sauver);
@@ -2005,6 +2029,7 @@ mod tests {
             ..Default::default()
         };
         assert!(!session.sauvegarder_session(&chemin).is_empty());
+        session.terminer_sauvegarde();
         assert!(chemin.exists());
 
         session.retirer();
@@ -2042,12 +2067,68 @@ mod tests {
     }
 
     #[test]
+    fn une_sauvegarde_ratee_est_refaite() {
+        // Un dossier à la place du fichier : l'écriture échoue.
+        let chemin = chemin_test("ratee");
+        fs::create_dir_all(chemin.join("occupe")).unwrap();
+        let mut session = essais::session(&[(4.8, 47.0)]);
+        session.sauvegarder_session(&chemin);
+        session.terminer_sauvegarde();
+        assert!(session.couche().unwrap().donnees_a_sauver);
+        fs::remove_dir_all(&chemin).unwrap();
+        session.sauvegarder_session(&chemin);
+        session.terminer_sauvegarde();
+        assert!(chemin.is_file());
+        assert!(!session.couche().unwrap().donnees_a_sauver);
+        fs::remove_file(&chemin).unwrap();
+    }
+
+    #[test]
+    fn les_objets_visibles_suivent_la_recherche_et_la_couche() {
+        let mut session = essais::session(&[(4.8, 47.0), (4.9, 47.1)]);
+        let c = session.couche_mut().unwrap();
+        assert_eq!(*c.indices_visibles(), [0, 1]);
+        assert!(Arc::ptr_eq(&c.indices_visibles(), &c.indices_visibles()));
+        c.recherche = "Borne".to_owned();
+        assert!(c.indices_visibles().is_empty());
+        c.poser_attribut(1, "nom", Valeur::Texte("borne".to_owned()));
+        assert_eq!(*c.indices_visibles(), [1]);
+        session.supprimer_objet(0);
+        assert_eq!(*session.couche_mut().unwrap().indices_visibles(), [0]);
+    }
+
+    /// Mesure à la demande, en version optimisée : coût par image d'une grosse couche.
+    #[test]
+    #[ignore = "mesure de durée"]
+    fn duree_d_une_grosse_couche() {
+        let positions: Vec<_> = (0..50_000)
+            .map(|i| (4.0 + f64::from(i) * 2e-5, 47.0))
+            .collect();
+        let mut session = essais::session(&positions);
+        let c = session.couche_mut().unwrap();
+        c.recherche = "objet 4".to_owned();
+        for essai in ["recherche", "recherche gardée"] {
+            let debut = Instant::now();
+            assert!(!c.indices_visibles().is_empty());
+            println!("{essai} : {:?}", debut.elapsed());
+        }
+        let chemin = chemin_test("duree");
+        let debut = Instant::now();
+        session.sauvegarder_session(&chemin);
+        println!("sauvegarde, blocage : {:?}", debut.elapsed());
+        session.terminer_sauvegarde();
+        println!("sauvegarde, total : {:?}", debut.elapsed());
+        fs::remove_file(&chemin).unwrap();
+    }
+
+    #[test]
     fn une_couche_videe_de_ses_objets_est_restauree() {
         let chemin = chemin_test("videe");
         let mut session = essais::session(&[(4.8, 47.0)]);
         session.couche_mut().unwrap().couche.colonnes = vec!["nom".to_owned()];
         session.supprimer_objet(0);
         let reglages = session.sauvegarder_session(&chemin);
+        session.terminer_sauvegarde();
         let mut restauree = SessionSig::default();
         restauree.restaurer_depuis_session(&reglages, &chemin);
         let couche = &restauree.couche().expect("couche vide").couche;
@@ -2060,17 +2141,64 @@ mod tests {
         session.couche().unwrap().couche.objets[index].attributs[colonne].clone()
     }
 
+    fn carte_au_zoom(zoom: f64, lon: f64, lat: f64) -> (Projector<'static>, Rect) {
+        let mut memoire = walkers::MapMemory::default();
+        memoire.set_zoom(zoom).unwrap();
+        let zone = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let centre = walkers::lon_lat(lon, lat);
+        let projector = Projector::new(zone, &walkers::MercatorProjection, &memoire, centre);
+        (projector, zone)
+    }
+
+    /// Nombre de formes dessinées par la couche sur la carte.
+    fn formes_dessinees(session: &SessionSig, projector: &Projector, zone: Rect) -> usize {
+        let contexte = Context::default();
+        let peintre = Painter::new(contexte, eframe::egui::LayerId::background(), zone);
+        session.dessiner_sur_carte(projector, &peintre, zone, 15.0);
+        let mut nombre = 0;
+        peintre.for_each_shape(|_| nombre += 1);
+        nombre
+    }
+
+    /// Couche de lignes de 40 sommets, longues de 0,04° vers l'est, une par latitude.
+    fn session_de_lignes(latitudes: &[f64]) -> SessionSig {
+        let departs: Vec<_> = latitudes.iter().map(|&lat| (4.78, lat)).collect();
+        let mut session = essais::session(&departs);
+        let c = session.couche_mut().unwrap();
+        for (objet, &lat) in c.couche.objets.iter_mut().zip(latitudes) {
+            let sommet = |i| PointGeo {
+                lon: 4.78 + f64::from(i) * 0.04 / 39.0,
+                lat,
+                z: None,
+            };
+            objet.geometrie = Geometrie::Ligne((0..40).map(sommet).collect());
+        }
+        c.recalculer();
+        session
+    }
+
+    #[test]
+    fn la_carte_ne_dessine_que_les_objets_en_vue() {
+        // Au zoom 18, les deux bouts de la première ligne sont hors de l'écran, mais elle le traverse.
+        let (projector, zone) = carte_au_zoom(18.0, 4.8, 47.0);
+        let session = session_de_lignes(&[47.0, 47.1]);
+        assert_eq!(formes_dessinees(&session, &projector, zone), 1);
+    }
+
+    #[test]
+    #[ignore = "mesure de durée"]
+    fn duree_du_dessin_de_lignes_lointaines() {
+        let latitudes: Vec<f64> = (0..5_000).map(|i| 47.1 + f64::from(i) * 1e-5).collect();
+        let session = session_de_lignes(&latitudes);
+        let (projector, zone) = carte_au_zoom(18.0, 4.8, 47.0);
+        let debut = Instant::now();
+        assert_eq!(formes_dessinees(&session, &projector, zone), 0);
+        println!("dessin hors de vue : {:?}", debut.elapsed());
+    }
+
     #[test]
     fn un_clic_sur_la_carte_selectionne_puis_laisse_ouvrir_la_photo() {
-        let mut memoire = walkers::MapMemory::default();
-        memoire.set_zoom(18.0).unwrap();
-        let zone = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
-        let projector = Projector::new(
-            zone,
-            &walkers::MercatorProjection,
-            &memoire,
-            walkers::lon_lat(4.8, 47.0),
-        );
+        let (projector, _) = carte_au_zoom(18.0, 4.8, 47.0);
         let mut session = essais::session(&[(4.8, 47.0), (4.8003, 47.0), (4.8, 47.0005)]);
         let sommets = [(4.8, 47.0005), (4.801, 47.0005)];
         session.couche_mut().unwrap().couche.objets[2].geometrie = Geometrie::Ligne(
@@ -2078,6 +2206,7 @@ mod tests {
                 .map(|(lon, lat)| PointGeo { lon, lat, z: None })
                 .to_vec(),
         );
+        session.couche_mut().unwrap().recalculer();
         let ecran = |lon, lat| projeter(&projector, LonLat { lon, lat });
 
         let point = ecran(4.8003, 47.0);

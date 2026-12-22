@@ -10,6 +10,7 @@ use geo::geodesie::LonLat;
 use serde::Deserialize;
 
 use crate::cache::{AGE_MAXIMAL_CACHE, ecrire_si_place, lire_si_frais};
+use crate::requeteur::extraire_anneau;
 use crate::{ClientWeb, URL_WFS};
 
 const COUCHE_DEPARTEMENT: &str = "ADMINEXPRESS-COG-CARTO-PE.LATEST:departement";
@@ -59,27 +60,6 @@ struct GeometrieGeoJson {
     #[serde(rename = "type")]
     type_geom: String,
     coordinates: serde_json::Value,
-}
-
-fn extraire_anneau(valeur: &serde_json::Value) -> Option<Vec<LonLat>> {
-    let tableau = valeur.as_array()?;
-    let mut points = Vec::with_capacity(tableau.len());
-    for coord in tableau {
-        let c = coord.as_array()?;
-        if c.len() < 2 {
-            return None;
-        }
-        let lon = c[0].as_f64()?;
-        let lat = c[1].as_f64()?;
-        if !lon.is_finite() || !lat.is_finite() {
-            return None;
-        }
-        points.push(LonLat { lon, lat });
-    }
-    if points.len() >= 2 && points.first() == points.last() {
-        points.pop();
-    }
-    (points.len() >= 3).then_some(points)
 }
 
 fn extraire_polygone(valeur: &serde_json::Value) -> Option<Vec<LonLat>> {

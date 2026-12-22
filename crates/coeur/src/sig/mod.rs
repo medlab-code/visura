@@ -396,6 +396,11 @@ pub struct CoucheSig {
 }
 
 impl CoucheSig {
+    /// Emprise de chaque objet, dans l'ordre de la couche.
+    pub fn emprises(&self) -> Vec<Option<EmpriseWgs84>> {
+        self.objets.iter().map(|o| o.geometrie.emprise()).collect()
+    }
+
     /// Emprise globale de la couche en WGS 84.
     pub fn emprise(&self) -> Option<EmpriseWgs84> {
         let mut emprise: Option<EmpriseWgs84> = None;

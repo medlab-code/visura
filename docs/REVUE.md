@@ -64,15 +64,15 @@ relus.
 
 ### Lot 3 — Optimisations et maintenabilité
 
-- [ ] Écarter les objets SIG lointains par leur emprise (5 000 lignes de 40 sommets : environ 10 ms par image).
-- [ ] Ne refaire la recherche d'objets que si le texte ou la couche change (50 000 objets : 29 ms par image) ; ne dessiner
+- [x] Écarter les objets SIG lointains par leur emprise (5 000 lignes de 40 sommets : environ 10 ms par image).
+- [x] Ne refaire la recherche d'objets que si le texte ou la couche change (50 000 objets : 29 ms par image) ; ne dessiner
   que les lignes visibles de la liste.
-- [ ] Écrire la couche de séance en tâche de fond (50 000 objets : 320 ms de blocage).
+- [x] Écrire la couche de séance en tâche de fond (50 000 objets : 320 ms de blocage).
 - [ ] Découper `panneau_sig::afficher`, `en_long::composer`, `fiche_sig::avancer` et `main::ui` ; sortir les onglets
   « Filtres » et « Favoris » de `boite_infos.rs`.
-- [ ] Doublons : `photos_autour` suivi du filtre, `extraire_anneau`, priorité de hauteur de caméra
+- [x] Doublons : `photos_autour` suivi du filtre, `extraire_anneau`, priorité de hauteur de caméra
   (`profil/lecture.rs`), à placer dans `coeur`.
-- [ ] Code mort : `titre_objet`, `let _ = r` (`mesure_hauteur.rs`), `mvt.rs`, `requeteur.rs`.
+- [x] Code mort : `titre_objet`, `let _ = r` (`mesure_hauteur.rs`), `mvt.rs`, `requeteur.rs`.
 - [x] « 1 services sur 10 accessibles » : accordé (lot 2).
 
 ## Revue du 20/12/2026

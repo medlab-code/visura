@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use eframe::egui::Context;
+use geo::geodesie::LonLat;
 use interface::tache::Tache;
 use serde::{Deserialize, Serialize};
 use services::ClientWeb;
@@ -14,6 +15,9 @@ use services::mvt::EntiteMvt;
 use services::panoramax::{
     ApiPanoramax, Instance, Photo, Projection, SITE_IGN, SequenceResolue, lister_instances,
 };
+
+/// Photos demandées au moins quand un filtre est actif.
+const LIMITE_AVANT_TRI: usize = 500;
 
 /// Producteur sélectionné par défaut : « Conseil départemental de la Côte-d'Or » (même UUID que
 /// `DEFAULT_PRODUCER` de `web-measures`).
@@ -87,6 +91,31 @@ impl FiltrePhotos {
             || self.type_photo.is_some()
             || self.depuis.is_some()
             || self.sequence.is_some()
+    }
+
+    /// Photos à demander au serveur pour en garder `voulues` : le filtre ne trie qu'après la réponse.
+    fn limite_de_recherche(&self, voulues: usize) -> usize {
+        if self.est_actif() {
+            voulues.max(LIMITE_AVANT_TRI)
+        } else {
+            voulues
+        }
+    }
+
+    /// Photos à `rayon_m` mètres de `centre` qui satisfont le filtre, éventuellement d'une seule séquence.
+    pub fn photos_autour(
+        &self,
+        api: &ApiPanoramax,
+        client: &ClientWeb,
+        centre: LonLat,
+        rayon_m: f64,
+        sequence: Option<&str>,
+        voulues: usize,
+    ) -> Result<Vec<Photo>, String> {
+        let limite = self.limite_de_recherche(voulues);
+        let mut photos = api.photos_autour(client, centre, rayon_m, sequence, limite)?;
+        photos.retain(|photo| self.accepte_photo(photo));
+        Ok(photos)
     }
 
     /// Vrai si la fiche STAC d'une photo satisfait tous les critères actifs.

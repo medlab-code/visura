@@ -6,7 +6,7 @@
 
 use coeur::au_sol::HAUTEUR_CAMERA_SUPPOSEE;
 use coeur::dessus::cadre::axe_de_la_route;
-use coeur::dessus::profils::profil_de;
+use coeur::dessus::profils::hauteur_camera;
 use coeur::geoide::altitude_ngf;
 use coeur::precision::Resultat;
 use coeur::profil::{Lecture, Lue, Origine, Route, SansRoute, Terrain, Troncon};
@@ -162,13 +162,12 @@ fn altitude_sous_la_camera(photo: &Photo, sur_un_pont: bool, position: &Resultat
         photo.position.lat,
         photo.altitude_ellipsoidale?,
     )?;
-    let hauteur = profil_de(
+    let hauteur = hauteur_camera(
         &photo.fournisseurs,
         photo.sequence.as_deref(),
         photo.date.as_deref(),
+        position.hauteur_camera,
     )
-    .map(|profil| profil.hauteur)
-    .or(position.hauteur_camera)
     .unwrap_or(HAUTEUR_CAMERA_SUPPOSEE);
     Some(altitude - hauteur)
 }

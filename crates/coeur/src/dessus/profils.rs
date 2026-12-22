@@ -145,6 +145,19 @@ pub fn profil_de(
     choisir_profil(profils(), fournisseurs, sequence, date)
 }
 
+/// Hauteur de la caméra au-dessus du sol (m) : celle du profil de campagne en priorité, sinon `mesuree` (écart RTK − sol
+/// de la séquence) ; `None` s'il faut la supposer.
+pub fn hauteur_camera(
+    fournisseurs: &[String],
+    sequence: Option<&str>,
+    date: Option<&str>,
+    mesuree: Option<f64>,
+) -> Option<f64> {
+    profil_de(fournisseurs, sequence, date)
+        .map(|profil| profil.hauteur)
+        .or(mesuree)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

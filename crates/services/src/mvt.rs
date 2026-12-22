@@ -115,14 +115,10 @@ fn decoder_valeur(donnees: &[u8]) -> Option<String> {
             }
             (2, 5) => {
                 let tranche: [u8; 4] = donnees.get(c..c + 4)?.try_into().ok()?;
-                c += 4;
-                let _ = c;
                 return Some(f32::from_le_bytes(tranche).to_string());
             }
             (3, 1) => {
                 let tranche: [u8; 8] = donnees.get(c..c + 8)?.try_into().ok()?;
-                c += 8;
-                let _ = c;
                 return Some(f64::from_le_bytes(tranche).to_string());
             }
             (4, 0) => return Some(lire_varint(donnees, &mut c)?.to_string()),

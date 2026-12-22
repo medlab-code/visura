@@ -151,22 +151,10 @@ struct GeometrieGeoJson {
     coordinates: serde_json::Value,
 }
 
-fn extraire_anneau(valeur: &serde_json::Value) -> Option<Vec<LonLat>> {
-    let tableau = valeur.as_array()?;
-    let mut points = Vec::with_capacity(tableau.len());
-    for coord in tableau {
-        let c = coord.as_array()?;
-        if c.len() < 2 {
-            return None;
-        }
-        let lon = c[0].as_f64()?;
-        let lat = c[1].as_f64()?;
-        if !lon.is_finite() || !lat.is_finite() {
-            return None;
-        }
-        points.push(LonLat { lon, lat });
-    }
-    if points.len() >= 2 && points.first() == points.last() {
+/// Anneau d'au moins trois sommets, sans répéter le premier à la fin.
+pub(crate) fn extraire_anneau(valeur: &serde_json::Value) -> Option<Vec<LonLat>> {
+    let mut points = extraire_ligne(valeur)?;
+    if points.first() == points.last() {
         points.pop();
     }
     (points.len() >= 3).then_some(points)
@@ -263,9 +251,8 @@ pub(crate) fn requete_wfs_geojson(
     if let Some(start) = start_index {
         params.push(("STARTINDEX", start.to_string()));
     }
-    let mut paires: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let url = construire_url_requete(URL_WFS, paires.as_slice());
-    let _ = &mut paires;
+    let paires: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let url = construire_url_requete(URL_WFS, &paires);
     let rep = client
         .http()
         .get(&url)

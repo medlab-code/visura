@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::FRAC_PI_2;
 
-use geo::geodesie::LonLat;
+use geo::geodesie::{EmpriseWgs84, LonLat};
 
 use crate::calage::Calage;
 use crate::repere::vers_local;
@@ -62,7 +62,12 @@ pub fn cle_sol(lon: f64, lat: f64) -> (i64, i64) {
 }
 
 /// Liste dédupliquée des positions sans `z` à interroger en altimétrie (caméras en tête, puis sommets < 150 m).
-pub fn points_proches_sans_z(couche: &CoucheSig, cameras: &[LonLat]) -> Vec<LonLat> {
+/// `emprises` : celles des objets de la couche, pour écarter d'emblée ceux qui sont loin.
+pub fn points_proches_sans_z(
+    couche: &CoucheSig,
+    emprises: &[Option<EmpriseWgs84>],
+    cameras: &[LonLat],
+) -> Vec<LonLat> {
     let mut vus = HashSet::new();
     let mut points = Vec::new();
     let mut ajouter = |p: LonLat| {
@@ -76,7 +81,10 @@ pub fn points_proches_sans_z(couche: &CoucheSig, cameras: &[LonLat]) -> Vec<LonL
     let Some(&camera) = cameras.first() else {
         return points;
     };
-    for objet in &couche.objets {
+    for (index, objet) in couche.objets.iter().enumerate() {
+        if est_loin(emprises, index, camera, PORTEE_SOL_M) {
+            continue;
+        }
         objet.geometrie.pour_chaque_point(&mut |p| {
             if p.z.is_none() && distance_horizontale(p.lon_lat(), camera) <= PORTEE_SOL_M {
                 ajouter(p.lon_lat());
@@ -89,6 +97,18 @@ pub fn points_proches_sans_z(couche: &CoucheSig, cameras: &[LonLat]) -> Vec<LonL
 fn distance_horizontale(p: LonLat, camera: LonLat) -> f64 {
     let local = vers_local(p, camera);
     local.est.hypot(local.nord)
+}
+
+/// Vrai si toute l'emprise de l'objet `index` est à plus de `portee` mètres de la caméra ; faux si elle est inconnue.
+fn est_loin(emprises: &[Option<EmpriseWgs84>], index: usize, camera: LonLat, portee: f64) -> bool {
+    emprises.get(index).copied().flatten().is_some_and(|e| {
+        let plus_proche = LonLat {
+            lon: camera.lon.max(e.lon_min).min(e.lon_max),
+            lat: camera.lat.max(e.lat_min).min(e.lat_max),
+        };
+        // Un mètre de marge : le point le plus proche est cherché en degrés, pas en mètres.
+        distance_horizontale(plus_proche, camera) > portee + 1.0
+    })
 }
 
 /// Altitude d'un sommet : son `z`, sinon celle du sol lue pour sa position.
@@ -170,9 +190,11 @@ fn altitude_sol_camera(
 }
 
 /// Projette les objets visibles à moins de [`PORTEE_PHOTO_M`] dans le repère `(lacet, tangage)` de la photo.
+/// `emprises` : celles des objets de la couche, pour écarter d'emblée ceux qui sont loin.
 #[allow(clippy::too_many_arguments)]
 pub fn projeter_dans_photo(
     couche: &CoucheSig,
+    emprises: &[Option<EmpriseWgs84>],
     style: &StyleCalcule,
     id_photo: &str,
     camera: LonLat,
@@ -185,7 +207,9 @@ pub fn projeter_dans_photo(
 
     let mut marques = Vec::new();
     for (index, objet) in couche.objets.iter().enumerate() {
-        if !style.objets.get(index).is_some_and(|s| s.visible) {
+        if !style.objets.get(index).is_some_and(|s| s.visible)
+            || est_loin(emprises, index, camera, PORTEE_PHOTO_M)
+        {
             continue;
         }
         let mut proche = false;
@@ -520,8 +544,17 @@ mod tests {
         altitudes.insert(cle_sol(cam.lon, cam.lat), Some(250.0));
         let calage = Calage::default();
 
-        let marques =
-            projeter_dans_photo(&couche, &style, uuid, cam, 0.0, 2.0, &calage, &altitudes);
+        let marques = projeter_dans_photo(
+            &couche,
+            &couche.emprises(),
+            &style,
+            uuid,
+            cam,
+            0.0,
+            2.0,
+            &calage,
+            &altitudes,
+        );
         assert_eq!(marques.len(), 1);
         assert_eq!(marques[0].index_objet, 0);
         let (lacet, tangage) = marques[0].parties[0][0];
@@ -588,6 +621,7 @@ mod tests {
         // 1. Cache vide : projeté à plat sans attendre la réponse réseau
         let marques_vide = projeter_dans_photo(
             &couche,
+            &couche.emprises(),
             &style,
             uuid,
             cam,
@@ -602,8 +636,17 @@ mod tests {
         let mut alts = HashMap::new();
         alts.insert(cle_sol(voisin_sol.lon, voisin_sol.lat), Some(250.0));
         alts.insert(cle_sol(proche.lon, proche.lat), Some(251.0));
-        let marques_repli =
-            projeter_dans_photo(&couche, &style, uuid, cam, 0.0, 2.0, &calage, &alts);
+        let marques_repli = projeter_dans_photo(
+            &couche,
+            &couche.emprises(),
+            &style,
+            uuid,
+            cam,
+            0.0,
+            2.0,
+            &calage,
+            &alts,
+        );
         assert_eq!(marques_repli.len(), 1);
         let (_, tangage_proche) = marques_repli[0].parties[0][0];
         let tangage_attendu = -(1.0_f64).atan2(20.0);
@@ -743,8 +786,17 @@ mod tests {
         let calage = Calage::default();
         let uuid = "12345678-1234-1234-1234-1234567890ab";
 
-        let marques =
-            projeter_dans_photo(&couche, &style, uuid, CAMERA, 0.0, 2.0, &calage, &altitudes);
+        let marques = projeter_dans_photo(
+            &couche,
+            &couche.emprises(),
+            &style,
+            uuid,
+            CAMERA,
+            0.0,
+            2.0,
+            &calage,
+            &altitudes,
+        );
         let (lacet, tangage) = premiere_direction_sans_recalage(
             &couche.objets[0],
             uuid,
@@ -792,5 +844,30 @@ mod tests {
         assert_eq!(origine(vec![leve], &vide), OrigineAltitude::SolPlat);
         let inconnu = sommet_au_nord(50.0, None);
         assert_eq!(origine(vec![leve, inconnu], &sol), OrigineAltitude::SolPlat);
+    }
+
+    #[test]
+    fn un_objet_est_loin_si_toute_son_emprise_l_est() {
+        let camera = LonLat {
+            lon: 5.0,
+            lat: 47.0,
+        };
+        // Une ligne qui passe près de la caméra, ses deux bouts étant à des kilomètres.
+        let autour = EmpriseWgs84 {
+            lon_min: 4.9,
+            lat_min: 46.9,
+            lon_max: 5.1,
+            lat_max: 47.1,
+        };
+        // Bord ouest à 0,001° de longitude, soit environ 76 m.
+        let a_l_est = EmpriseWgs84 {
+            lon_min: 5.001,
+            ..autour
+        };
+        let emprises = [Some(autour), Some(a_l_est), None];
+        assert!(!est_loin(&emprises, 0, camera, 50.0));
+        assert!(est_loin(&emprises, 1, camera, 50.0));
+        assert!(!est_loin(&emprises, 1, camera, 100.0));
+        assert!(!est_loin(&emprises, 2, camera, 50.0));
     }
 }

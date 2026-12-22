@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use coeur::au_sol::HAUTEUR_CAMERA_SUPPOSEE;
 use coeur::calage::{Calage, NON_CALEE};
-use coeur::dessus::profils::profil_de;
+use coeur::dessus::profils::{self, profil_de};
 use coeur::hauteur::{
     Direction, ErreurHauteur, Hauteur, INCERTITUDE_RELATIVE_MAX, direction_a_la_hauteur,
     distance_du_pied, hauteur_de_la_direction, mesurer,
@@ -1152,13 +1152,12 @@ pub fn hauteur_camera(preparations: &Preparations, photo: &Photo) -> f64 {
 
 /// Hauteur de la caméra donnée par un profil de campagne ou une mesure ; `None` s'il faut la supposer.
 pub fn hauteur_camera_connue(preparations: &Preparations, photo: &Photo) -> Option<f64> {
-    profil_de(
+    profils::hauteur_camera(
         &photo.fournisseurs,
         photo.sequence.as_deref(),
         photo.date.as_deref(),
+        preparations.precision(photo).and_then(|r| r.hauteur_camera),
     )
-    .map(|profil| profil.hauteur)
-    .or_else(|| preparations.precision(photo).and_then(|r| r.hauteur_camera))
 }
 
 /// Construit la visée vers un point : si la photo a un profil de campagne et une position vérifiée, son altitude
@@ -1172,16 +1171,15 @@ fn viser_photo(photo: &Photo, direction: Direction, preparations: &Preparations)
         preparations.calage(),
         precision,
     );
-    if let (Some(altitude), Some(r), Some(profil)) = (
-        visee.altitude,
-        precision.filter(|r| r.precise() && matches!(r.terrain, Terrain::Connu(_))),
-        profil_de(
+    let verifiee = precision.is_some_and(|r| r.precise() && matches!(r.terrain, Terrain::Connu(_)));
+    if verifiee
+        && let Some(altitude) = visee.altitude
+        && let Some(profil) = profil_de(
             &photo.fournisseurs,
             photo.sequence.as_deref(),
             photo.date.as_deref(),
-        ),
-    ) {
-        let _ = r;
+        )
+    {
         visee.altitude_sol = Some(altitude - profil.hauteur);
     }
     visee

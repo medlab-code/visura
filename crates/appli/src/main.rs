@@ -148,10 +148,10 @@ const HAUTEUR_MIN_BOITE: f32 = 120.0;
 const HAUTEUR_MIN_VUE: f32 = 200.0;
 /// Demi-côté du carré où l'on cherche les photos alentour, en mètres (valeur de départ, à ajuster à l'essai).
 const RAYON_ALENTOURS_M: f64 = 25.0;
+/// Nombre de photos demandées au plus pour un clic sur la carte.
+const LIMITE_CLIC: usize = 50;
 /// Nombre maximal de photos alentour demandées (valeur de départ, à ajuster à l'essai).
 const LIMITE_ALENTOURS: usize = 200;
-/// Photos demandées à l'API lorsqu'un filtre est actif, pour ne pas perdre les photos retenues avant le tri.
-const LIMITE_AVANT_TRI: usize = 500;
 /// Demi-côté du carré où l'on cherche les photos de la séquence ouverte, en mètres (valeur de départ, à ajuster à
 /// l'essai).
 const RAYON_SEQUENCE_M: f64 = 80.0;
@@ -481,24 +481,12 @@ impl Visura {
             self.filtres.criteres.clone(),
         );
         self.recherche = Some(Tache::lancer(contexte, move || {
-            let limite = if criteres.est_actif() {
-                LIMITE_AVANT_TRI
-            } else {
-                50
-            };
-            let photos = api.photos_autour(
-                &client,
-                position,
-                rayon_m,
-                criteres.sequence.as_deref(),
-                limite,
-            )?;
-            Ok(photos
-                .into_iter()
-                .filter(|photo| criteres.accepte_photo(photo))
-                .min_by(|a, b| {
-                    distance_m(position, a.position).total_cmp(&distance_m(position, b.position))
-                }))
+            let sequence = criteres.sequence.as_deref();
+            let photos =
+                criteres.photos_autour(&api, &client, position, rayon_m, sequence, LIMITE_CLIC)?;
+            Ok(photos.into_iter().min_by(|a, b| {
+                distance_m(position, a.position).total_cmp(&distance_m(position, b.position))
+            }))
         }));
         self.recherche_point_pr = false;
         self.cible_sig = None;
@@ -520,22 +508,14 @@ impl Visura {
             self.filtres.criteres.clone(),
         );
         self.recherche = Some(Tache::lancer(contexte, move || {
-            let limite = if criteres.est_actif() {
-                LIMITE_AVANT_TRI
-            } else {
-                LIMITE_ALENTOURS
-            };
-            let photos: Vec<Photo> = api
-                .photos_autour(
-                    &client,
-                    point.position,
-                    RAYON_POINT_PR_M,
-                    criteres.sequence.as_deref(),
-                    limite,
-                )?
-                .into_iter()
-                .filter(|photo| criteres.accepte_photo(photo))
-                .collect();
+            let photos = criteres.photos_autour(
+                &api,
+                &client,
+                point.position,
+                RAYON_POINT_PR_M,
+                criteres.sequence.as_deref(),
+                LIMITE_ALENTOURS,
+            )?;
             Ok(
                 choisir_photo_au_point(&photos, point.position, point.cap_pr_croissants_deg)
                     .cloned(),
@@ -774,20 +754,14 @@ impl Visura {
                     api.photos_suivantes_de_la_sequence(&client, &sequence, date, TAILLE_PAQUET)
                 }
                 (Sens::Avant, None) => Ok(Vec::new()),
-                (Sens::Arriere, _) => api
-                    .photos_autour(
-                        &client,
-                        depart.position,
-                        RAYON_SEQUENCE_M,
-                        Some(&sequence),
-                        LIMITE_SEQUENCE,
-                    )
-                    .map(|photos| {
-                        photos
-                            .into_iter()
-                            .filter(|photo| criteres.accepte_photo(photo))
-                            .collect()
-                    }),
+                (Sens::Arriere, _) => criteres.photos_autour(
+                    &api,
+                    &client,
+                    depart.position,
+                    RAYON_SEQUENCE_M,
+                    Some(&sequence),
+                    LIMITE_SEQUENCE,
+                ),
             };
             // Un échec est ignoré : les fiches manquantes se demandent une à une, comme sans paquet.
             fiches.unwrap_or_default()
@@ -835,45 +809,22 @@ impl Visura {
         // Une nouvelle recherche remplace la précédente, dont le résultat est alors ignoré.
         self.recherche_alentours = Some(Tache::lancer(contexte, move || {
             // Chaque recherche peut échouer sans gêner l'autre : une erreur donne une liste vide.
-            let de_la_sequence = fiche.sequence.as_deref().and_then(|sequence| {
-                api.photos_autour(
-                    &client,
-                    fiche.position,
-                    RAYON_SEQUENCE_M,
-                    Some(sequence),
-                    LIMITE_SEQUENCE,
-                )
-                .ok()
-                .map(|photos| {
-                    photos
-                        .into_iter()
-                        .filter(|photo| criteres.accepte_photo(photo))
-                        .collect::<Vec<_>>()
-                })
-            });
-            let limite_toutes = if criteres.est_actif() {
-                LIMITE_AVANT_TRI
-            } else {
-                LIMITE_ALENTOURS
+            let autour = |rayon_m, sequence, voulues| {
+                criteres
+                    .photos_autour(&api, &client, fiche.position, rayon_m, sequence, voulues)
+                    .unwrap_or_default()
             };
-            let toutes = api
-                .photos_autour(
-                    &client,
-                    fiche.position,
-                    RAYON_ALENTOURS_M,
-                    criteres.sequence.as_deref(),
-                    limite_toutes,
-                )
-                .ok()
-                .map(|photos| {
-                    photos
-                        .into_iter()
-                        .filter(|photo| criteres.accepte_photo(photo))
-                        .collect::<Vec<_>>()
-                });
-            let de_la_sequence = de_la_sequence.unwrap_or_default();
-            let alentours =
-                Alentours::trier(&fiche, de_la_sequence.clone(), toutes.unwrap_or_default());
+            let de_la_sequence = fiche
+                .sequence
+                .as_deref()
+                .map(|sequence| autour(RAYON_SEQUENCE_M, Some(sequence), LIMITE_SEQUENCE))
+                .unwrap_or_default();
+            let toutes = autour(
+                RAYON_ALENTOURS_M,
+                criteres.sequence.as_deref(),
+                LIMITE_ALENTOURS,
+            );
+            let alentours = Alentours::trier(&fiche, de_la_sequence.clone(), toutes);
             (generation, alentours, de_la_sequence)
         }));
     }
@@ -1788,6 +1739,11 @@ impl eframe::App for Visura {
         if let Some(chemin) = chemin_couche_sig() {
             stockage.set_string(CLE_SIG, self.sig.sauvegarder_session(&chemin));
         }
+    }
+
+    /// Appelé après la dernière sauvegarde : la couche SIG doit être écrite avant la fermeture.
+    fn on_exit(&mut self) {
+        self.sig.terminer_sauvegarde();
     }
 
     fn ui(&mut self, ui: &mut Ui, cadre: &mut eframe::Frame) {

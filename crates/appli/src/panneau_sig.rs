@@ -404,14 +404,19 @@ pub fn afficher(
                     .desired_width(f32::INFINITY)
                     .hint_text("Rechercher (identifiant, attribut)"),
             );
+            let hauteur_ligne = ui.spacing().interact_size.y;
             ScrollArea::vertical()
                 .id_salt("sig_liste_objets")
                 .max_height(150.0)
-                .show(ui, |ui| {
-                    for idx in visibles {
+                .show_rows(ui, hauteur_ligne, visibles.len(), |ui, lignes| {
+                    for &idx in &visibles[lignes] {
                         let titre = couche.titre_objet(idx);
                         let choisi = couche.objet_selectionne == Some(idx);
-                        if ui.selectable_label(choisi, titre).clicked() {
+                        // Sur une seule ligne : `show_rows` attend des lignes de même hauteur.
+                        if ui
+                            .add(Button::selectable(choisi, titre).truncate())
+                            .clicked()
+                        {
                             couche.objet_selectionne = Some(idx);
                             action = Some(ActionSig::AllerObjet(idx));
                         }
@@ -520,7 +525,7 @@ pub fn afficher(
     );
 
     if style_a_recalculer {
-        couche.recalculer_style();
+        couche.recalculer();
     }
 
     action
