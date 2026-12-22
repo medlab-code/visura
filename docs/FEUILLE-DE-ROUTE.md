@@ -325,9 +325,12 @@ Découpage proposé, un lot validé à l'écran par l'auteur avant le suivant :
   avec la dernière photo repérée dessus. La carte suit la photo à partir du zoom 15, où les points des photos se
   voient ; de plus loin, elle reste en place, sauf si la photo sort de la partie visible.
   Cône et point du véhicule en bleu foncé, plus foncé que la route sélectionnée ; ligne de cap du véhicule sur 50 m.
+- U11, netteté sous Windows. Fait (22/12/2026), reste à valider sous Windows : caractères calés sur un pixel entier
+  (Windows seulement) ; tuiles de la carte prises au niveau plus fin dès qu'elles seraient agrandies de plus de 1,2 fois,
+  échelle de l'écran comprise, sans dépasser ce que `walkers` garde en mémoire sur un très grand écran.
 
 À vérifier à chaque lot : thèmes clair et sombre, panneau étroit et large, carte détachée, échelles d'affichage de
-100 à 200 %, Linux et Windows. Sauf U8 à U10, aucune fonction ni aucun calcul ne change ; les boutons sans effet restent grisés.
+100 à 200 %, Linux et Windows. Sauf U8 à U11, aucune fonction ni aucun calcul ne change ; les boutons sans effet restent grisés.
 
 ### 8. Livraison — à faire
 

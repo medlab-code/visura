@@ -93,6 +93,9 @@ pub fn style_route() -> TextStyle {
 /// car les styles nommés doivent exister.
 fn appliquer_mesures(contexte: &Context) {
     contexte.all_styles_mut(|style| {
+        // Sous Windows, caractères calés sur un pixel entier : au quart de pixel, l'usage d'egui, le texte y paraît
+        // flou. Sous Linux, l'auteur préfère l'espacement régulier du quart de pixel.
+        style.visuals.text_options.subpixel_binning = !cfg!(target_os = "windows");
         let corps = style
             .text_styles
             .get(&TextStyle::Body)

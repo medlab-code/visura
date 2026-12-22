@@ -6,10 +6,11 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use eframe::egui::Context;
+use eframe::egui::{Context, Vec2};
 use geo::geodesie::EmpriseWgs84;
 use services::cache::{AGE_MAXIMAL_CACHE, ESPACE_LIBRE_MINIMAL_OCTETS};
 use services::fichier::ecrire_atomique;
@@ -19,8 +20,14 @@ use walkers::{SourceData, Stats, TileData, TileId, TiledSource};
 /// Fils dédiés au cache disque (ne bloquent jamais sur le réseau) et au réseau HTTP.
 const FILS_CACHE: usize = 2;
 const FILS_RESEAU: usize = 8;
-/// Taille maximale de la file d'attente réseau (les tuiles hors champ sont purgées).
-const MAX_FILE_RESEAU: usize = 64;
+/// Taille maximale de la file d'attente réseau (les tuiles hors champ sont purgées) : une carte en plein écran.
+const MAX_FILE_RESEAU: usize = 256;
+/// Côté d'une tuile, en pixels.
+const COTE_TUILE: u32 = 256;
+/// Agrandissement d'une tuile à l'écran au-delà duquel le niveau plus fin est demandé : plus grande, elle paraît floue.
+const AGRANDISSEMENT_MAX: f64 = 1.2;
+/// Tuiles visibles au plus avec un niveau plus fin : `walkers` n'en garde que 256 prêtes à dessiner.
+const TUILES_VISIBLES_MAX: f64 = 220.0;
 /// Tuiles gardées en mémoire au plus.
 const TUILES_EN_MEMOIRE: usize = 2000;
 /// Délai avant de redemander une tuile en échec.
@@ -58,6 +65,45 @@ pub struct Couche {
     pub surimpression: bool,
     /// Emprise géographique couverte ; hors emprise, une tuile transparente est renvoyée sans réseau.
     pub emprise: Option<EmpriseWgs84>,
+}
+
+/// Côté, en points, donné aux tuiles d'une carte entre deux zooms entiers : partagé par la carte, qui le règle à chaque
+/// image, et ses sources.
+#[derive(Clone)]
+pub struct CoteTuiles(Arc<AtomicU32>);
+
+impl Default for CoteTuiles {
+    fn default() -> Self {
+        Self(Arc::new(AtomicU32::new(COTE_TUILE)))
+    }
+}
+
+impl CoteTuiles {
+    /// Choisit le côté pour que les tuiles d'une carte de `taille` points restent nettes au zoom et à l'échelle de
+    /// l'écran.
+    pub fn regler(&self, zoom: f64, pixels_par_point: f32, taille: Vec2) {
+        let cote = cote_des_tuiles(zoom, f64::from(pixels_par_point), taille);
+        self.0.store(cote, Ordering::Relaxed);
+    }
+}
+
+/// `walkers` prend les tuiles du zoom arrondi, sans tenir compte de l'échelle de l'écran ; des tuiles dites deux ou
+/// quatre fois plus petites lui font prendre un ou deux niveaux plus fins.
+fn cote_des_tuiles(zoom: f64, pixels_par_point: f64, taille: Vec2) -> u32 {
+    let niveau_net = (zoom + (pixels_par_point / AGRANDISSEMENT_MAX).log2()).ceil();
+    let niveaux_en_plus = (niveau_net - zoom.round()).clamp(0.0, 2.0);
+    let mut cote = COTE_TUILE >> niveaux_en_plus as u32;
+    while cote < COTE_TUILE && tuiles_visibles(zoom, cote, taille) > TUILES_VISIBLES_MAX {
+        cote *= 2;
+    }
+    cote
+}
+
+/// Nombre de tuiles qui couvrent au plus une carte de `taille` points.
+fn tuiles_visibles(zoom: f64, cote: u32, taille: Vec2) -> f64 {
+    let cote_a_l_ecran = f64::from(cote) * 2.0_f64.powf(zoom - zoom.round());
+    let sur = |longueur: f32| (f64::from(longueur) / cote_a_l_ecran).ceil() + 1.0;
+    sur(taille.x) * sur(taille.y)
 }
 
 pub fn emprise_tuile(tuile: TileId) -> EmpriseWgs84 {
@@ -459,6 +505,7 @@ impl Partage {
 /// Source de tuiles pour walkers (remplace `HttpTiles`).
 pub struct SourceIgn {
     partage: Arc<Partage>,
+    cote: CoteTuiles,
 }
 
 impl SourceIgn {
@@ -496,7 +543,16 @@ impl SourceIgn {
             let partage = partage.clone();
             std::thread::spawn(move || partage.boucle_reseau());
         }
-        Self { partage }
+        Self {
+            partage,
+            cote: CoteTuiles::default(),
+        }
+    }
+
+    /// Suit le côté de tuile réglé par la carte.
+    pub fn avec_cote(mut self, cote: CoteTuiles) -> Self {
+        self.cote = cote;
+        self
     }
 }
 
@@ -528,6 +584,10 @@ impl TiledSource for SourceIgn {
             }
         }
         reponse
+    }
+
+    fn tile_size(&self) -> u32 {
+        self.cote.0.load(Ordering::Relaxed)
     }
 
     fn max_zoom(&self) -> u8 {
@@ -651,6 +711,33 @@ mod tests {
         assert_eq!(PNG_TRANSPARENT.len(), 70);
         assert_eq!(&PNG_TRANSPARENT[..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!(&PNG_TRANSPARENT[PNG_TRANSPARENT.len() - 4..], b"\xaeB`\x82");
+    }
+
+    #[test]
+    fn les_tuiles_restent_nettes_a_tout_zoom_et_a_toute_echelle() {
+        let taille = Vec2::new(900.0, 700.0);
+        for pixels_par_point in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for centieme in 1000..1200 {
+                let zoom = f64::from(centieme) / 100.0;
+                let cote = cote_des_tuiles(zoom, pixels_par_point, taille);
+                // Niveau pris par walkers, et taille à l'écran d'un pixel de ses tuiles
+                let niveau = zoom.round() + f64::from(COTE_TUILE / cote).log2();
+                let agrandissement = 2.0_f64.powf(zoom - niveau) * pixels_par_point;
+                let cas = format!("zoom {zoom}, échelle {pixels_par_point} : × {agrandissement}");
+                assert!(agrandissement <= AGRANDISSEMENT_MAX + 1e-9, "{cas}");
+                assert!(agrandissement > AGRANDISSEMENT_MAX / 2.0 - 1e-9, "{cas}");
+            }
+        }
+    }
+
+    #[test]
+    fn un_tres_grand_ecran_ne_demande_pas_plus_de_tuiles_que_walkers_n_en_garde() {
+        let taille = Vec2::new(2560.0, 1440.0);
+        for centieme in 1000..1200 {
+            let zoom = f64::from(centieme) / 100.0;
+            let cote = cote_des_tuiles(zoom, 1.5, taille);
+            assert!(tuiles_visibles(zoom, cote, taille) <= TUILES_VISIBLES_MAX);
+        }
     }
 
     #[test]

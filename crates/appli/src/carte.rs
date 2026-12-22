@@ -18,7 +18,7 @@ use geo::geodesie::{EmpriseWgs84, LonLat};
 use interface::masque::{FiltreTerritoire, MasqueMaillage};
 use interface::ortho_plus::{CouchesOrthoPlus, EmpriseLibre, VueOrthoPlus};
 use interface::theme::COULEUR_ACCENT;
-use interface::tuiles::{Couche, SourceIgn};
+use interface::tuiles::{CoteTuiles, Couche, SourceIgn};
 use services::ClientWeb;
 use services::cache::dossier_cache;
 use services::panoramax::ApiPanoramax;
@@ -218,6 +218,8 @@ pub struct Carte {
     departement: &'static Departement,
     plan_ign: StyledSources,
     orthophotos: StyledSources,
+    /// Côté des tuiles des deux fonds, réglé à chaque image pour qu'elles restent nettes.
+    cote_tuiles: CoteTuiles,
     /// Couches d'« Orthophoto + », créées au premier affichage de ce fond, le contour du territoire étant connu.
     ortho_plus: Option<CouchesOrthoPlus>,
     client: Arc<ClientWeb>,
@@ -248,10 +250,15 @@ pub struct Carte {
     pub avertissement_cache: Option<String>,
 }
 
-fn tuiles(couche: Couche, cache: Option<PathBuf>, contexte: &Context) -> StyledSources {
+fn tuiles(
+    couche: Couche,
+    cache: Option<PathBuf>,
+    contexte: &Context,
+    cote: &CoteTuiles,
+) -> StyledSources {
     StyledSources::new(Style, contexte.clone()).with_tiled_source(
         "",
-        SourceIgn::new(couche, cache, APPLICATION.agent, contexte.clone()),
+        SourceIgn::new(couche, cache, APPLICATION.agent, contexte.clone()).avec_cote(cote.clone()),
     )
 }
 
@@ -259,6 +266,7 @@ fn sources_plan_ign(
     departement: &Departement,
     cache: Option<PathBuf>,
     contexte: &Context,
+    cote: &CoteTuiles,
 ) -> StyledSources {
     tuiles(
         Couche {
@@ -273,6 +281,7 @@ fn sources_plan_ign(
         },
         cache,
         contexte,
+        cote,
     )
 }
 
@@ -280,6 +289,7 @@ fn sources_orthophotos(
     departement: &Departement,
     cache: Option<PathBuf>,
     contexte: &Context,
+    cote: &CoteTuiles,
 ) -> StyledSources {
     tuiles(
         Couche {
@@ -293,6 +303,7 @@ fn sources_orthophotos(
         },
         cache,
         contexte,
+        cote,
     )
 }
 
@@ -599,10 +610,12 @@ impl Carte {
             Ok(dossier) => (Some(dossier), None),
             Err(raison) => (None, Some(format!("Cache disque désactivé : {raison}."))),
         };
+        let cote = CoteTuiles::default();
         Self {
             departement,
-            plan_ign: sources_plan_ign(departement, cache.clone(), contexte),
-            orthophotos: sources_orthophotos(departement, cache.clone(), contexte),
+            plan_ign: sources_plan_ign(departement, cache.clone(), contexte, &cote),
+            orthophotos: sources_orthophotos(departement, cache.clone(), contexte, &cote),
+            cote_tuiles: cote,
             ortho_plus: None,
             client: Arc::clone(&client),
             cache,
@@ -642,8 +655,9 @@ impl Carte {
     }
 
     fn recreer_les_fonds(&mut self, contexte: &Context) {
-        self.plan_ign = sources_plan_ign(self.departement, self.cache.clone(), contexte);
-        self.orthophotos = sources_orthophotos(self.departement, self.cache.clone(), contexte);
+        let (departement, cote) = (self.departement, &self.cote_tuiles);
+        self.plan_ign = sources_plan_ign(departement, self.cache.clone(), contexte, cote);
+        self.orthophotos = sources_orthophotos(departement, self.cache.clone(), contexte, cote);
         self.ortho_plus = None;
     }
 
@@ -901,6 +915,8 @@ impl Carte {
         }
         let ortho_plus = self.ortho_plus.as_ref().filter(|_| besoin_ortho_plus);
         let zoom = self.memoire.zoom();
+        self.cote_tuiles
+            .regler(zoom, ui.pixels_per_point(), ui.available_size());
         let sources = match fond {
             Fond::PlanIgn => &mut self.plan_ign,
             Fond::Orthophotos | Fond::OrthophotoPlus => &mut self.orthophotos,
