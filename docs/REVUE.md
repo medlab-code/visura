@@ -55,6 +55,12 @@ relus.
 
 - [x] **Recalage** : le clic sur une pastille, ou à la vraie place de l'objet, ouvrait aussi la photo voisine et
   abandonnait le recalage ; le pointeur est maintenant réservé à l'objet (validé à l'écran).
+- [x] **Suppression d'un objet SIG** : peu accessible ; touche Suppr (fenêtre principale et carte détachée) et section
+  d'édition ouverte par défaut (reste à valider à l'écran).
+- [x] **Sélection sur la carte** : un premier clic sélectionne l'objet, le second ouvre la photo la plus proche (reste à
+  valider à l'écran).
+- [x] **Annuler et refaire** : les gestes SIG partagent les boutons, les raccourcis et la chronologie des mesures (reste
+  à valider à l'écran).
 
 ### Lot 3 — Optimisations et maintenabilité
 

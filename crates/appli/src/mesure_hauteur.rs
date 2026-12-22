@@ -38,6 +38,7 @@ use services::ClientWeb;
 use services::panoramax::Photo;
 
 use crate::carte::DessinCarte;
+use crate::historique::Historique;
 use crate::lectures::lire_sol_au_point;
 use crate::mesure_carte::MesureCarte;
 use crate::mesure_largeur::{EtatLargeur, InstantaneLargeur};
@@ -81,9 +82,6 @@ pub const ATTENTE_PREPARATION: Duration = Duration::from_millis(700);
 const RELANCE_LECTURES: Duration = Duration::from_secs(10);
 /// Longueur (m) du trait de la carte pour une visée sans point triangulé.
 const PORTEE_TRAIT_CARTE: f64 = 40.0;
-/// Nombre de gestes gardés pour l'annulation.
-const HISTORIQUE_MAX: usize = 200;
-
 /// La droite de mesure est-elle inclinée (plus que [`AXE_NEGLIGEABLE`]) ?
 pub fn est_inclinee(axe: f64) -> bool {
     axe.abs() >= AXE_NEGLIGEABLE
@@ -444,9 +442,7 @@ pub struct Mesures {
     mesures: Vec<Mesure>,
     courante: Option<usize>,
     active: bool,
-    historique: Vec<Instantane>,
-    /// États défaits par « Annuler », que « Refaire » rend ; vidée par toute nouvelle modification.
-    refaire: Vec<Instantane>,
+    historique: Historique<Instantane>,
     a_recalculer: bool,
     /// Mesures terminées sur la carte (longueurs et surfaces), après les hauteurs dans la liste.
     cartes: Vec<MesureCarte>,
@@ -766,32 +762,45 @@ impl Mesures {
         }
     }
 
-    pub fn peut_annuler(&self) -> bool {
-        !self.historique.is_empty()
+    /// Numéro du dernier geste, pour l'ordre avec la couche SIG (voir [`crate::historique`]).
+    pub fn dernier_geste(&self) -> Option<u64> {
+        self.historique.dernier_fait()
+    }
+
+    /// Numéro du geste que `refaire` rendrait.
+    pub fn geste_a_refaire(&self) -> Option<u64> {
+        self.historique.prochain_a_refaire()
     }
 
     /// Défait le dernier geste ; l'état quitté peut être rendu par `refaire`.
     pub fn annuler(&mut self) {
-        let Some(avant) = self.historique.pop() else {
-            return;
-        };
-        let quitte = self.instantane();
-        self.refaire.push(quitte);
-        self.restaurer(avant);
-    }
-
-    pub fn peut_refaire(&self) -> bool {
-        !self.refaire.is_empty()
+        let mut historique = std::mem::take(&mut self.historique);
+        historique.annuler(|avant| self.echanger(avant));
+        self.historique = historique;
     }
 
     /// Rend le dernier geste défait.
     pub fn refaire(&mut self) {
-        let Some(apres) = self.refaire.pop() else {
-            return;
-        };
+        let mut historique = std::mem::take(&mut self.historique);
+        historique.refaire(|apres| self.echanger(apres));
+        self.historique = historique;
+    }
+
+    /// Passe à l'état `instantane` et rend l'état quitté.
+    fn echanger(&mut self, instantane: Instantane) -> Instantane {
         let quitte = self.instantane();
-        self.historique.push(quitte);
-        self.restaurer(apres);
+        self.restaurer(instantane);
+        quitte
+    }
+
+    #[cfg(test)]
+    pub fn peut_annuler(&self) -> bool {
+        self.dernier_geste().is_some()
+    }
+
+    #[cfg(test)]
+    pub fn peut_refaire(&self) -> bool {
+        self.geste_a_refaire().is_some()
     }
 
     /// Il y a au moins une mesure à effacer.
@@ -844,12 +853,8 @@ impl Mesures {
 
     /// Enregistre l'état avant une modification ; une nouvelle modification ferme la piste du « Refaire ».
     pub(crate) fn memoriser(&mut self) {
-        if self.historique.len() == HISTORIQUE_MAX {
-            self.historique.remove(0);
-        }
         let avant = self.instantane();
-        self.historique.push(avant);
-        self.refaire.clear();
+        self.historique.retenir(avant);
         self.geste_du_profil = None;
     }
 
@@ -1760,7 +1765,7 @@ mod tests {
     fn un_clic_sur_une_photo_visee_est_sans_effet_apres_le_sommet() {
         let (mut mesures, _, [a, _, _]) = mesures_avec_sommet();
         let avant = mesures.courante().unwrap().saisie.clone();
-        let historique = mesures.historique.len();
+        let historique = mesures.historique.nombre();
         let ailleurs = Direction {
             cap: 1.0,
             elevation: -1.0,
@@ -1768,7 +1773,7 @@ mod tests {
         assert!(!mesures.poser_visee(&a, ailleurs));
         assert_eq!(mesures.courante().unwrap().saisie, avant);
         assert_eq!(
-            mesures.historique.len(),
+            mesures.historique.nombre(),
             historique,
             "pas de geste à défaire"
         );
@@ -2092,12 +2097,12 @@ mod tests {
         let (mut mesures, preparations, _) = mesures_avec_sommet();
         let calage = preparations.calage();
         let avant = mesures.courante().unwrap().saisie.clone();
-        let historique = mesures.historique.len();
+        let historique = mesures.historique.nombre();
         for (axe, nouveau) in [(4.0, true), (9.0, false), (15.0, false), (21.0, false)] {
             mesures.incliner_droite(calage, "a", axe, nouveau);
             mesures.actualiser(&preparations);
         }
-        assert_eq!(mesures.historique.len(), historique + 1);
+        assert_eq!(mesures.historique.nombre(), historique + 1);
         mesures.annuler();
         mesures.actualiser(&preparations);
         assert_eq!(mesures.courante().unwrap().saisie, avant);
@@ -2143,10 +2148,10 @@ mod tests {
     fn sans_droite_sur_la_photo_il_n_y_a_rien_a_incliner() {
         let (mut mesures, preparations, _) = mesures_avec_sommet();
         let avant = mesures.courante().unwrap().saisie.clone();
-        let historique = mesures.historique.len();
+        let historique = mesures.historique.nombre();
         assert!(!mesures.incliner_droite(preparations.calage(), "c", 10.0, true));
         assert_eq!(mesures.courante().unwrap().saisie, avant);
-        assert_eq!(mesures.historique.len(), historique);
+        assert_eq!(mesures.historique.nombre(), historique);
         assert!(!Mesures::default().incliner_droite(preparations.calage(), "a", 10.0, true));
     }
 
@@ -2443,24 +2448,28 @@ mod tests {
         mesures.actualiser(&preparations);
         assert!(!mesures.ajouter_sommet(), "aucun sommet posé");
         assert!(mesures.poser_sommet(preparations.calage(), "a", 0, HAUTEUR));
-        let historique = mesures.historique.len();
+        let historique = mesures.historique.nombre();
         assert!(mesures.ajouter_sommet());
         assert!(mesures.courante().unwrap().saisie.ajout);
-        assert_eq!(mesures.historique.len(), historique + 1);
+        assert_eq!(mesures.historique.nombre(), historique + 1);
         assert!(!mesures.ajouter_sommet(), "un curseur attend déjà");
-        assert_eq!(mesures.historique.len(), historique + 1, "rien de mémorisé");
+        assert_eq!(
+            mesures.historique.nombre(),
+            historique + 1,
+            "rien de mémorisé"
+        );
     }
 
     #[test]
     fn poser_un_sommet_remplace_ajoute_ou_refuse_selon_l_indice() {
         let (mut mesures, preparations, _) = mesures_avec_sommet();
         let calage = preparations.calage();
-        let historique = mesures.historique.len();
+        let historique = mesures.historique.nombre();
         // Sans curseur en attente, l'indice du nombre de sommets ne désigne rien ; un indice au-delà non plus.
         assert!(!mesures.poser_sommet(calage, "a", 1, 2.0));
         assert!(!mesures.poser_sommet(calage, "a", 7, 2.0));
         assert!(!mesures.poser_sommet(calage, "c", 0, 2.0), "pas de droite");
-        assert_eq!(mesures.historique.len(), historique);
+        assert_eq!(mesures.historique.nombre(), historique);
         assert_eq!(mesures.courante().unwrap().saisie.sommets.len(), 1);
         // Remplacer le sommet posé.
         assert!(mesures.poser_sommet(calage, "a", 0, 3.0));
@@ -2506,10 +2515,10 @@ mod tests {
         mesures.annuler();
         assert_eq!(mesures.courante().unwrap().saisie, avant);
         // Un indice qui ne désigne rien, ou une mesure absente.
-        let historique = mesures.historique.len();
+        let historique = mesures.historique.nombre();
         assert!(!mesures.supprimer_sommet(0, 2));
         assert!(!mesures.supprimer_sommet(5, 0));
-        assert_eq!(mesures.historique.len(), historique);
+        assert_eq!(mesures.historique.nombre(), historique);
     }
 
     #[test]

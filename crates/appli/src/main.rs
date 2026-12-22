@@ -31,6 +31,7 @@ mod fenetre_carte;
 mod fiche_sig;
 mod filaire;
 mod filtres;
+mod historique;
 mod horloge;
 mod lecteur;
 mod lectures;
@@ -57,6 +58,7 @@ mod rendu_photo;
 mod selecteur_fond;
 mod services_reseau;
 mod sig;
+mod sig_gestes;
 mod table_couches;
 mod teinte;
 mod telechargement;
@@ -1507,6 +1509,20 @@ impl Visura {
         }
     }
 
+    /// Touche Suppr dans la fenêtre courante (principale ou carte détachée) : demande à confirmer la suppression de
+    /// l'objet SIG sélectionné.
+    fn supprimer_l_objet_au_clavier(&mut self, contexte: &Context) {
+        // La saisie se vérifie dans cette fenêtre-ci : chacune a son champ actif.
+        if !self.clavier_photo_bloque
+            && !contexte.text_edit_focused()
+            && !self.hauteur.mesures.outil_de_photo_actif()
+            && let Some(index) = self.sig.suppression_au_clavier(contexte)
+        {
+            // Toujours mise en attente : une suppression se confirme.
+            self.sig.autoriser(ActionSensible::Supprimer(index));
+        }
+    }
+
     fn executer_action_sensible(
         &mut self,
         contexte: &Context,
@@ -1614,6 +1630,9 @@ impl Visura {
                 interrupteurs,
             ),
             None => {
+                if !interrupteurs.saisie_texte {
+                    historique::raccourcis(ui, &mut self.hauteur.mesures, &mut self.sig);
+                }
                 if !interrupteurs.reduite {
                     ui.horizontal(|ui| {
                         visionneuse::bouton_largeur(ui, false, &mut self.hauteur);
@@ -1743,6 +1762,7 @@ impl eframe::App for Visura {
                 }
             });
         }
+        self.supprimer_l_objet_au_clavier(&contexte);
         if let Some(chrono) = &mut self.chrono {
             chrono.ajouter(Instant::now(), cadre.info().cpu_usage);
         }
@@ -2012,6 +2032,11 @@ impl eframe::App for Visura {
             }
             Some(ActionCarte::AjouterObjetSig(position)) => {
                 self.sig.ajouter_point_carte(position);
+                self.boite.ouvrir(Onglet::Sig);
+                contexte.request_repaint();
+            }
+            Some(ActionCarte::SelectionnerObjetSig(index)) => {
+                self.sig.selectionner(index);
                 self.boite.ouvrir(Onglet::Sig);
                 contexte.request_repaint();
             }

@@ -421,7 +421,8 @@ fn direction_dans_photo(
     (lacet, tangage)
 }
 
-fn parties_geometrie(geom: &Geometrie) -> (TypeMarque, Vec<&[PointGeo]>) {
+/// Type de marque et suites de sommets d'une géométrie (un anneau par partie pour un polygone).
+pub fn parties_geometrie(geom: &Geometrie) -> (TypeMarque, Vec<&[PointGeo]>) {
     match geom {
         Geometrie::Point(p) => (TypeMarque::Point, vec![std::slice::from_ref(p)]),
         Geometrie::MultiPoint(pts) => (

@@ -248,7 +248,7 @@ pub fn afficher(
 
     // --- Parcours et modification des objets ---
     CollapsingHeader::new("Parcours et modification des objets")
-        .default_open(false)
+        .default_open(true)
         .show(ui, |ui| {
             let visibles = couche.indices_visibles();
             let pos_courante = couche
@@ -350,7 +350,8 @@ pub fn afficher(
                     });
             }
 
-            ui.horizontal(|ui| {
+            // À la ligne si la colonne est étroite : « Supprimer » reste visible.
+            ui.horizontal_wrapped(|ui| {
                 let libelle_ajout = if couche.ajout_sur_carte {
                     "Annuler l'ajout"
                 } else {
@@ -378,6 +379,10 @@ pub fn afficher(
                     .add_enabled(
                         sel_idx.is_some() && !fiche_en_cours,
                         Button::new(RichText::new("Supprimer").color(theme::COULEUR_DANGER)),
+                    )
+                    .on_hover_text("Supprimer l'objet sélectionné (touche Suppr)")
+                    .on_disabled_hover_text(
+                        "Choisissez d'abord un objet dans la liste, sur la carte ou sur la photo",
                     )
                     .clicked()
                     && let Some(idx) = sel_idx
@@ -507,7 +512,8 @@ pub fn afficher(
     ui.label(
         RichText::new(
             "Recaler un objet : hors mesure, cliquez-le dans la photo, puis sa vraie place : il y reste. \
-             Flèches pour ajuster, Entrée pour valider, Échap pour annuler.",
+             Flèches pour ajuster, Entrée pour valider, Échap pour annuler, \
+             Suppr pour supprimer l'objet.",
         )
         .weak()
         .small(),

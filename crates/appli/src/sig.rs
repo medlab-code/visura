@@ -15,7 +15,7 @@ use coeur::calage::Calage;
 use coeur::sig::csv::{ecrire_csv, lire_csv};
 use coeur::sig::geojson::{ecrire_geojson, lire_geojson};
 use coeur::sig::projection::{
-    MAX_POINTS_SOL_PAR_PHOTO, MarquePhoto, TypeMarque, altitudes_lues, cle_sol,
+    MAX_POINTS_SOL_PAR_PHOTO, MarquePhoto, TypeMarque, altitudes_lues, cle_sol, parties_geometrie,
     points_proches_sans_z, premiere_direction_sans_recalage, projeter_dans_photo,
 };
 use coeur::sig::remplissage::trapezes;
@@ -27,8 +27,8 @@ use coeur::sig::style::{
 use coeur::sig::{CoucheSig, Crs, Geometrie, PointGeo, Recalage, Valeur, est_uuid};
 use coeur::vue::normaliser_angle;
 use eframe::egui::{
-    Align2, Color32, Context, CursorIcon, FontId, Key, Mesh, Painter, Pos2, Rect, Response, Shape,
-    Stroke, Ui, Vec2, pos2, vec2,
+    Align2, Color32, Context, CursorIcon, FontId, Key, Mesh, Modifiers, Painter, Pos2, Rect,
+    Response, Shape, Stroke, Ui, Vec2, pos2, vec2,
 };
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use interface::tache::Tache;
@@ -42,9 +42,14 @@ use services::panoramax::Photo;
 use walkers::Projector;
 
 use crate::carte::projeter;
-use crate::dessin_hauteur::Cadre;
+use crate::dessin_hauteur::{Cadre, projeter_sur_segment};
+use crate::historique::Historique;
+use crate::sig_gestes::GesteSig;
 
 const RAYON_CLIC_MARQUE_PX: f32 = 12.0;
+/// Tolérances du clic sur la carte. Celle des traits est courte : ils longent souvent les lignes de photos.
+const RAYON_CLIC_POINT_CARTE_PX: f32 = 10.0;
+const RAYON_CLIC_TRAIT_CARTE_PX: f32 = 5.0;
 const PAS_FLECHE_DEG: f64 = 0.1;
 const PAS_FLECHE_RAPIDE_DEG: f64 = 0.5;
 const ZOOM_ETIQUETTES_CARTE: f64 = 16.0;
@@ -74,6 +79,8 @@ pub struct CoucheChargee {
     pub altitudes_demandees: HashSet<(i64, i64)>,
     donnees_a_sauver: bool,
     saisie: Option<SaisieAttribut>,
+    /// Gestes sur les objets : ajout, suppression, attribut, recalage.
+    historique: Historique<GesteSig>,
     /// Nombre de modifications : dit si la couche a changé pendant un enregistrement.
     revision: u64,
 }
@@ -107,6 +114,7 @@ impl CoucheChargee {
             altitudes_demandees: HashSet::new(),
             donnees_a_sauver: true,
             saisie: None,
+            historique: Historique::default(),
             revision: 0,
         }
     }
@@ -168,16 +176,34 @@ impl CoucheChargee {
 
     /// Donne sa valeur à un attribut ; sans effet si elle ne change pas.
     pub fn poser_attribut(&mut self, index_objet: usize, colonne: &str, valeur: Valeur) {
-        let Some(objet) = self.couche.objets.get_mut(index_objet) else {
+        let Some(objet) = self.couche.objets.get(index_objet) else {
             return;
         };
         if *objet.attributs.get(colonne).unwrap_or(&Valeur::Nulle) == valeur {
             return;
         }
-        objet.attributs.insert(colonne.to_owned(), valeur);
+        self.retenir_objet(index_objet);
+        self.couche.objets[index_objet]
+            .attributs
+            .insert(colonne.to_owned(), valeur);
         self.couche.assurer_colonne(colonne);
         self.marquer_modifiee();
         self.recalculer_style();
+    }
+
+    /// Retient l'objet avant de le modifier ; rend le numéro du geste.
+    fn retenir_objet(&mut self, index: usize) -> Option<u64> {
+        let geste = GesteSig::rendre(&self.couche, index)?;
+        Some(self.historique.retenir(geste))
+    }
+
+    /// Fait un geste de l'historique et rend son inverse.
+    fn echanger(&mut self, geste: GesteSig) -> GesteSig {
+        let (inverse, selection) = geste.appliquer(&mut self.couche);
+        self.objet_selectionne = selection;
+        self.marquer_modifiee();
+        self.recalculer_style();
+        inverse
     }
 
     pub fn recalculer_style(&mut self) {
@@ -260,6 +286,8 @@ struct RecalageEnCours {
     index_objet: usize,
     id_photo: String,
     decalage_initial: Option<Recalage>,
+    /// Geste de l'historique qui couvre tout ce recalage, une fois l'objet déplacé.
+    geste: Option<u64>,
     /// Le sol sous la caméra et sous l'objet est lu : avant, un recalage serait faux dès l'arrivée des altitudes.
     sol_lu: bool,
 }
@@ -375,17 +403,65 @@ impl SessionSig {
         }
     }
 
+    /// Objet sélectionné à supprimer, si la touche Suppr vient d'être pressée et que la couche est affichée.
+    pub fn suppression_au_clavier(&self, contexte: &Context) -> Option<usize> {
+        let couche = self.couche.as_ref().filter(|c| c.visible)?;
+        let index = couche.objet_selectionne?;
+        contexte
+            .input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete))
+            .then_some(index)
+    }
+
     /// Supprime un objet. Les indices des suivants changent : recalage et frappe en cours sont abandonnés.
     pub fn supprimer_objet(&mut self, index: usize) {
         self.recalage_photo = None;
         if let Some(c) = &mut self.couche {
             c.saisie = None;
-            if c.couche.supprimer_objet(index) {
+            if let Some(geste) = GesteSig::remettre(&c.couche, index) {
+                c.historique.retenir(geste);
+                c.couche.supprimer_objet(index);
                 c.objet_selectionne = None;
                 c.marquer_modifiee();
                 c.recalculer_style();
             }
         }
+    }
+
+    /// Numéro du dernier geste, pour l'ordre avec les mesures (voir [`crate::historique`]).
+    pub fn dernier_geste(&self) -> Option<u64> {
+        self.couche.as_ref()?.historique.dernier_fait()
+    }
+
+    /// Numéro du geste que `refaire` rendrait.
+    pub fn geste_a_refaire(&self) -> Option<u64> {
+        self.couche.as_ref()?.historique.prochain_a_refaire()
+    }
+
+    /// Annule le dernier geste sur les objets ; une frappe en cours est d'abord écrite, et c'est elle qui est annulée.
+    pub fn annuler(&mut self) {
+        if let Some(c) = self.couche_sans_geste_en_cours() {
+            let mut historique = std::mem::take(&mut c.historique);
+            historique.annuler(|geste| c.echanger(geste));
+            c.historique = historique;
+        }
+    }
+
+    /// Refait le dernier geste annulé.
+    pub fn refaire(&mut self) {
+        if let Some(c) = self.couche_sans_geste_en_cours() {
+            let mut historique = std::mem::take(&mut c.historique);
+            historique.refaire(|geste| c.echanger(geste));
+            c.historique = historique;
+        }
+    }
+
+    /// La couche, une fois finis le recalage et la frappe en cours : les indices d'objets peuvent changer ensuite.
+    fn couche_sans_geste_en_cours(&mut self) -> Option<&mut CoucheChargee> {
+        self.recalage_photo = None;
+        self.a_confirmer = None;
+        let c = self.couche.as_mut()?;
+        c.terminer_saisie();
+        Some(c)
     }
 
     pub fn recalage_en_cours(&self) -> bool {
@@ -706,9 +782,36 @@ impl SessionSig {
         self.message = None;
     }
 
+    /// Sélectionne un objet cliqué sur la carte ; un recalage en cours s'arrête, sa position gardée.
+    pub fn selectionner(&mut self, index: usize) {
+        self.recalage_photo = None;
+        if let Some(c) = &mut self.couche {
+            c.objet_selectionne = Some(index);
+        }
+    }
+
+    /// Objet visible le plus proche du clic `clic` sur la carte ; aucun si c'est déjà l'objet sélectionné : un second clic
+    /// ouvre ainsi la photo la plus proche, comme ailleurs sur la carte.
+    pub fn objet_a_selectionner(&self, projector: &Projector, clic: Pos2) -> Option<usize> {
+        let c = self.couche.as_ref().filter(|c| c.visible)?;
+        let distances = c.couche.objets.iter().enumerate().filter_map(|(i, objet)| {
+            if !c.cache_style.objets.get(i)?.visible {
+                return None;
+            }
+            distance_au_clic(&objet.geometrie, projector, clic).map(|distance| (i, distance))
+        });
+        distances
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+            .filter(|&i| c.objet_selectionne != Some(i))
+    }
+
     /// Ajoute un point à la couche suite à un clic sur la carte.
     pub fn ajouter_point_carte(&mut self, pos: LonLat) {
         if let Some(c) = &mut self.couche {
+            c.terminer_saisie();
+            c.historique
+                .retenir(GesteSig::retirer_le_prochain(&c.couche));
             let idx = c.couche.ajouter_point(pos);
             c.ajout_sur_carte = false;
             c.marquer_modifiee();
@@ -1015,9 +1118,12 @@ impl SessionSig {
 
     fn annuler_recalage(&mut self, rec: RecalageEnCours) {
         self.recalage_photo = None;
-        if let Some(c) = &mut self.couche
-            && let Some(objet) = c.couche.objets.get_mut(rec.index_objet)
-        {
+        let Some(c) = &mut self.couche else { return };
+        // Le geste n'a plus rien à annuler, sauf si l'objet a été modifié entre-temps.
+        if rec.geste.is_some() && rec.geste == c.historique.dernier_fait() {
+            c.historique.abandonner();
+        }
+        if let Some(objet) = c.couche.objets.get_mut(rec.index_objet) {
             match rec.decalage_initial {
                 Some(initial) => objet.recalages.insert(rec.id_photo, initial),
                 None => objet.recalages.remove(&rec.id_photo),
@@ -1076,14 +1182,22 @@ impl SessionSig {
             index_objet,
             id_photo: vue.photo.id.clone(),
             decalage_initial: objet.recalages.get(&vue.photo.id).cloned(),
+            geste: None,
             sol_lu: altitudes_lues(objet, vue.photo.position, &c.altitudes_sol),
         });
     }
 
     fn poser_recalage(&mut self, rec: &RecalageEnCours, vue: &VueSig, decalage: [f64; 2]) {
-        if let Some(c) = &mut self.couche
-            && let Some(objet) = c.couche.objets.get_mut(rec.index_objet)
-        {
+        if let Some(c) = &mut self.couche {
+            // Les pas aux flèches d'un même recalage s'annulent d'un coup.
+            if rec.geste.is_none()
+                && let Some(en_cours) = &mut self.recalage_photo
+            {
+                en_cours.geste = c.retenir_objet(rec.index_objet);
+            }
+            let Some(objet) = c.couche.objets.get_mut(rec.index_objet) else {
+                return;
+            };
             objet.recalages.insert(
                 rec.id_photo.clone(),
                 Recalage {
@@ -1202,6 +1316,34 @@ fn dessiner_marque_photo(
         }
     }
     ancre
+}
+
+/// Distance (px) du clic à un objet de la carte, si elle est dans la tolérance de son type. Un polygone se prend par son
+/// contour : son intérieur laisse ouvrir les photos.
+fn distance_au_clic(geometrie: &Geometrie, projector: &Projector, clic: Pos2) -> Option<f32> {
+    let (type_marque, parties) = parties_geometrie(geometrie);
+    let tolerance = match type_marque {
+        TypeMarque::Point => RAYON_CLIC_POINT_CARTE_PX,
+        TypeMarque::Ligne | TypeMarque::Polygone => RAYON_CLIC_TRAIT_CARTE_PX,
+    };
+    let distance_partie = |partie: &&[PointGeo]| {
+        let ecran: Vec<Pos2> = partie
+            .iter()
+            .map(|p| projeter(projector, p.lon_lat()))
+            .collect();
+        match ecran.as_slice() {
+            [point] => point.distance(clic),
+            points => points
+                .windows(2)
+                .map(|s| projeter_sur_segment(clic, s[0], s[1]).1)
+                .fold(f32::INFINITY, f32::min),
+        }
+    };
+    parties
+        .iter()
+        .map(distance_partie)
+        .min_by(f32::total_cmp)
+        .filter(|&distance| distance <= tolerance)
 }
 
 fn dessiner_point_carte(
@@ -1678,6 +1820,7 @@ impl SessionSig {
             altitudes_demandees: HashSet::new(),
             donnees_a_sauver: false,
             saisie: None,
+            historique: Historique::default(),
             revision: 0,
         });
     }
@@ -1932,6 +2075,106 @@ mod tests {
     }
 
     #[test]
+    fn un_clic_sur_la_carte_selectionne_puis_laisse_ouvrir_la_photo() {
+        let mut memoire = walkers::MapMemory::default();
+        memoire.set_zoom(18.0).unwrap();
+        let zone = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let projector = Projector::new(
+            zone,
+            &walkers::MercatorProjection,
+            &memoire,
+            walkers::lon_lat(4.8, 47.0),
+        );
+        let mut session = essais::session(&[(4.8, 47.0), (4.8003, 47.0), (4.8, 47.0005)]);
+        let sommets = [(4.8, 47.0005), (4.801, 47.0005)];
+        session.couche_mut().unwrap().couche.objets[2].geometrie = Geometrie::Ligne(
+            sommets
+                .map(|(lon, lat)| PointGeo { lon, lat, z: None })
+                .to_vec(),
+        );
+        let ecran = |lon, lat| projeter(&projector, LonLat { lon, lat });
+
+        let point = ecran(4.8003, 47.0);
+        assert_eq!(
+            session.objet_a_selectionner(&projector, point + vec2(6.0, 0.0)),
+            Some(1)
+        );
+        session.selectionner(1);
+        assert_eq!(session.objet_a_selectionner(&projector, point), None);
+        // Une ligne se prend sur son tracé, entre ses sommets, mais de près seulement.
+        let milieu = ecran(4.8005, 47.0005);
+        assert_eq!(
+            session.objet_a_selectionner(&projector, milieu + vec2(0.0, 4.0)),
+            Some(2)
+        );
+        assert_eq!(
+            session.objet_a_selectionner(&projector, milieu + vec2(0.0, 8.0)),
+            None
+        );
+        session.couche_mut().unwrap().visible = false;
+        assert_eq!(session.objet_a_selectionner(&projector, milieu), None);
+    }
+
+    #[test]
+    fn annuler_et_refaire_rendent_la_couche_exacte() {
+        let mut session = essais::session(&[(4.8, 47.0), (4.9, 47.0)]);
+        let couche = |session: &SessionSig| session.couche().unwrap().couche.clone();
+        let depart = couche(&session);
+        let c = session.couche_mut().unwrap();
+        // « verif » n'existe pas encore : annuler retire aussi la colonne.
+        c.poser_attribut(0, "verif", Valeur::Texte("vérifié".to_owned()));
+        c.objet_selectionne = Some(1);
+        c.saisir_attribut(1, "nom", "autre".to_owned());
+        c.terminer_saisie();
+        session.supprimer_objet(0);
+        session.ajouter_point_carte(LonLat {
+            lon: 5.0,
+            lat: 47.0,
+        });
+        let arrivee = couche(&session);
+        for _ in 0..4 {
+            assert!(session.dernier_geste().is_some());
+            session.annuler();
+        }
+        assert_eq!(couche(&session), depart);
+        assert!(session.dernier_geste().is_none());
+        for _ in 0..4 {
+            session.refaire();
+        }
+        assert_eq!(couche(&session), arrivee);
+        assert!(session.geste_a_refaire().is_none());
+    }
+
+    #[test]
+    fn suppr_vise_l_objet_selectionne() {
+        let mut session = essais::session(&[(4.8, 47.0), (4.9, 47.0)]);
+        let presser = |session: &SessionSig| {
+            let contexte = Context::default();
+            let entree = eframe::egui::RawInput {
+                events: vec![eframe::egui::Event::Key {
+                    key: Key::Delete,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let mut vise = None;
+            let mut sortie = contexte.run_ui(entree, |ui| {
+                vise = vise.or(session.suppression_au_clavier(ui.ctx()));
+            });
+            sortie.textures_delta.clear();
+            vise
+        };
+        assert_eq!(presser(&session), None, "rien de sélectionné");
+        session.couche_mut().unwrap().objet_selectionne = Some(1);
+        assert_eq!(presser(&session), Some(1));
+        session.couche_mut().unwrap().visible = false;
+        assert_eq!(presser(&session), None, "couche masquée");
+    }
+
+    #[test]
     fn la_frappe_n_est_interpretee_qu_a_la_fin() {
         let mut session = essais::session(&[(4.8, 47.0), (4.9, 47.0)]);
         let c = session.couche_mut().unwrap();
@@ -1979,6 +2222,7 @@ mod tests {
             index_objet: 0,
             id_photo: "photo".to_owned(),
             decalage_initial: None,
+            geste: None,
             sol_lu: true,
         });
         let c = session.couche_mut().unwrap();
@@ -2088,6 +2332,7 @@ pub mod essais {
             index_objet: 0,
             id_photo: photo.id.clone(),
             decalage_initial: None,
+            geste: None,
             sol_lu,
         });
     }

@@ -86,6 +86,8 @@ pub enum ActionCarte {
     ReglerLeProfil(Geste),
     /// Clic pour ajouter un point à la couche SIG.
     AjouterObjetSig(LonLat),
+    /// Clic sur un objet de la couche SIG qui n'est pas encore sélectionné.
+    SelectionnerObjetSig(usize),
 }
 
 /// Ce que la carte dessine par-dessus le fond, de bas en haut : la vue du dessus, le profil en travers, le repère de recherche, les dessins de
@@ -331,7 +333,7 @@ fn action_du_clic(
     projector: &Projector,
     zoom: f64,
     mesurage: &Mesurage,
-    ajout_sig: bool,
+    sig: Option<&SessionSig>,
 ) -> Option<ActionCarte> {
     if mesurage.outil.is_some() && reponse.clicked_by(PointerButton::Secondary) {
         return Some(ActionCarte::Abandonner);
@@ -341,10 +343,13 @@ fn action_du_clic(
     }
     let pointeur = reponse.interact_pointer_pos()?;
     let position = terre(projector, pointeur);
-    if ajout_sig {
+    if sig.is_some_and(SessionSig::ajout_sur_carte_actif) {
         return Some(ActionCarte::AjouterObjetSig(position));
     }
     if mesurage.outil.is_none() {
+        if let Some(index) = sig.and_then(|sig| sig.objet_a_selectionner(projector, pointeur)) {
+            return Some(ActionCarte::SelectionnerObjetSig(index));
+        }
         return Some(ActionCarte::Cliquer {
             position,
             rayon_m: rayon_de_clic(position.lat, zoom),
@@ -944,7 +949,7 @@ impl Carte {
                         .zip(reponse.interact_pointer_pos())
                         .is_some_and(|(profil, pointeur)| profil.clic_rate(projector, pointeur));
             if sur_la_carte && !clic_rate {
-                action_du_clic(reponse, projector, zoom, &mesurage, ajout_sig)
+                action_du_clic(reponse, projector, zoom, &mesurage, sig)
             } else {
                 None
             }

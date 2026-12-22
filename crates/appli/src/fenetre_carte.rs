@@ -129,6 +129,7 @@ impl Visura {
                 .show(ui, |ui| self.afficher_la_carte(ui))
                 .inner;
             let interrupteurs = self.interrupteurs();
+            self.supprimer_l_objet_au_clavier(ui.ctx());
             let clavier = self
                 .photo
                 .as_ref()
@@ -136,7 +137,7 @@ impl Visura {
                     visionneuse::clavier_de_la_carte(
                         ui,
                         photo,
-                        &mut self.hauteur,
+                        (&mut self.hauteur, &mut self.sig),
                         &mut self.mouvement,
                         Dosage::default(),
                         interrupteurs,

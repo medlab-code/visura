@@ -15,6 +15,7 @@ use crate::barre_photo::{self, Demande};
 use crate::carte::{ActionCarte, Marqueur, Surimpressions};
 use crate::dessin_mesures_carte::Mesurage;
 use crate::disposition::{self, Disposition};
+use crate::historique;
 use crate::selecteur_fond;
 
 /// Ce que rend l'espace de la carte à chaque image.
@@ -268,16 +269,16 @@ impl Visura {
     /// Annuler, refaire et tout effacer : repris sur la carte en grand (la petite photo n'a pas sa barre) et sur la
     /// carte détachée (la barre de la photo est sur l'autre écran).
     fn outils_repris_de_la_photo(&mut self, ui: &mut Ui) {
-        let mesures = &mut self.hauteur.mesures;
+        let (mesures, sig) = (&mut self.hauteur.mesures, &mut self.sig);
         let etat = barre_photo::Etat {
-            peut_annuler: mesures.peut_annuler(),
-            peut_refaire: mesures.peut_refaire(),
+            peut_annuler: historique::peut_annuler(mesures, sig),
+            peut_refaire: historique::peut_refaire(mesures, sig),
             peut_tout_effacer: mesures.peut_tout_effacer(),
             ..barre_photo::Etat::default()
         };
         match barre_photo::afficher_en_ligne(ui, &etat, &OUTILS_REPRIS) {
-            Some(Demande::Annuler) => mesures.annuler(),
-            Some(Demande::Refaire) => mesures.refaire(),
+            Some(Demande::Annuler) => historique::annuler(mesures, sig),
+            Some(Demande::Refaire) => historique::refaire(mesures, sig),
             Some(Demande::ToutEffacer) => mesures.tout_effacer(),
             _ => {}
         }

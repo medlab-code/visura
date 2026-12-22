@@ -8,8 +8,8 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use coeur::hauteur::Direction;
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{
-    Align2, Area, Button, Color32, CursorIcon, Event, FontId, Frame, Id, Key, Modifiers, Order,
-    Rect, Sense, Ui, vec2,
+    Align2, Area, Button, Color32, CursorIcon, Event, FontId, Frame, Id, Key, Order, Rect, Sense,
+    Ui, vec2,
 };
 use eframe::egui_wgpu::Callback;
 
@@ -21,6 +21,7 @@ use crate::commandes_photo::{self, Ordre};
 use crate::dates;
 use crate::dessin_hauteur::{self, Cadre};
 use crate::dessin_largeur::{self, LoupeLargeur, TraceLargeur};
+use crate::historique;
 use crate::lecteur::{Commande, Lecteur};
 use crate::loupe::{Loupe, LoupeHauteur, Traits, Visee};
 use crate::mesure_hauteur::{SessionHauteur, hauteur_camera};
@@ -31,7 +32,7 @@ use crate::panneau_largeur;
 use crate::photo::PhotoOuverte;
 use crate::reglage_image::{self, ReglageImage};
 use crate::rendu_photo::{Cible, Parametres, RappelPhoto};
-use crate::sig::VueSig;
+use crate::sig::{SessionSig, VueSig};
 use crate::telechargement::Telechargeur;
 use crate::vignettes::Vignettes;
 use crate::voisines::Sens;
@@ -151,7 +152,7 @@ pub struct ClavierDeLaCarte {
 pub fn clavier_de_la_carte(
     ui: &Ui,
     photo: &PhotoOuverte,
-    hauteur: &mut SessionHauteur,
+    (hauteur, sig): (&mut SessionHauteur, &mut SessionSig),
     mouvement: &mut Mouvement,
     dosage: Dosage,
     interrupteurs: Interrupteurs,
@@ -160,7 +161,7 @@ pub fn clavier_de_la_carte(
     let mut navigation = Navigation::nouvelle(mouvement, dosage, interrupteurs, mesure_active);
     ClavierDeLaCarte {
         rotation: rotation_demandee(ui, &navigation),
-        action: touches(ui, photo, hauteur, &mut navigation),
+        action: touches(ui, photo, hauteur, sig, &mut navigation),
     }
 }
 
@@ -361,12 +362,12 @@ pub fn afficher(
             photo,
             zone,
             &barre,
-            hauteur,
+            (hauteur, outils.sig),
             (&mut *outils.reglage, &mut *outils.capture),
         ));
         action = action.or(commandes(ui, photo, zone, &mut navigation));
     }
-    action = action.or(touches(ui, photo, hauteur, &mut navigation));
+    action = action.or(touches(ui, photo, hauteur, outils.sig, &mut navigation));
     // Les envois à la carte graphique se font par étapes : on redessine jusqu'au dernier.
     if navigation.mouvement.en_cours() || (affichable(photo) && photo.envois_en_attente()) {
         ui.ctx().request_repaint();
@@ -596,7 +597,7 @@ fn barre_du_haut(
     photo: &PhotoOuverte,
     zone: Rect,
     barre: &BarreDuHaut,
-    hauteur: &mut SessionHauteur,
+    (hauteur, sig): (&mut SessionHauteur, &mut SessionSig),
     (reglage, capture): (&mut ReglageImage, &mut Capture),
 ) -> Option<ActionVisionneuse> {
     let mesures = &mut hauteur.mesures;
@@ -605,8 +606,8 @@ fn barre_du_haut(
         hauteur_active: mesures.active(),
         largeur_possible: peut_mesurer(photo),
         largeur_active: mesures.largeur_active(),
-        peut_annuler: mesures.peut_annuler(),
-        peut_refaire: mesures.peut_refaire(),
+        peut_annuler: historique::peut_annuler(mesures, sig),
+        peut_refaire: historique::peut_refaire(mesures, sig),
         peut_tout_effacer: mesures.peut_tout_effacer(),
         profil_possible: true,
         profil_ouvert: barre.profil,
@@ -622,8 +623,8 @@ fn barre_du_haut(
     match demande {
         Some(Demande::Hauteur) => mesures.definir_active(!mesures.active()),
         Some(Demande::Largeur) => mesures.definir_largeur_active(!mesures.largeur_active()),
-        Some(Demande::Annuler) => mesures.annuler(),
-        Some(Demande::Refaire) => mesures.refaire(),
+        Some(Demande::Annuler) => historique::annuler(mesures, sig),
+        Some(Demande::Refaire) => historique::refaire(mesures, sig),
         Some(Demande::ToutEffacer) => mesures.tout_effacer(),
         Some(Demande::Profil) => return Some(ActionVisionneuse::Profil),
         Some(Demande::VueDuDessus) => return Some(ActionVisionneuse::VueDuDessus),
@@ -1024,22 +1025,13 @@ fn touches(
     ui: &Ui,
     photo: &PhotoOuverte,
     hauteur: &mut SessionHauteur,
+    sig: &mut SessionSig,
     navigation: &mut Navigation,
 ) -> Option<ActionVisionneuse> {
     if saisie_texte_active(ui, navigation.saisie_texte) {
         return None;
     }
-    if hauteur.mesures.peut_annuler() || hauteur.mesures.peut_refaire() {
-        let refaire = ui.input_mut(|i| {
-            i.consume_key(Modifiers::COMMAND, Key::Y)
-                || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
-        });
-        if refaire {
-            hauteur.mesures.refaire();
-        } else if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
-            hauteur.mesures.annuler();
-        }
-    }
+    historique::raccourcis(ui, &mut hauteur.mesures, sig);
     let mut action = None;
     for ordre in ui.input(|i| ordres_du_clavier(i, navigation.plein_ecran)) {
         action = action.or(executer(ordre, photo, navigation));
@@ -1071,7 +1063,7 @@ fn voisine_au_clavier(ui: &Ui, photo: &PhotoOuverte) -> Option<ActionVisionneuse
 #[cfg(test)]
 mod tests {
     use coeur::au_sol::PointSol;
-    use eframe::egui::{CentralPanel, Context, Id, Key, Pos2, RawInput, pos2};
+    use eframe::egui::{CentralPanel, Context, Id, Key, Modifiers, Pos2, RawInput, pos2};
     use geo::geodesie::LonLat;
     use services::panoramax::Voisine;
 
@@ -1385,9 +1377,12 @@ mod tests {
         let [dl, dt] = crate::sig::essais::decalage(&banc.sig, &id).expect("recalé");
         let pas = 0.1f64.to_radians();
         assert!((dl - pas).abs() < 1e-9 && (dt - pas).abs() < 1e-9);
+        // Les deux pas ne font qu'un geste, qu'Échap retire de l'historique.
+        assert!(banc.sig.dernier_geste().is_some());
         // Échap rend la position de départ ; ↑ change alors de photo comme d'habitude.
         banc.image(touche(Key::Escape).events);
         assert!(crate::sig::essais::decalage(&banc.sig, &id).is_none());
+        assert!(banc.sig.dernier_geste().is_none());
         let haut = banc.image(touche(Key::ArrowUp).events);
         assert_eq!(identifiant(haut).as_deref(), Some("apres"));
     }
@@ -1453,7 +1448,7 @@ mod tests {
                 clavier = clavier_de_la_carte(
                     ui,
                     photo,
-                    &mut SessionHauteur::default(),
+                    (&mut SessionHauteur::default(), &mut SessionSig::default()),
                     &mut Mouvement::default(),
                     Dosage::default(),
                     interrupteurs_depliees(),
@@ -1766,6 +1761,15 @@ mod tests {
         banc.image(pointeur(centre, Some(false)))
     }
 
+    /// Clic sur un bouton de la barre du haut. Le panneau de la mesure change de hauteur et déplace la photo : d'où les
+    /// images d'attente.
+    fn cliquer_barre(banc: &mut Banc, demande: Demande) {
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        let centre = banc.centre_barre(demande);
+        cliquer(banc, centre);
+    }
+
     #[test]
     fn la_barre_du_haut_annule_refait_et_efface_sans_viser() {
         let mut banc = Banc::nouveau();
@@ -1774,13 +1778,6 @@ mod tests {
         banc.hauteur
             .mesures
             .poser_visee(&banc.photo.fiche, viser_au_centre());
-        // Le panneau de la mesure change de hauteur : la zone de la photo se déplace, d'où une image d'attente.
-        let cliquer_barre = |banc: &mut Banc, demande| {
-            banc.image(Vec::new());
-            banc.image(Vec::new());
-            let centre = banc.centre_barre(demande);
-            cliquer(banc, centre);
-        };
         cliquer_barre(&mut banc, Demande::ToutEffacer);
         assert!(banc.hauteur.mesures.liste().is_empty(), "tout effacé");
         cliquer_barre(&mut banc, Demande::Annuler);
@@ -1850,6 +1847,18 @@ mod tests {
         };
         banc.image_avec(vec![evenement], Modifiers::COMMAND);
         assert_eq!(banc.hauteur.mesures.nombre_total(), 0);
+    }
+
+    #[test]
+    fn les_boutons_de_la_photo_annulent_et_refont_une_action_sig() {
+        let mut banc = Banc::nouveau();
+        banc.sig = crate::sig::essais::session(&[(4.8, 47.0)]);
+        banc.sig.supprimer_objet(0);
+        let nombre = |banc: &Banc| banc.sig.couche().unwrap().couche.objets.len();
+        cliquer_barre(&mut banc, Demande::Annuler);
+        assert_eq!(nombre(&banc), 1, "l'objet revient");
+        cliquer_barre(&mut banc, Demande::Refaire);
+        assert_eq!(nombre(&banc), 0);
     }
 
     #[test]
