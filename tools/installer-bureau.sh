@@ -12,8 +12,12 @@ executable="$depot/target/release/visura"
 donnees="${XDG_DATA_HOME:-$HOME/.local/share}"
 
 [ -x "$executable" ] || { echo "Programme absent : $executable (lancer cargo build --release -p appli)" >&2; exit 1; }
-install -Dm644 "$depot/assets/icone.svg" "$donnees/icons/hicolor/scalable/apps/visura.svg"
-install -Dm644 "$depot/assets/icone-256.png" "$donnees/icons/hicolor/256x256/apps/visura.png"
+icones="$donnees/icons/hicolor"
+install -Dm644 "$depot/assets/linux/visura.svg" "$icones/scalable/apps/visura.svg"
+for taille in 16 22 24 32 256; do
+  install -Dm644 "$depot/assets/linux/visura-$taille.png" "$icones/${taille}x$taille/apps/visura.png"
+done
+touch "$icones" # les bureaux relisent les icônes d'un dossier modifié
 mkdir -p "$donnees/applications"
 sed "s|^Exec=EXECUTABLE$|Exec=$executable|" "$depot/assets/visura.desktop" > "$donnees/applications/visura.desktop"
 command -v update-desktop-database >/dev/null && update-desktop-database -q "$donnees/applications" || true

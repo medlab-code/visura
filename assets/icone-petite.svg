@@ -3,12 +3,13 @@
 SPDX-FileCopyrightText: 2026 Cédric COCHART
 SPDX-License-Identifier: GPL-2.0-or-later
 -->
-<!-- Icône simplifiée pour 32 pixels et moins : dix tirets sur la couronne, droite de mesure continue, traits larges de 32 unités
-     (deux pixels entiers à 16 pixels). -->
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<!-- Le dessin d'icone.svg pour 40 pixels et moins : mêmes éléments aux mêmes places, traits renforcés et douze tirets
+     au lieu de vingt. Cadré au plus juste : la couronne occupe 93 % de la largeur. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="16 16 224 224">
 <defs><linearGradient id="vitesse" gradientUnits="userSpaceOnUse" x1="30" y1="0" x2="226" y2="0"><stop offset="0" stop-color="#2a9d8f"/><stop offset="0.5" stop-color="#e9c46a"/><stop offset="1" stop-color="#e63946"/></linearGradient></defs>
 <circle cx="128" cy="128" r="86" fill="none" stroke="url(#vitesse)" stroke-width="36"/>
-<circle cx="128" cy="128" r="86" fill="none" stroke="#ffffff" stroke-width="9" stroke-dasharray="30 24.035" stroke-dashoffset="15.0"/>
-<path d="M 88 128 H 168" fill="none" stroke="#1e2a3a" stroke-width="52" stroke-linecap="round"/><path d="M 88 128 H 168" fill="none" stroke="#ffffff" stroke-width="32" stroke-linecap="round"/>
-<path d="M 128 0 V 96 M 128 160 V 256" fill="none" stroke="#ff2d55" stroke-width="32"/>
+<circle cx="128" cy="128" r="86" fill="none" stroke="#ffffff" stroke-width="7" stroke-dasharray="24.766 20.263" stroke-dashoffset="12.383"/>
+<path d="M 128 16 V 98 M 128 158 V 240" fill="none" stroke="#ff2d55" stroke-width="20"/>
+<g fill="none" stroke-linecap="round"><path d="M 82 128 H 98 M 158 128 H 174" stroke="#1e2a3a" stroke-width="26"/><path d="M 82 128 H 98 M 158 128 H 174" stroke="#ffffff" stroke-width="12"/></g>
+<circle cx="128" cy="128" r="19" fill="#1e2a3a"/><circle cx="128" cy="128" r="11" fill="#ffffff"/>
 </svg>

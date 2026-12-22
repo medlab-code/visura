@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 Cédric COCHART
+SPDX-License-Identifier: GPL-2.0-or-later
+-->
+<!-- « Bord visé » : réticule de la loupe de web-measures (tige rouge du bord, droite de mesure, point de visée) dans une
+     couronne du vert au rouge, tiretée en son milieu comme la route de l'icône de Trajecta (20 tirets, un centré sur
+     chaque axe). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="16 16 224 224">
+<defs><linearGradient id="vitesse" gradientUnits="userSpaceOnUse" x1="30" y1="0" x2="226" y2="0"><stop offset="0" stop-color="#2a9d8f"/><stop offset="0.5" stop-color="#e9c46a"/><stop offset="1" stop-color="#e63946"/></linearGradient><filter id="halo" filterUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><feGaussianBlur stdDeviation="2.5" result="flou"/><feMerge><feMergeNode in="flou"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+<circle cx="128" cy="128" r="86" fill="none" stroke="url(#vitesse)" stroke-width="36"/>
+<circle cx="128" cy="128" r="86" fill="none" stroke="#ffffff" stroke-width="5" stroke-dasharray="15 12.018" stroke-dashoffset="7.5"/>
+<g fill="none" stroke-linecap="round"><path d="M 82 128 H 104 M 152 128 H 174" stroke="#1e2a3a" stroke-width="19"/><path d="M 82 128 H 104 M 152 128 H 174" stroke="#ffffff" stroke-width="10"/></g>
+<path d="M 128 8 V 104 M 128 152 V 248" fill="none" stroke="#ff2d55" stroke-width="13" filter="url(#halo)"/>
+<circle cx="128" cy="128" r="13.5" fill="#1e2a3a"/><circle cx="128" cy="128" r="8" fill="#ffffff"/>
+</svg>

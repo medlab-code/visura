@@ -2243,9 +2243,9 @@ fn afficher_chrono(contexte: &Context, texte: &str) {
         });
 }
 
-/// Icône des fenêtres de Visura.
+/// Icône des fenêtres de Visura, aux traits renforcés : elle s'affiche surtout à 16 et 32 pixels.
 fn icone() -> eframe::egui::IconData {
-    eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icone-256.png"))
+    eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icone-fenetre.png"))
         .expect("l'icône intégrée au programme est un PNG valide")
 }
 
