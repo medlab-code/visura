@@ -57,6 +57,8 @@ const MARGE_CARTOUCHE: Vec2 = Vec2::new(4.0, 1.0);
 const ARRONDI_CARTOUCHE: f32 = 3.0;
 /// Distance minimale entre deux cartouches de numéro.
 const ECART_CARTOUCHES: f32 = 30.0;
+/// Distance minimale entre deux cartouches de la même route : celle du site (`symbol-spacing`, `src/carte-styles.js`).
+const ECART_MEME_ROUTE: f32 = 400.0;
 /// Tirets des limites de communes : trait, puis vide.
 const TIRET: f64 = 4.0;
 const VIDE: f64 = 2.5;
@@ -321,6 +323,7 @@ impl CouchesOrthoPlus {
             peintre,
             vue,
             occupes: Vec::new(),
+            routes_nommees: Vec::new(),
         };
         let pretes_hierarchie = demandes
             .hierarchie
@@ -382,9 +385,15 @@ impl CouchesOrthoPlus {
                 }
             }
         }
-        routes_principales.sort_by_key(|a| std::cmp::Reverse(a.0));
-        routes_secondaires.sort_by_key(|a| std::cmp::Reverse(a.0));
+        routes_principales.sort_by_key(|a| std::cmp::Reverse((a.0, rang_fixe(a.2))));
+        routes_secondaires.sort_by_key(|a| std::cmp::Reverse((a.0, rang_fixe(a.1))));
 
+        // Les points des PR d'abord : posés après, ils cacheraient les numéros de route et les noms.
+        let pretes_reperes = self.chargeur.pretes(&demandes.reperes);
+        let reperes = || pretes_reperes.iter().flat_map(|donnees| &donnees.reperes);
+        for repere in reperes() {
+            place.point_de_repere(repere.position);
+        }
         for (_, centre, texte, police) in grandes_et_chefs {
             place.nom(centre, texte, police);
         }
@@ -410,10 +419,8 @@ impl CouchesOrthoPlus {
                 }
             }
         }
-        for donnees in self.chargeur.pretes(&demandes.reperes) {
-            for repere in &donnees.reperes {
-                place.repere(repere.position, &repere.numero);
-            }
+        for repere in reperes() {
+            place.nom_de_repere(repere.position, &repere.numero);
         }
     }
 }
@@ -531,6 +538,8 @@ struct Place<'a> {
     peintre: &'a Painter,
     vue: &'a VueOrthoPlus<'a>,
     occupes: Vec<Rect>,
+    /// Numéros déjà posés (normalisés) et leur place à l'écran.
+    routes_nommees: Vec<(String, Pos2)>,
 }
 
 impl Place<'_> {
@@ -554,6 +563,14 @@ impl Place<'_> {
         let Some(centre) = self.centre(position) else {
             return;
         };
+        let route = normaliser_route(numero);
+        if self
+            .routes_nommees
+            .iter()
+            .any(|(nommee, place)| *nommee == route && place.distance(centre) < ECART_MEME_ROUTE)
+        {
+            return;
+        }
         let (fond, couleur, listel) = couleurs_cartouche(numero);
         let police = FontId::new(TAILLE_NUMERO, famille_cartouche());
         let texte = self
@@ -565,6 +582,7 @@ impl Place<'_> {
         if !self.reserver(cadre, ECART_CARTOUCHES) {
             return;
         }
+        self.routes_nommees.push((route, centre));
         if active {
             for (ecart, alpha) in [(7.5_f32, 35_u8), (5.5, 80), (3.8, 145), (2.2, 240)] {
                 let halo = Color32::from_rgba_unmultiplied(
@@ -612,19 +630,32 @@ impl Place<'_> {
             .text(centre, Align2::CENTER_CENTER, texte, police, Color32::WHITE);
     }
 
-    fn repere(&mut self, position: LonLat, numero: &str) {
-        let Some(centre) = self
-            .centre(position)
+    /// Place à l'écran d'un point de repère, hors de l'emprise à laisser libre.
+    fn centre_de_repere(&self, position: LonLat) -> Option<Pos2> {
+        self.centre(position)
             .filter(|&p| !self.vue.emprise.recouvre(p))
-        else {
+    }
+
+    fn rayon_de_repere(&self) -> f32 {
+        2.5 + 2.0 * ((self.vue.zoom - ZOOM_REPERES) / 4.0).clamp(0.0, 1.0) as f32
+    }
+
+    fn point_de_repere(&self, position: LonLat) {
+        let Some(centre) = self.centre_de_repere(position) else {
             return;
         };
-        let rayon = 2.5 + 2.0 * ((self.vue.zoom - ZOOM_REPERES) / 4.0).clamp(0.0, 1.0) as f32;
+        let rayon = self.rayon_de_repere();
         let vert = Color32::from_rgb(0x2e, 0x7d, 0x32);
         self.peintre.circle_filled(centre, rayon, vert);
         self.peintre
             .circle_stroke(centre, rayon, Stroke::new(1.0, Color32::WHITE));
-        let au_dessus = centre - Vec2::new(0.0, rayon + 8.0);
+    }
+
+    fn nom_de_repere(&mut self, position: LonLat, numero: &str) {
+        let Some(centre) = self.centre_de_repere(position) else {
+            return;
+        };
+        let au_dessus = centre - Vec2::new(0.0, self.rayon_de_repere() + 8.0);
         self.nom(
             au_dessus,
             &format!("PR {numero}"),
@@ -706,6 +737,15 @@ fn correspond_route(numero_tuile: &str, route_active_norm: &str) -> bool {
         .any(|morceau| normaliser_route(morceau) == route_active_norm)
 }
 
+/// Départage les cartouches de même priorité par un rang propre à leur position : dans l'ordre des tuiles, un cartouche
+/// qui sort de la carte ferait sauter tous les suivants de la même route.
+fn rang_fixe(position: LonLat) -> u64 {
+    let melange = position.lon.to_bits() ^ position.lat.to_bits().rotate_left(32);
+    // Multiplication par le nombre d'or (hachage de Fibonacci), puis bits forts dans les faibles.
+    let hache = melange.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    hache ^ (hache >> 32)
+}
+
 /// Priorité d'une route pour le dessin des traits et le placement des cartouches.
 fn priorite_route(numero: &str, importance: Option<u8>) -> u8 {
     match categorie(numero) {
@@ -772,6 +812,9 @@ pub fn couleurs_cartouche(numero: &str) -> (Color32, Color32, bool) {
 mod tests {
     use super::*;
     use eframe::egui::pos2;
+    use services::admin::PointRepere;
+
+    use super::chargement::{Donnees, NumeroRoute};
 
     const ZONE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0));
 
@@ -939,6 +982,106 @@ mod tests {
         assert_eq!(f_pont.family, FontFamily::Proportional);
         assert_eq!(f_ld.family, famille_italique());
         assert!(f_ld.size < f_pont.size && f_pont.size < f_is.size);
+    }
+
+    /// Appelle `dessin` avec une vue de 1 000 × 1 000 points centrée en (5,5° ; 47,5°), et rend les formes dessinées.
+    fn dans_une_vue(zoom: f64, dessin: impl Fn(&Painter, &VueOrthoPlus)) -> Vec<Shape> {
+        let zone = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0));
+        let contexte = Context::default();
+        crate::theme::appliquer(&contexte);
+        let mut memoire = walkers::MapMemory::default();
+        memoire.set_zoom(zoom).expect("zoom valide");
+        let image = |dessine: bool| {
+            let entree = eframe::egui::RawInput {
+                screen_rect: Some(zone),
+                ..Default::default()
+            };
+            let mut sortie = contexte.run_ui(entree, |ui| {
+                let centre = lon_lat(5.5, 47.5);
+                let projector =
+                    Projector::new(zone, &walkers::MercatorProjection, &memoire, centre);
+                let vue = VueOrthoPlus {
+                    projector: &projector,
+                    zone,
+                    zoom,
+                    emprise: &EmpriseLibre::pour_zone(zone),
+                };
+                if dessine {
+                    dessin(ui.painter(), &vue);
+                }
+            });
+            sortie.textures_delta.clear();
+            sortie.shapes
+        };
+        // Les polices demandées à la première image servent à la suivante.
+        image(false);
+        image(true).into_iter().map(|forme| forme.shape).collect()
+    }
+
+    #[test]
+    fn une_meme_route_n_a_pas_deux_cartouches_proches() {
+        dans_une_vue(12.0, |peintre, vue| {
+            let mut place = Place {
+                peintre,
+                vue,
+                occupes: Vec::new(),
+                routes_nommees: Vec::new(),
+            };
+            let a_l_ecran = |x: f32| {
+                let p = vue.projector.unproject(Vec2::new(x, 500.0));
+                LonLat {
+                    lon: p.x(),
+                    lat: p.y(),
+                }
+            };
+            place.cartouche(a_l_ecran(100.0), "D954", false);
+            place.cartouche(a_l_ecran(200.0), "D 954", false);
+            assert_eq!(place.occupes.len(), 1, "même route, trop près");
+            place.cartouche(a_l_ecran(300.0), "D11", false);
+            assert_eq!(place.occupes.len(), 2, "autre route");
+            place.cartouche(a_l_ecran(600.0), "D954", false);
+            assert_eq!(place.occupes.len(), 3, "même route, assez loin");
+        });
+    }
+
+    #[test]
+    fn un_point_de_repere_ne_cache_pas_un_numero_de_route() {
+        let position = LonLat {
+            lon: 5.5,
+            lat: 47.5,
+        };
+        let application = services::Application {
+            dossier_cache: "essai",
+            agent: "essai",
+        };
+        let client = Arc::new(ClientWeb::new(application, None));
+        let couches = CouchesOrthoPlus::new(client, Context::default(), Arc::new(filtre()));
+        let formes = dans_une_vue(13.5, |peintre, vue| {
+            let demandes = couches.demandes(vue);
+            let numeros = Donnees {
+                numeros: vec![NumeroRoute {
+                    position,
+                    texte: "D9".to_owned(),
+                    importance: None,
+                }],
+                ..Donnees::default()
+            };
+            let reperes = Donnees {
+                reperes: vec![PointRepere {
+                    position,
+                    numero: "8".to_owned(),
+                    route: "D9".to_owned(),
+                }],
+                ..Donnees::default()
+            };
+            couches.chargeur.poser(demandes.routes[0], numeros);
+            couches.chargeur.poser(demandes.reperes[0], reperes);
+            couches.dessiner_textes(peintre, vue);
+        });
+        let point = formes.iter().rposition(|f| matches!(f, Shape::Circle(_)));
+        let cartouche = formes.iter().position(|f| matches!(f, Shape::Rect(_)));
+        assert!(point.is_some() && cartouche.is_some());
+        assert!(point < cartouche, "le point est dessous");
     }
 
     #[test]

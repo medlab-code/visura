@@ -492,6 +492,14 @@ impl Chargeur {
             .collect()
     }
 
+    /// Donne la réponse à une demande, sans réseau.
+    #[cfg(test)]
+    pub fn poser(&self, demande: Demande, donnees: Donnees) {
+        verrouiller(&self.partage.etat)
+            .pretes
+            .insert(demande, Arc::new(donnees));
+    }
+
     pub fn en_cours(&self) -> bool {
         let etat = verrouiller(&self.partage.etat);
         !etat.attente.is_empty() || !etat.en_charge.is_empty()
