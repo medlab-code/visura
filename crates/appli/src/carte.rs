@@ -7,7 +7,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use coeur::repere::decaler;
 use eframe::egui::epaint::{Mesh, Vertex};
 use eframe::egui::{
     Align2, Color32, Context, CursorIcon, DragPanButtons, FontId, Order, Painter, PointerButton,
@@ -57,10 +56,8 @@ const RAYON_CLIC_MAX_M: f64 = 150.0;
 /// Rayon du cône de vue sur la carte, en points d'écran.
 const RAYON_CONE: f32 = 46.0;
 const SEGMENTS_CONE: usize = 16;
-/// Bleu du cône, du véhicule et de sa ligne de cap : plus foncé que la route sélectionnée, qu'ils recouvrent.
+/// Bleu du cône, du véhicule et de la ligne de cap : plus foncé que la route sélectionnée, qu'ils recouvrent.
 const BLEU_VEHICULE: Color32 = Color32::from_rgb(0x0d, 0x47, 0xa1);
-/// Longueur de la ligne de cap du véhicule, en mètres.
-const LONGUEUR_CAP_M: f64 = 50.0;
 /// Constante de temps du glissement doux de la carte au zoom courant (<= 17), en secondes.
 const CONSTANTE_SUIVI_BASE_S: f64 = 0.18;
 /// Constante de temps aux zooms très avancés (>= 21), en secondes, pour adoucir les grands déplacements en points.
@@ -159,8 +156,6 @@ pub struct Marqueur {
     pub cap: f64,
     /// Champ horizontal de la vue, en radians.
     pub champ_horizontal: f64,
-    /// Cap du véhicule, en degrés depuis le nord vers l'est, si la fiche de la photo le donne.
-    pub cap_du_vehicule: Option<f64>,
 }
 
 /// Dessin supplémentaire de la carte, fourni par l'appelant (la carte ne connaît rien des mesures).
@@ -435,6 +430,11 @@ fn contour_du_cone(centre: Pos2, cap: f64, champ_horizontal: f64) -> Vec<Pos2> {
     points
 }
 
+/// Bout de la ligne de cap, qui suit le centre de la vue jusqu'au-delà du bord de la carte, comme dans `web-measures`.
+fn bout_de_la_ligne_de_cap(centre: Pos2, cap: f64, zone: Rect) -> Pos2 {
+    centre + zone.size().length() * Vec2::new(cap.sin() as f32, -cap.cos() as f32)
+}
+
 fn dessiner_marqueur(peintre: &Painter, projector: &Projector, marqueur: Marqueur) {
     let centre = projeter(projector, marqueur.position);
     let contour = contour_du_cone(centre, marqueur.cap, marqueur.champ_horizontal);
@@ -444,13 +444,8 @@ fn dessiner_marqueur(peintre: &Painter, projector: &Projector, marqueur: Marqueu
         Color32::from_rgba_unmultiplied(r, g, b, 90),
         Stroke::new(1.5, BLEU_VEHICULE),
     ));
-    if let Some(cap) = marqueur.cap_du_vehicule {
-        let bout = projeter(projector, decaler(marqueur.position, cap, LONGUEUR_CAP_M));
-        // Liseré blanc : le trait se lit aussi sur une orthophoto sombre
-        let lisere = Color32::from_white_alpha(180);
-        peintre.line_segment([centre, bout], Stroke::new(4.0, lisere));
-        peintre.line_segment([centre, bout], Stroke::new(2.0, BLEU_VEHICULE));
-    }
+    let bout = bout_de_la_ligne_de_cap(centre, marqueur.cap, peintre.clip_rect());
+    peintre.line_segment([centre, bout], Stroke::new(2.0, BLEU_VEHICULE));
     peintre.circle_filled(centre, 6.0, BLEU_VEHICULE);
     peintre.circle_stroke(centre, 6.0, Stroke::new(2.0, Color32::WHITE));
 }
@@ -1332,38 +1327,19 @@ mod tests {
     }
 
     #[test]
-    fn la_ligne_de_cap_mesure_cinquante_metres_dans_le_sens_du_vehicule() {
-        let zone = Rect::from_min_size(Pos2::ZERO, Vec2::splat(800.0));
-        let mut memoire = MapMemory::default();
-        memoire.set_zoom(18.0).expect("zoom valide");
-        let depart = lon_lat(DIJON.lon, DIJON.lat);
-        let projector = Projector::new(zone, &MercatorProjection, &memoire, depart);
-        let traits = |cap_du_vehicule| {
-            let contexte = Context::default();
-            let mut sortie = contexte.run_ui(RawInput::default(), |ui| {
-                let marqueur = Marqueur {
-                    position: DIJON,
-                    cap: 0.0,
-                    champ_horizontal: 1.0,
-                    cap_du_vehicule,
-                };
-                dessiner_marqueur(&ui.ctx().debug_painter(), &projector, marqueur);
-            });
-            sortie.textures_delta.clear();
-            let formes = sortie.shapes.into_iter().map(|forme| forme.shape);
-            formes
-                .filter_map(|forme| match forme {
-                    Shape::LineSegment { points, .. } => Some(points),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        // Vers l'est, alors que la vue regarde le nord
-        let [de, vers] = *traits(Some(90.0)).last().expect("ligne de cap");
-        let metres = f64::from(vers.x - de.x) * metres_par_point(DIJON.lat, 18.0);
-        assert!(proches(metres, 50.0, 0.3), "{metres} m");
-        assert!(proches(f64::from(vers.y - de.y), 0.0, 0.01));
-        assert!(traits(None).is_empty(), "cap inconnu : pas de ligne");
+    fn la_ligne_de_cap_suit_l_axe_de_la_vue_jusqu_au_bord_de_la_carte() {
+        let zone = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let centre = Pos2::new(10.0, 590.0);
+        for (cap, sens) in [
+            (0.0, Vec2::new(0.0, -1.0)),
+            (std::f64::consts::FRAC_PI_2, Vec2::new(1.0, 0.0)),
+            (std::f64::consts::FRAC_PI_4, Vec2::new(1.0, -1.0)),
+        ] {
+            let bout = bout_de_la_ligne_de_cap(centre, cap, zone);
+            assert!(!zone.contains(bout), "cap {cap} : {bout:?}");
+            let ecart = (bout - centre).normalized() - sens.normalized();
+            assert!(ecart.length() < 1e-5, "cap {cap}");
+        }
     }
 
     const DIJON: LonLat = LonLat {
