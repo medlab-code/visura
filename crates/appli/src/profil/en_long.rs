@@ -7,7 +7,7 @@
 //! Porté de `web-measures` (`src/profil-long.js::drawLong`). Exagération verticale fixe (hauteurs ×2) : c'est la
 //! hauteur du graphique qui s'adapte, jamais l'échelle.
 
-use coeur::profil::{EnLong, Fond, GenreOuvrage, GenreRepere, Origine};
+use coeur::profil::{EnLong, Fond, GenreOuvrage, GenreRepere, Origine, Ouvrage};
 use interface::theme::nombre;
 
 use super::preferences::Element;
@@ -79,9 +79,7 @@ fn preparer<'a>(sujet: &'a Sujet, largeur: f32, mesurer: Mesure<'_>) -> Option<P
     if pw < 100.0 {
         return None;
     }
-    let x = |d: f64| {
-        MARGE_GAUCHE + ((d + PORTEE_DESSIN) / (2.0 * PORTEE_DESSIN) * f64::from(pw)) as f32
-    };
+    let x = |d: f64| abscisse(d, pw);
     // Bande des travers : celles du graphique du dessus, à leur distance devant la photo
     let mut coupes: Vec<f64> = sujet.coupes.iter().map(|c| c.le_long).collect();
     coupes.sort_by(f64::total_cmp);
@@ -144,216 +142,281 @@ pub(super) fn hauteur_souhaitee(sujet: &Sujet, largeur: f32, mesurer: Mesure<'_>
 /// ou sans profil en long. Les points ont pour origine le coin haut gauche du graphique.
 pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) -> Option<Graphique> {
     let p = preparer(sujet, largeur, mesurer)?;
-    let (
-        long,
-        pw,
-        coupes,
-        bande,
-        sol,
-        haut_camera,
-        plus_bas,
-        plus_haut,
-        noms,
-        haut,
-        pxm_ref,
-        relief_m,
-    ) = (
-        p.long,
-        p.pw,
-        p.coupes,
-        p.bande,
-        p.sol,
-        p.haut_camera,
-        p.plus_bas,
-        p.plus_haut,
-        p.noms,
-        p.haut,
-        p.pxm_ref,
-        p.relief_m,
-    );
-    let x = |d: f64| {
-        MARGE_GAUCHE + ((d + PORTEE_DESSIN) / (2.0 * PORTEE_DESSIN) * f64::from(pw)) as f32
-    };
     // Hauteur fixe dans `place` : on garde l'exagération ×2 tant que le relief tient, sinon l'échelle se comprime.
-    let ph = (place - haut - MARGE_BAS).min(HAUTEUR_MAX).round();
+    let ph = (place - p.haut - MARGE_BAS).min(HAUTEUR_MAX).round();
     if ph < HAUTEUR_MIN {
         return None;
     }
-    let span = (f64::from(ph) / pxm_ref).max(relief_m);
-    let pxm = f64::from(ph) / span;
-    let exag = pxm * 100.0 / f64::from(pw);
-    let milieu = (plus_bas + plus_haut) / 2.0;
-    let ey = |z: f64| haut + ((milieu + span / 2.0 - z) * pxm) as f32;
-    let altitude_a = |d: f64| altitude_a(&long.points, d);
+    let span = (f64::from(ph) / p.pxm_ref).max(p.relief_m);
+    let mut trace = Trace {
+        sujet,
+        long: p.long,
+        mesurer,
+        ph,
+        span,
+        pxm: f64::from(ph) / span,
+        milieu: (p.plus_bas + p.plus_haut) / 2.0,
+        p,
+        formes: Vec::new(),
+        textes: Vec::new(),
+    };
+    // Du fond vers le dessus
+    trace.bande_des_travers();
+    trace.grille_des_distances();
+    trace.grille_des_hauteurs();
+    trace.graduations_des_travers();
+    trace.terrain();
+    trace.plateformes();
+    trace.fonds_sous_les_tabliers();
+    trace.ouvrages_sans_tablier();
+    trace.pentes();
+    trace.limite_de_cassure();
+    trace.pointille_de_la_camera();
+    trace.reperes();
+    trace.titre();
+    trace.legende();
+    Some(Graphique {
+        hauteur: trace.bas() + MARGE_BAS,
+        formes: trace.formes,
+        textes: trace.textes,
+    })
+}
 
-    let mut formes: Vec<Forme> = Vec::new();
-    let mut textes: Vec<Texte> = Vec::new();
-    // Bande des travers, sous tout le reste
-    if bande > 0.0 {
-        formes.push(Forme::Surface {
-            ligne: vec![(x(coupes[0]), haut), (x(coupes[coupes.len() - 1]), haut)],
-            bas: haut + ph,
-            encre: Encre::Bande,
-        });
+/// Abscisse à l'écran de la distance `d`, le tracé ayant `pw` points de large.
+fn abscisse(d: f64, pw: f32) -> f32 {
+    MARGE_GAUCHE + ((d + PORTEE_DESSIN) / (2.0 * PORTEE_DESSIN) * f64::from(pw)) as f32
+}
+
+/// Graphique en cours de dessin, avec son échelle.
+struct Trace<'a> {
+    sujet: &'a Sujet<'a>,
+    long: &'a EnLong,
+    mesurer: Mesure<'a>,
+    p: Preparation<'a>,
+    /// Hauteur du tracé (points d'écran), mètres qu'elle couvre et altitude de son milieu.
+    ph: f32,
+    span: f64,
+    milieu: f64,
+    /// Points d'écran par mètre de hauteur.
+    pxm: f64,
+    formes: Vec<Forme>,
+    textes: Vec<Texte>,
+}
+
+impl<'a> Trace<'a> {
+    fn x(&self, d: f64) -> f32 {
+        abscisse(d, self.p.pw)
     }
-    // Grille : tous les 10 m en distance, et en hauteur autour du sol au droit de la photo
-    for k in -5..=5 {
-        let d = f64::from(k) * 10.0;
-        let points = vec![(x(d), haut), (x(d), haut + ph)];
-        formes.push(trait_forme(
-            points,
-            1.0,
-            if k == 0 {
-                Encre::Discret
-            } else {
-                Encre::Grille
-            },
-            (k == 0).then_some((4.0, 3.0)),
+
+    /// Ordonnée à l'écran de l'altitude `z`.
+    fn ey(&self, z: f64) -> f32 {
+        self.p.haut + ((self.milieu + self.span / 2.0 - z) * self.pxm) as f32
+    }
+
+    /// Ordonnée du bas du tracé.
+    fn bas(&self) -> f32 {
+        self.p.haut + self.ph
+    }
+
+    fn altitude_a(&self, d: f64) -> f64 {
+        altitude_a(&self.long.points, d)
+    }
+
+    /// Distances du premier et du dernier point du terrain.
+    fn bouts(&self) -> (f64, f64) {
+        let distance = |point: Option<&(f64, f64)>| point.map_or(0.0, |&(d, _)| d);
+        let points = &self.long.points;
+        (distance(points.first()), distance(points.last()))
+    }
+
+    /// Ponts dont le fond franchi est connu.
+    fn tabliers(&self) -> impl Iterator<Item = &'a Ouvrage> + use<'a> {
+        let ouvrages = self.long.ouvrages.iter();
+        ouvrages.filter(|o| o.genre == GenreOuvrage::Pont && !o.relief.is_empty())
+    }
+
+    /// Bande des travers, sous tout le reste.
+    fn bande_des_travers(&mut self) {
+        if self.p.bande > 0.0 {
+            self.formes.push(Forme::Surface {
+                ligne: vec![
+                    (self.x(self.p.coupes[0]), self.p.haut),
+                    (self.x(self.p.coupes[self.p.coupes.len() - 1]), self.p.haut),
+                ],
+                bas: self.bas(),
+                encre: Encre::Bande,
+            });
+        }
+    }
+
+    /// Grille tous les 10 m en distance.
+    fn grille_des_distances(&mut self) {
+        for k in -5..=5 {
+            let d = f64::from(k) * 10.0;
+            let points = vec![(self.x(d), self.p.haut), (self.x(d), self.bas())];
+            self.formes.push(trait_forme(
+                points,
+                1.0,
+                if k == 0 {
+                    Encre::Discret
+                } else {
+                    Encre::Grille
+                },
+                (k == 0).then_some((4.0, 3.0)),
+            ));
+            self.textes.push(Texte {
+                ligne: legere(format!("{}{} m", signe(d), nombre(d.abs(), 0))),
+                place: (self.x(d), self.bas() + 10.0),
+                align: Align::Milieu,
+                sur_fond: false,
+            });
+        }
+    }
+
+    /// Grille en hauteur, autour du sol au droit de la photo.
+    fn grille_des_hauteurs(&mut self) {
+        let pas = [0.25, 0.5, 1.0, 2.0, 5.0, 10.0]
+            .into_iter()
+            .find(|&pas| self.span / pas <= 5.0)
+            .unwrap_or(20.0);
+        let base = self.p.sol.unwrap_or(self.milieu);
+        let k_min = ((self.milieu - self.span / 2.0 - base) / pas).ceil() as i32;
+        let k_max = ((self.milieu + self.span / 2.0 - base) / pas).floor() as i32;
+        for k in k_min..=k_max {
+            let r = f64::from(k) * pas;
+            let y = self.ey(base + r);
+            let points = vec![(MARGE_GAUCHE, y), (MARGE_GAUCHE + self.p.pw, y)];
+            self.formes.push(trait_forme(
+                points,
+                1.0,
+                if k == 0 {
+                    Encre::Discret
+                } else {
+                    Encre::Grille
+                },
+                (k == 0).then_some((4.0, 3.0)),
+            ));
+            self.textes.push(Texte {
+                ligne: legere(format!(
+                    "{}{}",
+                    signe(r),
+                    nombre(r.abs(), u32::from(pas < 1.0) as usize)
+                )),
+                place: (MARGE_GAUCHE - 6.0, y - 2.0),
+                align: Align::Fin,
+                sur_fond: false,
+            });
+        }
+    }
+
+    /// Travers du graphique du dessus : graduations sur l'axe (la photo plus marquée), mot dessous.
+    fn graduations_des_travers(&mut self) {
+        for d in self.p.coupes.clone() {
+            self.formes.push(trait_forme(
+                vec![
+                    (self.x(d), self.bas()),
+                    (self.x(d), self.bas() + if d == 0.0 { 8.0 } else { 5.0 }),
+                ],
+                if d == 0.0 { 2.2 } else { 1.2 },
+                if d == 0.0 {
+                    Encre::Texte
+                } else {
+                    Encre::Discret
+                },
+                None,
+            ));
+        }
+        self.formes.push(trait_forme(
+            vec![
+                (self.x(self.p.coupes[0]), self.bas()),
+                (self.x(self.p.coupes[self.p.coupes.len() - 1]), self.bas()),
+            ],
+            2.0,
+            Encre::Discret,
+            None,
         ));
-        let signe = if d > 0.0 {
-            "+"
-        } else if d < 0.0 {
-            "−"
-        } else {
-            ""
-        };
-        textes.push(Texte {
-            ligne: legere(format!("{signe}{} m", nombre(d.abs(), 0))),
-            place: (x(d), haut + ph + 10.0),
+        self.textes.push(Texte {
+            ligne: legere("travers"),
+            place: (self.x(0.0), self.bas() + 21.0),
             align: Align::Milieu,
             sur_fond: false,
         });
     }
-    let pas = [0.25, 0.5, 1.0, 2.0, 5.0, 10.0]
-        .into_iter()
-        .find(|&pas| span / pas <= 5.0)
-        .unwrap_or(20.0);
-    let base = sol.unwrap_or(milieu);
-    let k_min = ((milieu - span / 2.0 - base) / pas).ceil() as i32;
-    let k_max = ((milieu + span / 2.0 - base) / pas).floor() as i32;
-    for k in k_min..=k_max {
-        let r = f64::from(k) * pas;
-        let y = ey(base + r);
-        let points = vec![(MARGE_GAUCHE, y), (MARGE_GAUCHE + pw, y)];
-        formes.push(trait_forme(
-            points,
-            1.0,
-            if k == 0 {
-                Encre::Discret
-            } else {
-                Encre::Grille
-            },
-            (k == 0).then_some((4.0, 3.0)),
-        ));
-        let signe = if k > 0 {
-            "+"
-        } else if k < 0 {
-            "−"
+
+    /// Terre remplie, puis trait du sol. Sous le tablier d'un pont dont le fond est affiché, pas de terre (de l'air entre
+    /// le tablier et le fond brut), comme le site.
+    fn terrain(&mut self) {
+        let (premier, dernier) = self.bouts();
+        let mut trous: Vec<(f64, f64)> = if self.sujet.montre(Element::Fond) {
+            self.tabliers()
+                .map(|o| (o.de.max(premier), o.a.min(dernier)))
+                .filter(|&(de, a)| a > de)
+                .collect()
         } else {
-            ""
+            Vec::new()
         };
-        textes.push(Texte {
-            ligne: legere(format!(
-                "{signe}{}",
-                nombre(r.abs(), u32::from(pas < 1.0) as usize)
-            )),
-            place: (MARGE_GAUCHE - 6.0, y - 2.0),
-            align: Align::Fin,
-            sur_fond: false,
-        });
-    }
-    // Les travers du graphique du dessus : graduations sur l'axe (la photo plus marquée), mot dessous
-    for &d in &coupes {
-        formes.push(trait_forme(
-            vec![
-                (x(d), haut + ph),
-                (x(d), haut + ph + if d == 0.0 { 8.0 } else { 5.0 }),
-            ],
-            if d == 0.0 { 2.2 } else { 1.2 },
-            if d == 0.0 {
-                Encre::Texte
-            } else {
-                Encre::Discret
-            },
-            None,
-        ));
-    }
-    formes.push(trait_forme(
-        vec![
-            (x(coupes[0]), haut + ph),
-            (x(coupes[coupes.len() - 1]), haut + ph),
-        ],
-        2.0,
-        Encre::Discret,
-        None,
-    ));
-    textes.push(Texte {
-        ligne: legere("travers"),
-        place: (x(0.0), haut + ph + 21.0),
-        align: Align::Milieu,
-        sur_fond: false,
-    });
-    // Terrain : terre remplie, puis trait du sol. Sous le tablier d'un pont dont le fond est affiché, pas de terre
-    // (de l'air entre le tablier et le fond brut), comme le site
-    let tabliers: Vec<&coeur::profil::Ouvrage> = long
-        .ouvrages
-        .iter()
-        .filter(|o| o.genre == GenreOuvrage::Pont && !o.relief.is_empty())
-        .collect();
-    let premier = long.points.first().map_or(0.0, |&(d, _)| d);
-    let dernier = long.points.last().map_or(0.0, |&(d, _)| d);
-    let mut trous: Vec<(f64, f64)> = if sujet.montre(Element::Fond) {
-        tabliers
-            .iter()
-            .map(|o| (o.de.max(premier), o.a.min(dernier)))
-            .filter(|&(de, a)| a > de)
-            .collect()
-    } else {
-        Vec::new()
-    };
-    trous.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut de = premier;
-    for &(a_trou, b_trou) in trous.iter().chain(std::iter::once(&(dernier, dernier))) {
-        let part: Vec<Point> = long
+        trous.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut de = premier;
+        for &(a_trou, b_trou) in trous.iter().chain(std::iter::once(&(dernier, dernier))) {
+            let part: Vec<Point> = self
+                .long
+                .points
+                .iter()
+                .filter(|&&(d, _)| d >= de && d <= a_trou)
+                .map(|&(d, z)| (self.x(d), self.ey(z)))
+                .collect();
+            if part.len() > 1 {
+                self.formes.push(Forme::Surface {
+                    ligne: part,
+                    bas: self.bas(),
+                    encre: Encre::Terre,
+                });
+            }
+            de = de.max(b_trou);
+        }
+        let ligne: Vec<Point> = self
+            .long
             .points
             .iter()
-            .filter(|&&(d, _)| d >= de && d <= a_trou)
-            .map(|&(d, z)| (x(d), ey(z)))
+            .map(|&(d, z)| (self.x(d), self.ey(z)))
             .collect();
-        if part.len() > 1 {
-            formes.push(Forme::Surface {
-                ligne: part,
-                bas: haut + ph,
-                encre: Encre::Terre,
-            });
-        }
-        de = de.max(b_trou);
+        self.formes.push(trait_forme(ligne, 2.5, Encre::Sol, None));
     }
-    let ligne: Vec<Point> = long.points.iter().map(|&(d, z)| (x(d), ey(z))).collect();
-    formes.push(trait_forme(ligne, 2.5, Encre::Sol, None));
-    // Plateforme posée sur le tablier, au-dessus du fond franchi : échantillonnée pour suivre son inclinaison,
-    // coupée aux bords du graphique (le tablier d'un grand pont dépasse la grille).
-    for o in &tabliers {
-        let Some(t) = &o.tablier else {
-            continue;
-        };
-        let (de, a) = (t.de.max(-PORTEE_DESSIN), t.a.min(PORTEE_DESSIN));
-        if a <= de {
-            continue;
+
+    /// Plateforme posée sur le tablier, au-dessus du fond franchi : échantillonnée pour suivre son inclinaison, coupée aux
+    /// bords du graphique (le tablier d'un grand pont dépasse la grille).
+    fn plateformes(&mut self) {
+        for o in self.tabliers() {
+            let Some(t) = &o.tablier else {
+                continue;
+            };
+            let (de, a) = (t.de.max(-PORTEE_DESSIN), t.a.min(PORTEE_DESSIN));
+            if a <= de {
+                continue;
+            }
+            let n = ((a - de) / PAS_PLATEFORME).ceil().max(1.0) as usize;
+            let points: Vec<Point> = (0..=n)
+                .map(|k| {
+                    let d = de + (a - de) * k as f64 / n as f64;
+                    (self.x(d), self.ey(t.niveau(d)) - 3.0)
+                })
+                .collect();
+            self.formes
+                .push(trait_forme(points, 6.0, Encre::Plateforme, None));
         }
-        let n = ((a - de) / PAS_PLATEFORME).ceil().max(1.0) as usize;
-        let points: Vec<Point> = (0..=n)
-            .map(|k| {
-                let d = de + (a - de) * k as f64 / n as f64;
-                (x(d), ey(t.niveau(d)) - 3.0)
-            })
-            .collect();
-        formes.push(trait_forme(points, 6.0, Encre::Plateforme, None));
     }
-    // Fond brut sous un tablier, en remplissage plus clair (bleu si une eau passe dessous), nommé au milieu
-    if sujet.montre(Element::Fond) {
-        for o in &tabliers {
-            let rel: Vec<Point> = o.relief.iter().map(|&(d, z)| (x(d), ey(z))).collect();
+
+    /// Fond brut sous un tablier, en remplissage plus clair (bleu si une eau passe dessous).
+    fn fonds_sous_les_tabliers(&mut self) {
+        if !self.sujet.montre(Element::Fond) {
+            return;
+        }
+        for o in self.tabliers() {
+            let rel: Vec<Point> = o
+                .relief
+                .iter()
+                .map(|&(d, z)| (self.x(d), self.ey(z)))
+                .collect();
             if rel.len() < 2 {
                 continue;
             }
@@ -362,44 +425,59 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
             } else {
                 Encre::FondPont
             };
-            formes.push(Forme::Surface {
+            self.formes.push(Forme::Surface {
                 ligne: rel.clone(),
-                bas: haut + ph,
+                bas: self.bas(),
                 encre,
             });
-            formes.push(trait_forme(rel, 1.0, Encre::Discret, None));
-            let mot = match o.fond {
-                Some(Fond::Eau) => "surface de l'eau (LiDAR)",
-                _ => "terrain naturel (LiDAR)",
-            };
-            let ligne_mot = Ligne {
-                texte: mot.to_owned(),
-                police: Police::LEGERE,
-                encre: Encre::Discret,
-            };
-            let (a_vue, b_vue) = (x(o.de.max(premier)), x(o.a.min(dernier)));
-            if b_vue - a_vue > mesurer(mot, Police::LEGERE) + 12.0 {
-                let (bas_d, bas_z) = o
-                    .relief
-                    .iter()
-                    .copied()
-                    .reduce(|p, q| if q.1 < p.1 { q } else { p })
-                    .unwrap();
-                let demi_larg = mesurer(mot, Police::LEGERE) / 2.0 + 2.0;
-                let px = x(bas_d).clamp(MARGE_GAUCHE + demi_larg, MARGE_GAUCHE + pw - demi_larg);
-                let py = (ey(bas_z) + 14.0).clamp(haut + 9.0, haut + ph - 9.0);
-                textes.push(Texte {
-                    ligne: ligne_mot,
-                    place: (px, py),
-                    align: Align::Milieu,
-                    sur_fond: true,
-                });
-            }
+            self.formes
+                .push(trait_forme(rel, 1.0, Encre::Discret, None));
+            self.nommer_le_fond(o);
         }
     }
-    // Creux comblés, tunnels et ponts sans tablier : la droite posée, en tirets au-dessus du profil
-    if sujet.montre(Element::Ouvrages) {
-        for o in &long.ouvrages {
+
+    /// Nomme le fond franchi par `o` en son milieu, si le nom y tient.
+    fn nommer_le_fond(&mut self, o: &Ouvrage) {
+        let (premier, dernier) = self.bouts();
+        let mot = match o.fond {
+            Some(Fond::Eau) => "surface de l'eau (LiDAR)",
+            _ => "terrain naturel (LiDAR)",
+        };
+        let ligne_mot = Ligne {
+            texte: mot.to_owned(),
+            police: Police::LEGERE,
+            encre: Encre::Discret,
+        };
+        let (a_vue, b_vue) = (self.x(o.de.max(premier)), self.x(o.a.min(dernier)));
+        if b_vue - a_vue > (self.mesurer)(mot, Police::LEGERE) + 12.0 {
+            let (bas_d, bas_z) = o
+                .relief
+                .iter()
+                .copied()
+                .reduce(|p, q| if q.1 < p.1 { q } else { p })
+                .unwrap();
+            let demi_larg = (self.mesurer)(mot, Police::LEGERE) / 2.0 + 2.0;
+            let px = self.x(bas_d).clamp(
+                MARGE_GAUCHE + demi_larg,
+                MARGE_GAUCHE + self.p.pw - demi_larg,
+            );
+            let py = (self.ey(bas_z) + 14.0).clamp(self.p.haut + 9.0, self.bas() - 9.0);
+            self.textes.push(Texte {
+                ligne: ligne_mot,
+                place: (px, py),
+                align: Align::Milieu,
+                sur_fond: true,
+            });
+        }
+    }
+
+    /// Creux comblés, tunnels et ponts sans tablier : la droite posée, en tirets au-dessus du profil.
+    fn ouvrages_sans_tablier(&mut self) {
+        if !self.sujet.montre(Element::Ouvrages) {
+            return;
+        }
+        let (premier, dernier) = self.bouts();
+        for o in &self.long.ouvrages {
             if o.genre == GenreOuvrage::Pont && !o.relief.is_empty() {
                 continue;
             }
@@ -407,10 +485,10 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
             if b_vue <= a_vue {
                 continue;
             }
-            formes.push(trait_forme(
+            self.formes.push(trait_forme(
                 vec![
-                    (x(a_vue), ey(altitude_a(a_vue)) - 4.0),
-                    (x(b_vue), ey(altitude_a(b_vue)) - 4.0),
+                    (self.x(a_vue), self.ey(self.altitude_a(a_vue)) - 4.0),
+                    (self.x(b_vue), self.ey(self.altitude_a(b_vue)) - 4.0),
                 ],
                 2.0,
                 Encre::Texte,
@@ -418,9 +496,13 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
             ));
         }
     }
-    // Pentes : une étiquette violette par partie, au-dessus d'elle ; rien sans cassure sous 0,5 %
-    let cassure = long.cassure.as_ref();
-    if sujet.montre(Element::Pentes) {
+
+    /// Une étiquette violette par partie, au-dessus d'elle ; rien sans cassure sous 0,5 %.
+    fn pentes(&mut self) {
+        if !self.sujet.montre(Element::Pentes) {
+            return;
+        }
+        let cassure = self.long.cassure.as_ref();
         for partie in cassure.iter().flat_map(|c| &c.parties) {
             let (de, a) = (partie.de.max(-50.0), partie.a.min(50.0));
             if a <= de || (!cassure.is_some_and(|c| c.nette) && partie.pente.abs() < 0.5) {
@@ -429,10 +511,14 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
             let milieu_d = (de + a) / 2.0;
             let signe = if partie.pente < 0.0 { "−" } else { "" };
             let texte_pente = format!("{signe}{} %", nombre(partie.pente.abs(), 1));
-            let demi_larg = mesurer(&texte_pente, MOYENNE) / 2.0 + 2.0;
-            let px = x(milieu_d).clamp(MARGE_GAUCHE + demi_larg, MARGE_GAUCHE + pw - demi_larg);
-            let py = (ey(altitude_a(milieu_d)) - 14.0).clamp(haut + 9.0, haut + ph - 9.0);
-            textes.push(Texte {
+            let demi_larg = (self.mesurer)(&texte_pente, MOYENNE) / 2.0 + 2.0;
+            let px = self.x(milieu_d).clamp(
+                MARGE_GAUCHE + demi_larg,
+                MARGE_GAUCHE + self.p.pw - demi_larg,
+            );
+            let py = (self.ey(self.altitude_a(milieu_d)) - 14.0)
+                .clamp(self.p.haut + 9.0, self.bas() - 9.0);
+            self.textes.push(Texte {
                 ligne: Ligne {
                     texte: texte_pente,
                     police: MOYENNE,
@@ -444,71 +530,86 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
             });
         }
     }
-    // Petit trait à la limite des deux parties
-    if sujet.montre(Element::Cassure)
-        && let Some(premiere) = cassure.filter(|c| c.nette).and_then(|c| c.parties.first())
-    {
-        let y = ey(altitude_a(premiere.a));
-        formes.push(trait_forme(
-            vec![(x(premiere.a), y - 9.0), (x(premiere.a), y + 9.0)],
-            2.0,
-            Encre::Pente,
-            Some((3.0, 2.0)),
-        ));
-    }
-    // Pointillé du point 0, du sol jusqu'à la hauteur de la caméra
-    if sujet.montre(Element::Camera)
-        && let (Some(sol), Some(haut_cam)) = (sol, haut_camera)
-    {
-        formes.push(trait_forme(
-            vec![(x(0.0), ey(sol)), (x(0.0), ey(haut_cam))],
-            1.2,
-            Encre::Discret,
-            Some((2.0, 3.0)),
-        ));
-    }
-    // Repères : pointillé du nom au terrain, puis point sur le sol ; les noms, par-dessus.
-    // Un cours d'eau franchi : triangle bleu au terrain, pointillé et nom en bleu.
-    for nom in &noms {
-        let y_terrain = ey(altitude_a(nom.d));
-        let haut_nom = HAUT_TITRE + nom.rangee as f32 * INTERLIGNE + 4.0;
-        formes.push(trait_forme(
-            vec![
-                (
-                    x(nom.d),
-                    haut_nom + 9.0 + (nom.lignes.len() - 1) as f32 * INTERLIGNE,
-                ),
-                (x(nom.d), y_terrain),
-            ],
-            1.0,
-            if nom.eau { Encre::Eau } else { Encre::Discret },
-            Some((2.0, 3.0)),
-        ));
-        if nom.eau {
-            formes.push(Forme::Triangle(
-                [
-                    (x(nom.d) - 6.0, y_terrain - 14.0),
-                    (x(nom.d) + 6.0, y_terrain - 14.0),
-                    (x(nom.d), y_terrain - 4.0),
-                ],
-                Encre::Eau,
+
+    /// Petit trait à la limite des deux parties.
+    fn limite_de_cassure(&mut self) {
+        let cassure = self.long.cassure.as_ref();
+        if self.sujet.montre(Element::Cassure)
+            && let Some(premiere) = cassure.filter(|c| c.nette).and_then(|c| c.parties.first())
+        {
+            let y = self.ey(self.altitude_a(premiere.a));
+            self.formes.push(trait_forme(
+                vec![(self.x(premiere.a), y - 9.0), (self.x(premiere.a), y + 9.0)],
+                2.0,
+                Encre::Pente,
+                Some((3.0, 2.0)),
             ));
-        } else {
-            formes.push(Forme::Disque {
-                centre: (x(nom.d), y_terrain),
-                rayon: 2.5,
-                encre: Encre::Texte,
-            });
         }
+    }
+
+    /// Pointillé du point 0, du sol jusqu'à la hauteur de la caméra.
+    fn pointille_de_la_camera(&mut self) {
+        if self.sujet.montre(Element::Camera)
+            && let (Some(sol), Some(haut_cam)) = (self.p.sol, self.p.haut_camera)
+        {
+            self.formes.push(trait_forme(
+                vec![
+                    (self.x(0.0), self.ey(sol)),
+                    (self.x(0.0), self.ey(haut_cam)),
+                ],
+                1.2,
+                Encre::Discret,
+                Some((2.0, 3.0)),
+            ));
+        }
+    }
+
+    /// Pointillé du nom au terrain, puis point sur le sol ; les noms, par-dessus. Un cours d'eau franchi : triangle bleu au
+    /// terrain, pointillé et nom en bleu.
+    fn reperes(&mut self) {
+        let noms = std::mem::take(&mut self.p.noms);
+        for nom in &noms {
+            let y_terrain = self.ey(self.altitude_a(nom.d));
+            let haut_nom = HAUT_TITRE + nom.rangee as f32 * INTERLIGNE + 4.0;
+            self.formes.push(trait_forme(
+                vec![
+                    (
+                        self.x(nom.d),
+                        haut_nom + 9.0 + (nom.lignes.len() - 1) as f32 * INTERLIGNE,
+                    ),
+                    (self.x(nom.d), y_terrain),
+                ],
+                1.0,
+                if nom.eau { Encre::Eau } else { Encre::Discret },
+                Some((2.0, 3.0)),
+            ));
+            if nom.eau {
+                self.formes.push(Forme::Triangle(
+                    [
+                        (self.x(nom.d) - 6.0, y_terrain - 14.0),
+                        (self.x(nom.d) + 6.0, y_terrain - 14.0),
+                        (self.x(nom.d), y_terrain - 4.0),
+                    ],
+                    Encre::Eau,
+                ));
+            } else {
+                self.formes.push(Forme::Disque {
+                    centre: (self.x(nom.d), y_terrain),
+                    rayon: 2.5,
+                    encre: Encre::Texte,
+                });
+            }
+            self.ecrire_le_nom(nom, haut_nom);
+        }
+    }
+
+    /// Lignes du nom d'un repère, la première à l'ordonnée `haut_nom`.
+    fn ecrire_le_nom(&mut self, nom: &Nom, haut_nom: f32) {
         for (rang, texte) in nom.lignes.iter().enumerate() {
-            textes.push(Texte {
+            self.textes.push(Texte {
                 ligne: Ligne {
                     texte: texte.clone(),
-                    police: if nom.eau || rang > 0 {
-                        Police::LEGERE
-                    } else {
-                        Police::FORTE
-                    },
+                    police: nom.police(rang),
                     encre: if nom.eau {
                         Encre::EauTexte
                     } else if rang == 0 {
@@ -527,56 +628,74 @@ pub fn composer(sujet: &Sujet, largeur: f32, place: f32, mesurer: Mesure<'_>) ->
             });
         }
     }
-    // Titre : la pente moyenne, ou les deux pentes et la limite si une cassure nette se dessine
-    let texte_titre = titre(long, sujet);
-    let mut police_titre = TITRE;
-    while police_titre.taille > 11.0 && mesurer(&texte_titre, police_titre) > pw {
-        police_titre.taille -= 1.0;
-    }
-    textes.push(Texte {
-        ligne: Ligne {
-            texte: texte_titre,
-            police: police_titre,
-            encre: Encre::Texte,
-        },
-        place: (MARGE_GAUCHE, 12.0),
-        align: Align::Debut,
-        sur_fond: false,
-    });
-    let hauteur = haut + ph + MARGE_BAS;
-    let origine = match sujet.origine {
-        Origine::Camera => "le sol sous la caméra",
-        Origine::Axe => "le sol au droit de la photo",
-    };
-    let texte_exag = if (exag - EXAGERATION).abs() < 0.05 {
-        format!("{EXAGERATION}")
-    } else {
-        nombre(exag, 1)
-    };
-    let texte_gauche = format!(
-        "hauteurs ×{texte_exag}, 0 = {origine} · le long de {}",
-        long.suivi.texte()
-    );
-    let texte_droite = "sens de la photo →";
-    textes.push(Texte {
-        ligne: legere(texte_gauche.clone()),
-        place: (MARGE_GAUCHE, hauteur - 6.0),
-        align: Align::Debut,
-        sur_fond: false,
-    });
-    if mesurer(&texte_gauche, Police::LEGERE) + mesurer(texte_droite, Police::LEGERE) + 12.0 <= pw {
-        textes.push(Texte {
-            ligne: legere(texte_droite),
-            place: (MARGE_GAUCHE + pw, hauteur - 6.0),
-            align: Align::Fin,
+
+    /// La pente moyenne, ou les deux pentes et la limite si une cassure nette se dessine.
+    fn titre(&mut self) {
+        let texte_titre = titre(self.long, self.sujet);
+        let mut police_titre = TITRE;
+        while police_titre.taille > 11.0 && (self.mesurer)(&texte_titre, police_titre) > self.p.pw {
+            police_titre.taille -= 1.0;
+        }
+        self.textes.push(Texte {
+            ligne: Ligne {
+                texte: texte_titre,
+                police: police_titre,
+                encre: Encre::Texte,
+            },
+            place: (MARGE_GAUCHE, 12.0),
+            align: Align::Debut,
             sur_fond: false,
         });
     }
-    Some(Graphique {
-        formes,
-        textes,
-        hauteur,
-    })
+
+    /// Sous le graphique : exagération, origine des hauteurs et sens de la photo.
+    fn legende(&mut self) {
+        let hauteur = self.bas() + MARGE_BAS;
+        let exag = self.pxm * 100.0 / f64::from(self.p.pw);
+        let origine = match self.sujet.origine {
+            Origine::Camera => "le sol sous la caméra",
+            Origine::Axe => "le sol au droit de la photo",
+        };
+        let texte_exag = if (exag - EXAGERATION).abs() < 0.05 {
+            format!("{EXAGERATION}")
+        } else {
+            nombre(exag, 1)
+        };
+        let texte_gauche = format!(
+            "hauteurs ×{texte_exag}, 0 = {origine} · le long de {}",
+            self.long.suivi.texte()
+        );
+        let texte_droite = "sens de la photo →";
+        self.textes.push(Texte {
+            ligne: legere(texte_gauche.clone()),
+            place: (MARGE_GAUCHE, hauteur - 6.0),
+            align: Align::Debut,
+            sur_fond: false,
+        });
+        if (self.mesurer)(&texte_gauche, Police::LEGERE)
+            + (self.mesurer)(texte_droite, Police::LEGERE)
+            + 12.0
+            <= self.p.pw
+        {
+            self.textes.push(Texte {
+                ligne: legere(texte_droite),
+                place: (MARGE_GAUCHE + self.p.pw, hauteur - 6.0),
+                align: Align::Fin,
+                sur_fond: false,
+            });
+        }
+    }
+}
+
+/// Signe devant un nombre affiché sans le sien.
+fn signe(v: f64) -> &'static str {
+    if v > 0.0 {
+        "+"
+    } else if v < 0.0 {
+        "−"
+    } else {
+        ""
+    }
 }
 
 /// Trait, plein ou tiretés.

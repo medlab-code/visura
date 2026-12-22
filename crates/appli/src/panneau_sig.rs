@@ -41,55 +41,89 @@ pub fn afficher(
     fiche_en_cours: bool,
     message_fiche: Option<&str>,
 ) -> Option<ActionSig> {
-    let mut action = None;
     let en_cours = sig.en_cours_fichier();
 
     if let Some(msg) = message_fiche.or_else(|| sig.message()) {
         ui.add(eframe::egui::Label::new(RichText::new(msg).color(theme::COULEUR_ACCENT)).wrap());
         ui.add_space(4.0);
     }
-
-    if sig.couche().is_none() {
-        ui.heading("Afficher vos objets sur les photos");
-        ui.add_space(4.0);
-        ui.label(
-            "Bornes, panneaux, réseaux… dessinés sur la carte et posés au sol dans la photo, à moins de 100 m.",
-        );
-        ui.add_space(8.0);
-        if ui
-            .add_enabled(!en_cours, Button::new("Importer un fichier…"))
-            .clicked()
-        {
-            action = Some(ActionSig::Importer);
-        }
-        ui.label(RichText::new("ou glissez-le dans la fenêtre").weak());
-        ui.add_space(8.0);
-        Grid::new("sig_formats").num_columns(2).show(ui, |ui| {
-            ui.strong("GeoJSON");
-            ui.label(".geojson, .json");
-            ui.end_row();
-            ui.strong("Shapefile");
-            ui.label(".zip, ou .shp avec .dbf et .prj");
-            ui.end_row();
-            ui.strong("CSV");
-            ui.label(".csv, .txt : colonnes X et Y (ou lon et lat), ou wkt");
-            ui.end_row();
-        });
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(
-                "En WGS 84 ou Lambert 93. Altitude du fichier si elle existe, sinon le sol LiDAR HD.",
-            )
-            .weak()
-            .small(),
-        );
-        return action;
-    }
-
-    let couche = sig.couche_mut()?;
+    let Some(couche) = sig.couche_mut() else {
+        return accueil(ui, en_cours);
+    };
     couche.terminer_saisie_ailleurs();
 
-    // --- Fiche de la couche et barre d'actions ---
+    resume_de_la_couche(ui, couche);
+    let action_couche = barre_d_actions(ui, couche, en_cours, fiche_en_cours);
+    ui.separator();
+    let mut style_a_recalculer = reglage_du_filtre(ui, couche);
+    ui.separator();
+    let action_objet = CollapsingHeader::new("Parcours et modification des objets")
+        .default_open(true)
+        .show(ui, |ui| parcours(ui, couche, fiche_en_cours))
+        .body_returned
+        .flatten();
+    ui.separator();
+    style_a_recalculer |= reglage_de_la_couleur(ui, couche);
+    ui.separator();
+    style_a_recalculer |= reglage_des_etiquettes(ui, couche);
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(
+            "Recaler un objet : hors mesure, cliquez-le dans la photo, puis sa vraie place : il y reste. \
+             Flèches pour ajuster, Entrée pour valider, Échap pour annuler, \
+             Suppr pour supprimer l'objet.",
+        )
+        .weak()
+        .small(),
+    );
+
+    if style_a_recalculer {
+        couche.recalculer();
+    }
+    action_objet.or(action_couche)
+}
+
+/// Onglet sans couche : import et formats acceptés.
+fn accueil(ui: &mut Ui, en_cours: bool) -> Option<ActionSig> {
+    let mut action = None;
+    ui.heading("Afficher vos objets sur les photos");
+    ui.add_space(4.0);
+    ui.label(
+            "Bornes, panneaux, réseaux… dessinés sur la carte et posés au sol dans la photo, à moins de 100 m.",
+        );
+    ui.add_space(8.0);
+    if ui
+        .add_enabled(!en_cours, Button::new("Importer un fichier…"))
+        .clicked()
+    {
+        action = Some(ActionSig::Importer);
+    }
+    ui.label(RichText::new("ou glissez-le dans la fenêtre").weak());
+    ui.add_space(8.0);
+    Grid::new("sig_formats").num_columns(2).show(ui, |ui| {
+        ui.strong("GeoJSON");
+        ui.label(".geojson, .json");
+        ui.end_row();
+        ui.strong("Shapefile");
+        ui.label(".zip, ou .shp avec .dbf et .prj");
+        ui.end_row();
+        ui.strong("CSV");
+        ui.label(".csv, .txt : colonnes X et Y (ou lon et lat), ou wkt");
+        ui.end_row();
+    });
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(
+            "En WGS 84 ou Lambert 93. Altitude du fichier si elle existe, sinon le sol LiDAR HD.",
+        )
+        .weak()
+        .small(),
+    );
+    action
+}
+
+/// Visibilité, nom, nombre et genre des objets de la couche.
+fn resume_de_la_couche(ui: &mut Ui, couche: &mut CoucheChargee) {
     ui.horizontal(|ui| {
         ui.checkbox(&mut couche.visible, "Afficher")
             .on_hover_text("Afficher ou masquer la couche (carte et photo)");
@@ -112,7 +146,15 @@ pub fn afficher(
     };
     ui.label(RichText::new(resume).weak().small());
     ui.add_space(4.0);
+}
 
+fn barre_d_actions(
+    ui: &mut Ui,
+    couche: &CoucheChargee,
+    en_cours: bool,
+    fiche_en_cours: bool,
+) -> Option<ActionSig> {
+    let mut action = None;
     ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(couche.modifiee && !en_cours, Button::new("Enregistrer"))
@@ -137,7 +179,7 @@ pub fn afficher(
         }
         if ui
             .add_enabled(
-                nb_total > 0 && !en_cours && !fiche_en_cours,
+                !couche.couche.objets.is_empty() && !en_cours && !fiche_en_cours,
                 Button::new("Fiches PDF"),
             )
             .on_hover_text("Générer les fiches PDF des objets de la couche")
@@ -163,39 +205,51 @@ pub fn afficher(
             action = Some(ActionSig::Retirer);
         }
     });
+    action
+}
 
-    ui.separator();
+/// Liste déroulante des colonnes, précédée de `aucune` (colonne vide). Vrai si le choix a changé.
+fn choix_de_colonne(
+    ui: &mut Ui,
+    id_salt: &str,
+    aucune: &str,
+    colonnes: &[String],
+    choisie: &mut String,
+) -> bool {
+    let mut change = false;
+    let texte = if choisie.is_empty() {
+        aucune
+    } else {
+        choisie.as_str()
+    };
+    ComboBox::from_id_salt(id_salt)
+        .selected_text(texte)
+        .show_ui(ui, |ui| {
+            change |= ui
+                .selectable_value(choisie, String::new(), aucune)
+                .changed();
+            for colonne in colonnes {
+                change |= ui
+                    .selectable_value(choisie, colonne.clone(), colonne)
+                    .changed();
+            }
+        });
+    change
+}
 
-    let mut style_a_recalculer = false;
-
-    // --- Filtre par attribut ---
+/// Filtre par attribut ; vrai s'il a changé.
+fn reglage_du_filtre(ui: &mut Ui, couche: &mut CoucheChargee) -> bool {
     ui.strong("Filtre");
-    let mut filtre_change = false;
+    let mut change = false;
     ui.horizontal(|ui| {
         ui.label("Colonne");
-        let texte_col = if couche.filtre.colonne.is_empty() {
-            "Aucun"
-        } else {
-            &couche.filtre.colonne
-        };
-        ComboBox::from_id_salt("sig_filtre_col")
-            .selected_text(texte_col)
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_value(&mut couche.filtre.colonne, String::new(), "Aucun")
-                    .changed()
-                {
-                    filtre_change = true;
-                }
-                for col in &couche.couche.colonnes {
-                    if ui
-                        .selectable_value(&mut couche.filtre.colonne, col.clone(), col)
-                        .changed()
-                    {
-                        filtre_change = true;
-                    }
-                }
-            });
+        change = choix_de_colonne(
+            ui,
+            "sig_filtre_col",
+            "Aucun",
+            &couche.couche.colonnes,
+            &mut couche.filtre.colonne,
+        );
     });
 
     let a_colonne_filtre = !couche.filtre.colonne.is_empty();
@@ -215,7 +269,7 @@ pub fn afficher(
                             .selectable_value(&mut couche.filtre.operateur, op, op.libelle())
                             .changed()
                         {
-                            filtre_change = true;
+                            change = true;
                         }
                     }
                 });
@@ -229,7 +283,7 @@ pub fn afficher(
                 )
                 .changed()
             {
-                filtre_change = true;
+                change = true;
             }
         });
         if ui
@@ -237,298 +291,257 @@ pub fn afficher(
             .clicked()
         {
             couche.filtre = Default::default();
-            filtre_change = true;
+            change = true;
         }
     });
-    if filtre_change {
-        style_a_recalculer = true;
+    change
+}
+
+/// Parcours des objets : navigation, valeurs de l'objet choisi, boutons et liste.
+fn parcours(ui: &mut Ui, couche: &mut CoucheChargee, fiche_en_cours: bool) -> Option<ActionSig> {
+    let visibles = couche.indices_visibles();
+    let action_navigation = navigation(ui, couche, &visibles);
+    statut_et_commentaire(ui, couche);
+    if let Some(index) = couche.objet_selectionne
+        && !couche.couche.colonnes.is_empty()
+    {
+        attributs_de_l_objet(ui, couche, index);
     }
+    let action_bouton = boutons_de_l_objet(ui, couche, fiche_en_cours);
+    ui.add_space(4.0);
+    ui.add(
+        TextEdit::singleline(&mut couche.recherche)
+            .desired_width(f32::INFINITY)
+            .hint_text("Rechercher (identifiant, attribut)"),
+    );
+    let action_liste = liste_des_objets(ui, couche, &visibles);
+    action_liste.or(action_bouton).or(action_navigation)
+}
 
-    ui.separator();
+/// Objet précédent ou suivant, et rang de l'objet choisi.
+fn navigation(ui: &mut Ui, couche: &mut CoucheChargee, visibles: &[usize]) -> Option<ActionSig> {
+    let mut action = None;
+    let pos_courante = couche
+        .objet_selectionne
+        .and_then(|sel| visibles.iter().position(|&idx| idx == sel));
 
-    // --- Parcours et modification des objets ---
-    CollapsingHeader::new("Parcours et modification des objets")
-        .default_open(true)
-        .show(ui, |ui| {
-            let visibles = couche.indices_visibles();
-            let pos_courante = couche
-                .objet_selectionne
-                .and_then(|sel| visibles.iter().position(|&idx| idx == sel));
+    ui.horizontal(|ui| {
+        let peut_naviguer = !visibles.is_empty();
+        if ui
+            .add_enabled(peut_naviguer, Button::new("◀"))
+            .on_hover_text("Objet précédent : photo la plus proche, tournée vers lui")
+            .clicked()
+        {
+            let cible = match pos_courante {
+                Some(p) if p > 0 => visibles[p - 1],
+                _ => *visibles.last().expect("non vide"),
+            };
+            couche.objet_selectionne = Some(cible);
+            action = Some(ActionSig::AllerObjet(cible));
+        }
 
-            ui.horizontal(|ui| {
-                let peut_naviguer = !visibles.is_empty();
-                if ui
-                    .add_enabled(peut_naviguer, Button::new("◀"))
-                    .on_hover_text("Objet précédent : photo la plus proche, tournée vers lui")
-                    .clicked()
-                {
-                    let cible = match pos_courante {
-                        Some(p) if p > 0 => visibles[p - 1],
-                        _ => *visibles.last().expect("non vide"),
-                    };
-                    couche.objet_selectionne = Some(cible);
-                    action = Some(ActionSig::AllerObjet(cible));
-                }
+        let libelle_rang = match pos_courante {
+            Some(p) => format!("{} / {}", p + 1, visibles.len()),
+            None if visibles.is_empty() => "Aucun objet".to_owned(),
+            None => format!("— / {}", visibles.len()),
+        };
+        ui.label(libelle_rang);
 
-                let libelle_rang = match pos_courante {
-                    Some(p) => format!("{} / {}", p + 1, visibles.len()),
-                    None if visibles.is_empty() => "Aucun objet".to_owned(),
-                    None => format!("— / {}", visibles.len()),
-                };
-                ui.label(libelle_rang);
+        if ui
+            .add_enabled(peut_naviguer, Button::new("▶"))
+            .on_hover_text("Objet suivant : photo la plus proche, tournée vers lui")
+            .clicked()
+        {
+            let cible = match pos_courante {
+                Some(p) if p + 1 < visibles.len() => visibles[p + 1],
+                _ => visibles[0],
+            };
+            couche.objet_selectionne = Some(cible);
+            action = Some(ActionSig::AllerObjet(cible));
+        }
+    });
+    action
+}
 
-                if ui
-                    .add_enabled(peut_naviguer, Button::new("▶"))
-                    .on_hover_text("Objet suivant : photo la plus proche, tournée vers lui")
-                    .clicked()
-                {
-                    let cible = match pos_courante {
-                        Some(p) if p + 1 < visibles.len() => visibles[p + 1],
-                        _ => visibles[0],
-                    };
-                    couche.objet_selectionne = Some(cible);
-                    action = Some(ActionSig::AllerObjet(cible));
-                }
-            });
-
-            // Statut et commentaire (colonnes verif et verif_note) + attributs
-            let sel_idx = couche.objet_selectionne;
-            ui.add_enabled_ui(sel_idx.is_some(), |ui| {
-                let mut statut_courant = sel_idx
-                    .and_then(|i| couche.couche.objets.get(i))
-                    .and_then(|o| o.attributs.get("verif"))
-                    .map(Valeur::formater)
-                    .unwrap_or_default();
-                let mut statut_modifie = false;
-                ui.horizontal(|ui| {
-                    ComboBox::from_id_salt("sig_objet_statut")
-                        .width(105.0)
-                        .selected_text(libelle_statut(&statut_courant))
-                        .show_ui(ui, |ui| {
-                            for s in STATUTS_VERIF {
-                                if ui
-                                    .selectable_value(
-                                        &mut statut_courant,
-                                        s.to_owned(),
-                                        libelle_statut(s),
-                                    )
-                                    .changed()
-                                {
-                                    statut_modifie = true;
-                                }
-                            }
-                        });
-                    champ_attribut(ui, couche, sel_idx, "verif_note", 140.0, "Commentaire");
-                });
-                if statut_modifie && let Some(idx) = sel_idx {
-                    couche.poser_attribut(
-                        idx,
-                        "verif",
-                        Valeur::depuis_texte_saisi(&statut_courant),
-                    );
-                }
-            });
-
-            if let Some(idx) = sel_idx
-                && !couche.couche.colonnes.is_empty()
-            {
-                ScrollArea::vertical()
-                    .id_salt("sig_attributs_objet")
-                    .max_height(140.0)
-                    .show(ui, |ui| {
-                        Grid::new("sig_grid_attrs").num_columns(2).show(ui, |ui| {
-                            let colonnes = couche.couche.colonnes.clone();
-                            for col in colonnes {
-                                if col == "verif" || col == "verif_note" {
-                                    continue;
-                                }
-                                ui.label(&col);
-                                champ_attribut(ui, couche, Some(idx), &col, 150.0, "");
-                                ui.end_row();
-                            }
-                        });
-                    });
-            }
-
-            // À la ligne si la colonne est étroite : « Supprimer » reste visible.
-            ui.horizontal_wrapped(|ui| {
-                let libelle_ajout = if couche.ajout_sur_carte {
-                    "Annuler l'ajout"
-                } else {
-                    "+ Ajouter un objet"
-                };
-                if ui
-                    .selectable_label(couche.ajout_sur_carte, libelle_ajout)
-                    .on_hover_text("Cliquer sur la carte pour poser un nouveau point")
-                    .clicked()
-                {
-                    couche.ajout_sur_carte = !couche.ajout_sur_carte;
-                }
-                if ui
-                    .add_enabled(
-                        sel_idx.is_some() && !fiche_en_cours,
-                        Button::new("Fiche PDF"),
-                    )
-                    .on_hover_text("Générer la fiche PDF de l'objet sélectionné")
-                    .clicked()
-                    && let Some(idx) = sel_idx
-                {
-                    action = Some(ActionSig::FicheObjet(idx));
-                }
-                if ui
-                    .add_enabled(
-                        sel_idx.is_some() && !fiche_en_cours,
-                        Button::new(RichText::new("Supprimer").color(theme::COULEUR_DANGER)),
-                    )
-                    .on_hover_text("Supprimer l'objet sélectionné (touche Suppr)")
-                    .on_disabled_hover_text(
-                        "Choisissez d'abord un objet dans la liste, sur la carte ou sur la photo",
-                    )
-                    .clicked()
-                    && let Some(idx) = sel_idx
-                {
-                    action = Some(ActionSig::Supprimer(idx));
-                }
-            });
-            if couche.ajout_sur_carte {
-                ui.label(
-                    RichText::new("Cliquez sur la carte pour poser le point.")
-                        .color(theme::COULEUR_ACCENT)
-                        .small(),
-                );
-            }
-
-            ui.add_space(4.0);
-            ui.add(
-                TextEdit::singleline(&mut couche.recherche)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Rechercher (identifiant, attribut)"),
-            );
-            let hauteur_ligne = ui.spacing().interact_size.y;
-            ScrollArea::vertical()
-                .id_salt("sig_liste_objets")
-                .max_height(150.0)
-                .show_rows(ui, hauteur_ligne, visibles.len(), |ui, lignes| {
-                    for &idx in &visibles[lignes] {
-                        let titre = couche.titre_objet(idx);
-                        let choisi = couche.objet_selectionne == Some(idx);
-                        // Sur une seule ligne : `show_rows` attend des lignes de même hauteur.
+/// Statut et commentaire de l'objet choisi (colonnes `verif` et `verif_note`).
+fn statut_et_commentaire(ui: &mut Ui, couche: &mut CoucheChargee) {
+    let sel_idx = couche.objet_selectionne;
+    ui.add_enabled_ui(sel_idx.is_some(), |ui| {
+        let mut statut_courant = sel_idx
+            .and_then(|i| couche.couche.objets.get(i))
+            .and_then(|o| o.attributs.get("verif"))
+            .map(Valeur::formater)
+            .unwrap_or_default();
+        let mut statut_modifie = false;
+        ui.horizontal(|ui| {
+            ComboBox::from_id_salt("sig_objet_statut")
+                .width(105.0)
+                .selected_text(libelle_statut(&statut_courant))
+                .show_ui(ui, |ui| {
+                    for s in STATUTS_VERIF {
                         if ui
-                            .add(Button::selectable(choisi, titre).truncate())
-                            .clicked()
+                            .selectable_value(&mut statut_courant, s.to_owned(), libelle_statut(s))
+                            .changed()
                         {
-                            couche.objet_selectionne = Some(idx);
-                            action = Some(ActionSig::AllerObjet(idx));
+                            statut_modifie = true;
                         }
                     }
                 });
+            champ_attribut(ui, couche, sel_idx, "verif_note", 140.0, "Commentaire");
         });
+        if statut_modifie && let Some(idx) = sel_idx {
+            couche.poser_attribut(idx, "verif", Valeur::depuis_texte_saisi(&statut_courant));
+        }
+    });
+}
 
-    ui.separator();
-
-    // --- Couleur et légende ---
-    ui.horizontal(|ui| {
-        ui.label("Couleur");
-        let texte_coul = if couche.style.colonne_couleur.is_empty() {
-            "Couleur unique"
-        } else {
-            &couche.style.colonne_couleur
-        };
-        ComboBox::from_id_salt("sig_col_couleur")
-            .selected_text(texte_coul)
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_value(
-                        &mut couche.style.colonne_couleur,
-                        String::new(),
-                        "Couleur unique",
-                    )
-                    .changed()
-                {
-                    style_a_recalculer = true;
-                }
-                for col in &couche.couche.colonnes {
-                    if ui
-                        .selectable_value(&mut couche.style.colonne_couleur, col.clone(), col)
-                        .changed()
-                    {
-                        style_a_recalculer = true;
+/// Champs des autres colonnes de l'objet `index`.
+fn attributs_de_l_objet(ui: &mut Ui, couche: &mut CoucheChargee, index: usize) {
+    ScrollArea::vertical()
+        .id_salt("sig_attributs_objet")
+        .max_height(140.0)
+        .show(ui, |ui| {
+            Grid::new("sig_grid_attrs").num_columns(2).show(ui, |ui| {
+                let colonnes = couche.couche.colonnes.clone();
+                for col in colonnes {
+                    if col == "verif" || col == "verif_note" {
+                        continue;
                     }
+                    ui.label(&col);
+                    champ_attribut(ui, couche, Some(index), &col, 150.0, "");
+                    ui.end_row();
                 }
             });
+        });
+}
+
+/// Ajout d'un objet, fiche et suppression de l'objet choisi.
+fn boutons_de_l_objet(
+    ui: &mut Ui,
+    couche: &mut CoucheChargee,
+    fiche_en_cours: bool,
+) -> Option<ActionSig> {
+    let mut action = None;
+    let sel_idx = couche.objet_selectionne;
+    // À la ligne si la colonne est étroite : « Supprimer » reste visible.
+    ui.horizontal_wrapped(|ui| {
+        let libelle_ajout = if couche.ajout_sur_carte {
+            "Annuler l'ajout"
+        } else {
+            "+ Ajouter un objet"
+        };
+        if ui
+            .selectable_label(couche.ajout_sur_carte, libelle_ajout)
+            .on_hover_text("Cliquer sur la carte pour poser un nouveau point")
+            .clicked()
+        {
+            couche.ajout_sur_carte = !couche.ajout_sur_carte;
+        }
+        if ui
+            .add_enabled(
+                sel_idx.is_some() && !fiche_en_cours,
+                Button::new("Fiche PDF"),
+            )
+            .on_hover_text("Générer la fiche PDF de l'objet sélectionné")
+            .clicked()
+            && let Some(idx) = sel_idx
+        {
+            action = Some(ActionSig::FicheObjet(idx));
+        }
+        if ui
+            .add_enabled(
+                sel_idx.is_some() && !fiche_en_cours,
+                Button::new(RichText::new("Supprimer").color(theme::COULEUR_DANGER)),
+            )
+            .on_hover_text("Supprimer l'objet sélectionné (touche Suppr)")
+            .on_disabled_hover_text(
+                "Choisissez d'abord un objet dans la liste, sur la carte ou sur la photo",
+            )
+            .clicked()
+            && let Some(idx) = sel_idx
+        {
+            action = Some(ActionSig::Supprimer(idx));
+        }
     });
-
-    if afficher_legende(ui, couche) {
-        style_a_recalculer = true;
+    if couche.ajout_sur_carte {
+        ui.label(
+            RichText::new("Cliquez sur la carte pour poser le point.")
+                .color(theme::COULEUR_ACCENT)
+                .small(),
+        );
     }
+    action
+}
 
-    ui.separator();
+fn liste_des_objets(
+    ui: &mut Ui,
+    couche: &mut CoucheChargee,
+    visibles: &[usize],
+) -> Option<ActionSig> {
+    let mut action = None;
+    let hauteur_ligne = ui.spacing().interact_size.y;
+    ScrollArea::vertical()
+        .id_salt("sig_liste_objets")
+        .max_height(150.0)
+        .show_rows(ui, hauteur_ligne, visibles.len(), |ui, lignes| {
+            for &idx in &visibles[lignes] {
+                let titre = couche.titre_objet(idx);
+                let choisi = couche.objet_selectionne == Some(idx);
+                // Sur une seule ligne : `show_rows` attend des lignes de même hauteur.
+                if ui
+                    .add(Button::selectable(choisi, titre).truncate())
+                    .clicked()
+                {
+                    couche.objet_selectionne = Some(idx);
+                    action = Some(ActionSig::AllerObjet(idx));
+                }
+            }
+        });
+    action
+}
 
-    // --- Étiquettes ---
-    if afficher_etiquette_reglage(
-        ui,
-        "Étiquette",
-        "sig_etq1",
-        &couche.couche.colonnes,
-        &mut couche.style.etiquette1,
-    ) {
-        style_a_recalculer = true;
-    }
-    if afficher_etiquette_reglage(
+/// Colonne de couleur et légende ; vrai si l'une a changé.
+fn reglage_de_la_couleur(ui: &mut Ui, couche: &mut CoucheChargee) -> bool {
+    let mut change = false;
+    ui.horizontal(|ui| {
+        ui.label("Couleur");
+        change = choix_de_colonne(
+            ui,
+            "sig_col_couleur",
+            "Couleur unique",
+            &couche.couche.colonnes,
+            &mut couche.style.colonne_couleur,
+        );
+    });
+    afficher_legende(ui, couche) || change
+}
+
+/// Étiquettes dans la photo et sur la carte ; vrai si l'une a changé.
+fn reglage_des_etiquettes(ui: &mut Ui, couche: &mut CoucheChargee) -> bool {
+    let colonnes = &couche.couche.colonnes;
+    let style = &mut couche.style;
+    let mut change =
+        afficher_etiquette_reglage(ui, "Étiquette", "sig_etq1", colonnes, &mut style.etiquette1);
+    change |= afficher_etiquette_reglage(
         ui,
         "Étiquette 2",
         "sig_etq2",
-        &couche.couche.colonnes,
-        &mut couche.style.etiquette2,
-    ) {
-        style_a_recalculer = true;
-    }
-
+        colonnes,
+        &mut style.etiquette2,
+    );
     ui.horizontal(|ui| {
         ui.label("Carte").on_hover_text(
             "Colonne affichée près de chaque objet sur la carte (à partir du zoom 16)",
         );
-        let texte_carte = if couche.style.etiquette_carte.is_empty() {
-            "Aucune"
-        } else {
-            &couche.style.etiquette_carte
-        };
-        ComboBox::from_id_salt("sig_etq_carte")
-            .selected_text(texte_carte)
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_value(&mut couche.style.etiquette_carte, String::new(), "Aucune")
-                    .changed()
-                {
-                    style_a_recalculer = true;
-                }
-                for col in &couche.couche.colonnes {
-                    if ui
-                        .selectable_value(&mut couche.style.etiquette_carte, col.clone(), col)
-                        .changed()
-                    {
-                        style_a_recalculer = true;
-                    }
-                }
-            });
+        change |= choix_de_colonne(
+            ui,
+            "sig_etq_carte",
+            "Aucune",
+            colonnes,
+            &mut style.etiquette_carte,
+        );
     });
-
-    ui.add_space(6.0);
-    ui.label(
-        RichText::new(
-            "Recaler un objet : hors mesure, cliquez-le dans la photo, puis sa vraie place : il y reste. \
-             Flèches pour ajuster, Entrée pour valider, Échap pour annuler, \
-             Suppr pour supprimer l'objet.",
-        )
-        .weak()
-        .small(),
-    );
-
-    if style_a_recalculer {
-        couche.recalculer();
-    }
-
-    action
+    change
 }
 
 /// Champ de saisie d'un attribut : la valeur n'est interprétée qu'à la sortie du champ, jamais à chaque frappe.
@@ -638,29 +651,7 @@ fn afficher_etiquette_reglage(
     let mut modifie = false;
     ui.horizontal(|ui| {
         ui.label(titre);
-        let texte = if reglage.colonne.is_empty() {
-            "Aucune"
-        } else {
-            &reglage.colonne
-        };
-        ComboBox::from_id_salt(id_salt)
-            .selected_text(texte)
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_value(&mut reglage.colonne, String::new(), "Aucune")
-                    .changed()
-                {
-                    modifie = true;
-                }
-                for col in colonnes {
-                    if ui
-                        .selectable_value(&mut reglage.colonne, col.clone(), col)
-                        .changed()
-                    {
-                        modifie = true;
-                    }
-                }
-            });
+        modifie = choix_de_colonne(ui, id_salt, "Aucune", colonnes, &mut reglage.colonne);
     });
     let actif = !reglage.colonne.is_empty();
     ui.add_enabled_ui(actif, |ui| {

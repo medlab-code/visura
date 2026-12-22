@@ -68,7 +68,7 @@ relus.
 - [x] Ne refaire la recherche d'objets que si le texte ou la couche change (50 000 objets : 29 ms par image) ; ne dessiner
   que les lignes visibles de la liste.
 - [x] Écrire la couche de séance en tâche de fond (50 000 objets : 320 ms de blocage).
-- [ ] Découper `panneau_sig::afficher`, `en_long::composer`, `fiche_sig::avancer` et `main::ui` ; sortir les onglets
+- [x] Découper `panneau_sig::afficher`, `en_long::composer`, `fiche_sig::avancer` et `main::ui` ; sortir les onglets
   « Filtres » et « Favoris » de `boite_infos.rs`.
 - [x] Doublons : `photos_autour` suivi du filtre, `extraire_anneau`, priorité de hauteur de caméra
   (`profil/lecture.rs`), à placer dans `coeur`.

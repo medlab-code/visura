@@ -12,12 +12,12 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-use coeur::sig::attributs_fiche;
 use coeur::sig::projection::{
     HAUTEUR_CARTE_FICHE, HAUTEUR_PHOTO_FICHE, LARGEUR_CARTE_FICHE, LARGEUR_PHOTO_FICHE,
     OrigineAltitude, altitudes_lues, boite_recadrage, cadrer_directions, directions_objet,
     lacet_moyen, origine_altitude,
 };
+use coeur::sig::{ObjetSig, attributs_fiche};
 use coeur::vue::normaliser_angle;
 use eframe::egui::{
     Align2, Area, Color32, ColorImage, Context, Id, Modal, Order, Rect, RichText, UiKind, pos2,
@@ -39,11 +39,16 @@ use crate::horloge;
 use crate::mesure_hauteur::{hauteur_camera, hauteur_camera_connue};
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
-use crate::sig::SessionSig;
+use crate::sig::{CoucheChargee, SessionSig};
 
 use self::dialogue::{ActionDialogue, DialogueFiche, ReponseCadrage, dessiner_cadre_cadrage};
 use self::pdf::{FicheObjetPdf, MorceauLieu, encoder_fiches_pdf, encoder_jpeg_rgb};
 
+/// Consignes affichées pendant le recadrage à la main.
+const CONSIGNE_CADRAGE_TYPE: &str = "Réglez le zoom et la hauteur de vue (molette, glisser), changez de photo dans la \
+     séquence si besoin ; repris pour tous les objets. Puis « Valider le cadrage » (Échap pour annuler).";
+const CONSIGNE_VUE_ACTUELLE: &str = "Recadrez la vue dans la visionneuse et la mini-carte (glisser, molette) ; seul \
+     l'intérieur des cadres sera repris. Puis « Valider le cadrage » (Échap pour annuler).";
 const RAYON_PHOTO_OBJET_M: f64 = 100.0;
 const DELAI_PHOTO_S: Duration = Duration::from_secs(12);
 const DELAI_RENDU_S: Duration = Duration::from_secs(20);
@@ -124,33 +129,42 @@ struct LotExport {
     ecriture: Option<Tache<Result<usize, String>>>,
 }
 
+/// Fiches demandées dans le dialogue : objets, champs à écrire et titre.
+struct Demande {
+    ids: Vec<usize>,
+    champs: Vec<String>,
+    titre: String,
+}
+
+/// Recherche et ouverture de la photo du premier objet, avant de régler le cadrage type.
+struct PreparationCadrageType {
+    demande: Demande,
+    tache: Option<Tache<Result<Option<Photo>, String>>>,
+    photo_cible: Option<Box<Photo>>,
+    debut: Instant,
+}
+
+/// Cadrage réglé à la main, pour une fiche ou (`mode_type`) pour toutes.
+struct RecadrageInteractif {
+    mode_type: bool,
+    demande: Demande,
+    photo_base_id: Option<String>,
+    nom_premier: String,
+}
+
+struct ChoixFichier {
+    demande: Demande,
+    nom_couche: String,
+    mode: ModeCadrage,
+    tache: Tache<Option<PathBuf>>,
+}
+
 enum Etat {
     Inactif,
     Dialogue(DialogueFiche),
-    PreparationCadrageType {
-        ids: Vec<usize>,
-        champs: Vec<String>,
-        titre: String,
-        tache: Option<Tache<Result<Option<Photo>, String>>>,
-        photo_cible: Option<Box<Photo>>,
-        debut: Instant,
-    },
-    RecadrageInteractif {
-        mode_type: bool,
-        ids: Vec<usize>,
-        champs: Vec<String>,
-        titre: String,
-        photo_base_id: Option<String>,
-        nom_premier: String,
-    },
-    ChoixFichier {
-        ids: Vec<usize>,
-        champs: Vec<String>,
-        titre: String,
-        nom_couche: String,
-        mode: ModeCadrage,
-        tache: Tache<Option<PathBuf>>,
-    },
+    PreparationCadrageType(PreparationCadrageType),
+    RecadrageInteractif(RecadrageInteractif),
+    ChoixFichier(ChoixFichier),
     ExportEnCours(Box<LotExport>),
 }
 
@@ -238,344 +252,18 @@ impl SessionFichesSig {
     /// Fait avancer le dialogue, le cadrage interactif ou l'export PDF en cours.
     pub fn avancer(&mut self, app: ContexteFiches<'_>) -> Option<ActionFiches> {
         let mut action = None;
-        let etat = std::mem::replace(&mut self.etat, Etat::Inactif);
-
-        self.etat = match etat {
+        self.etat = match std::mem::replace(&mut self.etat, Etat::Inactif) {
             Etat::Inactif => Etat::Inactif,
-            Etat::Dialogue(mut dlg) => {
-                if let Some(act) = dlg.afficher(app.ctx, app.photo.is_some()) {
-                    if let Some(c) = app.sig.couche_mut() {
-                        c.champs_fiche = dlg.champs.clone();
-                    }
-                    match act {
-                        ActionDialogue::Annuler => Etat::Inactif,
-                        ActionDialogue::CadrageAuto { ids, champs, titre } => self
-                            .demarrer_choix_fichier(
-                                app.ctx,
-                                app.cadre,
-                                app.sig,
-                                ids,
-                                champs,
-                                titre,
-                                ModeCadrage::Automatique,
-                            ),
-                        ActionDialogue::VueActuelle {
-                            index_objet,
-                            champs,
-                            titre,
-                        } => Etat::RecadrageInteractif {
-                            mode_type: false,
-                            ids: vec![index_objet],
-                            champs,
-                            titre,
-                            photo_base_id: app.photo.as_ref().map(|p| p.fiche.id.clone()),
-                            nom_premier: String::new(),
-                        },
-                        ActionDialogue::CadrageType { ids, champs, titre } => {
-                            let premier = ids[0];
-                            if let Some(c) = app.sig.couche()
-                                && let Some(obj) = c.couche.objets.get(premier)
-                                && let Some(sommet) = obj.premier_sommet()
-                            {
-                                let id_recalage = obj.recalages.keys().next().cloned();
-                                let client = Arc::clone(app.client);
-                                let api = app.api.clone();
-                                let filtre = app.filtre.clone();
-                                let pos = sommet.lon_lat();
-                                let tache = Tache::lancer(app.ctx, move || {
-                                    trouver_photo_objet(
-                                        &client,
-                                        &api,
-                                        &filtre,
-                                        pos,
-                                        id_recalage.as_deref(),
-                                        None,
-                                    )
-                                });
-                                Etat::PreparationCadrageType {
-                                    ids,
-                                    champs,
-                                    titre,
-                                    tache: Some(tache),
-                                    photo_cible: None,
-                                    debut: Instant::now(),
-                                }
-                            } else {
-                                self.message = Some(
-                                    "Impossible de préparer le cadrage type : objet invalide."
-                                        .to_owned(),
-                                );
-                                Etat::Inactif
-                            }
-                        }
-                    }
-                } else {
-                    Etat::Dialogue(dlg)
-                }
+            Etat::Dialogue(dialogue) => self.avancer_dialogue(dialogue, app),
+            Etat::PreparationCadrageType(mut preparation) => {
+                action = self.relever_la_photo_type(&mut preparation, &app);
+                self.preparer_le_cadrage_type(preparation, app)
             }
-            Etat::PreparationCadrageType {
-                ids,
-                champs,
-                titre,
-                mut tache,
-                mut photo_cible,
-                debut,
-            } => {
-                let mut annule_ou_erreur = false;
-                if let Some(t) = &mut tache
-                    && let Some(res) = t.relever()
-                {
-                    tache = None;
-                    match res {
-                        Ok(Some(p)) => {
-                            if app.photo.as_ref().is_none_or(|cur| cur.fiche.id != p.id) {
-                                action = Some(ActionFiches::OuvrirPhoto(p.clone()));
-                            }
-                            photo_cible = Some(Box::new(p));
-                        }
-                        Ok(None) => {
-                            self.message = Some(
-                                "Cadrage type impossible : aucune photo près du premier objet."
-                                    .to_owned(),
-                            );
-                            annule_ou_erreur = true;
-                        }
-                        Err(e) => {
-                            self.message = Some(format!("Cadrage type impossible : {e}"));
-                            annule_ou_erreur = true;
-                        }
-                    }
-                }
-                if annule_ou_erreur {
-                    Etat::Inactif
-                } else if let Some(cible) = &photo_cible
-                    && let Some(photo) = app.photo
-                    && photo.fiche.id == cible.id
-                    && let Some(c) = app.sig.couche()
-                    && let Some(obj) = c.couche.objets.get(ids[0])
-                {
-                    let dirs = directions_objet(
-                        obj,
-                        &photo.fiche.id,
-                        photo.fiche.position,
-                        photo.fiche.cap_de_mesure().unwrap_or(0.0),
-                        hauteur_camera(app.preparations, &photo.fiche),
-                        app.preparations.calage(),
-                        &c.altitudes_sol,
-                    );
-                    let rapport = app
-                        .zone_photo
-                        .map_or(1.5, |z| f64::from(z.width() / z.height().max(1.0)));
-                    if let Some(vue) = cadrer_directions(&dirs, rapport) {
-                        photo.vue = vue;
-                    }
-                    let nom_premier = obj.nom_affichage(ids[0]);
-                    Etat::RecadrageInteractif {
-                        mode_type: true,
-                        ids,
-                        champs,
-                        titre,
-                        photo_base_id: Some(cible.id.clone()),
-                        nom_premier,
-                    }
-                } else if debut.elapsed() > DELAI_PHOTO_S {
-                    self.message =
-                        Some("Cadrage type impossible : photo trop longue à ouvrir.".to_owned());
-                    Etat::Inactif
-                } else if dessiner_bandeau_attente(
-                    app.ctx,
-                    app.zone_photo,
-                    "Ouverture du premier objet…",
-                    true,
-                ) {
-                    self.message = Some("Cadrage type annulé.".to_owned());
-                    Etat::Inactif
-                } else {
-                    Etat::PreparationCadrageType {
-                        ids,
-                        champs,
-                        titre,
-                        tache,
-                        photo_cible,
-                        debut,
-                    }
-                }
-            }
-            Etat::RecadrageInteractif {
-                mode_type,
-                ids,
-                champs,
-                titre,
-                photo_base_id,
-                nom_premier,
-            } => {
-                let zone_carte = if app.disposition == Disposition::Detachee {
-                    None
-                } else {
-                    app.carte.derniere_zone()
-                };
-                let (libelle_photo, consigne) = if mode_type {
-                    (
-                        format!("Cadrage type (objet {nom_premier})"),
-                        "Réglez le zoom et la hauteur de vue (molette, glisser), changez de photo dans la séquence si besoin ; repris pour tous les objets. Puis « Valider le cadrage » (Échap pour annuler).".to_owned(),
-                    )
-                } else {
-                    (
-                        "Cadre de la fiche (vue actuelle)".to_owned(),
-                        "Recadrez la vue dans la visionneuse et la mini-carte (glisser, molette) ; seul l'intérieur des cadres sera repris. Puis « Valider le cadrage » (Échap pour annuler).".to_owned(),
-                    )
-                };
-                match dessiner_cadre_cadrage(
-                    app.ctx,
-                    app.zone_photo,
-                    zone_carte,
-                    &libelle_photo,
-                    &consigne,
-                ) {
-                    Some(ReponseCadrage::Annuler) => {
-                        self.message = Some("Fiche annulée.".to_owned());
-                        Etat::Inactif
-                    }
-                    Some(ReponseCadrage::Valider) => {
-                        let mode = if mode_type {
-                            let Some(photo) = app.photo.as_deref() else {
-                                self.message = Some("Aucune photo affichée.".to_owned());
-                                return action;
-                            };
-                            let dirs = app
-                                .sig
-                                .couche()
-                                .and_then(|c| c.couche.objets.get(ids[0]).map(|o| (c, o)))
-                                .map(|(c, obj)| {
-                                    directions_objet(
-                                        obj,
-                                        &photo.fiche.id,
-                                        photo.fiche.position,
-                                        photo.fiche.cap_de_mesure().unwrap_or(0.0),
-                                        hauteur_camera(app.preparations, &photo.fiche),
-                                        app.preparations.calage(),
-                                        &c.altitudes_sol,
-                                    )
-                                })
-                                .unwrap_or_default();
-                            let delta_lacet = lacet_moyen(&dirs)
-                                .map_or(0.0, |m| normaliser_angle(photo.vue.lacet - m));
-                            let carte_type = if app.disposition != Disposition::Detachee {
-                                app.sig
-                                    .couche()
-                                    .and_then(|c| c.couche.objets.get(ids[0]))
-                                    .and_then(|o| o.premier_sommet())
-                                    .and_then(|s| {
-                                        let zone = app.carte.derniere_zone()?;
-                                        let pt = app.carte.projet_ecran(s.lon_lat())?;
-                                        let (_, zoom) = app.carte.vue_actuelle();
-                                        Some(CadrageCarteType {
-                                            zoom,
-                                            decalage_px: (
-                                                pt.x - zone.center().x,
-                                                pt.y - zone.center().y,
-                                            ),
-                                        })
-                                    })
-                            } else {
-                                None
-                            };
-                            ModeCadrage::Type(CadrageType {
-                                tangage: photo.vue.tangage,
-                                champ_vertical: photo.vue.champ_vertical,
-                                delta_lacet,
-                                photo_choisie_id: Some(photo.fiche.id.clone()),
-                                photo_base_id,
-                                carte: carte_type,
-                            })
-                        } else {
-                            ModeCadrage::VueActuelle
-                        };
-                        self.demarrer_choix_fichier(
-                            app.ctx, app.cadre, app.sig, ids, champs, titre, mode,
-                        )
-                    }
-                    None => Etat::RecadrageInteractif {
-                        mode_type,
-                        ids,
-                        champs,
-                        titre,
-                        photo_base_id,
-                        nom_premier,
-                    },
-                }
-            }
-            Etat::ChoixFichier {
-                ids,
-                champs,
-                titre,
-                nom_couche,
-                mode,
-                mut tache,
-            } => {
-                if let Some(opt_chemin) = tache.relever() {
-                    if let Some(mut chemin) = opt_chemin {
-                        if chemin.extension().is_none() {
-                            chemin.set_extension("pdf");
-                        }
-                        let propre_photo = ids.len() > 1 || matches!(mode, ModeCadrage::Type(_));
-                        let vue_carte_initiale = app.carte.vue_actuelle();
-                        let premier_id = ids[0];
-                        let tache_res = self.lancer_resolution_objet(
-                            &app,
-                            premier_id,
-                            propre_photo,
-                            None,
-                            None,
-                            &mode,
-                        );
-                        Etat::ExportEnCours(Box::new(LotExport {
-                            ids,
-                            index_courant: 0,
-                            champs,
-                            titre,
-                            nom_couche,
-                            mode,
-                            propre_photo,
-                            chemin,
-                            vue_carte_initiale,
-                            sequence_commune: None,
-                            decalage_rang: None,
-                            id_photo: String::new(),
-                            etape: EtapeObjet::ResoudrePhoto(tache_res),
-                            fiches_pretes: Vec::new(),
-                            manques: Vec::new(),
-                            ecriture: None,
-                        }))
-                    } else {
-                        Etat::Inactif
-                    }
-                } else if !tache.en_cours() {
-                    self.message = Some("Le choix du fichier s'est interrompu.".to_owned());
-                    Etat::Inactif
-                } else {
-                    // La vue choisie ne doit plus bouger d'ici la capture.
-                    dessiner_bandeau_attente(
-                        app.ctx,
-                        app.zone_photo,
-                        "Choix du fichier PDF…",
-                        false,
-                    );
-                    Etat::ChoixFichier {
-                        ids,
-                        champs,
-                        titre,
-                        nom_couche,
-                        mode,
-                        tache,
-                    }
-                }
-            }
+            Etat::RecadrageInteractif(recadrage) => self.avancer_recadrage(recadrage, app),
+            Etat::ChoixFichier(choix) => self.avancer_choix_fichier(choix, app),
             Etat::ExportEnCours(mut lot) => {
-                let (termine, act) = self.avancer_lot(&mut lot, app);
-                if act.is_some() {
-                    action = act;
-                }
+                let (termine, action_lot) = self.avancer_lot(&mut lot, app);
+                action = action_lot;
                 if termine {
                     Etat::Inactif
                 } else {
@@ -586,57 +274,194 @@ impl SessionFichesSig {
         action
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn demarrer_choix_fichier(
-        &mut self,
-        ctx: &Context,
-        cadre: &eframe::Frame,
-        sig: &SessionSig,
-        ids: Vec<usize>,
-        champs: Vec<String>,
-        titre: String,
-        mode: ModeCadrage,
-    ) -> Etat {
-        let Some(c) = sig.couche() else {
-            return Etat::Inactif;
+    /// Garde le message et abandonne les fiches.
+    fn abandonner(&mut self, message: impl Into<String>) -> Etat {
+        self.message = Some(message.into());
+        Etat::Inactif
+    }
+
+    fn avancer_dialogue(&mut self, mut dlg: DialogueFiche, app: ContexteFiches<'_>) -> Etat {
+        let Some(action) = dlg.afficher(app.ctx, app.photo.is_some()) else {
+            return Etat::Dialogue(dlg);
         };
-        let nom_couche = c.nom.clone();
-        let date = date_fichier();
-        let nom_propose = if ids.len() == 1 {
-            let nom_obj = c
-                .couche
-                .objets
-                .get(ids[0])
-                .map_or_else(|| (ids[0] + 1).to_string(), |o| o.nom_affichage(ids[0]));
-            format!(
-                "Fiche-objet-{}_{}.pdf",
-                nettoyer_nom_fichier(&nom_obj),
-                date
-            )
-        } else {
-            format!(
-                "Fiches_{}_{}-objets_{}.pdf",
-                nettoyer_nom_fichier(base_nom(&nom_couche)),
-                ids.len(),
-                date
-            )
-        };
-        let mut dialogue = FileDialog::new()
-            .set_title("Enregistrer la fiche PDF")
-            .set_file_name(&nom_propose)
-            .add_filter("Document PDF", &["pdf"])
-            .set_parent(cadre);
-        if let Some(dossier) = dirs::document_dir().or_else(dirs::home_dir) {
-            dialogue = dialogue.set_directory(dossier);
+        if let Some(c) = app.sig.couche_mut() {
+            c.champs_fiche = dlg.champs.clone();
         }
-        let tache = Tache::lancer(ctx, move || dialogue.save_file());
-        Etat::ChoixFichier {
+        match action {
+            ActionDialogue::Annuler => Etat::Inactif,
+            ActionDialogue::CadrageAuto { ids, champs, titre } => {
+                let demande = Demande { ids, champs, titre };
+                demarrer_choix_fichier(&app, demande, ModeCadrage::Automatique)
+            }
+            ActionDialogue::VueActuelle {
+                index_objet,
+                champs,
+                titre,
+            } => Etat::RecadrageInteractif(RecadrageInteractif {
+                mode_type: false,
+                demande: Demande {
+                    ids: vec![index_objet],
+                    champs,
+                    titre,
+                },
+                photo_base_id: app.photo.as_ref().map(|p| p.fiche.id.clone()),
+                nom_premier: String::new(),
+            }),
+            ActionDialogue::CadrageType { ids, champs, titre } => {
+                let Some(tache) = chercher_la_photo_type(&app, ids[0]) else {
+                    return self
+                        .abandonner("Impossible de préparer le cadrage type : objet invalide.");
+                };
+                Etat::PreparationCadrageType(PreparationCadrageType {
+                    demande: Demande { ids, champs, titre },
+                    tache: Some(tache),
+                    photo_cible: None,
+                    debut: Instant::now(),
+                })
+            }
+        }
+    }
+
+    /// Retient la photo trouvée pour le premier objet, et demande de l'ouvrir si une autre est affichée. En cas d'échec,
+    /// garde le message : ni tâche ni photo ne restent.
+    fn relever_la_photo_type(
+        &mut self,
+        preparation: &mut PreparationCadrageType,
+        app: &ContexteFiches<'_>,
+    ) -> Option<ActionFiches> {
+        let resultat = preparation.tache.as_mut()?.relever()?;
+        preparation.tache = None;
+        match resultat {
+            Ok(Some(photo)) => {
+                let affichee = app.photo.as_ref().is_some_and(|p| p.fiche.id == photo.id);
+                preparation.photo_cible = Some(Box::new(photo.clone()));
+                return (!affichee).then_some(ActionFiches::OuvrirPhoto(photo));
+            }
+            Ok(None) => {
+                self.message = Some(
+                    "Cadrage type impossible : aucune photo près du premier objet.".to_owned(),
+                );
+            }
+            Err(e) => self.message = Some(format!("Cadrage type impossible : {e}")),
+        }
+        None
+    }
+
+    /// Attend la photo du premier objet, puis la tourne vers lui et passe au réglage à la main.
+    fn preparer_le_cadrage_type(
+        &mut self,
+        preparation: PreparationCadrageType,
+        app: ContexteFiches<'_>,
+    ) -> Etat {
+        if preparation.tache.is_none() && preparation.photo_cible.is_none() {
+            // La recherche a échoué ; le message est déjà gardé.
+            return Etat::Inactif;
+        }
+        let premier = preparation.demande.ids[0];
+        if let Some(cible) = &preparation.photo_cible
+            && let Some(photo) = app.photo
+            && photo.fiche.id == cible.id
+            && let Some(c) = app.sig.couche()
+            && let Some(obj) = c.couche.objets.get(premier)
+        {
+            let dirs = directions_dans_la_photo(c, obj, photo, app.preparations);
+            let rapport = app
+                .zone_photo
+                .map_or(1.5, |z| f64::from(z.width() / z.height().max(1.0)));
+            if let Some(vue) = cadrer_directions(&dirs, rapport) {
+                photo.vue = vue;
+            }
+            return Etat::RecadrageInteractif(RecadrageInteractif {
+                mode_type: true,
+                photo_base_id: Some(cible.id.clone()),
+                nom_premier: obj.nom_affichage(premier),
+                demande: preparation.demande,
+            });
+        }
+        if preparation.debut.elapsed() > DELAI_PHOTO_S {
+            return self.abandonner("Cadrage type impossible : photo trop longue à ouvrir.");
+        }
+        let texte = "Ouverture du premier objet…";
+        if dessiner_bandeau_attente(app.ctx, app.zone_photo, texte, true) {
+            return self.abandonner("Cadrage type annulé.");
+        }
+        Etat::PreparationCadrageType(preparation)
+    }
+
+    fn avancer_recadrage(
+        &mut self,
+        recadrage: RecadrageInteractif,
+        app: ContexteFiches<'_>,
+    ) -> Etat {
+        match afficher_le_recadrage(&recadrage, &app) {
+            None => Etat::RecadrageInteractif(recadrage),
+            Some(ReponseCadrage::Annuler) => self.abandonner("Fiche annulée."),
+            Some(ReponseCadrage::Valider) if recadrage.mode_type => {
+                let Some(photo) = app.photo.as_deref() else {
+                    return self.abandonner("Aucune photo affichée.");
+                };
+                let premier = recadrage.demande.ids[0];
+                let cadrage = cadrage_type(&app, photo, premier, recadrage.photo_base_id);
+                demarrer_choix_fichier(&app, recadrage.demande, ModeCadrage::Type(cadrage))
+            }
+            Some(ReponseCadrage::Valider) => {
+                demarrer_choix_fichier(&app, recadrage.demande, ModeCadrage::VueActuelle)
+            }
+        }
+    }
+
+    fn avancer_choix_fichier(&mut self, mut choix: ChoixFichier, app: ContexteFiches<'_>) -> Etat {
+        match choix.tache.relever() {
+            Some(Some(chemin)) => {
+                Etat::ExportEnCours(Box::new(self.demarrer_le_lot(choix, chemin, &app)))
+            }
+            Some(None) => Etat::Inactif,
+            None if !choix.tache.en_cours() => {
+                self.abandonner("Le choix du fichier s'est interrompu.")
+            }
+            None => {
+                // La vue choisie ne doit plus bouger d'ici la capture.
+                let texte = "Choix du fichier PDF…";
+                dessiner_bandeau_attente(app.ctx, app.zone_photo, texte, false);
+                Etat::ChoixFichier(choix)
+            }
+        }
+    }
+
+    fn demarrer_le_lot(
+        &self,
+        choix: ChoixFichier,
+        mut chemin: PathBuf,
+        app: &ContexteFiches<'_>,
+    ) -> LotExport {
+        if chemin.extension().is_none() {
+            chemin.set_extension("pdf");
+        }
+        let ChoixFichier {
+            demande: Demande { ids, champs, titre },
+            nom_couche,
+            mode,
+            ..
+        } = choix;
+        let propre_photo = ids.len() > 1 || matches!(mode, ModeCadrage::Type(_));
+        let resolution = self.lancer_resolution_objet(app, ids[0], propre_photo, None, None, &mode);
+        LotExport {
             ids,
+            index_courant: 0,
             champs,
             titre,
             nom_couche,
             mode,
-            tache,
+            propre_photo,
+            chemin,
+            vue_carte_initiale: app.carte.vue_actuelle(),
+            sequence_commune: None,
+            decalage_rang: None,
+            id_photo: String::new(),
+            etape: EtapeObjet::ResoudrePhoto(resolution),
+            fiches_pretes: Vec::new(),
+            manques: Vec::new(),
+            ecriture: None,
         }
     }
 
@@ -1423,6 +1248,150 @@ fn rgba_vers_rgb(rgba: &[u8]) -> Vec<u8> {
         rgb.push(px[2]);
     }
     rgb
+}
+
+/// Demande où enregistrer les fiches, sous un nom proposé d'après la couche ou l'objet.
+fn demarrer_choix_fichier(app: &ContexteFiches<'_>, demande: Demande, mode: ModeCadrage) -> Etat {
+    let Some(c) = app.sig.couche() else {
+        return Etat::Inactif;
+    };
+    let nom_couche = c.nom.clone();
+    let ids = &demande.ids;
+    let date = date_fichier();
+    let nom_propose = if ids.len() == 1 {
+        let nom_obj = c
+            .couche
+            .objets
+            .get(ids[0])
+            .map_or_else(|| (ids[0] + 1).to_string(), |o| o.nom_affichage(ids[0]));
+        format!(
+            "Fiche-objet-{}_{}.pdf",
+            nettoyer_nom_fichier(&nom_obj),
+            date
+        )
+    } else {
+        format!(
+            "Fiches_{}_{}-objets_{}.pdf",
+            nettoyer_nom_fichier(base_nom(&nom_couche)),
+            ids.len(),
+            date
+        )
+    };
+    let mut dialogue = FileDialog::new()
+        .set_title("Enregistrer la fiche PDF")
+        .set_file_name(&nom_propose)
+        .add_filter("Document PDF", &["pdf"])
+        .set_parent(app.cadre);
+    if let Some(dossier) = dirs::document_dir().or_else(dirs::home_dir) {
+        dialogue = dialogue.set_directory(dossier);
+    }
+    let tache = Tache::lancer(app.ctx, move || dialogue.save_file());
+    Etat::ChoixFichier(ChoixFichier {
+        demande,
+        nom_couche,
+        mode,
+        tache,
+    })
+}
+
+/// Cherche la photo à ouvrir pour régler le cadrage type sur l'objet `index` ; `None` si l'objet n'a pas de position.
+fn chercher_la_photo_type(
+    app: &ContexteFiches<'_>,
+    index: usize,
+) -> Option<Tache<Result<Option<Photo>, String>>> {
+    let obj = app.sig.couche()?.couche.objets.get(index)?;
+    let sommet = obj.premier_sommet()?;
+    let id_recalage = obj.recalages.keys().next().cloned();
+    let client = Arc::clone(app.client);
+    let api = app.api.clone();
+    let filtre = app.filtre.clone();
+    let pos = sommet.lon_lat();
+    Some(Tache::lancer(app.ctx, move || {
+        trouver_photo_objet(&client, &api, &filtre, pos, id_recalage.as_deref(), None)
+    }))
+}
+
+/// Cadres et consigne du recadrage à la main ; rend la réponse de l'utilisateur, s'il y en a une.
+fn afficher_le_recadrage(
+    recadrage: &RecadrageInteractif,
+    app: &ContexteFiches<'_>,
+) -> Option<ReponseCadrage> {
+    let zone_carte = if app.disposition == Disposition::Detachee {
+        None
+    } else {
+        app.carte.derniere_zone()
+    };
+    let (libelle_photo, consigne) = if recadrage.mode_type {
+        let libelle = format!("Cadrage type (objet {})", recadrage.nom_premier);
+        (libelle, CONSIGNE_CADRAGE_TYPE)
+    } else {
+        let libelle = "Cadre de la fiche (vue actuelle)".to_owned();
+        (libelle, CONSIGNE_VUE_ACTUELLE)
+    };
+    dessiner_cadre_cadrage(
+        app.ctx,
+        app.zone_photo,
+        zone_carte,
+        &libelle_photo,
+        consigne,
+    )
+}
+
+/// Directions des sommets de l'objet dans la photo affichée.
+fn directions_dans_la_photo(
+    couche: &CoucheChargee,
+    obj: &ObjetSig,
+    photo: &PhotoOuverte,
+    preparations: &Preparations,
+) -> Vec<(f64, f64)> {
+    directions_objet(
+        obj,
+        &photo.fiche.id,
+        photo.fiche.position,
+        photo.fiche.cap_de_mesure().unwrap_or(0.0),
+        hauteur_camera(preparations, &photo.fiche),
+        preparations.calage(),
+        &couche.altitudes_sol,
+    )
+}
+
+/// Cadrage réglé sur l'objet `premier`, à reprendre pour tous les autres.
+fn cadrage_type(
+    app: &ContexteFiches<'_>,
+    photo: &PhotoOuverte,
+    premier: usize,
+    photo_base_id: Option<String>,
+) -> CadrageType {
+    let couche = app.sig.couche();
+    let objet = couche.and_then(|c| c.couche.objets.get(premier));
+    let dirs = couche
+        .zip(objet)
+        .map(|(c, obj)| directions_dans_la_photo(c, obj, photo, app.preparations))
+        .unwrap_or_default();
+    let delta_lacet = lacet_moyen(&dirs).map_or(0.0, |m| normaliser_angle(photo.vue.lacet - m));
+    let carte = objet
+        .filter(|_| app.disposition != Disposition::Detachee)
+        .and_then(|obj| cadrage_de_la_carte(app.carte, obj));
+    CadrageType {
+        tangage: photo.vue.tangage,
+        champ_vertical: photo.vue.champ_vertical,
+        delta_lacet,
+        photo_choisie_id: Some(photo.fiche.id.clone()),
+        photo_base_id,
+        carte,
+    }
+}
+
+/// Zoom de la carte et place de l'objet par rapport à son centre.
+fn cadrage_de_la_carte(carte: &Carte, obj: &ObjetSig) -> Option<CadrageCarteType> {
+    let sommet = obj.premier_sommet()?;
+    let centre = carte.derniere_zone()?.center();
+    let place = carte.projet_ecran(sommet.lon_lat())?;
+    let (_, zoom) = carte.vue_actuelle();
+    Some(CadrageCarteType {
+        zoom,
+        decalage_px: (place.x - centre.x, place.y - centre.y),
+    })
 }
 
 fn trouver_photo_objet(

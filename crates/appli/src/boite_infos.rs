@@ -8,16 +8,18 @@
 use coeur::dessus::pose::{REGLETTE_MAX, REGLETTE_MIN, REGLETTE_PAS};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    Align, Button, Checkbox, Color32, ComboBox, DragAndDrop, Event, Grid, Id, Label, Layout, Rect,
-    RichText, ScrollArea, Sense, Slider, TextEdit, TextFormat, TextStyle, Ui, Vec2, vec2,
+    Align, Button, Checkbox, Color32, Event, Grid, Label, Layout, RichText, ScrollArea, Sense,
+    Slider, TextEdit, TextFormat, TextStyle, Ui, Vec2, vec2,
 };
 use interface::theme::{self, nombre, nombre_signe};
-use services::panoramax::{Photo, SITE_IGN};
+use services::panoramax::Photo;
 
 use crate::export_dessus::ExportDessus;
 use crate::favoris::Favoris;
-use crate::filtres::{Filtres, TypePhoto, formater_date_fr, valider_date};
+use crate::filtres::{Filtres, formater_date_fr};
 use crate::mesure_hauteur::Mesures;
+use crate::onglet_favoris::{Renommage, onglet_favoris};
+use crate::onglet_filtres::onglet_filtres;
 use crate::panneau_hauteur;
 use crate::panneau_largeur;
 use crate::panneau_sig::{self, ActionSig};
@@ -143,17 +145,6 @@ impl ChoixPhoto {
     fn seule(id: String) -> Self {
         Self { id, cap: None }
     }
-}
-
-/// Ce que porte le glisser-déposer de la liste des favoris : l'identifiant du favori glissé.
-#[derive(Clone)]
-struct GlisseFavori(String);
-
-/// Favori en cours de renommage : son identifiant, le titre saisi et si le focus reste à donner au champ.
-struct Renommage {
-    id: String,
-    saisie: String,
-    focus_demande: bool,
 }
 
 /// État de la boîte : onglet choisi, repliée ou non.
@@ -366,7 +357,7 @@ fn texte_avec_pastille(ui: &Ui, libelle: &str, couleur: Color32) -> LayoutJob {
 }
 
 /// Texte grisé qui renvoie à l'action utile.
-fn texte_grise(ui: &mut Ui, texte: &str) {
+pub fn texte_grise(ui: &mut Ui, texte: &str) {
     ui.add(Label::new(RichText::new(texte).weak()).wrap());
 }
 
@@ -546,250 +537,8 @@ fn onglet_photo(ui: &mut Ui, id_saisi: &mut String, photo: Option<&PhotoOuverte>
     reponse
 }
 
-/// Infobulle du bouton « Ajouter la photo affichée ».
-const AJOUTER_FAVORI: &str =
-    "Ajoute la photo affichée aux favoris, nommée d'après son lieu (hameau, commune, voie, PR)";
-/// Pourquoi le bouton d'ajout de favori est grisé pendant la recherche du lieu.
-const AJOUT_FAVORI_EN_COURS: &str = "Recherche du lieu en cours";
-/// Infobulle du bouton « Exporter… ».
-const EXPORTER_FAVORIS: &str = "Enregistre les favoris dans un fichier JSON, à reprendre sur un autre poste ou dans web-measures";
-/// Infobulle du bouton « Importer… ».
-const IMPORTER_FAVORIS: &str = "Ajoute les favoris d'un fichier JSON (export de Visura ou de web-measures) ; les photos déjà favorites restent une fois chacune";
-/// Pourquoi les boutons d'export et d'import sont grisés pendant une opération de fichier.
-const FICHIER_FAVORIS_EN_COURS: &str = "Opération de fichier en cours";
-/// Infobulle de la saisie du titre d'un favori.
-const TITRE_FAVORI: &str =
-    "Titre du favori (vide : nom automatique du lieu). Entrée enregistre, Échap annule";
-/// Infobulle de la poignée de réorganisation d'un favori.
-const POIGNEE_FAVORI: &str = "Glisser pour changer l'ordre";
-
-/// Onglet Favoris : ajout de la photo affichée, export et import, puis la liste, que l'on renomme, réorganise
-/// au glisser-déposer et ampute, comme dans web-measures.
-fn onglet_favoris(
-    ui: &mut Ui,
-    favoris: &mut Favoris,
-    photo: Option<&PhotoOuverte>,
-    renommage: &mut Option<Renommage>,
-    message: &mut Option<String>,
-    (ajout_en_cours, fichier_en_cours): (bool, bool),
-) -> ReponseBoite {
-    let mut reponse = ReponseBoite::default();
-    let id_photo = photo.map(|photo| photo.fiche.id.as_str());
-    let deja_favorite = id_photo.is_some_and(|id| favoris.contient(id));
-    // Bouton « Ajouter la photo affichée », grisée tant qu'il ne peut pas avoir d'effet.
-    let (actif, raison) = match (id_photo, deja_favorite) {
-        (None, _) => (false, "Aucune photo affichée"),
-        (Some(_), true) => (
-            false,
-            "Photo déjà en favori (la croix de sa ligne, dans la liste, la retire)",
-        ),
-        (Some(_), false) if ajout_en_cours => (false, AJOUT_FAVORI_EN_COURS),
-        (Some(_), false) => (true, ""),
-    };
-    let bouton = ui.add_enabled(actif, Button::new("Ajouter la photo affichée"));
-    let bouton = if actif {
-        bouton.on_hover_text(AJOUTER_FAVORI)
-    } else {
-        bouton.on_disabled_hover_text(raison)
-    };
-    if bouton.clicked() {
-        reponse.ajouter_favori = true;
-    }
-    // Export et import.
-    ui.horizontal(|ui| {
-        let export = ui.add_enabled(
-            !favoris.vide() && !fichier_en_cours,
-            Button::new("Exporter…"),
-        );
-        let export = if favoris.vide() {
-            export.on_disabled_hover_text("Aucun favori à enregistrer")
-        } else if fichier_en_cours {
-            export.on_disabled_hover_text(FICHIER_FAVORIS_EN_COURS)
-        } else {
-            export.on_hover_text(EXPORTER_FAVORIS)
-        };
-        if export.clicked() {
-            reponse.exporter_favoris = true;
-        }
-        let import = ui.add_enabled(!fichier_en_cours, Button::new("Importer…"));
-        let import = if fichier_en_cours {
-            import.on_disabled_hover_text(FICHIER_FAVORIS_EN_COURS)
-        } else {
-            import.on_hover_text(IMPORTER_FAVORIS)
-        };
-        if import.clicked() {
-            reponse.importer_favoris = true;
-        }
-    });
-    if let Some(message) = message {
-        texte_grise(ui, message);
-    }
-    ui.separator();
-    if favoris.vide() {
-        texte_grise(
-            ui,
-            "Aucun favori. Le bouton « Ajouter la photo affichée » retient la photo ouverte.",
-        );
-        return reponse;
-    }
-    // Liste : une ligne par favori, réorganisable au glisser-déposer (sauf pendant la saisie d'un titre).
-    let mut lignes: Vec<Rect> = Vec::new();
-    let mut a_ouvrir: Option<ChoixPhoto> = None;
-    let mut a_retirer: Option<String> = None;
-    let mut a_renommer: Option<(String, String)> = None;
-    let mut a_deplacer: Option<(String, usize)> = None;
-    for favori in favoris.liste() {
-        let actuelle = id_photo == Some(favori.id.as_str());
-        if renommage.as_ref().is_some_and(|etat| etat.id == favori.id) {
-            let ligne = ui.horizontal(|ui| {
-                let Some(etat) = renommage.as_mut() else {
-                    return;
-                };
-                let champ = ui.add(
-                    TextEdit::singleline(&mut etat.saisie)
-                        .desired_width(ui.available_width())
-                        .hint_text(&favori.nom),
-                );
-                if etat.focus_demande {
-                    champ.request_focus();
-                    etat.focus_demande = false;
-                }
-                let champ = champ.on_hover_text(TITRE_FAVORI);
-                if champ.lost_focus() {
-                    let annule = ui.input(|entree| entree.key_pressed(eframe::egui::Key::Escape));
-                    if !annule {
-                        a_renommer = Some((favori.id.clone(), etat.saisie.clone()));
-                    }
-                    *renommage = None;
-                }
-            });
-            lignes.push(ligne.response.rect);
-            continue;
-        }
-        let ligne = ui.horizontal(|ui| {
-            ui.dnd_drag_source(
-                Id::unique(("glisser_favori", &favori.id)),
-                GlisseFavori(favori.id.clone()),
-                |ui| {
-                    ui.label(RichText::new("↕").weak());
-                },
-            )
-            .response
-            .on_hover_text(POIGNEE_FAVORI);
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                if ui
-                    .small_button("×")
-                    .on_hover_text("Retirer ce favori")
-                    .clicked()
-                {
-                    a_retirer = Some(favori.id.clone());
-                }
-                if ui
-                    .small_button("✎")
-                    .on_hover_text("Renommer ce favori")
-                    .clicked()
-                {
-                    *renommage = Some(Renommage {
-                        id: favori.id.clone(),
-                        saisie: favori.titre.clone().unwrap_or_default(),
-                        focus_demande: true,
-                    });
-                }
-                ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
-                    let texte = match &favori.titre {
-                        Some(titre) => titre.clone(),
-                        None => favori.nom.clone(),
-                    };
-                    let bouton = ui
-                        .add(Button::selectable(actuelle, texte).wrap())
-                        .on_hover_ui(|ui| {
-                            if actuelle {
-                                ui.label("Photo affichée");
-                            } else if let Some(cap) = favori.cap {
-                                ui.label(format!(
-                                    "Aller à la photo {} · Cap : {}°",
-                                    favori.id,
-                                    nombre(cap, 1)
-                                ));
-                            } else {
-                                ui.label(format!("Aller à la photo {}", favori.id));
-                            }
-                        });
-                    if bouton.clicked() {
-                        a_ouvrir = Some(ChoixPhoto {
-                            id: favori.id.clone(),
-                            cap: favori.cap,
-                        });
-                    }
-                    if favori.titre.is_some() {
-                        ui.add(Label::new(RichText::new(&favori.nom).weak().small()).wrap());
-                    }
-                });
-            });
-        });
-        lignes.push(ligne.response.rect);
-    }
-    // Repère d'insertion pendant le glisser, et dépôt au relâchement.
-    if let Some(glisse) = DragAndDrop::payload::<GlisseFavori>(ui.ctx())
-        && let Some(depart) = favoris
-            .liste()
-            .iter()
-            .position(|favori| favori.id == glisse.0)
-        && let Some(position) = ui.input(|entree| entree.pointer.interact_pos())
-        && ui.max_rect().x_range().contains(position.x)
-    {
-        let index = indice_d_insertion(&lignes, position.y);
-        // Juste avant ou juste après la ligne glissée : rien ne changerait, pas de repère.
-        if index != depart && index != depart + 1 {
-            let demi_espace = ui.spacing().item_spacing.y / 2.0;
-            let y = y_du_repere(&lignes, index, demi_espace);
-            ui.painter()
-                .hline(ui.max_rect().x_range(), y, ui.visuals().selection.stroke);
-        }
-        if ui.input(|entree| entree.pointer.primary_released()) {
-            a_deplacer = Some((glisse.0.clone(), index));
-        }
-    }
-    if let Some((id, index)) = a_deplacer {
-        favoris.deplacer(&id, index);
-    }
-    if let Some(id) = a_retirer {
-        favoris.retirer(&id);
-    }
-    if let Some((id, titre)) = a_renommer {
-        favoris.renommer(&id, &titre);
-    }
-    let n = favoris.nombre();
-    let pluriel = if n > 1 { "s" } else { "" };
-    texte_grise(
-        ui,
-        &format!("{n} photo{pluriel} · gardée{pluriel} dans Visura"),
-    );
-    reponse.a_ouvrir = a_ouvrir;
-    reponse
-}
-
-/// Index d'insertion (0 à n) sous le pointeur, comme `insertionIndex` de favoris.js : avant la première ligne
-/// dont le milieu est au-dessous du pointeur.
-fn indice_d_insertion(lignes: &[Rect], y: f32) -> usize {
-    lignes
-        .iter()
-        .position(|ligne| y < ligne.center().y)
-        .unwrap_or(lignes.len())
-}
-
-/// Ordonnée du repère d'insertion : au milieu de l'intervalle entre deux lignes, une demi-marge au-dessus de la
-/// première ou au-dessous de la dernière, comme `showMarker` de favoris.js.
-fn y_du_repere(lignes: &[Rect], index: usize, demi_espace: f32) -> f32 {
-    match index {
-        0 => lignes[0].top() - demi_espace,
-        index if index >= lignes.len() => lignes[lignes.len() - 1].bottom() + demi_espace,
-        index => (lignes[index - 1].bottom() + lignes[index].top()) / 2.0,
-    }
-}
-
 /// Texte du presse-papiers ; `None` s'il est vide ou illisible.
-fn texte_du_presse_papiers() -> Option<String> {
+pub fn texte_du_presse_papiers() -> Option<String> {
     arboard::Clipboard::new()
         .ok()?
         .get_text()
@@ -799,7 +548,7 @@ fn texte_du_presse_papiers() -> Option<String> {
 
 /// Premier identifiant de photo dans le texte : un UUID (8-4-4-4-12 caractères hexadécimaux), en minuscules.
 /// Accepte un identifiant collé seul ou un lien Panoramax qui le contient.
-fn identifiant_photo(texte: &str) -> Option<String> {
+pub fn identifiant_photo(texte: &str) -> Option<String> {
     let minuscules = texte.to_lowercase();
     let octets = minuscules.as_bytes();
     (0..octets.len().saturating_sub(35))
@@ -1069,265 +818,6 @@ fn texte_dimensions(largeur: u32, hauteur: u32) -> String {
     format!("{largeur} × {hauteur} px")
 }
 
-/// Onglet « Filtres » : instance Panoramax, critères sur les photos et filtre par séquence.
-fn onglet_filtres(
-    ui: &mut Ui,
-    filtres: &mut Filtres,
-    date_saisie: &mut String,
-    sequence_saisie: &mut String,
-) -> ReponseBoite {
-    let mut reponse = ReponseBoite::default();
-
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new("Filtres appliqués").strong());
-            ui.add(Label::new(RichText::new(filtres.criteres.resume()).weak()).wrap());
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add_enabled(!filtres.est_par_defaut(), Button::new("Réinitialiser"))
-                .on_hover_text(
-                    "Rétablir les filtres par défaut (IGN, Conseil départemental de la Côte-d'Or)",
-                )
-                .clicked()
-            {
-                filtres.reinitialiser();
-                date_saisie.clear();
-                sequence_saisie.clear();
-                reponse.instance_modifiee = true;
-                reponse.filtres_modifies = true;
-            }
-        });
-    });
-
-    ui.add_space(4.0);
-    let instance_avant = filtres.instance.clone();
-    ui.horizontal(|ui| {
-        ui.label("Instance Panoramax");
-        ComboBox::from_id_salt("filtre_instance")
-            .selected_text(filtres.nom_instance_courante())
-            .show_ui(ui, |ui| {
-                ui.selectable_value(
-                    &mut filtres.instance,
-                    None,
-                    "Toutes les instances (méta-catalogue)",
-                );
-                if filtres.instances_connues.is_empty() {
-                    ui.selectable_value(
-                        &mut filtres.instance,
-                        Some(SITE_IGN.to_owned()),
-                        "IGN (panoramax.ign.fr)",
-                    );
-                    if let Some(url) = instance_avant.as_ref().filter(|u| u.as_str() != SITE_IGN) {
-                        ui.selectable_value(&mut filtres.instance, Some(url.clone()), url);
-                    }
-                } else {
-                    for instance in &filtres.instances_connues {
-                        ui.selectable_value(
-                            &mut filtres.instance,
-                            Some(instance.url.clone()),
-                            &instance.nom,
-                        );
-                    }
-                }
-            });
-    });
-    if filtres.instance != instance_avant {
-        reponse.instance_modifiee = true;
-    }
-    texte_grise(
-        ui,
-        "Par défaut : l'IGN, qui sert les photos du conseil départemental (plus rapide que le méta-catalogue).",
-    );
-
-    ui.separator();
-    ui.label(RichText::new("Photos").strong());
-
-    Grid::new("grille_filtres").num_columns(2).show(ui, |ui| {
-        ui.label("Producteur");
-        let producteur_avant = filtres.criteres.producteur.clone();
-        let nom_producteur = filtres
-            .criteres
-            .producteur
-            .as_ref()
-            .map_or("Tous", |p| p.nom.as_str());
-        ComboBox::from_id_salt("filtre_producteur")
-            .selected_text(nom_producteur)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut filtres.criteres.producteur, None, "Tous");
-                for producteur in &filtres.producteurs_connus {
-                    ui.selectable_value(
-                        &mut filtres.criteres.producteur,
-                        Some(producteur.clone()),
-                        &producteur.nom,
-                    );
-                }
-            });
-        if filtres.criteres.producteur != producteur_avant {
-            reponse.filtres_modifies = true;
-        }
-        ui.end_row();
-
-        ui.label("Précision GPS");
-        let gps_avant = filtres.criteres.precision_gps_max;
-        let nom_gps = match filtres.criteres.precision_gps_max {
-            None => "Toute précision GPS",
-            Some(v) if (v - 2.0).abs() < 1e-6 => "GPS ≤ 2 m (relevé)",
-            Some(v) if (v - 4.0).abs() < 1e-6 => "GPS ≤ 4 m",
-            Some(_) => "Personnalisée",
-        };
-        ComboBox::from_id_salt("filtre_gps")
-            .selected_text(nom_gps)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(
-                    &mut filtres.criteres.precision_gps_max,
-                    None,
-                    "Toute précision GPS",
-                );
-                ui.selectable_value(
-                    &mut filtres.criteres.precision_gps_max,
-                    Some(2.0),
-                    "GPS ≤ 2 m (relevé)",
-                );
-                ui.selectable_value(
-                    &mut filtres.criteres.precision_gps_max,
-                    Some(4.0),
-                    "GPS ≤ 4 m",
-                );
-            });
-        if filtres.criteres.precision_gps_max != gps_avant {
-            reponse.filtres_modifies = true;
-        }
-        ui.end_row();
-
-        ui.label("Type");
-        let type_avant = filtres.criteres.type_photo;
-        let nom_type = filtres
-            .criteres
-            .type_photo
-            .map_or("Tous types", TypePhoto::libelle);
-        ComboBox::from_id_salt("filtre_type")
-            .selected_text(nom_type)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut filtres.criteres.type_photo, None, "Tous types");
-                ui.selectable_value(
-                    &mut filtres.criteres.type_photo,
-                    Some(TypePhoto::Panoramique),
-                    TypePhoto::Panoramique.libelle(),
-                );
-                ui.selectable_value(
-                    &mut filtres.criteres.type_photo,
-                    Some(TypePhoto::Classique),
-                    TypePhoto::Classique.libelle(),
-                );
-            });
-        if filtres.criteres.type_photo != type_avant {
-            reponse.filtres_modifies = true;
-        }
-        ui.end_row();
-
-        ui.label("Depuis le");
-        ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                let edit = TextEdit::singleline(date_saisie)
-                    .desired_width(110.0)
-                    .hint_text("JJ/MM/AAAA")
-                    .show(ui)
-                    .response;
-                if edit.changed() {
-                    if date_saisie.trim().is_empty() {
-                        if filtres.criteres.depuis.is_some() {
-                            filtres.criteres.depuis = None;
-                            reponse.filtres_modifies = true;
-                        }
-                    } else if let Some(iso) = valider_date(date_saisie)
-                        && filtres.criteres.depuis.as_deref() != Some(iso.as_str())
-                    {
-                        filtres.criteres.depuis = Some(iso);
-                        reponse.filtres_modifies = true;
-                    }
-                }
-                let peut_effacer = !date_saisie.is_empty() || filtres.criteres.depuis.is_some();
-                if ui
-                    .add_enabled(peut_effacer, Button::new("Effacer"))
-                    .clicked()
-                {
-                    date_saisie.clear();
-                    if filtres.criteres.depuis.is_some() {
-                        filtres.criteres.depuis = None;
-                        reponse.filtres_modifies = true;
-                    }
-                }
-            });
-            if !date_saisie.trim().is_empty() && valider_date(date_saisie).is_none() {
-                ui.label(
-                    RichText::new("Format : JJ/MM/AAAA")
-                        .small()
-                        .color(theme::COULEUR_DANGER),
-                );
-            }
-        });
-        ui.end_row();
-    });
-
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label("Séquence");
-        let identifiant = identifiant_photo(sequence_saisie);
-        let champ = TextEdit::singleline(sequence_saisie)
-            .desired_width(210.0)
-            .hint_text("UUID de la séquence ou de la photo")
-            .show(ui)
-            .response;
-        let mut colle = None;
-        champ.context_menu(|ui| {
-            if ui.button("Coller").clicked() {
-                colle = texte_du_presse_papiers();
-                ui.close();
-            }
-        });
-        if let Some(texte) = colle {
-            *sequence_saisie = texte;
-        }
-        let entree = champ.lost_focus()
-            && ui.input(|i| i.key_pressed(eframe::egui::Key::Enter));
-        let peut_appliquer = identifiant.is_some() && !filtres.resolution_en_cours();
-        if (entree && peut_appliquer)
-            || ui
-                .add_enabled(peut_appliquer, Button::new("Afficher"))
-                .on_hover_text("Afficher cette séquence seule sur la carte")
-                .on_disabled_hover_text(
-                    "Collez l'identifiant (UUID) d'une séquence ou d'une photo, ou un lien Panoramax",
-                )
-                .clicked()
-        {
-            reponse.appliquer_sequence = identifiant;
-        }
-        if ui
-            .add_enabled(filtres.criteres.sequence.is_some(), Button::new("Retirer"))
-            .on_hover_text("Retirer le filtre par séquence : tout le filaire est de nouveau affiché")
-            .clicked()
-        {
-            sequence_saisie.clear();
-            reponse.retirer_sequence = true;
-        }
-    });
-    if let Some((message, est_erreur)) = &filtres.message_sequence {
-        if *est_erreur {
-            ui.add(Label::new(RichText::new(message).color(theme::COULEUR_DANGER)).wrap());
-        } else {
-            texte_grise(ui, message);
-        }
-    }
-
-    ui.separator();
-    texte_grise(
-        ui,
-        "S'applique au filaire et aux photos ouvertes par un clic sur la carte. Par défaut : photos RTK du conseil départemental de la Côte-d'Or, ce que demandent les calculs (autres producteurs : mesures peu fiables).",
-    );
-    reponse
-}
-
 /// État d'accès aux services web et vidage du cache disque.
 fn onglet_services(
     ui: &mut Ui,
@@ -1392,7 +882,43 @@ fn onglet_services(
 }
 
 #[cfg(test)]
+pub mod essais {
+    use eframe::egui::epaint::ClippedShape;
+    use eframe::egui::{Event, Modifiers, PointerButton, Pos2, Rect, Shape};
+
+    /// Centre du texte `cible` parmi les formes dessinées.
+    pub fn centre_du_texte(shapes: &[ClippedShape], cible: &str) -> Pos2 {
+        fn chercher(shape: &Shape, cible: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(texte) if texte.galley.text() == cible => {
+                    Some(Rect::from_min_size(texte.pos, texte.galley.size()).center())
+                }
+                Shape::Vec(liste) => liste.iter().find_map(|s| chercher(s, cible)),
+                _ => None,
+            }
+        }
+        shapes
+            .iter()
+            .find_map(|clipped| chercher(&clipped.shape, cible))
+            .unwrap_or_else(|| panic!("texte « {cible} » introuvable"))
+    }
+
+    /// Appui ou relâchement du bouton principal.
+    pub fn clic(pos: Pos2, presse: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: presse,
+            modifiers: Modifiers::NONE,
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use eframe::egui::{CentralPanel, Context, Event, Pos2, RawInput, Rect};
+
+    use super::essais::{centre_du_texte, clic};
     use super::*;
     use crate::photo::essais::fiche_a_360;
 
@@ -1553,259 +1079,6 @@ mod tests {
         assert_eq!(
             texte_producteur(&fiche).as_deref(),
             Some("Département (etalab-2.0)")
-        );
-    }
-
-    /// Quatre lignes empilées de 10 px de haut, espacées de 6 px (3 px de marge de chaque côté).
-    fn lignes_pour_essai() -> Vec<Rect> {
-        (0..4)
-            .map(|index| {
-                let top = index as f32 * 16.0 + 100.0;
-                Rect::from_min_size(eframe::egui::pos2(0.0, top), eframe::egui::vec2(50.0, 10.0))
-            })
-            .collect()
-    }
-
-    #[test]
-    fn l_index_d_insertion_suit_le_pointeur() {
-        let lignes = lignes_pour_essai();
-        // Au-dessus du milieu de la première ligne : avant elle
-        assert_eq!(indice_d_insertion(&lignes, 104.0), 0);
-        // Juste au-dessous de son milieu : après elle
-        assert_eq!(indice_d_insertion(&lignes, 106.0), 1);
-        // Dans l'intervalle entre deux lignes : avant la suivante
-        assert_eq!(indice_d_insertion(&lignes, 112.0), 1);
-        // Au-dessous de la dernière : après elle
-        assert_eq!(indice_d_insertion(&lignes, 1000.0), 4);
-        // Liste vide : après tout
-        assert_eq!(indice_d_insertion(&[], 0.0), 0);
-    }
-
-    #[test]
-    fn le_repere_d_insertion_est_entre_les_lignes() {
-        let lignes = lignes_pour_essai();
-        // Au-dessus de la première : une demi-marge au-dessus d'elle
-        assert!((y_du_repere(&lignes, 0, 3.0) - 97.0).abs() < 1e-5);
-        // Entre les lignes 0 et 1 : au milieu de l'intervalle
-        assert!((y_du_repere(&lignes, 1, 3.0) - 113.0).abs() < 1e-5);
-        // Après la dernière : une demi-marge au-dessous d'elle
-        assert!((y_du_repere(&lignes, 4, 3.0) - 161.0).abs() < 1e-5);
-    }
-
-    use crate::favoris::Favori;
-    use eframe::egui::{
-        CentralPanel, Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Shape, pos2,
-        vec2,
-    };
-
-    fn deux_favoris() -> Favoris {
-        let mut favoris = Favoris::default();
-        favoris.ajouter(Favori::de_la_photo(
-            "00000000-0000-0000-0000-000000000001".to_owned(),
-            None,
-            Some("2026-01-01"),
-            Some(90.0),
-        ));
-        favoris.ajouter(Favori::de_la_photo(
-            "00000000-0000-0000-0000-000000000002".to_owned(),
-            None,
-            Some("2026-01-02"),
-            None,
-        ));
-        favoris
-    }
-
-    fn image_favoris(
-        contexte: &Context,
-        favoris: &mut Favoris,
-        renommage: &mut Option<Renommage>,
-        evenements: Vec<Event>,
-    ) -> (ReponseBoite, Vec<eframe::egui::epaint::ClippedShape>) {
-        let mut reponse = ReponseBoite::default();
-        let mut message = None;
-        let entree = RawInput {
-            events: evenements,
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320.0, 400.0))),
-            ..RawInput::default()
-        };
-        let mut sortie = contexte.run_ui(entree, |ui| {
-            CentralPanel::default().show(ui, |ui| {
-                reponse =
-                    onglet_favoris(ui, favoris, None, renommage, &mut message, (false, false));
-            });
-        });
-        sortie.textures_delta.clear();
-        (reponse, sortie.shapes)
-    }
-
-    fn centre_du_texte(shapes: &[eframe::egui::epaint::ClippedShape], cible: &str) -> Pos2 {
-        fn chercher(shape: &Shape, cible: &str) -> Option<Pos2> {
-            match shape {
-                Shape::Text(texte) if texte.galley.text() == cible => {
-                    Some(Rect::from_min_size(texte.pos, texte.galley.size()).center())
-                }
-                Shape::Vec(liste) => liste.iter().find_map(|s| chercher(s, cible)),
-                _ => None,
-            }
-        }
-        shapes
-            .iter()
-            .find_map(|clipped| chercher(&clipped.shape, cible))
-            .unwrap_or_else(|| panic!("texte « {cible} » introuvable"))
-    }
-
-    fn clic(pos: Pos2, presse: bool) -> Event {
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed: presse,
-            modifiers: Modifiers::NONE,
-        }
-    }
-
-    fn touche(key: Key) -> Event {
-        Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        }
-    }
-
-    #[test]
-    fn cliquer_un_favori_l_ouvre_sans_demarrer_de_glisser() {
-        let contexte = Context::default();
-        let mut favoris = deux_favoris();
-        let mut renommage = None;
-        let (_, shapes) = image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
-        let cible = centre_du_texte(&shapes, "Photo du 01/01/2026");
-
-        image_favoris(
-            &contexte,
-            &mut favoris,
-            &mut renommage,
-            vec![Event::PointerMoved(cible), clic(cible, true)],
-        );
-        let (reponse, _) = image_favoris(
-            &contexte,
-            &mut favoris,
-            &mut renommage,
-            vec![clic(cible, false)],
-        );
-
-        let a_ouvrir = reponse.a_ouvrir.expect("le favori cliqué doit s'ouvrir");
-        assert_eq!(a_ouvrir.id, "00000000-0000-0000-0000-000000000001");
-        assert_eq!(a_ouvrir.cap, Some(90.0));
-        assert!(DragAndDrop::payload::<GlisseFavori>(&contexte).is_none());
-    }
-
-    #[test]
-    fn renommer_un_favori_avec_entree_enregistre_le_titre() {
-        let contexte = Context::default();
-        let mut favoris = deux_favoris();
-        let mut renommage = None;
-        let (_, shapes) = image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
-        let crayon = centre_du_texte(&shapes, "✎");
-
-        image_favoris(
-            &contexte,
-            &mut favoris,
-            &mut renommage,
-            vec![Event::PointerMoved(crayon), clic(crayon, true)],
-        );
-        image_favoris(
-            &contexte,
-            &mut favoris,
-            &mut renommage,
-            vec![clic(crayon, false)],
-        );
-        assert!(renommage.is_some());
-        assert!(DragAndDrop::payload::<GlisseFavori>(&contexte).is_none());
-
-        // Image suivante : le champ de saisie apparaît et prend le focus.
-        image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
-        // Saisie du nouveau titre puis validation par Entrée.
-        image_favoris(
-            &contexte,
-            &mut favoris,
-            &mut renommage,
-            vec![Event::Text("Mon virage".to_owned()), touche(Key::Enter)],
-        );
-
-        assert!(renommage.is_none());
-        assert_eq!(favoris.liste()[0].titre.as_deref(), Some("Mon virage"));
-    }
-
-    #[test]
-    fn echap_annule_le_renommage_du_favori() {
-        let contexte = Context::default();
-        let mut favoris = deux_favoris();
-        favoris.renommer("00000000-0000-0000-0000-000000000001", "Initial");
-        let mut renommage = None;
-        let (_, shapes) = image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
-        let crayon = centre_du_texte(&shapes, "✎");
-
-        image_favoris(
-            &contexte,
-            &mut favoris,
-            &mut renommage,
-            vec![Event::PointerMoved(crayon), clic(crayon, true)],
-        );
-        image_favoris(
-            &contexte,
-            &mut favoris,
-            &mut renommage,
-            vec![clic(crayon, false)],
-        );
-        image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
-        image_favoris(
-            &contexte,
-            &mut favoris,
-            &mut renommage,
-            vec![Event::Text("Autre".to_owned()), touche(Key::Escape)],
-        );
-
-        assert!(renommage.is_none());
-        assert_eq!(favoris.liste()[0].titre.as_deref(), Some("Initial"));
-    }
-
-    #[test]
-    fn glisser_la_poignee_reorganise_les_favoris() {
-        let contexte = Context::default();
-        let mut favoris = deux_favoris();
-        let mut renommage = None;
-        let (_, shapes) = image_favoris(&contexte, &mut favoris, &mut renommage, Vec::new());
-        let poignee = centre_du_texte(&shapes, "↕");
-        let second = centre_du_texte(&shapes, "Photo du 02/01/2026");
-        let sous_le_second = pos2(second.x, second.y + 20.0);
-
-        image_favoris(
-            &contexte,
-            &mut favoris,
-            &mut renommage,
-            vec![Event::PointerMoved(poignee), clic(poignee, true)],
-        );
-        image_favoris(
-            &contexte,
-            &mut favoris,
-            &mut renommage,
-            vec![Event::PointerMoved(sous_le_second)],
-        );
-        image_favoris(
-            &contexte,
-            &mut favoris,
-            &mut renommage,
-            vec![clic(sous_le_second, false)],
-        );
-
-        assert_eq!(
-            favoris.liste()[0].id,
-            "00000000-0000-0000-0000-000000000002"
-        );
-        assert_eq!(
-            favoris.liste()[1].id,
-            "00000000-0000-0000-0000-000000000001"
         );
     }
 

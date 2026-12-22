@@ -43,6 +43,8 @@ mod mesure_hauteur;
 mod mesure_largeur;
 mod mouvement;
 mod navigation_sol;
+mod onglet_favoris;
+mod onglet_filtres;
 mod panneau_hauteur;
 mod panneau_largeur;
 mod panneau_sig;
@@ -98,6 +100,7 @@ use capture::Capture;
 use carte::{ActionCarte, Carte, Fond};
 use chrono::{Chrono, FinImage};
 use disposition::{CLE_DISPOSITION, Disposition};
+use espace_carte::CarteAffichee;
 use export_dessus::ExportDessus;
 use favoris::{AjoutFavori, Favoris, FichierFavoris};
 use fenetre_carte::{CLE_FORMAT, FenetreCarte, Format};
@@ -1695,6 +1698,381 @@ const TAILLE_MAX_CACHE: u64 = 2 * 1024 * 1024 * 1024;
 /// Valeur de la colonne `prechargee` du chronomètre quand la photo n'était pas dans les voisines préparées.
 const PRECHARGEE_A_DEMANDER: u8 = 2;
 
+/// Ce que rendent les vues après une image.
+struct Vues {
+    reponse_boite: ReponseBoite,
+    /// Action de la visionneuse, sinon touche tapée dans la fenêtre de la carte.
+    action_photo: Option<ActionVisionneuse>,
+    carte: Option<CarteAffichee>,
+}
+
+impl Visura {
+    /// Retire le focus à l'appui sur Entrée : sinon elle actionnerait le bouton qui l'a, dont ⏯.
+    fn liberer_la_touche_entree(&self, contexte: &Context) {
+        if !self.clavier_photo_bloque
+            && self.photo.is_some()
+            && contexte.memory(|m| m.focused().is_some())
+            && contexte.input(|i| !i.modifiers.any() && i.key_pressed(Key::Enter))
+        {
+            contexte.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
+    }
+
+    /// Relève les résultats des tâches de fond.
+    fn relever_les_taches(&mut self, contexte: &Context) {
+        self.relever_photos();
+        self.relever_l_ajout_de_favori();
+        self.relever_le_fichier_des_favoris();
+        self.relever_alentours();
+        self.relever_paquet();
+        self.services.relever();
+        self.relever_vidage_cache(contexte);
+        self.export_dessus.relever();
+        self.sig.relever();
+        if let Some(emprise) = self.sig.prendre_emprise_a_cadrer() {
+            self.carte.cadrer_emprise(emprise);
+        }
+    }
+
+    /// Importe dans la couche SIG les fichiers déposés sur la fenêtre.
+    fn importer_les_fichiers_deposes(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        let fichiers_deposes: Vec<_> = contexte.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| {
+                    p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "geojson"
+                                | "json"
+                                | "zip"
+                                | "shp"
+                                | "dbf"
+                                | "prj"
+                                | "cpg"
+                                | "csv"
+                                | "txt"
+                        )
+                    })
+                })
+                .collect()
+        });
+        if !fichiers_deposes.is_empty() {
+            self.demander_action_sensible(
+                contexte,
+                cadre,
+                ActionSensible::ImporterChemins(fichiers_deposes),
+            );
+            self.boite.ouvrir(Onglet::Sig);
+        }
+    }
+
+    /// Demande l'altitude du sol des objets SIG proches de la photo et de ses voisines connues.
+    fn lire_les_altitudes_du_sig(&mut self, contexte: &Context) {
+        if let Some(photo) = self.photo.as_ref() {
+            let mut cameras = vec![photo.fiche.position];
+            let mut suivant = photo.fiche.suivante.clone();
+            for _ in 0..5 {
+                let Some(v) = suivant else { break };
+                let Some(f) = self.fiches_connues.trouver(&v.id) else {
+                    break;
+                };
+                cameras.push(f.position);
+                suivant = f.suivante;
+            }
+            let mut precedent = photo.fiche.precedente.clone();
+            for _ in 0..5 {
+                let Some(v) = precedent else { break };
+                let Some(f) = self.fiches_connues.trouver(&v.id) else {
+                    break;
+                };
+                cameras.push(f.position);
+                precedent = f.precedente;
+            }
+            self.sig
+                .actualiser_altitudes(contexte, &self.client, &cameras);
+        }
+    }
+
+    /// Cadre la carte sur la séquence demandée au filtre, une fois trouvée.
+    fn suivre_la_sequence_filtree(&mut self) {
+        if let Some(sequence) = self.filtres.avancer() {
+            self.boite.synchroniser_sequence(&sequence.id);
+            self.appliquer_filtres(false);
+            if let Some(emprise) = sequence.emprise {
+                self.carte.cadrer_emprise(emprise);
+            }
+        }
+    }
+
+    /// Le profil et la vue du dessus savent si la photo est posée sur un pont : le sol plat s'y impose et le
+    /// LiDAR du fond franchi est écarté, et tout retombe dès qu'une lecture tranche pour une photo hors pont.
+    fn poser_la_photo_sur_un_pont(&mut self) {
+        if let Some(photo) = self.photo.as_ref() {
+            let pont = self
+                .profil
+                .sur_un_pont(&photo.fiche.id)
+                .or_else(|| self.vue_dessus.pont_de_la_photo(&photo.fiche.id));
+            if self
+                .hauteur
+                .preparations
+                .poser_sur_un_pont_automatique(pont)
+            {
+                self.hauteur.mesures.marquer_a_recalculer();
+            }
+        }
+    }
+
+    /// Affiche la boîte d'informations, la carte et la photo selon la disposition choisie.
+    fn afficher_les_vues(&mut self, ui: &mut Ui) -> Vues {
+        // En plein écran, la photo est seule ; la colonne retrouve sa largeur en sortant.
+        // Choix figé pour l'image : un clic sur un bouton de disposition ne compte qu'à la suivante.
+        let echangees = self.vues_echangees();
+        let detachee = self.disposition == Disposition::Detachee;
+        let largeur_colonne = (ui.available_width() * PART_COLONNE).max(LARGEUR_MIN_COLONNE);
+        let mut reponse_boite = ReponseBoite::default();
+        let (mut action_photo, mut carte) = (None, None);
+        if !self.plein_ecran {
+            Panel::right("colonne")
+                .resizable(true)
+                .default_size(largeur_colonne)
+                .min_size(LARGEUR_MIN_COLONNE)
+                .frame(Frame::NONE)
+                .show(ui, |ui| {
+                    if detachee {
+                        reponse_boite = self.colonne_sans_carte(ui);
+                        return;
+                    }
+                    reponse_boite = self.boite_d_informations(ui);
+                    if echangees {
+                        let cadre = Frame::central_panel(ui.style());
+                        action_photo = cadre.show(ui, |ui| self.panneau_photo(ui, 0.0)).inner;
+                    } else {
+                        // Isoler la carte dans son propre Ui : `boite_d_informations` a élargi le `min_rect` de `ui`
+                        // en bas ; sans ce cadre, `walkers::Map::ui_contains_pointer()` resterait vrai sur la boîte
+                        // d'informations et la molette zoomerait la carte en fin de défilement.
+                        carte = Some(Frame::NONE.show(ui, |ui| self.afficher_la_carte(ui)).inner);
+                    }
+                });
+        }
+        // Après la boîte, qui dit quelle mesure mettre en évidence sur la carte, et avant la photo, que ses touches tournent.
+        let mut clavier = ClavierDeLaCarte::default();
+        if detachee {
+            let (affichee, touches) = self.afficher_la_fenetre_de_la_carte(ui.ctx());
+            carte = Some(affichee);
+            clavier = touches;
+        } else {
+            self.fenetre_carte.fermer();
+        }
+        if echangees {
+            CentralPanel::default()
+                .frame(Frame::NONE)
+                .show(ui, |ui| carte = Some(self.afficher_la_carte(ui)));
+        } else {
+            CentralPanel::default().show(ui, |ui| {
+                action_photo = self.panneau_photo(ui, clavier.rotation);
+            });
+        }
+        Vues {
+            reponse_boite,
+            action_photo: action_photo.or(clavier.action),
+            carte,
+        }
+    }
+
+    /// Exécute ce que la boîte d'informations demande.
+    fn repondre_a_la_boite(
+        &mut self,
+        contexte: &Context,
+        cadre: &eframe::Frame,
+        reponse: ReponseBoite,
+    ) {
+        if let Some(choix) = reponse.a_ouvrir {
+            self.aller_a(contexte, &choix.id, choix.cap);
+        }
+        if reponse.ajouter_favori {
+            self.ajouter_le_favori(contexte);
+        }
+        if reponse.exporter_favoris {
+            self.exporter_les_favoris(contexte, cadre);
+        }
+        if reponse.importer_favoris {
+            self.importer_des_favoris(contexte, cadre);
+        }
+        if reponse.verifier_services {
+            self.services.lancer(contexte, &self.client);
+        }
+        if reponse.vider_cache {
+            self.lancer_vidage_cache(contexte);
+        }
+        if reponse.ouvrir_a_propos {
+            self.a_propos = true;
+        }
+        if reponse.filtres_modifies || reponse.instance_modifiee {
+            self.appliquer_filtres(reponse.instance_modifiee);
+        }
+        if let Some(id) = reponse.appliquer_sequence {
+            self.filtres
+                .lancer_resolution_sequence(contexte, &self.client, id);
+        }
+        if reponse.retirer_sequence {
+            self.filtres.retirer_sequence();
+            self.appliquer_filtres(false);
+        }
+        if self.export_dessus.prendre_la_demande() {
+            self.lancer_l_export_du_dessus(contexte, cadre);
+        }
+        if let Some(action) = reponse.action_sig {
+            self.executer_action_sig(contexte, cadre, action);
+        }
+    }
+
+    /// Exécute une action de l'onglet « SIG ».
+    fn executer_action_sig(
+        &mut self,
+        contexte: &Context,
+        cadre: &eframe::Frame,
+        action: ActionSig,
+    ) {
+        self.sig.appliquer_saisie();
+        match action {
+            ActionSig::Importer => {
+                self.demander_action_sensible(contexte, cadre, ActionSensible::Importer);
+            }
+            ActionSig::Enregistrer => self.sig.lancer_enregistrement(contexte, cadre),
+            ActionSig::ExporterGeoJson => self.sig.lancer_export_geojson(contexte, cadre),
+            ActionSig::ExporterCsv => self.sig.lancer_export_csv(contexte, cadre),
+            ActionSig::Retirer => {
+                self.demander_action_sensible(contexte, cadre, ActionSensible::Retirer);
+            }
+            ActionSig::Supprimer(index) => {
+                let suppression = ActionSensible::Supprimer(index);
+                self.demander_action_sensible(contexte, cadre, suppression);
+            }
+            ActionSig::AllerObjet(index) => {
+                if let Some(pos) = self
+                    .sig
+                    .couche()
+                    .and_then(|c| c.couche.objets.get(index))
+                    .and_then(|o| o.geometrie.centre())
+                {
+                    self.carte.suivre(pos);
+                    self.chercher_photo(contexte, pos, 100.0);
+                    self.cible_sig = Some((Some(index), pos));
+                }
+            }
+            ActionSig::FicheObjet(index) => {
+                self.fiches_sig.ouvrir_dialogue_objet(&self.sig, index);
+            }
+            ActionSig::FichesTous => {
+                self.fiches_sig.ouvrir_dialogue_tous(&self.sig);
+            }
+        }
+    }
+
+    /// Exécute une action faite sur la carte.
+    fn executer_action_carte(&mut self, contexte: &Context, action: ActionCarte) {
+        match action {
+            ActionCarte::Cliquer { position, rayon_m } => {
+                self.chercher_photo(contexte, position, rayon_m);
+            }
+            ActionCarte::Poser(clic) => self.poser_un_point_de_mesure(clic),
+            ActionCarte::Abandonner => {
+                self.outils_carte.abandonner();
+            }
+            ActionCarte::ReglerLeProfil(geste) => {
+                self.profil.regler(geste, &mut self.hauteur.mesures);
+                contexte.request_repaint();
+            }
+            ActionCarte::AjouterObjetSig(position) => {
+                self.sig.ajouter_point_carte(position);
+                self.boite.ouvrir(Onglet::Sig);
+                contexte.request_repaint();
+            }
+            ActionCarte::SelectionnerObjetSig(index) => {
+                self.sig.selectionner(index);
+                self.boite.ouvrir(Onglet::Sig);
+                contexte.request_repaint();
+            }
+        }
+    }
+
+    /// Exécute une action de la visionneuse, ou de la même touche dans la fenêtre de la carte.
+    fn executer_action_photo(&mut self, contexte: &Context, action: ActionVisionneuse) {
+        match action {
+            ActionVisionneuse::Aller(id) => self.aller_a(contexte, &id, None),
+            ActionVisionneuse::Lecteur(commande) => {
+                self.commander_lecteur(commande);
+                contexte.request_repaint();
+            }
+            ActionVisionneuse::PleinEcran => {
+                self.plein_ecran = !self.plein_ecran;
+                contexte.send_viewport_cmd(ViewportCommand::Fullscreen(self.plein_ecran));
+            }
+            ActionVisionneuse::BasculerCommandes => {
+                self.commandes_depliees = !self.commandes_depliees;
+            }
+            ActionVisionneuse::SuivreLeCap => self.suivre_le_cap = !self.suivre_le_cap,
+            ActionVisionneuse::Profil => self.basculer_le_profil(),
+            ActionVisionneuse::VueDuDessus => self.basculer_la_vue_du_dessus(),
+        }
+    }
+
+    /// Fait avancer les fiches PDF des objets SIG.
+    fn avancer_les_fiches(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        if self.fiches_sig.est_occupee() {
+            // La lecture changerait la photo pendant la capture des fiches.
+            self.lecteur = None;
+        }
+        let api_filtres = self.filtres.api();
+        let action_fiches = self.fiches_sig.avancer(ContexteFiches {
+            ctx: contexte,
+            cadre,
+            client: &self.client,
+            api: &api_filtres,
+            filtre: &self.filtres.criteres,
+            sig: &mut self.sig,
+            carte: &mut self.carte,
+            fond: self.fond,
+            disposition: self.disposition,
+            photo: self.photo.as_mut(),
+            preparations: &self.hauteur.preparations,
+            zone_photo: self.derniere_zone_photo,
+        });
+        if let Some(ActionFiches::OuvrirPhoto(fiche)) = action_fiches {
+            // Une ouverture demandée avant la fiche remplacerait la photo à capturer.
+            self.recherche = None;
+            self.ouverture = None;
+            self.ouvrir_photo_selon(PhotoPrete { fiche, sd: None }, Orientation::FaceAuCap);
+            self.mouvement.arreter();
+        }
+    }
+
+    /// Fin de l'image : la mesure du chronomètre et son texte.
+    fn terminer_le_chrono(&mut self, contexte: &Context, carte: Option<&CarteAffichee>) {
+        if let Some(chrono) = &mut self.chrono {
+            chrono.terminer(&FinImage {
+                carte_s: carte.map(|carte| carte.duree_s),
+                cache_carte: carte.map(|_| self.carte.couches_fixes_reutilisees()),
+                photo: self.photo.as_ref().map_or(0, PhotoOuverte::generation),
+                animation: self.mouvement.en_cours(),
+                sd_affichee: self
+                    .photo
+                    .as_ref()
+                    .is_some_and(|p| !p.en_chargement() && p.erreur.is_none()),
+                hd_en_cours: self.photo.as_ref().is_some_and(PhotoOuverte::hd_en_cours),
+            });
+            afficher_chrono(contexte, &chrono.texte());
+        }
+    }
+}
+
 impl eframe::App for Visura {
     fn save(&mut self, stockage: &mut dyn eframe::Storage) {
         stockage.set_string(
@@ -1755,18 +2133,7 @@ impl eframe::App for Visura {
             || self.fiches_sig.est_occupee()
             || self.sig.a_confirmer().is_some()
             || Popup::is_any_open(&contexte);
-        // Sans cela, Entrée actionnerait le bouton qui a le focus, dont ⏯.
-        if !self.clavier_photo_bloque
-            && self.photo.is_some()
-            && contexte.memory(|m| m.focused().is_some())
-            && contexte.input(|i| !i.modifiers.any() && i.key_pressed(Key::Enter))
-        {
-            contexte.memory_mut(|m| {
-                if let Some(id) = m.focused() {
-                    m.surrender_focus(id);
-                }
-            });
-        }
+        self.liberer_la_touche_entree(&contexte);
         self.supprimer_l_objet_au_clavier(&contexte);
         if let Some(chrono) = &mut self.chrono {
             chrono.ajouter(Instant::now(), cadre.info().cpu_usage);
@@ -1782,94 +2149,11 @@ impl eframe::App for Visura {
         if let Some(id) = self.a_rouvrir.take() {
             self.ouvrir_par_id(&contexte, &id);
         }
-        self.relever_photos();
-        self.relever_l_ajout_de_favori();
-        self.relever_le_fichier_des_favoris();
-        self.relever_alentours();
-        self.relever_paquet();
-        self.services.relever();
-        self.relever_vidage_cache(&contexte);
-        self.export_dessus.relever();
-        self.sig.relever();
-        if let Some(emprise) = self.sig.prendre_emprise_a_cadrer() {
-            self.carte.cadrer_emprise(emprise);
-        }
-        let fichiers_deposes: Vec<_> = contexte.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|f| f.path().to_path_buf())
-                .filter(|p| {
-                    p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
-                        matches!(
-                            ext.to_ascii_lowercase().as_str(),
-                            "geojson"
-                                | "json"
-                                | "zip"
-                                | "shp"
-                                | "dbf"
-                                | "prj"
-                                | "cpg"
-                                | "csv"
-                                | "txt"
-                        )
-                    })
-                })
-                .collect()
-        });
-        if !fichiers_deposes.is_empty() {
-            self.demander_action_sensible(
-                &contexte,
-                cadre,
-                ActionSensible::ImporterChemins(fichiers_deposes),
-            );
-            self.boite.ouvrir(Onglet::Sig);
-        }
-        if let Some(photo) = self.photo.as_ref() {
-            let mut cameras = vec![photo.fiche.position];
-            let mut suivant = photo.fiche.suivante.clone();
-            for _ in 0..5 {
-                let Some(v) = suivant else { break };
-                let Some(f) = self.fiches_connues.trouver(&v.id) else {
-                    break;
-                };
-                cameras.push(f.position);
-                suivant = f.suivante;
-            }
-            let mut precedent = photo.fiche.precedente.clone();
-            for _ in 0..5 {
-                let Some(v) = precedent else { break };
-                let Some(f) = self.fiches_connues.trouver(&v.id) else {
-                    break;
-                };
-                cameras.push(f.position);
-                precedent = f.precedente;
-            }
-            self.sig
-                .actualiser_altitudes(&contexte, &self.client, &cameras);
-        }
-        if let Some(sequence) = self.filtres.avancer() {
-            self.boite.synchroniser_sequence(&sequence.id);
-            self.appliquer_filtres(false);
-            if let Some(emprise) = sequence.emprise {
-                self.carte.cadrer_emprise(emprise);
-            }
-        }
-        // Le profil et la vue du dessus savent si la photo est posée sur un pont : le sol plat s'y impose et le
-        // LiDAR du fond franchi est écarté, et tout retombe dès qu'une lecture tranche pour une photo hors pont.
-        if let Some(photo) = self.photo.as_ref() {
-            let pont = self
-                .profil
-                .sur_un_pont(&photo.fiche.id)
-                .or_else(|| self.vue_dessus.pont_de_la_photo(&photo.fiche.id));
-            if self
-                .hauteur
-                .preparations
-                .poser_sur_un_pont_automatique(pont)
-            {
-                self.hauteur.mesures.marquer_a_recalculer();
-            }
-        }
+        self.relever_les_taches(&contexte);
+        self.importer_les_fichiers_deposes(&contexte, cadre);
+        self.lire_les_altitudes_du_sig(&contexte);
+        self.suivre_la_sequence_filtree();
+        self.poser_la_photo_sur_un_pont();
         self.hauteur.avancer(
             &contexte,
             &self.client,
@@ -1894,129 +2178,16 @@ impl eframe::App for Visura {
         );
         // La liste des mesures, si elle est affichée, dit quelle mesure de la carte est survolée.
         self.hauteur.mesures.survoler_carte(None);
-        // En plein écran, la photo est seule ; la colonne retrouve sa largeur en sortant.
-        // Choix figé pour l'image : un clic sur un bouton de disposition ne compte qu'à la suivante.
-        let echangees = self.vues_echangees();
-        let detachee = self.disposition == Disposition::Detachee;
-        let largeur_colonne = (ui.available_width() * PART_COLONNE).max(LARGEUR_MIN_COLONNE);
-        let (mut reponse_boite, mut action_photo, mut carte) =
-            (ReponseBoite::default(), None, None);
-        if !self.plein_ecran {
-            Panel::right("colonne")
-                .resizable(true)
-                .default_size(largeur_colonne)
-                .min_size(LARGEUR_MIN_COLONNE)
-                .frame(Frame::NONE)
-                .show(ui, |ui| {
-                    if detachee {
-                        reponse_boite = self.colonne_sans_carte(ui);
-                        return;
-                    }
-                    reponse_boite = self.boite_d_informations(ui);
-                    if echangees {
-                        let cadre = Frame::central_panel(ui.style());
-                        action_photo = cadre.show(ui, |ui| self.panneau_photo(ui, 0.0)).inner;
-                    } else {
-                        // Isoler la carte dans son propre Ui : `boite_d_informations` a élargi le `min_rect` de `ui`
-                        // en bas ; sans ce cadre, `walkers::Map::ui_contains_pointer()` resterait vrai sur la boîte
-                        // d'informations et la molette zoomerait la carte en fin de défilement.
-                        carte = Some(Frame::NONE.show(ui, |ui| self.afficher_la_carte(ui)).inner);
-                    }
-                });
-        }
-        // Après la boîte, qui dit quelle mesure mettre en évidence sur la carte, et avant la photo, que ses touches tournent.
-        let mut clavier = ClavierDeLaCarte::default();
-        if detachee {
-            let (affichee, touches) = self.afficher_la_fenetre_de_la_carte(&contexte);
-            carte = Some(affichee);
-            clavier = touches;
-        } else {
-            self.fenetre_carte.fermer();
-        }
-        if echangees {
-            CentralPanel::default()
-                .frame(Frame::NONE)
-                .show(ui, |ui| carte = Some(self.afficher_la_carte(ui)));
-        } else {
-            CentralPanel::default().show(ui, |ui| {
-                action_photo = self.panneau_photo(ui, clavier.rotation);
-            });
-        }
+        let Vues {
+            reponse_boite,
+            action_photo,
+            carte,
+        } = self.afficher_les_vues(ui);
         if let Some(point) = self.requeteur.prendre_point_pr() {
             self.chercher_photo_au_point(&contexte, point);
         }
 
-        if let Some(choix) = reponse_boite.a_ouvrir {
-            self.aller_a(&contexte, &choix.id, choix.cap);
-        }
-        if reponse_boite.ajouter_favori {
-            self.ajouter_le_favori(&contexte);
-        }
-        if reponse_boite.exporter_favoris {
-            self.exporter_les_favoris(&contexte, cadre);
-        }
-        if reponse_boite.importer_favoris {
-            self.importer_des_favoris(&contexte, cadre);
-        }
-        if reponse_boite.verifier_services {
-            self.services.lancer(&contexte, &self.client);
-        }
-        if reponse_boite.vider_cache {
-            self.lancer_vidage_cache(&contexte);
-        }
-        if reponse_boite.ouvrir_a_propos {
-            self.a_propos = true;
-        }
-        if reponse_boite.filtres_modifies || reponse_boite.instance_modifiee {
-            self.appliquer_filtres(reponse_boite.instance_modifiee);
-        }
-        if let Some(id) = reponse_boite.appliquer_sequence {
-            self.filtres
-                .lancer_resolution_sequence(&contexte, &self.client, id);
-        }
-        if reponse_boite.retirer_sequence {
-            self.filtres.retirer_sequence();
-            self.appliquer_filtres(false);
-        }
-        if self.export_dessus.prendre_la_demande() {
-            self.lancer_l_export_du_dessus(&contexte, cadre);
-        }
-        if let Some(action_sig) = reponse_boite.action_sig {
-            self.sig.appliquer_saisie();
-            match action_sig {
-                ActionSig::Importer => {
-                    self.demander_action_sensible(&contexte, cadre, ActionSensible::Importer);
-                }
-                ActionSig::Enregistrer => self.sig.lancer_enregistrement(&contexte, cadre),
-                ActionSig::ExporterGeoJson => self.sig.lancer_export_geojson(&contexte, cadre),
-                ActionSig::ExporterCsv => self.sig.lancer_export_csv(&contexte, cadre),
-                ActionSig::Retirer => {
-                    self.demander_action_sensible(&contexte, cadre, ActionSensible::Retirer);
-                }
-                ActionSig::Supprimer(index) => {
-                    let action = ActionSensible::Supprimer(index);
-                    self.demander_action_sensible(&contexte, cadre, action);
-                }
-                ActionSig::AllerObjet(index) => {
-                    if let Some(pos) = self
-                        .sig
-                        .couche()
-                        .and_then(|c| c.couche.objets.get(index))
-                        .and_then(|o| o.geometrie.centre())
-                    {
-                        self.carte.suivre(pos);
-                        self.chercher_photo(&contexte, pos, 100.0);
-                        self.cible_sig = Some((Some(index), pos));
-                    }
-                }
-                ActionSig::FicheObjet(index) => {
-                    self.fiches_sig.ouvrir_dialogue_objet(&self.sig, index);
-                }
-                ActionSig::FichesTous => {
-                    self.fiches_sig.ouvrir_dialogue_tous(&self.sig);
-                }
-            }
-        }
+        self.repondre_a_la_boite(&contexte, cadre, reponse_boite);
         if let Some(action) = confirmation_sig::afficher(&contexte, &mut self.sig) {
             self.executer_action_sensible(&contexte, cadre, action);
         }
@@ -2024,47 +2195,11 @@ impl eframe::App for Visura {
             self.sig.appliquer_saisie();
             self.fiches_sig.ouvrir_dialogue_objet(&self.sig, idx);
         }
-        match carte.as_ref().and_then(|carte| carte.action) {
-            Some(ActionCarte::Cliquer { position, rayon_m }) => {
-                self.chercher_photo(&contexte, position, rayon_m);
-            }
-            Some(ActionCarte::Poser(clic)) => self.poser_un_point_de_mesure(clic),
-            Some(ActionCarte::Abandonner) => {
-                self.outils_carte.abandonner();
-            }
-            Some(ActionCarte::ReglerLeProfil(geste)) => {
-                self.profil.regler(geste, &mut self.hauteur.mesures);
-                contexte.request_repaint();
-            }
-            Some(ActionCarte::AjouterObjetSig(position)) => {
-                self.sig.ajouter_point_carte(position);
-                self.boite.ouvrir(Onglet::Sig);
-                contexte.request_repaint();
-            }
-            Some(ActionCarte::SelectionnerObjetSig(index)) => {
-                self.sig.selectionner(index);
-                self.boite.ouvrir(Onglet::Sig);
-                contexte.request_repaint();
-            }
-            None => {}
+        if let Some(action) = carte.as_ref().and_then(|carte| carte.action) {
+            self.executer_action_carte(&contexte, action);
         }
-        match action_photo.or(clavier.action) {
-            Some(ActionVisionneuse::Aller(id)) => self.aller_a(&contexte, &id, None),
-            Some(ActionVisionneuse::Lecteur(commande)) => {
-                self.commander_lecteur(commande);
-                contexte.request_repaint();
-            }
-            Some(ActionVisionneuse::PleinEcran) => {
-                self.plein_ecran = !self.plein_ecran;
-                contexte.send_viewport_cmd(ViewportCommand::Fullscreen(self.plein_ecran));
-            }
-            Some(ActionVisionneuse::BasculerCommandes) => {
-                self.commandes_depliees = !self.commandes_depliees;
-            }
-            Some(ActionVisionneuse::SuivreLeCap) => self.suivre_le_cap = !self.suivre_le_cap,
-            Some(ActionVisionneuse::Profil) => self.basculer_le_profil(),
-            Some(ActionVisionneuse::VueDuDessus) => self.basculer_la_vue_du_dessus(),
-            None => {}
+        if let Some(action) = action_photo {
+            self.executer_action_photo(&contexte, action);
         }
         self.avancer_lecteur(&contexte);
         self.preparer_voisines(&contexte);
@@ -2081,46 +2216,8 @@ impl eframe::App for Visura {
         }
         a_propos::fenetre(&contexte, &mut self.a_propos);
         accueil::afficher(&contexte, &mut self.accueil_ouvert);
-        if self.fiches_sig.est_occupee() {
-            // La lecture changerait la photo pendant la capture des fiches.
-            self.lecteur = None;
-        }
-        let api_filtres = self.filtres.api();
-        let action_fiches = self.fiches_sig.avancer(ContexteFiches {
-            ctx: &contexte,
-            cadre,
-            client: &self.client,
-            api: &api_filtres,
-            filtre: &self.filtres.criteres,
-            sig: &mut self.sig,
-            carte: &mut self.carte,
-            fond: self.fond,
-            disposition: self.disposition,
-            photo: self.photo.as_mut(),
-            preparations: &self.hauteur.preparations,
-            zone_photo: self.derniere_zone_photo,
-        });
-        if let Some(ActionFiches::OuvrirPhoto(fiche)) = action_fiches {
-            // Une ouverture demandée avant la fiche remplacerait la photo à capturer.
-            self.recherche = None;
-            self.ouverture = None;
-            self.ouvrir_photo_selon(PhotoPrete { fiche, sd: None }, Orientation::FaceAuCap);
-            self.mouvement.arreter();
-        }
-        if let Some(chrono) = &mut self.chrono {
-            chrono.terminer(&FinImage {
-                carte_s: carte.as_ref().map(|carte| carte.duree_s),
-                cache_carte: carte.map(|_| self.carte.couches_fixes_reutilisees()),
-                photo: self.photo.as_ref().map_or(0, PhotoOuverte::generation),
-                animation: self.mouvement.en_cours(),
-                sd_affichee: self
-                    .photo
-                    .as_ref()
-                    .is_some_and(|p| !p.en_chargement() && p.erreur.is_none()),
-                hd_en_cours: self.photo.as_ref().is_some_and(PhotoOuverte::hd_en_cours),
-            });
-            afficher_chrono(&contexte, &chrono.texte());
-        }
+        self.avancer_les_fiches(&contexte, cadre);
+        self.terminer_le_chrono(&contexte, carte.as_ref());
     }
 }
 
