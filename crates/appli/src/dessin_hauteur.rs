@@ -756,10 +756,8 @@ pub fn dessiner_droite(
     let points = trace.points_entre(bas, haut);
     trace_de_la_droite(painter, &points, epaisseur);
     for (curseur, h) in hauteurs.curseurs() {
-        let en_attente = matches!(curseur, Curseur::Sommet(i) if i >= hauteurs.poses);
-        let attenue = en_attente && regle != Some(curseur);
         let actif = survol == Some(curseur) || regle == Some(curseur);
-        dessiner_curseur(painter, trace, h, actif, attenue);
+        dessiner_curseur(painter, trace, h, actif);
     }
     for (curseur, texte) in etiquettes(&hauteurs, regle) {
         if let Some(h) = hauteurs.de(curseur) {
@@ -811,21 +809,16 @@ pub(crate) fn morceaux_visibles(points: impl Iterator<Item = Option<Pos2>>) -> V
     morceaux
 }
 
-fn dessiner_curseur(painter: &Painter, trace: &Trace, h: f64, actif: bool, attenue: bool) {
+fn dessiner_curseur(painter: &Painter, trace: &Trace, h: f64, actif: bool) {
     let Some([a, b]) = trace.trait_du_curseur(h) else {
         return;
-    };
-    let couleur = if attenue {
-        ROUGE.gamma_multiply(0.45)
-    } else {
-        ROUGE
     };
     let epaisseur = if actif {
         EPAISSEUR_CURSEUR_SURVOL
     } else {
         EPAISSEUR_CURSEUR
     };
-    trait_de_curseur(painter, [a, b], epaisseur, couleur);
+    trait_de_curseur(painter, [a, b], epaisseur, ROUGE);
 }
 
 pub(crate) fn trait_de_curseur(
@@ -1521,6 +1514,24 @@ mod tests {
         assert!(essai.mesures.ajouter_sommet());
         essai.mesures.actualiser(&essai.preparations);
         essai
+    }
+
+    #[test]
+    fn le_curseur_en_attente_a_deja_le_rouge_des_autres() {
+        let essai = essai_avec_un_curseur_en_attente();
+        let trace = essai.trace();
+        let ecran = RawInput {
+            screen_rect: Some(ZONE),
+            ..RawInput::default()
+        };
+        let mut sortie = Context::default().run_ui(ecran, |ui| {
+            dessiner_droite(ui.painter(), ui.ctx(), &trace, &mut Etiquettes::default());
+        });
+        sortie.textures_delta.clear();
+        let rouges = sortie.shapes.iter().filter(|forme| {
+            matches!(&forme.shape, Shape::LineSegment { stroke, .. } if stroke.color == ROUGE)
+        });
+        assert_eq!(rouges.count(), 3, "le pied, le sommet posé et le suivant");
     }
 
     #[test]
