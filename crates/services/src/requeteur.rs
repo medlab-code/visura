@@ -12,6 +12,7 @@ use geo::geodesie::{LonLat, lambert93_vers_wgs84, wgs84_vers_lambert93};
 use serde::Deserialize;
 
 use crate::cache::{AGE_MAXIMAL_CACHE, ecrire_si_place, lire_si_frais};
+use crate::reponse;
 use crate::{ClientWeb, URL_WFS};
 
 const URL_COMPLETION: &str = "https://data.geopf.fr/geocodage/completion";
@@ -130,9 +131,7 @@ pub fn rechercher_lieux(
     if !rep.status().is_success() {
         return Err(format!("service géocodage : HTTP {}", rep.status()));
     }
-    let json = rep
-        .text()
-        .map_err(|e| format!("réponse géocodage illisible : {e}"))?;
+    let json = reponse::texte(rep).map_err(|e| format!("réponse géocodage illisible : {e}"))?;
     parser_suggestions_lieux(&json)
 }
 
@@ -265,8 +264,7 @@ pub(crate) fn requete_wfs_geojson(
     if !rep.status().is_success() {
         return Err(format!("service WFS : HTTP {}", rep.status()));
     }
-    rep.text()
-        .map_err(|e| format!("réponse WFS illisible : {e}"))
+    reponse::texte(rep).map_err(|e| format!("réponse WFS illisible : {e}"))
 }
 
 /// Récupère le contour simplifié de la commune contenant `position`.

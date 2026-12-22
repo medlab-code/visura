@@ -27,16 +27,17 @@ fichier SIG piégé reçu d'un tiers. Aucun moyen trouvé d'exécuter du code ni
   tirets ; il entre dans le nom des captures.
 - [x] **Actions GitHub** : désignées par leur empreinte, droits limités à la lecture, `--locked` dans les contrôles.
 
-### Lot 2 — Renforcements
+### Lot 2 — Renforcements (22/12/2026)
 
-- [ ] **Réponses des services** : lues en mémoire sans limite de taille (seul le délai de 15 s les borne).
-- [ ] **HTTPS** : une adresse d'image ou une redirection en `http://` est acceptée, y compris vers le réseau local. Les
-  instances du méta-catalogue sont toutes en HTTPS : `https_only` est possible.
-- [ ] **Export CSV** (`csv.rs`) : un texte qui commence par `=`, `+`, `-` ou `@` devient une formule dans un tableur.
-- [ ] **Fichier temporaire** (`fichier.rs`) : nom prévisible, un lien déjà en place serait suivi (dossier partagé).
-- [ ] **Archive Windows** : ni signature, ni empreinte publiée.
-- [ ] **Dépendances** : pas de contrôle régulier des avis de sécurité. Six avis informatifs, tous indirects ; `memmap2`
-  0.5.10 vient du cache HTTP de `walkers`, que Visura n'utilise pas.
+- [x] **Réponses des services** (`services/reponse.rs`) : 256 Mo et 15 s au plus, pour toutes les lectures.
+- [x] **HTTPS** : obligatoire pour les adresses comme pour les redirections (`services/lib.rs`, `interface/tuiles.rs`).
+- [x] **Export CSV** (`csv.rs`) : une apostrophe précède un texte qu'un tableur lirait comme une formule ; Visura la retire à
+  la relecture.
+- [x] **Fichier temporaire** (`fichier.rs`) : toujours créé à neuf ; un lien déjà en place est retiré, pas suivi.
+- [x] **Archive Windows** : empreinte SHA-256 jointe et affichée dans le résumé de la fabrication (pas encore exécutée). Pas
+  de signature : elle demande un certificat payant.
+- [x] **Dépendances** : `tools/avis-securite.py`, à lancer avant chaque version. Six avis informatifs le 22/12/2026, tous
+  indirects ; `memmap2` 0.5.10 vient du cache HTTP de `walkers`, que Visura n'utilise pas.
 
 ## Revue du 22/12/2026, soir
 

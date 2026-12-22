@@ -36,7 +36,10 @@ pub fn lire_csv(octets: &[u8]) -> Result<CoucheSig, String> {
     if corps.is_empty() {
         return Err("CSV vide".to_owned());
     }
-    let noms: Vec<String> = entete.iter().map(|h| h.trim().to_owned()).collect();
+    let noms: Vec<String> = entete
+        .iter()
+        .map(|h| sans_protection(h.trim()).to_owned())
+        .collect();
     let trouver = |cibles: &[&str]| -> Option<usize> {
         noms.iter()
             .position(|h| cibles.contains(&normaliser_entete(h).as_str()))
@@ -79,7 +82,10 @@ pub fn lire_csv(octets: &[u8]) -> Result<CoucheSig, String> {
             if Some(k) == idx_wkt || (idx_wkt.is_none() && (Some(k) == idx_x || Some(k) == idx_y)) {
                 continue;
             }
-            attributs.insert(nom.clone(), Valeur::depuis_texte_saisi(val));
+            attributs.insert(
+                nom.clone(),
+                Valeur::depuis_texte_saisi(sans_protection(val)),
+            );
         }
         bruts.push((geom, attributs));
     }
@@ -123,7 +129,7 @@ pub fn lire_csv(octets: &[u8]) -> Result<CoucheSig, String> {
 pub fn ecrire_csv(couche: &CoucheSig) -> String {
     let tous_points = couche.objets.iter().all(|o| o.geometrie.est_point());
     let mut sortie = String::from('\u{FEFF}');
-    let mut entete: Vec<String> = couche.colonnes.iter().map(|c| echapper_csv(c)).collect();
+    let mut entete: Vec<String> = couche.colonnes.iter().map(|c| echapper_texte(c)).collect();
     if tous_points {
         entete.push("lon".to_owned());
         entete.push("lat".to_owned());
@@ -139,7 +145,10 @@ pub fn ecrire_csv(couche: &CoucheSig) -> String {
             .iter()
             .map(|col| {
                 let val = objet.attributs.get(col).unwrap_or(&Valeur::Nulle);
-                echapper_csv(&val.texte_saisie())
+                match val {
+                    Valeur::Texte(texte) => echapper_texte(texte),
+                    _ => echapper_csv(&val.texte_saisie()),
+                }
             })
             .collect();
         if tous_points {
@@ -157,6 +166,33 @@ pub fn ecrire_csv(couche: &CoucheSig) -> String {
         sortie.push('\n');
     }
     sortie
+}
+
+/// Vrai si un tableur lirait `texte` comme une formule. « - à revoir » ou « +33 6 12 » n'en sont pas : il faut aussi un
+/// appel de fonction, une autre feuille ou une commande.
+fn est_une_formule(texte: &str) -> bool {
+    match texte.chars().next() {
+        Some('=' | '@') => true,
+        Some('+' | '-') => texte.contains(['(', '!', '|']),
+        _ => false,
+    }
+}
+
+/// Texte d'une couche, venu d'on ne sait où : une apostrophe devant une formule empêche le tableur de l'exécuter.
+fn echapper_texte(texte: &str) -> String {
+    if est_une_formule(texte) {
+        echapper_csv(&format!("'{texte}"))
+    } else {
+        echapper_csv(texte)
+    }
+}
+
+/// Texte d'origine d'une cellule écrite par [`echapper_texte`].
+fn sans_protection(cellule: &str) -> &str {
+    cellule
+        .strip_prefix('\'')
+        .filter(|texte| est_une_formule(texte))
+        .unwrap_or(cellule)
 }
 
 fn echapper_csv(texte: &str) -> String {
@@ -439,6 +475,19 @@ mod tests {
         assert_eq!(couche.colonnes, ["nom", "note"]);
         assert_eq!(couche.objets[0].attributs.len(), 1);
         assert!(ecrire_csv(&couche).contains("a;;4,8;47"));
+    }
+
+    #[test]
+    fn une_formule_est_neutralisee_a_l_export_et_relue_telle_quelle() {
+        let source = "lon;lat;nom;note\n4,8;47;=1+1;- à revoir\n4,8;47;+A(1);-0,5";
+        let couche = lire_csv(source.as_bytes()).expect("CSV valide");
+        let export = ecrire_csv(&couche);
+        assert!(export.contains("\n'=1+1;- à revoir;"), "{export}");
+        assert!(export.contains("\n'+A(1);-0,5;"), "{export}");
+        let relue = lire_csv(export.as_bytes()).expect("CSV valide");
+        for (avant, apres) in couche.objets.iter().zip(&relue.objets) {
+            assert_eq!(avant.attributs, apres.attributs);
+        }
     }
 
     #[test]

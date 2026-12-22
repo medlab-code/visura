@@ -10,6 +10,7 @@ use geo::geodesie::LonLat;
 
 use crate::ClientWeb;
 use crate::cache::{AGE_MAXIMAL_CACHE, ecrire_fichier_si_place, lire_fichier_si_frais};
+use crate::reponse;
 
 /// Géométrie décodée d'une entité vectorielle en WGS 84.
 #[derive(Clone, Debug, PartialEq)]
@@ -389,7 +390,8 @@ pub fn tuile_geoplateforme(
     }
     let octets = reponse
         .error_for_status()
-        .and_then(|reponse| reponse.bytes())
+        .map_err(|erreur| erreur.to_string())
+        .and_then(reponse::octets)
         .map_err(|erreur| format!("tuile {jeu} refusée : {erreur}"))?;
     if !est_tuile_mvt(&octets) {
         return Err(format!("tuile {jeu} illisible"));

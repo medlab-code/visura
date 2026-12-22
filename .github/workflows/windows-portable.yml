@@ -57,10 +57,16 @@ jobs:
           "@ | Set-Content -Path "$dossier\LISEZMOI.txt" -Encoding UTF8
           $archive = "visura-$version-windows-x64-portable.zip"
           Compress-Archive -Path "$dossier\*" -DestinationPath $archive -Force
+          # Empreinte à publier avec l'archive, pour que chacun puisse vérifier son téléchargement.
+          $empreinte = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
+          "$empreinte  $archive" | Set-Content -Path "$archive.sha256" -Encoding ascii
+          "SHA-256 de $archive : $empreinte" >> $env:GITHUB_STEP_SUMMARY
           Write-Output "ARCHIVE=$archive" >> $env:GITHUB_ENV
       - name: Publication de l'archive portable
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ env.ARCHIVE }}
-          path: ${{ env.ARCHIVE }}
+          path: |
+            ${{ env.ARCHIVE }}
+            ${{ env.ARCHIVE }}.sha256
           retention-days: 30

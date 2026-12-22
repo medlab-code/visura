@@ -12,6 +12,7 @@ use std::time::Duration;
 use geo::geodesie::LonLat;
 use serde::{Deserialize, Serialize};
 
+use crate::reponse;
 use crate::{ClientWeb, duree_attente_429};
 
 const URL_ALTIMETRIE: &str = "https://data.geopf.fr/altimetrie/1.0/calcul/alti/rest/elevation.json";
@@ -116,8 +117,7 @@ fn envoyer_requete_altimetrie(
         if !reponse.status().is_success() {
             return Err(format!("altimétrie HTTP {}", reponse.status()));
         }
-        return reponse
-            .text()
+        return reponse::texte(reponse)
             .map_err(|err| format!("lecture de la réponse altimétrique : {err}"));
     }
     unreachable!("la boucle retourne à la dernière tentative")

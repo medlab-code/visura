@@ -11,6 +11,7 @@ use geo::geodesie::LonLat;
 use serde::Deserialize;
 
 use crate::cache::{AGE_MAXIMAL_CACHE, ecrire_si_place, lire_si_frais};
+use crate::reponse;
 use crate::requeteur::extraire_anneau;
 use crate::{ClientWeb, URL_WFS};
 
@@ -138,7 +139,7 @@ pub(crate) fn telecharger_wfs_avec_cache(
             std::thread::sleep(pause);
         }
         match client.http().get(url).send() {
-            Ok(reponse) if reponse.status().is_success() => match reponse.text() {
+            Ok(reponse) if reponse.status().is_success() => match reponse::texte(reponse) {
                 Ok(texte) if !est_collection_geojson(&texte) => {
                     derniere_erreur = "la réponse n'est pas du GeoJSON".to_owned();
                 }

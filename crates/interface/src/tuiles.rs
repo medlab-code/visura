@@ -469,13 +469,12 @@ impl Partage {
         if !est_image {
             return Err(ErreurTelechargement::Temporaire);
         }
-        let octets = reponse
-            .bytes()
-            .map_err(|_| ErreurTelechargement::Temporaire)?;
+        let octets =
+            services::reponse::octets(reponse).map_err(|_| ErreurTelechargement::Temporaire)?;
         if !image_valide(&octets, self.couche.extension) {
             return Err(ErreurTelechargement::Temporaire);
         }
-        Ok(octets.to_vec())
+        Ok(octets)
     }
 
     /// Écrit dans le cache disque si il reste assez de place.
@@ -525,6 +524,7 @@ impl SourceIgn {
             .user_agent(agent)
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(15))
+            .https_only(true)
             .pool_max_idle_per_host(12)
             .build()
             .expect("le client HTTP se construit");

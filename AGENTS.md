@@ -32,6 +32,8 @@ Du plus rapide au plus long, par lots (enchaîner toutes les éditions avant de 
 - En fin de lot (une passe) : `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (couvre `cargo check`)
   et `cargo test --quiet`.
 - Un seul essai lourd à la fois (téléchargements, interface).
+- Avant une version : `tools/avis-securite.py` (avis de sécurité sur les dépendances), et empreintes des actions GitHub à
+  jour dans `.github/workflows`.
 - Fabrication Windows et intégration continue : à la main, quand une version est opérationnelle, pas à chaque
   changement sur `dev`.
 

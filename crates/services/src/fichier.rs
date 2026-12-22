@@ -3,6 +3,8 @@
 
 //! Écriture d'un fichier entier, sans jamais laisser de fichier tronqué.
 
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -13,13 +15,24 @@ static COMPTEUR: AtomicU64 = AtomicU64::new(0);
 pub fn ecrire_atomique(chemin: &Path, octets: &[u8]) -> Result<(), String> {
     let numero = COMPTEUR.fetch_add(1, Ordering::Relaxed);
     let temporaire = chemin.with_file_name(format!(".{}.{numero}.tmp", std::process::id()));
-    std::fs::write(&temporaire, octets)
+    ecrire_nouveau(&temporaire, octets)
         .and_then(|()| std::fs::rename(&temporaire, chemin))
         .map_err(|erreur| {
             // Le fichier temporaire n'existe peut-être pas : l'échec du retrait ne dit rien de plus.
             let _ = std::fs::remove_file(&temporaire);
             format!("écriture de {} impossible : {erreur}", chemin.display())
         })
+}
+
+/// Écrit un fichier qui n'existe pas encore : un reste d'une séance interrompue, ou un lien posé là pour détourner
+/// l'écriture, est retiré et non suivi.
+fn ecrire_nouveau(chemin: &Path, octets: &[u8]) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(chemin);
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(chemin)?
+        .write_all(octets)
 }
 
 #[cfg(test)]
@@ -42,6 +55,21 @@ mod tests {
         std::fs::create_dir_all(occupe.join("plein")).unwrap();
         assert!(ecrire_atomique(&occupe, b"x").is_err());
         assert_eq!(std::fs::read_dir(&dossier).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dossier).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn un_lien_deja_en_place_n_est_pas_suivi() {
+        let dossier = std::env::temp_dir().join(format!("visura-test-lien-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dossier);
+        std::fs::create_dir_all(&dossier).unwrap();
+        let (cible, lien) = (dossier.join("cible"), dossier.join("lien"));
+        std::fs::write(&cible, b"intact").unwrap();
+        std::os::unix::fs::symlink(&cible, &lien).unwrap();
+        ecrire_nouveau(&lien, b"nouveau").unwrap();
+        assert_eq!(std::fs::read(&cible).unwrap(), b"intact");
+        assert_eq!(std::fs::read(&lien).unwrap(), b"nouveau");
         std::fs::remove_dir_all(&dossier).unwrap();
     }
 }

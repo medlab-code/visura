@@ -13,6 +13,7 @@ use geo::geodesie::{EmpriseWgs84, LonLat};
 use serde_json::Value;
 
 use crate::mvt::{CoucheMvt, decoder_tuile_mvt};
+use crate::reponse;
 use crate::{ClientWeb, duree_attente_429};
 
 pub const URL_API: &str = "https://api.panoramax.xyz/api";
@@ -687,8 +688,8 @@ fn obtenir(client: &ClientWeb, url: &str, cadencer: bool) -> Result<Option<Vec<u
                 essai -= 1; // un 429 ne consomme pas les reprises sur erreur serveur
             }
             Ok(reponse) if reponse.status().is_success() && reponse.status().as_u16() != 204 => {
-                match reponse.bytes() {
-                    Ok(octets) => return Ok(Some(octets.to_vec())),
+                match reponse::octets(reponse) {
+                    Ok(octets) => return Ok(Some(octets)),
                     Err(erreur) => derniere_erreur = format!("lecture interrompue : {erreur}"),
                 }
             }

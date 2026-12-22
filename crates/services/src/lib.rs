@@ -17,6 +17,7 @@ pub mod lieu;
 pub mod mvt;
 pub mod nuage;
 pub mod panoramax;
+pub mod reponse;
 pub mod requeteur;
 pub mod voirie;
 
@@ -46,6 +47,8 @@ impl ClientWeb {
             .user_agent(application.agent)
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(15))
+            // Une adresse d'image ou une redirection ne doit mener ni en clair, ni au réseau local en `http`.
+            .https_only(true)
             .build()
             .expect("le client HTTP se construit");
         Self {

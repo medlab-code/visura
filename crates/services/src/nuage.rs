@@ -18,6 +18,7 @@ use std::time::Duration;
 use geo::geodesie::LonLat;
 use serde::Deserialize;
 
+use crate::reponse;
 use crate::{ClientWeb, URL_WFS, cache};
 
 /// En-tête LAS 1.4 (375 octets) + en-tête du premier VLR (54) + info COPC (160).
@@ -129,8 +130,7 @@ pub fn dalles_autour(
             .send()
             .map_err(|erreur| format!("requête des dalles impossible : {erreur}"));
         let texte = match reponse {
-            Ok(reponse) if reponse.status().is_success() => reponse
-                .text()
+            Ok(reponse) if reponse.status().is_success() => reponse::texte(reponse)
                 .map_err(|erreur| format!("lecture des dalles impossible : {erreur}")),
             Ok(reponse) => {
                 probleme = format!("HTTP {}", reponse.status());
@@ -496,9 +496,7 @@ fn telecharger(
         if reponse.status() != reqwest::StatusCode::PARTIAL_CONTENT {
             return Err(format!("nuage LiDAR : HTTP {}", reponse.status()));
         }
-        let octets = reponse
-            .bytes()
-            .map(|octets| octets.to_vec())
+        let octets = reponse::octets(reponse)
             .map_err(|erreur| format!("nuage LiDAR : lecture impossible : {erreur}"))?;
         if octets.len() != taille {
             return Err(format!(

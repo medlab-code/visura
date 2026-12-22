@@ -13,6 +13,7 @@ use geo::geodesie::{LonLat, wgs84_vers_lambert93};
 
 use crate::ClientWeb;
 use crate::panoramax::{distance_m, recherche_sequence_brute};
+use crate::reponse;
 use crate::requeteur::{
     PrRoute, abscisse_projetee_l93, cap_a_abscisse_l93, distance_l93, echapper_cql, extraire_ligne,
     parser_prs_route, point_a_abscisse_l93, requete_wfs_geojson,
@@ -748,9 +749,8 @@ fn numero_adresse(client: &ClientWeb, rue: &str, photo: LonLat) -> Result<Option
     if !reponse.status().is_success() {
         return Err(format!("géocodeur : HTTP {}", reponse.status()));
     }
-    let json = reponse
-        .text()
-        .map_err(|e| format!("réponse du géocodeur illisible : {e}"))?;
+    let json =
+        reponse::texte(reponse).map_err(|e| format!("réponse du géocodeur illisible : {e}"))?;
     lire_numero_adresse(&json, rue)
 }
 
