@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use eframe::egui::epaint::{Mesh, Tessellator};
-use eframe::egui::{Context, Painter, Rect, Shape};
+use eframe::egui::{Context, Painter, Pos2, Rect, Shape, Stroke};
 use walkers::Projector;
 
 /// Formes à dessiner dans un même rectangle de découpe (une tuile de remplacement du filaire, par exemple).
@@ -81,7 +81,9 @@ pub struct Donnees {
     pub version_cadastre: Option<u64>,
     /// Version des parcelles mises en évidence.
     pub version_parcelles: u64,
-    pub contour_territoire: bool,
+    /// Change avec le département et à l'arrivée de son contour.
+    pub version_territoire: u64,
+    pub metropoles_masquees: bool,
     /// Version des voies d'« Orthophoto + », `None` sur un autre fond.
     pub version_ortho_plus: Option<u64>,
     /// Identité du contour de recherche : change quand il est remplacé ou effacé.
@@ -131,6 +133,13 @@ impl CacheCouches {
     }
 }
 
+/// Contour qui revient à son premier point. En ligne ouverte : egui prolonge sans limite les angles aigus d'une ligne
+/// fermée, ce qui dessine de longues pointes.
+pub fn contour_ferme(mut points: Vec<Pos2>, trait_: Stroke) -> Shape {
+    points.extend(points.first().copied());
+    Shape::line(points, trait_)
+}
+
 /// Triangule chaque groupe en un maillage, comme le fait egui à la fin de l'image.
 pub fn trianguler(contexte: &Context, groupes: Vec<FormesDecoupees>) -> Vec<MaillageDecoupe> {
     let options = contexte.tessellation_options(|options| *options);
@@ -170,7 +179,7 @@ pub fn peindre(peintre: &Painter, maillages: &[MaillageDecoupe]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{Pos2, vec2};
+    use eframe::egui::vec2;
 
     fn cle() -> CleCouches {
         let zone = Rect::from_min_size(Pos2::new(10.0, 20.0), vec2(800.0, 600.0));
@@ -190,7 +199,8 @@ mod tests {
                 version_filaire: Some(3),
                 version_cadastre: None,
                 version_parcelles: 0,
-                contour_territoire: true,
+                version_territoire: 1,
+                metropoles_masquees: true,
                 version_ortho_plus: None,
                 version_contour_recherche: 1,
                 route_active: None,
@@ -260,7 +270,8 @@ mod tests {
             |c| c.donnees.version_parcelles += 1,
             |c| c.donnees.version_filaire = Some(4),
             |c| c.donnees.version_filaire = None,
-            |c| c.donnees.contour_territoire = false,
+            |c| c.donnees.version_territoire += 1,
+            |c| c.donnees.metropoles_masquees = false,
             |c| c.donnees.version_ortho_plus = Some(0),
             |c| c.donnees.version_contour_recherche += 1,
         ] {

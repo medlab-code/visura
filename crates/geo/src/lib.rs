@@ -3,6 +3,7 @@
 
 //! Types et conversions géographiques, sans entrées-sorties ni dépendance.
 
+pub mod departements;
 pub mod geodesie;
 pub mod territoire;
 

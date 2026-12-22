@@ -17,8 +17,8 @@ use crate::fiche::{Ligne, fiche, lignes};
 const BIBLIOTHEQUES: &str = include_str!("../licences.tsv");
 
 /// À quoi sert le logiciel.
-const BUT: &str = "Affiche les photos Panoramax de la Côte-d'Or sur la carte de l'IGN, en 360° ou en vue classique, \
-    et en suit les séquences.";
+const BUT: &str = "Affiche les photos Panoramax du département choisi (la Côte-d'Or par défaut) sur la carte de \
+    l'IGN, en 360° ou en vue classique, et en suit les séquences.";
 
 const LARGEUR: f32 = 420.0;
 const LARGEUR_BANDEAU: f32 = 360.0;

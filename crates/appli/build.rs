@@ -50,7 +50,7 @@ fn main() {
             .set("ProductName", "Visura")
             .set(
                 "FileDescription",
-                "Visura — Photos Panoramax de la Côte-d'Or sur la carte de l'IGN",
+                "Visura — Photos Panoramax d'un département sur la carte de l'IGN",
             )
             .set(
                 "LegalCopyright",

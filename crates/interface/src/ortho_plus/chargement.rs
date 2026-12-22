@@ -12,8 +12,7 @@ use eframe::egui::Context;
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use services::ClientWeb;
 use services::admin::{
-    InfoCommune, PointRepere, charger_communes_cote_dor, charger_infos_communes_cote_dor,
-    charger_pr_emprise,
+    InfoCommune, PointRepere, charger_communes, charger_infos_communes, charger_pr_emprise,
 };
 use services::mvt::{CoucheMvt, EntiteMvt, GeometrieMvt, tuile_geoplateforme};
 use walkers::TileId;
@@ -304,6 +303,7 @@ fn emprise(sommets: &[LonLat]) -> EmpriseWgs84 {
 fn charger(
     client: &ClientWeb,
     filtre: &FiltreTerritoire,
+    code_departement: &str,
     demande: Demande,
 ) -> Result<Donnees, String> {
     let tuile = |jeu, t: TileId, couches: &[&str]| {
@@ -325,9 +325,9 @@ fn charger(
             &tuile("BDTOPO", t, &["troncon_de_route"])?,
             filtre,
         )),
-        Demande::Communes => charger_communes_cote_dor(client).map(Donnees::des_communes),
+        Demande::Communes => charger_communes(client, code_departement).map(Donnees::des_communes),
         Demande::HierarchieCommunes => {
-            charger_infos_communes_cote_dor(client).map(|infos_communes| Donnees {
+            charger_infos_communes(client, code_departement).map(|infos_communes| Donnees {
                 infos_communes,
                 ..Donnees::default()
             })
@@ -406,6 +406,7 @@ struct Partage {
     client: Arc<ClientWeb>,
     contexte: Context,
     filtre: Arc<FiltreTerritoire>,
+    code_departement: &'static str,
 }
 
 fn verrouiller(etat: &Mutex<Etat>) -> MutexGuard<'_, Etat> {
@@ -430,7 +431,7 @@ impl Partage {
                         .unwrap_or_else(PoisonError::into_inner);
                 }
             };
-            let resultat = charger(&self.client, &self.filtre, demande);
+            let resultat = charger(&self.client, &self.filtre, self.code_departement, demande);
             if resultat.is_err() {
                 self.contexte.request_repaint_after(DELAI_NOUVEL_ESSAI);
             }
@@ -453,13 +454,19 @@ impl Drop for Chargeur {
 }
 
 impl Chargeur {
-    pub fn new(client: Arc<ClientWeb>, contexte: Context, filtre: Arc<FiltreTerritoire>) -> Self {
+    pub fn new(
+        client: Arc<ClientWeb>,
+        contexte: Context,
+        filtre: Arc<FiltreTerritoire>,
+        code_departement: &'static str,
+    ) -> Self {
         let partage = Arc::new(Partage {
             etat: Mutex::new(Etat::default()),
             reveil: Condvar::new(),
             client,
             contexte,
             filtre,
+            code_departement,
         });
         for _ in 0..FILS {
             let partage = Arc::clone(&partage);

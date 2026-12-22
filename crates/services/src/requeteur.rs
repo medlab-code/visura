@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Requêteur géographique : recherche de lieux (Géoplateforme), contour de commune
-//! et localisation par route + point de repère (PR) + distance en Côte-d'Or.
+//! et localisation par route + point de repère (PR) + distance dans un département.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -107,14 +107,18 @@ fn construire_url_requete(base: &str, params: &[(&str, &str)]) -> String {
     url
 }
 
-/// Interroge le service d'autocomplétion de la Géoplateforme sur la Côte-d'Or (`terr=21`).
-pub fn rechercher_lieux(client: &ClientWeb, texte: &str) -> Result<Vec<SuggestionLieu>, String> {
+/// Interroge le service d'autocomplétion de la Géoplateforme sur un département.
+pub fn rechercher_lieux(
+    client: &ClientWeb,
+    texte: &str,
+    code_departement: &str,
+) -> Result<Vec<SuggestionLieu>, String> {
     let url = construire_url_requete(
         URL_COMPLETION,
         &[
             ("text", texte),
             ("type", "StreetAddress,PositionOfInterest"),
-            ("terr", "21"),
+            ("terr", code_departement),
             ("maximumResponses", "8"),
         ],
     );
@@ -341,10 +345,14 @@ fn comparer_routes(a: &str, b: &str) -> Ordering {
         .then_with(|| sa.cmp(sb))
 }
 
-/// Liste triée des numéros de routes repérées par PR en Côte-d'Or (`21`).
-pub fn routes_cote_dor(client: &ClientWeb) -> Result<Vec<String>, String> {
+/// Liste triée des numéros de routes repérées par PR dans un département.
+pub fn routes_du_departement(
+    client: &ClientWeb,
+    code_departement: &str,
+) -> Result<Vec<String>, String> {
+    let cle = format!("routes_{code_departement}");
     if let Some(racine) = client.cache()
-        && let Some(json) = lire_si_frais(racine, "requeteur", "routes_21", AGE_MAXIMAL_CACHE)
+        && let Some(json) = lire_si_frais(racine, "requeteur", &cle, AGE_MAXIMAL_CACHE)
         && let Ok(liste) = serde_json::from_str::<Vec<String>>(&json)
         && !liste.is_empty()
     {
@@ -352,13 +360,14 @@ pub fn routes_cote_dor(client: &ClientWeb) -> Result<Vec<String>, String> {
     }
 
     let mut trouvees = HashSet::new();
+    let filtre = format!("code_insee_du_departement='{code_departement}'");
     let page = 5000;
     let mut start = 0;
     loop {
         let json = requete_wfs_geojson(
             client,
             COUCHE_SECTIONS_PR,
-            "code_insee_du_departement='21'",
+            &filtre,
             Some("numero_de_route"),
             page,
             (start > 0).then_some(start),
@@ -389,12 +398,12 @@ pub fn routes_cote_dor(client: &ClientWeb) -> Result<Vec<String>, String> {
     if let Some(racine) = client.cache()
         && let Ok(serialise) = serde_json::to_string(&liste)
     {
-        ecrire_si_place(racine, "requeteur", "routes_21", &serialise);
+        ecrire_si_place(racine, "requeteur", &cle, &serialise);
     }
     Ok(liste)
 }
 
-/// Point de repère (PR) d'une route de Côte-d'Or.
+/// Point de repère (PR) d'une route.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrRoute {
     pub numero: u32,
@@ -474,9 +483,13 @@ pub(crate) fn parser_prs_route(json: &str) -> Result<Vec<PrRoute>, String> {
     Ok(prs)
 }
 
-/// Liste des PR numérotés d'une route en Côte-d'Or (`21`), triés par numéro.
-pub fn prs_de_route(client: &ClientWeb, route: &str) -> Result<Vec<PrRoute>, String> {
-    let cle = format!("prs_21_{route}");
+/// Liste des PR numérotés d'une route dans un département, triés par numéro.
+pub fn prs_de_route(
+    client: &ClientWeb,
+    code_departement: &str,
+    route: &str,
+) -> Result<Vec<PrRoute>, String> {
+    let cle = format!("prs_{code_departement}_{route}");
     if let Some(racine) = client.cache()
         && let Some(json) = lire_si_frais(racine, "requeteur", &cle, AGE_MAXIMAL_CACHE)
         && let Ok(prs) = parser_prs_route(&json)
@@ -485,7 +498,7 @@ pub fn prs_de_route(client: &ClientWeb, route: &str) -> Result<Vec<PrRoute>, Str
     }
 
     let filtre = format!(
-        "route='{}' AND code_insee_du_departement='21'",
+        "route='{}' AND code_insee_du_departement='{code_departement}'",
         echapper_cql(route)
     );
     let json = requete_wfs_geojson(client, COUCHE_PR, &filtre, None, 5000, None)?;

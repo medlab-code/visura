@@ -197,9 +197,14 @@ pub struct CouchesOrthoPlus {
 
 impl CouchesOrthoPlus {
     /// `filtre` : territoire hors duquel rien n'est demandé ni dessiné.
-    pub fn new(client: Arc<ClientWeb>, contexte: Context, filtre: Arc<FiltreTerritoire>) -> Self {
+    pub fn new(
+        client: Arc<ClientWeb>,
+        contexte: Context,
+        filtre: Arc<FiltreTerritoire>,
+        code_departement: &'static str,
+    ) -> Self {
         Self {
-            chargeur: Chargeur::new(client, contexte, filtre),
+            chargeur: Chargeur::new(client, contexte, filtre, code_departement),
         }
     }
 
@@ -1055,7 +1060,7 @@ mod tests {
             agent: "essai",
         };
         let client = Arc::new(ClientWeb::new(application, None));
-        let couches = CouchesOrthoPlus::new(client, Context::default(), Arc::new(filtre()));
+        let couches = CouchesOrthoPlus::new(client, Context::default(), Arc::new(filtre()), "21");
         let formes = dans_une_vue(13.5, |peintre, vue| {
             let demandes = couches.demandes(vue);
             let numeros = Donnees {

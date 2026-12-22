@@ -1,20 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Carte à tuiles de la Géoplateforme de l'IGN (Plan IGN, orthophoto, seule ou avec les couches d'« Orthophoto + »), masque hors du département, filaire Panoramax,
+//! Carte à tuiles de la Géoplateforme de l'IGN (Plan IGN, orthophoto, seule ou avec les couches d'« Orthophoto + »), masque hors du département choisi, filaire Panoramax,
 //! repère de recherche et marqueur de la photo affichée avec le cône de sa vue.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use eframe::egui::epaint::{Mesh, PathShape, Vertex};
+use eframe::egui::epaint::{Mesh, Vertex};
 use eframe::egui::{
     Align2, Color32, Context, CursorIcon, DragPanButtons, FontId, Order, Painter, PointerButton,
     Pos2, Rect, Response, Shape, Stroke, TextStyle, Ui, Vec2,
 };
+use geo::departements::Departement;
 use geo::geodesie::{EmpriseWgs84, LonLat};
-use geo::territoire::{EMPRISE_COTE_DOR, EMPRISE_COTE_DOR_50KM};
-use interface::masque::MasqueMaillage;
+use interface::masque::{FiltreTerritoire, MasqueMaillage};
 use interface::ortho_plus::{CouchesOrthoPlus, EmpriseLibre, VueOrthoPlus};
 use interface::theme::COULEUR_ACCENT;
 use interface::tuiles::{Couche, SourceIgn};
@@ -29,7 +29,8 @@ use crate::APPLICATION;
 use crate::barre_sombre;
 use crate::cadastre_carte::{CadastreCarte, ParcellesEnEvidence};
 use crate::couches_fixes::{
-    CacheCouches, CleCouches, Donnees, Ecran, FormesDecoupees, VueCarte, peindre, trianguler,
+    CacheCouches, CleCouches, Donnees, Ecran, FormesDecoupees, VueCarte, contour_ferme, peindre,
+    trianguler,
 };
 use crate::dessin_mesures_carte::{self, Mesurage, RAYON_FERMETURE_PX};
 use crate::filaire::Filaire;
@@ -40,9 +41,8 @@ use crate::sig::SessionSig;
 use crate::territoire::{Contour, Territoire};
 use crate::vue_dessus::VueSurCarte;
 
-/// Position de départ : centre de la Côte-d'Or (21).
-const LATITUDE_DEPART: f64 = 47.4655;
-const LONGITUDE_DEPART: f64 = 4.7918;
+/// Marge des fonds de carte autour du département, en kilomètres.
+const MARGE_FONDS_KM: f64 = 50.0;
 /// Marge autour du département à l'ouverture, en points d'écran.
 const MARGE_OUVERTURE: f32 = 16.0;
 /// Côté d'une tuile : largeur du monde au zoom 0, en points d'écran.
@@ -103,6 +103,8 @@ pub struct Surimpressions<'a> {
     pub sig: Option<&'a SessionSig>,
     /// Parcelles du cadastre mises en évidence, sous le filaire.
     pub parcelles: ParcellesEnEvidence<'a>,
+    /// Voile et contour sur les métropoles du département.
+    pub masquer_metropoles: bool,
 }
 
 /// Fond de carte au choix de l'utilisateur.
@@ -206,6 +208,7 @@ struct EcartSuivi {
 }
 
 pub struct Carte {
+    departement: &'static Departement,
     plan_ign: StyledSources,
     orthophotos: StyledSources,
     /// Couches d'« Orthophoto + », créées au premier affichage de ce fond, le contour du territoire étant connu.
@@ -245,7 +248,11 @@ fn tuiles(couche: Couche, cache: Option<PathBuf>, contexte: &Context) -> StyledS
     )
 }
 
-fn sources_plan_ign(cache: Option<PathBuf>, contexte: &Context) -> StyledSources {
+fn sources_plan_ign(
+    departement: &Departement,
+    cache: Option<PathBuf>,
+    contexte: &Context,
+) -> StyledSources {
     tuiles(
         Couche {
             nom: "GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2",
@@ -255,14 +262,18 @@ fn sources_plan_ign(cache: Option<PathBuf>, contexte: &Context) -> StyledSources
             // Au-delà du zoom 17, le Plan IGN masque les voies : on agrandit z17.
             zoom_max: 17,
             surimpression: false,
-            emprise: Some(EMPRISE_COTE_DOR_50KM),
+            emprise: Some(departement.emprise.elargie(MARGE_FONDS_KM)),
         },
         cache,
         contexte,
     )
 }
 
-fn sources_orthophotos(cache: Option<PathBuf>, contexte: &Context) -> StyledSources {
+fn sources_orthophotos(
+    departement: &Departement,
+    cache: Option<PathBuf>,
+    contexte: &Context,
+) -> StyledSources {
     tuiles(
         Couche {
             nom: "ORTHOIMAGERY.ORTHOPHOTOS",
@@ -271,7 +282,7 @@ fn sources_orthophotos(cache: Option<PathBuf>, contexte: &Context) -> StyledSour
             zoom_min: 0,
             zoom_max: 19,
             surimpression: false,
-            emprise: Some(EMPRISE_COTE_DOR_50KM),
+            emprise: Some(departement.emprise.elargie(MARGE_FONDS_KM)),
         },
         cache,
         contexte,
@@ -287,16 +298,13 @@ fn taille_au_zoom_0(emprise: EmpriseWgs84) -> (f64, f64) {
     )
 }
 
-/// Zoom d'ouverture pour une carte de `taille` : le département entier, aussi grand que possible, sans bande vide
-/// hors de l'emprise des fonds (50 km autour du département).
-fn zoom_ouverture(taille: Vec2) -> f64 {
-    let (departement_l, departement_h) = taille_au_zoom_0(EMPRISE_COTE_DOR);
-    let (fonds_l, fonds_h) = taille_au_zoom_0(EMPRISE_COTE_DOR_50KM);
+/// Zoom d'ouverture pour une carte de `taille` : le département entier, aussi grand que possible.
+fn zoom_ouverture(taille: Vec2, emprise: EmpriseWgs84) -> f64 {
+    let (largeur, hauteur) = taille_au_zoom_0(emprise);
     let utile = (taille - Vec2::splat(2.0 * MARGE_OUVERTURE)).max(Vec2::splat(1.0));
-    let departement_entier =
-        (f64::from(utile.x) / departement_l).min(f64::from(utile.y) / departement_h);
-    let sans_bande = (f64::from(taille.x) / fonds_l).max(f64::from(taille.y) / fonds_h);
-    departement_entier.max(sans_bande).log2()
+    (f64::from(utile.x) / largeur)
+        .min(f64::from(utile.y) / hauteur)
+        .log2()
 }
 
 /// Zoom le plus fort de la carte (limite de `walkers`) : à 47° de latitude, environ 0,3 cm par point d'écran.
@@ -422,7 +430,7 @@ fn dessiner_marqueur(peintre: &Painter, projector: &Projector, marqueur: Marqueu
     peintre.circle_stroke(centre, 6.0, Stroke::new(2.0, Color32::WHITE));
 }
 
-/// Zoom à partir duquel le contour de Dijon Métropole est dessiné (comme dans Trajecta).
+/// Zoom à partir duquel le contour des métropoles est dessiné (comme dans Trajecta).
 const ZOOM_CONTOUR_METROPOLE: f64 = 7.0;
 
 /// Anneau à l'écran, sans les sommets à moins de [`PAS_DECIMATION_PX`] du précédent.
@@ -450,7 +458,7 @@ fn formes_anneaux(
     for anneau in anneaux {
         let points = anneau_a_l_ecran(projector, anneau);
         for trait_ in traits {
-            formes.push(Shape::Path(PathShape::closed_line(points.clone(), trait_)));
+            formes.push(contour_ferme(points.clone(), trait_));
         }
     }
     formes
@@ -473,47 +481,57 @@ fn maillage_voile(projector: &Projector, masque: &MasqueMaillage, voile: Color32
     })
 }
 
-/// Voiles sur ce qui est hors de la Côte-d'Or (fort) et sur Dijon Métropole (léger), puis leurs contours : celui de la
-/// Métropole (dès le zoom [`ZOOM_CONTOUR_METROPOLE`]) sous celui du département. Couleurs et épaisseurs de Trajecta,
-/// un peu plus fines pour la Métropole.
-fn formes_masque(projector: &Projector, contour: &Contour, zoom: f64) -> Vec<Shape> {
-    let mut formes = vec![
-        maillage_voile(
+/// Voiles sur les métropoles (léger, si demandé) puis hors du département et sur ses enclaves (fort), avec leurs
+/// contours : celui des métropoles (dès le zoom [`ZOOM_CONTOUR_METROPOLE`]) est assombri là où elles débordent du
+/// département. Couleurs et épaisseurs de Trajecta, un peu plus fines pour les métropoles.
+fn formes_masque(
+    projector: &Projector,
+    contour: &Contour,
+    zoom: f64,
+    masquer_metropoles: bool,
+) -> Vec<Shape> {
+    let voile_fort = Color32::from_rgba_unmultiplied(0x1f, 0x1f, 0x1f, 200);
+    let mut formes = Vec::new();
+    if masquer_metropoles {
+        formes.push(maillage_voile(
             projector,
-            &contour.masque,
-            Color32::from_rgba_unmultiplied(0x1f, 0x1f, 0x1f, 200),
-        ),
-        maillage_voile(
-            projector,
-            &contour.masque_metropole,
+            &contour.masque_metropoles,
             Color32::from_rgba_unmultiplied(0x1f, 0x1f, 0x1f, 100),
-        ),
-    ];
-    if zoom >= ZOOM_CONTOUR_METROPOLE {
+        ));
+        if zoom >= ZOOM_CONTOUR_METROPOLE {
+            formes.extend(formes_anneaux(
+                projector,
+                &contour.metropoles,
+                [
+                    Stroke::new(4.0, Color32::from_rgba_unmultiplied(255, 255, 255, 153)),
+                    Stroke::new(2.0, Color32::from_rgba_unmultiplied(0x00, 0x82, 0xc5, 217)),
+                ],
+            ));
+        }
+    }
+    formes.push(maillage_voile(projector, &contour.masque, voile_fort));
+    formes.push(maillage_voile(
+        projector,
+        &contour.masque_enclaves,
+        voile_fort,
+    ));
+    for anneaux in [&contour.anneaux, &contour.enclaves] {
         formes.extend(formes_anneaux(
             projector,
-            &contour.metropole,
+            anneaux,
             [
-                Stroke::new(4.0, Color32::from_rgba_unmultiplied(255, 255, 255, 153)),
-                Stroke::new(2.0, Color32::from_rgba_unmultiplied(0x00, 0x82, 0xc5, 217)),
+                Stroke::new(5.0, Color32::from_rgba_unmultiplied(255, 255, 255, 153)),
+                Stroke::new(3.0, Color32::from_rgba_unmultiplied(0x00, 0x82, 0xc5, 217)),
             ],
         ));
     }
-    formes.extend(formes_anneaux(
-        projector,
-        &contour.anneaux,
-        [
-            Stroke::new(5.0, Color32::from_rgba_unmultiplied(255, 255, 255, 153)),
-            Stroke::new(3.0, Color32::from_rgba_unmultiplied(0x00, 0x82, 0xc5, 217)),
-        ],
-    ));
     formes
 }
 
 /// Couches fixes au-dessus des voies d'« Orthophoto + », dans l'ordre de superposition : filaire, masque et contour du territoire, contour de recherche.
 fn formes_couches_fixes(
     filaire: Option<&Filaire>,
-    territoire: &Territoire,
+    masque: Option<Vec<Shape>>,
     contour_recherche: Option<&Vec<Vec<LonLat>>>,
     projector: &Projector,
     zone: Rect,
@@ -523,11 +541,8 @@ fn formes_couches_fixes(
     let mut groupes = filaire
         .map(|f| f.formes(projector, zone, decoupe, zoom))
         .unwrap_or_default();
-    if let Some(contour) = territoire.contour() {
-        groupes.push(FormesDecoupees {
-            decoupe,
-            formes: formes_masque(projector, contour, zoom),
-        });
+    if let Some(formes) = masque {
+        groupes.push(FormesDecoupees { decoupe, formes });
     }
     if let Some(anneaux) = contour_recherche {
         groupes.push(FormesDecoupees {
@@ -564,14 +579,16 @@ impl Carte {
         client: Arc<ClientWeb>,
         api: ApiPanoramax,
         filtre: FiltrePhotos,
+        departement: &'static Departement,
     ) -> Self {
         let (cache, avertissement_cache) = match dossier_cache(APPLICATION, "tuiles") {
             Ok(dossier) => (Some(dossier), None),
             Err(raison) => (None, Some(format!("Cache disque désactivé : {raison}."))),
         };
         Self {
-            plan_ign: sources_plan_ign(cache.clone(), contexte),
-            orthophotos: sources_orthophotos(cache.clone(), contexte),
+            departement,
+            plan_ign: sources_plan_ign(departement, cache.clone(), contexte),
+            orthophotos: sources_orthophotos(departement, cache.clone(), contexte),
             ortho_plus: None,
             client: Arc::clone(&client),
             cache,
@@ -593,6 +610,35 @@ impl Carte {
         }
     }
 
+    /// Repart sur un autre département : ses fonds, sa vue d'ouverture, et rien de ce qui a été cherché dans l'ancien.
+    pub fn changer_departement(&mut self, contexte: &Context, departement: &'static Departement) {
+        self.departement = departement;
+        self.recreer_les_fonds(contexte);
+        self.definir_repere_recherche(None, None);
+        self.memoire = MapMemory::default();
+        self.vue_ouverture = true;
+        self.zoom_ouverture = None;
+        self.suivi = None;
+    }
+
+    /// Le filaire et le cadastre ne demandent plus rien hors de `territoire`.
+    pub fn limiter_au_territoire(&self, territoire: Arc<FiltreTerritoire>) {
+        self.filaire.limiter_a(Arc::clone(&territoire));
+        self.cadastre.limiter_a(territoire);
+    }
+
+    fn recreer_les_fonds(&mut self, contexte: &Context) {
+        self.plan_ign = sources_plan_ign(self.departement, self.cache.clone(), contexte);
+        self.orthophotos = sources_orthophotos(self.departement, self.cache.clone(), contexte);
+        self.ortho_plus = None;
+    }
+
+    /// Centre du département : là où la carte s'ouvre.
+    fn depart(&self) -> Position {
+        let centre = self.departement.emprise.centre();
+        lon_lat(centre.lon, centre.lat)
+    }
+
     /// Cadre le département tant que l'utilisateur n'a ni déplacé la carte ni zoomé (la fenêtre prend sa taille
     /// définitive après les premières images).
     fn ajuster_vue_ouverture(&mut self, taille: Vec2) {
@@ -601,17 +647,15 @@ impl Carte {
                 .zoom_ouverture
                 .is_none_or(|zoom| zoom == self.memoire.zoom());
         self.vue_ouverture &= intacte;
-        if self.vue_ouverture && self.memoire.set_zoom(zoom_ouverture(taille)).is_ok() {
+        let zoom = zoom_ouverture(taille, self.departement.emprise);
+        if self.vue_ouverture && self.memoire.set_zoom(zoom).is_ok() {
             self.zoom_ouverture = Some(self.memoire.zoom());
         }
     }
 
     /// Position et zoom actuels de la carte.
     pub fn vue_actuelle(&self) -> (LonLat, f64) {
-        let pos = self
-            .memoire
-            .detached()
-            .unwrap_or_else(|| lon_lat(LONGITUDE_DEPART, LATITUDE_DEPART));
+        let pos = self.memoire.detached().unwrap_or_else(|| self.depart());
         (
             LonLat {
                 lon: pos.x(),
@@ -635,8 +679,7 @@ impl Carte {
     /// Projette une position WGS 84 à l'écran dans la dernière zone connue de la carte.
     pub fn projet_ecran(&self, position: LonLat) -> Option<Pos2> {
         let zone = self.derniere_zone?;
-        let depart = lon_lat(LONGITUDE_DEPART, LATITUDE_DEPART);
-        let projector = Projector::new(zone, &MercatorProjection, &self.memoire, depart);
+        let projector = Projector::new(zone, &MercatorProjection, &self.memoire, self.depart());
         Some(projeter(&projector, position))
     }
 
@@ -646,8 +689,7 @@ impl Carte {
         let Some(zone) = self.derniere_zone else {
             return;
         };
-        let depart = lon_lat(LONGITUDE_DEPART, LATITUDE_DEPART);
-        let projector = Projector::new(zone, &MercatorProjection, &self.memoire, depart);
+        let projector = Projector::new(zone, &MercatorProjection, &self.memoire, self.depart());
         let centre_voulu = zone.center() - Vec2::new(decalage_px.0, decalage_px.1);
         let geo = terre(&projector, centre_voulu);
         self.centrer_sur(geo, zoom);
@@ -780,14 +822,12 @@ impl Carte {
 
     /// Vrai si l'IGN ne fournit plus le cadastre (quand il est affiché).
     pub fn cadastre_en_panne(&self) -> bool {
-        self.afficher_cadastre && self.cadastre.en_panne()
+        self.afficher_cadastre && self.cadastre.en_panne(self.memoire.zoom())
     }
 
     /// Recrée les sources de tuiles et vide le filaire et le cadastre, après le vidage du cache disque.
     pub fn reinitialiser_tuiles(&mut self, contexte: &Context) {
-        self.plan_ign = sources_plan_ign(self.cache.clone(), contexte);
-        self.orthophotos = sources_orthophotos(self.cache.clone(), contexte);
-        self.ortho_plus = None;
+        self.recreer_les_fonds(contexte);
         self.filaire.reinitialiser();
         self.cadastre.reinitialiser();
     }
@@ -809,23 +849,22 @@ impl Carte {
             route_active,
             sig,
             parcelles,
+            masquer_metropoles,
         } = surimpressions;
         let route_active = route_active.map(str::trim).filter(|r| !r.is_empty());
         self.ajuster_vue_ouverture(ui.available_size());
-        let depart = lon_lat(LONGITUDE_DEPART, LATITUDE_DEPART);
+        let depart = self.depart();
         self.avancer_suivi(ui, depart);
         let reglage = self.regler_le_profil(ui, depart, profil, &mesurage);
         // Un curseur du profil sous le pointeur : la carte ne glisse ni ne zoome
         let curseur_actif = self.saisie_du_profil.active();
         let besoin_ortho_plus = fond == Fond::OrthophotoPlus || route_active.is_some();
-        if besoin_ortho_plus
-            && self.ortho_plus.is_none()
-            && let Some(contour) = territoire.contour()
-        {
+        if besoin_ortho_plus && self.ortho_plus.is_none() && territoire.contour().is_some() {
             self.ortho_plus = Some(CouchesOrthoPlus::new(
                 Arc::clone(&self.client),
                 ui.ctx().clone(),
-                Arc::clone(&contour.filtre),
+                territoire.filtre(),
+                self.departement.code,
             ));
         }
         let ortho_plus = self.ortho_plus.as_ref().filter(|_| besoin_ortho_plus);
@@ -893,7 +932,8 @@ impl Carte {
                     version_filaire: afficher_filaire.then(|| filaire.version()),
                     version_cadastre: cadastre.map(CadastreCarte::version),
                     version_parcelles: parcelles.version,
-                    contour_territoire: territoire.contour().is_some(),
+                    version_territoire: territoire.version(),
+                    metropoles_masquees: masquer_metropoles,
                     version_ortho_plus: ortho_plus.map(CouchesOrthoPlus::version),
                     version_contour_recherche: version_contour,
                     route_active: route_active.map(services::requeteur::normaliser_route),
@@ -912,7 +952,9 @@ impl Carte {
                 groupes.extend(voies);
                 groupes.extend(formes_couches_fixes(
                     afficher_filaire.then_some(filaire),
-                    territoire,
+                    territoire
+                        .contour()
+                        .map(|c| formes_masque(projector, c, zoom, masquer_metropoles)),
                     contour_recherche.as_ref(),
                     projector,
                     zone,
@@ -1070,6 +1112,8 @@ fn etape_suivi(
 
 #[cfg(test)]
 mod tests {
+    use eframe::egui::epaint::Tessellator;
+
     use super::*;
 
     fn proches(a: f64, b: f64, tolerance: f64) -> bool {
@@ -1151,10 +1195,41 @@ mod tests {
 
     #[test]
     fn ouverture_montre_le_departement_entier() {
-        let zoom = zoom_ouverture(Vec2::new(800.0, 900.0));
-        let (largeur, hauteur) = taille_au_zoom_0(EMPRISE_COTE_DOR);
-        let echelle = 2.0_f64.powf(zoom);
-        assert!(largeur * echelle <= 800.0 && hauteur * echelle <= 900.0);
+        for departement in &geo::departements::DEPARTEMENTS {
+            let (largeur, hauteur) = taille_au_zoom_0(departement.emprise);
+            for (l, h) in [(800.0, 900.0), (480.0, 680.0), (1400.0, 500.0)] {
+                let echelle = zoom_ouverture(Vec2::new(l, h), departement.emprise).exp2();
+                let entier = largeur * echelle <= f64::from(l) && hauteur * echelle <= f64::from(h);
+                assert!(entier, "{} dans {l} × {h}", departement.nom);
+            }
+        }
+    }
+
+    #[test]
+    fn un_angle_aigu_du_contour_ne_fait_pas_de_pointe() {
+        let sommet = |lon, lat| LonLat { lon, lat };
+        // Presqu'île très fine
+        let anneau = vec![
+            sommet(5.0, 47.0),
+            sommet(5.1, 47.0),
+            sommet(5.1, 47.1),
+            sommet(5.4, 47.1001),
+            sommet(5.1, 47.1002),
+            sommet(5.0, 47.1),
+        ];
+        let zone = Rect::from_min_size(Pos2::ZERO, Vec2::splat(800.0));
+        let mut memoire = MapMemory::default();
+        memoire.set_zoom(10.0).expect("zoom valide");
+        let projector = Projector::new(zone, &MercatorProjection, &memoire, lon_lat(5.2, 47.05));
+        let points = Rect::from_points(&anneau_a_l_ecran(&projector, &anneau));
+        let traits = [Stroke::new(5.0, Color32::WHITE); 2];
+        let mut maillage = Mesh::default();
+        let mut tesselateur = Tessellator::new(1.0, Default::default(), [1, 1], Vec::new());
+        for forme in formes_anneaux(&projector, &[anneau], traits) {
+            tesselateur.tessellate_shape(forme, &mut maillage);
+        }
+        let dessin = maillage.calc_bounds();
+        assert!(points.expand(10.0).contains_rect(dessin), "{dessin:?}");
     }
 
     #[test]

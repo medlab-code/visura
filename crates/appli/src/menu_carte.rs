@@ -36,8 +36,8 @@ pub fn contenu(ui: &mut Ui, reglages: Reglages) {
         .on_hover_text("Afficher ou masquer les lignes orange des photos Panoramax sur la carte");
     ui.add(interrupteur(LARGEUR, reglages.cadastre, "Cadastre"))
         .on_hover_text(
-            "Parcelles et, de plus près, bâtiments, bornes et numéros du Parcellaire Express (IGN). \
-             Limites indicatives. En vert, la parcelle regardée par la photo, à 50 m au plus ; en jaune, \
+            "Sections cadastrales, puis de plus près parcelles, bâtiments, bornes et numéros du Parcellaire \
+             Express (IGN). Limites indicatives. En vert, la parcelle regardée par la photo, à 50 m au plus ; en jaune, \
              celle où se tient la caméra.",
         );
     intertitre(ui, "Dans la photo");

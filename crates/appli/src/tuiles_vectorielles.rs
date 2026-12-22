@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{Context, Pos2, Rect, vec2};
 use geo::geodesie::LonLat;
-use walkers::Projector;
+use interface::masque::FiltreTerritoire;
+use interface::tuiles::emprise_tuile;
+use walkers::{Projector, TileId};
 
 const FILS: usize = 4;
 /// Tuiles gardées en mémoire, et tuiles demandées en attente au plus.
@@ -63,6 +65,8 @@ struct Etat<T> {
     /// Génération du chargeur : toute tuile chargée par un ancien chargeur est ignorée.
     generation: u64,
     charger: Charger<T>,
+    /// Territoire hors duquel aucune tuile n'est demandée ni rendue.
+    limite: Option<Arc<FiltreTerritoire>>,
 }
 
 impl<T> Etat<T> {
@@ -78,7 +82,21 @@ impl<T> Etat<T> {
             version: 0,
             generation: 0,
             charger,
+            limite: None,
         }
+    }
+
+    fn limiter_a(&mut self, limite: Arc<FiltreTerritoire>) {
+        // Les demandes en attente hors de la nouvelle limite sont abandonnées.
+        let (gardees, ecartees): (Vec<_>, Vec<_>) = std::mem::take(&mut self.attente)
+            .into_iter()
+            .partition(|&cle| touche(&limite, cle));
+        self.attente = gardees;
+        for cle in ecartees {
+            self.tuiles.remove(&cle);
+        }
+        self.limite = Some(limite);
+        self.version += 1;
     }
 
     /// Tuile arrivée, ou `None` en la mettant en attente de chargement.
@@ -245,6 +263,17 @@ impl<T: Send + Sync + 'static> ReserveTuiles<T> {
         etat.version += 1;
     }
 
+    /// Écarte désormais les tuiles qui ne touchent pas `filtre`.
+    pub fn limiter_a(&self, filtre: Arc<FiltreTerritoire>) {
+        self.partage.verrouiller().limiter_a(filtre);
+        self.partage.contexte.request_repaint();
+    }
+
+    fn cles_visibles(&self, projector: &Projector, zone: Rect, z: u8) -> Vec<CleTuile> {
+        let limite = self.partage.verrouiller().limite.clone();
+        tuiles_visibles(projector, zone, z, limite.as_deref())
+    }
+
     /// Change la source des tuiles : écarte celles déjà chargées et ignore celles qui arriveraient de l'ancienne.
     pub fn changer_de_source(
         &self,
@@ -285,7 +314,7 @@ impl<T: Send + Sync + 'static> ReserveTuiles<T> {
     /// Demande les tuiles de zoom `z` visibles qui manquent (ou dont le dernier échec est assez ancien pour un nouvel
     /// essai). À appeler à chaque image : le dessin, lui, peut venir du cache des couches fixes et ne rien demander.
     pub fn demander_visibles(&self, projector: &Projector, zone: Rect, z: u8) {
-        self.consulter_toutes(tuiles_visibles(projector, zone, z), |etat, cle| {
+        self.consulter_toutes(self.cles_visibles(projector, zone, z), |etat, cle| {
             etat.consulter(cle).map(|_| ())
         });
     }
@@ -298,7 +327,7 @@ impl<T: Send + Sync + 'static> ReserveTuiles<T> {
         zone: Rect,
         z: u8,
     ) -> Vec<TuilePrete<T>> {
-        self.consulter_toutes(tuiles_visibles(projector, zone, z), |etat, demandee| {
+        self.consulter_toutes(self.cles_visibles(projector, zone, z), |etat, demandee| {
             let (cle, contenu) = match etat.consulter(demandee) {
                 Some(contenu) => (demandee, contenu),
                 None => etat.remplacante(demandee)?,
@@ -353,8 +382,21 @@ impl Cadrage {
     }
 }
 
-/// Tuiles (z, x, y) qui recouvrent `zone`.
-fn tuiles_visibles(projector: &Projector, zone: Rect, z: u8) -> Vec<CleTuile> {
+fn touche(limite: &FiltreTerritoire, cle: CleTuile) -> bool {
+    limite.intersecte_boite(emprise_tuile(TileId {
+        zoom: cle.z,
+        x: cle.x,
+        y: cle.y,
+    }))
+}
+
+/// Tuiles (z, x, y) qui recouvrent `zone` et touchent `limite`.
+fn tuiles_visibles(
+    projector: &Projector,
+    zone: Rect,
+    z: u8,
+    limite: Option<&FiltreTerritoire>,
+) -> Vec<CleTuile> {
     let nord_ouest = projector.unproject(zone.left_top().to_vec2());
     let sud_est = projector.unproject(zone.right_bottom().to_vec2());
     let n = f64::from(1u32 << z);
@@ -370,7 +412,10 @@ fn tuiles_visibles(projector: &Projector, zone: Rect, z: u8) -> Vec<CleTuile> {
     let mut tuiles = Vec::new();
     for x in x0.min(x1)..=x0.max(x1) {
         for y in y0.min(y1)..=y0.max(y1) {
-            tuiles.push(CleTuile { z, x, y });
+            let cle = CleTuile { z, x, y };
+            if limite.is_none_or(|limite| touche(limite, cle)) {
+                tuiles.push(cle);
+            }
         }
     }
     tuiles.truncate(VISIBLES_MAX);
@@ -406,11 +451,77 @@ mod tests {
         let zone = Rect::from_min_size(Pos2::ZERO, vec2(3840.0, 2160.0));
         avec_la_carte(zone, 15.0, |projector| {
             let cadrage = Cadrage::new(projector, zone, 15.0);
-            let couverte = tuiles_visibles(projector, zone, 15)
+            let couverte = tuiles_visibles(projector, zone, 15, None)
                 .into_iter()
                 .fold(Rect::NOTHING, |r, cle| r.union(cadrage.emprise(cle)));
             assert!(couverte.expand(0.1).contains_rect(zone), "{couverte:?}");
         });
+    }
+
+    /// Petit carré autour du centre de `avec_la_carte`.
+    fn autour_de_dijon() -> Arc<FiltreTerritoire> {
+        let emprise = geo::geodesie::EmpriseWgs84 {
+            lon_min: 5.03,
+            lat_min: 47.31,
+            lon_max: 5.05,
+            lat_max: 47.33,
+        };
+        Arc::new(FiltreTerritoire::depuis_anneaux(&[emprise.anneau()], &[]))
+    }
+
+    fn centre_de_la_limite() -> LonLat {
+        LonLat {
+            lon: 5.04,
+            lat: 47.32,
+        }
+    }
+
+    #[test]
+    fn seules_les_tuiles_qui_touchent_la_limite_sont_visibles() {
+        let zone = Rect::from_min_size(Pos2::ZERO, vec2(3840.0, 2160.0));
+        let limite = autour_de_dijon();
+        avec_la_carte(zone, 15.0, |projector| {
+            let toutes = tuiles_visibles(projector, zone, 15, None);
+            let limitees = tuiles_visibles(projector, zone, 15, Some(&limite));
+            assert!(!limitees.is_empty() && limitees.len() < toutes.len());
+            assert!(limitees.iter().all(|&cle| touche(&limite, cle)));
+        });
+    }
+
+    #[test]
+    fn la_limite_est_appliquee_avant_la_troncature() {
+        // Carte assez grande pour dépasser VISIBLES_MAX : la limite, au centre, doit survivre.
+        let zone = Rect::from_min_size(Pos2::ZERO, vec2(20_000.0, 20_000.0));
+        let limite = autour_de_dijon();
+        let mut memoire = walkers::MapMemory::default();
+        memoire.set_zoom(15.0).expect("zoom valide");
+        let projector = Projector::new(
+            zone,
+            &walkers::MercatorProjection,
+            &memoire,
+            walkers::lon_lat(5.04, 47.32),
+        );
+        assert!(!tuiles_visibles(&projector, zone, 15, Some(&limite)).is_empty());
+    }
+
+    #[test]
+    fn limiter_abandonne_les_demandes_hors_limite_et_change_la_version() {
+        let limite = autour_de_dijon();
+        let centre = en_mercator(centre_de_la_limite());
+        let n = f64::from(1u32 << 15);
+        let dedans = CleTuile {
+            z: 15,
+            x: (centre.x * n) as u32,
+            y: (centre.y * n) as u32,
+        };
+        let mut etat = etat_vide();
+        etat.consulter(cle(1));
+        etat.consulter(dedans);
+        let version = etat.version;
+        etat.limiter_a(limite);
+        assert_eq!(etat.attente, vec![dedans]);
+        assert!(!etat.tuiles.contains_key(&cle(1)));
+        assert!(etat.version > version);
     }
 
     #[test]

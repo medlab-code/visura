@@ -73,6 +73,10 @@ pub struct ParcelleVisee {
     milieu: Option<LonLat>,
     deniveles: HashMap<CleDenivele, Denivele>,
     tache_denivele: Option<Tache<DeniveleLu>>,
+    /// Faux quand l'altitude n'est pas demandée (lecture d'une séquence).
+    altitude_demandee: bool,
+    /// Vrai si la dernière lecture d'altitude a échoué.
+    altitude_en_panne: bool,
     prochain_essai: Option<Instant>,
     version: u64,
 }
@@ -88,6 +92,8 @@ impl ParcelleVisee {
             milieu: None,
             deniveles: HashMap::new(),
             tache_denivele: None,
+            altitude_demandee: false,
+            altitude_en_panne: false,
             prochain_essai: None,
             version: 0,
         }
@@ -102,6 +108,7 @@ impl ParcelleVisee {
         avec_denivele: bool,
     ) {
         self.relever(contexte);
+        self.altitude_demandee = avec_denivele;
         let Some(photo) = photo else {
             self.scene = None;
             self.noter(Regard::default(), None);
@@ -124,19 +131,33 @@ impl ParcelleVisee {
             Some(Err(_)) => self.reessayer_plus_tard(contexte),
             None => {}
         }
-        if let Some((cle, resultat)) = self.tache_denivele.as_mut().and_then(Tache::relever) {
-            match resultat {
-                Ok(denivele) => {
-                    if self.deniveles.len() >= DENIVELES_MAX {
-                        self.deniveles.clear();
-                    }
-                    self.deniveles.insert(cle, denivele);
-                }
-                Err(_) => self.reessayer_plus_tard(contexte),
-            }
+        if let Some(lu) = self.tache_denivele.as_mut().and_then(Tache::relever) {
+            self.noter_le_denivele(contexte, lu);
         }
         self.tache_lecture.take_if(|tache| !tache.en_cours());
         self.tache_denivele.take_if(|tache| !tache.en_cours());
+    }
+
+    fn noter_le_denivele(&mut self, contexte: &Context, (cle, resultat): DeniveleLu) {
+        self.altitude_en_panne = resultat.is_err();
+        match resultat {
+            Ok(denivele) => {
+                if self.deniveles.len() >= DENIVELES_MAX {
+                    self.deniveles.clear();
+                }
+                self.deniveles.insert(cle, denivele);
+            }
+            Err(_) => self.reessayer_plus_tard(contexte),
+        }
+    }
+
+    /// Dénivelé avec lequel dessiner l'étiquette dans la photo (0 : terrain plat) ; `None` tant que l'altitude est
+    /// attendue.
+    fn denivele_a_dessiner(&self, cle: CleDenivele) -> Option<f64> {
+        match self.deniveles.get(&cle) {
+            Some(lu) => Some(lu.unwrap_or(0.0)),
+            None => (!self.altitude_demandee || self.altitude_en_panne).then_some(0.0),
+        }
     }
 
     fn reessayer_plus_tard(&mut self, contexte: &Context) {
@@ -248,8 +269,8 @@ impl ParcelleVisee {
         }
     }
 
-    /// Dessine dans la photo la section et le numéro de la parcelle visée, au-dessus du sol. En attendant l'altitude du
-    /// sol, ou sans elle, le terrain est supposé plat.
+    /// Dessine dans la photo la section et le numéro de la parcelle visée, au-dessus du sol, une fois l'altitude connue
+    /// pour que l'étiquette ne saute pas. Si elle est inconnue, illisible ou non demandée, le terrain est supposé plat.
     pub fn dessiner_dans_la_photo(&self, peintre: &Painter, cadre: &Cadre, camera: &Camera) {
         let suivie = self
             .scene
@@ -261,7 +282,9 @@ impl ParcelleVisee {
             return;
         };
         let cle = cle_denivele(camera.position, point);
-        let denivele = self.deniveles.get(&cle).copied().flatten().unwrap_or(0.0);
+        let Some(denivele) = self.denivele_a_dessiner(cle) else {
+            return;
+        };
         let (cap, elevation) = direction_de_l_etiquette(camera, point, denivele);
         if let Some(centre) = cadre.vers_ecran(Direction { cap, elevation }) {
             let texte = texte_du_numero(&parcelle.section, &parcelle.numero);
@@ -353,6 +376,25 @@ mod tests {
         visee.suivre(&contexte, Some(photo(a(0.0, 55.0), Some(170.0))), false);
         assert_eq!(numero(&visee), Some("0001"));
         assert_ne!(visee.milieu, milieu);
+    }
+
+    #[test]
+    fn l_etiquette_attend_l_altitude_sauf_si_elle_ne_viendra_pas() {
+        let (mut visee, contexte) = (visee(), Context::default());
+        let cle = cle_denivele(CAMERA, a(10.0, 0.0));
+        visee.altitude_demandee = true;
+        assert_eq!(visee.denivele_a_dessiner(cle), None, "pas encore lue");
+        visee.noter_le_denivele(&contexte, (cle, Err("panne".to_owned())));
+        assert_eq!(visee.denivele_a_dessiner(cle), Some(0.0), "en panne");
+        visee.noter_le_denivele(&contexte, (cle, Ok(Some(2.5))));
+        assert_eq!(visee.denivele_a_dessiner(cle), Some(2.5), "lue");
+        assert!(!visee.altitude_en_panne);
+        visee.noter_le_denivele(&contexte, (cle, Ok(None)));
+        assert_eq!(visee.denivele_a_dessiner(cle), Some(0.0), "inconnue");
+        let autre = cle_denivele(CAMERA, a(20.0, 0.0));
+        assert_eq!(visee.denivele_a_dessiner(autre), None);
+        visee.altitude_demandee = false;
+        assert_eq!(visee.denivele_a_dessiner(autre), Some(0.0), "non demandée");
     }
 
     #[test]

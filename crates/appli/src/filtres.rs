@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use eframe::egui::Context;
+use geo::departements::Departement;
 use geo::geodesie::LonLat;
 use interface::tache::Tache;
 use serde::{Deserialize, Serialize};
@@ -310,6 +311,13 @@ struct FiltresEnregistres {
     precision_gps_max: Option<f64>,
     type_photo: Option<TypePhoto>,
     depuis: Option<String>,
+    /// Code INSEE.
+    #[serde(default)]
+    departement: Option<String>,
+    #[serde(default)]
+    masquer_metropoles: Option<bool>,
+    #[serde(default)]
+    producteur_suspendu: bool,
 }
 
 /// État complet des filtres dans l'application : instance, critères, listes connues et tâches de fond.
@@ -317,6 +325,11 @@ pub struct Filtres {
     /// Site de l'instance Panoramax (`None` = méta-catalogue).
     pub instance: Option<String>,
     pub criteres: FiltrePhotos,
+    /// Département auquel se limitent les données géographiques et les photos.
+    pub departement: &'static Departement,
+    pub masquer_metropoles: bool,
+    /// Le producteur par défaut a été mis de côté en quittant la Côte-d'Or : il sera rétabli au retour.
+    producteur_suspendu: bool,
     pub producteurs_connus: Vec<Producteur>,
     pub instances_connues: Vec<Instance>,
     chargement_instances: Option<Tache<Result<Vec<Instance>, String>>>,
@@ -336,6 +349,9 @@ impl Filtres {
         Self {
             instance: Some(SITE_IGN.to_owned()),
             criteres: FiltrePhotos::par_defaut(),
+            departement: Departement::cote_dor(),
+            masquer_metropoles: true,
+            producteur_suspendu: false,
             producteurs_connus: vec![Producteur::par_defaut()],
             instances_connues: Vec::new(),
             chargement_instances: None,
@@ -357,6 +373,12 @@ impl Filtres {
                 depuis: lu.depuis.and_then(|d| valider_date(&d)),
                 sequence: None,
             },
+            departement: lu
+                .departement
+                .and_then(|code| Departement::trouver(&code))
+                .unwrap_or_else(Departement::cote_dor),
+            masquer_metropoles: lu.masquer_metropoles.unwrap_or(true),
+            producteur_suspendu: lu.producteur_suspendu,
             producteurs_connus: vec![Producteur::par_defaut()],
             instances_connues: Vec::new(),
             chargement_instances: None,
@@ -376,12 +398,37 @@ impl Filtres {
             precision_gps_max: self.criteres.precision_gps_max,
             type_photo: self.criteres.type_photo,
             depuis: self.criteres.depuis.clone(),
+            departement: Some(self.departement.code.to_owned()),
+            masquer_metropoles: Some(self.masquer_metropoles),
+            producteur_suspendu: self.producteur_suspendu,
         };
         serde_json::to_string(&enregistre).unwrap_or_default()
     }
 
     pub fn est_par_defaut(&self) -> bool {
-        self.instance.as_deref() == Some(SITE_IGN) && self.criteres == FiltrePhotos::par_defaut()
+        self.instance.as_deref() == Some(SITE_IGN)
+            && self.criteres == FiltrePhotos::par_defaut()
+            && self.departement == Departement::cote_dor()
+            && self.masquer_metropoles
+    }
+
+    /// Le producteur par défaut ne photographie que la Côte-d'Or : il est mis de côté hors d'elle, et rétabli au retour
+    /// si l'utilisateur n'en a pas choisi un autre.
+    pub fn choisir_departement(&mut self, departement: &'static Departement) {
+        let cote_dor = Departement::cote_dor();
+        if self.departement == cote_dor
+            && departement != cote_dor
+            && self.est_le_producteur_par_defaut()
+        {
+            self.criteres.producteur = None;
+            self.producteur_suspendu = true;
+        } else if departement == cote_dor {
+            if self.producteur_suspendu && self.criteres.producteur.is_none() {
+                self.criteres.producteur = Some(Producteur::par_defaut());
+            }
+            self.producteur_suspendu = false;
+        }
+        self.departement = departement;
     }
 
     /// Vrai si les photos sont réduites à celles du conseil départemental.
@@ -392,6 +439,9 @@ impl Filtres {
     pub fn reinitialiser(&mut self) {
         self.instance = Some(SITE_IGN.to_owned());
         self.criteres = FiltrePhotos::par_defaut();
+        self.departement = Departement::cote_dor();
+        self.masquer_metropoles = true;
+        self.producteur_suspendu = false;
         self.message_sequence = None;
         self.resolution_sequence = None;
     }
@@ -681,5 +731,78 @@ mod tests {
 
         // JSON cassé -> repli sur les valeurs par défaut.
         assert!(Filtres::lire("{invalide").est_par_defaut());
+    }
+
+    fn jura() -> &'static Departement {
+        Departement::trouver("39").expect("Jura")
+    }
+
+    #[test]
+    fn quitter_la_cote_d_or_met_de_cote_le_producteur_par_defaut_puis_le_retablit() {
+        let mut filtres = Filtres::par_defaut();
+        filtres.choisir_departement(jura());
+        assert_eq!(filtres.criteres.producteur, None);
+        assert!(filtres.producteur_suspendu);
+        filtres.choisir_departement(Departement::cote_dor());
+        assert_eq!(filtres.criteres.producteur, Some(Producteur::par_defaut()));
+        assert!(!filtres.producteur_suspendu);
+        assert!(filtres.est_par_defaut());
+    }
+
+    #[test]
+    fn un_producteur_choisi_par_l_utilisateur_n_est_pas_modifie() {
+        let autre = Some(Producteur {
+            id: "autre".to_owned(),
+            nom: "Autre".to_owned(),
+        });
+        for choisi in [None, autre.clone()] {
+            let mut filtres = Filtres::par_defaut();
+            filtres.criteres.producteur = choisi.clone();
+            filtres.choisir_departement(jura());
+            assert_eq!(filtres.criteres.producteur, choisi);
+            assert!(!filtres.producteur_suspendu);
+            filtres.choisir_departement(Departement::cote_dor());
+            assert_eq!(filtres.criteres.producteur, choisi);
+        }
+        // Choisi hors de la Côte-d'Or, après la mise de côté.
+        let mut filtres = Filtres::par_defaut();
+        filtres.choisir_departement(jura());
+        filtres.criteres.producteur = autre.clone();
+        filtres.choisir_departement(Departement::cote_dor());
+        assert_eq!(filtres.criteres.producteur, autre);
+        assert!(!filtres.producteur_suspendu);
+    }
+
+    #[test]
+    fn passer_entre_deux_autres_departements_ne_change_pas_le_producteur() {
+        let mut filtres = Filtres::par_defaut();
+        filtres.choisir_departement(jura());
+        filtres.choisir_departement(Departement::trouver("71").expect("Saône-et-Loire"));
+        assert_eq!(filtres.criteres.producteur, None);
+        assert!(filtres.producteur_suspendu);
+    }
+
+    #[test]
+    fn le_territoire_est_enregistre() {
+        let mut filtres = Filtres::par_defaut();
+        filtres.choisir_departement(jura());
+        filtres.masquer_metropoles = false;
+        assert!(!filtres.est_par_defaut());
+        let mut relu = Filtres::lire(&filtres.en_chaine());
+        assert_eq!(relu.departement, jura());
+        assert!(!relu.masquer_metropoles);
+        relu.choisir_departement(Departement::cote_dor());
+        assert_eq!(relu.criteres.producteur, Some(Producteur::par_defaut()));
+        relu.reinitialiser();
+        assert!(relu.est_par_defaut());
+    }
+
+    #[test]
+    fn un_ancien_enregistrement_ou_un_code_inconnu_donne_la_cote_d_or() {
+        for texte in [r#"{"instance":null}"#, r#"{"departement":"2A"}"#] {
+            let filtres = Filtres::lire(texte);
+            assert_eq!(filtres.departement, Departement::cote_dor(), "{texte}");
+            assert!(filtres.masquer_metropoles);
+        }
     }
 }

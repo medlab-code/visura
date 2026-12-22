@@ -39,6 +39,40 @@ impl EmpriseWgs84 {
             && self.lat_min <= autre.lat_max
             && self.lat_max >= autre.lat_min
     }
+
+    /// Emprise élargie d'au moins `km` kilomètres de chaque côté.
+    pub fn elargie(self, km: f64) -> Self {
+        const KM_PAR_DEGRE: f64 = 111.1;
+        let lat = km / KM_PAR_DEGRE;
+        // Le plus loin de l'équateur, où un degré de longitude est le plus court
+        let latitude = self.lat_min.abs().max(self.lat_max.abs());
+        let lon = lat / latitude.to_radians().cos();
+        Self {
+            lon_min: self.lon_min - lon,
+            lat_min: self.lat_min - lat,
+            lon_max: self.lon_max + lon,
+            lat_max: self.lat_max + lat,
+        }
+    }
+
+    pub fn centre(self) -> LonLat {
+        LonLat {
+            lon: (self.lon_min + self.lon_max) / 2.0,
+            lat: (self.lat_min + self.lat_max) / 2.0,
+        }
+    }
+
+    /// Contour rectangulaire de l'emprise.
+    pub fn anneau(self) -> Vec<LonLat> {
+        [
+            (self.lon_min, self.lat_min),
+            (self.lon_max, self.lat_min),
+            (self.lon_max, self.lat_max),
+            (self.lon_min, self.lat_max),
+        ]
+        .map(|(lon, lat)| LonLat { lon, lat })
+        .to_vec()
+    }
 }
 
 /// Constantes officielles de la projection Lambert 93 (RGF93, EPSG:2154), IGN ALG0001–ALG0004.

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Requêteur géographique flottant (en haut à droite de la carte) :
-//! recherche de lieux par autocomplétion IGN et localisation Route + PR + distance en Côte-d'Or.
+//! recherche de lieux par autocomplétion IGN et localisation Route + PR + distance dans le département choisi.
 
 use std::collections::HashMap;
 use std::sync::{Arc, mpsc};
@@ -12,11 +12,12 @@ use eframe::egui::{
     Align2, Area, Button, Context, Frame, Id, Key, Order, Pos2, Rect, ScrollArea, TextEdit, Ui,
     pos2, vec2,
 };
+use geo::departements::Departement;
 use geo::geodesie::LonLat;
 use services::ClientWeb;
 use services::requeteur::{
     PointPr, PrRoute, SuggestionLieu, contour_commune, localiser_pr_oriente, normaliser_route,
-    prs_de_route, rechercher_lieux, routes_cote_dor,
+    prs_de_route, rechercher_lieux, routes_du_departement,
 };
 
 use crate::theme;
@@ -53,6 +54,7 @@ type RxPrs = mpsc::Receiver<(String, Result<Vec<PrRoute>, String>)>;
 /// État et interface du requêteur géographique.
 pub struct RequeteurGeo {
     client: Arc<ClientWeb>,
+    departement: &'static Departement,
     champ_lieu: String,
     suggestions: Vec<SuggestionLieu>,
     suggestions_ouvertes: bool,
@@ -64,7 +66,7 @@ pub struct RequeteurGeo {
     ticket_contour: u64,
     rx_contour: Option<RxContour>,
 
-    routes_21: Option<Vec<String>>,
+    routes: Option<Vec<String>>,
     rx_routes: Option<mpsc::Receiver<Result<Vec<String>, String>>>,
     champ_route: String,
     route_choisie: Option<String>,
@@ -96,9 +98,10 @@ fn coin_haut_droit(zone_carte: Rect, barre: Rect, largeur: f32) -> Pos2 {
 }
 
 impl RequeteurGeo {
-    pub fn new(client: Arc<ClientWeb>) -> Self {
+    pub fn new(client: Arc<ClientWeb>, departement: &'static Departement) -> Self {
         Self {
             client,
+            departement,
             champ_lieu: String::new(),
             suggestions: Vec::new(),
             suggestions_ouvertes: false,
@@ -108,7 +111,7 @@ impl RequeteurGeo {
             rx_lieu: None,
             ticket_contour: 0,
             rx_contour: None,
-            routes_21: None,
+            routes: None,
             rx_routes: None,
             champ_route: String::new(),
             route_choisie: None,
@@ -123,6 +126,11 @@ impl RequeteurGeo {
             point_pr: None,
             message_erreur: None,
         }
+    }
+
+    /// Repart d'un requêteur neuf : saisies, listes et réponses attendues ne valaient que pour l'ancien département.
+    pub fn changer_departement(&mut self, departement: &'static Departement) {
+        *self = Self::new(Arc::clone(&self.client), departement);
     }
 
     pub fn route_choisie(&self) -> Option<&str> {
@@ -142,8 +150,9 @@ impl RequeteurGeo {
                     self.rx_lieu = Some(rx);
                     let ctx_bg = ctx.clone();
                     let client = Arc::clone(&self.client);
+                    let code = self.departement.code;
                     std::thread::spawn(move || {
-                        let reponse = rechercher_lieux(&client, &texte);
+                        let reponse = rechercher_lieux(&client, &texte, code);
                         let _ = tx.send((ticket, texte, reponse));
                         ctx_bg.request_repaint();
                     });
@@ -194,7 +203,7 @@ impl RequeteurGeo {
             self.rx_routes = None;
             match res {
                 Ok(liste) => {
-                    self.routes_21 = Some(liste);
+                    self.routes = Some(liste);
                     self.appliquer_correspondance_exacte_route(ctx);
                     self.message_erreur = None;
                 }
@@ -248,15 +257,16 @@ impl RequeteurGeo {
     }
 
     fn assurer_routes_chargees(&mut self, ctx: &Context) {
-        if self.routes_21.is_some() || self.rx_routes.is_some() {
+        if self.routes.is_some() || self.rx_routes.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
         self.rx_routes = Some(rx);
         let ctx_bg = ctx.clone();
         let client = Arc::clone(&self.client);
+        let code = self.departement.code;
         std::thread::spawn(move || {
-            let _ = tx.send(routes_cote_dor(&client));
+            let _ = tx.send(routes_du_departement(&client, code));
             ctx_bg.request_repaint();
         });
     }
@@ -283,8 +293,9 @@ impl RequeteurGeo {
         self.rx_prs = Some(rx);
         let ctx_bg = ctx.clone();
         let client = Arc::clone(&self.client);
+        let code = self.departement.code;
         std::thread::spawn(move || {
-            let _ = tx.send((route.clone(), prs_de_route(&client, &route)));
+            let _ = tx.send((route.clone(), prs_de_route(&client, code, &route)));
             ctx_bg.request_repaint();
         });
     }
@@ -296,13 +307,13 @@ impl RequeteurGeo {
         if norm.is_empty() {
             return;
         }
-        if self.routes_21.as_ref().is_some_and(|l| l.contains(&norm)) {
+        if self.routes.as_ref().is_some_and(|l| l.contains(&norm)) {
             self.choisir_route(ctx, norm);
         }
     }
 
     fn routes_filtrees(&self) -> Vec<String> {
-        let Some(routes) = &self.routes_21 else {
+        let Some(routes) = &self.routes else {
             return Vec::new();
         };
         let norm = normaliser_route(&self.champ_route);
@@ -472,7 +483,7 @@ impl RequeteurGeo {
                 self.assurer_routes_chargees(ui.ctx());
                 self.routes_ouvertes = true;
                 let norm = normaliser_route(&self.champ_route);
-                if self.routes_21.as_ref().is_some_and(|l| l.contains(&norm)) {
+                if self.routes.as_ref().is_some_and(|l| l.contains(&norm)) {
                     self.choisir_route(ui.ctx(), norm);
                 } else if self.route_choisie.as_deref() != Some(norm.as_str()) {
                     self.route_choisie = None;
@@ -483,7 +494,7 @@ impl RequeteurGeo {
             }
             if r_route.lost_focus() {
                 let norm = normaliser_route(&self.champ_route);
-                if self.routes_21.as_ref().is_some_and(|l| l.contains(&norm)) {
+                if self.routes.as_ref().is_some_and(|l| l.contains(&norm)) {
                     self.selectionner_route(ui.ctx(), norm);
                 } else if ui.input(|i| i.key_pressed(Key::Enter))
                     && let Some(premiere) = self.routes_filtrees().into_iter().next()
@@ -677,7 +688,24 @@ mod tests {
             dossier_cache: "essai",
             agent: "essai",
         };
-        RequeteurGeo::new(Arc::new(ClientWeb::new(application, None)))
+        RequeteurGeo::new(
+            Arc::new(ClientWeb::new(application, None)),
+            Departement::cote_dor(),
+        )
+    }
+
+    #[test]
+    fn changer_de_departement_oublie_saisies_et_listes() {
+        let mut requeteur = requeteur();
+        requeteur.champ_lieu = "Dijon".to_owned();
+        requeteur.routes = Some(vec!["D974".to_owned()]);
+        requeteur.route_choisie = Some("D974".to_owned());
+        let jura = Departement::trouver("39").expect("Jura");
+        requeteur.changer_departement(jura);
+        assert_eq!(requeteur.departement, jura);
+        assert!(requeteur.champ_lieu.is_empty());
+        assert!(requeteur.routes.is_none());
+        assert_eq!(requeteur.route_choisie(), None);
     }
 
     #[test]

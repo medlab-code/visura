@@ -1,15 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Cadastre de l'IGN (Parcellaire Express) : tuiles vectorielles pour la carte et parcelles autour d'un point.
+//! Cadastre de l'IGN (Parcellaire Express) : tuiles vectorielles pour la carte, parcelles autour d'un point et sections
+//! d'une emprise.
 //! Porté de `web-measures` (`src/carte-styles.js`, `src/carte.js::loadParcels`).
 
-use geo::geodesie::LonLat;
+use geo::geodesie::{EmpriseWgs84, LonLat};
 
-use crate::ClientWeb;
+use crate::admin::telecharger_wfs_avec_cache;
 use crate::lieu::{anneaux_geojson, features, texte_propriete};
 use crate::mvt::{CoucheMvt, tuile_geoplateforme};
 use crate::requeteur::requete_wfs_geojson;
+use crate::{ClientWeb, URL_WFS};
 
 /// Couches des tuiles : parcelles dès le zoom 15 ; bâtiments, bornes et points d'étiquette dès le zoom 17.
 pub const PARCELLES: &str = "parcelle";
@@ -20,6 +22,9 @@ pub const POINTS_D_ETIQUETTE: &str = "localisant";
 pub const ZOOM_TUILES_MAX: u8 = 19;
 
 const COUCHE_WFS: &str = "CADASTRALPARCELS.PARCELLAIRE_EXPRESS:parcelle";
+const COUCHE_FEUILLES: &str = "CADASTRALPARCELS.PARCELLAIRE_EXPRESS:feuille";
+/// Feuilles lues au plus dans une emprise.
+const FEUILLES_MAX: usize = 5000;
 /// Parcelles lues au plus autour d'un point : bien au-delà de ce qu'on trouve à une centaine de mètres.
 const NOMBRE_MAX: usize = 1000;
 
@@ -29,6 +34,15 @@ pub struct Parcelle {
     /// Section, sans zéro de tête (« 0C » : « C »), comme sur le plan.
     pub section: String,
     pub numero: String,
+    /// Contours et trous de tous ses polygones.
+    pub anneaux: Vec<Vec<LonLat>>,
+}
+
+/// Feuille cadastrale : une section, ou une partie d'une section.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Section {
+    /// Sans zéro de tête, comme sur le plan.
+    pub nom: String,
     /// Contours et trous de tous ses polygones.
     pub anneaux: Vec<Vec<LonLat>>,
 }
@@ -58,6 +72,37 @@ pub fn autour(client: &ClientWeb, centre: LonLat, rayon_m: f64) -> Result<Vec<Pa
     let proprietes = Some("section,numero,geom");
     let json = requete_wfs_geojson(client, COUCHE_WFS, &filtre, proprietes, NOMBRE_MAX, None)?;
     lire_parcelles(&json)
+}
+
+/// Sections dont une partie est dans `emprise`, avec leur géométrie entière.
+pub fn sections(client: &ClientWeb, emprise: EmpriseWgs84) -> Result<Vec<Section>, String> {
+    let EmpriseWgs84 {
+        lon_min,
+        lat_min,
+        lon_max,
+        lat_max,
+    } = emprise;
+    let cle = format!("sections_{lat_min:.5}_{lon_min:.5}_{lat_max:.5}_{lon_max:.5}");
+    let url = format!(
+        "{URL_WFS}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature\
+         &TYPENAMES={COUCHE_FEUILLES}&OUTPUTFORMAT=application/json\
+         &SRSNAME=EPSG:4326&COUNT={FEUILLES_MAX}&PROPERTYNAME=section,geom\
+         &BBOX={lat_min:.5},{lon_min:.5},{lat_max:.5},{lon_max:.5},urn:ogc:def:crs:EPSG::4326"
+    );
+    let json = telecharger_wfs_avec_cache(client, "sections", &cle, &url)?;
+    lire_sections(&json)
+}
+
+fn lire_sections(json: &str) -> Result<Vec<Section>, String> {
+    let sections = features(json)?
+        .iter()
+        .map(|feature| Section {
+            nom: section_courte(&texte_propriete(&feature["properties"], "section")).to_owned(),
+            anneaux: anneaux_geojson(&feature["geometry"]),
+        })
+        .filter(|section| !section.anneaux.is_empty())
+        .collect();
+    Ok(sections)
 }
 
 fn lire_parcelles(json: &str) -> Result<Vec<Parcelle>, String> {
@@ -117,6 +162,18 @@ mod tests {
     }
 
     #[test]
+    fn lit_les_sections_et_ecarte_celles_sans_contour() {
+        let json = r#"{"features":[
+            {"properties":{"section":"0C"},"geometry":{"type":"Polygon",
+             "coordinates":[[[5.0,47.0],[5.1,47.0],[5.1,47.1],[5.0,47.0]]]}},
+            {"properties":{"section":"AB"},"geometry":null}]}"#;
+        let sections = lire_sections(json).expect("lisible");
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].nom, "C");
+        assert_eq!(sections[0].anneaux[0].len(), 4);
+    }
+
+    #[test]
     fn une_reponse_illisible_est_une_erreur() {
         assert!(lire_parcelles("<html>").is_err());
     }
@@ -127,6 +184,20 @@ mod tests {
         let parcelles = autour(&client(), DIJON, 60.0).expect("parcelles");
         assert!(parcelles.len() > 5, "{}", parcelles.len());
         assert!(parcelles.iter().all(|p| p.numero.len() == 4));
+    }
+
+    #[test]
+    #[ignore = "réseau : lit les sections autour de Dijon"]
+    fn sections_reelles_a_dijon() {
+        let emprise = EmpriseWgs84 {
+            lon_min: 5.0,
+            lat_min: 47.30,
+            lon_max: 5.08,
+            lat_max: 47.36,
+        };
+        let sections = sections(&client(), emprise).expect("sections");
+        assert!(sections.len() > 50, "{}", sections.len());
+        assert!(sections.iter().all(|s| !s.nom.is_empty()));
     }
 
     #[test]

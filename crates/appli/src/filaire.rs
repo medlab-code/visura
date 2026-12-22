@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use eframe::egui::epaint::CircleShape;
 use eframe::egui::{Color32, Context, Rect, Shape, Stroke};
+use interface::masque::FiltreTerritoire;
 use services::ClientWeb;
 use services::panoramax::ApiPanoramax;
 use walkers::Projector;
@@ -100,6 +101,11 @@ impl Filaire {
     /// Vide la mémoire (après le vidage du cache).
     pub fn reinitialiser(&self) {
         self.tuiles.reinitialiser();
+    }
+
+    /// Ne demande plus que les tuiles qui touchent le territoire.
+    pub fn limiter_a(&self, territoire: Arc<FiltreTerritoire>) {
+        self.tuiles.limiter_a(territoire);
     }
 
     /// Change l'instance Panoramax ou le filtre des tuiles.

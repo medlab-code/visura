@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use geo::departements::Departement;
 use geo::geodesie::LonLat;
 use serde::Deserialize;
 
@@ -20,11 +21,34 @@ const COUCHE_CANTON: &str = "ADMINEXPRESS-COG-CARTO-PE.LATEST:canton";
 const COUCHE_PR: &str = "BDTOPO_V3:point_de_repere";
 const PAUSES_ESSAIS: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(2)];
 
-/// Contours extérieurs de la Côte-d'Or (21) et de Dijon Métropole (SIREN 242100410).
+/// Contours d'un département et de ses métropoles.
 #[derive(Clone, Debug)]
 pub struct LimitesTerritoire {
-    pub cote_dor: Vec<Vec<LonLat>>,
-    pub dijon_metropole: Vec<Vec<LonLat>>,
+    pub departement: Vec<Vec<LonLat>>,
+    /// Morceaux d'un autre département enfermés dans celui-ci (anneaux intérieurs).
+    pub enclaves: Vec<Vec<LonLat>>,
+    pub metropoles: Vec<Vec<LonLat>>,
+}
+
+#[derive(Default)]
+struct Anneaux {
+    exterieurs: Vec<Vec<LonLat>>,
+    interieurs: Vec<Vec<LonLat>>,
+}
+
+impl Anneaux {
+    /// Un polygone GeoJSON : le contour extérieur, puis ses trous.
+    fn ajouter_polygone(&mut self, polygone: &serde_json::Value) {
+        let Some(anneaux) = polygone.as_array() else {
+            return;
+        };
+        let mut anneaux = anneaux.iter().map(extraire_anneau);
+        let Some(exterieur) = anneaux.next().flatten() else {
+            return;
+        };
+        self.exterieurs.push(exterieur);
+        self.interieurs.extend(anneaux.flatten());
+    }
 }
 
 /// Point de repère (PR) issu de `BDTOPO_V3:point_de_repere`.
@@ -62,34 +86,21 @@ struct GeometrieGeoJson {
     coordinates: serde_json::Value,
 }
 
-fn extraire_polygone(valeur: &serde_json::Value) -> Option<Vec<LonLat>> {
-    // Premier anneau : contour extérieur du polygone.
-    valeur.as_array()?.first().and_then(extraire_anneau)
-}
-
-/// Parse les anneaux extérieurs des polygones d'une réponse GeoJSON WFS.
-fn parser_anneaux_geojson(json: &str) -> Result<Vec<Vec<LonLat>>, String> {
+/// Parse les anneaux des polygones d'une réponse GeoJSON WFS.
+fn parser_anneaux_geojson(json: &str) -> Result<Anneaux, String> {
     let collection: CollectionGeoJson = serde_json::from_str(json)
         .map_err(|erreur| format!("réponse ADMIN EXPRESS illisible : {erreur}"))?;
 
-    let mut anneaux = Vec::new();
+    let mut anneaux = Anneaux::default();
     for feature in collection.features {
         let Some(geom) = feature.geometry else {
             continue;
         };
         match geom.type_geom.as_str() {
-            "Polygon" => {
-                if let Some(anneau) = extraire_polygone(&geom.coordinates) {
-                    anneaux.push(anneau);
-                }
-            }
+            "Polygon" => anneaux.ajouter_polygone(&geom.coordinates),
             "MultiPolygon" => {
-                if let Some(polygones) = geom.coordinates.as_array() {
-                    for polygone in polygones {
-                        if let Some(anneau) = extraire_polygone(polygone) {
-                            anneaux.push(anneau);
-                        }
-                    }
+                for polygone in geom.coordinates.as_array().into_iter().flatten() {
+                    anneaux.ajouter_polygone(polygone);
                 }
             }
             _ => {}
@@ -108,7 +119,7 @@ fn est_collection_geojson(texte: &str) -> bool {
     serde_json::from_str::<Collection>(texte).is_ok()
 }
 
-fn telecharger_wfs_avec_cache(
+pub(crate) fn telecharger_wfs_avec_cache(
     client: &ClientWeb,
     dossier_cache: &str,
     cle_cache: &str,
@@ -155,7 +166,7 @@ fn charger_couche(
     cle_cache: &str,
     couche: &str,
     cql: &str,
-) -> Result<Vec<Vec<LonLat>>, String> {
+) -> Result<Anneaux, String> {
     let url = format!(
         "{URL_WFS}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature\
          &TYPENAMES={couche}&OUTPUTFORMAT=application/json\
@@ -165,34 +176,51 @@ fn charger_couche(
     parser_anneaux_geojson(&texte)
 }
 
-/// Charge les contours de la Côte-d'Or (21) et de Dijon Métropole.
-pub fn charger_limites_cote_dor(client: &ClientWeb) -> Result<LimitesTerritoire, String> {
-    let cote_dor = charger_couche(
+/// Charge les contours d'un département et de ses métropoles.
+pub fn charger_limites(
+    client: &ClientWeb,
+    departement: &Departement,
+) -> Result<LimitesTerritoire, String> {
+    let code = departement.code;
+    let contour = charger_couche(
         client,
-        "dep_21",
+        &format!("dep_{code}"),
         COUCHE_DEPARTEMENT,
-        "code_insee%3D%2721%27",
+        &format!("code_insee%3D%27{code}%27"),
     )?;
-    let dijon_metropole = charger_couche(
-        client,
-        "epci_242100410",
-        COUCHE_EPCI,
-        "code_siren%3D%27242100410%27",
-    )?;
+    if contour.exterieurs.is_empty() {
+        return Err(format!("contour du département {code} introuvable"));
+    }
+    let mut metropoles = Vec::new();
+    for metropole in departement.metropoles() {
+        let siren = metropole.siren;
+        let anneaux = charger_couche(
+            client,
+            &format!("epci_{siren}"),
+            COUCHE_EPCI,
+            &format!("code_siren%3D%27{siren}%27"),
+        )?;
+        metropoles.extend(anneaux.exterieurs);
+    }
     Ok(LimitesTerritoire {
-        cote_dor,
-        dijon_metropole,
+        departement: contour.exterieurs,
+        enclaves: contour.interieurs,
+        metropoles,
     })
 }
 
-/// Charge les contours des communes de la Côte-d'Or (21).
-pub fn charger_communes_cote_dor(client: &ClientWeb) -> Result<Vec<Vec<LonLat>>, String> {
-    charger_couche(
+/// Charge les contours des communes d'un département.
+pub fn charger_communes(
+    client: &ClientWeb,
+    code_departement: &str,
+) -> Result<Vec<Vec<LonLat>>, String> {
+    let anneaux = charger_couche(
         client,
-        "communes_21",
+        &format!("communes_{code_departement}"),
         COUCHE_COMMUNE,
-        "code_insee_du_departement%3D%2721%27",
-    )
+        &format!("code_insee_du_departement%3D%27{code_departement}%27"),
+    )?;
+    Ok(anneaux.exterieurs)
 }
 
 /// Parse une table `code_insee -> nom` issue d'ADMIN EXPRESS.
@@ -330,26 +358,36 @@ fn parser_infos_communes_geojson(
     Ok(table)
 }
 
-/// Charge les statuts (préfecture, sous-préfecture, chef-lieu de canton) et populations des communes de Côte-d'Or (21),
+/// Charge les statuts (préfecture, sous-préfecture, chef-lieu de canton) et populations des communes d'un département,
 /// mis en cache sur disque.
-pub fn charger_infos_communes_cote_dor(
+pub fn charger_infos_communes(
     client: &ClientWeb,
+    code_departement: &str,
 ) -> Result<HashMap<String, InfoCommune>, String> {
     let url_communes = format!(
         "{URL_WFS}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature\
          &TYPENAMES={COUCHE_COMMUNE}&OUTPUTFORMAT=application/json\
          &PROPERTYNAME=nom_officiel,statut,population\
-         &CQL_FILTER=code_insee_du_departement%3D%2721%27"
+         &CQL_FILTER=code_insee_du_departement%3D%27{code_departement}%27"
     );
     let url_cantons = format!(
         "{URL_WFS}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature\
          &TYPENAMES={COUCHE_CANTON}&OUTPUTFORMAT=application/json\
          &PROPERTYNAME=nom_officiel\
-         &CQL_FILTER=code_insee_du_departement%3D%2721%27"
+         &CQL_FILTER=code_insee_du_departement%3D%27{code_departement}%27"
     );
-    let json_communes =
-        telecharger_wfs_avec_cache(client, "admin", "infos_communes_21", &url_communes)?;
-    let json_cantons = telecharger_wfs_avec_cache(client, "admin", "cantons_21", &url_cantons)?;
+    let json_communes = telecharger_wfs_avec_cache(
+        client,
+        "admin",
+        &format!("infos_communes_{code_departement}"),
+        &url_communes,
+    )?;
+    let json_cantons = telecharger_wfs_avec_cache(
+        client,
+        "admin",
+        &format!("cantons_{code_departement}"),
+        &url_cantons,
+    )?;
     parser_infos_communes_geojson(&json_communes, &json_cantons)
 }
 
@@ -473,9 +511,31 @@ mod tests {
             ]
         }"#;
         let anneaux = parser_anneaux_geojson(json).expect("GeoJSON valide");
-        assert_eq!(anneaux.len(), 2);
-        assert_eq!(anneaux[0].len(), 4);
-        assert_eq!(anneaux[1].len(), 3);
+        assert_eq!(anneaux.exterieurs.len(), 2);
+        assert_eq!(anneaux.exterieurs[0].len(), 4);
+        assert_eq!(anneaux.exterieurs[1].len(), 3);
+        assert!(anneaux.interieurs.is_empty());
+    }
+
+    #[test]
+    fn les_anneaux_interieurs_sont_les_enclaves() {
+        let json = r#"{
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [
+                        [[4.0, 44.0], [5.0, 44.0], [5.0, 45.0], [4.0, 45.0], [4.0, 44.0]],
+                        [[4.4, 44.4], [4.4, 44.5], [4.5, 44.5], [4.4, 44.4]]
+                    ]
+                }
+            }]
+        }"#;
+        let anneaux = parser_anneaux_geojson(json).expect("GeoJSON valide");
+        assert_eq!(anneaux.exterieurs.len(), 1);
+        assert_eq!(anneaux.interieurs.len(), 1);
+        assert_eq!(anneaux.interieurs[0].len(), 3);
     }
 
     #[test]

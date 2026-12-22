@@ -4,6 +4,7 @@
 //! Onglet « Filtres » de la boîte d'informations.
 
 use eframe::egui::{Align, Button, ComboBox, Label, Layout, RichText, TextEdit, Ui};
+use geo::departements::{DEPARTEMENTS, Departement};
 use interface::theme;
 use services::panoramax::SITE_IGN;
 
@@ -17,6 +18,9 @@ use crate::onglet_photo::{identifiant_photo, texte_du_presse_papiers};
 
 /// Place d'un bouton à droite d'un champ.
 const PLACE_BOUTON: f32 = 80.0;
+
+/// Hauteur d'une liste déroulante au plus, si la fenêtre le permet : celle des départements est longue.
+const HAUTEUR_LISTE: f32 = 420.0;
 
 /// Avertissement quand les photos ne sont pas réduites à celles du conseil départemental.
 const AUTRE_PRODUCTEUR: &str =
@@ -35,12 +39,18 @@ pub fn onglet_filtres(
     ui.spacing_mut().item_spacing.y = ESPACE_FICHES;
     let mut reponse = ReponseBoite::default();
     if resume_des_filtres(ui, filtres) {
+        reponse.departement_modifie = filtres.departement != Departement::cote_dor();
         filtres.reinitialiser();
         date_saisie.clear();
         sequence_saisie.clear();
         reponse.instance_modifiee = true;
         reponse.filtres_modifies = true;
     }
+    intertitre(ui, "Territoire");
+    fiche(ui, |ui| {
+        reponse.departement_modifie |= choix_du_departement(ui, filtres);
+        case_des_metropoles(ui, filtres);
+    });
     intertitre(ui, "Source");
     fiche(ui, |ui| {
         reponse.instance_modifiee |= choix_de_l_instance(ui, filtres);
@@ -61,6 +71,19 @@ fn note(ui: &mut Ui, texte: &str) {
     ui.add(Label::new(RichText::new(texte).small().weak()).wrap());
 }
 
+/// Critères des photos, précédés du département s'il n'est pas celui par défaut.
+fn resume(filtres: &Filtres) -> String {
+    if filtres.departement == Departement::cote_dor() {
+        return filtres.criteres.resume();
+    }
+    let departement = format!("département « {} »", filtres.departement.nom);
+    if filtres.criteres.est_actif() {
+        format!("{departement}, {}", filtres.criteres.resume())
+    } else {
+        departement
+    }
+}
+
 /// Critères en vigueur ; vrai si « Réinitialiser » est cliqué.
 fn resume_des_filtres(ui: &mut Ui, filtres: &Filtres) -> bool {
     fiche(ui, |ui| {
@@ -69,7 +92,8 @@ fn resume_des_filtres(ui: &mut Ui, filtres: &Filtres) -> bool {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let clic = ui.add_enabled(!filtres.est_par_defaut(), Button::new("Réinitialiser"))
                     .on_hover_text(
-                        "Rétablir les filtres par défaut (IGN, Conseil départemental de la Côte-d'Or)",
+                        "Rétablir les filtres par défaut (département de la Côte-d'Or, IGN, Conseil départemental de la \
+                         Côte-d'Or)",
                     )
                     .on_disabled_hover_text("Ce sont les filtres par défaut")
                     .clicked();
@@ -81,7 +105,7 @@ fn resume_des_filtres(ui: &mut Ui, filtres: &Filtres) -> bool {
             })
             .inner
         });
-        note(ui, &filtres.criteres.resume());
+        note(ui, &resume(filtres));
         clic.inner
     })
 }
@@ -91,8 +115,56 @@ fn liste_deroulante(ui: &mut Ui, id: &str, choisi: &str, choix: impl FnOnce(&mut
     ComboBox::from_id_salt(id)
         .width(ui.available_width())
         .truncate()
+        .height(HAUTEUR_LISTE)
         .selected_text(choisi)
         .show_ui(ui, choix);
+}
+
+fn libelle_du_departement(departement: &Departement) -> String {
+    format!("{} – {}", departement.code, departement.nom)
+}
+
+/// Choix du département ; vrai s'il a changé.
+fn choix_du_departement(ui: &mut Ui, filtres: &mut Filtres) -> bool {
+    let mut choisi = filtres.departement;
+    reglage(ui, "Département", |ui| {
+        liste_deroulante(
+            ui,
+            "filtre_departement",
+            &libelle_du_departement(choisi),
+            |ui| {
+                for departement in &DEPARTEMENTS {
+                    let libelle = libelle_du_departement(departement);
+                    ui.selectable_value(&mut choisi, departement, libelle);
+                }
+            },
+        );
+    });
+    let modifie = choisi != filtres.departement;
+    if modifie {
+        filtres.choisir_departement(choisi);
+    }
+    modifie
+}
+
+/// Noms des métropoles du département, ou `None` s'il n'en a pas.
+fn noms_des_metropoles(departement: &Departement) -> Option<String> {
+    let noms: Vec<&str> = departement.metropoles().map(|m| m.nom).collect();
+    (!noms.is_empty()).then(|| noms.join(", "))
+}
+
+fn case_des_metropoles(ui: &mut Ui, filtres: &mut Filtres) {
+    let noms = noms_des_metropoles(filtres.departement);
+    let case = ui.add_enabled_ui(noms.is_some(), |ui| {
+        ui.checkbox(&mut filtres.masquer_metropoles, "Masquer les métropoles")
+    });
+    if let Some(noms) = noms {
+        case.inner
+            .on_hover_text(format!("Voile léger sur : {noms}"));
+    } else {
+        case.inner
+            .on_disabled_hover_text("Ce département n'a pas de métropole");
+    }
 }
 
 /// Choix de l'instance ; vrai si elle a changé.
@@ -306,5 +378,27 @@ fn filtre_par_sequence(
         } else {
             texte_grise(ui, message);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn les_metropoles_du_departement_sont_nommees() {
+        let de = |code| noms_des_metropoles(Departement::trouver(code).expect("département"));
+        assert_eq!(de("21").as_deref(), Some("Dijon Métropole"));
+        assert_eq!(de("39"), None);
+    }
+
+    #[test]
+    fn le_resume_nomme_un_autre_departement() {
+        let mut filtres = Filtres::par_defaut();
+        assert!(!resume(&filtres).contains("département «"));
+        filtres.choisir_departement(Departement::trouver("26").expect("Drôme"));
+        assert_eq!(resume(&filtres), "département « Drôme »");
+        filtres.criteres.type_photo = Some(TypePhoto::Panoramique);
+        assert_eq!(resume(&filtres), "département « Drôme », 360°");
     }
 }

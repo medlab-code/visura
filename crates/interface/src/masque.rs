@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Triangulation d'un voile de masquage autour d'un ou plusieurs anneaux (Côte-d'Or et enclaves).
+//! Triangulation d'un voile de masquage autour d'un ou plusieurs anneaux (département et enclaves).
 
 use geo::geodesie::{EmpriseWgs84, LonLat};
 
@@ -10,7 +10,7 @@ struct AnneauFiltre {
     emprise: EmpriseWgs84,
 }
 
-/// Filtre géométrique exact sur un ou plusieurs anneaux inclus (Côte-d'Or) et exclus (Métropole).
+/// Filtre géométrique exact sur un ou plusieurs anneaux inclus (département) et exclus (enclaves).
 pub struct FiltreTerritoire {
     inclus: Vec<AnneauFiltre>,
     exclus: Vec<AnneauFiltre>,
@@ -232,6 +232,17 @@ fn point_dans_triangle(p: LonLat, a: LonLat, b: LonLat, c: LonLat) -> bool {
     c1 >= -1e-12 && c2 >= -1e-12 && c3 >= -1e-12
 }
 
+/// Vrai si la direction de `vers` part vers l'intérieur du polygone CCW au coin `precedent`, `sommet`, `suivant`.
+fn dans_le_coin(precedent: LonLat, sommet: LonLat, suivant: LonLat, vers: LonLat) -> bool {
+    let apres_l_entrante = produit_vectoriel(precedent, sommet, vers) >= 0.0;
+    let apres_la_sortante = produit_vectoriel(sommet, suivant, vers) >= 0.0;
+    if produit_vectoriel(precedent, sommet, suivant) >= 0.0 {
+        apres_l_entrante && apres_la_sortante
+    } else {
+        apres_l_entrante || apres_la_sortante
+    }
+}
+
 /// Relie un trou (orienté CW) à l'anneau extérieur (orienté CCW) par un pont sans intersection.
 fn fusionner_trou(exterieur: &mut Vec<LonLat>, trou: &[LonLat]) {
     if trou.len() < 3 {
@@ -304,6 +315,14 @@ fn fusionner_trou(exterieur: &mut Vec<LonLat>, trou: &[LonLat]) {
     if let Some(r_idx) = reflexe_choisi {
         idx_p = r_idx;
     }
+    // Un sommet qui porte déjà un pont figure plusieurs fois : partir du passage dont le coin regarde M.
+    let pont = exterieur[idx_p];
+    if let Some(j) = (0..n).find(|&j| {
+        exterieur[j] == pont
+            && dans_le_coin(exterieur[(j + n - 1) % n], pont, exterieur[(j + 1) % n], m)
+    }) {
+        idx_p = j;
+    }
 
     let mut nouveau = Vec::with_capacity(n + trou.len() + 2);
     nouveau.extend_from_slice(&exterieur[..=idx_p]);
@@ -373,26 +392,17 @@ fn trianguler_ccw(sommets: &[LonLat]) -> Vec<u32> {
     indices
 }
 
-/// Construit le maillage du voile couvrant l'extérieur des anneaux fournis (rectangle France).
+/// Rectangle couvert par le voile extérieur : la France continentale et la marge des fonds de carte.
+const RECTANGLE_MASQUE: EmpriseWgs84 = EmpriseWgs84 {
+    lon_min: -6.0,
+    lat_min: 41.0,
+    lon_max: 10.0,
+    lat_max: 52.0,
+};
+
+/// Construit le maillage du voile couvrant l'extérieur des anneaux fournis (dans `RECTANGLE_MASQUE`).
 pub fn construire_masque_exterieur(anneaux: &[Vec<LonLat>]) -> MasqueMaillage {
-    let mut polygone = orienter_ccw(vec![
-        LonLat {
-            lon: -5.0,
-            lat: 42.0,
-        },
-        LonLat {
-            lon: 10.0,
-            lat: 42.0,
-        },
-        LonLat {
-            lon: 10.0,
-            lat: 52.0,
-        },
-        LonLat {
-            lon: -5.0,
-            lat: 52.0,
-        },
-    ]);
+    let mut polygone = orienter_ccw(RECTANGLE_MASQUE.anneau());
 
     let mut trous: Vec<Vec<LonLat>> = anneaux
         .iter()
@@ -436,6 +446,11 @@ pub fn construire_masque_interieur(anneaux: &[Vec<LonLat>]) -> MasqueMaillage {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    use geo::departements::DEPARTEMENTS;
+    use services::admin::charger_limites;
+
     use super::*;
 
     fn aire_maillage(maillage: &MasqueMaillage) -> f64 {
@@ -451,6 +466,84 @@ mod tests {
                 0.5 * produit_vectoriel(a, b, c).abs()
             })
             .sum()
+    }
+
+    #[test]
+    fn le_voile_couvre_tous_les_departements_et_la_marge_des_fonds() {
+        for departement in &DEPARTEMENTS {
+            let emprise = departement.emprise.elargie(50.0);
+            assert!(
+                emprise
+                    .anneau()
+                    .into_iter()
+                    .all(|coin| RECTANGLE_MASQUE.contient(coin)),
+                "{}",
+                departement.nom
+            );
+        }
+    }
+
+    fn somme_des_aires(anneaux: &[Vec<LonLat>]) -> f64 {
+        anneaux.iter().map(|a| aire_signee(a).abs()).sum()
+    }
+
+    #[test]
+    #[ignore = "réseau : télécharge les contours des 94 départements et de leurs métropoles"]
+    fn les_masques_de_tous_les_departements_ont_la_bonne_aire() {
+        let application = services::Application {
+            dossier_cache: "essai",
+            agent: "essai",
+        };
+        let client = services::ClientWeb::new(application, None);
+        let aire_rectangle = aire_signee(&RECTANGLE_MASQUE.anneau()).abs();
+        let tolerance = 1e-6 * aire_rectangle;
+        let mut echecs = Vec::new();
+        let mut plus_long = (Duration::ZERO, "");
+        for departement in &DEPARTEMENTS {
+            let limites = match charger_limites(&client, departement) {
+                Ok(limites) => limites,
+                Err(erreur) => {
+                    echecs.push(format!("{} : {erreur}", departement.code));
+                    continue;
+                }
+            };
+            let debut = Instant::now();
+            let exterieur = construire_masque_exterieur(&limites.departement);
+            let metropoles = construire_masque_interieur(&limites.metropoles);
+            let enclaves = construire_masque_interieur(&limites.enclaves);
+            let duree = debut.elapsed();
+            if duree > plus_long.0 {
+                plus_long = (duree, departement.code);
+            }
+            let ecarts = [
+                aire_maillage(&exterieur)
+                    - (aire_rectangle - somme_des_aires(&limites.departement)),
+                aire_maillage(&metropoles) - somme_des_aires(&limites.metropoles),
+                aire_maillage(&enclaves) - somme_des_aires(&limites.enclaves),
+            ];
+            if ecarts.iter().any(|ecart| ecart.abs() > tolerance) {
+                echecs.push(format!(
+                    "{} : écarts (extérieur, métropoles, enclaves) = {ecarts:?}",
+                    departement.code
+                ));
+            }
+        }
+        println!("Construction la plus longue : {plus_long:?}");
+        assert!(echecs.is_empty(), "{}", echecs.join("\n"));
+    }
+
+    #[test]
+    fn deux_ponts_vers_le_meme_coin_ne_se_melangent_pas() {
+        // Les deux trous se relient au coin sud-est du rectangle : chacun doit partir du bon passage de ce coin.
+        let triangle =
+            |points: [(f64, f64); 3]| points.map(|(lon, lat)| LonLat { lon, lat }).to_vec();
+        let trous = [
+            triangle([(-4.0, 43.0), (-3.0, 42.0), (-2.0, 43.0)]),
+            triangle([(-3.0, 46.0), (-1.0, 47.0), (-3.0, 47.0)]),
+        ];
+        let maillage = construire_masque_exterieur(&trous);
+        let aire_attendue = 16.0 * 11.0 - somme_des_aires(&trous);
+        assert!((aire_maillage(&maillage) - aire_attendue).abs() < 1e-9);
     }
 
     #[test]
@@ -474,7 +567,7 @@ mod tests {
             },
         ];
         let maillage = construire_masque_exterieur(&[trou]);
-        let aire_attendue = 15.0 * 10.0 - 1.0;
+        let aire_attendue = 16.0 * 11.0 - 1.0;
         assert!((aire_maillage(&maillage) - aire_attendue).abs() < 1e-9);
     }
 
@@ -517,7 +610,7 @@ mod tests {
             },
         ];
         let maillage = construire_masque_exterieur(&[principal, enclave]);
-        let aire_attendue = 15.0 * 10.0 - 1.2 * 1.0 - 0.1 * 0.1;
+        let aire_attendue = 16.0 * 11.0 - 1.2 * 1.0 - 0.1 * 0.1;
         assert!((aire_maillage(&maillage) - aire_attendue).abs() < 1e-9);
     }
 

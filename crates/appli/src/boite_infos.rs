@@ -131,6 +131,8 @@ pub struct ReponseBoite {
     pub filtres_modifies: bool,
     /// L'instance Panoramax sélectionnée a changé.
     pub instance_modifiee: bool,
+    /// Le département choisi a changé.
+    pub departement_modifie: bool,
     /// Identifiant (UUID) saisi pour le filtre par séquence.
     pub appliquer_sequence: Option<String>,
     /// Le filtre par séquence doit être retiré.

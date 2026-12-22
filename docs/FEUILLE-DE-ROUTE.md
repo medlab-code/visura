@@ -18,8 +18,8 @@ Cibles : Linux et Windows.
 - **Deux applications distinctes** : Visura pourra être largement diffusée, Trajecta non.
 - **Nom** : Visura. Avant une large diffusion, vérifier la base des marques de l'INPI. Homonymes connus : plusieurs
   dépôts GitHub, dont une API italienne du cadastre (« visura » y désigne un extrait de registre).
-- **Territoire** : la Côte-d'Or dans un premier temps. En bordure, les données des départements limitrophes restent
-  chargées ; une photo prise hors du territoire est refusée avec un message clair.
+- **Territoire** (22/12/2026) : un département au choix dans les filtres, la Côte-d'Or par défaut ; une photo prise
+  ailleurs est refusée avec un message clair. France continentale seulement : la grille RAF20 ne couvre pas la Corse.
 - **Dépôt** : privé au début ; passage en public à décider plus tard.
 - **Site `web-measures`** : gelé (corrections graves seulement) et laissé en ligne. Il sert hors Côte-d'Or, et son code
   Python est la référence des calculs pendant le portage.
@@ -40,8 +40,7 @@ visura                                       trajecta (privé)
 
 - **Sens des dépendances** : Trajecta dépend de Visura, par une dépendance git à une version fixée, jamais l'inverse.
   Trajecta ne reçoit une évolution commune que lorsque cette version change.
-- **Territoire** : un seul module, `geo::territoire`. L'élargissement partira de là ; pas de mécanisme
-  multi-départements avant d'en avoir besoin.
+- **Territoire** : la table des départements est dans `geo::departements` ; `geo::territoire` reste pour Trajecta.
 - **Crates communes** : sans rien de propre à Trajecta (guides, signalisation, filtre des routes gérées par le
   Département). Visura doit voir toutes les voies.
 - **`coeur`** : sans entrées-sorties ; part de `mesures-core` (`web-measures/rust`), qui contient déjà l'inclinaison

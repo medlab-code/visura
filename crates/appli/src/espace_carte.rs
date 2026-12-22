@@ -96,6 +96,7 @@ impl Visura {
                 route_active: route_active.as_deref(),
                 sig: Some(&self.sig),
                 parcelles: self.parcelle_visee.en_evidence(),
+                masquer_metropoles: self.filtres.masquer_metropoles,
             },
         );
         let duree_s = depart.elapsed().as_secs_f32();
@@ -276,7 +277,7 @@ impl Visura {
         if self.carte.cadastre_en_panne() {
             ui.colored_label(vigilance, "⚠ Cadastre indisponible")
                 .on_hover_text(
-                    "L'IGN ne fournit pas toutes les parcelles. Nouvel essai automatique toutes les dix secondes.",
+                    "L'IGN ne fournit pas tout le cadastre. Nouvel essai automatique toutes les dix secondes.",
                 );
         }
         if let Some(avertissement) = &self.carte.avertissement_cache {

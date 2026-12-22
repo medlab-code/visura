@@ -149,7 +149,7 @@ use rfd::FileDialog;
 use services_reseau::VerificationServices;
 use sig::{ActionSensible, SessionSig};
 use telechargement::Telechargeur;
-use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
+use territoire::Territoire;
 use vignettes::Vignettes;
 use visionneuse::{ActionVisionneuse, Interrupteurs, Outils};
 use voisines::{
@@ -374,12 +374,15 @@ impl Visura {
                 .is_some_and(|valeur| valeur == "1"),
         );
         boite.initialiser_filtres(&filtres);
+        let territoire = Territoire::new(Arc::clone(&client), filtres.departement);
         let mut carte = Carte::new(
             contexte,
             Arc::clone(&client),
             filtres.api(),
             filtres.criteres.clone(),
+            filtres.departement,
         );
+        carte.limiter_au_territoire(territoire.filtre());
         carte.afficher_filaire = creation
             .storage
             .and_then(|stockage| stockage.get_string(CLE_AFFICHER_FILAIRE))
@@ -398,10 +401,10 @@ impl Visura {
             fond: Fond::default(),
             numero_de_parcelle,
             parcelle_visee: ParcelleVisee::new(Arc::clone(&client)),
-            territoire: Territoire::new(Arc::clone(&client)),
+            territoire,
             telechargeur: Telechargeur::new(Arc::clone(&client), contexte.clone()),
             vignettes: Vignettes::new(Arc::clone(&client)),
-            requeteur: RequeteurGeo::new(Arc::clone(&client)),
+            requeteur: RequeteurGeo::new(Arc::clone(&client), filtres.departement),
             lieux: LieuxPhoto::new(Arc::clone(&client)),
             ponts: Ponts::new(Arc::clone(&client)),
             photo: None,
@@ -1106,7 +1109,7 @@ impl Visura {
     ) {
         if !self.territoire.contient(fiche.position) {
             self.lecteur = None;
-            self.message = Some(MESSAGE_HORS_TERRITOIRE.to_owned());
+            self.message = Some(self.territoire.message_hors_territoire("Cette photo"));
             return;
         }
         self.filtres.noter_producteur_photo(&fiche);
@@ -1571,6 +1574,41 @@ impl Visura {
         self.message = Some(format!("Photo fermée : {raison}."));
     }
 
+    /// Reporte le département choisi sur le territoire, la carte et le requêteur.
+    fn changer_de_departement(&mut self, contexte: &Context) {
+        let departement = self.filtres.departement;
+        self.territoire.changer_departement(departement);
+        self.carte.changer_departement(contexte, departement);
+        self.carte.limiter_au_territoire(self.territoire.filtre());
+        self.requeteur.changer_departement(departement);
+        // Le producteur a pu changer avec le département.
+        self.appliquer_filtres(false);
+        self.fermer_la_photo_hors_territoire();
+    }
+
+    /// Relève le contour du département ; à son arrivée, il remplace l'emprise qui en tenait lieu.
+    fn avancer_le_territoire(&mut self, contexte: &Context) {
+        if self.territoire.avancer(contexte) {
+            self.carte.limiter_au_territoire(self.territoire.filtre());
+            self.fermer_la_photo_hors_territoire();
+        }
+    }
+
+    fn fermer_la_photo_hors_territoire(&mut self) {
+        let Some(photo) = &self.photo else {
+            return;
+        };
+        if self.territoire.contient(photo.fiche.position) {
+            return;
+        }
+        self.photo = None;
+        self.lecteur = None;
+        self.message = Some(format!(
+            "Photo fermée : hors du département choisi ({}).",
+            self.filtres.departement.nom
+        ));
+    }
+
     /// Oublie les photos demandées et non encore reçues ; les alentours de la photo affichée seront cherchés à nouveau.
     fn abandonner_les_recherches(&mut self) {
         self.recherche = None;
@@ -1865,6 +1903,9 @@ impl Visura {
         if reponse.ouvrir_a_propos {
             self.a_propos = true;
         }
+        if reponse.departement_modifie {
+            self.changer_de_departement(contexte);
+        }
         if reponse.filtres_modifies || reponse.instance_modifiee {
             self.appliquer_filtres(reponse.instance_modifiee);
         }
@@ -1931,7 +1972,12 @@ impl Visura {
     fn executer_action_carte(&mut self, contexte: &Context, action: ActionCarte) {
         match action {
             ActionCarte::Cliquer { position, rayon_m } => {
-                self.chercher_photo(contexte, position, rayon_m);
+                // Hors du département, aucune recherche : rien ne serait ouvert.
+                if self.territoire.contient(position) {
+                    self.chercher_photo(contexte, position, rayon_m);
+                } else {
+                    self.message = Some(self.territoire.message_hors_territoire("Ce point"));
+                }
             }
             ActionCarte::Poser(clic) => self.poser_un_point_de_mesure(clic),
             ActionCarte::Abandonner => {
@@ -2104,7 +2150,7 @@ impl eframe::App for Visura {
             self.profil.saisie.prendre_les_fleches(&contexte);
             self.carte.saisie_du_profil.prendre_les_fleches(&contexte);
         }
-        self.territoire.avancer(&contexte);
+        self.avancer_le_territoire(&contexte);
         if let Some(id) = self.a_rouvrir.take() {
             self.ouvrir_par_id(&contexte, &id);
         }
