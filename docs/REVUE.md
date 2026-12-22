@@ -3,10 +3,64 @@
 
 # Revue de code : suivi
 
-Date : 20/12/2026. Synthèse des deux passes de revue sur `coeur`, `geo`, `services`, `interface` et `appli` (profils,
+Deux revues : celle du 22/12/2026 (onglet SIG, fiches PDF, filtres, cache), puis celle du 20/12/2026, soldée (profils,
 export PNG/PDF, réglage manuel de la chute, vue du dessus, carte et favoris).
 
-## Lot 1 — Bugs prioritaires
+## Revue du 22/12/2026
+
+Code ajouté depuis la revue précédente, plus le socle réseau et les caches. Les calculs de mesure antérieurs n'ont pas été
+relus.
+
+### Lot 1 — Données fausses ou perdues (22/12/2026)
+
+- [x] **Shapefile** : une ligne supprimée du `.dbf` ne décale plus les attributs des objets suivants.
+- [x] **Système de coordonnées** : seul le Lambert 93 est lu comme tel ; CC42 à CC50 et Lambert II sont refusés avec leur
+  nom ; RGF93 en degrés est accepté.
+- [x] **Saisie des attributs** : interprétée à la sortie du champ, plus à chaque frappe ; le champ montre toutes les
+  décimales, sans séparateur de milliers.
+- [x] **« Enregistrer »** : `id` d'origine, nombres entiers et objets sans géométrie sont gardés ; l'import dit combien
+  d'objets ne sont pas affichés ; une modification faite pendant l'écriture reste à enregistrer.
+- [x] **Fiches PDF** : la photo affichée est contrôlée avant la capture ; la fenêtre ne réagit plus pendant la préparation ;
+  la couche ne peut être ni remplacée, ni retirée, ni amputée d'un objet ; la lecture de la séquence s'arrête.
+- [x] **Mentions des fiches** : origine réelle de l'altitude, hauteur de caméra « supposée » si elle l'est, heure de
+  France (module `horloge`, aussi pour les captures et les profils).
+- [x] **Recalage** : les flèches ne changent plus de photo et ne tournent plus la vue ; inactives pendant une saisie ;
+  recalage possible une fois le sol lu ; abandonné si un objet est supprimé ; une seule projection au lieu de trois.
+- [x] **Confirmation** avant de supprimer un objet, et avant de retirer ou de remplacer une couche modifiée.
+- [x] **Hauteur de caméra** : le SIG et les fiches utilisent celle des mesures (profil de campagne en priorité).
+
+### Lot 2 — Autres défauts
+
+- [ ] **Filtres** (`main.rs`, `appliquer_filtres`) : au changement de filtre ou d'instance, annuler la recherche et
+  l'ouverture en cours, vider voisines et alentours ; au changement d'instance, retirer aussi la séquence.
+- [ ] **Largeur** (`mesure_largeur.rs`, `oublier_la_photo`) : libérer la largeur courante quand un filtre ferme la photo.
+- [ ] **Cache** : « Vider le cache » ne vide rien si moins de 3 Go étaient libres au démarrage ; taille jamais limitée ;
+  réponse WFS ou tuile MVT invalide gardée 21 jours ; écriture non atomique sous Windows.
+- [ ] **Requêteur** (`interface/src/requeteur.rs`) : contour d'une ancienne commune affiché après un autre choix ; PR d'une
+  route non rechargés après une panne.
+- [ ] **CSV** : une première ligne à `0;0` fait lire tout le fichier en WGS 84 ; `POINTZ` non reconnu ; la mesure de
+  `POINT M` est lue comme une altitude.
+- [ ] **Carte** : remplissage faux des polygones concaves (`convex_polygon`).
+- [ ] **Fichiers malformés** : borner les réservations de mémoire (Shapefile, COPC) et la récursion COPC ; borner
+  `Retry-After`.
+- [ ] **Export des favoris** : écriture non atomique.
+
+### Lot 3 — Optimisations et maintenabilité
+
+- [ ] Écarter les objets SIG lointains par leur emprise (5 000 lignes de 40 sommets : environ 10 ms par image).
+- [ ] Ne refaire la recherche d'objets que si le texte ou la couche change (50 000 objets : 29 ms par image) ; ne dessiner
+  que les lignes visibles de la liste.
+- [ ] Écrire la couche de séance en tâche de fond (50 000 objets : 320 ms de blocage).
+- [ ] Découper `panneau_sig::afficher`, `en_long::composer`, `fiche_sig::avancer` et `main::ui` ; sortir les onglets
+  « Filtres » et « Favoris » de `boite_infos.rs`.
+- [ ] Doublons : écriture atomique, `photos_autour` suivi du filtre, `extraire_anneau`, priorité de hauteur de caméra
+  (`profil/lecture.rs`), à placer dans `coeur`.
+- [ ] Code mort : `titre_objet`, `let _ = r` (`mesure_hauteur.rs`), `mvt.rs`, `requeteur.rs`.
+- [ ] « 1 services sur 10 accessibles » : accorder.
+
+## Revue du 20/12/2026
+
+### Lot 1 — Bugs prioritaires
 
 - [x] **`appli/src/profil/analyse.rs` (l. 86–100)** : indice de dalle désynchronisé (`enumerate()` sur `meta` alors qu'une dalle sans nœud n'est pas ajoutée à `dalles`) → panique ou mauvaise dalle lue en bordure de dalle.
 - [x] **`services/src/nuage.rs` (l. 176–206, 262–298, 390–449)** : absence de contrôle `octets.len() == taille` dans `telecharger`/`plage` (poisoning permanent du cache disque), bornes VLR/en-tête et `longueur_point` non vérifiées dans `ouvrir`, `step_by(32)` au lieu de `chunks_exact(32)` dans `page`.
@@ -28,7 +82,7 @@ export PNG/PDF, réglage manuel de la chute, vue du dessus, carte et favoris).
   - profil en long absent du PNG mais légende du long conservée quand 2+ rangs de repères réduisent `ph < HAUTEUR_MIN`.
 - [x] **`interface/src/tuiles.rs` (l. 448–455)** : collision potentielle de fichier `.tmp` entre fils réseau concurrents du cache de tuiles.
 
-## Lot 2 — Risques et cas limites
+### Lot 2 — Risques et cas limites
 
 - [x] **`coeur/src/dessus/contour.rs` (l. 125–127, 134–139)** : appliquer `elevation_limite` aux deux colonnes encadrantes avant l'interpolation linéaire dans `cache_avec` pour un accord exact CPU/GPU autour de `PLANCHER_LATERAL`.
 - [x] **`appli/src/dessus.wgsl` (l. 27–28) & `rendu_dessus.rs` (l. 315)** : ajouter des `const _: () = assert!(...)` pour garantir la parité `DEMI_EMPRISE` / `DEPLACEMENT_MAX` entre `coeur` et WGSL.
@@ -42,7 +96,7 @@ export PNG/PDF, réglage manuel de la chute, vue du dessus, carte et favoris).
 - [x] **`appli/src/profil/legende.rs` (l. 137)** : tester `chute.depart >= 0.05` pour éviter `"(de 0,0 à … m)"` à l'arrondi.
 - [x] **`appli/src/favoris.rs` (l. 291)** : corriger le commentaire de `AjoutFavori::lancer` (`cap_vision` est en degrés, pas en radians).
 
-## Lot 3 — Optimisations simples et nettoyages
+### Lot 3 — Optimisations simples et nettoyages
 
 - [x] **`appli/src/profil/export/` (`mod.rs`, `png.rs`, `pdf.rs`)** : mettre `Polices` en cache dans un `OnceLock` pour éviter de re-parser les deux TTF à chaque export.
 - [x] **`appli/src/profil/export/pdf.rs` (l. 95–134, 199–231)** : ne pas recalculer `mettre_en_page_legende` dans la première boucle `while` quand la taille de police ne change pas ; factoriser le rectangle du lien (`dessiner_qr_et_lien` et `ajouter_annotation_lien`).

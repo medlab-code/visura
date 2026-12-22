@@ -25,6 +25,7 @@ pub enum ActionSig {
     AllerObjet(usize),
     FicheObjet(usize),
     FichesTous,
+    Supprimer(usize),
 }
 
 const STATUTS_VERIF: [&str; 4] = ["", "vérifié", "à revoir", "absent"];
@@ -86,6 +87,7 @@ pub fn afficher(
     }
 
     let couche = sig.couche_mut()?;
+    couche.terminer_saisie_ailleurs();
 
     // --- Fiche de la couche et barre d'actions ---
     ui.horizontal(|ui| {
@@ -144,7 +146,7 @@ pub fn afficher(
             action = Some(ActionSig::FichesTous);
         }
         if ui
-            .add_enabled(!en_cours, Button::new("Remplacer"))
+            .add_enabled(!en_cours && !fiche_en_cours, Button::new("Remplacer"))
             .on_hover_text("Importer un autre fichier")
             .clicked()
         {
@@ -152,7 +154,7 @@ pub fn afficher(
         }
         if ui
             .add_enabled(
-                !en_cours,
+                !en_cours && !fiche_en_cours,
                 Button::new(RichText::new("Retirer").color(theme::COULEUR_DANGER)),
             )
             .on_hover_text("Retirer la couche")
@@ -297,12 +299,6 @@ pub fn afficher(
                     .and_then(|o| o.attributs.get("verif"))
                     .map(Valeur::formater)
                     .unwrap_or_default();
-                let mut note_courante = sel_idx
-                    .and_then(|i| couche.couche.objets.get(i))
-                    .and_then(|o| o.attributs.get("verif_note"))
-                    .map(Valeur::formater)
-                    .unwrap_or_default();
-
                 let mut statut_modifie = false;
                 ui.horizontal(|ui| {
                     ComboBox::from_id_salt("sig_objet_statut")
@@ -322,36 +318,14 @@ pub fn afficher(
                                 }
                             }
                         });
-                    if ui
-                        .add(
-                            TextEdit::singleline(&mut note_courante)
-                                .desired_width(140.0)
-                                .hint_text("Commentaire"),
-                        )
-                        .changed()
-                        && let Some(idx) = sel_idx
-                    {
-                        couche.couche.assurer_colonne("verif_note");
-                        if let Some(obj) = couche.couche.objets.get_mut(idx) {
-                            obj.attributs.insert(
-                                "verif_note".to_owned(),
-                                Valeur::depuis_texte_saisi(&note_courante),
-                            );
-                            couche.marquer_modifiee();
-                            style_a_recalculer = true;
-                        }
-                    }
+                    champ_attribut(ui, couche, sel_idx, "verif_note", 140.0, "Commentaire");
                 });
                 if statut_modifie && let Some(idx) = sel_idx {
-                    couche.couche.assurer_colonne("verif");
-                    if let Some(obj) = couche.couche.objets.get_mut(idx) {
-                        obj.attributs.insert(
-                            "verif".to_owned(),
-                            Valeur::depuis_texte_saisi(&statut_courant),
-                        );
-                        couche.marquer_modifiee();
-                        style_a_recalculer = true;
-                    }
+                    couche.poser_attribut(
+                        idx,
+                        "verif",
+                        Valeur::depuis_texte_saisi(&statut_courant),
+                    );
                 }
             });
 
@@ -369,23 +343,7 @@ pub fn afficher(
                                     continue;
                                 }
                                 ui.label(&col);
-                                let mut val_texte = couche
-                                    .couche
-                                    .objets
-                                    .get(idx)
-                                    .and_then(|o| o.attributs.get(&col))
-                                    .map(Valeur::formater)
-                                    .unwrap_or_default();
-                                if ui
-                                    .add(TextEdit::singleline(&mut val_texte).desired_width(150.0))
-                                    .changed()
-                                    && let Some(obj) = couche.couche.objets.get_mut(idx)
-                                {
-                                    obj.attributs
-                                        .insert(col, Valeur::depuis_texte_saisi(&val_texte));
-                                    couche.marquer_modifiee();
-                                    style_a_recalculer = true;
-                                }
+                                champ_attribut(ui, couche, Some(idx), &col, 150.0, "");
                                 ui.end_row();
                             }
                         });
@@ -418,16 +376,13 @@ pub fn afficher(
                 }
                 if ui
                     .add_enabled(
-                        sel_idx.is_some(),
+                        sel_idx.is_some() && !fiche_en_cours,
                         Button::new(RichText::new("Supprimer").color(theme::COULEUR_DANGER)),
                     )
                     .clicked()
                     && let Some(idx) = sel_idx
-                    && couche.couche.supprimer_objet(idx)
                 {
-                    couche.objet_selectionne = None;
-                    couche.marquer_modifiee();
-                    style_a_recalculer = true;
+                    action = Some(ActionSig::Supprimer(idx));
                 }
             });
             if couche.ajout_sur_carte {
@@ -565,6 +520,33 @@ pub fn afficher(
     action
 }
 
+/// Champ de saisie d'un attribut : la valeur n'est interprétée qu'à la sortie du champ, jamais à chaque frappe.
+fn champ_attribut(
+    ui: &mut Ui,
+    couche: &mut CoucheChargee,
+    index_objet: Option<usize>,
+    colonne: &str,
+    largeur: f32,
+    indication: &str,
+) {
+    let mut texte = index_objet.map_or_else(String::new, |i| couche.texte_attribut(i, colonne));
+    // Un champ par objet et par colonne : le curseur ne passe pas d'un objet à l'autre.
+    let reponse = ui.add(
+        TextEdit::singleline(&mut texte)
+            .id_salt(("sig_attribut", index_objet, colonne))
+            .desired_width(largeur)
+            .hint_text(indication),
+    );
+    if reponse.changed()
+        && let Some(index) = index_objet
+    {
+        couche.saisir_attribut(index, colonne, texte);
+    }
+    if reponse.lost_focus() {
+        couche.terminer_saisie();
+    }
+}
+
 fn afficher_legende(ui: &mut Ui, couche: &mut CoucheChargee) -> bool {
     let mut modifie = false;
     let col = couche.style.colonne_couleur.clone();
@@ -692,4 +674,56 @@ fn afficher_etiquette_reglage(
         });
     });
     modifie
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{CentralPanel, Context, Event, RawInput};
+
+    use super::*;
+
+    #[test]
+    fn un_commentaire_se_tape_avec_ses_espaces_et_ses_decimales() {
+        for (frappe, attendu) in [
+            ("mur haut", Valeur::Texte("mur haut".to_owned())),
+            ("1,05", Valeur::Nombre(1.05)),
+        ] {
+            let contexte = Context::default();
+            let mut sig = crate::sig::essais::session(&[(4.8, 47.0)]);
+            let mut image = |evenements: Vec<Event>| {
+                let entree = RawInput {
+                    events: evenements,
+                    ..RawInput::default()
+                };
+                let mut sortie = contexte.run_ui(entree, |ui| {
+                    CentralPanel::default().show(ui, |ui| {
+                        let couche = sig.couche_mut().unwrap();
+                        champ_attribut(ui, couche, Some(0), "verif_note", 140.0, "");
+                    });
+                });
+                sortie.textures_delta.clear();
+            };
+            image(Vec::new());
+            // Tabulation : le champ, seul, prend la main.
+            image(tabulation());
+            for lettre in frappe.chars() {
+                image(vec![Event::Text(lettre.to_string())]);
+            }
+            image(tabulation());
+            image(Vec::new());
+            let objet = &sig.couche().unwrap().couche.objets[0];
+            assert_eq!(objet.attributs.get("verif_note"), Some(&attendu));
+        }
+    }
+
+    fn tabulation() -> Vec<Event> {
+        let touche = eframe::egui::Key::Tab;
+        vec![Event::Key {
+            key: touche,
+            physical_key: Some(touche),
+            pressed: true,
+            repeat: false,
+            modifiers: eframe::egui::Modifiers::NONE,
+        }]
+    }
 }

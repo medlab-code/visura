@@ -1142,6 +1142,11 @@ impl SessionHauteur {
 /// Hauteur de la caméra au-dessus du sol (m) : profil de campagne en priorité, puis écart RTK − sol LiDAR,
 /// sinon [`HAUTEUR_CAMERA_SUPPOSEE`] (2,0 m).
 pub fn hauteur_camera(preparations: &Preparations, photo: &Photo) -> f64 {
+    hauteur_camera_connue(preparations, photo).unwrap_or(HAUTEUR_CAMERA_SUPPOSEE)
+}
+
+/// Hauteur de la caméra donnée par un profil de campagne ou une mesure ; `None` s'il faut la supposer.
+pub fn hauteur_camera_connue(preparations: &Preparations, photo: &Photo) -> Option<f64> {
     profil_de(
         &photo.fournisseurs,
         photo.sequence.as_deref(),
@@ -1149,7 +1154,6 @@ pub fn hauteur_camera(preparations: &Preparations, photo: &Photo) -> f64 {
     )
     .map(|profil| profil.hauteur)
     .or_else(|| preparations.precision(photo).and_then(|r| r.hauteur_camera))
-    .unwrap_or(HAUTEUR_CAMERA_SUPPOSEE)
 }
 
 /// Construit la visée vers un point : si la photo a un profil de campagne et une position vérifiée, son altitude

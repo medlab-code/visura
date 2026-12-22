@@ -78,15 +78,73 @@ pub fn points_proches_sans_z(couche: &CoucheSig, cameras: &[LonLat]) -> Vec<LonL
     };
     for objet in &couche.objets {
         objet.geometrie.pour_chaque_point(&mut |p| {
-            if p.z.is_none() {
-                let d = vers_local(p.lon_lat(), camera);
-                if d.est.hypot(d.nord) <= PORTEE_SOL_M {
-                    ajouter(p.lon_lat());
-                }
+            if p.z.is_none() && distance_horizontale(p.lon_lat(), camera) <= PORTEE_SOL_M {
+                ajouter(p.lon_lat());
             }
         });
     }
     points
+}
+
+fn distance_horizontale(p: LonLat, camera: LonLat) -> f64 {
+    let local = vers_local(p, camera);
+    local.est.hypot(local.nord)
+}
+
+/// Altitude d'un sommet : son `z`, sinon celle du sol lue pour sa position.
+fn altitude_sommet(p: PointGeo, altitudes_sol: &HashMap<(i64, i64), Option<f64>>) -> Option<f64> {
+    p.z.or_else(|| altitudes_sol.get(&cle_sol(p.lon, p.lat)).copied().flatten())
+}
+
+/// Vrai si la table a été interrogée pour la caméra et pour tous les sommets sans `z` à moins de
+/// [`PORTEE_SOL_M`] (une clé à `None` compte : lecture faite, sans donnée).
+pub fn altitudes_lues(
+    objet: &ObjetSig,
+    camera: LonLat,
+    altitudes_sol: &HashMap<(i64, i64), Option<f64>>,
+) -> bool {
+    let mut lues = altitudes_sol.contains_key(&cle_sol(camera.lon, camera.lat));
+    objet.geometrie.pour_chaque_point(&mut |p| {
+        if p.z.is_none() && distance_horizontale(p.lon_lat(), camera) <= PORTEE_SOL_M {
+            lues &= altitudes_sol.contains_key(&cle_sol(p.lon, p.lat));
+        }
+    });
+    lues
+}
+
+/// Provenance des altitudes employées pour projeter un objet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrigineAltitude {
+    /// Tous les sommets portent un `z` dans la couche.
+    Couche,
+    /// Au moins un sommet prend l'altitude du sol.
+    Sol,
+    /// Une altitude manque : la projection suppose le sol plat.
+    SolPlat,
+}
+
+/// Indique d'où viennent les altitudes de la projection de `objet` depuis `camera`, d'après ses sommets à moins de
+/// [`PORTEE_SOL_M`] : le sol n'est pas demandé au-delà.
+pub fn origine_altitude(
+    objet: &ObjetSig,
+    camera: LonLat,
+    altitudes_sol: &HashMap<(i64, i64), Option<f64>>,
+) -> OrigineAltitude {
+    let mut connues = altitude_sol_camera(camera, altitudes_sol).is_some();
+    let mut toutes_de_la_couche = true;
+    objet.geometrie.pour_chaque_point(&mut |p| {
+        if distance_horizontale(p.lon_lat(), camera) <= PORTEE_SOL_M {
+            connues &= altitude_sommet(p, altitudes_sol).is_some();
+            toutes_de_la_couche &= p.z.is_some();
+        }
+    });
+    if !connues {
+        OrigineAltitude::SolPlat
+    } else if toutes_de_la_couche {
+        OrigineAltitude::Couche
+    } else {
+        OrigineAltitude::Sol
+    }
 }
 
 fn altitude_sol_camera(
@@ -104,8 +162,7 @@ fn altitude_sol_camera(
                 lon: kx as f64 / 1e7,
                 lat: ky as f64 / 1e7,
             };
-            let d = vers_local(p, camera);
-            let dist = d.est.hypot(d.nord);
+            let dist = distance_horizontale(p, camera);
             (dist <= RAYON_REPLI_SOL_M).then_some((dist, z))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -133,8 +190,7 @@ pub fn projeter_dans_photo(
         }
         let mut proche = false;
         objet.geometrie.pour_chaque_point(&mut |p| {
-            let local = vers_local(p.lon_lat(), camera);
-            if local.est.hypot(local.nord) <= PORTEE_PHOTO_M {
+            if distance_horizontale(p.lon_lat(), camera) <= PORTEE_PHOTO_M {
                 proche = true;
             }
         });
@@ -153,29 +209,18 @@ pub fn projeter_dans_photo(
 
         for partie in parties_brutes {
             let mut angles = Vec::with_capacity(partie.len());
-            for p in partie {
-                let z =
-                    p.z.or_else(|| altitudes_sol.get(&cle_sol(p.lon, p.lat)).copied().flatten());
-                let local = vers_local(p.lon_lat(), camera);
-                let dist = local.est.hypot(local.nord);
-                dist_min = dist_min.min(dist);
-                let chute = match (z_camera_opt, z) {
-                    (Some(base), Some(zs)) => hauteur_camera_m + base - zs,
-                    _ => hauteur_camera_m,
-                };
-                let (lacet, tangage) = direction_dans_photo(
-                    local.est,
-                    local.nord,
-                    chute,
-                    dist,
+            for &p in partie {
+                dist_min = dist_min.min(distance_horizontale(p.lon_lat(), camera));
+                angles.push(direction_point(
+                    p,
+                    camera,
+                    z_camera_opt,
                     cap_photo_deg,
-                    id_photo,
+                    hauteur_camera_m,
                     calage,
-                );
-                angles.push((
-                    normaliser_angle(lacet + decalage[0]),
-                    (tangage + decalage[1])
-                        .clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2),
+                    id_photo,
+                    altitudes_sol,
+                    decalage,
                 ));
             }
             if !angles.is_empty() {
@@ -216,7 +261,7 @@ pub fn directions_objet(
         .unwrap_or([0.0, 0.0]);
     let mut dirs = Vec::new();
     objet.geometrie.pour_chaque_point(&mut |p| {
-        let (lacet, tangage) = direction_point(
+        dirs.push(direction_point(
             p,
             camera,
             z_camera_opt,
@@ -226,10 +271,34 @@ pub fn directions_objet(
             id_photo,
             altitudes_sol,
             decalage,
-        );
-        dirs.push((lacet, tangage));
+        ));
     });
     dirs
+}
+
+/// Direction du premier sommet de l'objet sans son recalage : référence à partir de laquelle en saisir un.
+#[allow(clippy::too_many_arguments)]
+pub fn premiere_direction_sans_recalage(
+    objet: &ObjetSig,
+    id_photo: &str,
+    camera: LonLat,
+    cap_photo_deg: f64,
+    hauteur_camera_m: f64,
+    calage: &Calage,
+    altitudes_sol: &HashMap<(i64, i64), Option<f64>>,
+) -> Option<(f64, f64)> {
+    let p = objet.premier_sommet()?;
+    Some(direction_point(
+        p,
+        camera,
+        altitude_sol_camera(camera, altitudes_sol),
+        cap_photo_deg,
+        hauteur_camera_m,
+        calage,
+        id_photo,
+        altitudes_sol,
+        [0.0, 0.0],
+    ))
 }
 
 /// Moyenne circulaire des lacets `(lacet, tangage)` en radians (`meanYaw` de `web-measures/src/fiche.js`).
@@ -314,11 +383,9 @@ fn direction_point(
     altitudes_sol: &HashMap<(i64, i64), Option<f64>>,
     decalage: [f64; 2],
 ) -> (f64, f64) {
-    let z =
-        p.z.or_else(|| altitudes_sol.get(&cle_sol(p.lon, p.lat)).copied().flatten());
     let local = vers_local(p.lon_lat(), camera);
     let dist = local.est.hypot(local.nord);
-    let chute = match (z_camera_opt, z) {
+    let chute = match (z_camera_opt, altitude_sommet(p, altitudes_sol)) {
         (Some(base), Some(zs)) => hauteur_camera_m + base - zs,
         _ => hauteur_camera_m,
     };
@@ -334,39 +401,6 @@ fn direction_point(
     (
         normaliser_angle(lacet + decalage[0]),
         (tangage + decalage[1]).clamp(-FRAC_PI_2, FRAC_PI_2),
-    )
-}
-
-/// Direction théorique `(lacet, tangage)` en radians dans le repère de la photo (sans recalage manuel).
-pub fn direction_theorique(
-    p: PointGeo,
-    camera: LonLat,
-    cap_photo_deg: f64,
-    hauteur_camera_m: f64,
-    calage: &Calage,
-    id_photo: &str,
-    altitudes_sol: &HashMap<(i64, i64), Option<f64>>,
-) -> (f64, f64) {
-    let local = vers_local(p.lon_lat(), camera);
-    let dist = local.est.hypot(local.nord);
-    let base = altitudes_sol
-        .get(&cle_sol(camera.lon, camera.lat))
-        .copied()
-        .flatten();
-    let z =
-        p.z.or_else(|| altitudes_sol.get(&cle_sol(p.lon, p.lat)).copied().flatten());
-    let chute = match (base, z) {
-        (Some(b), Some(zs)) => hauteur_camera_m + b - zs,
-        _ => hauteur_camera_m,
-    };
-    direction_dans_photo(
-        local.est,
-        local.nord,
-        chute,
-        dist,
-        cap_photo_deg,
-        id_photo,
-        calage,
     )
 }
 
@@ -452,6 +486,7 @@ mod tests {
             objets: vec![
                 ObjetSig {
                     id: 0,
+                    id_origine: None,
                     geometrie: Geometrie::Point(PointGeo {
                         lon: cible_geo.lon,
                         lat: cible_geo.lat,
@@ -462,6 +497,7 @@ mod tests {
                 },
                 ObjetSig {
                     id: 1,
+                    id_origine: None,
                     geometrie: Geometrie::Point(PointGeo {
                         lon: loin_geo.lon,
                         lat: loin_geo.lat,
@@ -473,6 +509,8 @@ mod tests {
             ],
             colonnes: vec![],
             crs_origine: Crs::Wgs84,
+            entites_gardees: vec![],
+            nb_ignores: 0,
         };
         let style = calculer_style(&couche, &StyleCouche::default(), &FiltreAttribut::default());
         let mut altitudes = HashMap::new();
@@ -519,6 +557,7 @@ mod tests {
         let couche = CoucheSig {
             objets: vec![ObjetSig {
                 id: 0,
+                id_origine: None,
                 geometrie: Geometrie::Ligne(vec![
                     PointGeo {
                         lon: proche.lon,
@@ -536,6 +575,8 @@ mod tests {
             }],
             colonnes: vec![],
             crs_origine: Crs::Wgs84,
+            entites_gardees: vec![],
+            nb_ignores: 0,
         };
         let style = calculer_style(&couche, &StyleCouche::default(), &FiltreAttribut::default());
         let calage = Calage::default();
@@ -625,6 +666,7 @@ mod tests {
         attrs.insert("hauteur".to_owned(), Valeur::Nombre(4.5));
         let obj = ObjetSig {
             id: 7,
+            id_origine: None,
             geometrie: Geometrie::Point(PointGeo {
                 lon: 5.0,
                 lat: 47.0,
@@ -651,5 +693,101 @@ mod tests {
                 ("hauteur".to_owned(), "4,5 m".to_owned()),
             ]
         );
+    }
+
+    const CAMERA: LonLat = LonLat {
+        lon: 5.0415,
+        lat: 47.3220,
+    };
+
+    fn sommet_au_nord(nord: f64, z: Option<f64>) -> PointGeo {
+        let p = vers_geographique(PointLocal { est: 0.0, nord }, CAMERA);
+        PointGeo {
+            lon: p.lon,
+            lat: p.lat,
+            z,
+        }
+    }
+
+    fn ligne(sommets: Vec<PointGeo>) -> ObjetSig {
+        ObjetSig {
+            id: 0,
+            id_origine: None,
+            geometrie: Geometrie::Ligne(sommets),
+            attributs: BTreeMap::new(),
+            recalages: BTreeMap::new(),
+        }
+    }
+
+    fn table(entrees: &[(PointGeo, Option<f64>)]) -> HashMap<(i64, i64), Option<f64>> {
+        entrees
+            .iter()
+            .map(|&(p, z)| (cle_sol(p.lon, p.lat), z))
+            .collect()
+    }
+
+    #[test]
+    fn direction_sans_recalage_egale_a_la_projection_avec_repli_du_sol() {
+        let couche = CoucheSig {
+            objets: vec![ligne(vec![sommet_au_nord(20.0, Some(251.0))])],
+            colonnes: vec![],
+            crs_origine: Crs::Wgs84,
+            entites_gardees: vec![],
+            nb_ignores: 0,
+        };
+        let style = calculer_style(&couche, &StyleCouche::default(), &FiltreAttribut::default());
+        let altitudes = table(&[(sommet_au_nord(10.0, None), Some(250.0))]);
+        let calage = Calage::default();
+        let uuid = "12345678-1234-1234-1234-1234567890ab";
+
+        let marques =
+            projeter_dans_photo(&couche, &style, uuid, CAMERA, 0.0, 2.0, &calage, &altitudes);
+        let (lacet, tangage) = premiere_direction_sans_recalage(
+            &couche.objets[0],
+            uuid,
+            CAMERA,
+            0.0,
+            2.0,
+            &calage,
+            &altitudes,
+        )
+        .unwrap();
+
+        let (lacet_projete, tangage_projete) = marques[0].parties[0][0];
+        assert!((lacet - lacet_projete).abs() < 1e-9);
+        assert!((tangage - tangage_projete).abs() < 1e-9);
+    }
+
+    #[test]
+    fn altitudes_lues_pour_la_camera_et_les_sommets_proches() {
+        let camera = sommet_au_nord(0.0, None);
+        let proche = sommet_au_nord(20.0, None);
+        let objet = ligne(vec![proche, sommet_au_nord(200.0, None)]);
+
+        assert!(altitudes_lues(
+            &objet,
+            CAMERA,
+            &table(&[(camera, None), (proche, None)])
+        ));
+        assert!(!altitudes_lues(&objet, CAMERA, &table(&[(camera, None)])));
+        assert!(!altitudes_lues(&objet, CAMERA, &table(&[(proche, None)])));
+    }
+
+    #[test]
+    fn origine_des_altitudes() {
+        let camera = sommet_au_nord(0.0, None);
+        let proche = sommet_au_nord(100.0, None);
+        let leve = sommet_au_nord(20.0, Some(251.0));
+        let sol = table(&[(camera, Some(250.0)), (proche, Some(249.0))]);
+        let origine = |sommets, altitudes: &HashMap<_, _>| {
+            origine_altitude(&ligne(sommets), CAMERA, altitudes)
+        };
+        let vide = HashMap::new();
+
+        assert_eq!(origine(vec![leve], &sol), OrigineAltitude::Couche);
+        assert_eq!(origine(vec![leve, proche], &sol), OrigineAltitude::Sol);
+        assert_eq!(origine(vec![leve], &vide), OrigineAltitude::SolPlat);
+        let inconnu = sommet_au_nord(50.0, None);
+        assert_eq!(origine(vec![leve, inconnu], &sol), OrigineAltitude::SolPlat);
     }
 }

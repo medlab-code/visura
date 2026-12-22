@@ -12,7 +12,6 @@ pub(crate) mod polices;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui::Context;
 use interface::tache::Tache;
@@ -22,6 +21,7 @@ use services::panoramax;
 use self::pdf::{DonneesPdf, encoder_pdf};
 use self::png::{DonneesPng, encoder_png, hauteur_scene_cible, largeur_logique};
 use self::polices::Polices;
+use crate::horloge;
 use crate::profil::scene::Sujet;
 use crate::profil::{en_long, legende, scene};
 
@@ -238,22 +238,10 @@ fn ecrire_sans_troncature(chemin: &Path, octets: &[u8]) -> Result<(), String> {
     })
 }
 
-/// Date du jour en `JJ/MM/AAAA` (UTC), sans dépendance externe.
+/// Date du jour en `JJ/MM/AAAA`.
 fn date_du_jour() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let jours = secs.div_euclid(86_400) + 719_468;
-    let era = if jours >= 0 { jours } else { jours - 146_096 } / 146_097;
-    let doe = (jours - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let annee = y + i64::from(m <= 2);
-    format!("{d:02}/{m:02}/{annee:04}")
+    let [annee, mois, jour, ..] = horloge::maintenant();
+    format!("{jour:02}/{mois:02}/{annee:04}")
 }
 
 #[cfg(test)]

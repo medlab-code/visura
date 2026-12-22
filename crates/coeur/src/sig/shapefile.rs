@@ -31,13 +31,21 @@ pub fn lire_shapefile(
     let crs = detecter_crs(prj, premier)?;
 
     let mut objets = Vec::new();
+    let mut nb_ignores = 0;
     for (i, geom_opt) in enregistrements.into_iter().enumerate() {
+        // Un .dbf plus court que le .shp laisse les attributs vides.
+        let attributs = match lignes_dbf.get(i) {
+            Some(None) => continue,
+            Some(Some(ligne)) => ligne.clone(),
+            None => BTreeMap::new(),
+        };
         let Some(geom) = geom_opt else {
+            nb_ignores += 1;
             continue;
         };
-        let attributs = lignes_dbf.get(i).cloned().unwrap_or_default();
         objets.push(ObjetSig {
             id: objets.len(),
+            id_origine: None,
             geometrie: geom.convertir(crs),
             attributs,
             recalages: BTreeMap::new(),
@@ -52,6 +60,8 @@ pub fn lire_shapefile(
         objets,
         colonnes,
         crs_origine: crs,
+        entites_gardees: Vec::new(),
+        nb_ignores,
     })
 }
 
@@ -298,7 +308,8 @@ fn parser_enregistrement_shp(code: u32, bloc: &[u8]) -> Result<Option<GeometrieS
 
 // --- Lecture .dbf ---
 
-type ChampsEtLignes = (Vec<String>, Vec<BTreeMap<String, Valeur>>);
+/// Noms des champs et lignes du `.dbf` ; `None` pour une ligne supprimée, qui garde ainsi son rang.
+type ChampsEtLignes = (Vec<String>, Vec<Option<BTreeMap<String, Valeur>>>);
 
 fn lire_dbf(dbf: &[u8], cpg: Option<&str>) -> Result<ChampsEtLignes, String> {
     if dbf.len() < 32 {
@@ -351,6 +362,7 @@ fn lire_dbf(dbf: &[u8], cpg: Option<&str>) -> Result<ChampsEtLignes, String> {
         curseur += taille_ligne;
         // L'octet 0 vaut '*' si l'enregistrement est marqué supprimé
         if enreg[0] == b'*' {
+            lignes.push(None);
             continue;
         }
         let mut map = BTreeMap::new();
@@ -387,7 +399,7 @@ fn lire_dbf(dbf: &[u8], cpg: Option<&str>) -> Result<ChampsEtLignes, String> {
             };
             map.insert(champ.nom.clone(), valeur);
         }
-        lignes.push(map);
+        lignes.push(Some(map));
     }
 
     Ok((colonnes, lignes))
@@ -496,21 +508,24 @@ mod tests {
 
     use super::*;
 
-    fn construire_shp_point(x: f64, y: f64) -> Vec<u8> {
+    fn construire_shp_points(points: &[(f64, f64)]) -> Vec<u8> {
         let mut shp = vec![0u8; 100];
         shp[0..4].copy_from_slice(&9994u32.to_be_bytes());
-        // Record 1: Point (code 1 + 16 octets = 20 octets = 10 mots de 16 bits)
-        shp.extend_from_slice(&1u32.to_be_bytes());
-        shp.extend_from_slice(&10u32.to_be_bytes());
-        shp.extend_from_slice(&1u32.to_le_bytes());
-        shp.extend_from_slice(&x.to_le_bytes());
-        shp.extend_from_slice(&y.to_le_bytes());
+        for (i, (x, y)) in points.iter().enumerate() {
+            // Point : code 1 + 16 octets = 20 octets = 10 mots de 16 bits
+            shp.extend_from_slice(&(i as u32 + 1).to_be_bytes());
+            shp.extend_from_slice(&10u32.to_be_bytes());
+            shp.extend_from_slice(&1u32.to_le_bytes());
+            shp.extend_from_slice(&x.to_le_bytes());
+            shp.extend_from_slice(&y.to_le_bytes());
+        }
         shp
     }
 
-    fn construire_dbf_simple(nom_col: &str, valeur: &str) -> Vec<u8> {
+    /// Une colonne texte ; chaque ligne est `(supprimée, valeur)`.
+    fn construire_dbf_simple(nom_col: &str, lignes: &[(bool, &str)]) -> Vec<u8> {
         let mut dbf = vec![0u8; 32];
-        dbf[4..8].copy_from_slice(&1u32.to_le_bytes()); // 1 ligne
+        dbf[4..8].copy_from_slice(&(lignes.len() as u32).to_le_bytes());
         dbf[8..10].copy_from_slice(&65u16.to_le_bytes()); // en-tête = 32 + 32 + 1
         dbf[10..12].copy_from_slice(&11u16.to_le_bytes()); // longueur ligne = 1 + 10
         let mut desc = [0u8; 32];
@@ -520,11 +535,13 @@ mod tests {
         desc[16] = 10;
         dbf.extend_from_slice(&desc);
         dbf.push(0x0D);
-        dbf.push(b' ');
-        let mut val_buf = [b' '; 10];
-        let vb = valeur.as_bytes();
-        val_buf[..vb.len().min(10)].copy_from_slice(&vb[..vb.len().min(10)]);
-        dbf.extend_from_slice(&val_buf);
+        for &(supprimee, valeur) in lignes {
+            dbf.push(if supprimee { b'*' } else { b' ' });
+            let mut val_buf = [b' '; 10];
+            let vb = valeur.as_bytes();
+            val_buf[..vb.len().min(10)].copy_from_slice(&vb[..vb.len().min(10)]);
+            dbf.extend_from_slice(&val_buf);
+        }
         dbf
     }
 
@@ -580,8 +597,8 @@ mod tests {
 
     #[test]
     fn lecture_shapefile_directe_et_zip() {
-        let shp = construire_shp_point(700_000.0, 6_600_000.0);
-        let dbf = construire_dbf_simple("nom", "Borne");
+        let shp = construire_shp_points(&[(700_000.0, 6_600_000.0)]);
+        let dbf = construire_dbf_simple("nom", &[(false, "Borne")]);
         let prj = r#"PROJCS["RGF93_Lambert_93",PROJECTION["Lambert_Conformal_Conic_2SP"]]"#;
 
         let couche = lire_shapefile(&shp, &dbf, Some(prj), Some("UTF-8")).unwrap();
@@ -600,5 +617,42 @@ mod tests {
         let couche_zip = lire_shapefile_zip(&zip).unwrap();
         assert_eq!(couche_zip.objets.len(), 1);
         assert_eq!(couche_zip.crs_origine, Crs::Lambert93);
+    }
+
+    #[test]
+    fn ligne_dbf_supprimee_sans_decalage_des_attributs() {
+        let shp = construire_shp_points(&[(5.0, 47.0), (5.1, 47.1), (5.2, 47.2)]);
+        let dbf = construire_dbf_simple("nom", &[(false, "A"), (true, "B"), (false, "C")]);
+
+        let couche = lire_shapefile(&shp, &dbf, None, None).unwrap();
+
+        let lus: Vec<_> = couche
+            .objets
+            .iter()
+            .map(|o| {
+                (
+                    o.attributs["nom"].formater(),
+                    o.premier_sommet().unwrap().lon,
+                )
+            })
+            .collect();
+        assert_eq!(lus, [("A".to_owned(), 5.0), ("C".to_owned(), 5.2)]);
+        assert_eq!(couche.nb_ignores, 0);
+    }
+
+    #[test]
+    fn dbf_plus_court_et_enregistrement_sans_geometrie() {
+        let mut shp = construire_shp_points(&[(5.0, 47.0), (5.1, 47.1)]);
+        // Troisième enregistrement de type nul
+        shp.extend_from_slice(&3u32.to_be_bytes());
+        shp.extend_from_slice(&2u32.to_be_bytes());
+        shp.extend_from_slice(&0u32.to_le_bytes());
+        let dbf = construire_dbf_simple("nom", &[(false, "A")]);
+
+        let couche = lire_shapefile(&shp, &dbf, None, None).unwrap();
+
+        assert_eq!(couche.objets.len(), 2);
+        assert!(couche.objets[1].attributs.is_empty());
+        assert_eq!(couche.nb_ignores, 1);
     }
 }

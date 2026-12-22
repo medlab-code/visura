@@ -200,6 +200,17 @@ impl Valeur {
         }
     }
 
+    /// Texte complet pour un champ de saisie ou une cellule CSV : toutes les décimales, virgule décimale,
+    /// sans séparateur de milliers.
+    pub fn texte_saisie(&self) -> String {
+        match self {
+            Self::Nulle => String::new(),
+            Self::Bool(b) => if *b { "oui" } else { "non" }.to_owned(),
+            Self::Nombre(x) => x.to_string().replace('.', ","),
+            Self::Texte(s) => s.clone(),
+        }
+    }
+
     /// Interprète une chaîne saisie ou lue depuis un CSV : vide → `Nulle`, nombre (hors codes commençant par `0`
     /// comme « 012 ») → `Nombre`, sinon `Texte`.
     pub fn depuis_texte_saisi(s: &str) -> Self {
@@ -218,22 +229,15 @@ impl Valeur {
 }
 
 fn est_nombre_canonique(t: &str) -> bool {
+    let chiffres = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let s = t.strip_prefix('-').unwrap_or(t);
-    let Some((entier, frac)) = s.split_once('.').or_else(|| s.split_once(',')).map_or_else(
-        || Some((s, "")),
-        |(e, f)| (!f.is_empty() && f.bytes().all(|b| b.is_ascii_digit())).then_some((e, f)),
-    ) else {
-        return false;
+    let (entier, decimales) = match s.split_once(['.', ',']) {
+        Some((entier, decimales)) => (entier, Some(decimales)),
+        None => (s, None),
     };
-    let _ = frac;
-    if entier == "0" {
-        return true;
-    }
-    let mut octets = entier.bytes();
-    let Some(premier) = octets.next() else {
-        return false;
-    };
-    matches!(premier, b'1'..=b'9') && octets.all(|b| b.is_ascii_digit())
+    chiffres(entier)
+        && (entier == "0" || !entier.starts_with('0'))
+        && decimales.is_none_or(chiffres)
 }
 
 fn formater_nombre_fr(x: f64) -> String {
@@ -290,6 +294,8 @@ pub struct Recalage {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObjetSig {
     pub id: usize,
+    /// Membre `id` du Feature GeoJSON lu, réécrit tel quel à l'export.
+    pub id_origine: Option<serde_json::Value>,
     pub geometrie: Geometrie,
     pub attributs: BTreeMap<String, Valeur>,
     pub recalages: BTreeMap<String, Recalage>,
@@ -381,6 +387,11 @@ pub struct CoucheSig {
     pub objets: Vec<ObjetSig>,
     pub colonnes: Vec<String>,
     pub crs_origine: Crs,
+    /// Features GeoJSON non affichables (géométrie nulle, vide ou `GeometryCollection`), en WGS 84,
+    /// réécrits à l'export GeoJSON.
+    pub entites_gardees: Vec<serde_json::Value>,
+    /// Nombre d'objets du fichier non affichés, faute de géométrie lisible.
+    pub nb_ignores: usize,
 }
 
 impl CoucheSig {
@@ -419,6 +430,7 @@ impl CoucheSig {
         }
         self.objets.push(ObjetSig {
             id: prochain_id,
+            id_origine: None,
             geometrie: Geometrie::Point(PointGeo {
                 lon: position.lon,
                 lat: position.lat,
@@ -451,20 +463,20 @@ impl CoucheSig {
     }
 }
 
-/// Détecte le système de coordonnées à partir du nom déclaré et d'un premier sommet.
+/// Détecte le système de coordonnées à partir du nom déclaré (code ou WKT) et d'un premier sommet.
 pub fn detecter_crs(nom_crs: Option<&str>, premier: (f64, f64)) -> Result<Crs, String> {
     let nom = nom_crs.unwrap_or("").trim();
     let maj = nom.to_ascii_uppercase();
-    if maj.contains("2154")
-        || maj.contains("LAMBERT_CONFORMAL_CONIC")
-        || maj.contains("RGF93")
-        || maj.contains("RGF_1993")
-    {
+    if est_nom_lambert93(&maj) {
         return Ok(Crs::Lambert93);
     }
+    let (x, y) = premier;
+    let en_degres = x.abs() <= 180.0 && y.abs() <= 90.0;
+    if en_degres && est_nom_rgf93_geographique(&maj) {
+        return Ok(Crs::Wgs84);
+    }
     if nom.is_empty() || maj.contains("4326") || maj.contains("CRS84") || maj.contains("WGS_1984") {
-        let (x, y) = premier;
-        if x.abs() <= 180.0 && y.abs() <= 90.0 {
+        if en_degres {
             return Ok(Crs::Wgs84);
         }
         if x > 0.0 && x < 1.3e6 && y > 6.0e6 && y < 7.2e6 {
@@ -473,12 +485,35 @@ pub fn detecter_crs(nom_crs: Option<&str>, premier: (f64, f64)) -> Result<Crs, S
     }
     let detail = if nom.is_empty() {
         "coordonnées en mètres inconnues"
+    } else if nom.contains('[') {
+        // WKT : son premier nom entre guillemets suffit à le reconnaître.
+        nom.split('"').nth(1).unwrap_or(nom)
     } else {
         nom
     };
     Err(format!(
         "système de coordonnées non pris en charge ({detail}) : WGS 84 ou Lambert 93"
     ))
+}
+
+/// Majuscules, lettres et chiffres seulement : ignore les variantes d'écriture d'un nom de système.
+fn normaliser_nom_crs(maj: &str) -> String {
+    maj.chars().filter(char::is_ascii_alphanumeric).collect()
+}
+
+fn est_nom_lambert93(maj: &str) -> bool {
+    let nom = normaliser_nom_crs(maj);
+    maj.contains("2154")
+        || nom.contains("LAMBERT93")
+        || (nom.contains("FALSEEASTING700000") && nom.contains("FALSENORTHING6600000"))
+}
+
+fn est_nom_rgf93_geographique(maj: &str) -> bool {
+    let nom = normaliser_nom_crs(maj);
+    maj.contains("4171")
+        || (maj.contains("GEOGCS")
+            && !maj.contains("PROJCS")
+            && (nom.contains("RGF93") || nom.contains("RGF1993")))
 }
 
 /// Convertit un sommet `(x, y, z)` depuis `crs` vers WGS 84.
@@ -578,5 +613,46 @@ mod tests {
             Crs::Lambert93
         );
         assert!(detecter_crs(Some("EPSG:3857"), (500_000.0, 5_000_000.0)).is_err());
+    }
+
+    #[test]
+    fn prj_lambert93_reconnus_et_autres_lambert_refuses() {
+        let esri = r#"PROJCS["RGF_1993_Lambert_93",GEOGCS["GCS_RGF_1993",DATUM["D_RGF_1993",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Lambert_Conformal_Conic"],PARAMETER["False_Easting",700000.0],PARAMETER["False_Northing",6600000.0],PARAMETER["Central_Meridian",3.0],PARAMETER["Standard_Parallel_1",49.0],PARAMETER["Standard_Parallel_2",44.0],PARAMETER["Latitude_Of_Origin",46.5],UNIT["Meter",1.0]]"#;
+        let metres = (854_000.0, 6_692_000.0);
+        for nom in [esri, "RGF93 / Lambert-93", "urn:ogc:def:crs:EPSG::2154"] {
+            assert_eq!(detecter_crs(Some(nom), metres), Ok(Crs::Lambert93), "{nom}");
+        }
+
+        let cc47 = r#"PROJCS["RGF93_CC47",GEOGCS["GCS_RGF_1993",DATUM["D_RGF_1993",SPHEROID["GRS_1980",6378137.0,298.257222101]]],PROJECTION["Lambert_Conformal_Conic"],PARAMETER["False_Easting",1700000.0],PARAMETER["False_Northing",6200000.0],UNIT["Meter",1.0]]"#;
+        let erreur = detecter_crs(Some(cc47), (1_854_000.0, 6_292_000.0)).unwrap_err();
+        assert!(erreur.contains("(RGF93_CC47)"), "{erreur}");
+        assert!(detecter_crs(Some("NTF / Lambert zone II"), metres).is_err());
+    }
+
+    #[test]
+    fn rgf93_geographique_accepte_comme_wgs84() {
+        let esri = r#"GEOGCS["GCS_RGF_1993",DATUM["D_RGF_1993",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]"#;
+        for nom in [esri, "EPSG:4171"] {
+            assert_eq!(
+                detecter_crs(Some(nom), (5.04, 47.32)),
+                Ok(Crs::Wgs84),
+                "{nom}"
+            );
+        }
+    }
+
+    #[test]
+    fn texte_saisie_aller_retour() {
+        let cas = [
+            (Valeur::Nombre(12.3456), "12,3456"),
+            (Valeur::Nombre(12345.0), "12345"),
+            (Valeur::Nombre(1.05), "1,05"),
+            (Valeur::Nombre(-0.5), "-0,5"),
+            (Valeur::Texte("mur haut".to_owned()), "mur haut"),
+        ];
+        for (valeur, texte) in cas {
+            assert_eq!(valeur.texte_saisie(), texte);
+            assert_eq!(Valeur::depuis_texte_saisi(texte), valeur);
+        }
     }
 }

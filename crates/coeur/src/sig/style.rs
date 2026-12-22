@@ -441,6 +441,7 @@ mod tests {
                 );
                 ObjetSig {
                     id: i,
+                    id_origine: None,
                     geometrie: Geometrie::Point(PointGeo {
                         lon: 5.0,
                         lat: 47.3,
@@ -455,6 +456,8 @@ mod tests {
             objets,
             colonnes: vec!["val".to_owned()],
             crs_origine: Crs::Wgs84,
+            entites_gardees: vec![],
+            nb_ignores: 0,
         }
     }
 

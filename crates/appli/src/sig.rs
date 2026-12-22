@@ -5,6 +5,7 @@
 //! dessin sur la carte, projection et recalage interactif dans la photo Panoramax.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::f64::consts::FRAC_PI_2;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,20 +15,20 @@ use coeur::calage::Calage;
 use coeur::sig::csv::{ecrire_csv, lire_csv};
 use coeur::sig::geojson::{ecrire_geojson, lire_geojson};
 use coeur::sig::projection::{
-    MAX_POINTS_SOL_PAR_PHOTO, MarquePhoto, TypeMarque, cle_sol, direction_theorique,
-    points_proches_sans_z, projeter_dans_photo,
+    MAX_POINTS_SOL_PAR_PHOTO, MarquePhoto, TypeMarque, altitudes_lues, cle_sol,
+    points_proches_sans_z, premiere_direction_sans_recalage, projeter_dans_photo,
 };
 use coeur::sig::shapefile::{lire_shapefile, lire_shapefile_zip};
 use coeur::sig::style::{
     FiltreAttribut, OperateurFiltre, ReglageEtiquette, StyleCalcule, StyleCouche, calculer_style,
     eclaircir,
 };
-use coeur::sig::{CoucheSig, Crs, Geometrie, PointGeo, Recalage, est_uuid};
+use coeur::sig::{CoucheSig, Crs, Geometrie, PointGeo, Recalage, Valeur, est_uuid};
 use coeur::vue::normaliser_angle;
 use eframe::egui::epaint::PathShape;
 use eframe::egui::{
-    Align2, Color32, Context, FontId, Key, Modifiers, Painter, Pos2, Rect, Response, Shape, Stroke,
-    Ui, Vec2, pos2, vec2,
+    Align2, Color32, Context, FontId, Key, Painter, Pos2, Rect, Response, Shape, Stroke, Ui, Vec2,
+    pos2, vec2,
 };
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use interface::tache::Tache;
@@ -36,16 +37,23 @@ use rfd::FileDialog;
 use serde::{Deserialize, Serialize};
 use services::ClientWeb;
 use services::altimetrie::altitudes_sol;
+use services::panoramax::Photo;
 use walkers::Projector;
 
 use crate::carte::projeter;
 use crate::dessin_hauteur::Cadre;
-use crate::photo::PhotoOuverte;
 
 const RAYON_CLIC_MARQUE_PX: f32 = 12.0;
 const PAS_FLECHE_DEG: f64 = 0.1;
 const PAS_FLECHE_RAPIDE_DEG: f64 = 0.5;
 const ZOOM_ETIQUETTES_CARTE: f64 = 16.0;
+
+/// Texte en cours de frappe dans le champ d'un attribut : la valeur n'est interprétée qu'une fois la saisie finie.
+struct SaisieAttribut {
+    index_objet: usize,
+    colonne: String,
+    texte: String,
+}
 
 /// Couche SIG chargée en mémoire avec son style, son filtre et son cache d'altitudes sol.
 pub struct CoucheChargee {
@@ -64,6 +72,9 @@ pub struct CoucheChargee {
     pub altitudes_sol: HashMap<(i64, i64), Option<f64>>,
     pub altitudes_demandees: HashSet<(i64, i64)>,
     donnees_a_sauver: bool,
+    saisie: Option<SaisieAttribut>,
+    /// Nombre de modifications : dit si la couche a changé pendant un enregistrement.
+    revision: u64,
 }
 
 impl CoucheChargee {
@@ -94,6 +105,8 @@ impl CoucheChargee {
             altitudes_sol: HashMap::new(),
             altitudes_demandees: HashSet::new(),
             donnees_a_sauver: true,
+            saisie: None,
+            revision: 0,
         }
     }
 
@@ -101,6 +114,69 @@ impl CoucheChargee {
     pub fn marquer_modifiee(&mut self) {
         self.modifiee = true;
         self.donnees_a_sauver = true;
+        self.revision += 1;
+    }
+
+    /// Texte à montrer dans le champ d'un attribut : la frappe en cours, sinon la valeur complète.
+    pub fn texte_attribut(&self, index_objet: usize, colonne: &str) -> String {
+        if let Some(s) = &self.saisie
+            && s.index_objet == index_objet
+            && s.colonne == colonne
+        {
+            return s.texte.clone();
+        }
+        self.couche
+            .objets
+            .get(index_objet)
+            .and_then(|o| o.attributs.get(colonne))
+            .map(Valeur::texte_saisie)
+            .unwrap_or_default()
+    }
+
+    /// Retient la frappe en cours dans le champ d'un attribut, sans l'interpréter.
+    pub fn saisir_attribut(&mut self, index_objet: usize, colonne: &str, texte: String) {
+        self.saisie = Some(SaisieAttribut {
+            index_objet,
+            colonne: colonne.to_owned(),
+            texte,
+        });
+    }
+
+    /// Écrit la frappe en cours dans la couche ; le champ garde son texte tel quel.
+    pub fn appliquer_saisie(&mut self) {
+        let Some(s) = &self.saisie else { return };
+        let valeur = Valeur::depuis_texte_saisi(&s.texte);
+        let (index_objet, colonne) = (s.index_objet, s.colonne.clone());
+        self.poser_attribut(index_objet, &colonne, valeur);
+    }
+
+    /// Fin de la frappe : la valeur est écrite et le champ montre la valeur retenue.
+    pub fn terminer_saisie(&mut self) {
+        self.appliquer_saisie();
+        self.saisie = None;
+    }
+
+    /// Termine la frappe d'un objet qui n'est plus sélectionné.
+    pub fn terminer_saisie_ailleurs(&mut self) {
+        if let Some(s) = &self.saisie
+            && self.objet_selectionne != Some(s.index_objet)
+        {
+            self.terminer_saisie();
+        }
+    }
+
+    /// Donne sa valeur à un attribut ; sans effet si elle ne change pas.
+    pub fn poser_attribut(&mut self, index_objet: usize, colonne: &str, valeur: Valeur) {
+        let Some(objet) = self.couche.objets.get_mut(index_objet) else {
+            return;
+        };
+        if *objet.attributs.get(colonne).unwrap_or(&Valeur::Nulle) == valeur {
+            return;
+        }
+        objet.attributs.insert(colonne.to_owned(), valeur);
+        self.couche.assurer_colonne(colonne);
+        self.marquer_modifiee();
+        self.recalculer_style();
     }
 
     pub fn recalculer_style(&mut self) {
@@ -183,6 +259,17 @@ struct RecalageEnCours {
     index_objet: usize,
     id_photo: String,
     decalage_initial: Option<Recalage>,
+    /// Le sol sous la caméra et sous l'objet est lu : avant, un recalage serait faux dès l'arrivée des altitudes.
+    sol_lu: bool,
+}
+
+/// Action qui perd du travail, à confirmer avant de l'exécuter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActionSensible {
+    Retirer,
+    Importer,
+    ImporterChemins(Vec<PathBuf>),
+    Supprimer(usize),
 }
 
 enum ResultatFichier {
@@ -195,6 +282,7 @@ enum ResultatFichier {
         chemin: Option<PathBuf>,
         nom: Option<String>,
         message: String,
+        revision: u64,
     },
     Exporte(String),
 }
@@ -213,6 +301,7 @@ pub struct SessionSig {
     emprise_a_cadrer: Option<EmpriseWgs84>,
     recalage_photo: Option<RecalageEnCours>,
     demande_fiche_objet: Option<usize>,
+    a_confirmer: Option<ActionSensible>,
 }
 
 impl SessionSig {
@@ -230,10 +319,6 @@ impl SessionSig {
 
     pub fn en_cours_fichier(&self) -> bool {
         self.tache_fichier.is_some()
-    }
-
-    pub fn tache_altitudes_en_cours(&self) -> bool {
-        self.tache_altitudes.is_some()
     }
 
     pub fn ajout_sur_carte_actif(&self) -> bool {
@@ -254,6 +339,72 @@ impl SessionSig {
         self.demande_fiche_objet.take()
     }
 
+    /// Action en attente de confirmation.
+    pub fn a_confirmer(&self) -> Option<&ActionSensible> {
+        self.a_confirmer.as_ref()
+    }
+
+    /// Action dont la confirmation vient d'être donnée ou refusée.
+    pub fn prendre_a_confirmer(&mut self) -> Option<ActionSensible> {
+        self.a_confirmer.take()
+    }
+
+    /// Rend l'action si elle peut s'exécuter tout de suite ; sinon la garde en attente de confirmation. Une
+    /// suppression se confirme toujours ; le retrait ou le remplacement, si la couche a des modifications à enregistrer.
+    pub fn autoriser(&mut self, action: ActionSensible) -> Option<ActionSensible> {
+        let modifiee = self.couche.as_ref().is_some_and(|c| c.modifiee);
+        if modifiee || matches!(action, ActionSensible::Supprimer(_)) {
+            self.a_confirmer = Some(action);
+            return None;
+        }
+        Some(action)
+    }
+
+    /// Affiche `message` dans l'onglet « SIG ».
+    pub fn signaler(&mut self, message: &str) {
+        self.message = Some(message.to_owned());
+    }
+
+    /// Écrit la frappe en cours dans la couche, avant un export ou une fiche.
+    pub fn appliquer_saisie(&mut self) {
+        if let Some(c) = &mut self.couche {
+            c.appliquer_saisie();
+        }
+    }
+
+    /// Supprime un objet. Les indices des suivants changent : recalage et frappe en cours sont abandonnés.
+    pub fn supprimer_objet(&mut self, index: usize) {
+        self.recalage_photo = None;
+        if let Some(c) = &mut self.couche {
+            c.saisie = None;
+            if c.couche.supprimer_objet(index) {
+                c.objet_selectionne = None;
+                c.marquer_modifiee();
+                c.recalculer_style();
+            }
+        }
+    }
+
+    pub fn recalage_en_cours(&self) -> bool {
+        self.recalage_photo.is_some()
+    }
+
+    /// Fin du recalage, sa dernière position gardée.
+    pub fn terminer_recalage(&mut self) {
+        self.recalage_photo = None;
+    }
+
+    /// Consigne à afficher sur la photo pendant un recalage.
+    pub fn consigne_recalage(&self) -> Option<&'static str> {
+        self.recalage_photo.as_ref().map(|rec| {
+            if rec.sol_lu {
+                "Recalage : cliquez la vraie place, flèches pour ajuster, Entrée ou Échap"
+            } else {
+                "Recalage : altitude du sol en cours de lecture…"
+            }
+        })
+    }
+
     /// Relève les tâches de fond terminées (import, export, altimétrie).
     pub fn relever(&mut self) {
         if let Some(tache) = &mut self.tache_fichier {
@@ -267,6 +418,7 @@ impl SessionSig {
                     })) => {
                         let emprise = couche.emprise();
                         let nb = couche.objets.len();
+                        let nb_ignores = couche.nb_ignores;
                         let crs = couche.crs_origine.nom();
                         self.couche =
                             Some(CoucheChargee::nouvelle(couche, nom.clone(), chemin_geojson));
@@ -274,15 +426,25 @@ impl SessionSig {
                         self.prochain_essai_altitudes = None;
                         self.recalage_photo = None;
                         self.emprise_a_cadrer = emprise;
-                        self.message = Some(format!("{nom} importé ({nb} objets, {crs})."));
+                        let ignores = match nb_ignores {
+                            0 => String::new(),
+                            1 => " ; 1 objet sans position lisible, non affiché".to_owned(),
+                            n => format!(" ; {n} objets sans position lisible, non affichés"),
+                        };
+                        self.message = Some(format!(
+                            "{nom} importé ({nb} objet{}, {crs}{ignores}).",
+                            if nb > 1 { "s" } else { "" }
+                        ));
                     }
                     Ok(Some(ResultatFichier::Enregistre {
                         chemin,
                         nom,
                         message,
+                        revision,
                     })) => {
                         if let Some(c) = &mut self.couche {
-                            c.modifiee = false;
+                            // Modifiée pendant l'écriture : ces changements restent à enregistrer.
+                            c.modifiee = c.revision != revision;
                             if let Some(p) = chemin {
                                 c.chemin_geojson = Some(p);
                             }
@@ -400,6 +562,7 @@ impl SessionSig {
                 return;
             }
         };
+        let revision = c.revision;
         let chemin_existant = c.chemin_geojson.clone();
         let nom_propose = format!("{}.geojson", base_nom(&c.nom));
         let dialogue = if chemin_existant.is_none() {
@@ -424,6 +587,7 @@ impl SessionSig {
                     chemin: None,
                     nom: None,
                     message: format!("Couche enregistrée dans « {nom} »."),
+                    revision,
                 }))
             } else if let Some(d) = dialogue {
                 let Some(mut chemin) = d.save_file() else {
@@ -438,6 +602,7 @@ impl SessionSig {
                     chemin: Some(chemin),
                     nom: Some(nom.clone()),
                     message: format!("Couche enregistrée dans « {nom} »."),
+                    revision,
                 }))
             } else {
                 Ok(None)
@@ -534,6 +699,7 @@ impl SessionSig {
         self.cles_altitudes_en_vol.clear();
         self.prochain_essai_altitudes = None;
         self.recalage_photo = None;
+        self.a_confirmer = None;
         self.message = None;
     }
 
@@ -699,243 +865,241 @@ impl SessionSig {
         }
     }
 
-    /// Dessine les objets SIG proches dans la photo 360° et gère le recalage interactif hors mesure active.
-    #[allow(clippy::too_many_arguments)]
-    pub fn dessiner_et_recaler_dans_photo(
+    /// Dessine les objets SIG proches dans la photo 360° et, hors mesure active, gère leur recalage et leur fiche.
+    pub fn afficher_dans_photo(
         &mut self,
         ui: &mut Ui,
-        photo: &PhotoOuverte,
-        cadre: &Cadre,
+        vue: &VueSig,
         reponse: &Response,
-        calage: &Calage,
-        hauteur_camera: f64,
         interactif: bool,
+        clavier_libre: bool,
     ) {
-        let Some(c) = &self.couche else {
+        if !self.couche.as_ref().is_some_and(|c| c.visible) {
+            self.recalage_photo = None;
+            return;
+        }
+        self.suivre_recalage(vue);
+        let pastilles = self.dessiner_marques(ui, vue, interactif);
+        if clavier_libre {
+            self.recaler_au_clavier(ui, vue);
+        }
+        if !interactif {
+            return;
+        }
+        if let Some(clic) = reponse.interact_pointer_pos() {
+            let vise = pastille_proche(&pastilles, clic);
+            if reponse.secondary_clicked() {
+                self.demander_fiche(vise);
+            } else if reponse.clicked() {
+                self.recaler_au_clic(vue, clic, vise);
+            }
+        }
+    }
+
+    /// Abandonne le recalage si la photo a changé, et note si le sol dont il dépend est lu.
+    fn suivre_recalage(&mut self, vue: &VueSig) {
+        let (Some(rec), Some(c)) = (&mut self.recalage_photo, &self.couche) else {
             return;
         };
-        if !c.visible {
-            return;
+        match c.couche.objets.get(rec.index_objet) {
+            Some(objet) if rec.id_photo == vue.photo.id => {
+                rec.sol_lu = altitudes_lues(objet, vue.photo.position, &c.altitudes_sol);
+            }
+            _ => self.recalage_photo = None,
         }
-        if let Some(rec) = &self.recalage_photo
-            && rec.id_photo != photo.fiche.id
-        {
-            self.recalage_photo = None;
-        }
+    }
 
+    /// Dessine les marques et leurs étiquettes ; retourne les pastilles cliquables (indice d'objet, position).
+    fn dessiner_marques(&self, ui: &Ui, vue: &VueSig, interactif: bool) -> Vec<(usize, Pos2)> {
+        let mut pastilles = Vec::new();
+        let Some(c) = &self.couche else {
+            return pastilles;
+        };
         let marques = projeter_dans_photo(
             &c.couche,
             &c.cache_style,
-            &photo.fiche.id,
-            photo.fiche.position,
-            cadre.cap_mesure,
-            hauteur_camera,
-            calage,
+            &vue.photo.id,
+            vue.photo.position,
+            vue.cadre.cap_mesure,
+            vue.hauteur_camera,
+            vue.calage,
             &c.altitudes_sol,
         );
-
-        let peintre = ui.painter_at(cadre.zone);
-        let mut pastilles: Vec<(usize, Pos2)> = Vec::new();
-
+        let peintre = ui.painter_at(vue.cadre.zone);
+        let recale = self.recalage_photo.as_ref().map(|rec| rec.index_objet);
         for marque in &marques {
             let Some(style) = c.cache_style.objets.get(marque.index_objet) else {
                 continue;
             };
             let [r, g, b] = style.couleur;
-            let couleur = Color32::from_rgb(r, g, b);
-            let en_recalage = interactif
-                && self
-                    .recalage_photo
-                    .as_ref()
-                    .is_some_and(|rec| rec.index_objet == marque.index_objet);
-            let selectionne = interactif && c.objet_selectionne == Some(marque.index_objet);
-
             let pos_etiquette = dessiner_marque_photo(
                 &peintre,
-                cadre,
+                vue.cadre,
                 marque,
-                couleur,
-                selectionne,
-                en_recalage,
+                Color32::from_rgb(r, g, b),
+                interactif && c.objet_selectionne == Some(marque.index_objet),
+                interactif && recale == Some(marque.index_objet),
                 &mut pastilles,
             );
-
             if !style.etiquette_photo.is_empty()
                 && let Some(pos) = pos_etiquette
-                && cadre.zone.contains(pos)
+                && vue.cadre.zone.contains(pos)
             {
-                let [er, eg, eb] = eclaircir(style.couleur);
+                let [r, g, b] = eclaircir(style.couleur);
                 dessiner_etiquette(
                     &peintre,
                     pos + vec2(0.0, -10.0),
                     Align2::CENTER_BOTTOM,
                     &style.etiquette_photo,
-                    Color32::from_rgb(er, eg, eb),
+                    Color32::from_rgb(r, g, b),
                 );
             }
         }
+        pastilles
+    }
 
-        if !interactif {
+    /// Flèches pour ajuster (Maj : pas plus grand), Entrée pour valider, Échap pour revenir à la position de départ.
+    fn recaler_au_clavier(&mut self, ui: &Ui, vue: &VueSig) {
+        let Some(rec) = self.recalage_photo.clone() else {
+            return;
+        };
+        // Touches retirées de l'image : elles ne doivent ni changer de photo, ni quitter le plein écran.
+        let presse = |touche| ui.input_mut(|i| i.consume_key(i.modifiers, touche));
+        let sens = |plus: bool, moins: bool| f64::from(i8::from(plus) - i8::from(moins));
+        let lacet = sens(presse(Key::ArrowRight), presse(Key::ArrowLeft));
+        let tangage = sens(presse(Key::ArrowUp), presse(Key::ArrowDown));
+        let (valider, annuler) = (presse(Key::Enter), presse(Key::Escape));
+        if annuler {
+            self.annuler_recalage(rec);
             return;
         }
-
-        // Gestion du clavier en mode recalage (flèches pour ajuster, Entrée pour valider, Échap pour annuler).
-        if let Some(rec) = self.recalage_photo.clone() {
-            let maj = ui.input(|i| i.modifiers.shift);
-            let pas = if maj {
+        if (lacet != 0.0 || tangage != 0.0) && rec.sol_lu {
+            let pas = if ui.input(|i| i.modifiers.shift) {
                 PAS_FLECHE_RAPIDE_DEG
             } else {
                 PAS_FLECHE_DEG
             }
             .to_radians();
-            let (mut dl, mut dt) = (0.0, 0.0);
-            if ui.input(|i| i.key_pressed(Key::ArrowLeft)) {
-                dl -= pas;
-            }
-            if ui.input(|i| i.key_pressed(Key::ArrowRight)) {
-                dl += pas;
-            }
-            if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
-                dt += pas;
-            }
-            if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
-                dt -= pas;
-            }
-            if (dl != 0.0 || dt != 0.0)
-                && let Some(c) = &mut self.couche
-                && let Some(objet) = c.couche.objets.get_mut(rec.index_objet)
-            {
-                let entree = objet
-                    .recalages
-                    .entry(rec.id_photo.clone())
-                    .or_insert_with(|| Recalage {
-                        decalage: [0.0, 0.0],
-                        position: Some([photo.fiche.position.lon, photo.fiche.position.lat]),
-                        sequence: photo.fiche.sequence.clone().filter(|s| est_uuid(s)),
-                    });
-                entree.decalage[0] = normaliser_angle(entree.decalage[0] + dl);
-                entree.decalage[1] = (entree.decalage[1] + dt)
-                    .clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
-                c.marquer_modifiee();
-                ui.ctx().request_repaint();
-            }
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
-                self.recalage_photo = None;
-                ui.ctx().request_repaint();
-            } else if ui.input(|i| i.key_pressed(Key::Escape)) {
-                if let Some(c) = &mut self.couche
-                    && let Some(objet) = c.couche.objets.get_mut(rec.index_objet)
-                {
-                    if let Some(init) = rec.decalage_initial {
-                        objet.recalages.insert(rec.id_photo.clone(), init);
-                    } else {
-                        objet.recalages.remove(&rec.id_photo);
-                    }
-                    c.donnees_a_sauver = true;
-                }
-                self.recalage_photo = None;
-                ui.ctx().request_repaint();
-            }
+            let depart = self
+                .couche
+                .as_ref()
+                .and_then(|c| c.couche.objets.get(rec.index_objet))
+                .and_then(|o| o.recalages.get(&rec.id_photo))
+                .map_or([0.0, 0.0], |r| r.decalage);
+            self.poser_recalage(
+                &rec,
+                vue,
+                [depart[0] + lacet * pas, depart[1] + tangage * pas],
+            );
         }
-
-        // Clic droit sur une pastille : demander la fiche PDF de l'objet.
-        if reponse.secondary_clicked()
-            && let Some(pos_clic) = reponse.interact_pointer_pos()
-            && let Some((idx_clique, _)) = pastilles
-                .iter()
-                .filter_map(|&(idx, p)| {
-                    let d = p.distance(pos_clic);
-                    (d <= RAYON_CLIC_MARQUE_PX).then_some((idx, d))
-                })
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-        {
-            if let Some(c) = &mut self.couche {
-                c.objet_selectionne = Some(idx_clique);
-            }
-            self.demande_fiche_objet = Some(idx_clique);
-            ui.ctx().request_repaint();
-            return;
+        if valider {
+            self.recalage_photo = None;
         }
+    }
 
-        // Gestion du clic sur une pastille ou sur la nouvelle position en mode recalage.
-        if reponse.clicked()
-            && let Some(pos_clic) = reponse.interact_pointer_pos()
+    fn annuler_recalage(&mut self, rec: RecalageEnCours) {
+        self.recalage_photo = None;
+        if let Some(c) = &mut self.couche
+            && let Some(objet) = c.couche.objets.get_mut(rec.index_objet)
         {
-            let pastille_proche = pastilles
-                .iter()
-                .filter_map(|&(idx, p)| {
-                    let d = p.distance(pos_clic);
-                    (d <= RAYON_CLIC_MARQUE_PX).then_some((idx, d))
-                })
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(idx, _)| idx);
+            match rec.decalage_initial {
+                Some(initial) => objet.recalages.insert(rec.id_photo, initial),
+                None => objet.recalages.remove(&rec.id_photo),
+            };
+            c.donnees_a_sauver = true;
+        }
+    }
 
-            if let Some(idx_clique) = pastille_proche {
-                let deja = self
-                    .recalage_photo
-                    .as_ref()
-                    .is_some_and(|r| r.index_objet == idx_clique);
-                if deja {
+    /// Clic droit sur une pastille : demander la fiche PDF de l'objet.
+    fn demander_fiche(&mut self, vise: Option<usize>) {
+        if let Some(index) = vise
+            && let Some(c) = &mut self.couche
+        {
+            c.objet_selectionne = Some(index);
+            self.demande_fiche_objet = Some(index);
+        }
+    }
+
+    /// Clic sur une pastille : commence ou termine son recalage. Clic ailleurs : nouvelle place de l'objet recalé.
+    fn recaler_au_clic(&mut self, vue: &VueSig, clic: Pos2, vise: Option<usize>) {
+        let en_cours = self.recalage_photo.clone();
+        match (vise, en_cours) {
+            (Some(index), Some(rec)) if rec.index_objet == index => self.recalage_photo = None,
+            (Some(index), _) => self.commencer_recalage(vue, index),
+            (None, Some(rec)) if rec.sol_lu => {
+                let theorique = self.couche.as_ref().and_then(|c| {
+                    premiere_direction_sans_recalage(
+                        c.couche.objets.get(rec.index_objet)?,
+                        &vue.photo.id,
+                        vue.photo.position,
+                        vue.cadre.cap_mesure,
+                        vue.hauteur_camera,
+                        vue.calage,
+                        &c.altitudes_sol,
+                    )
+                });
+                if let Some((lacet, tangage)) = theorique {
+                    let direction = vue.cadre.depuis_ecran(clic);
+                    let lacet_clic = (direction.cap - vue.cadre.cap_mesure).to_radians();
+                    let tangage_clic = direction.elevation.to_radians();
+                    self.poser_recalage(&rec, vue, [lacet_clic - lacet, tangage_clic - tangage]);
                     self.recalage_photo = None;
-                } else if let Some(c) = &mut self.couche {
-                    c.objet_selectionne = Some(idx_clique);
-                    let initial = c
-                        .couche
-                        .objets
-                        .get(idx_clique)
-                        .and_then(|o| o.recalages.get(&photo.fiche.id))
-                        .cloned();
-                    self.recalage_photo = Some(RecalageEnCours {
-                        index_objet: idx_clique,
-                        id_photo: photo.fiche.id.clone(),
-                        decalage_initial: initial,
-                    });
                 }
-                ui.ctx().request_repaint();
-            } else if let Some(rec) = self.recalage_photo.clone()
-                && let Some(c) = &mut self.couche
-                && let Some(objet) = c.couche.objets.get_mut(rec.index_objet)
-                && let Some(sommet) = premier_sommet(&objet.geometrie)
-            {
-                let (lacet_theo, tangage_theo) = direction_theorique(
-                    sommet,
-                    photo.fiche.position,
-                    cadre.cap_mesure,
-                    hauteur_camera,
-                    calage,
-                    &photo.fiche.id,
-                    &c.altitudes_sol,
-                );
-                let dir_clic = cadre.depuis_ecran(pos_clic);
-                let lacet_clic = normaliser_angle((dir_clic.cap - cadre.cap_mesure).to_radians());
-                let tangage_clic = dir_clic.elevation.to_radians();
-                objet.recalages.insert(
-                    photo.fiche.id.clone(),
-                    Recalage {
-                        decalage: [
-                            normaliser_angle(lacet_clic - lacet_theo),
-                            tangage_clic - tangage_theo,
-                        ],
-                        position: Some([photo.fiche.position.lon, photo.fiche.position.lat]),
-                        sequence: photo.fiche.sequence.clone().filter(|s| est_uuid(s)),
-                    },
-                );
-                c.marquer_modifiee();
-                self.recalage_photo = None;
-                ui.ctx().request_repaint();
             }
+            (None, _) => {}
+        }
+    }
+
+    fn commencer_recalage(&mut self, vue: &VueSig, index_objet: usize) {
+        let Some(c) = &mut self.couche else { return };
+        c.objet_selectionne = Some(index_objet);
+        let Some(objet) = c.couche.objets.get(index_objet) else {
+            return;
+        };
+        self.recalage_photo = Some(RecalageEnCours {
+            index_objet,
+            id_photo: vue.photo.id.clone(),
+            decalage_initial: objet.recalages.get(&vue.photo.id).cloned(),
+            sol_lu: altitudes_lues(objet, vue.photo.position, &c.altitudes_sol),
+        });
+    }
+
+    fn poser_recalage(&mut self, rec: &RecalageEnCours, vue: &VueSig, decalage: [f64; 2]) {
+        if let Some(c) = &mut self.couche
+            && let Some(objet) = c.couche.objets.get_mut(rec.index_objet)
+        {
+            objet.recalages.insert(
+                rec.id_photo.clone(),
+                Recalage {
+                    decalage: [
+                        normaliser_angle(decalage[0]),
+                        decalage[1].clamp(-FRAC_PI_2, FRAC_PI_2),
+                    ],
+                    position: Some([vue.photo.position.lon, vue.photo.position.lat]),
+                    sequence: vue.photo.sequence.clone().filter(|s| est_uuid(s)),
+                },
+            );
+            c.marquer_modifiee();
         }
     }
 }
 
-fn premier_sommet(g: &Geometrie) -> Option<PointGeo> {
-    let mut res = None;
-    g.pour_chaque_point(&mut |p| {
-        if res.is_none() {
-            res = Some(p);
-        }
-    });
-    res
+/// Photo affichée et ce qu'il faut pour y projeter la couche.
+pub struct VueSig<'a> {
+    pub photo: &'a Photo,
+    pub cadre: &'a Cadre,
+    pub calage: &'a Calage,
+    pub hauteur_camera: f64,
+}
+
+/// Objet dont une pastille est sous le clic, le plus proche d'abord.
+fn pastille_proche(pastilles: &[(usize, Pos2)], clic: Pos2) -> Option<usize> {
+    pastilles
+        .iter()
+        .map(|&(index, pos)| (index, pos.distance(clic)))
+        .filter(|&(_, distance)| distance <= RAYON_CLIC_MARQUE_PX)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index)
 }
 
 fn normalise_vers_ecran(cadre: &Cadre, nx: f64, ny: f64) -> Pos2 {
@@ -1376,6 +1540,7 @@ impl SessionSig {
     /// Sauvegarde la couche chargée (données GeoJSON dans `chemin_couche`) et retourne le JSON des réglages pour le
     /// stockage d'eframe ; si aucune couche n'est chargée, supprime `chemin_couche` et retourne une chaîne vide.
     pub fn sauvegarder_session(&mut self, chemin_couche: &Path) -> String {
+        self.appliquer_saisie();
         let Some(c) = &mut self.couche else {
             if chemin_couche.exists() {
                 let _ = fs::remove_file(chemin_couche);
@@ -1457,6 +1622,8 @@ impl SessionSig {
             altitudes_sol: HashMap::new(),
             altitudes_demandees: HashSet::new(),
             donnees_a_sauver: false,
+            saisie: None,
+            revision: 0,
         });
     }
 }
@@ -1465,7 +1632,7 @@ impl SessionSig {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use coeur::sig::{ObjetSig, Valeur};
+    use coeur::sig::ObjetSig;
 
     use super::*;
 
@@ -1500,6 +1667,7 @@ mod tests {
         let couche = CoucheSig {
             objets: vec![ObjetSig {
                 id: 0,
+                id_origine: None,
                 geometrie: Geometrie::Point(PointGeo {
                     lon: 4.839,
                     lat: 47.023,
@@ -1510,6 +1678,8 @@ mod tests {
             }],
             colonnes: vec!["Z_col".to_owned(), "A_col".to_owned()],
             crs_origine: Crs::Lambert93,
+            entites_gardees: Vec::new(),
+            nb_ignores: 0,
         };
 
         let mut chargee = CoucheChargee::nouvelle(
@@ -1628,6 +1798,7 @@ mod tests {
         let couche = CoucheSig {
             objets: vec![ObjetSig {
                 id: 0,
+                id_origine: None,
                 geometrie: Geometrie::Point(PointGeo {
                     lon: 4.8,
                     lat: 47.0,
@@ -1638,6 +1809,8 @@ mod tests {
             }],
             colonnes: Vec::new(),
             crs_origine: Crs::Wgs84,
+            entites_gardees: Vec::new(),
+            nb_ignores: 0,
         };
         let mut session = SessionSig {
             couche: Some(CoucheChargee::nouvelle(
@@ -1670,5 +1843,176 @@ mod tests {
 
         session.restaurer_depuis_session("{}", &chemin);
         assert!(session.couche().is_none());
+    }
+
+    fn attribut(session: &SessionSig, index: usize, colonne: &str) -> Valeur {
+        session.couche().unwrap().couche.objets[index].attributs[colonne].clone()
+    }
+
+    #[test]
+    fn la_frappe_n_est_interpretee_qu_a_la_fin() {
+        let mut session = essais::session(&[(4.8, 47.0), (4.9, 47.0)]);
+        let c = session.couche_mut().unwrap();
+        c.objet_selectionne = Some(0);
+        for texte in ["1", "1,", "1,0", "1,05"] {
+            c.saisir_attribut(0, "nom", texte.to_owned());
+            assert_eq!(c.texte_attribut(0, "nom"), texte);
+        }
+        // Une sauvegarde automatique pendant la frappe écrit la valeur sans toucher au champ.
+        c.appliquer_saisie();
+        assert_eq!(c.texte_attribut(0, "nom"), "1,05");
+        // Sélectionner un autre objet termine la frappe du premier, sans rien écrire sur le second.
+        c.saisir_attribut(0, "nom", "mur haut ".to_owned());
+        c.objet_selectionne = Some(1);
+        c.terminer_saisie_ailleurs();
+        assert_eq!(
+            attribut(&session, 0, "nom"),
+            Valeur::Texte("mur haut".to_owned())
+        );
+        assert_eq!(
+            attribut(&session, 1, "nom"),
+            Valeur::Texte("objet 1".to_owned())
+        );
+        assert!(session.couche().unwrap().modifiee);
+    }
+
+    #[test]
+    fn revalider_un_nombre_garde_toutes_ses_decimales() {
+        let mut session = essais::session(&[(4.8, 47.0)]);
+        let c = session.couche_mut().unwrap();
+        c.poser_attribut(0, "cote", Valeur::Nombre(12_345.678_9));
+        c.modifiee = false;
+        let texte = c.texte_attribut(0, "cote");
+        assert_eq!(texte, "12345,6789");
+        c.saisir_attribut(0, "cote", texte);
+        c.terminer_saisie();
+        assert!(!c.modifiee, "valeur inchangée");
+        assert_eq!(attribut(&session, 0, "cote"), Valeur::Nombre(12_345.678_9));
+    }
+
+    #[test]
+    fn supprimer_un_objet_abandonne_recalage_et_frappe() {
+        let mut session = essais::session(&[(4.8, 47.0), (4.9, 47.0)]);
+        session.recalage_photo = Some(RecalageEnCours {
+            index_objet: 0,
+            id_photo: "photo".to_owned(),
+            decalage_initial: None,
+            sol_lu: true,
+        });
+        let c = session.couche_mut().unwrap();
+        c.saisir_attribut(0, "nom", "à perdre".to_owned());
+        session.supprimer_objet(0);
+        assert!(!session.recalage_en_cours());
+        session.appliquer_saisie();
+        assert_eq!(
+            attribut(&session, 0, "nom"),
+            Valeur::Texte("objet 1".to_owned())
+        );
+    }
+
+    #[test]
+    fn les_actions_qui_perdent_du_travail_se_confirment() {
+        let mut session = essais::session(&[(4.8, 47.0)]);
+        assert_eq!(
+            session.autoriser(ActionSensible::Retirer),
+            Some(ActionSensible::Retirer),
+            "rien à perdre"
+        );
+        assert_eq!(session.autoriser(ActionSensible::Supprimer(0)), None);
+        assert_eq!(
+            session.prendre_a_confirmer(),
+            Some(ActionSensible::Supprimer(0))
+        );
+        session.couche_mut().unwrap().marquer_modifiee();
+        assert_eq!(session.autoriser(ActionSensible::Importer), None);
+        assert!(session.a_confirmer().is_some());
+    }
+
+    #[test]
+    fn une_modification_pendant_l_enregistrement_reste_a_enregistrer() {
+        for (modifiee_entre_temps, attendu) in [(false, false), (true, true)] {
+            let mut session = essais::session(&[(4.8, 47.0)]);
+            session.couche_mut().unwrap().marquer_modifiee();
+            let revision = session.couche().unwrap().revision;
+            if modifiee_entre_temps {
+                session.couche_mut().unwrap().marquer_modifiee();
+            }
+            session.tache_fichier = Some(Tache::lancer(&Context::default(), move || {
+                Ok(Some(ResultatFichier::Enregistre {
+                    chemin: None,
+                    nom: None,
+                    message: String::new(),
+                    revision,
+                }))
+            }));
+            let limite = Instant::now() + Duration::from_secs(5);
+            while session.en_cours_fichier() && Instant::now() < limite {
+                session.relever();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(session.couche().unwrap().modifiee, attendu);
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod essais {
+    use coeur::sig::ObjetSig;
+
+    use super::*;
+
+    /// Session dont la couche a un point par position, nommé « objet 0 », « objet 1 »…
+    pub fn session(positions: &[(f64, f64)]) -> SessionSig {
+        let objets = positions
+            .iter()
+            .enumerate()
+            .map(|(id, &(lon, lat))| ObjetSig {
+                id,
+                id_origine: None,
+                geometrie: Geometrie::Point(PointGeo { lon, lat, z: None }),
+                attributs: BTreeMap::from([(
+                    "nom".to_owned(),
+                    Valeur::Texte(format!("objet {id}")),
+                )]),
+                recalages: BTreeMap::new(),
+            })
+            .collect();
+        let couche = CoucheSig {
+            objets,
+            colonnes: vec!["nom".to_owned()],
+            crs_origine: Crs::Wgs84,
+            entites_gardees: Vec::new(),
+            nb_ignores: 0,
+        };
+        SessionSig {
+            couche: Some(CoucheChargee::nouvelle(couche, "essai".to_owned(), None)),
+            ..Default::default()
+        }
+    }
+
+    /// Commence le recalage de l'objet 0 dans `photo`, le sol étant lu ou non.
+    pub fn recaler_le_premier(session: &mut SessionSig, photo: &Photo, sol_lu: bool) {
+        let c = session.couche.as_mut().expect("couche");
+        if sol_lu {
+            let Geometrie::Point(p) = c.couche.objets[0].geometrie else {
+                panic!("un point est attendu");
+            };
+            for position in [photo.position, p.lon_lat()] {
+                c.altitudes_sol
+                    .insert(cle_sol(position.lon, position.lat), Some(200.0));
+            }
+        }
+        session.recalage_photo = Some(RecalageEnCours {
+            index_objet: 0,
+            id_photo: photo.id.clone(),
+            decalage_initial: None,
+            sol_lu,
+        });
+    }
+
+    /// Décalage de l'objet 0 dans la photo d'identifiant `id`.
+    pub fn decalage(session: &SessionSig, id: &str) -> Option<[f64; 2]> {
+        let objet = &session.couche.as_ref()?.couche.objets[0];
+        objet.recalages.get(id).map(|r| r.decalage)
     }
 }

@@ -38,25 +38,14 @@ pub fn lire_geojson(texte: &str) -> Result<CoucheSig, String> {
     };
 
     let mut valides = Vec::new();
+    let mut entites_gardees = Vec::new();
     let mut premier_sommet: Option<(f64, f64)> = None;
     for f in entites {
-        let Some(geom) = f.get("geometry") else {
-            continue;
-        };
-        let Some(type_geom) = geom.get("type").and_then(Value::as_str) else {
-            continue;
-        };
-        if type_geom == "GeometryCollection" {
-            continue;
-        }
-        let Some(coords) = geom.get("coordinates") else {
-            continue;
-        };
-        if let Some(premier) = premier_point_json(coords) {
-            if premier_sommet.is_none() {
-                premier_sommet = Some(premier);
-            }
+        if let Some(premier) = premier_sommet_entite(f) {
+            premier_sommet.get_or_insert(premier);
             valides.push(f);
+        } else {
+            entites_gardees.push(f.clone());
         }
     }
 
@@ -64,79 +53,127 @@ pub fn lire_geojson(texte: &str) -> Result<CoucheSig, String> {
         return Err("aucun objet avec une géométrie".to_owned());
     };
     let crs = detecter_crs(nom_crs, premier)?;
+    if crs == Crs::Lambert93 {
+        entites_gardees
+            .iter_mut()
+            .for_each(convertir_entite_lambert93);
+    }
 
     let mut colonnes = Vec::new();
     let mut objets = Vec::with_capacity(valides.len());
-
     for (index, f) in valides.into_iter().enumerate() {
-        let geom = f.get("geometry").ok_or("géométrie absente")?;
-        let geometrie = parser_geometrie(geom, crs)?;
-
-        let mut attributs = BTreeMap::new();
-        let mut recalages_wm_prop = None;
-        if let Some(props) = f.get("properties").and_then(Value::as_object) {
-            for (cle, val) in props {
-                if cle == "wm_recalages" {
-                    recalages_wm_prop = Some(val);
-                    continue;
-                }
-                if !colonnes.iter().any(|c| c == cle) {
-                    colonnes.push(cle.clone());
-                }
-                attributs.insert(cle.clone(), valeur_depuis_json(val));
-            }
-        }
-
-        let recalages = f
-            .get("recalages")
-            .and_then(parser_recalages_json)
-            .or_else(|| recalages_wm_prop.and_then(parser_recalages_valeur_ou_texte))
-            .unwrap_or_default();
-
-        objets.push(ObjetSig {
-            id: index,
-            geometrie,
-            attributs,
-            recalages,
-        });
+        objets.push(objet_depuis_entite(f, index, crs, &mut colonnes)?);
     }
 
     Ok(CoucheSig {
         objets,
         colonnes,
         crs_origine: crs,
+        nb_ignores: entites_gardees.len(),
+        entites_gardees,
     })
 }
 
-/// Sérialise la couche en GeoJSON WGS 84 (avec les recalages éventuels).
+/// Premier sommet d'un Feature affichable ; `None` pour une géométrie nulle, vide ou `GeometryCollection`.
+fn premier_sommet_entite(entite: &Value) -> Option<(f64, f64)> {
+    let geom = entite.get("geometry")?;
+    if geom.get("type")?.as_str()? == "GeometryCollection" {
+        return None;
+    }
+    premier_point_json(geom.get("coordinates")?)
+}
+
+/// Construit l'objet d'un Feature affichable et complète la liste des colonnes.
+fn objet_depuis_entite(
+    entite: &Value,
+    index: usize,
+    crs: Crs,
+    colonnes: &mut Vec<String>,
+) -> Result<ObjetSig, String> {
+    let geom = entite.get("geometry").ok_or("géométrie absente")?;
+    let geometrie = parser_geometrie(geom, crs)?;
+
+    let mut attributs = BTreeMap::new();
+    let mut recalages_wm_prop = None;
+    if let Some(props) = entite.get("properties").and_then(Value::as_object) {
+        for (cle, val) in props {
+            if cle == "wm_recalages" {
+                recalages_wm_prop = Some(val);
+                continue;
+            }
+            if !colonnes.iter().any(|c| c == cle) {
+                colonnes.push(cle.clone());
+            }
+            attributs.insert(cle.clone(), valeur_depuis_json(val));
+        }
+    }
+
+    let recalages = entite
+        .get("recalages")
+        .and_then(parser_recalages_json)
+        .or_else(|| recalages_wm_prop.and_then(parser_recalages_valeur_ou_texte))
+        .unwrap_or_default();
+
+    Ok(ObjetSig {
+        id: index,
+        id_origine: entite.get("id").cloned(),
+        geometrie,
+        attributs,
+        recalages,
+    })
+}
+
+/// Passe en WGS 84 la géométrie d'un Feature gardé tel quel.
+fn convertir_entite_lambert93(entite: &mut Value) {
+    let Some(membres) = entite.as_object_mut() else {
+        return;
+    };
+    membres.remove("bbox");
+    if let Some(geom) = membres.get_mut("geometry") {
+        convertir_geometrie_lambert93(geom);
+    }
+}
+
+fn convertir_geometrie_lambert93(geom: &mut Value) {
+    let Some(membres) = geom.as_object_mut() else {
+        return;
+    };
+    membres.remove("bbox");
+    if let Some(coords) = membres.get_mut("coordinates") {
+        convertir_coordonnees_lambert93(coords);
+    }
+    if let Some(Value::Array(geometries)) = membres.get_mut("geometries") {
+        geometries
+            .iter_mut()
+            .for_each(convertir_geometrie_lambert93);
+    }
+}
+
+/// Convertit une position `[x, y, …]`, ou récursivement des listes de positions.
+fn convertir_coordonnees_lambert93(coords: &mut Value) {
+    let Value::Array(elements) = coords else {
+        return;
+    };
+    if let [x, y, ..] = elements.as_mut_slice()
+        && let (Some(est), Some(nord)) = (x.as_f64(), y.as_f64())
+    {
+        let p = convertir_point(est, nord, None, Crs::Lambert93);
+        *x = json!(p.lon);
+        *y = json!(p.lat);
+        return;
+    }
+    elements
+        .iter_mut()
+        .for_each(convertir_coordonnees_lambert93);
+}
+
+/// Sérialise la couche en GeoJSON WGS 84 (avec les recalages éventuels et les Features gardés).
 pub fn ecrire_geojson(couche: &CoucheSig) -> Result<String, String> {
     let features: Vec<Value> = couche
         .objets
         .iter()
-        .map(|objet| {
-            let mut props = Map::new();
-            for col in &couche.colonnes {
-                let val = objet.attributs.get(col).unwrap_or(&Valeur::Nulle);
-                props.insert(col.clone(), valeur_vers_json(val));
-            }
-            for (cle, val) in &objet.attributs {
-                if !props.contains_key(cle) {
-                    props.insert(cle.clone(), valeur_vers_json(val));
-                }
-            }
-            let mut feat = Map::new();
-            feat.insert("type".to_owned(), Value::String("Feature".to_owned()));
-            feat.insert("id".to_owned(), json!(objet.id));
-            feat.insert("geometry".to_owned(), geometrie_vers_json(&objet.geometrie));
-            feat.insert("properties".to_owned(), Value::Object(props));
-            if !objet.recalages.is_empty() {
-                feat.insert(
-                    "recalages".to_owned(),
-                    recalages_vers_json(&objet.recalages),
-                );
-            }
-            Value::Object(feat)
-        })
+        .map(|objet| objet_vers_entite(objet, &couche.colonnes))
+        .chain(couche.entites_gardees.iter().cloned())
         .collect();
 
     let collection = json!({
@@ -145,6 +182,33 @@ pub fn ecrire_geojson(couche: &CoucheSig) -> Result<String, String> {
     });
     serde_json::to_string_pretty(&collection)
         .map_err(|e| format!("sérialisation GeoJSON impossible : {e}"))
+}
+
+fn objet_vers_entite(objet: &ObjetSig, colonnes: &[String]) -> Value {
+    let mut props = Map::new();
+    for col in colonnes {
+        let val = objet.attributs.get(col).unwrap_or(&Valeur::Nulle);
+        props.insert(col.clone(), valeur_vers_json(val));
+    }
+    for (cle, val) in &objet.attributs {
+        if !props.contains_key(cle) {
+            props.insert(cle.clone(), valeur_vers_json(val));
+        }
+    }
+    let mut feat = Map::new();
+    feat.insert("type".to_owned(), Value::String("Feature".to_owned()));
+    if let Some(id) = &objet.id_origine {
+        feat.insert("id".to_owned(), id.clone());
+    }
+    feat.insert("geometry".to_owned(), geometrie_vers_json(&objet.geometrie));
+    feat.insert("properties".to_owned(), Value::Object(props));
+    if !objet.recalages.is_empty() {
+        feat.insert(
+            "recalages".to_owned(),
+            recalages_vers_json(&objet.recalages),
+        );
+    }
+    Value::Object(feat)
 }
 
 fn premier_point_json(coords: &Value) -> Option<(f64, f64)> {
@@ -237,8 +301,18 @@ fn valeur_vers_json(v: &Valeur) -> Value {
     match v {
         Valeur::Nulle => Value::Null,
         Valeur::Bool(b) => Value::Bool(*b),
-        Valeur::Nombre(x) => serde_json::Number::from_f64(*x).map_or(Value::Null, Value::Number),
+        Valeur::Nombre(x) => nombre_vers_json(*x),
         Valeur::Texte(s) => Value::String(s.clone()),
+    }
+}
+
+/// Un nombre entier exactement représentable s'écrit sans décimale (`12` et non `12.0`).
+fn nombre_vers_json(x: f64) -> Value {
+    const LIMITE_ENTIERS_EXACTS: f64 = (1_u64 << 53) as f64;
+    if x.fract() == 0.0 && x.abs() < LIMITE_ENTIERS_EXACTS {
+        json!(x as i64)
+    } else {
+        serde_json::Number::from_f64(x).map_or(Value::Null, Value::Number)
     }
 }
 
@@ -410,5 +484,57 @@ mod tests {
             }]
         }"#;
         assert!(lire_geojson(texte).is_err());
+    }
+
+    fn aller_retour(texte: &str) -> (CoucheSig, Value) {
+        let couche = lire_geojson(texte).unwrap();
+        let ecrit = serde_json::from_str(&ecrire_geojson(&couche).unwrap()).unwrap();
+        (couche, ecrit)
+    }
+
+    #[test]
+    fn aller_retour_identifiants_et_entiers() {
+        let (_, ecrit) = aller_retour(
+            r#"{"type": "FeatureCollection", "features": [
+              {"type": "Feature", "id": "borne-7",
+               "geometry": {"type": "Point", "coordinates": [5.0, 47.0]},
+               "properties": {"n": 12, "h": 1.5}},
+              {"type": "Feature", "id": 42,
+               "geometry": {"type": "Point", "coordinates": [5.1, 47.1]}, "properties": {}},
+              {"type": "Feature",
+               "geometry": {"type": "Point", "coordinates": [5.2, 47.2]}, "properties": {}}
+            ]}"#,
+        );
+        let entites = &ecrit["features"];
+        assert_eq!(entites[0]["id"], json!("borne-7"));
+        assert_eq!(entites[1]["id"], json!(42));
+        assert!(entites[2].get("id").is_none());
+        assert_eq!(entites[0]["properties"]["n"].to_string(), "12");
+        assert_eq!(entites[0]["properties"]["h"].to_string(), "1.5");
+    }
+
+    #[test]
+    fn aller_retour_entites_non_affichables_en_lambert93() {
+        let (couche, ecrit) = aller_retour(
+            r#"{"type": "FeatureCollection", "features": [
+              {"type": "Feature", "geometry": null, "properties": {"nom": "sans lieu"}},
+              {"type": "Feature",
+               "geometry": {"type": "Point", "coordinates": [700000.0, 6600000.0]}, "properties": {}},
+              {"type": "Feature", "properties": {},
+               "geometry": {"type": "GeometryCollection", "geometries": [
+                 {"type": "LineString", "coordinates": [[700000.0, 6600000.0, 250.0], [700010.0, 6600000.0]]}
+               ]}}
+            ]}"#,
+        );
+        assert_eq!(couche.objets.len(), 1);
+        assert_eq!(couche.nb_ignores, 2);
+        let entites = &ecrit["features"];
+        assert_eq!(entites.as_array().unwrap().len(), 3);
+        assert!(entites[1]["geometry"].is_null());
+        assert_eq!(entites[1]["properties"]["nom"], json!("sans lieu"));
+        let sommet = &entites[2]["geometry"]["geometries"][0]["coordinates"][0];
+        assert!((sommet[0].as_f64().unwrap() - 3.0).abs() < 1e-4);
+        assert!((sommet[1].as_f64().unwrap() - 46.5).abs() < 1e-4);
+        assert_eq!(sommet[2].as_f64(), Some(250.0));
     }
 }

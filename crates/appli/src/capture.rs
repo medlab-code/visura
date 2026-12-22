@@ -16,13 +16,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
     Align2, Area, Button, ColorImage, Context, Frame, Id, Order, Pos2, Rect, Sense, Ui, vec2,
 };
 
 use crate::barre_photo;
+use crate::horloge::{self, DateHeure};
 
 /// Durée d'affichage du message de confirmation (valeur de départ, à ajuster à l'essai).
 const DUREE_MESSAGE: Duration = Duration::from_secs(3);
@@ -212,7 +213,7 @@ impl Capture {
             .ok_or("Capture impossible : dossier Images de l'utilisateur introuvable")?;
         std::fs::create_dir_all(&dossier)
             .map_err(|e| format!("Capture impossible : dossier {} : {e}", dossier.display()))?;
-        let nom = nom_de_fichier(maintenant_utc(), &demande.id, demande.mode);
+        let nom = nom_de_fichier(horloge::maintenant(), &demande.id, demande.mode);
         let mut presse_papiers = self.presse_papiers.take();
         let (envoi, reception) = channel();
         let contexte = ctx.clone();
@@ -301,49 +302,7 @@ pub fn afficher_menu(ui: &Ui, bouton: Rect, ancre: Pos2, capture: &mut Capture) 
     choix
 }
 
-/// Date et heure civiles (UTC) : année, mois, jour, heure, minute, seconde.
-type DateHeure = [u32; 6];
-
-/// Instant présent en UTC : l'heure locale demanderait une dépendance de plus.
-fn maintenant_utc() -> DateHeure {
-    let secondes = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |durée| durée.as_secs());
-    date_heure_utc(secondes)
-}
-
-/// Date civile (calendrier grégorien) de `secondes` depuis le 1er janvier 1970 UTC.
-fn date_heure_utc(secondes: u64) -> DateHeure {
-    let jours = (secondes / 86_400) as i64;
-    let dans_le_jour = (secondes % 86_400) as u32;
-    // Jours depuis le 1er mars 0000, par cycles de 400 ans (146 097 jours).
-    let z = jours + 719_468;
-    let cycle = z.div_euclid(146_097);
-    let jour_du_cycle = z.rem_euclid(146_097);
-    let annee_du_cycle = (jour_du_cycle - jour_du_cycle / 1_460 + jour_du_cycle / 36_524
-        - jour_du_cycle / 146_096)
-        / 365;
-    let jour_de_l_annee =
-        jour_du_cycle - (365 * annee_du_cycle + annee_du_cycle / 4 - annee_du_cycle / 100);
-    let mois_decale = (5 * jour_de_l_annee + 2) / 153;
-    let jour = (jour_de_l_annee - (153 * mois_decale + 2) / 5 + 1) as u32;
-    let mois = if mois_decale < 10 {
-        mois_decale + 3
-    } else {
-        mois_decale - 9
-    } as u32;
-    let annee = (annee_du_cycle + cycle * 400 + i64::from(mois <= 2)) as u32;
-    [
-        annee,
-        mois,
-        jour,
-        dans_le_jour / 3_600,
-        dans_le_jour % 3_600 / 60,
-        dans_le_jour % 60,
-    ]
-}
-
-/// `visura-AAAA-MM-JJ-HHMMSS-<identifiant entier de la photo>[-annotee].png` (date et heure UTC).
+/// `visura-AAAA-MM-JJ-HHMMSS-<identifiant entier de la photo>[-annotee].png` (date et heure de France).
 fn nom_de_fichier(date: DateHeure, id: &str, mode: Mode) -> String {
     let [an, mois, jour, heure, minute, seconde] = date;
     let suffixe = match mode {
@@ -401,17 +360,6 @@ fn enregistrer_png(chemin: &Path, largeur: u32, hauteur: u32, octets: &[u8]) -> 
 mod tests {
     use super::*;
     use eframe::egui::{Color32, pos2};
-
-    #[test]
-    fn la_date_civile_est_celle_du_calendrier_gregorien() {
-        assert_eq!(date_heure_utc(0), [1970, 1, 1, 0, 0, 0]);
-        // 29 février 2024, 23 h 59 min 59 s (année bissextile).
-        assert_eq!(date_heure_utc(1_709_251_199), [2024, 2, 29, 23, 59, 59]);
-        // 18 décembre 2026, 13 h 05 min 09 s.
-        assert_eq!(date_heure_utc(1_797_599_109), [2026, 12, 18, 13, 5, 9]);
-        // 1er mars 2100 : 2100 n'est pas bissextile.
-        assert_eq!(date_heure_utc(4_107_542_400), [2100, 3, 1, 0, 0, 0]);
-    }
 
     #[test]
     fn le_nom_de_fichier_porte_la_date_et_l_identifiant_entier() {

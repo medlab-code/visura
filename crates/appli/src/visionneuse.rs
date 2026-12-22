@@ -23,7 +23,7 @@ use crate::dessin_hauteur::{self, Cadre};
 use crate::dessin_largeur::{self, LoupeLargeur, TraceLargeur};
 use crate::lecteur::{Commande, Lecteur};
 use crate::loupe::{Loupe, LoupeHauteur, Traits, Visee};
-use crate::mesure_hauteur::SessionHauteur;
+use crate::mesure_hauteur::{SessionHauteur, hauteur_camera};
 use crate::mouvement::{Dosage, FACTEUR_ZOOM_APPUI, Mouvement};
 use crate::navigation_sol::{self, Projection};
 use crate::panneau_hauteur;
@@ -31,6 +31,7 @@ use crate::panneau_largeur;
 use crate::photo::PhotoOuverte;
 use crate::reglage_image::{self, ReglageImage};
 use crate::rendu_photo::{Cible, Parametres, RappelPhoto};
+use crate::sig::VueSig;
 use crate::telechargement::Telechargeur;
 use crate::vignettes::Vignettes;
 use crate::voisines::Sens;
@@ -111,6 +112,8 @@ struct Navigation<'a> {
     lecteur: Option<Lecteur>,
     rotation_de_la_carte: f64,
     saisie_texte: bool,
+    /// Un objet SIG est en cours de recalage : les flèches le déplacent au lieu de tourner la vue.
+    recalage_sig: bool,
 }
 
 impl<'a> Navigation<'a> {
@@ -131,6 +134,7 @@ impl<'a> Navigation<'a> {
             lecteur: interrupteurs.lecteur,
             rotation_de_la_carte: interrupteurs.rotation_de_la_carte,
             saisie_texte: interrupteurs.saisie_texte,
+            recalage_sig: false,
         }
     }
 }
@@ -207,6 +211,10 @@ pub fn afficher(
         interrupteurs,
         hauteur.mesures.outil_de_photo_actif(),
     );
+    if navigation.mesure_active || reduite {
+        outils.sig.terminer_recalage();
+    }
+    navigation.recalage_sig = outils.sig.recalage_en_cours();
     gerer_gestes(ui, photo, zone, &reponse, curseurs, &mut navigation);
     let dates = affichable(photo).then(|| dates::dates(photo)).flatten();
     let sur_carte = dates
@@ -226,6 +234,7 @@ pub fn afficher(
         .capture
         .message()
         .map(str::to_owned)
+        .or_else(|| outils.sig.consigne_recalage().map(str::to_owned))
         .or_else(|| message_du_haut(photo, hauteur));
     let sur_outils = commandes_photo::pointeur_dessus(ui, zone, depliees)
         || barre_photo::pointeur_dessus(ui, zone, message.as_deref())
@@ -274,22 +283,20 @@ pub fn afficher(
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
     }
     if let Some(cadre) = cadre.filter(|_| !image_seule) {
-        let hauteur_camera = hauteur
-            .preparations
-            .precision(&photo.fiche)
-            .and_then(|r| r.hauteur_camera)
-            .unwrap_or(2.0);
-        let interactif_sig =
-            !reduite && !hauteur.mesures.active() && !sur_commandes && masque.is_none();
-        outils.sig.dessiner_et_recaler_dans_photo(
-            ui,
-            photo,
-            &cadre,
-            &reponse,
-            hauteur.preparations.calage(),
-            hauteur_camera,
-            interactif_sig,
-        );
+        let interactif_sig = !reduite
+            && !hauteur.mesures.outil_de_photo_actif()
+            && !sur_commandes
+            && masque.is_none();
+        let vue_sig = VueSig {
+            photo: &photo.fiche,
+            cadre: &cadre,
+            calage: hauteur.preparations.calage(),
+            hauteur_camera: hauteur_camera(&hauteur.preparations, &photo.fiche),
+        };
+        let clavier_libre = !saisie_texte_active(ui, navigation.saisie_texte);
+        outils
+            .sig
+            .afficher_dans_photo(ui, &vue_sig, &reponse, interactif_sig, clavier_libre);
         dessiner_mesures(
             ui,
             photo,
@@ -766,7 +773,7 @@ fn saisie_texte_active(ui: &Ui, saisie_au_debut: bool) -> bool {
 
 /// Rotation des touches ← et → tenues dans la fenêtre de `ui`, nulle pendant une saisie de texte.
 fn rotation_demandee(ui: &Ui, navigation: &Navigation) -> f64 {
-    if saisie_texte_active(ui, navigation.saisie_texte) {
+    if navigation.recalage_sig || saisie_texte_active(ui, navigation.saisie_texte) {
         return 0.0;
     }
     let animee = navigation.mouvement.rotation_animee();
@@ -1225,6 +1232,7 @@ mod tests {
         /// Zone exacte de la photo (sous la barre de navigation), notée par la visionneuse.
         zone_photo: Rect,
         interrupteurs: Interrupteurs,
+        sig: crate::sig::SessionSig,
     }
 
     impl Banc {
@@ -1241,6 +1249,7 @@ mod tests {
                 zone: Rect::NOTHING,
                 zone_photo: Rect::NOTHING,
                 interrupteurs: interrupteurs_depliees(),
+                sig: crate::sig::SessionSig::default(),
             }
         }
 
@@ -1263,8 +1272,9 @@ mod tests {
                 screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 600.0))),
                 ..RawInput::default()
             };
-            let (photo, hauteur, mouvement, vignettes) = (
+            let (photo, sig, hauteur, mouvement, vignettes) = (
                 &mut self.photo,
+                &mut self.sig,
                 &mut self.hauteur,
                 &mut self.mouvement,
                 &mut self.vignettes,
@@ -1285,7 +1295,7 @@ mod tests {
                             lieu: None,
                             reglage: &mut ReglageImage::default(),
                             capture: &mut Capture::default(),
-                            sig: &mut crate::sig::SessionSig::default(),
+                            sig,
                             masque_fiche: false,
                             zone_photo: &mut None,
                         },
@@ -1339,6 +1349,52 @@ mod tests {
         banc.image(pointeur(centre, Some(false)));
         let courante = banc.hauteur.mesures.courante().expect("une mesure");
         assert_eq!(courante.saisie.visees.len(), 1);
+    }
+
+    /// Banc hors mesure, avec un objet SIG au nord de la photo en cours de recalage.
+    fn banc_en_recalage(sol_lu: bool) -> Banc {
+        let mut banc = Banc::nouveau();
+        banc.hauteur.mesures.definir_active(false);
+        banc.photo.fiche.suivante = photo_avec_deux_voisines().fiche.suivante;
+        let position = banc.photo.fiche.position;
+        banc.sig = crate::sig::essais::session(&[(position.lon, position.lat + 0.0001)]);
+        crate::sig::essais::recaler_le_premier(&mut banc.sig, &banc.photo.fiche, sol_lu);
+        banc
+    }
+
+    #[test]
+    fn les_fleches_recalent_l_objet_sans_changer_de_photo_ni_tourner() {
+        let mut banc = banc_en_recalage(true);
+        let id = banc.photo.fiche.id.clone();
+        banc.image(Vec::new());
+        let lacet = banc.photo.vue.lacet;
+        assert!(banc.image(touche(Key::ArrowUp).events).is_none());
+        banc.image(touche(Key::ArrowRight).events);
+        for _ in 0..5 {
+            banc.image(Vec::new());
+        }
+        assert_eq!(banc.photo.vue.lacet, lacet, "la vue ne tourne pas");
+        let [dl, dt] = crate::sig::essais::decalage(&banc.sig, &id).expect("recalé");
+        let pas = 0.1f64.to_radians();
+        assert!((dl - pas).abs() < 1e-9 && (dt - pas).abs() < 1e-9);
+        // Échap rend la position de départ ; ↑ change alors de photo comme d'habitude.
+        banc.image(touche(Key::Escape).events);
+        assert!(crate::sig::essais::decalage(&banc.sig, &id).is_none());
+        let haut = banc.image(touche(Key::ArrowUp).events);
+        assert_eq!(identifiant(haut).as_deref(), Some("apres"));
+    }
+
+    #[test]
+    fn pas_de_recalage_pendant_une_saisie_ni_avant_la_lecture_du_sol() {
+        let mut banc = banc_en_recalage(true);
+        banc.interrupteurs.saisie_texte = true;
+        let id = banc.photo.fiche.id.clone();
+        banc.image(touche(Key::ArrowUp).events);
+        assert!(crate::sig::essais::decalage(&banc.sig, &id).is_none());
+        let mut banc = banc_en_recalage(false);
+        banc.image(touche(Key::ArrowUp).events);
+        assert!(crate::sig::essais::decalage(&banc.sig, &id).is_none());
+        assert!(banc.sig.recalage_en_cours());
     }
 
     #[test]

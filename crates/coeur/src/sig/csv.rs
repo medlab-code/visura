@@ -51,6 +51,7 @@ pub fn lire_csv(octets: &[u8]) -> Result<CoucheSig, String> {
 
     let mut bruts: Vec<(GeometrieBrute, BTreeMap<String, Valeur>)> = Vec::new();
     let mut premier_sommet: Option<(f64, f64)> = None;
+    let mut nb_ignores = 0;
 
     for cellules in corps {
         let geom = if let Some(w) = idx_wkt {
@@ -66,6 +67,7 @@ pub fn lire_csv(octets: &[u8]) -> Result<CoucheSig, String> {
             None
         };
         let Some(geom) = geom else {
+            nb_ignores += 1;
             continue;
         };
         if premier_sommet.is_none() {
@@ -101,6 +103,7 @@ pub fn lire_csv(octets: &[u8]) -> Result<CoucheSig, String> {
         .enumerate()
         .map(|(id, (g, attributs))| ObjetSig {
             id,
+            id_origine: None,
             geometrie: g.convertir(crs),
             attributs,
             recalages: BTreeMap::new(),
@@ -111,6 +114,8 @@ pub fn lire_csv(octets: &[u8]) -> Result<CoucheSig, String> {
         objets,
         colonnes,
         crs_origine: crs,
+        entites_gardees: Vec::new(),
+        nb_ignores,
     })
 }
 
@@ -134,7 +139,7 @@ pub fn ecrire_csv(couche: &CoucheSig) -> String {
             .iter()
             .map(|col| {
                 let val = objet.attributs.get(col).unwrap_or(&Valeur::Nulle);
-                echapper_csv(&formater_cellule_csv(val))
+                echapper_csv(&val.texte_saisie())
             })
             .collect();
         if tous_points {
@@ -152,15 +157,6 @@ pub fn ecrire_csv(couche: &CoucheSig) -> String {
         sortie.push('\n');
     }
     sortie
-}
-
-fn formater_cellule_csv(v: &Valeur) -> String {
-    match v {
-        Valeur::Nulle => String::new(),
-        Valeur::Bool(b) => if *b { "oui" } else { "non" }.to_owned(),
-        Valeur::Nombre(x) => x.to_string().replace('.', ","),
-        Valeur::Texte(s) => s.clone(),
-    }
 }
 
 fn echapper_csv(texte: &str) -> String {
@@ -293,38 +289,32 @@ fn parser_wkt(texte: &str) -> Option<GeometrieBrute> {
         return None;
     }
 
-    let mut mots = entete.split_whitespace();
-    let mot_type = mots.next()?;
-    let a_z = mots.any(|m| m == "Z" || m == "ZM");
+    let mot_type = entete.split_whitespace().next()?;
     let interne = &corps[1..corps.len() - 1];
 
     match mot_type {
-        "POINT" => Some(GeometrieBrute::Point(parser_sommet_wkt(interne, a_z)?)),
-        "LINESTRING" => Some(GeometrieBrute::Ligne(parser_liste_sommets_wkt(
-            interne, a_z,
-        )?)),
-        "POLYGON" => Some(GeometrieBrute::Polygone(parser_anneaux_wkt(interne, a_z)?)),
+        "POINT" => Some(GeometrieBrute::Point(parser_sommet_wkt(interne)?)),
+        "LINESTRING" => Some(GeometrieBrute::Ligne(parser_liste_sommets_wkt(interne)?)),
+        "POLYGON" => Some(GeometrieBrute::Polygone(parser_anneaux_wkt(interne)?)),
         "MULTIPOINT" => {
             let morceaux = separer_groupes_parentheses(interne);
             if morceaux.is_empty() {
-                let pts = parser_liste_sommets_wkt(interne, a_z)?;
+                let pts = parser_liste_sommets_wkt(interne)?;
                 Some(GeometrieBrute::MultiPoint(pts))
             } else {
                 let pts = morceaux
                     .into_iter()
-                    .map(|m| parser_sommet_wkt(m, a_z))
+                    .map(parser_sommet_wkt)
                     .collect::<Option<Vec<_>>>()?;
                 Some(GeometrieBrute::MultiPoint(pts))
             }
         }
-        "MULTILINESTRING" => Some(GeometrieBrute::MultiLigne(parser_anneaux_wkt(
-            interne, a_z,
-        )?)),
+        "MULTILINESTRING" => Some(GeometrieBrute::MultiLigne(parser_anneaux_wkt(interne)?)),
         "MULTIPOLYGON" => {
             let groupes = separer_groupes_parentheses(interne);
             let polys = groupes
                 .into_iter()
-                .map(|g| parser_anneaux_wkt(g, a_z))
+                .map(parser_anneaux_wkt)
                 .collect::<Option<Vec<_>>>()?;
             (!polys.is_empty()).then_some(GeometrieBrute::MultiPolygone(polys))
         }
@@ -332,7 +322,7 @@ fn parser_wkt(texte: &str) -> Option<GeometrieBrute> {
     }
 }
 
-fn parser_sommet_wkt(texte: &str, _a_z: bool) -> Option<SommetBrut> {
+fn parser_sommet_wkt(texte: &str) -> Option<SommetBrut> {
     let mut vals = texte
         .split_whitespace()
         .filter_map(|v| v.parse::<f64>().ok().filter(|n| n.is_finite()));
@@ -342,19 +332,19 @@ fn parser_sommet_wkt(texte: &str, _a_z: bool) -> Option<SommetBrut> {
     Some((x, y, z))
 }
 
-fn parser_liste_sommets_wkt(texte: &str, a_z: bool) -> Option<Vec<SommetBrut>> {
+fn parser_liste_sommets_wkt(texte: &str) -> Option<Vec<SommetBrut>> {
     let pts: Vec<SommetBrut> = texte
         .split(',')
-        .map(|s| parser_sommet_wkt(s, a_z))
+        .map(parser_sommet_wkt)
         .collect::<Option<Vec<_>>>()?;
     (!pts.is_empty()).then_some(pts)
 }
 
-fn parser_anneaux_wkt(texte: &str, a_z: bool) -> Option<Vec<Vec<SommetBrut>>> {
+fn parser_anneaux_wkt(texte: &str) -> Option<Vec<Vec<SommetBrut>>> {
     let groupes = separer_groupes_parentheses(texte);
     let anneaux = groupes
         .into_iter()
-        .map(|g| parser_liste_sommets_wkt(g, a_z))
+        .map(parser_liste_sommets_wkt)
         .collect::<Option<Vec<_>>>()?;
     (!anneaux.is_empty()).then_some(anneaux)
 }
@@ -415,5 +405,12 @@ mod tests {
         assert!(matches!(couche.objets[0].geometrie, Geometrie::Polygone(_)));
         let csv_out = ecrire_csv(&couche);
         assert!(csv_out.contains("POLYGON"));
+    }
+
+    #[test]
+    fn lignes_sans_position_comptees() {
+        let couche = lire_csv(b"nom;lon;lat\na;5.0;47.0\nb;;\nc;x;47.0\n").unwrap();
+        assert_eq!(couche.objets.len(), 1);
+        assert_eq!(couche.nb_ignores, 2);
     }
 }

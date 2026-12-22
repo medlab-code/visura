@@ -11,15 +11,18 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use coeur::sig::attributs_fiche;
 use coeur::sig::projection::{
     HAUTEUR_CARTE_FICHE, HAUTEUR_PHOTO_FICHE, LARGEUR_CARTE_FICHE, LARGEUR_PHOTO_FICHE,
-    boite_recadrage, cadrer_directions, directions_objet, lacet_moyen,
+    OrigineAltitude, altitudes_lues, boite_recadrage, cadrer_directions, directions_objet,
+    lacet_moyen, origine_altitude,
 };
 use coeur::vue::normaliser_angle;
-use eframe::egui::{Align2, Area, ColorImage, Context, Frame, Id, Order, Rect, RichText, pos2};
+use eframe::egui::{
+    Align2, Area, Color32, ColorImage, Context, Id, Modal, Order, Rect, RichText, UiKind, pos2,
+};
 use geo::geodesie::LonLat;
 use interface::tache::Tache;
 use interface::theme;
@@ -32,6 +35,8 @@ use crate::capture::{decouper, rectangle_en_pixels};
 use crate::carte::{Carte, Fond};
 use crate::disposition::Disposition;
 use crate::filtres::FiltrePhotos;
+use crate::horloge;
+use crate::mesure_hauteur::{hauteur_camera, hauteur_camera_connue};
 use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
 use crate::sig::SessionSig;
@@ -111,6 +116,8 @@ struct LotExport {
     vue_carte_initiale: (LonLat, f64),
     sequence_commune: Option<String>,
     decalage_rang: Option<i32>,
+    /// Photo attendue pour l'objet courant : la capture d'une autre serait fausse.
+    id_photo: String,
     etape: EtapeObjet,
     fiches_pretes: Vec<FicheObjetPdf>,
     manques: Vec<String>,
@@ -205,7 +212,7 @@ impl SessionFichesSig {
     }
 
     pub fn ouvrir_dialogue_objet(&mut self, sig: &SessionSig, index_objet: usize) {
-        if self.est_occupee() {
+        if self.est_occupee() || sig.en_cours_fichier() {
             return;
         }
         let Some(c) = sig.couche() else { return };
@@ -217,7 +224,7 @@ impl SessionFichesSig {
     }
 
     pub fn ouvrir_dialogue_tous(&mut self, sig: &SessionSig) {
-        if self.est_occupee() {
+        if self.est_occupee() || sig.en_cours_fichier() {
             return;
         }
         let Some(c) = sig.couche() else { return };
@@ -352,10 +359,7 @@ impl SessionFichesSig {
                         &photo.fiche.id,
                         photo.fiche.position,
                         photo.fiche.cap_de_mesure().unwrap_or(0.0),
-                        app.preparations
-                            .precision(&photo.fiche)
-                            .and_then(|r| r.hauteur_camera)
-                            .unwrap_or(2.0),
+                        hauteur_camera(app.preparations, &photo.fiche),
                         app.preparations.calage(),
                         &c.altitudes_sol,
                     );
@@ -448,10 +452,7 @@ impl SessionFichesSig {
                                         &photo.fiche.id,
                                         photo.fiche.position,
                                         photo.fiche.cap_de_mesure().unwrap_or(0.0),
-                                        app.preparations
-                                            .precision(&photo.fiche)
-                                            .and_then(|r| r.hauteur_camera)
-                                            .unwrap_or(2.0),
+                                        hauteur_camera(app.preparations, &photo.fiche),
                                         app.preparations.calage(),
                                         &c.altitudes_sol,
                                     )
@@ -540,6 +541,7 @@ impl SessionFichesSig {
                             vue_carte_initiale,
                             sequence_commune: None,
                             decalage_rang: None,
+                            id_photo: String::new(),
                             etape: EtapeObjet::ResoudrePhoto(tache_res),
                             fiches_pretes: Vec::new(),
                             manques: Vec::new(),
@@ -548,7 +550,17 @@ impl SessionFichesSig {
                     } else {
                         Etat::Inactif
                     }
+                } else if !tache.en_cours() {
+                    self.message = Some("Le choix du fichier s'est interrompu.".to_owned());
+                    Etat::Inactif
                 } else {
+                    // La vue choisie ne doit plus bouger d'ici la capture.
+                    dessiner_bandeau_attente(
+                        app.ctx,
+                        app.zone_photo,
+                        "Choix du fichier PDF…",
+                        false,
+                    );
                     Etat::ChoixFichier {
                         ids,
                         champs,
@@ -786,6 +798,10 @@ impl SessionFichesSig {
                 }
                 return (true, None);
             }
+            if !tache.en_cours() {
+                self.message = Some("Fiche PDF impossible : écriture interrompue.".to_owned());
+                return (true, None);
+            }
             dessiner_bandeau_attente(app.ctx, app.zone_photo, "Écriture du PDF…", false);
             return (false, None);
         }
@@ -802,6 +818,19 @@ impl SessionFichesSig {
                     .map(|o| o.nom_affichage(id_courant))
             })
             .unwrap_or_else(|| (id_courant + 1).to_string());
+
+        let photo_remplacee = matches!(
+            lot.etape,
+            EtapeObjet::AttendreRendu { .. } | EtapeObjet::AttendreCapture { .. }
+        ) && app
+            .photo
+            .as_ref()
+            .is_none_or(|p| p.fiche.id != lot.id_photo);
+        if photo_remplacee {
+            lot.manques
+                .push(format!("{nom_objet} (photo changée pendant l'export)"));
+            return (self.passer_au_suivant_ou_ecrire(lot, &mut app), action);
+        }
 
         let mut prochaine_etape = None;
 
@@ -829,6 +858,7 @@ impl SessionFichesSig {
                                     app.client,
                                     &[photo_cible.position],
                                 );
+                                lot.id_photo = photo_cible.id.clone();
                                 prochaine_etape = Some(EtapeObjet::AttendrePhotoEtCadrer {
                                     debut: Instant::now(),
                                     photo_cible: Box::new(photo_cible),
@@ -869,18 +899,18 @@ impl SessionFichesSig {
                     .photo
                     .as_ref()
                     .is_some_and(|p| p.fiche.id == photo_cible.id);
-                let pretend = ouverte
-                    && (!app.sig.altitudes_en_cours() || debut.elapsed() >= DELAI_ALTITUDES_S);
+                let sol_lu = app.sig.couche().is_none_or(|c| {
+                    c.couche.objets.get(id_courant).is_none_or(|objet| {
+                        altitudes_lues(objet, photo_cible.position, &c.altitudes_sol)
+                    })
+                });
+                let pretend = ouverte && (sol_lu || debut.elapsed() >= DELAI_ALTITUDES_S);
                 if pretend {
                     let photo = app.photo.as_deref_mut().expect("ouverte");
                     if let Some(c) = app.sig.couche()
                         && let Some(obj) = c.couche.objets.get(id_courant)
                     {
-                        let hauteur_cam = app
-                            .preparations
-                            .precision(&photo.fiche)
-                            .and_then(|r| r.hauteur_camera)
-                            .unwrap_or(2.0);
+                        let hauteur_cam = hauteur_camera(app.preparations, &photo.fiche);
                         let dirs = directions_objet(
                             obj,
                             &photo.fiche.id,
@@ -1120,23 +1150,24 @@ fn dessiner_bandeau_attente(
         },
         |z| pos2(z.center().x, z.bottom() - 24.0),
     );
-    let mut annuler = false;
-    Area::new(Id::unique("bandeau_fiche_sig"))
+    // Modal sans voile : la photo et la carte ne bougent plus sous la souris pendant la préparation des fiches.
+    let area = Area::new(Id::unique("bandeau_fiche_sig"))
+        .kind(UiKind::Modal)
         .order(Order::Foreground)
         .pivot(Align2::CENTER_BOTTOM)
-        .fixed_pos(pos)
+        .fixed_pos(pos);
+    Modal::new(Id::unique("bandeau_fiche_sig"))
+        .area(area)
+        .backdrop_color(Color32::TRANSPARENT)
         .show(ctx, |ui| {
-            Frame::window(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new(texte).color(theme::COULEUR_ACCENT));
-                    if annulable && ui.button("Annuler").clicked() {
-                        annuler = true;
-                    }
-                });
-            });
-        });
-    annuler
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new(texte).color(theme::COULEUR_ACCENT));
+                annulable && ui.button("Annuler").clicked()
+            })
+            .inner
+        })
+        .inner
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1173,11 +1204,7 @@ fn construire_fiche_depuis_capture(
         .ok_or_else(|| "photo hors de la fenêtre".to_owned())?;
 
     let centre_crop = if matches!(mode, ModeCadrage::Automatique) {
-        let hauteur_cam = app
-            .preparations
-            .precision(&photo.fiche)
-            .and_then(|r| r.hauteur_camera)
-            .unwrap_or(2.0);
+        let hauteur_cam = hauteur_camera(app.preparations, &photo.fiche);
         let dirs = directions_objet(
             objet,
             &photo.fiche.id,
@@ -1275,25 +1302,18 @@ fn construire_fiche_depuis_capture(
     );
 
     let attributs = attributs_fiche(objet, champs, &c.style);
-    let mut methode_precision = Vec::new();
-    if let Some(prec) = app.preparations.precision(&photo.fiche)
-        && let Some(h) = prec.hauteur_camera
-    {
-        methode_precision.push(format!(
-            "Hauteur de caméra : {} m",
-            format!("{h:.2}").replace('.', ",")
-        ));
-    }
+    let mut methode_precision = vec![mention_hauteur_camera(app.preparations, &photo.fiche)];
     if objet.recalages.contains_key(&photo.fiche.id) {
         methode_precision.push("Position recalée manuellement sur cette photo".to_owned());
     }
-    let a_altitude = objet.geometrie.emprise().is_some()
-        && objet.premier_sommet().is_some_and(|p| p.z.is_some());
-    methode_precision.push(if a_altitude {
-        "Altitude des sommets : fournie par la couche SIG".to_owned()
-    } else {
-        "Altitude des sommets : sol LiDAR HD (IGN)".to_owned()
-    });
+    methode_precision.push(
+        mention_altitude(origine_altitude(
+            objet,
+            photo.fiche.position,
+            &c.altitudes_sol,
+        ))
+        .to_owned(),
+    );
 
     let legende_photo = [
         photo.fiche.producteur.as_deref(),
@@ -1324,6 +1344,27 @@ fn construire_fiche_depuis_capture(
         instance: app.api.base().to_owned(),
         lien_photo,
     })
+}
+
+/// Hauteur de caméra réellement utilisée, dite « supposée » quand rien ne la donne.
+fn mention_hauteur_camera(preparations: &Preparations, photo: &Photo) -> String {
+    let valeur = format!("{:.2}", hauteur_camera(preparations, photo)).replace('.', ",");
+    let reserve = if hauteur_camera_connue(preparations, photo).is_some() {
+        ""
+    } else {
+        " (supposée)"
+    };
+    format!("Hauteur de caméra : {valeur} m{reserve}")
+}
+
+fn mention_altitude(origine: OrigineAltitude) -> &'static str {
+    match origine {
+        OrigineAltitude::Couche => "Altitude des sommets : fournie par la couche SIG",
+        OrigineAltitude::Sol => "Altitude des sommets : sol LiDAR HD ou, à défaut, RGE ALTI (IGN)",
+        OrigineAltitude::SolPlat => {
+            "Altitude du sol non disponible : objet placé en supposant le terrain plat"
+        }
+    }
 }
 
 fn morceaux_du_lieu(lieu: Option<&Lieu>) -> Vec<MorceauLieu> {
@@ -1468,31 +1509,13 @@ fn ecrire_atomique(chemin: &PathBuf, octets: &[u8]) -> Result<(), String> {
 }
 
 fn date_fichier() -> String {
-    let (a, m, j, _, _) = date_heure_utc();
-    format!("{j:02}-{m:02}-{a:04}")
+    let [annee, mois, jour, ..] = horloge::maintenant();
+    format!("{jour:02}-{mois:02}-{annee:04}")
 }
 
 fn date_heure_edition() -> String {
-    let (a, m, j, h, min) = date_heure_utc();
-    format!("{j:02}/{m:02}/{a:04} · {h:02}:{min:02}")
-}
-
-fn date_heure_utc() -> (i64, u32, u32, u32, u32) {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let jours = secs.div_euclid(86_400) + 719_468;
-    let dans_jour = secs.rem_euclid(86_400) as u32;
-    let era = if jours >= 0 { jours } else { jours - 146_096 } / 146_097;
-    let doe = (jours - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
-    let annee = y + i64::from(m <= 2);
-    (annee, m, d, dans_jour / 3600, (dans_jour % 3600) / 60)
+    let [annee, mois, jour, heure, minute, _] = horloge::maintenant();
+    format!("{jour:02}/{mois:02}/{annee:04} · {heure:02}:{minute:02}")
 }
 
 fn nettoyer_nom_fichier(s: &str) -> String {
@@ -1515,13 +1538,54 @@ fn base_nom(nom: &str) -> &str {
         .unwrap_or("couche")
 }
 
-// Helper utilisé par fiche_sig pour savoir si les altitudes sol sont encore en vol.
-trait AltitudesEnCours {
-    fn altitudes_en_cours(&self) -> bool;
-}
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{CentralPanel, Event, Modifiers, PointerButton, Pos2, RawInput, vec2};
 
-impl AltitudesEnCours for SessionSig {
-    fn altitudes_en_cours(&self) -> bool {
-        self.tache_altitudes_en_cours()
+    use super::*;
+
+    fn clic(pos: Pos2, pressed: bool) -> Vec<Event> {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    }
+
+    #[test]
+    fn le_bandeau_d_attente_bloque_les_clics_dessous() {
+        for (avec_bandeau, attendu) in [(false, 1), (true, 0)] {
+            let contexte = Context::default();
+            let mut clics = 0;
+            let centre = pos2(400.0, 100.0);
+            for evenements in [
+                Vec::new(),
+                Vec::new(),
+                clic(centre, true),
+                clic(centre, false),
+            ] {
+                let entree = RawInput {
+                    events: evenements,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+                    ..RawInput::default()
+                };
+                let mut sortie = contexte.run_ui(entree, |ui| {
+                    CentralPanel::default().show(ui, |ui| {
+                        let zone = ui.max_rect();
+                        let reponse = ui.allocate_rect(zone, eframe::egui::Sense::click());
+                        clics += u32::from(reponse.clicked());
+                    });
+                    if avec_bandeau {
+                        dessiner_bandeau_attente(ui.ctx(), None, "Attente", true);
+                    }
+                });
+                sortie.textures_delta.clear();
+            }
+            assert_eq!(clics, attendu, "bandeau : {avec_bandeau}");
+        }
     }
 }

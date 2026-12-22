@@ -17,6 +17,7 @@ mod carte;
 mod carte_dates;
 mod chrono;
 mod commandes_photo;
+mod confirmation_sig;
 mod couches_fixes;
 mod dates;
 mod dessin_hauteur;
@@ -30,6 +31,7 @@ mod fenetre_carte;
 mod fiche_sig;
 mod filaire;
 mod filtres;
+mod horloge;
 mod lecteur;
 mod lectures;
 mod lieu_photo;
@@ -97,7 +99,7 @@ use filtres::Filtres;
 use lecteur::{Commande, Lecteur, choisir_pas};
 use lieu_photo::LieuxPhoto;
 use mesure_carte::{Clic, Issue, Outil, OutilsCarte};
-use mesure_hauteur::SessionHauteur;
+use mesure_hauteur::{SessionHauteur, hauteur_camera};
 use mouvement::{Dosage, Mouvement};
 use panneau_sig::ActionSig;
 use photo::{Alentours, CHAMP_OUVERTURE_DEG, PhotoOuverte, Regard};
@@ -109,7 +111,7 @@ use rendu_dessus::RenduDessus;
 use rendu_photo::RenduPhoto;
 use rfd::FileDialog;
 use services_reseau::VerificationServices;
-use sig::SessionSig;
+use sig::{ActionSensible, SessionSig};
 use telechargement::Telechargeur;
 use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
 use vignettes::Vignettes;
@@ -882,11 +884,7 @@ impl Visura {
                                 &fiche.id,
                                 fiche.position,
                                 fiche.cap_de_mesure().unwrap_or(0.0),
-                                self.hauteur
-                                    .preparations
-                                    .precision(&fiche)
-                                    .and_then(|r| r.hauteur_camera)
-                                    .unwrap_or(2.0),
+                                hauteur_camera(&self.hauteur.preparations, &fiche),
                                 self.hauteur.preparations.calage(),
                                 &c.altitudes_sol,
                             );
@@ -1486,6 +1484,39 @@ impl Visura {
         )
     }
 
+    /// Exécute une action qui perd du travail sur la couche SIG, ou la met en attente de confirmation.
+    fn demander_action_sensible(
+        &mut self,
+        contexte: &Context,
+        cadre: &eframe::Frame,
+        action: ActionSensible,
+    ) {
+        if self.fiches_sig.est_occupee() {
+            self.sig
+                .signaler("Couche inchangée : des fiches PDF sont en préparation.");
+            return;
+        }
+        if let Some(action) = self.sig.autoriser(action) {
+            self.executer_action_sensible(contexte, cadre, action);
+        }
+    }
+
+    fn executer_action_sensible(
+        &mut self,
+        contexte: &Context,
+        cadre: &eframe::Frame,
+        action: ActionSensible,
+    ) {
+        match action {
+            ActionSensible::Retirer => self.sig.retirer(),
+            ActionSensible::Importer => self.sig.lancer_import(contexte, cadre),
+            ActionSensible::ImporterChemins(chemins) => {
+                self.sig.importer_chemins(contexte, chemins);
+            }
+            ActionSensible::Supprimer(index) => self.sig.supprimer_objet(index),
+        }
+    }
+
     /// Reconfigure le filaire et ferme la photo ouverte si elle ne passe plus le filtre.
     fn appliquer_filtres(&mut self, instance_changee: bool) {
         self.carte
@@ -1673,6 +1704,7 @@ impl eframe::App for Visura {
             || self.accueil_ouvert
             || self.a_propos
             || self.fiches_sig.est_occupee()
+            || self.sig.a_confirmer().is_some()
             || Popup::is_any_open(&contexte);
         if !self.clavier_photo_bloque
             && self.photo.is_some()
@@ -1735,7 +1767,11 @@ impl eframe::App for Visura {
                 .collect()
         });
         if !fichiers_deposes.is_empty() {
-            self.sig.importer_chemins(&contexte, fichiers_deposes);
+            self.demander_action_sensible(
+                &contexte,
+                cadre,
+                ActionSensible::ImporterChemins(fichiers_deposes),
+            );
             self.boite.ouvrir(Onglet::Sig);
         }
         if let Some(photo) = self.photo.as_ref() {
@@ -1894,12 +1930,21 @@ impl eframe::App for Visura {
             self.lancer_l_export_du_dessus(&contexte, cadre);
         }
         if let Some(action_sig) = reponse_boite.action_sig {
+            self.sig.appliquer_saisie();
             match action_sig {
-                ActionSig::Importer => self.sig.lancer_import(&contexte, cadre),
+                ActionSig::Importer => {
+                    self.demander_action_sensible(&contexte, cadre, ActionSensible::Importer);
+                }
                 ActionSig::Enregistrer => self.sig.lancer_enregistrement(&contexte, cadre),
                 ActionSig::ExporterGeoJson => self.sig.lancer_export_geojson(&contexte, cadre),
                 ActionSig::ExporterCsv => self.sig.lancer_export_csv(&contexte, cadre),
-                ActionSig::Retirer => self.sig.retirer(),
+                ActionSig::Retirer => {
+                    self.demander_action_sensible(&contexte, cadre, ActionSensible::Retirer);
+                }
+                ActionSig::Supprimer(index) => {
+                    let action = ActionSensible::Supprimer(index);
+                    self.demander_action_sensible(&contexte, cadre, action);
+                }
                 ActionSig::AllerObjet(index) => {
                     if let Some(pos) = self
                         .sig
@@ -1920,7 +1965,11 @@ impl eframe::App for Visura {
                 }
             }
         }
+        if let Some(action) = confirmation_sig::afficher(&contexte, &mut self.sig) {
+            self.executer_action_sensible(&contexte, cadre, action);
+        }
         if let Some(idx) = self.sig.prendre_demande_fiche_objet() {
+            self.sig.appliquer_saisie();
             self.fiches_sig.ouvrir_dialogue_objet(&self.sig, idx);
         }
         match carte.as_ref().and_then(|carte| carte.action) {
@@ -1975,6 +2024,10 @@ impl eframe::App for Visura {
         }
         a_propos::fenetre(&contexte, &mut self.a_propos);
         accueil::afficher(&contexte, &mut self.accueil_ouvert);
+        if self.fiches_sig.est_occupee() {
+            // La lecture changerait la photo pendant la capture des fiches.
+            self.lecteur = None;
+        }
         let api_filtres = self.filtres.api();
         let action_fiches = self.fiches_sig.avancer(ContexteFiches {
             ctx: &contexte,
@@ -1991,6 +2044,9 @@ impl eframe::App for Visura {
             zone_photo: self.derniere_zone_photo,
         });
         if let Some(ActionFiches::OuvrirPhoto(fiche)) = action_fiches {
+            // Une ouverture demandée avant la fiche remplacerait la photo à capturer.
+            self.recherche = None;
+            self.ouverture = None;
             self.ouvrir_photo_selon(PhotoPrete { fiche, sd: None }, Orientation::FaceAuCap);
             self.mouvement.arreter();
         }
