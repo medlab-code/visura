@@ -126,9 +126,8 @@ impl Filaire {
 
     /// Demande les tuiles visibles qui manquent : à appeler à chaque image.
     pub fn demander_visibles(&self, projector: &Projector, zone: Rect, zoom: f64) {
-        if let Some(z) = zoom_des_tuiles(zoom) {
-            self.tuiles.demander_visibles(projector, zone, z);
-        }
+        self.tuiles
+            .demander_visibles(projector, zone, zoom_des_tuiles(zoom));
     }
 
     /// Formes de ce qui est visible dans `zone` au zoom `zoom` de la carte, par rectangle de découpe (`decoupe` : celui du

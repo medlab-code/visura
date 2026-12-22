@@ -99,6 +99,18 @@ impl<T> Etat<T> {
         self.version += 1;
     }
 
+    /// Abandonne les demandes en attente qui ne sont plus visibles.
+    fn oublier_l_invisible(&mut self, visibles: &[CleTuile]) {
+        let tuiles = &mut self.tuiles;
+        self.attente.retain(|cle| {
+            let visible = visibles.contains(cle);
+            if !visible {
+                tuiles.remove(cle);
+            }
+            visible
+        });
+    }
+
     /// Tuile arrivée, ou `None` en la mettant en attente de chargement.
     fn consulter(&mut self, cle: CleTuile) -> Option<Arc<T>> {
         if let Some(entree) = self.tuiles.get(&cle) {
@@ -193,8 +205,13 @@ impl<T> Partage<T> {
                 }
             };
             let resultat = charger(cle);
+            let echec = resultat.is_err();
             self.verrouiller().ranger(cle, generation, resultat);
             self.contexte.request_repaint();
+            if echec {
+                // Au repos, rien d'autre ne lancerait le nouvel essai.
+                self.contexte.request_repaint_after(DELAI_NOUVEL_ESSAI);
+            }
         }
     }
 }
@@ -312,11 +329,14 @@ impl<T: Send + Sync + 'static> ReserveTuiles<T> {
     }
 
     /// Demande les tuiles de zoom `z` visibles qui manquent (ou dont le dernier échec est assez ancien pour un nouvel
-    /// essai). À appeler à chaque image : le dessin, lui, peut venir du cache des couches fixes et ne rien demander.
-    pub fn demander_visibles(&self, projector: &Projector, zone: Rect, z: u8) {
-        self.consulter_toutes(self.cles_visibles(projector, zone, z), |etat, cle| {
-            etat.consulter(cle).map(|_| ())
-        });
+    /// essai), et abandonne les autres ; `z` absent : rien n'est visible à ce zoom. À appeler à chaque image : le dessin,
+    /// lui, peut venir du cache des couches fixes et ne rien demander.
+    pub fn demander_visibles(&self, projector: &Projector, zone: Rect, z: Option<u8>) {
+        let cles = z
+            .map(|z| self.cles_visibles(projector, zone, z))
+            .unwrap_or_default();
+        self.partage.verrouiller().oublier_l_invisible(&cles);
+        self.consulter_toutes(cles, |etat, cle| etat.consulter(cle).map(|_| ()));
     }
 
     /// Tuiles de zoom `z` visibles ; une tuile qui manque est remplacée par une tuile moins détaillée déjà chargée.
@@ -640,6 +660,21 @@ mod tests {
         assert_eq!(etat.attente.len(), FILE_MAX);
         assert_eq!(etat.attente.last(), Some(&cle((FILE_MAX + 4) as u32)));
         assert!(!etat.tuiles.contains_key(&cle(0)));
+    }
+
+    #[test]
+    fn les_tuiles_sorties_de_la_vue_ne_sont_plus_attendues() {
+        let mut etat = etat_vide();
+        for x in 0..4 {
+            etat.consulter(cle(x));
+        }
+        // La tuile 3 est en cours de chargement : elle n'est plus en attente, et son arrivée reste attendue.
+        assert_eq!(etat.attente.pop(), Some(cle(3)));
+        etat.oublier_l_invisible(&[cle(1)]);
+        assert_eq!(etat.attente, [cle(1)]);
+        assert!(!etat.tuiles.contains_key(&cle(0)) && etat.tuiles.contains_key(&cle(3)));
+        etat.consulter(cle(0));
+        assert_eq!(etat.attente, [cle(1), cle(0)], "de nouveau visible");
     }
 
     #[test]

@@ -26,7 +26,7 @@ const MAX_FILE_RESEAU: usize = 256;
 const COTE_TUILE: u32 = 256;
 /// Agrandissement d'une tuile à l'écran au-delà duquel le niveau plus fin est demandé : plus grande, elle paraît floue.
 const AGRANDISSEMENT_MAX: f64 = 1.2;
-/// Tuiles visibles au plus avec un niveau plus fin : `walkers` n'en garde que 256 prêtes à dessiner.
+/// Tuiles visibles au plus ; `walkers` n'en garde que 256 prêtes à dessiner, et les referait sans fin au-delà.
 const TUILES_VISIBLES_MAX: f64 = 220.0;
 /// Tuiles gardées en mémoire au plus.
 const TUILES_EN_MEMOIRE: usize = 2000;
@@ -85,15 +85,21 @@ impl CoteTuiles {
         let cote = cote_des_tuiles(zoom, f64::from(pixels_par_point), taille);
         self.0.store(cote, Ordering::Relaxed);
     }
+
+    /// Côté réglé en dernier.
+    pub fn cote(&self) -> u32 {
+        self.0.load(Ordering::Relaxed)
+    }
 }
 
 /// `walkers` prend les tuiles du zoom arrondi, sans tenir compte de l'échelle de l'écran ; des tuiles dites deux ou
-/// quatre fois plus petites lui font prendre un ou deux niveaux plus fins.
+/// quatre fois plus petites lui font prendre un ou deux niveaux plus fins. Sur un très grand écran, un niveau plus
+/// grossier évite de dépasser [`TUILES_VISIBLES_MAX`].
 fn cote_des_tuiles(zoom: f64, pixels_par_point: f64, taille: Vec2) -> u32 {
     let niveau_net = (zoom + (pixels_par_point / AGRANDISSEMENT_MAX).log2()).ceil();
     let niveaux_en_plus = (niveau_net - zoom.round()).clamp(0.0, 2.0);
     let mut cote = COTE_TUILE >> niveaux_en_plus as u32;
-    while cote < COTE_TUILE && tuiles_visibles(zoom, cote, taille) > TUILES_VISIBLES_MAX {
+    while cote < 2 * COTE_TUILE && tuiles_visibles(zoom, cote, taille) > TUILES_VISIBLES_MAX {
         cote *= 2;
     }
     cote
@@ -587,7 +593,7 @@ impl TiledSource for SourceIgn {
     }
 
     fn tile_size(&self) -> u32 {
-        self.cote.0.load(Ordering::Relaxed)
+        self.cote.cote()
     }
 
     fn max_zoom(&self) -> u8 {
@@ -732,11 +738,16 @@ mod tests {
 
     #[test]
     fn un_tres_grand_ecran_ne_demande_pas_plus_de_tuiles_que_walkers_n_en_garde() {
-        let taille = Vec2::new(2560.0, 1440.0);
-        for centieme in 1000..1200 {
-            let zoom = f64::from(centieme) / 100.0;
-            let cote = cote_des_tuiles(zoom, 1.5, taille);
-            assert!(tuiles_visibles(zoom, cote, taille) <= TUILES_VISIBLES_MAX);
+        // Écran 4K, à 150 puis à 100 %
+        for (pixels_par_point, taille) in [
+            (1.5, Vec2::new(2560.0, 1440.0)),
+            (1.0, Vec2::new(3840.0, 2160.0)),
+        ] {
+            for centieme in 1000..1200 {
+                let zoom = f64::from(centieme) / 100.0;
+                let cote = cote_des_tuiles(zoom, pixels_par_point, taille);
+                assert!(tuiles_visibles(zoom, cote, taille) <= TUILES_VISIBLES_MAX);
+            }
         }
     }
 

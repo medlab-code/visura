@@ -534,6 +534,9 @@ impl SessionSig {
                         self.cles_altitudes_en_vol.clear();
                         self.prochain_essai_altitudes = None;
                         self.recalage_photo = None;
+                        // Ils désignaient un objet de l'ancienne couche.
+                        self.a_confirmer = None;
+                        self.demande_fiche_objet = None;
                         self.emprise_a_cadrer = emprise;
                         let ignores = match nb_ignores {
                             0 => String::new(),
@@ -1146,9 +1149,14 @@ impl SessionSig {
     fn annuler_recalage(&mut self, rec: RecalageEnCours) {
         self.recalage_photo = None;
         let Some(c) = &mut self.couche else { return };
-        // Le geste n'a plus rien à annuler, sauf si l'objet a été modifié entre-temps.
-        if rec.geste.is_some() && rec.geste == c.historique.dernier_fait() {
-            c.historique.abandonner();
+        if rec.geste.is_some() {
+            if rec.geste == c.historique.dernier_fait() {
+                // Le geste n'a plus rien à annuler.
+                c.historique.abandonner();
+            } else {
+                // L'objet a été modifié entre-temps : l'annulation du recalage est un geste de plus.
+                c.retenir_objet(rec.index_objet);
+            }
         }
         if let Some(objet) = c.couche.objets.get_mut(rec.index_objet) {
             match rec.decalage_initial {
@@ -2375,6 +2383,65 @@ mod tests {
             attribut(&session, 0, "nom"),
             Valeur::Texte("objet 1".to_owned())
         );
+    }
+
+    #[test]
+    fn annuler_un_recalage_apres_une_autre_modification_est_un_geste_de_plus() {
+        let recale = |session: &SessionSig| {
+            let objets = &session.couche.as_ref().expect("couche").couche.objets;
+            objets[0].recalages.contains_key("photo")
+        };
+        let mut session = essais::session(&[(4.8, 47.0)]);
+        let c = session.couche_mut().unwrap();
+        let geste = c.retenir_objet(0);
+        let decale = Recalage {
+            decalage: [0.1, 0.0],
+            position: None,
+            sequence: None,
+        };
+        c.couche.objets[0]
+            .recalages
+            .insert("photo".to_owned(), decale);
+        c.poser_attribut(0, "nom", Valeur::Texte("renommé".to_owned()));
+        session.annuler_recalage(RecalageEnCours {
+            index_objet: 0,
+            id_photo: "photo".to_owned(),
+            decalage_initial: None,
+            geste,
+            sol_lu: true,
+        });
+        assert!(!recale(&session));
+        session.annuler();
+        assert_eq!(
+            attribut(&session, 0, "nom"),
+            Valeur::Texte("renommé".to_owned()),
+            "seule l'annulation du recalage est défaite"
+        );
+        assert!(recale(&session));
+        session.annuler();
+        session.annuler();
+        assert!(!recale(&session));
+    }
+
+    #[test]
+    fn une_nouvelle_couche_abandonne_les_demandes_sur_l_ancienne() {
+        let mut session = essais::session(&[(4.8, 47.0)]);
+        session.a_confirmer = Some(ActionSensible::Supprimer(0));
+        session.demande_fiche_objet = Some(0);
+        let couche = essais::session(&[(4.9, 47.0)]).couche.unwrap().couche;
+        session.tache_fichier = Some(Tache::lancer(&Context::default(), move || {
+            Ok(Some(ResultatFichier::Import {
+                couche,
+                nom: "nouvelle".to_owned(),
+                chemin_geojson: None,
+            }))
+        }));
+        while session.tache_fichier.is_some() {
+            session.relever();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(session.a_confirmer(), None);
+        assert_eq!(session.prendre_demande_fiche_objet(), None);
     }
 
     #[test]

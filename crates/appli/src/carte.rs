@@ -22,7 +22,8 @@ use services::ClientWeb;
 use services::cache::dossier_cache;
 use services::panoramax::ApiPanoramax;
 use walkers::{
-    Map, MapMemory, MercatorProjection, Position, Projector, Style, StyledSources, lon_lat,
+    Canvas, Layer, Map, MapMemory, MercatorProjection, Position, Projector, Style, StyledSources,
+    lon_lat,
 };
 
 use crate::APPLICATION;
@@ -255,6 +256,23 @@ fn tuiles(
         "",
         SourceIgn::new(couche, cache, APPLICATION.agent, contexte.clone()).avec_cote(cote.clone()),
     )
+}
+
+/// Fond de carte dont le côté des tuiles est réglé au moment du dessin : la molette a pu changer le zoom depuis le début
+/// de l'image.
+struct FondNet<'a> {
+    sources: &'a mut StyledSources,
+    cote: &'a CoteTuiles,
+    pixels_par_point: f32,
+}
+
+impl Layer for FondNet<'_> {
+    fn draw(&mut self, toile: &mut Canvas, projector: &Projector) {
+        let taille = projector.map_rect().size();
+        self.cote
+            .regler(projector.zoom(), self.pixels_par_point, taille);
+        self.sources.draw(toile, projector);
+    }
 }
 
 fn sources_plan_ign(
@@ -910,8 +928,6 @@ impl Carte {
         }
         let ortho_plus = self.ortho_plus.as_ref().filter(|_| besoin_ortho_plus);
         let zoom = self.memoire.zoom();
-        self.cote_tuiles
-            .regler(zoom, ui.pixels_per_point(), ui.available_size());
         let sources = match fond {
             Fond::PlanIgn => &mut self.plan_ign,
             Fond::Orthophotos | Fond::OrthophotoPlus => &mut self.orthophotos,
@@ -922,7 +938,12 @@ impl Carte {
             .map_or("", |a| a.text)
             .to_owned();
         let carte = Map::new(None, &mut self.memoire, depart);
-        let carte = avec_gestes(carte, curseur_actif.is_none()).with_layer(sources, 1.0);
+        let fond_net = FondNet {
+            sources,
+            cote: &self.cote_tuiles,
+            pixels_par_point: ui.pixels_per_point(),
+        };
+        let carte = avec_gestes(carte, curseur_actif.is_none()).with_layer(fond_net, 1.0);
         let cadastre = self.afficher_cadastre.then_some(&self.cadastre);
         let (filaire, afficher_filaire, repere, contour_recherche, couches_fixes, version_contour) = (
             &self.filaire,
@@ -1212,6 +1233,54 @@ mod tests {
         assert!(proches(centre.x(), 4.8, 1e-9) && proches(centre.y(), 47.0, 1e-9));
         let (_, zoom) = apres_un_cran_de_molette(true);
         assert!(zoom > 18.0, "loin des curseurs, la molette zoome");
+    }
+
+    #[test]
+    fn les_tuiles_sont_reglees_au_zoom_dessine_pas_a_celui_d_avant_la_molette() {
+        let contexte = Context::default();
+        let mut memoire = MapMemory::default();
+        memoire.set_zoom(15.4).expect("zoom");
+        let mut sources = StyledSources::new(Style, contexte.clone());
+        let cote = CoteTuiles::default();
+        let taille = Vec2::new(800.0, 600.0);
+        let mut cotes_vus = Vec::new();
+        for image in 0..40 {
+            let events = match image {
+                0 => vec![Event::PointerMoved(Pos2::new(200.0, 150.0))],
+                2 => vec![Event::MouseWheel {
+                    unit: MouseWheelUnit::Line,
+                    delta: Vec2::new(0.0, 1.0),
+                    phase: TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: MouseWheelSource::Wheel,
+                }],
+                _ => Vec::new(),
+            };
+            let entree = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, taille)),
+                time: Some(f64::from(image) / 60.0),
+                events,
+                ..Default::default()
+            };
+            let mut dessine = taille;
+            let mut sortie = contexte.run_ui(entree, |ui| {
+                let fond = FondNet {
+                    sources: &mut sources,
+                    cote: &cote,
+                    pixels_par_point: 1.0,
+                };
+                let carte = Map::new(None, &mut memoire, lon_lat(4.8, 47.0));
+                let carte = avec_gestes(carte, true).with_layer(fond, 1.0);
+                dessine = ui.add(carte).rect.size();
+            });
+            sortie.textures_delta.clear();
+            let attendu = CoteTuiles::default();
+            attendu.regler(memoire.zoom(), 1.0, dessine);
+            assert_eq!(cote.cote(), attendu.cote(), "zoom {}", memoire.zoom());
+            cotes_vus.push(cote.cote());
+        }
+        cotes_vus.dedup();
+        assert!(cotes_vus.len() > 1, "la molette a changé de niveau");
     }
 
     #[test]

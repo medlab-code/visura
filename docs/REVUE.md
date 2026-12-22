@@ -25,22 +25,18 @@ reproduits à l'écran. Ni panique, ni perte de données définitive, ni erreur 
 - [x] **Lecture et échange** (`espace_carte.rs`) : échanger la carte et la photo met la lecture en pause ; la petite photo
   n'a pas de barre de lecture.
 
-### Lot 2 — Carte, réseau et SIG
+### Lot 2 — Carte, réseau et SIG (corrigé le 22/12/2026, reste à valider à l'écran)
 
-- [ ] **Côté des tuiles** (`carte.rs`, `CoteTuiles::regler`) : réglé avec le zoom d'avant la molette ; à chaque niveau
-  franchi, une image demande des tuiles d'un niveau de trop (264 au lieu de 84 en 1920 × 1000) ou trop grossières.
-- [ ] **Très grand écran** (`interface/tuiles.rs`, `cote_des_tuiles`) : en 4K à 100 %, jusqu'à 299 tuiles visibles pour
-  un cache de 256, donc un redessin sans fin (antérieur, non couvert par la limite ajoutée).
-- [ ] **File du filaire et du cadastre** (`tuiles_vectorielles.rs`) : les tuiles sorties de la vue restent demandées, et la
-  file est passée de 64 à 200 ; après des zooms rapides, l'ouverture d'une photo attend.
-- [ ] **Nouvel essai des tuiles** (`tuiles_vectorielles.rs`, `boucle`) : annoncé « toutes les dix secondes », il n'a pas
-  lieu tant que rien ne bouge.
-- [ ] **Viaduc vu en deux moitiés** (`ponts/mod.rs`, `retenir`) : une seconde vue de même nombre de tronçons est ignorée ;
-  la culée peut être lue au milieu du pont (rare).
-- [ ] **Recalage SIG annulé** (`sig.rs`, `annuler_recalage`) : si l'objet a été modifié entre-temps, Ctrl+Z fait revenir
-  le décalage annulé.
-- [ ] **Import SIG** (`sig.rs`, `relever`) : une confirmation de suppression ouverte vise ensuite l'objet de même rang dans
-  la nouvelle couche (rare, annulable).
+- [x] **Côté des tuiles** (`carte.rs`, `FondNet`) : réglé au moment du dessin, au zoom d'après la molette ; plus d'image
+  dessinée avec les tuiles du mauvais niveau.
+- [x] **Très grand écran** (`interface/tuiles.rs`, `cote_des_tuiles`) : un niveau plus grossier est pris quand la carte
+  montrerait plus de 220 tuiles, au lieu d'un redessin sans fin en 4K à 100 %.
+- [x] **File du filaire et du cadastre** (`tuiles_vectorielles.rs`) : les tuiles sorties de la vue ne sont plus demandées.
+- [x] **Nouvel essai des tuiles** (`tuiles_vectorielles.rs`) : programmé dix secondes après l'échec, même au repos.
+- [x] **Viaduc vu en deux moitiés** (`ponts/mod.rs`, `retenir`) : les tronçons des deux vues sont réunis.
+- [x] **Recalage SIG annulé** (`sig.rs`, `annuler_recalage`) : si l'objet a été modifié entre-temps, l'annulation est un
+  geste de plus ; Ctrl+Z ne défait qu'elle.
+- [x] **Import SIG** (`sig.rs`, `relever`) : une confirmation ou une demande de fiche sur l'ancienne couche est abandonnée.
 
 ### Lot 3 — Mineurs
 

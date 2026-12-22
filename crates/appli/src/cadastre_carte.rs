@@ -435,12 +435,10 @@ impl CadastreCarte {
 
     /// Demande les tuiles visibles qui manquent : à appeler à chaque image.
     pub fn demander_visibles(&self, projector: &Projector, zone: Rect, zoom: f64) {
-        if let Some(z) = zoom_des_tuiles(zoom) {
-            self.tuiles.demander_visibles(projector, zone, z);
-        }
-        if let Some(z) = zoom_des_sections(zoom) {
-            self.sections.demander_visibles(projector, zone, z);
-        }
+        self.tuiles
+            .demander_visibles(projector, zone, zoom_des_tuiles(zoom));
+        self.sections
+            .demander_visibles(projector, zone, zoom_des_sections(zoom));
     }
 
     fn visibles(

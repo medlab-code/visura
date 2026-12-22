@@ -339,15 +339,21 @@ impl Ponts {
         self.photo = Some((photo.id.clone(), sens, situation));
     }
 
-    /// Rang du pont parmi les ponts connus ; ajouté s'il est nouveau, complété s'il est vu plus long.
-    fn retenir(&mut self, pont: Pont) -> usize {
+    /// Rang du pont parmi les ponts connus ; ajouté s'il est nouveau, complété si cette vue en montre une autre partie : un
+    /// long viaduc ne tient pas dans une seule zone de routes.
+    fn retenir(&mut self, mut pont: Pont) -> usize {
         let connu = self
             .connus
             .iter()
             .position(|connu| connu.lignes.iter().any(|l| pont.lignes.contains(l)));
         match connu {
             Some(rang) => {
-                if pont.lignes.len() > self.connus[rang].lignes.len() {
+                let connues = &self.connus[rang].lignes;
+                if pont.lignes.iter().any(|l| !connues.contains(l)) {
+                    let deja_vues = connues.iter().filter(|l| !pont.lignes.contains(l));
+                    let deja_vues: Vec<_> = deja_vues.cloned().collect();
+                    pont.voisins.retain(|l| !deja_vues.contains(l));
+                    pont.lignes.extend(deja_vues);
                     self.connus[rang] = pont;
                     // Ce qui est en train d'être lu ne vaut que pour la partie déjà vue.
                     self.identites.oublier(rang);
@@ -735,6 +741,11 @@ pub mod essais {
         assert!(ponts.terrains.0.is_some(), "même pont : la mesure continue");
         assert_eq!(ponts.retenir(pont(vec![ligne(47.0), ligne(47.1)])), rang);
         assert!(ponts.terrains.0.is_none());
+        // Autre moitié d'un viaduc : les deux vues sont réunies, et la première n'enlève plus rien.
+        assert_eq!(ponts.retenir(pont(vec![ligne(47.2), ligne(47.1)])), rang);
+        assert_eq!(ponts.connus[rang].lignes.len(), 3);
+        assert_eq!(ponts.retenir(pont(vec![ligne(47.0), ligne(47.1)])), rang);
+        assert_eq!(ponts.connus[rang].lignes.len(), 3);
     }
 
     /// Vrai sur les tabliers, faux sur la D70.
