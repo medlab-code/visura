@@ -1,51 +1,90 @@
-# Visura
+<!-- SPDX-FileCopyrightText: 2026 Cédric COCHART -->
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 
-Visura : photos Panoramax d'un département (la Côte-d'Or par défaut) sur la carte de l'IGN, en 360° ou en vue
-classique, avec navigation dans la séquence. Les mesures (hauteurs, largeurs, longueurs, surfaces, profils) viennent
-aux étapes suivantes de `docs/FEUILLE-DE-ROUTE.md`.
+<p align="center">
+  <img src="assets/bandeau.svg" alt="Visura" width="440">
+</p>
 
-## Lancer
+<p align="center">
+  <b>Mesurer la route depuis son bureau, sur les photos Panoramax.</b><br>
+  Application de bureau pour Linux et Windows, écrite en Rust.
+</p>
+
+![Hauteur d'une façade de Semur-en-Auxois mesurée sur la photo : 6,30 m ± 0,33 m, avec la carte à droite](docs/captures/mesure-de-hauteur.jpg)
+
+Visura ouvre les photos de rue de [Panoramax](https://panoramax.fr), à 360° ou classiques, à côté de la carte de l'IGN.
+On s'y déplace comme sur le terrain, et on y mesure : la hauteur d'un panneau, la largeur d'une chaussée, le dévers d'un
+virage, la profondeur d'un fossé.
+
+> [!WARNING]
+> Démonstrateur en pré-version : ne pas l'utiliser pour des cas réels.
+
+## Ce qu'on peut faire
+
+- **Mesurer sur la photo** : hauteur d'un objet visé sur deux photos, largeur de la chaussée. Chaque résultat est donné
+  avec son incertitude.
+- **Mesurer sur la carte** : longueurs et surfaces.
+- **Couper le terrain** : profil en travers et profil en long d'après le LiDAR HD de l'IGN, avec plateforme, dévers,
+  accotements, talus et hauteur de chute ; export en PNG et en PDF.
+- **Voir du dessus** : la photo à 360° redressée et posée à plat sur la carte.
+- **Reconnaître un pont** : son nom, ce qu'il franchit et sa hauteur de chute.
+- **Se repérer** : route et PR, commune, cadastre, recherche d'un lieu, photos du même endroit à d'autres dates.
+- **Apporter ses données** : import GeoJSON, Shapefile ou CSV, objets affichés sur la carte et sur la photo, recalage,
+  fiches PDF.
+
+![Profil en travers de la D31 dans la combe Lavaux, à Gevrey-Chambertin, avec la vue du dessus sur la carte](docs/captures/profil-en-travers.jpg)
+
+Le territoire est un département de France continentale, à choisir dans les filtres : la Côte-d'Or par défaut.
+
+## Installer
+
+**Windows 10 et 11** : version portable, sans installation ni droits d'administrateur. Extraire l'archive, puis lancer
+`visura.exe`. Les archives sont produites par
+[GitHub Actions](https://github.com/medlab-code/visura/actions/workflows/windows-portable.yml) (section « Artifacts »
+d'une exécution, avec un compte GitHub) et accompagnées de leur empreinte SHA-256.
+
+**Linux** : compiler avec [Rust](https://rustup.rs) et les bibliothèques système de Wayland, X11 et xkbcommon.
 
 ```
-cargo run --release -p appli
+git clone https://github.com/medlab-code/visura.git
+cd visura
+cargo build --release -p appli
+tools/installer-bureau.sh      # facultatif : lanceur et icône dans le menu
+target/release/visura
 ```
 
-Le binaire est `visura` (`target/release/visura`). Sous Linux, les bibliothèques système de eframe (Wayland, X11,
-xkbcommon) sont nécessaires ; sous Windows, rien de plus. Cliquer sur une ligne orange de la carte (filaire Panoramax)
-ouvre la photo la plus proche ; flèches de la photo, boutons « Précédente » et « Suivante » ou touches gauche et droite
-pour parcourir la séquence (la barre d'espace avance aussi d'une photo). Glisser tourne la vue, la molette zoome. Le cache disque des tuiles de carte est dans le
-dossier de cache de l'utilisateur (`visura`) ; les images des photos ne sont jamais écrites sur disque.
+Une carte graphique et un accès à Internet sont nécessaires.
 
-Icône dans le menu et la barre des tâches (Linux, pour l'utilisateur courant) : `tools/installer-bureau.sh`, après
-`cargo build --release -p appli`.
+## Premiers pas
 
-## Crates
+1. Sur la carte, zoomer et cliquer sur une route photographiée (filaire orange) : la photo la plus proche s'ouvre.
+2. Glisser pour tourner la vue, molette pour zoomer.
+3. Choisir un outil en haut à gauche de la photo et suivre la consigne affichée.
 
-- `geo` : types et conversions géographiques (points Lambert 93, coordonnées WGS 84, emprises), départements de France continentale et leurs métropoles. Aucune dépendance.
-- `coeur` : calculs sans entrées-sorties. `vue` : vue perspective sur une photo (direction d'un point de l'écran et inverse, rotation, zoom, tuiles visibles d'une photo à 360°). Mesures, portées de `web-measures` : `repere` (repère métrique local), `sol` (lancer de rayon sur le terrain), `points` (points 3D sur le sol ou un plan), `triangulation` (intersection de visées, en plan et en 3D), `geoide` (altitude NGF-IGN69 par la grille RAF20 embarquée). Calage et précision, portés de la même façon, sans réseau (les lectures sont faites par l'appelant) : `inclinaison` (rotations et composantes d'une caméra penchée), `sol_vehicule` (pente et dévers du sol sous le véhicule, modèle de la séquence), `relief` (diagnostic du sol devant la caméra), `decodage` et `verticales` (inclinaison d'après les verticales d'une photo JPEG), `calage` (inclinaison retenue pour une photo), `precision` (vérification de la position GPS d'une photo).
-- `services` : accès aux services web libres (client HTTP, cache disque, altimétrie, limites administratives, tuiles vectorielles, recherche de lieux, photos Panoramax).
-- `interface` : briques d'interface egui (thème, source de tuiles de carte, masque du territoire, tâche de fond, recherche de lieux).
-- `appli` : l'application (binaire `visura`) : carte, filaire, visionneuse (shader `wgpu`).
+| Touche | Effet |
+|---|---|
+| <kbd>↑</kbd> ou <kbd>Espace</kbd>, <kbd>↓</kbd> | photo suivante, photo précédente |
+| <kbd>←</kbd> <kbd>→</kbd> | tourner la vue |
+| <kbd>+</kbd> <kbd>−</kbd> | zoomer |
+| <kbd>F11</kbd> | plein écran |
+| <kbd>Ctrl</kbd> + <kbd>Z</kbd>, <kbd>Ctrl</kbd> + <kbd>Y</kbd> | annuler, refaire |
 
-Trajecta (logiciel de bureau d'analyse de virages routiers) utilise `geo`, `services` et `interface`.
+## Vie privée
 
-## Contrôles
+Pas de compte ni de mesure d'audience. Visura n'interroge que les services de l'IGN et de Panoramax, en HTTPS. Les données
+importées restent sur l'ordinateur, sauf la position des objets, envoyée à l'IGN pour lire l'altitude du sol.
 
-```
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test --quiet
-cargo test -p appli -- --ignored --nocapture   # essais réseau : photos réelles rendues dans le dossier temporaire
-tools/licences.sh                               # après tout changement de Cargo.lock
-tools/cas-reference.py                          # régénère les cas de référence du cœur (Python de ../web-measures/py)
-```
+## Développement
 
-Les essais de `crates/coeur/tests/` rejouent les cas de `crates/coeur/tests/references/` (JSON produits par le code
-Python de `web-measures`, tirages à graine fixe) avec une tolérance écrite pour chaque grandeur.
+Organisation du code et contrôles : [docs/DEVELOPPEMENT.md](docs/DEVELOPPEMENT.md). Étapes et décisions :
+[docs/FEUILLE-DE-ROUTE.md](docs/FEUILLE-DE-ROUTE.md).
 
-## Licence
+## Licence et données
 
-GPL-2.0-or-later, voir `LICENSE`.
+Visura est un logiciel libre, sous licence [GPL-2.0 ou ultérieure](LICENSE). © 2026 Cédric COCHART.
 
-Grille du géoïde RAF20 (`crates/coeur/donnees/fr_ign_RAF20.tif`, copie du fichier de PROJ-data) : IGN, Licence Ouverte
-Etalab 2.0, « Dérivé d'un travail de l'IGN France ».
+- Cartes, orthophotos, LiDAR HD, BD TOPO et cadastre : © IGN, par la Géoplateforme.
+- Photos : Panoramax, selon la licence de chaque photo. Celles des captures ci-dessus sont du conseil départemental de la
+  Côte-d'Or, sous Licence Ouverte Etalab 2.0.
+- Grille du géoïde RAF20 (`crates/coeur/donnees/fr_ign_RAF20.tif`, copie du fichier de PROJ-data) : IGN, Licence Ouverte
+  Etalab 2.0, « Dérivé d'un travail de l'IGN France ».
