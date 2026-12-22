@@ -301,7 +301,7 @@ fn lecture_avec_long(sujet: &Sujet, canopee: bool, avec_long: bool) -> Vec<Strin
         && let Some(nuage) = sujet.nuage
         && !nuage.vegetation.is_empty()
     {
-        let mut texte = "Ligne verte : hauteur maximale de la végétation (herbe haute, arbustes, arbres, classés par \
+        let mut texte = "Ligne vert forêt : hauteur maximale de la végétation (herbe haute, arbustes, arbres, classés par \
              l'IGN) sur ±1 m le long de la route, coupée en haut du graphique"
             .to_owned();
         if let Some(photo) = sujet.photo() {

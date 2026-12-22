@@ -46,7 +46,7 @@ pub enum Encre {
     FondPontEau,
     /// Herbe au sol lue dans le nuage LiDAR HD (`--herbe` du site).
     Herbe,
-    /// Hauteur maximale de la végétation lue dans le nuage LiDAR HD (`--vegetation` du site).
+    /// Hauteur maximale de la végétation lue dans le nuage LiDAR HD.
     Vegetation,
     /// Peinture au sol (lignes blanches) lue dans le nuage LiDAR HD (`--ligne-blanche` du site).
     Peinture,
@@ -944,7 +944,7 @@ impl Atelier<'_> {
         }
     }
 
-    /// Trait vert à la largeur de chaque accotement, et sa flèche depuis le bord : un repère, il n'entre dans aucun calcul.
+    /// Trait jaune or à la largeur de chaque accotement, et sa flèche depuis le bord : un repère, il n'entre dans aucun calcul.
     fn accotements(&mut self) {
         if !self.montre(Element::Accotements) {
             return;

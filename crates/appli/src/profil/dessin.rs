@@ -80,7 +80,8 @@ impl Palette {
                 Color32::from_rgb(0x8b, 0x91, 0x96),
                 Color32::from_rgb(0x5f, 0x63, 0x68),
             ),
-            Encre::Accotement => selon(Color32::from_rgb(0x5b, 0xb9, 0x74), ACCOTEMENT),
+            // Or assombri sur fond clair : le nom et la largeur s'y lisent
+            Encre::Accotement => selon(ACCOTEMENT, Color32::from_rgb(0xb8, 0x8a, 0x00)),
             Encre::Chute => selon(CHUTE, Color32::from_rgb(0xb3, 0x54, 0x00)),
             Encre::Talus => selon(Color32::from_rgb(0xf0, 0x67, 0x5d), TALUS),
             Encre::Camera => CAMERA,
@@ -104,15 +105,12 @@ impl Palette {
                 Color32::from_rgba_unmultiplied(0xa1, 0x88, 0x7f, 64),
             ),
             Encre::FondPontEau => Color32::from_rgba_unmultiplied(0x4a, 0x90, 0xd9, 71),
-            // Nuage LiDAR HD, analyse fine (`--herbe` et `--vegetation` du site)
+            // Nuage LiDAR HD, analyse fine : herbe (`--herbe` du site), et canopée en vert forêt
             Encre::Herbe => selon(
                 Color32::from_rgb(0xae, 0xd5, 0x81),
                 Color32::from_rgb(0x68, 0x9f, 0x38),
             ),
-            Encre::Vegetation => selon(
-                Color32::from_rgb(0x81, 0xc9, 0x95),
-                Color32::from_rgb(0x1e, 0x7e, 0x34),
-            ),
+            Encre::Vegetation => Color32::from_rgb(0x22, 0x8b, 0x22),
             // Peinture au sol : blanc, liseré gris (`--ligne-blanche` du site)
             Encre::Peinture => Color32::WHITE,
         }
