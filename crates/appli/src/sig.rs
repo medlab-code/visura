@@ -353,6 +353,7 @@ pub struct SessionSig {
     a_confirmer: Option<ActionSensible>,
     /// Réglages d'une couche de la séance précédente restée illisible : gardés avec son fichier.
     reglages_non_restaures: Option<String>,
+    gestes_bloques: bool,
 }
 
 impl SessionSig {
@@ -455,6 +456,15 @@ impl SessionSig {
     /// Numéro du geste que `refaire` rendrait.
     pub fn geste_a_refaire(&self) -> Option<u64> {
         self.couche.as_ref()?.historique.prochain_a_refaire()
+    }
+
+    /// Annuler et refaire sont refusés tant que des fiches PDF, qui désignent les objets par leur rang, sont en préparation.
+    pub fn bloquer_les_gestes(&mut self, bloques: bool) {
+        self.gestes_bloques = bloques;
+    }
+
+    pub fn gestes_bloques(&self) -> bool {
+        self.gestes_bloques
     }
 
     /// Annule le dernier geste sur les objets ; une frappe en cours est d'abord écrite, et c'est elle qui est annulée.
@@ -1757,6 +1767,8 @@ impl SessionSig {
             }
             return String::new();
         };
+        // Le fichier de la séance est désormais celui de cette couche.
+        self.reglages_non_restaures = None;
         if c.donnees_a_sauver || !chemin_couche.exists() {
             c.donnees_a_sauver = false;
             let (couche, chemin) = (c.couche.clone(), chemin_couche.to_owned());
@@ -2064,6 +2076,20 @@ mod tests {
         assert_eq!(session.sauvegarder_session(&chemin), "{}");
         assert_eq!(fs::read_to_string(&chemin).unwrap(), "{tronqué");
         fs::remove_file(&chemin).unwrap();
+    }
+
+    #[test]
+    fn les_reglages_d_une_couche_illisible_ne_passent_pas_a_la_suivante() {
+        let chemin = chemin_test("illisible_puis_autre");
+        fs::write(&chemin, "{tronqué").unwrap();
+        let mut session = SessionSig::default();
+        session.restaurer_depuis_session("{}", &chemin);
+        // Une autre couche est importée, gardée avec la séance, puis retirée.
+        session.couche = essais::session(&[(4.8, 47.0)]).couche;
+        session.sauvegarder_session(&chemin);
+        session.couche = None;
+        assert_eq!(session.sauvegarder_session(&chemin), "");
+        assert!(!chemin.exists());
     }
 
     #[test]

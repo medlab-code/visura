@@ -2137,6 +2137,7 @@ impl eframe::App for Visura {
     fn ui(&mut self, ui: &mut Ui, cadre: &mut eframe::Frame) {
         let contexte = ui.ctx().clone();
         let saisie_texte = contexte.text_edit_focused();
+        self.sig.bloquer_les_gestes(self.fiches_sig.est_occupee());
         self.clavier_photo_bloque = saisie_texte
             || self.accueil_ouvert
             || self.a_propos

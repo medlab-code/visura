@@ -83,7 +83,7 @@ enum Domaine {
     Sig,
 }
 
-/// Domaine du dernier geste fait.
+/// Domaine du dernier geste fait ; aucun s'il est sur la couche SIG et qu'elle est bloquée.
 fn a_annuler(mesures: &Mesures, sig: &SessionSig) -> Option<Domaine> {
     let (m, s) = (mesures.dernier_geste(), sig.dernier_geste());
     if m.is_none() && s.is_none() {
@@ -91,7 +91,7 @@ fn a_annuler(mesures: &Mesures, sig: &SessionSig) -> Option<Domaine> {
     } else if m > s {
         Some(Domaine::Mesures)
     } else {
-        Some(Domaine::Sig)
+        (!sig.gestes_bloques()).then_some(Domaine::Sig)
     }
 }
 
@@ -107,6 +107,7 @@ fn a_refaire(mesures: &Mesures, sig: &SessionSig) -> Option<Domaine> {
     .min_by_key(|&(numero, _)| numero)
     .filter(|&(numero, _)| Some(numero) > dernier)
     .map(|(_, domaine)| domaine)
+    .filter(|domaine| *domaine != Domaine::Sig || !sig.gestes_bloques())
 }
 
 pub fn peut_annuler(mesures: &Mesures, sig: &SessionSig) -> bool {
@@ -199,6 +200,28 @@ mod tests {
             assert_eq!(etat(&mesures, &sig), attendu);
         }
         assert!(!peut_refaire(&mesures, &sig));
+    }
+
+    /// Les fiches PDF désignent les objets par leur rang : il ne doit pas changer pendant leur préparation.
+    #[test]
+    fn la_couche_bloquee_ne_change_ni_en_annulant_ni_en_refaisant() {
+        let mut mesures = Mesures::default();
+        let mut sig = essais::session(&[(4.8, 47.0), (4.9, 47.0)]);
+        sig.supprimer_objet(0);
+        sig.bloquer_les_gestes(true);
+        assert!(!peut_annuler(&mesures, &sig));
+        annuler(&mut mesures, &mut sig);
+        assert_eq!(nombre_objets(&sig), 1);
+        sig.bloquer_les_gestes(false);
+        annuler(&mut mesures, &mut sig);
+        assert_eq!(nombre_objets(&sig), 2);
+        sig.bloquer_les_gestes(true);
+        assert!(!peut_refaire(&mesures, &sig));
+        refaire(&mut mesures, &mut sig);
+        assert_eq!(nombre_objets(&sig), 2);
+        // Une mesure faite entre-temps s'annule toujours.
+        mesurer(&mut mesures);
+        assert!(peut_annuler(&mesures, &sig));
     }
 
     #[test]
