@@ -5,7 +5,7 @@
 
 use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, Ui, vec2};
 
-use super::curseurs::{ACCOTEMENT, BORD};
+use super::curseurs::BORD;
 use super::dessin::{CHUTE, TALUS};
 use super::etiquettes::Boite;
 use super::recalage::{Curseur, Poignee};
@@ -123,9 +123,11 @@ impl Poignees<'_> {
     }
 
     /// Bouts des talus, seulement si le pointeur est sur le graphique, et poignée active avec sa place.
+    /// `accotement` : couleur des accotements sur le graphique.
     pub fn dessiner(
         &self,
         peintre: &Painter,
+        accotement: Color32,
         sur_le_graphique: bool,
         active: Option<Poignee>,
     ) -> Option<(Pos2, &str)> {
@@ -137,7 +139,7 @@ impl Poignees<'_> {
             let pied = self.origine + vec2(pied_local.0, pied_local.1);
             let centre = self.origine + vec2(centre_local.0, centre_local.1);
             let en_evidence = active == Some(curseur.poignee);
-            let couleur = couleur(curseur.poignee);
+            let couleur = couleur(curseur.poignee, accotement);
             if curseur.poignee.est_un_point() {
                 if sur_le_graphique || en_evidence {
                     if centre != pied {
@@ -173,10 +175,10 @@ impl Poignees<'_> {
     }
 }
 
-fn couleur(poignee: Poignee) -> Color32 {
+fn couleur(poignee: Poignee, accotement: Color32) -> Color32 {
     match poignee {
         Poignee::Bord(_) => BORD,
-        Poignee::Accotement(_) => ACCOTEMENT,
+        Poignee::Accotement(_) => accotement,
         Poignee::DepartDeChute(_) | Poignee::ArriveeDeChute(_) => CHUTE,
         Poignee::HautDuTalus(_) | Poignee::PiedDuTalus(_) => TALUS,
     }

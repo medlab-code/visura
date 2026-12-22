@@ -12,7 +12,6 @@ use eframe::egui::{
 use interface::theme::{self, nombre};
 
 use super::coupe::Coupe;
-use super::curseurs::ACCOTEMENT;
 use super::etat::Survol;
 use super::etiquettes::Boite;
 use super::poignees::Poignees;
@@ -80,8 +79,11 @@ impl Palette {
                 Color32::from_rgb(0x8b, 0x91, 0x96),
                 Color32::from_rgb(0x5f, 0x63, 0x68),
             ),
-            // Or assombri sur fond clair : le nom et la largeur s'y lisent
-            Encre::Accotement => selon(ACCOTEMENT, Color32::from_rgb(0xb8, 0x8a, 0x00)),
+            // Plus pâle que les curseurs de la carte ; plus soutenu sur fond clair, où le nom et la largeur se lisent
+            Encre::Accotement => selon(
+                Color32::from_rgb(0xff, 0xeb, 0x8a),
+                Color32::from_rgb(0xd1, 0xa9, 0x3a),
+            ),
             Encre::Chute => selon(CHUTE, Color32::from_rgb(0xb3, 0x54, 0x00)),
             Encre::Talus => selon(Color32::from_rgb(0xf0, 0x67, 0x5d), TALUS),
             Encre::Camera => CAMERA,
@@ -234,7 +236,9 @@ pub fn afficher(
     {
         toile.reticule(scene, sujet, photo, abscisse);
     }
-    if let Some((point, texte)) = poignees.dessiner(&peintre, pointeur.is_some(), saisie.active()) {
+    let jaune = palette.couleur(Encre::Accotement);
+    let active = saisie.active();
+    if let Some((point, texte)) = poignees.dessiner(&peintre, jaune, pointeur.is_some(), active) {
         toile.bulle(scene, point, texte.to_owned());
     }
     Interaction {

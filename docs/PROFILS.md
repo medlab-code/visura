@@ -43,7 +43,7 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | Séparateur | petite barre verticale et son nom | P2 |
 | Source | « Mesure LiDAR HD », « altitudes à ±… m » | P2 |
 | Avertissements | carrefour à 12 m au plus ; pont ou abords ; sur le tablier | P2, ponts en P5 |
-| Accotements | trait jaune or, nom, flèche double et largeur, 3 m par défaut | P3 |
+| Accotements | trait jaune pâle, nom, flèche double et largeur, 3 m par défaut | P3 |
 | Poignées du talus | haut et pied, glissés sur le graphique, pente provisoire | P3 |
 | Survol | trait vertical, point sur le terrain, distance, position par rapport au bord, hauteur ; chute ou talus mis en évidence | P2 |
 | Clé de lecture | un échantillon et un mot par élément dessiné | P2 |

@@ -19,7 +19,7 @@ use crate::etiquettes::Etiquettes;
 /// Couleurs communes à la carte et au graphique. Bord : celle du site (`src/style.css`).
 pub const BORD: Color32 = Color32::from_rgb(0x00, 0xb8, 0xd4);
 /// Jaune or, pour ne pas confondre les accotements avec la végétation.
-pub const ACCOTEMENT: Color32 = Color32::from_rgb(0xff, 0xd7, 0x00);
+const ACCOTEMENT: Color32 = Color32::from_rgb(0xff, 0xd7, 0x00);
 /// Un clic à cette distance (points) d'un curseur est un clic raté : il ne change pas de photo.
 const CLIC_RATE: f32 = 40.0;
 

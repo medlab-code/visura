@@ -944,7 +944,7 @@ impl Atelier<'_> {
         }
     }
 
-    /// Trait jaune or à la largeur de chaque accotement, et sa flèche depuis le bord : un repère, il n'entre dans aucun calcul.
+    /// Trait jaune pâle à la largeur de chaque accotement, et sa flèche depuis le bord : un repère, il n'entre dans aucun calcul.
     fn accotements(&mut self) {
         if !self.montre(Element::Accotements) {
             return;

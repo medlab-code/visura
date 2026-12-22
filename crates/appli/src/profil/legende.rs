@@ -442,7 +442,7 @@ fn lecture_en_long(sujet: &Sujet, long: &EnLong) -> String {
                 "descente"
             },
             if sujet.montre(Element::Cassure) {
-                ", avec un petit trait à leur limite,"
+                ", avec un petit trait à leur limite"
             } else {
                 ""
             },
