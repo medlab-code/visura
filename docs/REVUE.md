@@ -3,10 +3,61 @@
 
 # Revue de code : suivi
 
-Deux revues : celle du 22/12/2026 (onglet SIG, fiches PDF, filtres, cache), puis celle du 20/12/2026, soldée (profils,
-export PNG/PDF, réglage manuel de la chute, vue du dessus, carte et favoris).
+Trois revues : celle du 22/12/2026 au soir, à corriger (ponts, cadastre, carte, interface redessinée) ; celle du
+22/12/2026 au matin (onglet SIG, fiches PDF, filtres, cache) ; celle du 20/12/2026, soldée (profils, export PNG/PDF,
+réglage manuel de la chute, vue du dessus, carte et favoris).
 
-## Revue du 22/12/2026
+## Revue du 22/12/2026, soir
+
+Code ajouté de `235a6a8` à `46ec7e4`. Défauts trouvés à la lecture et vérifiés dans le code, pas encore reproduits à
+l'écran. Ni panique, ni perte de données définitive, ni erreur de signe ou d'unité trouvées.
+
+### Lot 1 — Valeurs trompeuses et gestes bloqués
+
+- [ ] **Pont, source du terrain** (`ponts/lecture.rs`, `chute_du_terrain`) : la source rendue par `altitudes_sol` est
+  ignorée. Lue dans le RGE ALTI (± 0,30 m par altitude), la chute est annoncée à ± 0,2 ou 0,3 m, sans dire sa source.
+- [ ] **Pont, service en panne** (`ponts/mod.rs`, `ATTENTE`) : aucun redessin n'est programmé, donc pas de nouvel essai
+  application au repos. L'état « sur un pont » de la photo précédente reste alors retenu 60 s au moins (10 s avant) : le
+  LiDAR du fond franchi peut servir aux mesures.
+- [ ] **Pont, terrain illisible** (`ponts/mod.rs`, `chute`) : « ne se distingue pas du tablier » s'affiche aussi quand
+  aucune altitude n'a été lue, et cette réponse vide est gardée toute la séance.
+- [ ] **Changement de département** (`main.rs`, `changer_de_departement`) : le filtre par séquence et la recherche d'une
+  séquence en cours survivent ; la carte reste vide, ou se recadre sur l'ancien département. Le message précédent reste.
+- [ ] **Lecture et échange** (`visionneuse.rs`) : carte et photo échangées pendant la lecture, plus aucune commande ne la
+  met en pause.
+
+### Lot 2 — Carte, réseau et SIG
+
+- [ ] **Côté des tuiles** (`carte.rs`, `CoteTuiles::regler`) : réglé avec le zoom d'avant la molette ; à chaque niveau
+  franchi, une image demande des tuiles d'un niveau de trop (264 au lieu de 84 en 1920 × 1000) ou trop grossières.
+- [ ] **Très grand écran** (`interface/tuiles.rs`, `cote_des_tuiles`) : en 4K à 100 %, jusqu'à 299 tuiles visibles pour
+  un cache de 256, donc un redessin sans fin (antérieur, non couvert par la limite ajoutée).
+- [ ] **File du filaire et du cadastre** (`tuiles_vectorielles.rs`) : les tuiles sorties de la vue restent demandées, et la
+  file est passée de 64 à 200 ; après des zooms rapides, l'ouverture d'une photo attend.
+- [ ] **Nouvel essai des tuiles** (`tuiles_vectorielles.rs`, `boucle`) : annoncé « toutes les dix secondes », il n'a pas
+  lieu tant que rien ne bouge.
+- [ ] **Viaduc vu en deux moitiés** (`ponts/mod.rs`, `retenir`) : une seconde vue de même nombre de tronçons est ignorée ;
+  la culée peut être lue au milieu du pont (rare).
+- [ ] **Recalage SIG annulé** (`sig.rs`, `annuler_recalage`) : si l'objet a été modifié entre-temps, Ctrl+Z fait revenir
+  le décalage annulé.
+- [ ] **Import SIG** (`sig.rs`, `relever`) : une confirmation de suppression ouverte vise ensuite l'objet de même rang dans
+  la nouvelle couche (rare, annulable).
+
+### Lot 3 — Mineurs
+
+- [ ] **« Haute définition en cours… »** affiché en lecture à 2× ou plus, alors qu'elle est suspendue (`visionneuse.rs`).
+- [ ] **Tablier déduit de la route** : ± 0,3 m annoncé, écart constaté jusqu'à 0,35 m (`ponts/mod.rs`).
+- [ ] **Chute provisoire** : affichée même sous 0,5 m, voire négative, avant « non mesurable » (`ponts/mod.rs`).
+- [ ] **Dernière photo** : fermée par un changement de département, elle est redemandée au lancement suivant puis refusée
+  (`main.rs`, `save`).
+- [ ] **Vue du dessus** allumée sur une photo sans vue possible : l'onglet ne dit plus pourquoi (`onglet_dessus.rs`).
+- [ ] **Longueurs et surfaces** : leur ligne se présente comme cliquable, sans effet (`ligne_de_mesure.rs`).
+- [ ] **Textes** : identifiant à copier « plus bas », alors qu'il est plus haut (`onglet_photo.rs`) ; « case « Sol plat »
+  cochée », devenue un interrupteur (`vue_dessus.rs`) ; origine de l'incertitude des largeurs plus affichée
+  (`panneau_largeur.rs`).
+- [ ] À regarder à l'écran : « À propos » dans une fenêtre basse, « Fermer » reste-t-il visible (`a_propos.rs`) ?
+
+## Revue du 22/12/2026, matin
 
 Code ajouté depuis la revue précédente, plus le socle réseau et les caches. Les calculs de mesure antérieurs n'ont pas été
 relus.
