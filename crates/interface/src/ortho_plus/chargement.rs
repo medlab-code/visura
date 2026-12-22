@@ -127,11 +127,11 @@ fn tronquer(ligne: &[LonLat], filtre: &FiltreTerritoire) -> Vec<Vec<LonLat>> {
         .collect()
 }
 
-/// Lignes d'une entité, coupées au territoire ; vide pour des points.
+/// Lignes d'une entité, coupées au territoire ; vide pour des points ou des polygones.
 fn lignes_du_territoire(entite: &EntiteMvt, filtre: &FiltreTerritoire) -> Vec<Vec<LonLat>> {
     match &entite.geometrie {
         GeometrieMvt::Lignes(lignes) => lignes.iter().flat_map(|l| tronquer(l, filtre)).collect(),
-        GeometrieMvt::Points(_) => Vec::new(),
+        GeometrieMvt::Points(_) | GeometrieMvt::Anneaux(_) => Vec::new(),
     }
 }
 

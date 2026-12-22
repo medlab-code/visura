@@ -18,7 +18,6 @@ use coeur::sig::projection::{
     MAX_POINTS_SOL_PAR_PHOTO, MarquePhoto, TypeMarque, altitudes_lues, cle_sol, parties_geometrie,
     points_proches_sans_z, premiere_direction_sans_recalage, projeter_dans_photo,
 };
-use coeur::sig::remplissage::trapezes;
 use coeur::sig::shapefile::{lire_shapefile, lire_shapefile_zip};
 use coeur::sig::style::{
     FiltreAttribut, OperateurFiltre, ReglageEtiquette, StyleCalcule, StyleCouche, calculer_style,
@@ -27,8 +26,8 @@ use coeur::sig::style::{
 use coeur::sig::{CoucheSig, Crs, Geometrie, PointGeo, Recalage, Valeur, est_uuid};
 use coeur::vue::normaliser_angle;
 use eframe::egui::{
-    Align2, Color32, Context, CursorIcon, FontId, Key, Mesh, Modifiers, Painter, Pos2, Rect,
-    Response, Shape, Stroke, Ui, Vec2, pos2, vec2,
+    Align2, Color32, Context, CursorIcon, FontId, Key, Modifiers, Painter, Pos2, Rect, Response,
+    Shape, Stroke, Ui, Vec2, pos2, vec2,
 };
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use interface::tache::Tache;
@@ -44,6 +43,7 @@ use walkers::Projector;
 use crate::carte::projeter;
 use crate::dessin_hauteur::{Cadre, projeter_sur_segment};
 use crate::historique::Historique;
+use crate::remplissage::maillage_du_polygone;
 use crate::sig_gestes::GesteSig;
 
 const RAYON_CLIC_MARQUE_PX: f32 = 12.0;
@@ -1389,7 +1389,7 @@ fn dessiner_polygone_carte(
                 .collect()
         })
         .collect();
-    peintre.add(maillage_de_remplissage(
+    peintre.add(maillage_du_polygone(
         &anneaux,
         peintre.clip_rect(),
         remplissage,
@@ -1398,20 +1398,6 @@ fn dessiner_polygone_carte(
         let points = anneau.into_iter().map(Pos2::from).collect();
         peintre.add(Shape::closed_line(points, contour));
     }
-}
-
-/// Intérieur d'un polygone, concavités et trous compris : egui ne sait remplir que les polygones convexes.
-fn maillage_de_remplissage(anneaux: &[Vec<[f32; 2]>], zone: Rect, couleur: Color32) -> Mesh {
-    let mut maillage = Mesh::default();
-    for trapeze in trapezes(anneaux, zone.top(), zone.bottom()) {
-        let premier = maillage.vertices.len() as u32;
-        for sommet in trapeze {
-            maillage.colored_vertex(sommet.into(), couleur);
-        }
-        maillage.add_triangle(premier, premier + 1, premier + 2);
-        maillage.add_triangle(premier, premier + 2, premier + 3);
-    }
-    maillage
 }
 
 fn dessiner_etiquette(

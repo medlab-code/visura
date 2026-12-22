@@ -404,7 +404,9 @@ fn direction_point(
     )
 }
 
-fn direction_dans_photo(
+/// Direction `(lacet, tangage)`, en radians dans la photo, d'un point à `est`, `nord` mètres de la caméra (`dist` à
+/// l'horizontale) et `chute` mètres plus bas qu'elle, calage compris.
+pub(crate) fn direction_dans_photo(
     est: f64,
     nord: f64,
     chute: f64,

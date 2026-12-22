@@ -16,6 +16,8 @@ use crate::cache::{AGE_MAXIMAL_CACHE, ecrire_fichier_si_place, lire_fichier_si_f
 pub enum GeometrieMvt {
     Points(Vec<LonLat>),
     Lignes(Vec<Vec<LonLat>>),
+    /// Anneaux fermés d'un ou plusieurs polygones : contours et trous, à remplir par la règle pair-impair.
+    Anneaux(Vec<Vec<LonLat>>),
 }
 
 /// Entité d'une couche MVT avec ses attributs utiles sous forme de texte.
@@ -153,7 +155,7 @@ fn decoder_geometrie(
     y: u32,
     extent: f64,
 ) -> Option<GeometrieMvt> {
-    if geom_type != 1 && geom_type != 2 {
+    if !(1..=3).contains(&geom_type) {
         return None;
     }
     let mut i = 0;
@@ -198,14 +200,14 @@ fn decoder_geometrie(
                     i += 2;
                     cx = cx.saturating_add(zigzag(dx));
                     cy = cy.saturating_add(zigzag(dy));
-                    if geom_type == 2 {
+                    if geom_type != 1 {
                         courante.push(projeter_tuile(cx, cy, z, x, y, extent));
                     }
                 }
             }
             7 => {
                 // ClosePath
-                if geom_type == 2
+                if geom_type != 1
                     && let Some(&debut) = courante.first()
                 {
                     courante.push(debut);
@@ -221,7 +223,12 @@ fn decoder_geometrie(
         if courante.len() >= 2 {
             lignes.push(courante);
         }
-        (!lignes.is_empty()).then_some(GeometrieMvt::Lignes(lignes))
+        let geometrie = if geom_type == 2 {
+            GeometrieMvt::Lignes
+        } else {
+            GeometrieMvt::Anneaux
+        };
+        (!lignes.is_empty()).then(|| geometrie(lignes))
     }
 }
 
@@ -480,8 +487,35 @@ mod tests {
                 assert_eq!(lignes[0].len(), 2);
                 assert!((lignes[0][1].lon - lignes[0][0].lon) > 0.0);
             }
-            GeometrieMvt::Points(_) => panic!("ligne attendue"),
+            autre => panic!("ligne attendue : {autre:?}"),
         }
+    }
+
+    /// Carré de côté `cote` tracé depuis (`x`, `y`) relatifs au curseur, puis fermé.
+    fn commandes_carre(x: i32, y: i32, cote: i32) -> Vec<u32> {
+        let z = enc_zigzag;
+        let mut commandes = vec![(1 << 3) | 1, z(x), z(y), (3 << 3) | 2];
+        commandes.extend([z(cote), z(0), z(0), z(cote), z(-cote), z(0)]);
+        commandes.push((1 << 3) | 7);
+        commandes
+    }
+
+    #[test]
+    fn decode_un_polygone_troue_en_anneaux_fermes() {
+        let mut commandes = commandes_carre(0, 0, 100);
+        // Le curseur est resté au dernier sommet posé, (0, 100).
+        commandes.extend(commandes_carre(20, -80, 50));
+        let geometrie = decoder_geometrie(&commandes, 3, 0, 0, 0, 4096.0);
+        let Some(GeometrieMvt::Anneaux(anneaux)) = geometrie else {
+            panic!("anneaux attendus : {geometrie:?}");
+        };
+        assert_eq!(anneaux.len(), 2);
+        for anneau in &anneaux {
+            assert_eq!(anneau.len(), 5);
+            assert_eq!(anneau.first(), anneau.last());
+        }
+        assert!(anneaux[1][0].lon > anneaux[0][0].lon);
+        assert_eq!(decoder_geometrie(&commandes, 4, 0, 0, 0, 4096.0), None);
     }
 
     #[test]

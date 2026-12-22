@@ -4,6 +4,7 @@
 //! Calculs de Visura, sans entrées-sorties.
 
 pub mod au_sol;
+pub mod cadastre;
 pub mod calage;
 pub mod decodage;
 pub mod dessus;

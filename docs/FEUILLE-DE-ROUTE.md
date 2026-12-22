@@ -266,6 +266,12 @@ Fait (21/12/2026) : onglet « Filtres » et ergonomie de la carte (filtres par i
 précision GPS, type de photo, date minimale et séquence avec persistance et décodage flottant MVT ; dates françaises
 JJ/MM/AAAA ; barre verticale de la carte avec sélecteur de fond en icône et hauteurs alignées).
 
+Fait (22/12/2026), reste à valider à l'écran : cadastre, porté de `web-measures` (`carte-styles.js`, `carte.js`).
+Deux options du menu de la carte : « Cadastre sur la carte » (tuiles du Parcellaire Express de l'IGN) et « Parcelle visée
+dans la visionneuse » (section et numéro à 1,50 m du sol, croix au centre). La parcelle visée est la première que coupe la
+visée, à 50 m au plus (`coeur::cadastre`). Écarts assumés : les zooms de `web-measures` valent un de plus ici, à la même
+échelle au sol ; si la lecture des parcelles échoue, elle est retentée, sans repli sur les tuiles de la carte.
+
 ### 7. Livraison — à faire
 
 Finitions reportées ici par l'auteur (18/12/2026) : petits défauts de teinte au bord du sol comblé par « Véhicule

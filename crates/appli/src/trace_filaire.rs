@@ -7,24 +7,10 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
-use geo::geodesie::LonLat;
 use services::mvt::{CoucheMvt, GeometrieMvt};
 
 use crate::filtres::FiltrePhotos;
-
-/// Position en Mercator : le monde entier va de 0 à 1, x vers l'est et y vers le sud.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct PointMercator {
-    pub x: f64,
-    pub y: f64,
-}
-
-pub fn en_mercator(p: LonLat) -> PointMercator {
-    PointMercator {
-        x: p.lon / 360.0 + 0.5,
-        y: 0.5 - p.lat.to_radians().tan().asinh() / std::f64::consts::TAU,
-    }
-}
+use crate::tuiles_vectorielles::{PointMercator, en_mercator};
 
 /// Ligne et son emprise, qui sert à écarter vite ce qui est hors de l'écran.
 #[derive(Debug, PartialEq)]
@@ -153,6 +139,8 @@ impl Simplifieur {
 
 #[cfg(test)]
 mod tests {
+    use geo::geodesie::LonLat;
+
     use super::*;
 
     fn points(coordonnees: &[(f64, f64)]) -> Vec<PointMercator> {

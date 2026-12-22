@@ -26,6 +26,7 @@ use walkers::{
 };
 
 use crate::APPLICATION;
+use crate::cadastre_carte::{CadastreCarte, ParcellesEnEvidence};
 use crate::commandes_photo::RAYON_COINS;
 use crate::couches_fixes::{
     CacheCouches, CleCouches, Donnees, Ecran, FormesDecoupees, VueCarte, peindre, trianguler,
@@ -101,6 +102,8 @@ pub struct Surimpressions<'a> {
     pub mesurage: Mesurage<'a>,
     pub route_active: Option<&'a str>,
     pub sig: Option<&'a SessionSig>,
+    /// Parcelles du cadastre mises en évidence, sous le filaire.
+    pub parcelles: ParcellesEnEvidence<'a>,
 }
 
 /// Fond de carte au choix de l'utilisateur.
@@ -206,6 +209,9 @@ pub struct Carte {
     filaire: Filaire,
     /// Indique si le filaire Panoramax est dessiné sur la carte.
     pub afficher_filaire: bool,
+    cadastre: CadastreCarte,
+    /// Indique si le cadastre est dessiné sur la carte.
+    pub afficher_cadastre: bool,
     /// Dernier zoom calculé pour l'ouverture.
     zoom_ouverture: Option<f64>,
     /// Vrai tant que la vue d'ouverture s'adapte à la taille de la carte.
@@ -571,8 +577,10 @@ impl Carte {
             client: Arc::clone(&client),
             cache,
             memoire: MapMemory::default(),
-            filaire: Filaire::new(client, contexte.clone(), api, filtre),
+            filaire: Filaire::new(Arc::clone(&client), contexte.clone(), api, filtre),
             afficher_filaire: true,
+            cadastre: CadastreCarte::new(client, contexte.clone()),
+            afficher_cadastre: false,
             zoom_ouverture: None,
             vue_ouverture: true,
             repere_recherche: None,
@@ -614,10 +622,11 @@ impl Carte {
         )
     }
 
-    /// Vrai tant que des tuiles IGN, du filaire ou d'« Orthophoto + » sont en cours de chargement.
+    /// Vrai tant que des tuiles IGN, du filaire, du cadastre ou d'« Orthophoto + » sont en cours de chargement.
     pub fn en_cours(&mut self) -> bool {
         self.plan_ign.stats().in_progress + self.orthophotos.stats().in_progress > 0
             || (self.afficher_filaire && self.filaire.en_cours())
+            || (self.afficher_cadastre && self.cadastre.en_cours())
             || self
                 .ortho_plus
                 .as_ref()
@@ -770,12 +779,18 @@ impl Carte {
         self.afficher_filaire && self.filaire.en_panne()
     }
 
-    /// Recrée les sources de tuiles et vide le filaire, après le vidage du cache disque.
+    /// Vrai si l'IGN ne fournit plus le cadastre (quand il est affiché).
+    pub fn cadastre_en_panne(&self) -> bool {
+        self.afficher_cadastre && self.cadastre.en_panne()
+    }
+
+    /// Recrée les sources de tuiles et vide le filaire et le cadastre, après le vidage du cache disque.
     pub fn reinitialiser_tuiles(&mut self, contexte: &Context) {
         self.plan_ign = sources_plan_ign(self.cache.clone(), contexte);
         self.orthophotos = sources_orthophotos(self.cache.clone(), contexte);
         self.ortho_plus = None;
         self.filaire.reinitialiser();
+        self.cadastre.reinitialiser();
     }
 
     /// Affiche la carte sur le fond choisi ; retourne le clic éventuel.
@@ -794,6 +809,7 @@ impl Carte {
             mesurage,
             route_active,
             sig,
+            parcelles,
         } = surimpressions;
         let route_active = route_active.map(str::trim).filter(|r| !r.is_empty());
         self.ajuster_vue_ouverture(ui.available_size());
@@ -837,6 +853,7 @@ impl Carte {
             .double_click_to_zoom(false)
             .double_click_to_zoom_out(false)
             .with_layer(sources, 1.0);
+        let cadastre = self.afficher_cadastre.then_some(&self.cadastre);
         let (filaire, afficher_filaire, repere, contour_recherche, couches_fixes, version_contour) = (
             &self.filaire,
             self.afficher_filaire,
@@ -851,6 +868,9 @@ impl Carte {
             let (zone, decoupe) = (reponse.rect, peintre.clip_rect());
             if afficher_filaire {
                 filaire.demander_visibles(projector, zone, zoom);
+            }
+            if let Some(cadastre) = cadastre {
+                cadastre.demander_visibles(projector, zone, zoom);
             }
             let vue_ortho_plus = VueOrthoPlus {
                 projector,
@@ -870,6 +890,8 @@ impl Carte {
                 ecran: Ecran::du_contexte(ui.ctx()),
                 donnees: Donnees {
                     version_filaire: afficher_filaire.then(|| filaire.version()),
+                    version_cadastre: cadastre.map(CadastreCarte::version),
+                    version_parcelles: parcelles.version,
                     contour_territoire: territoire.contour().is_some(),
                     version_ortho_plus: ortho_plus.map(CouchesOrthoPlus::version),
                     version_contour_recherche: version_contour,
@@ -883,7 +905,10 @@ impl Carte {
                         decoupe,
                         formes: couches.formes_voies_et_communes(&vue_ortho_plus),
                     });
-                let mut groupes = Vec::from_iter(voies);
+                let mut groupes = cadastre
+                    .map(|c| c.formes_parcelles(projector, zone, decoupe, zoom, parcelles))
+                    .unwrap_or_default();
+                groupes.extend(voies);
                 groupes.extend(formes_couches_fixes(
                     afficher_filaire.then_some(filaire),
                     territoire,
@@ -898,6 +923,10 @@ impl Carte {
                     if !formes.is_empty() {
                         groupes.push(FormesDecoupees { decoupe, formes });
                     }
+                }
+                if let Some(cadastre) = cadastre {
+                    let formes = cadastre.formes_bornes_et_numeros(ui.ctx(), projector, zone, zoom);
+                    groupes.push(FormesDecoupees { decoupe, formes });
                 }
                 trianguler(ui.ctx(), groupes)
             });
@@ -964,6 +993,7 @@ impl Carte {
         );
         let en_cours = self.plan_ign.stats().in_progress + self.orthophotos.stats().in_progress > 0
             || (self.afficher_filaire && self.filaire.en_cours())
+            || (self.afficher_cadastre && self.cadastre.en_cours())
             || ortho_plus.is_some_and(CouchesOrthoPlus::en_cours);
         if en_cours {
             ui.ctx()

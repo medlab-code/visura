@@ -5,6 +5,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
+use coeur::cadastre::Camera;
 use coeur::hauteur::Direction;
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{
@@ -29,6 +30,7 @@ use crate::mouvement::{Dosage, FACTEUR_ZOOM_APPUI, Mouvement};
 use crate::navigation_sol::{self, Projection};
 use crate::panneau_hauteur;
 use crate::panneau_largeur;
+use crate::parcelle_visee::{self, ParcelleVisee};
 use crate::photo::PhotoOuverte;
 use crate::reglage_image::{self, ReglageImage};
 use crate::rendu_photo::{Cible, Parametres, RappelPhoto};
@@ -98,6 +100,8 @@ pub struct Outils<'a> {
     pub masque_fiche: bool,
     /// Rectangle occupé par la photo dans la fenêtre principale, mis à jour à chaque image.
     pub zone_photo: &'a mut Option<Rect>,
+    /// Parcelle cadastrale visée, si son numéro est à afficher dans la photo.
+    pub parcelle: Option<&'a ParcelleVisee>,
 }
 
 /// Mouvement de la vue, son dosage et l'état de la fenêtre, pour les gestes, les touches et les commandes.
@@ -310,6 +314,19 @@ pub fn afficher(
             en_visee,
         );
         dessiner_largeurs(ui, photo, &cadre, trace_largeur.as_ref(), hauteur, facteurs);
+        if let Some(parcelle) = outils.parcelle {
+            let camera = Camera {
+                position: photo.fiche.position,
+                hauteur: vue_sig.hauteur_camera,
+                cap: cadre.cap_mesure,
+                id_photo: &photo.fiche.id,
+                calage: hauteur.preparations.calage(),
+            };
+            parcelle.dessiner_dans_la_photo(&ui.painter_at(zone), &cadre, &camera);
+        }
+    }
+    if outils.parcelle.is_some() && affichable(photo) && masque.is_none() && !reduite {
+        parcelle_visee::dessiner_croix(&ui.painter_at(zone), zone.center());
     }
     let navigable = reduite || !hauteur.mesures.outil_de_photo_actif();
     if navigable && affichable(photo) && !image_seule && masque != Some(Mode::Fiche) {
@@ -1121,6 +1138,7 @@ mod tests {
                         sig: &mut crate::sig::SessionSig::default(),
                         masque_fiche: false,
                         zone_photo: &mut None,
+                        parcelle: None,
                     },
                     &mut SessionHauteur::default(),
                     &mut Mouvement::default(),
@@ -1295,6 +1313,7 @@ mod tests {
                             sig,
                             masque_fiche: false,
                             zone_photo: &mut None,
+                            parcelle: None,
                         },
                         hauteur,
                         mouvement,

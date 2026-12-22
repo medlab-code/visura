@@ -12,6 +12,7 @@ mod barre_lecture;
 mod barre_outils_carte;
 mod barre_photo;
 mod boite_infos;
+mod cadastre_carte;
 mod capture;
 mod carte;
 mod carte_dates;
@@ -46,6 +47,7 @@ mod panneau_hauteur;
 mod panneau_largeur;
 mod panneau_sig;
 mod panorama;
+mod parcelle_visee;
 mod photo;
 mod point_pr;
 mod preparation;
@@ -53,6 +55,7 @@ mod profil;
 mod raccords_dessus;
 mod reglage_dessus;
 mod reglage_image;
+mod remplissage;
 mod rendu_dessus;
 mod rendu_photo;
 mod selecteur_fond;
@@ -64,6 +67,7 @@ mod teinte;
 mod telechargement;
 mod territoire;
 mod trace_filaire;
+mod tuiles_vectorielles;
 mod vignettes;
 mod visionneuse;
 mod voisines;
@@ -105,6 +109,7 @@ use mesure_carte::{Clic, Issue, Outil, OutilsCarte};
 use mesure_hauteur::{SessionHauteur, hauteur_camera};
 use mouvement::{Dosage, Mouvement};
 use panneau_sig::ActionSig;
+use parcelle_visee::{ParcelleVisee, PhotoRegardee};
 use photo::{Alentours, CHAMP_OUVERTURE_DEG, PhotoOuverte, Regard};
 use point_pr::{RAYON_POINT_PR_M, choisir_photo_au_point};
 use profil::{CLE_PROFIL, PhotoDuProfil, Preferences, ProfilEnTravers};
@@ -233,6 +238,10 @@ struct Visura {
     cible_sig: Option<(Option<usize>, LonLat)>,
     /// Couche vectorielle SIG importée.
     sig: SessionSig,
+    /// Parcelle cadastrale regardée par la photo.
+    parcelle_visee: ParcelleVisee,
+    /// Affiche son numéro dans la photo, quand le cadastre est affiché sur la carte.
+    numero_de_parcelle: bool,
     /// Fiches PDF des objets SIG.
     fiches_sig: SessionFichesSig,
     /// Dernier rectangle occupé par la photo dans la fenêtre principale.
@@ -344,9 +353,20 @@ impl Visura {
             .storage
             .and_then(|stockage| stockage.get_string(CLE_AFFICHER_FILAIRE))
             .is_none_or(|valeur| valeur != "0");
+        let preference = |cle: &str| {
+            creation
+                .storage
+                .and_then(|stockage| stockage.get_string(cle))
+        };
+        carte.afficher_cadastre =
+            preference(CLE_AFFICHER_CADASTRE).is_some_and(|valeur| valeur == "1");
+        let numero_de_parcelle =
+            preference(CLE_NUMERO_DE_PARCELLE).is_none_or(|valeur| valeur != "0");
         Self {
             carte,
             fond: Fond::default(),
+            numero_de_parcelle,
+            parcelle_visee: ParcelleVisee::new(Arc::clone(&client)),
             territoire: Territoire::new(Arc::clone(&client)),
             telechargeur: Telechargeur::new(Arc::clone(&client), contexte.clone()),
             vignettes: Vignettes::new(Arc::clone(&client)),
@@ -1393,6 +1413,22 @@ impl Visura {
         mesure_carte::acceleration(&photo, precedente.as_ref(), suivante.as_ref())
     }
 
+    /// Cherche la parcelle regardée par la photo, si le cadastre est affiché. Pendant la lecture d'une séquence, son
+    /// étiquette se contente d'un sol plat : pas de requête d'altitude à chaque photo.
+    fn suivre_la_parcelle_visee(&mut self, contexte: &Context) {
+        let photo = self
+            .photo
+            .as_ref()
+            .filter(|_| self.carte.afficher_cadastre)
+            .map(|photo| PhotoRegardee {
+                position: photo.fiche.position,
+                cap: photo.fiche.cap.map(|_| photo.cap_regarde().to_degrees()),
+            });
+        let en_lecture = self.lecteur.is_some_and(|lecteur| !lecteur.en_pause);
+        let avec_denivele = self.numero_de_parcelle && !en_lecture;
+        self.parcelle_visee.suivre(contexte, photo, avec_denivele);
+    }
+
     /// Clic de la carte avec un outil de mesure : pose un point ; une mesure terminée entre dans la liste (la première
     /// ouvre l'onglet « Mesures »), une mesure trop petite est refusée.
     fn poser_un_point_de_mesure(&mut self, clic: Clic) {
@@ -1623,6 +1659,8 @@ impl Visura {
                     sig: &mut self.sig,
                     masque_fiche: self.fiches_sig.capture_en_cours(),
                     zone_photo: &mut self.derniere_zone_photo,
+                    parcelle: (self.carte.afficher_cadastre && self.numero_de_parcelle)
+                        .then_some(&self.parcelle_visee),
                 },
                 &mut self.hauteur,
                 &mut self.mouvement,
@@ -1689,6 +1727,10 @@ const CLE_FILTRES: &str = "filtres";
 /// Affichage du filaire Panoramax sur la carte (`"1"` ou `"0"`).
 const CLE_AFFICHER_FILAIRE: &str = "afficher_filaire";
 
+/// Cadastre sur la carte, et numéro de la parcelle visée dans la photo (`"1"` ou `"0"`).
+const CLE_AFFICHER_CADASTRE: &str = "afficher_cadastre";
+const CLE_NUMERO_DE_PARCELLE: &str = "numero_de_parcelle";
+
 /// Réglages et métadonnées de la couche SIG chargée (JSON) dans le stockage de l'application.
 const CLE_SIG: &str = "couche_sig";
 
@@ -1725,6 +1767,12 @@ impl eframe::App for Visura {
         stockage.set_string(CLE_PROFIL, self.profil.preferences.texte());
         stockage.set_string(CLE_FAVORIS, self.favoris.en_chaine());
         stockage.set_string(CLE_FILTRES, self.filtres.en_chaine());
+        for (cle, valeur) in [
+            (CLE_AFFICHER_CADASTRE, self.carte.afficher_cadastre),
+            (CLE_NUMERO_DE_PARCELLE, self.numero_de_parcelle),
+        ] {
+            stockage.set_string(cle, if valeur { "1" } else { "0" }.to_owned());
+        }
         stockage.set_string(
             CLE_AFFICHER_FILAIRE,
             if self.carte.afficher_filaire {
@@ -1883,6 +1931,7 @@ impl eframe::App for Visura {
             ),
             self.lecteur.is_some_and(|lecteur| !lecteur.en_pause),
         );
+        self.suivre_la_parcelle_visee(&contexte);
         self.boite.suivre_la_mesure(
             self.hauteur.mesures.outil_de_photo_actif(),
             self.hauteur.mesures.nombre_total() == 0,

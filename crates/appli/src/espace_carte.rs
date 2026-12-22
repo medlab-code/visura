@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use eframe::egui::{Align2, Area, Button, Frame, Id, Order, Rect, Ui, Vec2, vec2};
+use eframe::egui::{Align2, Area, Button, Checkbox, Frame, Id, Order, Rect, Ui, Vec2, vec2};
 use interface::requeteur::{self, ActionRequeteur};
 use interface::theme;
 
@@ -59,6 +59,7 @@ impl Visura {
                 },
                 route_active: route_active.as_deref(),
                 sig: Some(&self.sig),
+                parcelles: self.parcelle_visee.en_evidence(),
             },
         );
         let duree_s = depart.elapsed().as_secs_f32();
@@ -180,6 +181,7 @@ impl Visura {
             || self.message_cache.is_some()
             || self.photo.is_none()
             || self.carte.filaire_en_panne()
+            || self.carte.cadastre_en_panne()
             || self.carte.avertissement_cache.is_some()
     }
 
@@ -204,7 +206,7 @@ impl Visura {
             });
     }
 
-    /// Menu « hamburger » : thème, filaire Panoramax et vidage du cache.
+    /// Menu « hamburger » : thème, filaire Panoramax, cadastre et vidage du cache.
     fn menu(&mut self, ui: &mut Ui) {
         use eframe::egui::containers::menu::MenuButton;
         // Bouton sans texte : les trois barres sont dessinées par-dessus.
@@ -222,6 +224,7 @@ impl Visura {
             {
                 ui.ctx().request_repaint();
             }
+            self.options_du_cadastre(ui);
             ui.separator();
             let libre = self.vidage_cache.is_none();
             if ui
@@ -235,6 +238,26 @@ impl Visura {
         });
         theme::icone_menu(ui, reponse.rect);
         reponse.on_hover_text("Menu");
+    }
+
+    fn options_du_cadastre(&mut self, ui: &mut Ui) {
+        ui.checkbox(&mut self.carte.afficher_cadastre, "Cadastre sur la carte")
+            .on_hover_text(
+                "Parcelles et, de plus près, bâtiments, bornes et numéros du Parcellaire Express (IGN). \
+                 Limites indicatives. En vert, la parcelle regardée par la photo, à 50 m au plus ; en jaune, \
+                 celle où se tient la caméra.",
+            );
+        ui.add_enabled(
+            self.carte.afficher_cadastre,
+            Checkbox::new(
+                &mut self.numero_de_parcelle,
+                "Parcelle visée dans la visionneuse",
+            ),
+        )
+        .on_hover_text(
+            "Section et numéro de la parcelle regardée, à 1,50 m du sol dans la photo, et croix au centre de la vue",
+        )
+        .on_disabled_hover_text("Affichez d'abord le cadastre sur la carte");
     }
 
     /// Consigne, recherche en cours, vidage du cache et avertissement du cache.
@@ -258,6 +281,12 @@ impl Visura {
                 .on_hover_text(
                     "Les lignes orange peuvent être incomplètes et les photos ne pas s'ouvrir. \
                      Nouvel essai automatique toutes les dix secondes.",
+                );
+        }
+        if self.carte.cadastre_en_panne() {
+            ui.colored_label(theme::COULEUR_VIGILANCE, "⚠ Cadastre indisponible")
+                .on_hover_text(
+                    "L'IGN ne fournit pas toutes les parcelles. Nouvel essai automatique toutes les dix secondes.",
                 );
         }
         if let Some(avertissement) = &self.carte.avertissement_cache {

@@ -52,13 +52,22 @@ pub struct Ecran {
     pub pixels_par_point: f32,
     /// Taille de l'atlas des polices : les coordonnées de texture du pixel blanc en dépendent.
     pub taille_atlas: [usize; 2],
+    /// Part occupée de l'atlas : elle change quand egui le vide, ce qui périme les textes triangulés.
+    pub remplissage_atlas: f32,
 }
 
 impl Ecran {
     pub fn du_contexte(contexte: &Context) -> Self {
+        let (taille_atlas, remplissage_atlas) = contexte.fonts(|polices| {
+            (
+                polices.font_image_resolution(),
+                polices.font_atlas_fill_ratio(),
+            )
+        });
         Self {
             pixels_par_point: contexte.pixels_per_point(),
-            taille_atlas: contexte.fonts(|polices| polices.font_image_resolution()),
+            taille_atlas,
+            remplissage_atlas,
         }
     }
 }
@@ -68,6 +77,10 @@ impl Ecran {
 pub struct Donnees {
     /// Version de ce que le filaire dessine (tuiles arrivées ou échouées, remise à zéro), ou `None` quand le filaire est masqué.
     pub version_filaire: Option<u64>,
+    /// Version des tuiles du cadastre, ou `None` quand il est masqué.
+    pub version_cadastre: Option<u64>,
+    /// Version des parcelles mises en évidence.
+    pub version_parcelles: u64,
     pub contour_territoire: bool,
     /// Version des voies d'« Orthophoto + », `None` sur un autre fond.
     pub version_ortho_plus: Option<u64>,
@@ -171,9 +184,12 @@ mod tests {
             ecran: Ecran {
                 pixels_par_point: 1.0,
                 taille_atlas: [256, 256],
+                remplissage_atlas: 0.1,
             },
             donnees: Donnees {
                 version_filaire: Some(3),
+                version_cadastre: None,
+                version_parcelles: 0,
                 contour_territoire: true,
                 version_ortho_plus: None,
                 version_contour_recherche: 1,
@@ -239,6 +255,9 @@ mod tests {
         for modifier in [
             (|c: &mut CleCouches| c.ecran.pixels_par_point = 2.0) as fn(&mut CleCouches),
             |c| c.ecran.taille_atlas = [512, 256],
+            |c| c.ecran.remplissage_atlas = 0.5,
+            |c| c.donnees.version_cadastre = Some(9),
+            |c| c.donnees.version_parcelles += 1,
             |c| c.donnees.version_filaire = Some(4),
             |c| c.donnees.version_filaire = None,
             |c| c.donnees.contour_territoire = false,

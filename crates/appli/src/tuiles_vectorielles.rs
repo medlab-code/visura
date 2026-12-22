@@ -1,0 +1,546 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Réserve de tuiles vectorielles de la carte (filaire Panoramax, cadastre) : seules les tuiles visibles sont chargées,
+//! par quelques fils, et gardées en mémoire bornée. Chaque tuile est préparée une fois, à son arrivée.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{Context, Pos2, Rect, vec2};
+use geo::geodesie::LonLat;
+use walkers::Projector;
+
+const FILS: usize = 4;
+/// Tuiles gardées en mémoire, et tuiles demandées en attente au plus.
+const TUILES_MAX: usize = 256;
+const FILE_MAX: usize = 200;
+/// Tuiles visibles demandées au plus pour une image : une carte en plein écran 4K en montre environ 170.
+const VISIBLES_MAX: usize = 200;
+/// Attente avant de redemander une tuile qui a échoué.
+const DELAI_NOUVEL_ESSAI: Duration = Duration::from_secs(10);
+/// Côté, en points d'écran, d'une tuile affichée à son propre zoom.
+pub const COTE_TUILE: f64 = 256.0;
+
+/// Position en Mercator : le monde entier va de 0 à 1, x vers l'est et y vers le sud.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PointMercator {
+    pub x: f64,
+    pub y: f64,
+}
+
+pub fn en_mercator(p: LonLat) -> PointMercator {
+    PointMercator {
+        x: p.lon / 360.0 + 0.5,
+        y: 0.5 - p.lat.to_radians().tan().asinh() / std::f64::consts::TAU,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CleTuile {
+    pub z: u8,
+    pub x: u32,
+    pub y: u32,
+}
+
+/// Télécharge et prépare une tuile.
+type Charger<T> = Arc<dyn Fn(CleTuile) -> Result<T, String> + Send + Sync>;
+
+struct Etat<T> {
+    /// `None` : demandée, pas encore arrivée.
+    tuiles: HashMap<CleTuile, Option<Arc<T>>>,
+    arrivees: VecDeque<CleTuile>,
+    attente: Vec<CleTuile>,
+    echecs: HashMap<CleTuile, Instant>,
+    /// Vrai si le dernier chargement a échoué.
+    en_panne: bool,
+    /// Vrai si une tuile a été ajoutée à `attente` depuis le dernier réveil des fils.
+    travail_nouveau: bool,
+    arret: bool,
+    /// Augmente à chaque changement de ce qui est dessiné : le cache de la carte s'en sert pour savoir s'il est périmé.
+    version: u64,
+    /// Génération du chargeur : toute tuile chargée par un ancien chargeur est ignorée.
+    generation: u64,
+    charger: Charger<T>,
+}
+
+impl<T> Etat<T> {
+    fn new(charger: Charger<T>) -> Self {
+        Self {
+            tuiles: HashMap::new(),
+            arrivees: VecDeque::new(),
+            attente: Vec::new(),
+            echecs: HashMap::new(),
+            en_panne: false,
+            travail_nouveau: false,
+            arret: false,
+            version: 0,
+            generation: 0,
+            charger,
+        }
+    }
+
+    /// Tuile arrivée, ou `None` en la mettant en attente de chargement.
+    fn consulter(&mut self, cle: CleTuile) -> Option<Arc<T>> {
+        if let Some(entree) = self.tuiles.get(&cle) {
+            return entree.clone();
+        }
+        if self
+            .echecs
+            .get(&cle)
+            .is_some_and(|quand| quand.elapsed() < DELAI_NOUVEL_ESSAI)
+        {
+            return None;
+        }
+        self.tuiles.insert(cle, None);
+        self.attente.push(cle);
+        self.travail_nouveau = true;
+        // File pleine : les plus anciennes demandes, devenues invisibles, sont abandonnées.
+        while self.attente.len() > FILE_MAX {
+            let ancienne = self.attente.remove(0);
+            self.tuiles.remove(&ancienne);
+        }
+        None
+    }
+
+    /// Dit s'il y a du travail nouveau pour les fils depuis le dernier appel.
+    fn prendre_travail_nouveau(&mut self) -> bool {
+        std::mem::take(&mut self.travail_nouveau)
+    }
+
+    /// Plus proche tuile déjà chargée, à un zoom inférieur, qui recouvre `cle`.
+    fn remplacante(&self, cle: CleTuile) -> Option<(CleTuile, Arc<T>)> {
+        (1..=cle.z).find_map(|ecart| {
+            let parente = CleTuile {
+                z: cle.z - ecart,
+                x: cle.x >> ecart,
+                y: cle.y >> ecart,
+            };
+            Some((parente, self.tuiles.get(&parente)?.clone()?))
+        })
+    }
+
+    fn ranger(&mut self, cle: CleTuile, generation: u64, resultat: Result<T, String>) {
+        if generation != self.generation {
+            return;
+        }
+        self.version += 1;
+        self.en_panne = resultat.is_err();
+        match resultat {
+            Ok(tuile) => {
+                self.tuiles.insert(cle, Some(Arc::new(tuile)));
+                self.arrivees.push_back(cle);
+                while self.arrivees.len() > TUILES_MAX {
+                    if let Some(ancienne) = self.arrivees.pop_front() {
+                        self.tuiles.remove(&ancienne);
+                    }
+                }
+            }
+            Err(_) => {
+                self.tuiles.remove(&cle);
+                self.echecs.insert(cle, Instant::now());
+            }
+        }
+    }
+}
+
+struct Partage<T> {
+    etat: Mutex<Etat<T>>,
+    reveil: Condvar,
+    contexte: Context,
+}
+
+impl<T> Partage<T> {
+    fn verrouiller(&self) -> MutexGuard<'_, Etat<T>> {
+        self.etat.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn boucle(&self) {
+        loop {
+            let (cle, generation, charger) = {
+                let mut etat = self.verrouiller();
+                loop {
+                    if etat.arret {
+                        return;
+                    }
+                    // La demande la plus récente (la dernière arrivée) est celle de la vue courante.
+                    if let Some(cle) = etat.attente.pop() {
+                        break (cle, etat.generation, Arc::clone(&etat.charger));
+                    }
+                    etat = self
+                        .reveil
+                        .wait(etat)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            };
+            let resultat = charger(cle);
+            self.verrouiller().ranger(cle, generation, resultat);
+            self.contexte.request_repaint();
+        }
+    }
+}
+
+/// Tuile prête à dessiner.
+pub struct TuilePrete<T> {
+    /// Emprise à l'écran de la tuile demandée.
+    pub emprise: Rect,
+    /// Emprise à l'écran de la tuile dont vient `contenu` : plus grande quand une tuile moins détaillée remplace celle
+    /// demandée.
+    pub emprise_du_contenu: Rect,
+    pub contenu: Arc<T>,
+}
+
+pub struct ReserveTuiles<T> {
+    partage: Arc<Partage<T>>,
+}
+
+impl<T> Drop for ReserveTuiles<T> {
+    fn drop(&mut self) {
+        self.partage.verrouiller().arret = true;
+        self.partage.reveil.notify_all();
+    }
+}
+
+impl<T: Send + Sync + 'static> ReserveTuiles<T> {
+    /// `charger` est appelé hors du fil de l'interface.
+    pub fn new(
+        contexte: Context,
+        charger: impl Fn(CleTuile) -> Result<T, String> + Send + Sync + 'static,
+    ) -> Self {
+        let partage = Arc::new(Partage {
+            etat: Mutex::new(Etat::new(Arc::new(charger))),
+            reveil: Condvar::new(),
+            contexte,
+        });
+        for _ in 0..FILS {
+            let partage = Arc::clone(&partage);
+            std::thread::spawn(move || partage.boucle());
+        }
+        Self { partage }
+    }
+
+    /// Vrai tant que des tuiles sont attendues.
+    pub fn en_cours(&self) -> bool {
+        let etat = self.partage.verrouiller();
+        etat.tuiles.values().any(Option::is_none)
+    }
+
+    /// Vrai si le serveur n'a pas fourni la dernière tuile demandée.
+    pub fn en_panne(&self) -> bool {
+        self.partage.verrouiller().en_panne
+    }
+
+    /// Version de ce qui est dessiné : change quand une tuile arrive ou échoue, et à la remise à zéro.
+    pub fn version(&self) -> u64 {
+        self.partage.verrouiller().version
+    }
+
+    /// Vide la mémoire (après le vidage du cache).
+    pub fn reinitialiser(&self) {
+        let mut etat = self.partage.verrouiller();
+        etat.tuiles.retain(|_, entree| entree.is_none());
+        etat.arrivees.clear();
+        etat.echecs.clear();
+        etat.version += 1;
+    }
+
+    /// Change la source des tuiles : écarte celles déjà chargées et ignore celles qui arriveraient de l'ancienne.
+    pub fn changer_de_source(
+        &self,
+        charger: impl Fn(CleTuile) -> Result<T, String> + Send + Sync + 'static,
+    ) {
+        let mut etat = self.partage.verrouiller();
+        etat.charger = Arc::new(charger);
+        etat.generation += 1;
+        etat.version += 1;
+        etat.tuiles.clear();
+        etat.arrivees.clear();
+        etat.attente.clear();
+        etat.echecs.clear();
+        etat.en_panne = false;
+        drop(etat);
+        self.partage.reveil.notify_all();
+        self.partage.contexte.request_repaint();
+    }
+
+    fn consulter_toutes<R>(
+        &self,
+        cles: Vec<CleTuile>,
+        mut traiter: impl FnMut(&mut Etat<T>, CleTuile) -> Option<R>,
+    ) -> Vec<R> {
+        let mut etat = self.partage.verrouiller();
+        let resultats = cles
+            .into_iter()
+            .filter_map(|cle| traiter(&mut etat, cle))
+            .collect();
+        let reveiller = etat.prendre_travail_nouveau();
+        drop(etat);
+        if reveiller {
+            self.partage.reveil.notify_all();
+        }
+        resultats
+    }
+
+    /// Demande les tuiles de zoom `z` visibles qui manquent (ou dont le dernier échec est assez ancien pour un nouvel
+    /// essai). À appeler à chaque image : le dessin, lui, peut venir du cache des couches fixes et ne rien demander.
+    pub fn demander_visibles(&self, projector: &Projector, zone: Rect, z: u8) {
+        self.consulter_toutes(tuiles_visibles(projector, zone, z), |etat, cle| {
+            etat.consulter(cle).map(|_| ())
+        });
+    }
+
+    /// Tuiles de zoom `z` visibles ; une tuile qui manque est remplacée par une tuile moins détaillée déjà chargée.
+    pub fn visibles(
+        &self,
+        projector: &Projector,
+        cadrage: &Cadrage,
+        zone: Rect,
+        z: u8,
+    ) -> Vec<TuilePrete<T>> {
+        self.consulter_toutes(tuiles_visibles(projector, zone, z), |etat, demandee| {
+            let (cle, contenu) = match etat.consulter(demandee) {
+                Some(contenu) => (demandee, contenu),
+                None => etat.remplacante(demandee)?,
+            };
+            Some(TuilePrete {
+                emprise: cadrage.emprise(demandee),
+                emprise_du_contenu: cadrage.emprise(cle),
+                contenu,
+            })
+        })
+    }
+}
+
+/// Passage des coordonnées Mercator à l'écran : une échelle et un décalage, au lieu d'une projection par sommet.
+pub struct Cadrage {
+    centre_ecran: Pos2,
+    centre: PointMercator,
+    echelle: f64,
+}
+
+impl Cadrage {
+    pub fn new(projector: &Projector, zone: Rect, zoom: f64) -> Self {
+        let centre = projector.unproject(zone.center().to_vec2());
+        Self {
+            centre_ecran: zone.center(),
+            centre: en_mercator(LonLat {
+                lon: centre.x(),
+                lat: centre.y(),
+            }),
+            echelle: COTE_TUILE * zoom.exp2(),
+        }
+    }
+
+    pub fn placer(&self, p: PointMercator) -> Pos2 {
+        self.centre_ecran
+            + vec2(
+                ((p.x - self.centre.x) * self.echelle) as f32,
+                ((p.y - self.centre.y) * self.echelle) as f32,
+            )
+    }
+
+    /// Emprise d'une tuile à l'écran.
+    pub fn emprise(&self, cle: CleTuile) -> Rect {
+        let n = f64::from(1u32 << cle.z);
+        let coin = |x: u32, y: u32| {
+            self.placer(PointMercator {
+                x: f64::from(x) / n,
+                y: f64::from(y) / n,
+            })
+        };
+        Rect::from_min_max(coin(cle.x, cle.y), coin(cle.x + 1, cle.y + 1))
+    }
+}
+
+/// Tuiles (z, x, y) qui recouvrent `zone`.
+fn tuiles_visibles(projector: &Projector, zone: Rect, z: u8) -> Vec<CleTuile> {
+    let nord_ouest = projector.unproject(zone.left_top().to_vec2());
+    let sud_est = projector.unproject(zone.right_bottom().to_vec2());
+    let n = f64::from(1u32 << z);
+    let colonne = |lon: f64| ((lon + 180.0) / 360.0 * n).floor().clamp(0.0, n - 1.0) as u32;
+    let ligne = |lat: f64| {
+        let r = lat.clamp(-85.05, 85.05).to_radians();
+        ((1.0 - (r.tan() + 1.0 / r.cos()).ln() / std::f64::consts::PI) / 2.0 * n)
+            .floor()
+            .clamp(0.0, n - 1.0) as u32
+    };
+    let (x0, x1) = (colonne(nord_ouest.x()), colonne(sud_est.x()));
+    let (y0, y1) = (ligne(nord_ouest.y()), ligne(sud_est.y()));
+    let mut tuiles = Vec::new();
+    for x in x0.min(x1)..=x0.max(x1) {
+        for y in y0.min(y1)..=y0.max(y1) {
+            tuiles.push(CleTuile { z, x, y });
+        }
+    }
+    tuiles.truncate(VISIBLES_MAX);
+    tuiles
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cle(x: u32) -> CleTuile {
+        CleTuile { z: 15, x, y: 0 }
+    }
+
+    fn etat_vide() -> Etat<()> {
+        Etat::new(Arc::new(|_| Ok(())))
+    }
+
+    fn avec_la_carte(zone: Rect, zoom: f64, essai: impl FnOnce(&Projector)) {
+        let mut memoire = walkers::MapMemory::default();
+        memoire.set_zoom(zoom).expect("zoom valide");
+        let centre = walkers::lon_lat(5.04, 47.32);
+        essai(&Projector::new(
+            zone,
+            &walkers::MercatorProjection,
+            &memoire,
+            centre,
+        ));
+    }
+
+    #[test]
+    fn les_tuiles_couvrent_toute_une_carte_en_plein_ecran() {
+        let zone = Rect::from_min_size(Pos2::ZERO, vec2(3840.0, 2160.0));
+        avec_la_carte(zone, 15.0, |projector| {
+            let cadrage = Cadrage::new(projector, zone, 15.0);
+            let couverte = tuiles_visibles(projector, zone, 15)
+                .into_iter()
+                .fold(Rect::NOTHING, |r, cle| r.union(cadrage.emprise(cle)));
+            assert!(couverte.expand(0.1).contains_rect(zone), "{couverte:?}");
+        });
+    }
+
+    #[test]
+    fn une_tuile_est_demandee_une_seule_fois_puis_rendue() {
+        let mut etat = etat_vide();
+        assert!(etat.consulter(cle(1)).is_none());
+        assert!(etat.consulter(cle(1)).is_none());
+        assert_eq!(etat.attente, vec![cle(1)]);
+        etat.attente.clear();
+        etat.ranger(cle(1), 0, Ok(()));
+        assert!(etat.consulter(cle(1)).is_some());
+        assert!(etat.attente.is_empty());
+    }
+
+    #[test]
+    fn la_version_augmente_a_l_arrivee_ou_a_l_echec_d_une_tuile() {
+        let mut etat = etat_vide();
+        let v0 = etat.version;
+        etat.ranger(cle(1), 0, Ok(()));
+        let v1 = etat.version;
+        assert!(v1 > v0, "tuile arrivée");
+        etat.ranger(cle(2), 0, Err("panne".to_owned()));
+        assert!(etat.version > v1, "tuile échouée");
+    }
+
+    #[test]
+    fn les_fils_ne_sont_reveilles_que_pour_une_tuile_nouvelle() {
+        let mut etat = etat_vide();
+        assert!(!etat.prendre_travail_nouveau());
+        etat.consulter(cle(1));
+        assert!(etat.prendre_travail_nouveau());
+        etat.consulter(cle(1));
+        assert!(!etat.prendre_travail_nouveau(), "déjà demandée");
+        etat.consulter(cle(2));
+        etat.consulter(cle(3));
+        assert!(etat.prendre_travail_nouveau());
+        assert!(!etat.prendre_travail_nouveau());
+    }
+
+    #[test]
+    fn une_tuile_en_echec_n_est_pas_redemandee_tout_de_suite() {
+        let mut etat = etat_vide();
+        etat.consulter(cle(2));
+        etat.attente.clear();
+        etat.ranger(cle(2), 0, Err("panne".to_owned()));
+        assert!(etat.consulter(cle(2)).is_none());
+        assert!(
+            etat.attente.is_empty(),
+            "pas de nouvelle demande avant le délai"
+        );
+        etat.echecs
+            .insert(cle(2), Instant::now() - DELAI_NOUVEL_ESSAI);
+        assert!(etat.consulter(cle(2)).is_none());
+        assert_eq!(etat.attente, vec![cle(2)], "redemandée après le délai");
+    }
+
+    #[test]
+    fn une_tuile_en_echec_est_remplacee_par_sa_parente_chargee() {
+        let mut etat = etat_vide();
+        let parente = CleTuile { z: 13, x: 1, y: 0 };
+        etat.ranger(parente, 0, Ok(()));
+        assert!(!etat.en_panne);
+        etat.consulter(cle(5));
+        etat.ranger(cle(5), 0, Err("panne".to_owned()));
+        assert!(etat.en_panne);
+        assert!(etat.remplacante(cle(5)).is_some(), "5 >> 2 = 1");
+        assert!(etat.remplacante(cle(9)).is_none(), "9 >> 2 = 2");
+    }
+
+    #[test]
+    fn le_cadrage_place_les_points_comme_la_carte() {
+        let mut memoire = walkers::MapMemory::default();
+        let zone = Rect::from_min_size(Pos2::new(30.0, 40.0), vec2(900.0, 700.0));
+        for zoom in [8.0, 11.3, 15.0, 18.7] {
+            memoire.set_zoom(zoom).expect("zoom valide");
+            let projector = Projector::new(
+                zone,
+                &walkers::MercatorProjection,
+                &memoire,
+                walkers::lon_lat(5.04, 47.32),
+            );
+            let cadrage = Cadrage::new(&projector, zone, zoom);
+            for decalage in [-300.0, 0.0, 250.0] {
+                let attendu = zone.center() + vec2(decalage, -decalage);
+                let position = projector.unproject(attendu.to_vec2());
+                let obtenu = cadrage.placer(en_mercator(LonLat {
+                    lon: position.x(),
+                    lat: position.y(),
+                }));
+                assert!(obtenu.distance(attendu) < 0.1, "zoom {zoom} : {obtenu:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn la_memoire_est_bornee() {
+        let mut etat = etat_vide();
+        for x in 0..(TUILES_MAX + 10) as u32 {
+            etat.ranger(cle(x), 0, Ok(()));
+        }
+        assert_eq!(etat.tuiles.len(), TUILES_MAX);
+        assert!(
+            etat.consulter(cle(0)).is_none(),
+            "la plus ancienne est partie"
+        );
+        let dernier = (TUILES_MAX + 9) as u32;
+        assert!(etat.consulter(cle(dernier)).is_some());
+    }
+
+    #[test]
+    fn la_file_d_attente_est_bornee_et_garde_les_plus_recentes() {
+        let mut etat = etat_vide();
+        for x in 0..(FILE_MAX + 5) as u32 {
+            etat.consulter(cle(x));
+        }
+        assert_eq!(etat.attente.len(), FILE_MAX);
+        assert_eq!(etat.attente.last(), Some(&cle((FILE_MAX + 4) as u32)));
+        assert!(!etat.tuiles.contains_key(&cle(0)));
+    }
+
+    #[test]
+    fn une_tuile_d_une_ancienne_generation_est_ignoree() {
+        let mut etat = etat_vide();
+        etat.generation = 2;
+        let v0 = etat.version;
+        etat.ranger(cle(1), 1, Ok(()));
+        assert_eq!(etat.version, v0);
+        assert!(etat.tuiles.is_empty());
+        etat.ranger(cle(1), 2, Ok(()));
+        assert_eq!(etat.version, v0 + 1);
+        assert!(etat.tuiles.contains_key(&cle(1)));
+    }
+}
