@@ -316,10 +316,11 @@ Découpage proposé, un lot validé à l'écran par l'auteur avant le suivant :
   estimation) ; deux ponts qui se suivent mesurés chacun pour soi, là où le site les réunit (Vandenesse-en-Auxois,
   D977BIS et D18A : canal et rivière) ; voie ferrée et routes numérotées citées même quand il y a aussi de l'eau.
 - U9, commandes de la photo. Fait (22/12/2026), reste à valider à l'écran : en bas à droite, une colonne d'un bouton de
-  large (boussole et « Suivre le cap », puis photo suivante et précédente) ; un clic sur la boussole revient face au cap
+  large, sans couleur pour ne pas distraire (boussole et « Suivre le cap », puis photo suivante et précédente) ; un clic sur la boussole revient face au cap
   de la photo ; quarts de tour et demi-tour au clavier seulement (Maj + flèches), plus de repli des commandes ; barre de
   lecture toujours là en bas au centre, sans croix d'arrêt, vitesse réglable à l'arrêt et retenue pendant la séance ;
-  faute de place entre l'encart du lieu et les commandes, la barre est masquée.
+  faute de place entre l'encart du lieu et les commandes, la barre est masquée. En lecture à 2× ou plus, aucune image en
+  haute définition n'est demandée ; elle revient à la pause et à la fin de la séquence.
 
 À vérifier à chaque lot : thèmes clair et sombre, panneau étroit et large, carte détachée, échelles d'affichage de
 100 à 200 %, Linux et Windows. Sauf U8 et U9, aucune fonction ni aucun calcul ne change ; les boutons sans effet restent grisés.

@@ -731,6 +731,8 @@ impl Visura {
         });
         if devant.is_empty() {
             self.lecteur = None;
+            // La lecture finie, la haute définition suspendue peut être demandée : à l'image suivante.
+            contexte.request_repaint();
             return;
         }
         let pretes: Vec<bool> = devant
@@ -2180,6 +2182,9 @@ impl eframe::App for Visura {
             .suivre_la_mesure(self.hauteur.mesures.outil_de_photo_actif());
         // La liste des mesures, si elle est affichée, dit quelle mesure de la carte est survolée.
         self.hauteur.mesures.survoler_carte(None);
+        if let Some(photo) = &mut self.photo {
+            photo.suspendre_la_hd(self.lecteur.is_some_and(|lecteur| lecteur.sans_hd()));
+        }
         let Vues {
             reponse_boite,
             action_photo,

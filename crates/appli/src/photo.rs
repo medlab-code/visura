@@ -151,6 +151,8 @@ pub struct PhotoOuverte {
     hd_manquante: bool,
     /// Aucune image HD n'est demandée avant cet instant (voir [`attente_hd`]).
     hd_pas_avant: Option<Instant>,
+    /// Aucune image HD n'est demandée, même celles des voisines : une lecture rapide est en cours.
+    hd_suspendue: bool,
     /// Largeur / hauteur de la zone d'affichage à la dernière image.
     rapport: f64,
     /// Rapport largeur/hauteur de l'image SD (photos classiques), connu à son arrivée.
@@ -179,6 +181,11 @@ impl PhotoOuverte {
     pub fn avec_hd_a_partir_de(mut self, instant: Instant) -> Self {
         self.hd_pas_avant = Some(instant);
         self
+    }
+
+    /// Suspend (ou reprend) toutes les demandes d'images HD ; celles en attente sont abandonnées.
+    pub fn suspendre_la_hd(&mut self, suspendue: bool) {
+        self.hd_suspendue = suspendue;
     }
 
     /// Temps qui reste avant de demander la haute définition ; `None` quand elle peut l'être.
@@ -225,6 +232,7 @@ impl PhotoOuverte {
             hd_entiere_recue: false,
             hd_manquante: false,
             hd_pas_avant: None,
+            hd_suspendue: false,
             rapport: RAPPORT_PAR_DEFAUT,
             rapport_image: None,
             echecs: HashSet::new(),
@@ -417,11 +425,11 @@ impl PhotoOuverte {
         telechargeur.demander(self.generation, demandes);
     }
 
-    /// Les demandes à faire à l'instant `maintenant` : la SD tout de suite, le reste après l'attente de la HD.
-    /// `hd_manquante` reste vrai pendant cette attente : la photo n'est pas complète.
+    /// Les demandes à faire à l'instant `maintenant` : la SD tout de suite, le reste après l'attente de la HD,
+    /// et rien d'autre si elle est suspendue. `hd_manquante` reste vrai pendant cette attente : la photo n'est pas complète.
     fn demandes_du_moment(&mut self, rapport: f64, maintenant: Instant) -> Vec<Demande> {
         let demandes = self.demandes_avec_les_voisines(rapport);
-        if self.sd_recue && self.reste_avant_hd(maintenant).is_some() {
+        if self.sd_recue && (self.hd_suspendue || self.reste_avant_hd(maintenant).is_some()) {
             return Vec::new();
         }
         demandes
@@ -1012,6 +1020,20 @@ mod tests {
         let apres = debut + ATTENTE_HD;
         assert_eq!(photo.reste_avant_hd(apres), None);
         assert!(!photo.demandes_du_moment(1.5, apres).is_empty());
+    }
+
+    #[test]
+    fn la_hd_suspendue_n_est_jamais_demandee_ni_celle_des_voisines() {
+        let mut photo = essais::photo_pour_essai(Some(0.0));
+        photo.definir_demandes_voisines(vec![demande_voisine(Cote::Suivante, 1, 3)]);
+        photo.suspendre_la_hd(true);
+        let debut = Instant::now();
+        assert_eq!(photo.demandes_du_moment(1.5, debut)[0].contenu, Contenu::Sd);
+        photo.recevoir(resultat(Contenu::Sd, image_unie(64, 32)), 1.5);
+        let bien_plus_tard = debut + Duration::from_secs(10);
+        assert!(photo.demandes_du_moment(1.5, bien_plus_tard).is_empty());
+        photo.suspendre_la_hd(false);
+        assert!(!photo.demandes_du_moment(1.5, bien_plus_tard).is_empty());
     }
 
     #[test]

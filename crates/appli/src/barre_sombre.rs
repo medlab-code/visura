@@ -38,6 +38,11 @@ pub fn fond_du_bouton(peintre: &Painter, rect: Rect, allume: bool, survole: bool
     }
 }
 
+/// Fond d'un bouton allumé en permanence : gris clair, sans couleur, pour ne pas attirer l'œil sur la photo.
+pub fn fond_allume_discret(peintre: &Painter, rect: Rect) {
+    peintre.rect_filled(rect, RAYON_BOUTON, Color32::from_white_alpha(50));
+}
+
 /// Couleur de l'icône ou du texte d'un bouton, atténuée s'il ne peut pas agir.
 pub fn encre(actif: bool) -> Color32 {
     Color32::from_white_alpha(if actif { 235 } else { 80 })

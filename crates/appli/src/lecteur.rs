@@ -13,6 +13,10 @@ use crate::voisines::{PHOTOS_DEVANT, Sens};
 /// sautées (`choisir_pas`) : la charge du réseau reste bornée par la préparation des voisines, pas par la vitesse.
 pub const VITESSES: [u32; 5] = [1, 2, 4, 8, 16];
 
+/// Vitesse à partir de laquelle aucune image en haute définition n'est demandée : la photo passe avant qu'elle serve, et
+/// ses tuiles retarderaient les photos suivantes.
+const VITESSE_SANS_HD: u32 = 2;
+
 /// Ce que l'utilisateur demande au lecteur.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Commande {
@@ -56,6 +60,11 @@ impl Lecteur {
     /// Photos par seconde.
     pub fn vitesse(&self) -> u32 {
         VITESSES[self.rang_vitesse]
+    }
+
+    /// La lecture tourne trop vite pour la haute définition ; en pause, elle est de nouveau permise.
+    pub fn sans_hd(&self) -> bool {
+        !self.en_pause && self.vitesse() >= VITESSE_SANS_HD
     }
 
     /// Intervalle entre deux pas.
@@ -175,6 +184,18 @@ mod tests {
         let lecteur = Lecteur::nouveau(Sens::Avant, 8, depart);
         assert_eq!(lecteur.vitesse(), 8);
         assert_eq!(lecteur.intervalles_dus(depart), 1);
+    }
+
+    #[test]
+    fn pas_de_hd_a_partir_de_deux_photos_par_seconde_sauf_en_pause() {
+        let mut lecteur = Lecteur::nouveau(Sens::Avant, 1, Instant::now());
+        assert!(!lecteur.sans_hd());
+        for vitesse in [2, 4, 8, 16] {
+            lecteur.choisir_vitesse(vitesse);
+            assert!(lecteur.sans_hd(), "{vitesse}×");
+        }
+        lecteur.basculer_pause(Instant::now());
+        assert!(!lecteur.sans_hd());
     }
 
     #[test]

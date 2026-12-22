@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Commandes posées sur la photo, en bas à droite : une colonne d'un bouton de large, en deux panneaux.
-//!   En haut : la boussole (un clic revient face au cap de la photo), puis « Suivre le cap » (bleu quand il est allumé).
+//!   En haut : la boussole (un clic revient face au cap de la photo), puis « Suivre le cap » (fond gris clair quand il est
+//!   allumé). Aucune couleur : toujours visibles, elles ne doivent pas distraire de la photo.
 //!   En bas, dans le coin : photo suivante (flèche haut), puis photo précédente (flèche bas).
 //! Les quarts de tour, le demi-tour, le zoom et le plein écran n'ont pas de bouton ici : ils se donnent au clavier. La
 //! lecture est dans `barre_lecture`.
@@ -179,8 +180,10 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Ordre> {
         if survole {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let allume = ordre == Ordre::SuivreLeCap && etat.suivre_le_cap;
-        barre_sombre::fond_du_bouton(&peintre, rect, allume, survole);
+        if ordre == Ordre::SuivreLeCap && etat.suivre_le_cap {
+            barre_sombre::fond_allume_discret(&peintre, rect);
+        }
+        barre_sombre::fond_du_bouton(&peintre, rect, false, survole);
         let couleur = barre_sombre::encre(actif);
         dessiner_icone(&peintre, ordre, rect.center(), couleur, etat);
         if reponse.clicked() && actif {
@@ -242,7 +245,7 @@ fn dessiner_fleche_droite(peintre: &Painter, centre: Pos2, sens: f32, trait_: St
     pointe(peintre, bout, vec2(0.0, sens), trait_);
 }
 
-/// Rond avec une aiguille : la pointe rouge montre le nord, qui tourne avec le cap regardé.
+/// Rond avec une aiguille : la moitié claire montre le nord, qui tourne avec le cap regardé ; l'autre est estompée.
 fn dessiner_boussole(peintre: &Painter, centre: Pos2, couleur: Color32, etat: &Etat) {
     peintre.circle_stroke(
         centre,
@@ -256,11 +259,6 @@ fn dessiner_boussole(peintre: &Painter, centre: Pos2, couleur: Color32, etat: &E
     };
     let direction = vec2(angle.sin(), -angle.cos());
     let travers = vec2(-direction.y, direction.x) * 3.0;
-    let nord = if etat.a_cap && etat.affichable {
-        Color32::from_rgb(0xe5, 0x39, 0x35)
-    } else {
-        couleur
-    };
     let longueur = 8.5;
     peintre.add(Shape::convex_polygon(
         vec![
@@ -268,7 +266,7 @@ fn dessiner_boussole(peintre: &Painter, centre: Pos2, couleur: Color32, etat: &E
             centre + travers,
             centre - travers,
         ],
-        nord,
+        couleur,
         Stroke::NONE,
     ));
     peintre.add(Shape::convex_polygon(
@@ -277,7 +275,7 @@ fn dessiner_boussole(peintre: &Painter, centre: Pos2, couleur: Color32, etat: &E
             centre + travers,
             centre - travers,
         ],
-        couleur,
+        couleur.gamma_multiply(0.4),
         Stroke::NONE,
     ));
 }
