@@ -9,7 +9,7 @@
 //! encodage puis écriture dans un fichier temporaire, renommé une fois complet. Le résultat s'affiche dans l'onglet
 //! « Vue du dessus ». Une seule exportation à la fois.
 
-use std::fs;
+use services::fichier::ecrire_atomique;
 use std::path::{Path, PathBuf};
 
 use coeur::dessus::geotiff::{depremultiplier, geotiff};
@@ -193,7 +193,7 @@ fn exporter(dialogue: FileDialog, figee: Figee) -> Fin {
     let chemin = avec_extension(chemin)?;
     depremultiplier(&mut octets);
     let image = geotiff(largeur, hauteur, &octets, figee.coins, &figee.description)?;
-    ecrire_sans_troncature(&chemin, &image)?;
+    ecrire_atomique(&chemin, &image)?;
     Ok(Some(nom_du_fichier(&chemin)))
 }
 
@@ -204,19 +204,10 @@ fn nom_du_fichier(chemin: &Path) -> String {
     )
 }
 
-/// Écrit dans un fichier temporaire du même dossier puis le renomme : en cas d'échec, pas de fichier tronqué.
-fn ecrire_sans_troncature(chemin: &Path, octets: &[u8]) -> Result<(), String> {
-    let temporaire = chemin.with_file_name(format!(".{}.tmp", nom_du_fichier(chemin)));
-    let ecrit = fs::write(&temporaire, octets).and_then(|()| fs::rename(&temporaire, chemin));
-    ecrit.map_err(|e| {
-        // Le fichier temporaire n'existe peut-être pas : l'échec du retrait ne dit rien de plus.
-        let _ = fs::remove_file(&temporaire);
-        format!("écriture de {} impossible : {e}", chemin.display())
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     const UUID: &str = "0a1b2c3d-1111-2222-3333-444455556666";
@@ -319,7 +310,7 @@ mod tests {
     fn l_ecriture_laisse_le_fichier_complet_et_aucun_temporaire() {
         let dossier = dossier_d_essai("ecriture");
         let chemin = dossier.join("vue.tif");
-        ecrire_sans_troncature(&chemin, b"II*\0essai").unwrap();
+        ecrire_atomique(&chemin, b"II*\0essai").unwrap();
         assert_eq!(fs::read(&chemin).unwrap(), b"II*\0essai");
         assert_eq!(fs::read_dir(&dossier).unwrap().count(), 1);
         fs::remove_dir_all(&dossier).unwrap();
@@ -329,7 +320,7 @@ mod tests {
     fn une_ecriture_impossible_ne_laisse_rien_et_dit_pourquoi() {
         let dossier = dossier_d_essai("echec");
         let chemin = dossier.join("absent").join("vue.tif");
-        let erreur = ecrire_sans_troncature(&chemin, b"x").unwrap_err();
+        let erreur = ecrire_atomique(&chemin, b"x").unwrap_err();
         assert!(erreur.contains("impossible"), "{erreur}");
         assert_eq!(fs::read_dir(&dossier).unwrap().count(), 0);
         fs::remove_dir_all(&dossier).unwrap();

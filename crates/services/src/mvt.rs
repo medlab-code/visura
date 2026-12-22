@@ -342,6 +342,18 @@ pub fn decoder_tuile_mvt(
     couches
 }
 
+/// Vrai si `octets` se lit de bout en bout comme une tuile MVT : ni page d'erreur, ni tuile tronquée.
+fn est_tuile_mvt(octets: &[u8]) -> bool {
+    let mut c = 0;
+    while c < octets.len() {
+        let lu = lire_varint(octets, &mut c).and_then(|tag| sauter_champ(octets, tag & 7, &mut c));
+        if lu.is_none() {
+            return false;
+        }
+    }
+    true
+}
+
 /// Tuile vectorielle d'un jeu de la Géoplateforme (`PLAN.IGN`, `BDTOPO`…), réduite aux couches voulues et gardée en cache
 /// disque ; vide si la Géoplateforme n'a pas de tuile à cet endroit.
 pub fn tuile_geoplateforme(
@@ -359,6 +371,7 @@ pub fn tuile_geoplateforme(
     if let Some(octets) = chemin
         .as_deref()
         .and_then(|chemin| lire_fichier_si_frais(chemin, AGE_MAXIMAL_CACHE))
+        .filter(|octets| est_tuile_mvt(octets))
     {
         return Ok(decoder_tuile_mvt(&octets, z, x, y, couches_voulues));
     }
@@ -375,6 +388,9 @@ pub fn tuile_geoplateforme(
         .error_for_status()
         .and_then(|reponse| reponse.bytes())
         .map_err(|erreur| format!("tuile {jeu} refusée : {erreur}"))?;
+    if !est_tuile_mvt(&octets) {
+        return Err(format!("tuile {jeu} illisible"));
+    }
     if let Some(chemin) = chemin {
         ecrire_fichier_si_place(&chemin, &octets);
     }
@@ -445,6 +461,9 @@ mod tests {
         let mut tuile = Vec::new();
         push_bytes(&mut tuile, 3, &layer);
 
+        assert!(est_tuile_mvt(&tuile));
+        assert!(!est_tuile_mvt(&tuile[..tuile.len() - 1]), "tuile tronquée");
+        assert!(!est_tuile_mvt(b"<html>panne</html>"));
         let couches = decoder_tuile_mvt(&tuile, 12, 2105, 1433, &["toponyme_routier_numero_lin"]);
         assert_eq!(couches.len(), 1);
         assert_eq!(couches[0].entites.len(), 1);

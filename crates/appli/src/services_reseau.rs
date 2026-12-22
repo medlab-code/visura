@@ -188,14 +188,15 @@ impl VerificationServices {
     pub fn resume(&self) -> String {
         let (accessibles, _, total) = self.bilan();
         let en_cours = self.etats.iter().filter(|etat| etat.est_en_cours()).count();
+        let s = if accessibles > 1 { "s" } else { "" };
         if accessibles == total {
             format!("{total} services accessibles")
         } else if en_cours == total {
             "Vérification en cours".to_owned()
         } else if en_cours > 0 {
-            format!("{accessibles} services sur {total} accessibles · {en_cours} en cours")
+            format!("{accessibles} service{s} sur {total} accessible{s} · {en_cours} en cours")
         } else {
-            format!("{accessibles} services sur {total} accessibles")
+            format!("{accessibles} service{s} sur {total} accessible{s}")
         }
     }
 
@@ -287,10 +288,7 @@ mod tests {
         assert!(verif.a_un_echec());
         assert_eq!(
             verif.resume(),
-            format!(
-                "1 services sur {total} accessibles · {} en cours",
-                total - 2
-            )
+            format!("1 service sur {total} accessible · {} en cours", total - 2)
         );
 
         verif.etats.fill(EtatService::Accessible);

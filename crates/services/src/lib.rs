@@ -11,6 +11,7 @@ pub mod admin;
 pub mod altimetrie;
 pub mod cache;
 pub mod eau;
+pub mod fichier;
 pub mod lieu;
 pub mod mvt;
 pub mod nuage;
@@ -103,13 +104,15 @@ impl ClientWeb {
 const ATTENTE_429_DEFAUT: Duration = Duration::from_secs(5);
 /// Marge ajoutée à l'attente demandée par le serveur (valeur de départ, à ajuster à l'essai).
 const MARGE_429: Duration = Duration::from_millis(200);
+/// Attente la plus longue acceptée du serveur : au-delà, l'application semblerait figée.
+const ATTENTE_429_MAX_S: f64 = 60.0;
 
 /// Durée à attendre après un « 429 » : les secondes de `Retry-After`, ou la valeur par défaut, plus une marge.
 pub(crate) fn duree_attente_429(retry_after: Option<&str>) -> Duration {
     let base = retry_after
         .and_then(|valeur| valeur.trim().parse::<f64>().ok())
         .filter(|&secondes| secondes.is_finite() && secondes > 0.0)
-        .map(Duration::from_secs_f64)
+        .map(|secondes| Duration::from_secs_f64(secondes.min(ATTENTE_429_MAX_S)))
         .unwrap_or(ATTENTE_429_DEFAUT);
     base + MARGE_429
 }
@@ -145,6 +148,10 @@ mod tests {
     fn attente_429_respecte_retry_after_ou_defaut() {
         assert_eq!(duree_attente_429(Some("4")), Duration::from_millis(4200));
         assert_eq!(duree_attente_429(None), Duration::from_millis(5200));
+        assert_eq!(
+            duree_attente_429(Some("1e30")),
+            Duration::from_millis(60_200)
+        );
         assert_eq!(
             duree_attente_429(Some("invalide")),
             Duration::from_millis(5200)

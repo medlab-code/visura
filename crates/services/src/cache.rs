@@ -4,14 +4,10 @@
 //! Cache disque des réponses des services web avec garde-fou d'espace libre (au moins 3 Go libres).
 
 use std::path::{Path, PathBuf};
-#[cfg(not(windows))]
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use crate::Application;
-
-#[cfg(not(windows))]
-static COMPTEUR_TMP: AtomicU64 = AtomicU64::new(0);
+use crate::fichier::ecrire_atomique;
 
 /// Espace libre minimal sur le disque du cache (règle absolue du projet : 3 Go).
 pub const ESPACE_LIBRE_MINIMAL_OCTETS: u64 = 3 * 1024 * 1024 * 1024;
@@ -19,13 +15,20 @@ pub const ESPACE_LIBRE_MINIMAL_OCTETS: u64 = 3 * 1024 * 1024 * 1024;
 /// Durée de validité par défaut d'une entrée du cache (21 jours, alignée sur les tuiles IGN).
 pub const AGE_MAXIMAL_CACHE: Duration = Duration::from_secs(21 * 24 * 3600);
 
+/// Emplacement du cache disque de l'application, qu'il soit utilisable ou non.
+pub fn emplacement_cache(application: Application, sous_dossier: &str) -> Option<PathBuf> {
+    Some(
+        dirs::cache_dir()?
+            .join(application.dossier_cache)
+            .join(sous_dossier),
+    )
+}
+
 /// Dossier du cache disque de l'application (`donnees`, `tuiles`…), ou la raison pour laquelle il n'est pas
 /// utilisable (introuvable, non créable, moins de 3 Go libres).
 pub fn dossier_cache(application: Application, sous_dossier: &str) -> Result<PathBuf, String> {
-    let dossier = dirs::cache_dir()
-        .ok_or("dossier de cache de l'utilisateur introuvable")?
-        .join(application.dossier_cache)
-        .join(sous_dossier);
+    let dossier = emplacement_cache(application, sous_dossier)
+        .ok_or("dossier de cache de l'utilisateur introuvable")?;
     std::fs::create_dir_all(&dossier)
         .map_err(|erreur| format!("création de {} impossible : {erreur}", dossier.display()))?;
     let libre = fs4::available_space(&dossier)
@@ -88,25 +91,40 @@ pub fn ecrire_fichier_si_place(chemin: &Path, contenu: &[u8]) -> bool {
     }
     let suffisant =
         fs4::available_space(dossier).is_ok_and(|libre| libre >= ESPACE_LIBRE_MINIMAL_OCTETS);
-    if !suffisant {
-        return false;
-    }
+    suffisant && ecrire_atomique(chemin, contenu).is_ok()
+}
 
-    #[cfg(windows)]
-    {
-        std::fs::write(chemin, contenu).is_ok()
-    }
-    #[cfg(not(windows))]
-    {
-        let seq = COMPTEUR_TMP.fetch_add(1, Ordering::Relaxed);
-        let temporaire = chemin.with_extension(format!("{}.{seq}.tmp", std::process::id()));
-        let ecrit = std::fs::write(&temporaire, contenu)
-            .and_then(|()| std::fs::rename(&temporaire, chemin));
-        if ecrit.is_err() {
-            let _ = std::fs::remove_file(&temporaire);
-            return false;
+/// Supprime les fichiers les plus anciens de `dossier` jusqu'à ce qu'il pèse au plus `maximum` octets.
+pub fn limiter_taille(dossier: &Path, maximum: u64) {
+    let mut fichiers = Vec::new();
+    lister_fichiers(dossier, &mut fichiers);
+    let mut total: u64 = fichiers.iter().map(|(_, taille, _)| taille).sum();
+    fichiers.sort_by_key(|&(date, _, _)| date);
+    for (_, taille, chemin) in fichiers {
+        if total <= maximum {
+            break;
         }
-        true
+        if std::fs::remove_file(&chemin).is_ok() {
+            total -= taille;
+        }
+    }
+}
+
+/// Date, taille et chemin des fichiers de `dossier` et de ses sous-dossiers ; ce qui est illisible est passé.
+fn lister_fichiers(dossier: &Path, fichiers: &mut Vec<(SystemTime, u64, PathBuf)>) {
+    let Ok(entrees) = std::fs::read_dir(dossier) else {
+        return;
+    };
+    for entree in entrees.flatten() {
+        // `DirEntry::metadata` ne suit pas les liens : on ne sort pas du cache.
+        let Ok(infos) = entree.metadata() else {
+            continue;
+        };
+        if infos.is_dir() {
+            lister_fichiers(&entree.path(), fichiers);
+        } else if let Ok(date) = infos.modified() {
+            fichiers.push((date, infos.len(), entree.path()));
+        }
     }
 }
 
@@ -163,6 +181,28 @@ mod tests {
             assert!(!ecrit);
         }
 
+        let _ = std::fs::remove_dir_all(&racine);
+    }
+
+    #[test]
+    fn la_limite_de_taille_retire_les_plus_anciens() {
+        let racine =
+            std::env::temp_dir().join(format!("visura-test-limite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&racine);
+        std::fs::create_dir_all(racine.join("sous")).unwrap();
+        for (nom, age_s) in [("a", 30), ("sous/b", 20), ("c", 10)] {
+            let fichier = std::fs::File::create(racine.join(nom)).unwrap();
+            fichier.set_len(100).unwrap();
+            fichier
+                .set_modified(SystemTime::now() - Duration::from_secs(age_s))
+                .unwrap();
+        }
+        limiter_taille(&racine, 300);
+        assert!(racine.join("a").exists(), "sous la limite : rien à retirer");
+        limiter_taille(&racine, 150);
+        assert!(!racine.join("a").exists());
+        assert!(!racine.join("sous/b").exists());
+        assert!(racine.join("c").exists());
         let _ = std::fs::remove_dir_all(&racine);
     }
 

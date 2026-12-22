@@ -9,6 +9,7 @@
 pub mod csv;
 pub mod geojson;
 pub mod projection;
+pub mod remplissage;
 pub mod shapefile;
 pub mod style;
 

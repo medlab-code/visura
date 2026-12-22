@@ -755,10 +755,6 @@ impl Carte {
         self.derniere_zone
     }
 
-    pub fn dossier_cache_tuiles(&self) -> Option<&std::path::Path> {
-        self.cache.as_deref()
-    }
-
     /// Vrai si la dernière image a réutilisé les couches fixes en cache (pour le chronomètre).
     pub fn couches_fixes_reutilisees(&self) -> bool {
         self.couches_fixes.reutilises()

@@ -29,21 +29,27 @@ relus.
 - [x] **Confirmation** avant de supprimer un objet, et avant de retirer ou de remplacer une couche modifiée.
 - [x] **Hauteur de caméra** : le SIG et les fiches utilisent celle des mesures (profil de campagne en priorité).
 
-### Lot 2 — Autres défauts
+### Lot 2 — Autres défauts (22/12/2026)
 
-- [ ] **Filtres** (`main.rs`, `appliquer_filtres`) : au changement de filtre ou d'instance, annuler la recherche et
-  l'ouverture en cours, vider voisines et alentours ; au changement d'instance, retirer aussi la séquence.
-- [ ] **Largeur** (`mesure_largeur.rs`, `oublier_la_photo`) : libérer la largeur courante quand un filtre ferme la photo.
-- [ ] **Cache** : « Vider le cache » ne vide rien si moins de 3 Go étaient libres au démarrage ; taille jamais limitée ;
-  réponse WFS ou tuile MVT invalide gardée 21 jours ; écriture non atomique sous Windows.
-- [ ] **Requêteur** (`interface/src/requeteur.rs`) : contour d'une ancienne commune affiché après un autre choix ; PR d'une
-  route non rechargés après une panne.
-- [ ] **CSV** : une première ligne à `0;0` fait lire tout le fichier en WGS 84 ; `POINTZ` non reconnu ; la mesure de
-  `POINT M` est lue comme une altitude.
-- [ ] **Carte** : remplissage faux des polygones concaves (`convex_polygon`).
-- [ ] **Fichiers malformés** : borner les réservations de mémoire (Shapefile, COPC) et la récursion COPC ; borner
-  `Retry-After`.
-- [ ] **Export des favoris** : écriture non atomique.
+- [x] **Filtres** : un changement de filtre abandonne la recherche et l'ouverture en cours, et refait chercher les photos
+  alentour ; un changement d'instance retire aussi la séquence et ferme la photo.
+- [x] **Largeur** : la largeur courante est libérée quand un filtre ferme la photo ; elle reste dans la liste.
+- [x] **Cache** : « Vider le cache » agit même si le cache est désactivé faute de place ; au plus 2 Go par dossier (données,
+  tuiles), les fichiers les plus anciens sont retirés au démarrage ; une réponse WFS ou une tuile MVT invalide n'est ni
+  gardée, ni relue du cache ; écriture atomique aussi sous Windows.
+- [x] **Requêteur** : le contour d'une commune choisie avant n'arrive plus après un autre choix ; une route dont les PR
+  n'ont pas pu être lus peut être choisie à nouveau.
+- [x] **CSV** : un point à `0;0` est compté comme sans position ; `POINTZ` est reconnu ; la mesure de `POINT M` n'est plus
+  une altitude.
+- [x] **Carte** : polygones concaves et troués remplis correctement (`coeur::sig::remplissage`). Limite : un contour qui se
+  croise lui-même est mal rempli.
+- [x] **Fichiers malformés** : mémoire réservée selon les octets présents (Shapefile), plages et nœuds bornés (COPC), page
+  COPC lue une seule fois ; `Retry-After` borné à 60 s.
+- [x] **Séance SIG** : une couche illisible au démarrage est signalée et son fichier gardé ; une couche vidée de ses objets
+  est restaurée.
+- [x] **Fiches PDF** : pas de fiche avec une photo incomplète (objet signalé après 20 s) ; choix du fichier interrompu
+  signalé.
+- [x] **Écritures** : une seule écriture atomique (`services::fichier`), aussi pour l'export des favoris.
 
 ### Lot 3 — Optimisations et maintenabilité
 
@@ -53,10 +59,10 @@ relus.
 - [ ] Écrire la couche de séance en tâche de fond (50 000 objets : 320 ms de blocage).
 - [ ] Découper `panneau_sig::afficher`, `en_long::composer`, `fiche_sig::avancer` et `main::ui` ; sortir les onglets
   « Filtres » et « Favoris » de `boite_infos.rs`.
-- [ ] Doublons : écriture atomique, `photos_autour` suivi du filtre, `extraire_anneau`, priorité de hauteur de caméra
+- [ ] Doublons : `photos_autour` suivi du filtre, `extraire_anneau`, priorité de hauteur de caméra
   (`profil/lecture.rs`), à placer dans `coeur`.
 - [ ] Code mort : `titre_objet`, `let _ = r` (`mesure_hauteur.rs`), `mvt.rs`, `requeteur.rs`.
-- [ ] « 1 services sur 10 accessibles » : accorder.
+- [x] « 1 services sur 10 accessibles » : accordé (lot 2).
 
 ## Revue du 20/12/2026
 

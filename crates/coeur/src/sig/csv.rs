@@ -66,7 +66,7 @@ pub fn lire_csv(octets: &[u8]) -> Result<CoucheSig, String> {
         } else {
             None
         };
-        let Some(geom) = geom else {
+        let Some(geom) = geom.filter(|g| !g.est_point_origine()) else {
             nb_ignores += 1;
             continue;
         };
@@ -252,6 +252,11 @@ enum GeometrieBrute {
 }
 
 impl GeometrieBrute {
+    /// Un point à exactement (0, 0) vaut « sans position ».
+    fn est_point_origine(&self) -> bool {
+        matches!(self, Self::Point((x, y, _)) if *x == 0.0 && *y == 0.0)
+    }
+
     fn premier_sommet(&self) -> Option<(f64, f64)> {
         let p = match self {
             Self::Point(p) => *p,
@@ -283,38 +288,39 @@ impl GeometrieBrute {
 fn parser_wkt(texte: &str) -> Option<GeometrieBrute> {
     let t = texte.trim();
     let debut_par = t.find('(')?;
-    let entete = t[..debut_par].trim().to_ascii_uppercase();
     let corps = t[debut_par..].trim();
     if !corps.starts_with('(') || !corps.ends_with(')') {
         return None;
     }
 
-    let mot_type = entete.split_whitespace().next()?;
+    let (mot_type, avec_z) = analyser_type_wkt(&t[..debut_par]);
     let interne = &corps[1..corps.len() - 1];
+    let sommet = |s: &str| parser_sommet_wkt(s, avec_z);
+    let liste = |s: &str| parser_liste_sommets_wkt(s, avec_z);
+    let anneaux = |s: &str| parser_anneaux_wkt(s, avec_z);
 
-    match mot_type {
-        "POINT" => Some(GeometrieBrute::Point(parser_sommet_wkt(interne)?)),
-        "LINESTRING" => Some(GeometrieBrute::Ligne(parser_liste_sommets_wkt(interne)?)),
-        "POLYGON" => Some(GeometrieBrute::Polygone(parser_anneaux_wkt(interne)?)),
+    match mot_type.as_str() {
+        "POINT" => Some(GeometrieBrute::Point(sommet(interne)?)),
+        "LINESTRING" => Some(GeometrieBrute::Ligne(liste(interne)?)),
+        "POLYGON" => Some(GeometrieBrute::Polygone(anneaux(interne)?)),
         "MULTIPOINT" => {
             let morceaux = separer_groupes_parentheses(interne);
             if morceaux.is_empty() {
-                let pts = parser_liste_sommets_wkt(interne)?;
-                Some(GeometrieBrute::MultiPoint(pts))
+                Some(GeometrieBrute::MultiPoint(liste(interne)?))
             } else {
                 let pts = morceaux
                     .into_iter()
-                    .map(parser_sommet_wkt)
+                    .map(sommet)
                     .collect::<Option<Vec<_>>>()?;
                 Some(GeometrieBrute::MultiPoint(pts))
             }
         }
-        "MULTILINESTRING" => Some(GeometrieBrute::MultiLigne(parser_anneaux_wkt(interne)?)),
+        "MULTILINESTRING" => Some(GeometrieBrute::MultiLigne(anneaux(interne)?)),
         "MULTIPOLYGON" => {
             let groupes = separer_groupes_parentheses(interne);
             let polys = groupes
                 .into_iter()
-                .map(parser_anneaux_wkt)
+                .map(anneaux)
                 .collect::<Option<Vec<_>>>()?;
             (!polys.is_empty()).then_some(GeometrieBrute::MultiPolygone(polys))
         }
@@ -322,29 +328,42 @@ fn parser_wkt(texte: &str) -> Option<GeometrieBrute> {
     }
 }
 
-fn parser_sommet_wkt(texte: &str) -> Option<SommetBrut> {
+/// Sépare le mot de type de son suffixe `Z`, `M` ou `ZM`, collé ou non. Le booléen est faux pour `M` seul : la
+/// troisième valeur est alors une mesure et non une altitude.
+fn analyser_type_wkt(entete: &str) -> (String, bool) {
+    let mut mot: String = entete.split_whitespace().collect();
+    mot.make_ascii_uppercase();
+    for (suffixe, avec_z) in [("ZM", true), ("Z", true), ("M", false)] {
+        if let Some(base) = mot.strip_suffix(suffixe) {
+            return (base.to_owned(), avec_z);
+        }
+    }
+    (mot, true)
+}
+
+fn parser_sommet_wkt(texte: &str, avec_z: bool) -> Option<SommetBrut> {
     let mut vals = texte
         .split_whitespace()
         .filter_map(|v| v.parse::<f64>().ok().filter(|n| n.is_finite()));
     let x = vals.next()?;
     let y = vals.next()?;
-    let z = vals.next();
+    let z = vals.next().filter(|_| avec_z);
     Some((x, y, z))
 }
 
-fn parser_liste_sommets_wkt(texte: &str) -> Option<Vec<SommetBrut>> {
+fn parser_liste_sommets_wkt(texte: &str, avec_z: bool) -> Option<Vec<SommetBrut>> {
     let pts: Vec<SommetBrut> = texte
         .split(',')
-        .map(parser_sommet_wkt)
+        .map(|s| parser_sommet_wkt(s, avec_z))
         .collect::<Option<Vec<_>>>()?;
     (!pts.is_empty()).then_some(pts)
 }
 
-fn parser_anneaux_wkt(texte: &str) -> Option<Vec<Vec<SommetBrut>>> {
+fn parser_anneaux_wkt(texte: &str, avec_z: bool) -> Option<Vec<Vec<SommetBrut>>> {
     let groupes = separer_groupes_parentheses(texte);
     let anneaux = groupes
         .into_iter()
-        .map(parser_liste_sommets_wkt)
+        .map(|g| parser_liste_sommets_wkt(g, avec_z))
         .collect::<Option<Vec<_>>>()?;
     (!anneaux.is_empty()).then_some(anneaux)
 }
@@ -412,5 +431,48 @@ mod tests {
         let couche = lire_csv(b"nom;lon;lat\na;5.0;47.0\nb;;\nc;x;47.0\n").unwrap();
         assert_eq!(couche.objets.len(), 1);
         assert_eq!(couche.nb_ignores, 2);
+    }
+
+    #[test]
+    fn point_origine_ignore() {
+        let couche = lire_csv(b"nom;x;y\na;0;0\nb;700000;6600000\n").unwrap();
+        assert_eq!(couche.objets.len(), 1);
+        assert_eq!(couche.crs_origine, Crs::Lambert93);
+        assert_eq!(couche.nb_ignores, 1);
+        let Geometrie::Point(p) = couche.objets[0].geometrie else {
+            panic!("point attendu");
+        };
+        assert!((p.lon - 3.0).abs() < 1e-6 && (p.lat - 46.5).abs() < 1e-6);
+
+        let couche = lire_csv(b"wkt\nPOINT (0 0)\nPOINT (5 47)\n").unwrap();
+        assert_eq!((couche.objets.len(), couche.nb_ignores), (1, 1));
+    }
+
+    fn altitudes(wkt: &str) -> Vec<Option<f64>> {
+        let couche = lire_csv(format!("wkt;n\n\"{wkt}\";1\n").as_bytes()).unwrap();
+        let mut z = Vec::new();
+        couche.objets[0]
+            .geometrie
+            .pour_chaque_point(&mut |p| z.push(p.z));
+        z
+    }
+
+    #[test]
+    fn suffixes_wkt_z_et_m() {
+        for wkt in [
+            "POINTZ (5 47 200)",
+            "POINT ZM (5 47 200 9)",
+            "pointzm(5 47 200 9)",
+        ] {
+            assert_eq!(altitudes(wkt), [Some(200.0)], "{wkt}");
+        }
+        for wkt in ["POINT M (5 47 9)", "POINTM (5 47 9)"] {
+            assert_eq!(altitudes(wkt), [None], "{wkt}");
+        }
+        assert_eq!(altitudes("LINESTRING M (5 47 1, 5.1 47 2)"), [None, None]);
+        assert_eq!(
+            altitudes("LINESTRINGZ (5 47 1, 5.1 47 2)"),
+            [Some(1.0), Some(2.0)]
+        );
     }
 }

@@ -11,6 +11,7 @@
 //! octets nuls et on l'enveloppe d'un lecteur qui refuse les sauts depuis la fin, pour que la table soit
 //! déclarée manquante sans bouger le curseur, et que la lecture démarre sur le morceau.
 
+use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::time::Duration;
 
@@ -30,6 +31,10 @@ const TAILLE_ENTREE: usize = 32;
 /// Quota du service : une requête par seconde au plus (en-tête x-ratelimit-limit-second).
 const ECART_REQUETES: Duration = Duration::from_millis(1100);
 const NB_TENTATIVES_429: usize = 6;
+/// Tailles au-delà desquelles une dalle est tenue pour abîmée : plage lue, puis nœud décompressé. Un nœud LiDAR HD
+/// pèse au plus quelques Mo.
+const PLAGE_MAX_OCTETS: u64 = 64 * 1024 * 1024;
+const NOEUD_MAX_OCTETS: usize = 512 * 1024 * 1024;
 /// Les dalles publiées ne changent plus (une nouvelle publication porte une nouvelle adresse) :
 /// les plages lues n'expirent jamais du cache disque.
 const AGE_ILLIMITE: Duration = Duration::MAX;
@@ -176,11 +181,11 @@ fn parser_dalles(json: &str) -> Result<Vec<String>, String> {
 
 /// Ouvre une dalle : lit son en-tête et ses VLRs, vérifie le format COPC.
 pub fn ouvrir(client: &ClientWeb, url: &str, suivi: Suivi) -> Result<Dalle, String> {
-    let (mut entete, _) = plage(client, url, 0, TAILLE_EN_TETE as usize, suivi)?;
+    let (mut entete, _) = plage(client, url, 0, TAILLE_EN_TETE, suivi)?;
     // Les VLRs tiennent jusqu'au début des données de points : relecture au besoin.
     let debut_donnees = u32_le(&entete, DEBUT_DONNEES) as usize;
     if debut_donnees > entete.len() {
-        entete = plage(client, url, 0, debut_donnees, suivi)?.0;
+        entete = plage(client, url, 0, debut_donnees as u64, suivi)?.0;
     }
     if entete.len() < TAILLE_EN_TETE as usize || debut_donnees < 375 || debut_donnees > entete.len()
     {
@@ -249,14 +254,7 @@ pub fn noeuds_dans(
         suivi,
     };
     let mut noeuds = Vec::new();
-    page(
-        client,
-        dalle,
-        &recherche,
-        dalle.racine.0,
-        dalle.racine.1,
-        &mut noeuds,
-    )?;
+    pages(client, dalle, &recherche, &mut noeuds)?;
     Ok(noeuds)
 }
 
@@ -267,42 +265,46 @@ struct Recherche<'a> {
     suivi: Suivi<'a>,
 }
 
-/// Lit une page de hiérarchie : entrées de 32 octets, les filles à leur tour.
-fn page(
+/// Lit les pages de hiérarchie depuis la racine : entrées de 32 octets, et pages filles qui touchent la zone.
+fn pages(
     client: &ClientWeb,
     dalle: &Dalle,
     recherche: &Recherche,
-    at: u64,
-    taille: u64,
     noeuds: &mut Vec<Noeud>,
 ) -> Result<(), String> {
-    let (entrees, _) = plage(client, &dalle.url, at, taille as usize, recherche.suivi)?;
-    for entree in entrees.as_chunks::<TAILLE_ENTREE>().0 {
-        let (profondeur, x, y) = (i32_le(entree, 0), i32_le(entree, 4), i32_le(entree, 8));
-        let at = u64_le(entree, 16);
-        let taille = i32_le(entree, 24) as i64;
-        let points = i32_le(entree, 28);
-        let cote = 2.0 * dalle.demi / 2f64.powi(profondeur);
-        let x0 = dalle.centre[0] - dalle.demi + f64::from(x) * cote;
-        let y0 = dalle.centre[1] - dalle.demi + f64::from(y) * cote;
-        let touche = x0 <= recherche.boite[2]
-            && x0 + cote >= recherche.boite[0]
-            && y0 <= recherche.boite[3]
-            && y0 + cote >= recherche.boite[1]
-            && recherche.bande.is_none_or(|b| b.touche(x0, y0, cote));
-        if !touche {
-            continue;
-        }
-        if points == -1 {
-            // Page de hiérarchie fille.
-            page(client, dalle, recherche, at, taille as u64, noeuds)?;
-        } else if points > 0 {
-            noeuds.push(Noeud {
-                profondeur,
-                at,
-                taille,
-                points,
-            });
+    let mut a_lire = vec![dalle.racine];
+    // Une dalle abîmée peut faire renvoyer une page à elle-même.
+    let mut vues = HashSet::from([dalle.racine.0]);
+    while let Some((at, taille)) = a_lire.pop() {
+        let (entrees, _) = plage(client, &dalle.url, at, taille, recherche.suivi)?;
+        for entree in entrees.as_chunks::<TAILLE_ENTREE>().0 {
+            let (profondeur, x, y) = (i32_le(entree, 0), i32_le(entree, 4), i32_le(entree, 8));
+            let at = u64_le(entree, 16);
+            let taille = i32_le(entree, 24);
+            let points = i32_le(entree, 28);
+            let cote = 2.0 * dalle.demi / 2f64.powi(profondeur);
+            let x0 = dalle.centre[0] - dalle.demi + f64::from(x) * cote;
+            let y0 = dalle.centre[1] - dalle.demi + f64::from(y) * cote;
+            let touche = x0 <= recherche.boite[2]
+                && x0 + cote >= recherche.boite[0]
+                && y0 <= recherche.boite[3]
+                && y0 + cote >= recherche.boite[1]
+                && recherche.bande.is_none_or(|b| b.touche(x0, y0, cote));
+            if !touche {
+                continue;
+            }
+            if points == -1 {
+                if vues.insert(at) {
+                    a_lire.push((at, u64::try_from(taille).unwrap_or(0)));
+                }
+            } else if points > 0 {
+                noeuds.push(Noeud {
+                    profondeur,
+                    at,
+                    taille: i64::from(taille),
+                    points,
+                });
+            }
         }
     }
     Ok(())
@@ -319,7 +321,7 @@ pub fn lire_points(
     if noeud.points <= 0 || noeud.taille <= 0 {
         return Ok(Vec::new());
     }
-    let (morceau, _) = plage(client, &dalle.url, noeud.at, noeud.taille as usize, suivi)?;
+    let (morceau, _) = plage(client, &dalle.url, noeud.at, noeud.taille as u64, suivi)?;
     // Le vlr laszip peut manquer d'une dalle à l'autre : alors, items par défaut du format de point.
     let vlr = match laz::LazVlr::from_buffer(&dalle.vlr_laszip) {
         Ok(vlr) => vlr,
@@ -333,7 +335,11 @@ pub fn lire_points(
                 .build(),
         ),
     };
-    let mut decomprime = vec![0u8; noeud.points as usize * dalle.longueur_point as usize];
+    let taille_decomprimee = (noeud.points as usize)
+        .checked_mul(usize::from(dalle.longueur_point))
+        .filter(|&taille| taille <= NOEUD_MAX_OCTETS)
+        .ok_or("nuage LiDAR : nœud COPC invalide")?;
+    let mut decomprime = vec![0u8; taille_decomprimee];
     let source = CurseurSansFin {
         morceau,
         position: 0,
@@ -419,9 +425,13 @@ fn plage(
     client: &ClientWeb,
     url: &str,
     debut: u64,
-    taille: usize,
+    taille: u64,
     suivi: Suivi,
 ) -> Result<(Vec<u8>, bool), String> {
+    if taille == 0 || taille > PLAGE_MAX_OCTETS || debut.checked_add(taille).is_none() {
+        return Err("nuage LiDAR : plage COPC invalide".to_owned());
+    }
+    let taille = taille as usize;
     if let Some(racine) = client.cache() {
         let cle = cle_de_cache(url, debut, taille);
         if let Some(octets) =
@@ -549,6 +559,57 @@ mod tests {
             demi_travers: 2.0,
             demi_le_long: 1.0,
         }
+    }
+
+    fn dalle_d_essai(racine: (u64, u64)) -> Dalle {
+        Dalle {
+            url: "https://exemple.test/dalle.copc.laz".to_owned(),
+            format: 6,
+            longueur_point: 30,
+            echelle: [0.01; 3],
+            origine: [0.0; 3],
+            centre: [0.0, 0.0],
+            demi: 500.0,
+            racine,
+            vlr_laszip: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn une_page_qui_se_renvoie_a_elle_meme_n_est_lue_qu_une_fois() {
+        let racine = std::env::temp_dir().join(format!("visura-test-copc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&racine);
+        let application = crate::Application {
+            dossier_cache: "essai",
+            agent: "essai",
+        };
+        let client = ClientWeb::new(application, Some(racine.clone()));
+        let dalle = dalle_d_essai((1000, 64));
+        // Une page fille à la même adresse, puis un nœud de 5 points.
+        let mut entrees = Vec::new();
+        for (at, taille, points) in [(1000u64, 64i32, -1i32), (2000, 10, 5)] {
+            entrees.extend_from_slice(&[0; 16]);
+            entrees.extend_from_slice(&at.to_le_bytes());
+            entrees.extend_from_slice(&taille.to_le_bytes());
+            entrees.extend_from_slice(&points.to_le_bytes());
+        }
+        let chemin = racine
+            .join("nuage")
+            .join(cle_de_cache(&dalle.url, 1000, 64));
+        std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
+        std::fs::write(&chemin, &entrees).unwrap();
+
+        let boite = [-10.0, -10.0, 10.0, 10.0];
+        let noeuds = noeuds_dans(&client, &dalle, boite, None, &|_, _| ()).unwrap();
+        assert_eq!(noeuds.len(), 1);
+        assert_eq!(noeuds[0].points, 5);
+
+        for (at, taille) in [(0, 0), (0, u64::MAX), (u64::MAX, 32)] {
+            let abimee = dalle_d_essai((at, taille));
+            let erreur = noeuds_dans(&client, &abimee, boite, None, &|_, _| ()).unwrap_err();
+            assert!(erreur.contains("plage COPC invalide"), "{erreur}");
+        }
+        let _ = std::fs::remove_dir_all(&racine);
     }
 
     #[test]

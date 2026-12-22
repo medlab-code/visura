@@ -237,7 +237,8 @@ fn parser_enregistrement_shp(code: u32, bloc: &[u8]) -> Result<Option<GeometrieS
             let nb = lire_u32_le(bloc, 36)? as usize;
             let base_xy = 40;
             let base_z = base_xy + nb * 16 + 16;
-            let mut pts = Vec::with_capacity(nb);
+            // Le nombre annoncé n'est pas fiable : la réservation est bornée par les octets présents.
+            let mut pts = Vec::with_capacity(nb.min(bloc.len() / 16));
             for i in 0..nb {
                 let x = lire_f64_le(bloc, base_xy + i * 16)?;
                 let y = lire_f64_le(bloc, base_xy + i * 16 + 8)?;
@@ -265,11 +266,11 @@ fn parser_enregistrement_shp(code: u32, bloc: &[u8]) -> Result<Option<GeometrieS
             let debut_z = debut_xy + nb_points * 16 + 16;
             let a_z = code == 13 || code == 15;
 
-            let mut indices = Vec::with_capacity(nb_parties);
+            let mut indices = Vec::with_capacity(nb_parties.min(bloc.len() / 4));
             for i in 0..nb_parties {
                 indices.push(lire_u32_le(bloc, debut_parties + i * 4)? as usize);
             }
-            let mut points = Vec::with_capacity(nb_points);
+            let mut points = Vec::with_capacity(nb_points.min(bloc.len() / 16));
             for i in 0..nb_points {
                 let x = lire_f64_le(bloc, debut_xy + i * 16)?;
                 let y = lire_f64_le(bloc, debut_xy + i * 16 + 8)?;
@@ -279,7 +280,7 @@ fn parser_enregistrement_shp(code: u32, bloc: &[u8]) -> Result<Option<GeometrieS
                     .filter(|v| v.is_finite() && *v > -1e38);
                 points.push((x, y, z));
             }
-            let mut parties = Vec::with_capacity(nb_parties);
+            let mut parties = Vec::with_capacity(indices.len());
             for p in 0..nb_parties {
                 let d = indices[p];
                 let f = indices
@@ -351,7 +352,7 @@ fn lire_dbf(dbf: &[u8], cpg: Option<&str>) -> Result<ChampsEtLignes, String> {
     }
 
     let colonnes: Vec<String> = champs.iter().map(|c| c.nom.clone()).collect();
-    let mut lignes = Vec::with_capacity(nb_lignes);
+    let mut lignes = Vec::with_capacity(nb_lignes.min((dbf.len() - taille_entete) / taille_ligne));
     let mut curseur = taille_entete;
 
     for _ in 0..nb_lignes {
@@ -654,5 +655,29 @@ mod tests {
         assert_eq!(couche.objets.len(), 2);
         assert!(couche.objets[1].attributs.is_empty());
         assert_eq!(couche.nb_ignores, 1);
+    }
+
+    #[test]
+    fn multipoint_au_nombre_de_points_mensonger() {
+        let mut shp = construire_shp_points(&[]);
+        shp.extend_from_slice(&1u32.to_be_bytes());
+        shp.extend_from_slice(&20u32.to_be_bytes());
+        let mut bloc = [0u8; 40];
+        bloc[0..4].copy_from_slice(&8u32.to_le_bytes());
+        bloc[36..40].copy_from_slice(&u32::MAX.to_le_bytes());
+        shp.extend_from_slice(&bloc);
+        let dbf = construire_dbf_simple("nom", &[(false, "A")]);
+
+        let erreur = lire_shapefile(&shp, &dbf, None, None).unwrap_err();
+        assert!(erreur.contains("fin inattendue"), "{erreur}");
+    }
+
+    #[test]
+    fn dbf_au_nombre_de_lignes_mensonger() {
+        let mut dbf = construire_dbf_simple("nom", &[(false, "A")]);
+        dbf[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        let (_, lignes) = lire_dbf(&dbf, None).unwrap();
+        assert_eq!(lignes.len(), 1);
     }
 }

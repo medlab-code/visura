@@ -6,14 +6,13 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-#[cfg(not(windows))]
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::Context;
 use geo::geodesie::EmpriseWgs84;
 use services::cache::{AGE_MAXIMAL_CACHE, ESPACE_LIBRE_MINIMAL_OCTETS};
+use services::fichier::ecrire_atomique;
 use walkers::sources::Attribution;
 use walkers::{SourceData, Stats, TileData, TileId, TiledSource};
 
@@ -30,8 +29,6 @@ const DELAI_NOUVEL_ESSAI: Duration = Duration::from_secs(5);
 const PAUSES: [Duration; 2] = [Duration::from_millis(200), Duration::from_millis(800)];
 /// Intervalle minimal entre deux mesures de l'espace libre.
 const INTERVALLE_ESPACE: Duration = Duration::from_secs(60);
-#[cfg(not(windows))]
-static COMPTEUR_TMP: AtomicU64 = AtomicU64::new(0);
 
 /// Tuile PNG 1×1 RGBA transparente (utilisée pour les tuiles vides ou hors zoom de surimpression).
 const PNG_TRANSPARENT: &[u8] = &[
@@ -430,37 +427,17 @@ impl Partage {
     }
 
     /// Écrit dans le cache disque si il reste assez de place.
-    /// Sous Windows, écriture directe (évite l'échec de `rename` sur cible existante et limite les scans antivirus) ;
-    /// `lire_cache` vérifie déjà l'intégrité des images.
     fn ecrire_cache(&self, tuile: TileId, octets: &[u8]) {
         let Some(racine) = &self.cache else { return };
         if octets.is_empty() || !self.espace_suffisant(racine) {
             return;
         }
         let chemin = chemin_cache(racine, &self.couche, tuile);
-        #[cfg(windows)]
+        if chemin
+            .parent()
+            .is_some_and(|dossier| std::fs::create_dir_all(dossier).is_ok())
         {
-            let _ = chemin
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&chemin, octets));
-        }
-        #[cfg(not(windows))]
-        {
-            let seq = COMPTEUR_TMP.fetch_add(1, Ordering::Relaxed);
-            let temporaire = chemin.with_extension(format!(
-                "{}.{}.{seq}.tmp",
-                self.couche.extension,
-                std::process::id()
-            ));
-            let ecrit = chemin
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&temporaire, octets))
-                .and_then(|()| std::fs::rename(&temporaire, &chemin));
-            if ecrit.is_err() {
-                let _ = std::fs::remove_file(&temporaire);
-            }
+            let _ = ecrire_atomique(&chemin, octets);
         }
     }
 

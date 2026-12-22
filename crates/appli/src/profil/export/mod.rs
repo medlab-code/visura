@@ -10,12 +10,12 @@ mod pdf;
 mod png;
 pub(crate) mod polices;
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use eframe::egui::Context;
 use interface::tache::Tache;
 use rfd::FileDialog;
+use services::fichier::ecrire_atomique;
 use services::panoramax;
 
 use self::pdf::{DonneesPdf, encoder_pdf};
@@ -207,7 +207,7 @@ fn exporter(
     };
     let chemin = avec_extension(chemin, extension)?;
     let octets = encoder()?;
-    ecrire_sans_troncature(&chemin, &octets)?;
+    ecrire_atomique(&chemin, &octets)?;
     Ok(Some(nom_du_fichier(&chemin)))
 }
 
@@ -229,15 +229,6 @@ fn nom_du_fichier(chemin: &Path) -> String {
     )
 }
 
-fn ecrire_sans_troncature(chemin: &Path, octets: &[u8]) -> Result<(), String> {
-    let temporaire = chemin.with_file_name(format!(".{}.tmp", nom_du_fichier(chemin)));
-    let ecrit = fs::write(&temporaire, octets).and_then(|()| fs::rename(&temporaire, chemin));
-    ecrit.map_err(|e| {
-        let _ = fs::remove_file(&temporaire);
-        format!("écriture de {} impossible : {e}", chemin.display())
-    })
-}
-
 /// Date du jour en `JJ/MM/AAAA`.
 fn date_du_jour() -> String {
     let [annee, mois, jour, ..] = horloge::maintenant();
@@ -246,6 +237,8 @@ fn date_du_jour() -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     const UUID: &str = "7af95369-e007-4f15-b189-a908a82a78c7";

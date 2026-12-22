@@ -18,6 +18,7 @@ use coeur::sig::projection::{
     MAX_POINTS_SOL_PAR_PHOTO, MarquePhoto, TypeMarque, altitudes_lues, cle_sol,
     points_proches_sans_z, premiere_direction_sans_recalage, projeter_dans_photo,
 };
+use coeur::sig::remplissage::trapezes;
 use coeur::sig::shapefile::{lire_shapefile, lire_shapefile_zip};
 use coeur::sig::style::{
     FiltreAttribut, OperateurFiltre, ReglageEtiquette, StyleCalcule, StyleCouche, calculer_style,
@@ -25,10 +26,9 @@ use coeur::sig::style::{
 };
 use coeur::sig::{CoucheSig, Crs, Geometrie, PointGeo, Recalage, Valeur, est_uuid};
 use coeur::vue::normaliser_angle;
-use eframe::egui::epaint::PathShape;
 use eframe::egui::{
-    Align2, Color32, Context, FontId, Key, Painter, Pos2, Rect, Response, Shape, Stroke, Ui, Vec2,
-    pos2, vec2,
+    Align2, Color32, Context, FontId, Key, Mesh, Painter, Pos2, Rect, Response, Shape, Stroke, Ui,
+    Vec2, pos2, vec2,
 };
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use interface::tache::Tache;
@@ -37,6 +37,7 @@ use rfd::FileDialog;
 use serde::{Deserialize, Serialize};
 use services::ClientWeb;
 use services::altimetrie::altitudes_sol;
+use services::fichier::ecrire_atomique;
 use services::panoramax::Photo;
 use walkers::Projector;
 
@@ -302,6 +303,8 @@ pub struct SessionSig {
     recalage_photo: Option<RecalageEnCours>,
     demande_fiche_objet: Option<usize>,
     a_confirmer: Option<ActionSensible>,
+    /// Réglages d'une couche de la séance précédente restée illisible : gardés avec son fichier.
+    reglages_non_restaures: Option<String>,
 }
 
 impl SessionSig {
@@ -1221,24 +1224,39 @@ fn dessiner_polygone_carte(
     remplissage: Color32,
     contour: Stroke,
 ) {
-    for (idx, anneau) in anneaux.iter().enumerate() {
-        let pts: Vec<Pos2> = anneau
-            .iter()
-            .map(|p| projeter(projector, p.lon_lat()))
-            .collect();
-        if pts.len() < 3 {
-            continue;
-        }
-        if idx == 0 {
-            peintre.add(Shape::Path(PathShape::convex_polygon(
-                pts,
-                remplissage,
-                contour,
-            )));
-        } else {
-            peintre.add(Shape::closed_line(pts, contour));
-        }
+    let anneaux: Vec<Vec<[f32; 2]>> = anneaux
+        .iter()
+        .filter(|anneau| anneau.len() >= 3)
+        .map(|anneau| {
+            anneau
+                .iter()
+                .map(|p| projeter(projector, p.lon_lat()).into())
+                .collect()
+        })
+        .collect();
+    peintre.add(maillage_de_remplissage(
+        &anneaux,
+        peintre.clip_rect(),
+        remplissage,
+    ));
+    for anneau in anneaux {
+        let points = anneau.into_iter().map(Pos2::from).collect();
+        peintre.add(Shape::closed_line(points, contour));
     }
+}
+
+/// Intérieur d'un polygone, concavités et trous compris : egui ne sait remplir que les polygones convexes.
+fn maillage_de_remplissage(anneaux: &[Vec<[f32; 2]>], zone: Rect, couleur: Color32) -> Mesh {
+    let mut maillage = Mesh::default();
+    for trapeze in trapezes(anneaux, zone.top(), zone.bottom()) {
+        let premier = maillage.vertices.len() as u32;
+        for sommet in trapeze {
+            maillage.colored_vertex(sommet.into(), couleur);
+        }
+        maillage.add_triangle(premier, premier + 1, premier + 2);
+        maillage.add_triangle(premier, premier + 2, premier + 3);
+    }
+    maillage
 }
 
 fn dessiner_etiquette(
@@ -1338,15 +1356,6 @@ fn frere_insensible_casse(principal: &Path, ext_cible: &str) -> Option<PathBuf> 
         }
     }
     None
-}
-
-fn ecrire_atomique(chemin: &Path, octets: &[u8]) -> Result<(), String> {
-    let tmp = chemin.with_extension("tmp");
-    if fs::write(&tmp, octets).is_ok() && fs::rename(&tmp, chemin).is_ok() {
-        return Ok(());
-    }
-    let _ = fs::remove_file(&tmp);
-    fs::write(chemin, octets).map_err(|e| format!("écriture impossible : {e}"))
 }
 
 fn dossier_defaut() -> Option<PathBuf> {
@@ -1536,12 +1545,43 @@ struct EtatSigSauve {
     champs_fiche: Vec<(String, bool)>,
 }
 
+/// Réglages et couche de la séance précédente ; `None` si l'un des deux est illisible.
+fn relire_seance(texte_reglages: &str, chemin_couche: &Path) -> Option<(EtatSigSauve, CoucheSig)> {
+    let etat: EtatSigSauve = serde_json::from_str(texte_reglages).ok()?;
+    let contenu = fs::read_to_string(chemin_couche).ok()?;
+    let couche = lire_geojson(&contenu)
+        .ok()
+        .or_else(|| couche_sans_objet(&contenu, &etat.colonnes))?;
+    Some((etat, couche))
+}
+
+/// Couche dont tous les objets affichables ont été supprimés : `lire_geojson` la refuse, comme tout import vide.
+fn couche_sans_objet(contenu: &str, colonnes: &[String]) -> Option<CoucheSig> {
+    let racine: serde_json::Value = serde_json::from_str(contenu).ok()?;
+    let entites = racine.get("features")?.as_array()?;
+    let aucun_affichable = entites.iter().all(|entite| {
+        let geometrie = &entite["geometry"];
+        geometrie.is_null() || geometrie["type"] == "GeometryCollection"
+    });
+    aucun_affichable.then(|| CoucheSig {
+        objets: Vec::new(),
+        colonnes: colonnes.to_vec(),
+        crs_origine: Crs::Wgs84,
+        nb_ignores: entites.len(),
+        entites_gardees: entites.clone(),
+    })
+}
+
 impl SessionSig {
     /// Sauvegarde la couche chargée (données GeoJSON dans `chemin_couche`) et retourne le JSON des réglages pour le
-    /// stockage d'eframe ; si aucune couche n'est chargée, supprime `chemin_couche` et retourne une chaîne vide.
+    /// stockage d'eframe ; si aucune couche n'est chargée, supprime `chemin_couche` et retourne une chaîne vide, sauf si
+    /// c'est la couche de la séance précédente qui n'a pas pu être relue.
     pub fn sauvegarder_session(&mut self, chemin_couche: &Path) -> String {
         self.appliquer_saisie();
         let Some(c) = &mut self.couche else {
+            if let Some(reglages) = &self.reglages_non_restaures {
+                return reglages.clone();
+            }
             if chemin_couche.exists() {
                 let _ = fs::remove_file(chemin_couche);
             }
@@ -1576,13 +1616,15 @@ impl SessionSig {
         if texte_reglages.trim().is_empty() {
             return;
         }
-        let Ok(etat) = serde_json::from_str::<EtatSigSauve>(texte_reglages) else {
+        if !chemin_couche.exists() {
             return;
-        };
-        let Ok(contenu) = fs::read_to_string(chemin_couche) else {
-            return;
-        };
-        let Ok(mut couche) = lire_geojson(&contenu) else {
+        }
+        let Some((etat, mut couche)) = relire_seance(texte_reglages, chemin_couche) else {
+            self.reglages_non_restaures = Some(texte_reglages.to_owned());
+            self.message = Some(format!(
+                "La couche de la séance précédente est illisible ; son fichier est gardé : {}",
+                chemin_couche.display()
+            ));
             return;
         };
         couche.crs_origine = etat.crs_origine.vers_coeur();
@@ -1843,6 +1885,33 @@ mod tests {
 
         session.restaurer_depuis_session("{}", &chemin);
         assert!(session.couche().is_none());
+    }
+
+    #[test]
+    fn une_couche_illisible_garde_son_fichier_et_ses_reglages() {
+        let chemin = chemin_test("illisible");
+        fs::write(&chemin, "{tronqué").unwrap();
+        let mut session = SessionSig::default();
+        session.restaurer_depuis_session("{}", &chemin);
+        assert!(session.message().is_some());
+        assert_eq!(session.sauvegarder_session(&chemin), "{}");
+        assert_eq!(fs::read_to_string(&chemin).unwrap(), "{tronqué");
+        fs::remove_file(&chemin).unwrap();
+    }
+
+    #[test]
+    fn une_couche_videe_de_ses_objets_est_restauree() {
+        let chemin = chemin_test("videe");
+        let mut session = essais::session(&[(4.8, 47.0)]);
+        session.couche_mut().unwrap().couche.colonnes = vec!["nom".to_owned()];
+        session.supprimer_objet(0);
+        let reglages = session.sauvegarder_session(&chemin);
+        let mut restauree = SessionSig::default();
+        restauree.restaurer_depuis_session(&reglages, &chemin);
+        let couche = &restauree.couche().expect("couche vide").couche;
+        assert!(couche.objets.is_empty());
+        assert_eq!(couche.colonnes, ["nom"]);
+        fs::remove_file(&chemin).unwrap();
     }
 
     fn attribut(session: &SessionSig, index: usize, colonne: &str) -> Valeur {

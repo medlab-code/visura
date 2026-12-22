@@ -118,6 +118,16 @@ fn parser_anneaux_geojson(json: &str) -> Result<Vec<Vec<LonLat>>, String> {
     Ok(anneaux)
 }
 
+/// Vrai pour une collection GeoJSON : la Géoplateforme renvoie parfois autre chose avec un statut 200.
+fn est_collection_geojson(texte: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Collection {
+        #[serde(rename = "features")]
+        _features: Vec<serde::de::IgnoredAny>,
+    }
+    serde_json::from_str::<Collection>(texte).is_ok()
+}
+
 fn telecharger_wfs_avec_cache(
     client: &ClientWeb,
     dossier_cache: &str,
@@ -126,6 +136,7 @@ fn telecharger_wfs_avec_cache(
 ) -> Result<String, String> {
     if let Some(racine) = client.cache()
         && let Some(json) = lire_si_frais(racine, dossier_cache, cle_cache, AGE_MAXIMAL_CACHE)
+        && est_collection_geojson(&json)
     {
         return Ok(json);
     }
@@ -137,6 +148,9 @@ fn telecharger_wfs_avec_cache(
         }
         match client.http().get(url).send() {
             Ok(reponse) if reponse.status().is_success() => match reponse.text() {
+                Ok(texte) if !est_collection_geojson(&texte) => {
+                    derniere_erreur = "la réponse n'est pas du GeoJSON".to_owned();
+                }
                 Ok(texte) => {
                     if let Some(racine) = client.cache() {
                         ecrire_si_place(racine, dossier_cache, cle_cache, &texte);
@@ -446,6 +460,20 @@ pub fn charger_pr_emprise(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seule_une_collection_geojson_est_gardee() {
+        assert!(est_collection_geojson(
+            r#"{"type":"FeatureCollection","features":[{"type":"Feature"}]}"#
+        ));
+        for autre in [
+            "# HELP jmx_config_reload",
+            r#"{"error":"panne"}"#,
+            r#"{"features":[{"#,
+        ] {
+            assert!(!est_collection_geojson(autre), "{autre}");
+        }
+    }
 
     #[test]
     fn parse_polygones_admin_synthetiques() {

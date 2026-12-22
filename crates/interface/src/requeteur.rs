@@ -208,7 +208,11 @@ impl RequeteurGeo {
                         self.prs_route = liste;
                         self.message_erreur = None;
                     }
-                    Err(e) => self.message_erreur = Some(e),
+                    Err(e) => {
+                        // La route n'est plus choisie : la choisir à nouveau relance la lecture de ses PR.
+                        self.route_choisie = None;
+                        self.message_erreur = Some(e);
+                    }
                 }
             }
         }
@@ -219,6 +223,7 @@ impl RequeteurGeo {
             self.rx_loc = None;
             match res {
                 Ok(point) => {
+                    self.rx_contour = None;
                     actions.push(ActionRequeteur::Centrer {
                         position: point.position,
                         zoom: 17.0,
@@ -324,6 +329,8 @@ impl RequeteurGeo {
         self.champ_lieu = lieu.libelle;
         self.suggestions_ouvertes = false;
         self.message_erreur = None;
+        // Le contour d'une commune choisie avant ne doit plus arriver.
+        self.rx_contour = None;
         actions.push(ActionRequeteur::Centrer {
             position: lieu.position,
             zoom: lieu.zoom_conseille,
@@ -659,5 +666,54 @@ mod tests {
         let requeteur = requeteur_et_barre(1500.0, barre);
         assert!(!requeteur.intersects(barre));
         assert_eq!(requeteur.top(), MARGE_CARTE);
+    }
+
+    fn requeteur() -> RequeteurGeo {
+        let application = services::Application {
+            dossier_cache: "essai",
+            agent: "essai",
+        };
+        RequeteurGeo::new(Arc::new(ClientWeb::new(application, None)))
+    }
+
+    #[test]
+    fn un_autre_lieu_abandonne_le_contour_attendu() {
+        let mut requeteur = requeteur();
+        let (tx, rx) = mpsc::channel();
+        requeteur.rx_contour = Some(rx);
+        tx.send((requeteur.ticket_contour, Ok(Some(Vec::new()))))
+            .unwrap();
+        let contexte = Context::default();
+        let mut actions = Vec::new();
+        let adresse = SuggestionLieu {
+            libelle: "1 rue de la Liberté".to_owned(),
+            nature: None,
+            position: geo::geodesie::LonLat {
+                lon: 5.04,
+                lat: 47.32,
+            },
+            zoom_conseille: 17.0,
+            est_commune: false,
+        };
+        requeteur.choisir_lieu(&contexte, adresse, &mut actions);
+        requeteur.relever_taches(&contexte, &mut actions);
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, ActionRequeteur::ContourCommune(_)))
+        );
+    }
+
+    #[test]
+    fn une_route_en_panne_peut_etre_choisie_a_nouveau() {
+        let mut requeteur = requeteur();
+        let (tx, rx) = mpsc::channel();
+        requeteur.route_choisie = Some("D974".to_owned());
+        requeteur.rx_prs = Some(rx);
+        tx.send(("D974".to_owned(), Err("panne".to_owned())))
+            .unwrap();
+        requeteur.relever_taches(&Context::default(), &mut Vec::new());
+        assert_eq!(requeteur.message_erreur.as_deref(), Some("panne"));
+        assert_eq!(requeteur.route_choisie(), None);
     }
 }

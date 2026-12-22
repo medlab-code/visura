@@ -82,7 +82,8 @@ use geo::geodesie::LonLat;
 use interface::requeteur::RequeteurGeo;
 use interface::tache::Tache;
 use interface::theme;
-use services::cache::dossier_cache;
+use services::cache::{dossier_cache, emplacement_cache, limiter_taille, vider_dossier};
+use services::fichier::ecrire_atomique;
 use services::panoramax::{Photo, distance_m};
 use services::requeteur::PointPr;
 use services::{Application, ClientWeb};
@@ -270,6 +271,13 @@ struct Visura {
     chrono: Option<Chrono>,
 }
 
+/// Dossiers du cache disque : données des services et tuiles de la carte.
+fn dossiers_du_cache() -> impl Iterator<Item = std::path::PathBuf> {
+    ["donnees", "tuiles"]
+        .into_iter()
+        .filter_map(|nom| emplacement_cache(APPLICATION, nom))
+}
+
 impl Visura {
     fn new(creation: &eframe::CreationContext<'_>) -> Self {
         let contexte = &creation.egui_ctx;
@@ -294,6 +302,9 @@ impl Visura {
             .insert(rendu_photo);
         let (client, _) = ClientWeb::avec_cache_defaut(APPLICATION);
         let client = Arc::new(client);
+        std::thread::spawn(|| {
+            dossiers_du_cache().for_each(|dossier| limiter_taille(&dossier, TAILLE_MAX_CACHE));
+        });
         let mut vue_dessus = VueDuDessus::default();
         if let Some(texte) = creation
             .storage
@@ -1001,8 +1012,7 @@ impl Visura {
             let Some(chemin) = dialogue.save_file() else {
                 return Ok(FichierFavoris::Annule);
             };
-            fs::write(&chemin, texte)
-                .map_err(|erreur| format!("écriture impossible : {erreur}"))?;
+            ecrire_atomique(&chemin, texte.as_bytes())?;
             Ok(FichierFavoris::Exporte(chemin.display().to_string()))
         }));
     }
@@ -1134,18 +1144,10 @@ impl Visura {
     }
 
     fn lancer_vidage_cache(&mut self, contexte: &Context) {
-        let mut dossiers = Vec::new();
-        dossiers.extend(
-            self.carte
-                .dossier_cache_tuiles()
-                .map(std::path::Path::to_path_buf),
-        );
-        dossiers.extend(self.client.cache().map(std::path::Path::to_path_buf));
         self.message_cache = None;
         self.vidage_cache = Some(Tache::lancer(contexte, move || {
-            dossiers
-                .iter()
-                .try_for_each(|dossier| services::cache::vider_dossier(dossier))
+            // Même un cache désactivé, faute de place, se vide : c'est justement là que c'est utile.
+            dossiers_du_cache().try_for_each(|dossier| vider_dossier(&dossier))
         }));
     }
 
@@ -1157,7 +1159,11 @@ impl Visura {
             let texte = match resultat {
                 Ok(()) => {
                     self.carte.reinitialiser_tuiles(contexte);
-                    "Cache vidé".to_owned()
+                    if self.client.cache().is_some() {
+                        "Cache vidé".to_owned()
+                    } else {
+                        "Cache vidé ; il resservira au prochain démarrage".to_owned()
+                    }
                 }
                 Err(erreur) => erreur,
             };
@@ -1517,29 +1523,47 @@ impl Visura {
         }
     }
 
-    /// Reconfigure le filaire et ferme la photo ouverte si elle ne passe plus le filtre.
+    /// Reconfigure le filaire, abandonne ce qui a été demandé avec l'ancien filtre et ferme la photo ouverte si elle ne
+    /// passe plus le nouveau, ou si l'instance a changé.
     fn appliquer_filtres(&mut self, instance_changee: bool) {
-        self.carte
-            .reconfigurer_filaire(self.filtres.api(), self.filtres.criteres.clone());
         if instance_changee {
+            // Une séquence n'existe que dans son instance.
+            self.filtres.retirer_sequence();
+            self.boite.synchroniser_sequence("");
             self.fiches_connues = FichesConnues::default();
             self.voisines = Voisines::default();
-            self.paquet = None;
-            self.paquet_demande_pour = None;
-            self.recherche_alentours = None;
         }
-        if let Some(photo) = &self.photo
-            && !self.filtres.criteres.accepte_photo(&photo.fiche)
-        {
-            self.photo = None;
-            self.lecteur = None;
-            self.recherche_alentours = None;
-            self.alentours_affichee = None;
-            self.message = Some(format!(
-                "Photo fermée : hors du filtre ({}).",
-                self.filtres.criteres.resume()
-            ));
-        }
+        self.carte
+            .reconfigurer_filaire(self.filtres.api(), self.filtres.criteres.clone());
+        self.abandonner_les_recherches();
+        let Some(photo) = &mut self.photo else {
+            return;
+        };
+        photo.alentours = Alentours::default();
+        let raison = if instance_changee {
+            "l'instance Panoramax a changé".to_owned()
+        } else if !self.filtres.criteres.accepte_photo(&photo.fiche) {
+            format!("hors du filtre ({})", self.filtres.criteres.resume())
+        } else {
+            return;
+        };
+        self.photo = None;
+        self.lecteur = None;
+        self.message = Some(format!("Photo fermée : {raison}."));
+    }
+
+    /// Oublie les photos demandées et non encore reçues ; les alentours de la photo affichée seront cherchés à nouveau.
+    fn abandonner_les_recherches(&mut self) {
+        self.recherche = None;
+        self.recherche_point_pr = false;
+        self.cible_sig = None;
+        self.ouverture = None;
+        self.cap_demande = None;
+        self.paquet = None;
+        self.paquet_demande_pour = None;
+        self.recherche_alentours = None;
+        self.alentours_affichee = None;
+        self.alentours_cherches = 0;
     }
 
     fn interrupteurs(&self) -> Interrupteurs {
@@ -1654,6 +1678,8 @@ fn chemin_couche_sig() -> Option<std::path::PathBuf> {
     eframe::storage_dir("Visura").map(|dossier| dossier.join("couche-sig.geojson"))
 }
 
+/// Taille au plus de chacun des deux dossiers du cache, ramenée à chaque démarrage.
+const TAILLE_MAX_CACHE: u64 = 2 * 1024 * 1024 * 1024;
 /// Valeur de la colonne `prechargee` du chronomètre quand la photo n'était pas dans les voisines préparées.
 const PRECHARGEE_A_DEMANDER: u8 = 2;
 

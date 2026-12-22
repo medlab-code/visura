@@ -7,7 +7,6 @@
 pub mod dialogue;
 pub mod pdf;
 
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -28,6 +27,7 @@ use interface::tache::Tache;
 use interface::theme;
 use rfd::FileDialog;
 use services::ClientWeb;
+use services::fichier::ecrire_atomique;
 use services::lieu::{Lieu, decrire_lieu, texte_pr};
 use services::panoramax::{ApiPanoramax, Photo, distance_m};
 
@@ -46,7 +46,7 @@ use self::pdf::{FicheObjetPdf, MorceauLieu, encoder_fiches_pdf, encoder_jpeg_rgb
 
 const RAYON_PHOTO_OBJET_M: f64 = 100.0;
 const DELAI_PHOTO_S: Duration = Duration::from_secs(12);
-const DELAI_RENDU_S: Duration = Duration::from_secs(8);
+const DELAI_RENDU_S: Duration = Duration::from_secs(20);
 const DELAI_CAPTURE_S: Duration = Duration::from_secs(4);
 const DELAI_ALTITUDES_S: Duration = Duration::from_secs(2);
 const PAS_DECALAGE_MAX: i32 = 15;
@@ -1001,9 +1001,18 @@ impl SessionFichesSig {
                     !p.en_chargement() && !p.hd_en_cours() && !p.envois_en_attente()
                 });
                 let carte_prete = app.disposition == Disposition::Detachee || !app.carte.en_cours();
+                let delai_passe = debut.elapsed() >= DELAI_RENDU_S;
+                if *images_propres == 0 && delai_passe && !photo_prete {
+                    lot.manques.push(format!(
+                        "{nom_objet} (photo incomplète après {} s)",
+                        DELAI_RENDU_S.as_secs()
+                    ));
+                    return (self.passer_au_suivant_ou_ecrire(lot, &mut app), action);
+                }
+                // Une carte incomplète n'empêche pas la fiche, une photo incomplète si.
                 if *images_propres > 0
                     || (*frames_vues >= 2 && photo_prete && carte_prete)
-                    || debut.elapsed() >= DELAI_RENDU_S
+                    || delai_passe
                 {
                     *images_propres = images_propres.saturating_add(1);
                     app.ctx.request_repaint();
@@ -1497,15 +1506,6 @@ fn decaler_photo_sequence(
         photo = suivante;
     }
     photo
-}
-
-fn ecrire_atomique(chemin: &PathBuf, octets: &[u8]) -> Result<(), String> {
-    let tmp = chemin.with_extension("tmp");
-    if fs::write(&tmp, octets).is_ok() && fs::rename(&tmp, chemin).is_ok() {
-        return Ok(());
-    }
-    let _ = fs::remove_file(&tmp);
-    fs::write(chemin, octets).map_err(|e| format!("écriture impossible : {e}"))
 }
 
 fn date_fichier() -> String {

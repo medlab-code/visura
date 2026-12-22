@@ -600,9 +600,12 @@ impl Mesures {
         self.largeur.suivre(fiche, posee, acceleration);
     }
 
-    /// Plus de photo affichée.
+    /// Plus de photo affichée : la largeur qu'on y réglait est libérée, et reste dans la liste. Appelé à chaque image
+    /// sans photo : une largeur choisie ensuite dans la liste reste courante.
     pub fn oublier_la_photo(&mut self) {
-        self.largeur.affichee = None;
+        if self.largeur.affichee.take().is_some() && self.largeur.active {
+            self.largeur.courante = None;
+        }
     }
 
     /// Le calage de la photo affichée n'est pas fini (ou pas commencé) : ni droite ni valeur à montrer. À n'interroger
@@ -1379,6 +1382,28 @@ mod tests {
         mesures.regler_bord(Bord::Droit, (direction, 0.0), true);
         assert_eq!(mesures.largeurs().len(), 2);
         assert_eq!(mesures.largeurs()[1].nom, "Largeur 2");
+    }
+
+    #[test]
+    fn fermer_la_photo_libere_la_largeur_et_la_photo_suivante_en_propose_une() {
+        let a = fiche("a", 0.0);
+        let mut mesures = mesures_sur(&a);
+        let direction = direction_a(&mesures, -4.0);
+        mesures.regler_bord(Bord::Gauche, (direction, 0.0), true);
+        let premiere = mesures.largeurs()[0].droite;
+        mesures.oublier_la_photo();
+        assert!(mesures.largeur_courante().is_none());
+        let b = fiche("b", 10.0);
+        mesures.suivre_la_photo(&b, Some(posee(&b, 2.0, EtatCalage::Calee)), 0.0);
+        let direction = direction_a(&mesures, 1.0);
+        mesures.regler_bord(Bord::Droit, (direction, 0.0), true);
+        assert_eq!(mesures.largeurs().len(), 2);
+        assert_eq!(mesures.largeurs()[0].droite, premiere, "la première reste");
+        // Sans photo, une largeur reprise dans la liste reste courante d'une image à l'autre.
+        mesures.oublier_la_photo();
+        mesures.choisir_largeur(0);
+        mesures.oublier_la_photo();
+        assert_eq!(mesures.indice_largeur_courante(), Some(0));
     }
 
     #[test]
