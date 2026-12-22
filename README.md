@@ -38,10 +38,9 @@ Le territoire est un département de France continentale, à choisir dans les fi
 
 ## Installer
 
-**Windows 10 et 11** : version portable, sans installation ni droits d'administrateur. Extraire l'archive, puis lancer
-`visura.exe`. Les archives sont produites par
-[GitHub Actions](https://github.com/medlab-code/visura/actions/workflows/windows-portable.yml) (section « Artifacts »
-d'une exécution, avec un compte GitHub) et accompagnées de leur empreinte SHA-256.
+**Windows 10 et 11** : [télécharger la dernière version portable](https://github.com/medlab-code/visura/releases/latest),
+extraire l'archive, puis lancer `visura.exe`. Ni installation, ni droits d'administrateur. Le programme n'est pas signé :
+Windows peut afficher un avertissement au premier lancement. L'empreinte SHA-256 de l'archive est jointe.
 
 **Linux** : compiler avec [Rust](https://rustup.rs) et les bibliothèques système de Wayland, X11 et xkbcommon.
 
