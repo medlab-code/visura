@@ -13,8 +13,8 @@ use crate::barre_sombre;
 const REMBOURRAGE: Vec2 = vec2(8.0, 3.0);
 /// Vide laissé entre deux étiquettes empilées.
 const ECART: f32 = 2.0;
-/// Rangées de secours, de la hauteur de l'étiquette : au-dessus d'abord, car dessous elle cacherait vite sa mesure.
-const RANGEES: [f32; 8] = [-1.0, -2.0, -3.0, -4.0, 1.0, 2.0, 3.0, 4.0];
+/// Rangées de secours, de la hauteur de l'étiquette, de chaque côté de sa place.
+const RANGEES: [f32; 4] = [1.0, 2.0, 3.0, 4.0];
 /// Endroits d'un trait où son étiquette peut se poser, du milieu vers les bouts.
 pub const LE_LONG_DU_TRAIT: [f32; 5] = [0.5, 0.35, 0.65, 0.2, 0.8];
 
@@ -71,9 +71,17 @@ impl Etiquettes {
         if sous_la_loupe(voulu) {
             return None;
         }
-        let rangees = RANGEES
+        // Du côté opposé à l'étiquette qui gêne : deux hauteurs voisines gardent leur ordre.
+        let genee_par_le_haut = self
+            .placees
             .iter()
-            .map(|rangee| voulu.translate(vec2(0.0, rangee * (voulu.height() + ECART))));
+            .find(|p| p.intersects(voulu))
+            .is_some_and(|p| p.center().y < voulu.center().y);
+        let sens = if genee_par_le_haut { 1.0 } else { -1.0 };
+        let pas = voulu.height() + ECART;
+        let rangees = [sens, -sens]
+            .into_iter()
+            .flat_map(|sens| RANGEES.map(|rangee| voulu.translate(vec2(0.0, sens * rangee * pas))));
         let libre = voulus.iter().copied().chain(rangees).find(|&zone| {
             (zone == voulu || limites.contains_rect(zone))
                 && !sous_la_loupe(zone)
@@ -108,7 +116,7 @@ mod tests {
         );
         assert_eq!(
             poser(&mut etiquettes, zone(120.0, 205.0)),
-            Some(zone(120.0, 161.0))
+            Some(zone(120.0, 227.0))
         );
         assert_eq!(
             poser(&mut etiquettes, zone(300.0, 200.0)),
@@ -127,6 +135,18 @@ mod tests {
             etiquettes.placer(&voulus, LIMITES),
             Some(zone(100.0, 178.0))
         );
+    }
+
+    #[test]
+    fn deux_etiquettes_voisines_gardent_leur_ordre() {
+        for (premiere, seconde) in [(200.0, 212.0), (212.0, 200.0)] {
+            let mut etiquettes = Etiquettes::default();
+            let a = etiquettes.placer(&[zone(100.0, premiere)], LIMITES);
+            let b = etiquettes.placer(&[zone(100.0, seconde)], LIMITES);
+            let (a, b) = (a.expect("posée"), b.expect("posée"));
+            assert_eq!(a.top() < b.top(), premiere < seconde);
+            assert!(!a.intersects(b));
+        }
     }
 
     #[test]
