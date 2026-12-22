@@ -244,6 +244,8 @@ struct Visura {
     suivre_le_cap: bool,
     /// Numéro de la dernière photo ouverte : sépare les téléchargements d'une photo de ceux de la précédente.
     generation: u64,
+    /// Instant de la dernière ouverture de photo : reconnaît un défilement.
+    derniere_ouverture: Option<Instant>,
     /// Plus grande dimension de texture de la carte graphique.
     limite_texture: u32,
     /// Vue du dessus de la photo : état et rendu (la texture est posée sur la carte).
@@ -459,6 +461,7 @@ impl Visura {
                 .and_then(|stockage| stockage.get_string(CLE_SUIVRE_LE_CAP))
                 .is_none_or(|valeur| valeur != "0"),
             generation: 0,
+            derniere_ouverture: None,
             limite_texture,
             vue_dessus,
             rendu_dessus,
@@ -1129,8 +1132,14 @@ impl Visura {
         let ancien_lacet = self.photo.as_ref().map(|photo| photo.vue.lacet);
         self.carte.suivre(fiche.position);
         self.garder_photo_quittee();
-        let photo =
-            PhotoOuverte::ouvrir(fiche, self.generation, self.limite_texture, regard).avec_sd(sd);
+        let maintenant = Instant::now();
+        let ecart = self
+            .derniere_ouverture
+            .replace(maintenant)
+            .map(|derniere| maintenant.saturating_duration_since(derniere));
+        let photo = PhotoOuverte::ouvrir(fiche, self.generation, self.limite_texture, regard)
+            .avec_sd(sd)
+            .avec_hd_a_partir_de(maintenant + photo::attente_hd(ecart));
         if let Some(ancien_lacet) = ancien_lacet {
             self.mouvement
                 .changer_de_photo(photo.vue.lacet - ancien_lacet);

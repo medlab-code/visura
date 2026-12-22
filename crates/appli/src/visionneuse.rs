@@ -4,6 +4,7 @@
 //! Visionneuse de photo : gestes, commandes sur la photo, navigation au sol, touches.
 
 use std::f64::consts::{FRAC_PI_2, PI};
+use std::time::Instant;
 
 use coeur::cadastre::Camera;
 use coeur::hauteur::Direction;
@@ -190,6 +191,9 @@ pub fn afficher(
     tests::noter_la_zone(ui, zone);
     let rapport = f64::from(zone.width() / zone.height());
     photo.avancer(outils.telechargeur, rapport);
+    if let Some(reste) = photo.reste_avant_hd(Instant::now()) {
+        ui.ctx().request_repaint_after(reste);
+    }
     if photo.resultats_voisines_en_attente() {
         ui.ctx().request_repaint();
     }

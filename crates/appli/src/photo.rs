@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use coeur::vue::{Vue, normaliser_angle};
 use geo::geodesie::LonLat;
@@ -64,6 +65,20 @@ impl Regard {
 /// de 90° de son cap.
 pub fn regarde_vers_l_arriere(lacet: f64) -> bool {
     normaliser_angle(lacet).abs() > std::f64::consts::FRAC_PI_2
+}
+
+/// Deux ouvertures plus rapprochées que ceci sont un défilement. La lecture à 1 photo par seconde n'en est pas un.
+const ENCHAINEMENT: Duration = Duration::from_millis(900);
+/// Pendant un défilement, la haute définition n'est demandée que si l'on reste ce temps sur la photo.
+const ATTENTE_HD: Duration = Duration::from_millis(600);
+
+/// Attente avant de demander la haute définition d'une photo ouverte `ecart` après la précédente : une photo seulement
+/// traversée ne fait ni télécharger ni décoder ses tuiles.
+pub fn attente_hd(ecart: Option<Duration>) -> Duration {
+    match ecart {
+        Some(ecart) if ecart < ENCHAINEMENT => ATTENTE_HD,
+        _ => Duration::ZERO,
+    }
 }
 
 /// Photo d'une autre séquence, proche de la photo ouverte.
@@ -134,6 +149,8 @@ pub struct PhotoOuverte {
     hd_entiere_recue: bool,
     /// Vrai tant que des images HD restent à charger pour la vue courante.
     hd_manquante: bool,
+    /// Aucune image HD n'est demandée avant cet instant (voir [`attente_hd`]).
+    hd_pas_avant: Option<Instant>,
     /// Largeur / hauteur de la zone d'affichage à la dernière image.
     rapport: f64,
     /// Rapport largeur/hauteur de l'image SD (photos classiques), connu à son arrivée.
@@ -156,6 +173,18 @@ impl PhotoOuverte {
     pub fn avec_sd(mut self, sd: Option<Arc<Image>>) -> Self {
         self.sd_prete = sd;
         self
+    }
+
+    /// Ne demande aucune image HD avant `instant`.
+    pub fn avec_hd_a_partir_de(mut self, instant: Instant) -> Self {
+        self.hd_pas_avant = Some(instant);
+        self
+    }
+
+    /// Temps qui reste avant de demander la haute définition ; `None` quand elle peut l'être.
+    pub fn reste_avant_hd(&self, maintenant: Instant) -> Option<Duration> {
+        let reste = self.hd_pas_avant?.checked_duration_since(maintenant)?;
+        (!reste.is_zero()).then_some(reste)
     }
 
     /// Ouvre une photo. `generation` est propre à cette ouverture ; `regard` est celui de la photo précédente.
@@ -195,6 +224,7 @@ impl PhotoOuverte {
             sd_recue: false,
             hd_entiere_recue: false,
             hd_manquante: false,
+            hd_pas_avant: None,
             rapport: RAPPORT_PAR_DEFAUT,
             rapport_image: None,
             echecs: HashSet::new(),
@@ -383,8 +413,18 @@ impl PhotoOuverte {
             telechargeur.demander(self.generation, Vec::new());
             return;
         }
-        let demandes = self.demandes_avec_les_voisines(rapport);
+        let demandes = self.demandes_du_moment(rapport, Instant::now());
         telechargeur.demander(self.generation, demandes);
+    }
+
+    /// Les demandes à faire à l'instant `maintenant` : la SD tout de suite, le reste après l'attente de la HD.
+    /// `hd_manquante` reste vrai pendant cette attente : la photo n'est pas complète.
+    fn demandes_du_moment(&mut self, rapport: f64, maintenant: Instant) -> Vec<Demande> {
+        let demandes = self.demandes_avec_les_voisines(rapport);
+        if self.sd_recue && self.reste_avant_hd(maintenant).is_some() {
+            return Vec::new();
+        }
+        demandes
     }
 
     /// Toutes les demandes de cette image, en une seule liste : celles de la photo d'abord, celles des voisines ensuite
@@ -958,6 +998,27 @@ mod tests {
         // Une liste vide les retire
         photo.definir_demandes_voisines(Vec::new());
         assert_eq!(photo.demandes_avec_les_voisines(1.5), propres);
+    }
+
+    #[test]
+    fn la_hd_attend_pendant_un_defilement_mais_pas_la_sd() {
+        let debut = Instant::now();
+        let mut photo = essais::photo_pour_essai(Some(0.0)).avec_hd_a_partir_de(debut + ATTENTE_HD);
+        assert_eq!(photo.demandes_du_moment(1.5, debut)[0].contenu, Contenu::Sd);
+        photo.recevoir(resultat(Contenu::Sd, image_unie(64, 32)), 1.5);
+        assert!(photo.demandes_du_moment(1.5, debut).is_empty());
+        assert!(photo.hd_en_cours(), "la photo n'est pas complète");
+        assert_eq!(photo.reste_avant_hd(debut), Some(ATTENTE_HD));
+        let apres = debut + ATTENTE_HD;
+        assert_eq!(photo.reste_avant_hd(apres), None);
+        assert!(!photo.demandes_du_moment(1.5, apres).is_empty());
+    }
+
+    #[test]
+    fn seules_les_photos_enchainees_font_attendre_la_hd() {
+        assert_eq!(attente_hd(None), Duration::ZERO, "première photo");
+        assert_eq!(attente_hd(Some(Duration::from_millis(300))), ATTENTE_HD);
+        assert_eq!(attente_hd(Some(Duration::from_secs(1))), Duration::ZERO);
     }
 
     #[test]
