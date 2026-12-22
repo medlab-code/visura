@@ -42,29 +42,25 @@ const HAUTEUR_LEGENDE: f32 = 26.0;
 pub(crate) const LONGUEUR_TRAIT: f32 = 56.0;
 const VIDE_VISEE: f32 = 9.0;
 
-/// Côté du curseur où se tient la loupe.
+/// Place de la loupe par rapport au point visé.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Cote {
-    Droite,
-    Gauche,
+pub enum Place {
+    /// À gauche ; à droite seulement si la place manque (hauteur).
+    AGauche,
+    /// Au-dessus ; à gauche, puis à droite, si la place manque (largeur).
+    AuDessus,
 }
 
-/// Ce que la loupe garde d'une image à l'autre pendant un geste.
-#[derive(Clone, Copy)]
-struct Memoire {
-    cote: Cote,
-    /// Disque posé à la molette : il ne bouge pas pendant la série de crans.
-    fixe: Option<Rect>,
+/// Mémoire du disque posé à la molette : il ne bouge pas pendant la série de crans.
+fn id_disque_pose() -> Id {
+    Id::unique("loupe_disque_pose")
 }
 
-fn id_memoire() -> Id {
-    Id::unique("loupe_hauteur")
-}
-
-/// Ce que la loupe vise : sa place à l'écran dans la visionneuse, et si elle est réglée à la
+/// Ce que la loupe vise : sa place à l'écran dans la visionneuse, où la loupe se tient, et si elle est réglée à la
 /// molette (le disque est alors posé et ne bouge plus pendant la série de crans).
 pub struct Visee {
     pub ecran: Pos2,
+    pub place: Place,
     pub molette: bool,
 }
 
@@ -114,8 +110,8 @@ impl Loupe {
         Self { reglage, ..self }
     }
 
-    /// Loupe de ce qui est visé, si la zone est assez grande et que la visée est à l'écran ; sans visée, la mémoire du
-    /// côté choisi est effacée. `largeur_hd` : pixels de l'image HD pour 360°.
+    /// Loupe de ce qui est visé, si la zone est assez grande et que la visée est à l'écran ; sans visée, le
+    /// disque posé à la molette est oublié. `largeur_hd` : pixels de l'image HD pour 360°.
     pub fn nouvelle(
         contexte: &Context,
         cadre: &Cadre,
@@ -124,27 +120,21 @@ impl Loupe {
     ) -> Option<Self> {
         let loupe = visee.and_then(|visee| Self::placee(contexte, cadre, &visee, largeur_hd));
         if loupe.is_none() {
-            contexte.data_mut(|d| d.insert_temp(id_memoire(), None::<Memoire>));
+            contexte.data_mut(|d| d.insert_temp(id_disque_pose(), None::<Rect>));
         }
         loupe
     }
 
     fn placee(contexte: &Context, cadre: &Cadre, visee: &Visee, largeur_hd: f64) -> Option<Self> {
-        let memoire = contexte
-            .data(|d| d.get_temp::<Option<Memoire>>(id_memoire()))
-            .flatten();
-        let fixe = memoire
-            .and_then(|m| m.fixe)
-            .filter(|r| cadre.zone.contains_rect(encombrement(*r)));
-        let disque = match fixe {
-            Some(fixe) if visee.molette => fixe,
-            _ => {
-                let (disque, cote) = placer(visee.ecran, cadre.zone, memoire.map(|m| m.cote))?;
-                let fixe = visee.molette.then_some(disque);
-                contexte.data_mut(|d| d.insert_temp(id_memoire(), Some(Memoire { cote, fixe })));
-                disque
-            }
+        let pose = contexte
+            .data(|d| d.get_temp::<Option<Rect>>(id_disque_pose()))
+            .flatten()
+            .filter(|r| visee.molette && cadre.zone.contains_rect(encombrement(*r)));
+        let disque = match pose {
+            Some(pose) => pose,
+            None => placer(visee.ecran, cadre.zone, visee.place)?,
         };
+        contexte.data_mut(|d| d.insert_temp(id_disque_pose(), visee.molette.then_some(disque)));
         Some(Self {
             disque,
             vise: visee.ecran,
@@ -261,6 +251,7 @@ impl LoupeHauteur {
         let visee = point_vise.and_then(|(h, molette)| {
             Some(Visee {
                 ecran: trace.position_a(h)?,
+                place: Place::AGauche,
                 molette,
             })
         });
@@ -336,29 +327,27 @@ fn encombrement(disque: Rect) -> Rect {
     )
 }
 
-/// Disque (carré de `DIAMETRE`) à côté du curseur en `visee`, et son côté : à droite, à gauche si la place manque ;
-/// `garde` (côté du dernier geste) passe avant tant qu'il tient. Centré en hauteur sur le curseur, ramené dans la
-/// zone. `None` si la zone est trop petite pour la loupe.
-fn placer(visee: Pos2, zone: Rect, garde: Option<Cote>) -> Option<(Rect, Cote)> {
-    if zone.height() < DIAMETRE + HAUTEUR_LEGENDE {
+/// Disque (carré de `DIAMETRE`) à la place voulue autour de `visee`, sinon à la première des places de secours où il
+/// tient, légende comprise. À côté du point visé, il est centré en hauteur sur lui ; au-dessus, centré en largeur ; et
+/// ramené dans la zone. `None` si la zone est trop petite pour la loupe.
+fn placer(visee: Pos2, zone: Rect, place: Place) -> Option<Rect> {
+    let taille = vec2(DIAMETRE, DIAMETRE + HAUTEUR_LEGENDE);
+    if zone.width() < taille.x || zone.height() < taille.y {
         return None;
     }
-    let ordre = match garde {
-        Some(Cote::Gauche) => [Cote::Gauche, Cote::Droite],
-        _ => [Cote::Droite, Cote::Gauche],
+    let x = (visee.x - DIAMETRE / 2.0).clamp(zone.left(), zone.right() - taille.x);
+    let y = (visee.y - DIAMETRE / 2.0).clamp(zone.top(), zone.bottom() - taille.y);
+    let dessus = Pos2::new(x, visee.y - ECART - taille.y);
+    let gauche = Pos2::new(visee.x - ECART - DIAMETRE, y);
+    let droite = Pos2::new(visee.x + ECART, y);
+    let coins = match place {
+        Place::AGauche => vec![gauche, droite],
+        Place::AuDessus => vec![dessus, gauche, droite],
     };
-    let gauche_du_disque = |cote| match cote {
-        Cote::Droite => visee.x + ECART,
-        Cote::Gauche => visee.x - ECART - DIAMETRE,
-    };
-    let cote = ordre.into_iter().find(|cote| {
-        let x = gauche_du_disque(*cote);
-        x >= zone.left() && x + DIAMETRE <= zone.right()
-    })?;
-    let haut =
-        (visee.y - DIAMETRE / 2.0).clamp(zone.top(), zone.bottom() - DIAMETRE - HAUTEUR_LEGENDE);
-    let coin = Pos2::new(gauche_du_disque(cote), haut);
-    Some((Rect::from_min_size(coin, vec2(DIAMETRE, DIAMETRE)), cote))
+    coins
+        .into_iter()
+        .find(|coin| zone.contains_rect(Rect::from_min_size(*coin, taille)))
+        .map(|coin| Rect::from_min_size(coin, vec2(DIAMETRE, DIAMETRE)))
 }
 
 /// Angle (radians) entre deux directions.
@@ -656,45 +645,70 @@ mod tests {
     }
 
     #[test]
-    fn la_loupe_se_met_a_droite_du_curseur_a_30_points() {
-        let (disque, cote) = placer(pos2(300.0, 200.0), ZONE, None).unwrap();
-        assert_eq!(cote, Cote::Droite);
-        assert_eq!(disque.left(), 330.0);
-        assert_eq!(disque.center().y, 200.0);
-        assert_eq!(disque.size(), vec2(DIAMETRE, DIAMETRE));
-    }
-
-    #[test]
-    fn la_loupe_passe_a_gauche_si_la_place_manque_a_droite() {
-        let (disque, cote) = placer(pos2(700.0, 200.0), ZONE, None).unwrap();
-        assert_eq!(cote, Cote::Gauche);
-        assert_eq!(disque.right(), 670.0);
-    }
-
-    #[test]
-    fn le_cote_garde_tient_tant_qu_il_tient_puis_bascule() {
-        // À droite il y aurait la place, mais le geste a commencé à gauche.
-        let (disque, cote) = placer(pos2(300.0, 200.0), ZONE, Some(Cote::Gauche)).unwrap();
-        assert_eq!((cote, disque.right()), (Cote::Gauche, 270.0));
-        // Plus de place à gauche : bascule à droite.
-        let (disque, cote) = placer(pos2(100.0, 200.0), ZONE, Some(Cote::Gauche)).unwrap();
-        assert_eq!((cote, disque.left()), (Cote::Droite, 130.0));
+    fn la_loupe_de_hauteur_est_a_gauche_du_point_vise() {
+        for x in [210.0, 300.0, 700.0, 800.0] {
+            let disque = placer(pos2(x, 200.0), ZONE, Place::AGauche).unwrap();
+            assert_eq!(disque.right(), x - ECART);
+            assert_eq!(disque.center().y, 200.0);
+            assert_eq!(disque.size(), vec2(DIAMETRE, DIAMETRE));
+        }
+        // Trop près du bord gauche de la photo : à droite.
+        let disque = placer(pos2(209.0, 200.0), ZONE, Place::AGauche).unwrap();
+        assert_eq!(disque.left(), 209.0 + ECART);
         // Les deux côtés manquent : pas de loupe.
         let etroite = Rect::from_min_max(pos2(0.0, 0.0), pos2(300.0, 450.0));
-        assert!(placer(pos2(150.0, 200.0), etroite, None).is_none());
+        assert!(placer(pos2(150.0, 200.0), etroite, Place::AGauche).is_none());
+    }
+
+    #[test]
+    fn la_loupe_de_largeur_est_au_dessus_du_curseur_legende_comprise() {
+        let disque = placer(pos2(400.0, 300.0), ZONE, Place::AuDessus).unwrap();
+        assert_eq!(encombrement(disque).bottom(), 300.0 - ECART);
+        assert_eq!(disque.center().x, 400.0);
+        // Près d'un bord de la photo, elle reste au-dessus, ramenée dans la zone.
+        let disque = placer(pos2(20.0, 300.0), ZONE, Place::AuDessus).unwrap();
+        assert_eq!(encombrement(disque).bottom(), 300.0 - ECART);
+        assert_eq!(disque.left(), ZONE.left());
+        // Trop près du haut : à gauche, puis à droite.
+        let disque = placer(pos2(400.0, 200.0), ZONE, Place::AuDessus).unwrap();
+        assert_eq!(disque.right(), 400.0 - ECART);
+        let disque = placer(pos2(100.0, 200.0), ZONE, Place::AuDessus).unwrap();
+        assert_eq!(disque.left(), 100.0 + ECART);
+    }
+
+    #[test]
+    fn le_disque_pose_a_la_molette_ne_bouge_plus() {
+        let contexte = Context::default();
+        let c = cadre(70.0, 0.0, 0.0);
+        let disque = |x, molette| {
+            let visee = Visee {
+                ecran: pos2(x, 300.0),
+                place: Place::AuDessus,
+                molette,
+            };
+            let loupe = Loupe::nouvelle(&contexte, &c, Some(visee), 1e6);
+            loupe.unwrap().disque.center().x
+        };
+        assert_eq!(disque(400.0, true), 400.0);
+        assert_eq!(disque(410.0, true), 400.0);
+        // En glissant, il suit le curseur ; la série suivante de crans repart d'où il est.
+        assert_eq!(disque(420.0, false), 420.0);
+        assert_eq!(disque(430.0, true), 430.0);
     }
 
     #[test]
     fn la_loupe_reste_dans_la_zone_legende_comprise() {
-        for y in [-50.0, 0.0, 60.0, 400.0, 450.0, 600.0] {
-            let (disque, _) = placer(pos2(300.0, y), ZONE, None).unwrap();
-            assert!(
-                ZONE.contains_rect(encombrement(disque)),
-                "y = {y} : {disque:?}"
-            );
+        for place in [Place::AGauche, Place::AuDessus] {
+            for y in [-50.0, 0.0, 60.0, 400.0, 450.0, 600.0] {
+                let disque = placer(pos2(300.0, y), ZONE, place).unwrap();
+                assert!(
+                    ZONE.contains_rect(encombrement(disque)),
+                    "{place:?}, y = {y} : {disque:?}"
+                );
+            }
+            let basse = Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 200.0));
+            assert!(placer(pos2(300.0, 100.0), basse, place).is_none());
         }
-        let basse = Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 200.0));
-        assert!(placer(pos2(300.0, 100.0), basse, None).is_none());
     }
 
     #[test]

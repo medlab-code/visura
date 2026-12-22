@@ -144,8 +144,9 @@ résultats), `dessin_hauteur` et `panneau_hauteur`.
 
 Fait (17/12/2026) : loupe ronde pendant le réglage d'un curseur (`loupe`), essayée et validée par l'auteur sous Linux. Second
 rendu de la photo (`Cible::Loupe`, uniforme à part, disque découpé par le shader), agrandissement ×3 au point visé
-plafonné à 1,5 pixel physique par pixel natif de la photo HD, placée à côté du curseur (côté gardé pendant le geste,
-immobile à la molette), visible pendant le glisser et, à la molette, jusqu'à 1,5 s après le dernier cran.
+plafonné à 1,5 pixel physique par pixel natif de la photo HD, immobile à la molette, visible pendant le glisser et, à la
+molette, jusqu'à 1,5 s après le dernier cran. Place demandée par l'auteur (22/12/2026) : à gauche de la croix de visée ou
+du curseur en hauteur, au-dessus du curseur réglé en largeur ; de l'autre côté ou à côté seulement si la place manque.
 
 Fait (17/12/2026) : droite verte inclinable, à la place du redressement de l'image du site (décision de l'auteur : c'est
 l'écart entre les deux curseurs qui compte, pas la verticalité). La droite pivote autour du pied de mesure, pour une

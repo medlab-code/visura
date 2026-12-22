@@ -25,7 +25,7 @@ use crate::dessin_hauteur::{
     VERT, crans_de_l_image, morceaux_visibles, projeter_sur_segment, tracer_morceau_en,
 };
 use crate::etiquettes::{Etiquettes, LE_LONG_DU_TRAIT};
-use crate::loupe::{LONGUEUR_TRAIT, Loupe, Traits, Visee};
+use crate::loupe::{LONGUEUR_TRAIT, Loupe, Place, Traits, Visee};
 use crate::mesure_hauteur::Mesures;
 use crate::mesure_largeur::{Apercu, Bord, Fixe, PAS_DE_LA_DROITE, Prise};
 use crate::photo::PhotoOuverte;
@@ -604,7 +604,12 @@ impl LoupeLargeur {
         let regle = trace.and_then(|trace| {
             let (bord, molette) = bord_a_la_loupe(contexte, trace)?;
             let ecran = trace.position_a(trace.apercu.decalages[rang(bord)])?;
-            Some((bord, Visee { ecran, molette }))
+            let visee = Visee {
+                ecran,
+                place: Place::AuDessus,
+                molette,
+            };
+            Some((bord, visee))
         });
         let bord = regle.as_ref().map(|(bord, _)| *bord);
         let loupe = Loupe::nouvelle(contexte, cadre, regle.map(|(_, visee)| visee), largeur_hd)?;

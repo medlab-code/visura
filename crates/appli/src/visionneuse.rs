@@ -25,7 +25,7 @@ use crate::dessin_largeur::{self, LoupeLargeur, TraceLargeur};
 use crate::etiquettes::Etiquettes;
 use crate::historique;
 use crate::lecteur::{Commande, Lecteur};
-use crate::loupe::{Loupe, LoupeHauteur, Traits, Visee};
+use crate::loupe::{Loupe, LoupeHauteur, Place, Traits, Visee};
 use crate::mesure_hauteur::{SessionHauteur, hauteur_camera};
 use crate::mouvement::{Dosage, FACTEUR_ZOOM_APPUI, Mouvement};
 use crate::navigation_sol::{self, Projection};
@@ -550,6 +550,7 @@ fn dessiner_mesures(
             cadre,
             pointeur.map(|ecran| Visee {
                 ecran,
+                place: Place::AGauche,
                 molette: false,
             }),
             largeur,
