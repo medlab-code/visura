@@ -74,11 +74,11 @@ pub fn lire_csv(octets: &[u8]) -> Result<CoucheSig, String> {
             premier_sommet = geom.premier_sommet();
         }
         let mut attributs = BTreeMap::new();
-        for (k, nom) in noms.iter().enumerate() {
+        // Une ligne plus courte que l'en-tête laisse les attributs de la fin absents.
+        for (k, (nom, val)) in noms.iter().zip(cellules).enumerate() {
             if Some(k) == idx_wkt || (idx_wkt.is_none() && (Some(k) == idx_x || Some(k) == idx_y)) {
                 continue;
             }
-            let val = cellules.get(k).map_or("", String::as_str);
             attributs.insert(nom.clone(), Valeur::depuis_texte_saisi(val));
         }
         bruts.push((geom, attributs));
@@ -431,6 +431,14 @@ mod tests {
         let couche = lire_csv(b"nom;lon;lat\na;5.0;47.0\nb;;\nc;x;47.0\n").unwrap();
         assert_eq!(couche.objets.len(), 1);
         assert_eq!(couche.nb_ignores, 2);
+    }
+
+    #[test]
+    fn une_ligne_courte_ne_cree_pas_les_attributs_absents() {
+        let couche = lire_csv(b"lon;lat;nom;note\n4,8;47;a").expect("CSV valide");
+        assert_eq!(couche.colonnes, ["nom", "note"]);
+        assert_eq!(couche.objets[0].attributs.len(), 1);
+        assert!(ecrire_csv(&couche).contains("a;;4,8;47"));
     }
 
     #[test]

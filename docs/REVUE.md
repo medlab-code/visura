@@ -7,6 +7,37 @@ Trois revues : celle du 22/12/2026 au soir, en cours (ponts, cadastre, carte, in
 22/12/2026 au matin (onglet SIG, fiches PDF, filtres, cache) ; celle du 20/12/2026, soldée (profils, export PNG/PDF,
 réglage manuel de la chute, vue du dessus, carte et favoris).
 
+## Audit de sécurité du 22/12/2026
+
+Portée : dépendances, secrets, intégration continue, réseau, cache, images et nuages de points, fichiers importés, exports.
+Menaces retenues : une instance Panoramax malveillante ou piratée (le méta-catalogue en réunit une trentaine), et un
+fichier SIG piégé reçu d'un tiers. Aucun moyen trouvé d'exécuter du code ni de lire des fichiers de l'utilisateur.
+
+### Lot 1 — Données piégées et fabrication (corrigé le 22/12/2026)
+
+- [x] **Image géante** (`coeur/decodage.rs`) : au-delà de 100 millions de pixels, la photo n'est plus décodée pour les
+  verticales ; un JPEG de 532 octets faisait occuper 6,3 Go de mémoire.
+- [x] **Grille de tuiles** (`panoramax.rs`, `grille`) : ignorée si ses produits débordent sur 32 bits ; elle faisait
+  paniquer le fil de l'interface, donc fermer Visura.
+- [x] **Archive ZIP** (`shapefile.rs`, `extraire_zip`) : 512 Mo décompressés au plus, toutes entrées comprises ; 1 Mo en
+  donnait 1 Go.
+- [x] **Shapefile et CSV** : parties qui se recouvrent ignorées (328 Ko donnaient 640 Mo) ; `.dbf` aux champs plus larges
+  que la ligne refusé ; une ligne de CSV courte ne crée plus les attributs qu'elle n'a pas.
+- [x] **Identifiant de photo** (`panoramax.rs`, `parser_photo`) : refusé s'il n'est pas fait de chiffres hexadécimaux et de
+  tirets ; il entre dans le nom des captures.
+- [x] **Actions GitHub** : désignées par leur empreinte, droits limités à la lecture, `--locked` dans les contrôles.
+
+### Lot 2 — Renforcements
+
+- [ ] **Réponses des services** : lues en mémoire sans limite de taille (seul le délai de 15 s les borne).
+- [ ] **HTTPS** : une adresse d'image ou une redirection en `http://` est acceptée, y compris vers le réseau local. Les
+  instances du méta-catalogue sont toutes en HTTPS : `https_only` est possible.
+- [ ] **Export CSV** (`csv.rs`) : un texte qui commence par `=`, `+`, `-` ou `@` devient une formule dans un tableur.
+- [ ] **Fichier temporaire** (`fichier.rs`) : nom prévisible, un lien déjà en place serait suivi (dossier partagé).
+- [ ] **Archive Windows** : ni signature, ni empreinte publiée.
+- [ ] **Dépendances** : pas de contrôle régulier des avis de sécurité. Six avis informatifs, tous indirects ; `memmap2`
+  0.5.10 vient du cache HTTP de `walkers`, que Visura n'utilise pas.
+
 ## Revue du 22/12/2026, soir
 
 Code ajouté de `235a6a8` à `46ec7e4`. Défauts trouvés à la lecture et vérifiés dans le code, sans avoir été

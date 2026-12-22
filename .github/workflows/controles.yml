@@ -9,6 +9,10 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
+# Actions désignées par leur empreinte : une étiquette peut être déplacée par son auteur.
 jobs:
   controles:
     strategy:
@@ -16,7 +20,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Bibliothèques système de eframe (Wayland, X11, xkbcommon) ; le projet n'utilise pas GTK.
       - name: Paquets système (Linux)
         if: runner.os == 'Linux'
@@ -24,11 +28,11 @@ jobs:
       # Installe la toolchain épinglée par rust-toolchain.toml.
       - name: Toolchain Rust
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
-      - run: cargo build --release
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked
       - name: Liste des licences à jour (tools/licences.sh)
         if: runner.os == 'Linux'
         run: tools/licences.sh && git diff --exit-code crates/appli/licences.tsv

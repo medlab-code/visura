@@ -54,6 +54,13 @@ pub struct GrilleTuiles {
 }
 
 impl GrilleTuiles {
+    /// Vrai si le nombre de tuiles et les dimensions de l'image tiennent dans un `u32` : la suite les multiplie.
+    fn produits_representables(&self) -> bool {
+        self.colonnes.checked_mul(self.lignes).is_some()
+            && self.colonnes.checked_mul(self.largeur_tuile).is_some()
+            && self.lignes.checked_mul(self.hauteur_tuile).is_some()
+    }
+
     pub fn url(&self, colonne: u32, ligne: u32) -> String {
         self.gabarit
             .replace("{TileCol}", &colonne.to_string())
@@ -240,13 +247,14 @@ fn grille(fiche: &Value) -> Option<GrilleTuiles> {
         .get("geovisio")?
         .get("tileMatrix")?
         .get(0)?;
-    Some(GrilleTuiles {
+    let grille = GrilleTuiles {
         gabarit,
         largeur_tuile: entier_positif(matrice, &["tileWidth"])?,
         hauteur_tuile: entier_positif(matrice, &["tileHeight"])?,
         colonnes: entier_positif(matrice, &["matrixWidth"])?,
         lignes: entier_positif(matrice, &["matrixHeight"])?,
-    })
+    };
+    grille.produits_representables().then_some(grille)
 }
 
 fn appareil(proprietes: &Value) -> Option<String> {
@@ -314,6 +322,10 @@ fn dimensions(proprietes: &Value, grille: Option<&GrilleTuiles>) -> Option<(u32,
 /// Analyse la fiche d'une photo (un élément `features` de l'API).
 pub fn parser_photo(fiche: &Value) -> Result<Photo, String> {
     let id = texte(fiche, &["id"]).ok_or("photo sans identifiant")?;
+    // Il entre dans des adresses et dans des noms de fichiers.
+    if !identifiant_valide(&id) {
+        return Err(format!("identifiant de photo invalide : {id}"));
+    }
     let position = fiche
         .get("geometry")
         .and_then(position)
@@ -750,9 +762,10 @@ pub(crate) fn recherche_sequence_brute(
     )
 }
 
-/// Un identifiant (UUID) ne porte que des chiffres hexadécimaux et des tirets : rien qui puisse changer une adresse.
+/// Un identifiant (UUID) ne porte que des chiffres hexadécimaux et des tirets : rien qui puisse changer une adresse ou un
+/// chemin.
 fn identifiant_valide(id: &str) -> bool {
-    id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+    !id.is_empty() && id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
 }
 
 /// Photos du compte `compte` (UUID entier) ; `None` garde toutes les photos. L'API de recherche ne sait pas filtrer
@@ -1040,6 +1053,26 @@ mod tests {
         assert!(parser_recherche("pas du json").is_err());
         assert!(parser_recherche(r#"{"autre": 1}"#).is_err());
         assert!(parser_recherche(r#"{"features": []}"#).unwrap().is_empty());
+    }
+
+    #[test]
+    fn grille_aux_produits_trop_grands_ignoree() {
+        // 6 700 417 × 641 vaut 1 modulo 2^32 : le nombre de tuiles paraissait acceptable.
+        let fiche = PHOTO_360
+            .replace("\"matrixWidth\": 8", "\"matrixWidth\": 6700417")
+            .replace("\"matrixHeight\": 4", "\"matrixHeight\": 641");
+        assert!(parser_photo(&valeur(&fiche)).unwrap().grille.is_none());
+        let fiche = PHOTO_360.replace("\"tileWidth\": 720.0", "\"tileWidth\": 4294967295");
+        assert!(parser_photo(&valeur(&fiche)).unwrap().grille.is_none());
+    }
+
+    #[test]
+    fn identifiant_de_photo_qui_sort_du_dossier_refuse() {
+        for id in ["../../photo", "..\\\\photo", "C:photo", "a&ids=b"] {
+            let fiche = PHOTO_360.replace("db88d363-469a-4dcf-85f6-7090a1ac9215", id);
+            let erreur = parser_photo(&valeur(&fiche)).expect_err(id);
+            assert!(erreur.contains("invalide"), "{erreur}");
+        }
     }
 
     #[test]

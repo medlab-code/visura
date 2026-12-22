@@ -67,7 +67,7 @@ pub fn lire_shapefile(
 
 /// Lit un Shapefile depuis une archive `.zip` (méthodes `Stored` et `Deflate`).
 pub fn lire_shapefile_zip(octets_zip: &[u8]) -> Result<CoucheSig, String> {
-    let entrees = extraire_zip(octets_zip)?;
+    let entrees = extraire_zip(octets_zip, ZIP_MAX_OCTETS)?;
     let Some((nom_shp, shp)) = entrees
         .iter()
         .find(|(nom, _)| nom.to_ascii_lowercase().ends_with(".shp"))
@@ -270,6 +270,10 @@ fn parser_enregistrement_shp(code: u32, bloc: &[u8]) -> Result<Option<GeometrieS
             for i in 0..nb_parties {
                 indices.push(lire_u32_le(bloc, debut_parties + i * 4)? as usize);
             }
+            // Des parties qui se recouvrent recopieraient sans fin les mêmes points.
+            if !indices.is_sorted() {
+                return Ok(None);
+            }
             let mut points = Vec::with_capacity(nb_points.min(bloc.len() / 16));
             for i in 0..nb_points {
                 let x = lire_f64_le(bloc, debut_xy + i * 16)?;
@@ -351,6 +355,12 @@ fn lire_dbf(dbf: &[u8], cpg: Option<&str>) -> Result<ChampsEtLignes, String> {
         pos += 32;
     }
 
+    // Des champs qui débordent de la ligne donneraient à chacune des milliers de valeurs vides.
+    let largeur_des_champs: usize = champs.iter().map(|c| c.longueur.max(1)).sum();
+    if largeur_des_champs >= taille_ligne && !champs.is_empty() {
+        return Err("en-tête .dbf invalide".to_owned());
+    }
+
     let colonnes: Vec<String> = champs.iter().map(|c| c.nom.clone()).collect();
     let mut lignes = Vec::with_capacity(nb_lignes.min((dbf.len() - taille_entete) / taille_ligne));
     let mut curseur = taille_entete;
@@ -416,7 +426,10 @@ fn decoder_dbf(octets: &[u8], utf8_force: bool) -> String {
 
 // --- Lecteur ZIP minimal (Stored + Deflate) ---
 
-fn extraire_zip(octets: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+/// Octets décompressés au plus, toutes entrées comprises : une petite archive peut en annoncer des milliards.
+const ZIP_MAX_OCTETS: usize = 512 * 1024 * 1024;
+
+fn extraire_zip(octets: &[u8], maximum: usize) -> Result<Vec<(String, Vec<u8>)>, String> {
     if octets.len() < 22 {
         return Err("archive ZIP trop courte".to_owned());
     }
@@ -436,6 +449,7 @@ fn extraire_zip(octets: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
 
     let mut pos = cd_offset;
     let mut sorties = Vec::with_capacity(nb_entrees);
+    let mut place = maximum;
 
     for _ in 0..nb_entrees {
         if pos + 46 > octets.len() || octets[pos..pos + 4] != [0x50, 0x4B, 0x01, 0x02] {
@@ -478,22 +492,24 @@ fn extraire_zip(octets: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
             continue;
         };
 
-        let decompresse = match methode {
-            0 => compresse.to_vec(),
-            8 => {
-                let mut decoder = DeflateDecoder::new(compresse);
-                let mut buf = Vec::new();
-                decoder
-                    .read_to_end(&mut buf)
-                    .map_err(|e| format!("décompression ZIP impossible pour {nom} : {e}"))?;
-                buf
-            }
+        let contenu: Box<dyn Read> = match methode {
+            0 => Box::new(compresse),
+            8 => Box::new(DeflateDecoder::new(compresse)),
             autre => {
                 return Err(format!(
                     "compression ZIP non prise en charge (méthode {autre})"
                 ));
             }
         };
+        let mut decompresse = Vec::new();
+        // Un octet de plus que la place restante suffit à voir le dépassement.
+        contenu
+            .take(place as u64 + 1)
+            .read_to_end(&mut decompresse)
+            .map_err(|e| format!("décompression ZIP impossible pour {nom} : {e}"))?;
+        place = place
+            .checked_sub(decompresse.len())
+            .ok_or("archive ZIP trop volumineuse une fois décompressée")?;
         sorties.push((nom, decompresse));
     }
 
@@ -679,5 +695,38 @@ mod tests {
 
         let (_, lignes) = lire_dbf(&dbf, None).unwrap();
         assert_eq!(lignes.len(), 1);
+    }
+
+    #[test]
+    fn archive_trop_volumineuse_une_fois_decompressee() {
+        let zeros = vec![0u8; 100_000];
+        let zip = construire_zip_deflate(&[("a.shp", &zeros), ("a.dbf", &zeros)]);
+        assert!(zip.len() < 1_000);
+        assert_eq!(extraire_zip(&zip, 200_000).expect("tout tient").len(), 2);
+        let erreur = extraire_zip(&zip, 199_999).expect_err("le total dépasse");
+        assert!(erreur.contains("trop volumineuse"), "{erreur}");
+    }
+
+    #[test]
+    fn des_parties_qui_se_recouvrent_ne_recopient_pas_les_points() {
+        let polyligne = |indices: [u32; 4]| {
+            let mut bloc = vec![0u8; 44];
+            bloc[0] = 3;
+            bloc[36] = 4; // parties
+            bloc[40] = 8; // points
+            bloc.extend(indices.iter().flat_map(|i| i.to_le_bytes()));
+            bloc.extend([0u8; 8 * 16]);
+            parser_enregistrement_shp(3, &bloc).expect("enregistrement lisible")
+        };
+        assert!(polyligne([0, 2, 4, 6]).is_some());
+        assert!(polyligne([0, 8, 0, 8]).is_none());
+    }
+
+    #[test]
+    fn dbf_aux_champs_plus_larges_que_la_ligne() {
+        let mut dbf = construire_dbf_simple("nom", &[(false, "valeur")]);
+        assert!(lire_dbf(&dbf, None).is_ok());
+        dbf[10] = 1; // une ligne d'un seul octet
+        assert!(lire_dbf(&dbf, None).is_err());
     }
 }

@@ -7,17 +7,21 @@ on:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: read
+
+# Actions désignées par leur empreinte : une étiquette peut être déplacée par son auteur.
 jobs:
   windows-portable:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Toolchain Rust
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Compilation portable (Windows 10 et 11, x86_64)
         run: cargo build --release --locked --bin visura
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: x64
       - name: Contrôle des dépendances DLL (aucun VCRuntime requis)
@@ -55,7 +59,7 @@ jobs:
           Compress-Archive -Path "$dossier\*" -DestinationPath $archive -Force
           Write-Output "ARCHIVE=$archive" >> $env:GITHUB_ENV
       - name: Publication de l'archive portable
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ env.ARCHIVE }}
           path: ${{ env.ARCHIVE }}

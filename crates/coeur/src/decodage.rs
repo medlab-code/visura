@@ -32,6 +32,15 @@ pub struct Bande {
     pub largeur: usize,
 }
 
+/// Pixels au plus d'une photo décodée ici (les plus grandes photos à 360° en ont environ 75 millions) : quelques octets
+/// suffisent à annoncer une image de plusieurs milliards de pixels, dont le décodage remplirait la mémoire.
+const PIXELS_MAX: usize = 100_000_000;
+
+/// Vrai si une photo de ces dimensions peut être décodée.
+fn dimensions_acceptees(largeur: usize, hauteur: usize) -> bool {
+    largeur * hauteur <= PIXELS_MAX
+}
+
 /// Coefficients d'un filtre : pour chaque sortie, `(premier pixel d'entrée, poids normalisés)`.
 type Coefficients = Vec<(usize, Vec<f32>)>;
 
@@ -51,6 +60,9 @@ pub fn decoder_bande(
     decodeur.read_info().ok()?;
     let info = decodeur.info()?;
     let (largeur_source, hauteur_source) = (usize::from(info.width), usize::from(info.height));
+    if !dimensions_acceptees(largeur_source, hauteur_source) {
+        return None;
+    }
     // Même demande que `draft` : au moins `min(largeur, largeur_source)` colonnes, hauteur proportionnelle.
     let largeur_voulue = largeur.min(largeur_source);
     let hauteur_voulue =
@@ -267,6 +279,12 @@ fn reduire_bilineaire(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn une_image_geante_n_est_pas_decodee() {
+        assert!(dimensions_acceptees(12_288, 6_144), "plus grandes photos");
+        assert!(!dimensions_acceptees(65_500, 32_700));
+    }
 
     #[test]
     fn octets_illisibles() {
