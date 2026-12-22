@@ -321,9 +321,13 @@ Découpage proposé, un lot validé à l'écran par l'auteur avant le suivant :
   lecture toujours là en bas au centre, sans croix d'arrêt, vitesse réglable à l'arrêt et retenue pendant la séance ;
   faute de place entre l'encart du lieu et les commandes, la barre est masquée. En lecture à 2× ou plus, aucune image en
   haute définition n'est demandée ; elle revient à la pause et à la fin de la séquence.
+- U10, carte et photo affichée. Fait (22/12/2026), reste à valider à l'écran : au lancement, le département reste centré,
+  avec la dernière photo repérée dessus. La carte suit la photo à partir du zoom 15, où les points des photos se
+  voient ; de plus loin, elle reste en place, sauf si la photo sort de la partie visible.
+  Cône et point du véhicule en bleu foncé, plus foncé que la route sélectionnée ; ligne de cap du véhicule sur 50 m.
 
 À vérifier à chaque lot : thèmes clair et sombre, panneau étroit et large, carte détachée, échelles d'affichage de
-100 à 200 %, Linux et Windows. Sauf U8 et U9, aucune fonction ni aucun calcul ne change ; les boutons sans effet restent grisés.
+100 à 200 %, Linux et Windows. Sauf U8 à U10, aucune fonction ni aucun calcul ne change ; les boutons sans effet restent grisés.
 
 ### 8. Livraison — à faire
 

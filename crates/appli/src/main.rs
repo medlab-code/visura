@@ -1140,7 +1140,7 @@ impl Visura {
             _ => regard,
         };
         let ancien_lacet = self.photo.as_ref().map(|photo| photo.vue.lacet);
-        self.carte.suivre(fiche.position);
+        self.carte.suivre_la_photo(fiche.position);
         self.garder_photo_quittee();
         let maintenant = Instant::now();
         let ecart = self

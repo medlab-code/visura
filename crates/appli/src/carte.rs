@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use coeur::repere::decaler;
 use eframe::egui::epaint::{Mesh, Vertex};
 use eframe::egui::{
     Align2, Color32, Context, CursorIcon, DragPanButtons, FontId, Order, Painter, PointerButton,
@@ -33,7 +34,7 @@ use crate::couches_fixes::{
     trianguler,
 };
 use crate::dessin_mesures_carte::{self, Mesurage, RAYON_FERMETURE_PX};
-use crate::filaire::Filaire;
+use crate::filaire::{Filaire, ZOOM_MIN_POINTS};
 use crate::filtres::FiltrePhotos;
 use crate::mesure_carte::{Clic, Outil};
 use crate::profil::{Geste, Saisie, SurLaCarte};
@@ -56,6 +57,10 @@ const RAYON_CLIC_MAX_M: f64 = 150.0;
 /// Rayon du cône de vue sur la carte, en points d'écran.
 const RAYON_CONE: f32 = 46.0;
 const SEGMENTS_CONE: usize = 16;
+/// Bleu du cône, du véhicule et de sa ligne de cap : plus foncé que la route sélectionnée, qu'ils recouvrent.
+const BLEU_VEHICULE: Color32 = Color32::from_rgb(0x0d, 0x47, 0xa1);
+/// Longueur de la ligne de cap du véhicule, en mètres.
+const LONGUEUR_CAP_M: f64 = 50.0;
 /// Constante de temps du glissement doux de la carte au zoom courant (<= 17), en secondes.
 const CONSTANTE_SUIVI_BASE_S: f64 = 0.18;
 /// Constante de temps aux zooms très avancés (>= 21), en secondes, pour adoucir les grands déplacements en points.
@@ -154,6 +159,8 @@ pub struct Marqueur {
     pub cap: f64,
     /// Champ horizontal de la vue, en radians.
     pub champ_horizontal: f64,
+    /// Cap du véhicule, en degrés depuis le nord vers l'est, si la fiche de la photo le donne.
+    pub cap_du_vehicule: Option<f64>,
 }
 
 /// Dessin supplémentaire de la carte, fourni par l'appelant (la carte ne connaît rien des mesures).
@@ -420,13 +427,20 @@ fn contour_du_cone(centre: Pos2, cap: f64, champ_horizontal: f64) -> Vec<Pos2> {
 fn dessiner_marqueur(peintre: &Painter, projector: &Projector, marqueur: Marqueur) {
     let centre = projeter(projector, marqueur.position);
     let contour = contour_du_cone(centre, marqueur.cap, marqueur.champ_horizontal);
-    let [r, g, b, _] = COULEUR_ACCENT.to_array();
+    let [r, g, b, _] = BLEU_VEHICULE.to_array();
     peintre.add(Shape::convex_polygon(
         contour,
         Color32::from_rgba_unmultiplied(r, g, b, 90),
-        Stroke::new(1.5, COULEUR_ACCENT),
+        Stroke::new(1.5, BLEU_VEHICULE),
     ));
-    peintre.circle_filled(centre, 6.0, COULEUR_ACCENT);
+    if let Some(cap) = marqueur.cap_du_vehicule {
+        let bout = projeter(projector, decaler(marqueur.position, cap, LONGUEUR_CAP_M));
+        // Liseré blanc : le trait se lit aussi sur une orthophoto sombre
+        let lisere = Color32::from_white_alpha(180);
+        peintre.line_segment([centre, bout], Stroke::new(4.0, lisere));
+        peintre.line_segment([centre, bout], Stroke::new(2.0, BLEU_VEHICULE));
+    }
+    peintre.circle_filled(centre, 6.0, BLEU_VEHICULE);
     peintre.circle_stroke(centre, 6.0, Stroke::new(2.0, Color32::WHITE));
 }
 
@@ -737,6 +751,24 @@ impl Carte {
             .min(zoom_pour_metres(centre.lat, hauteur_m, points_y))
             .min(19.0);
         self.centrer_sur(centre, zoom);
+    }
+
+    /// Suit la photo affichée dès que ses voisines se voient sur la carte. De plus loin, la carte reste en place et
+    /// seul le repère avance, sauf s'il sort de la partie visible.
+    pub fn suivre_la_photo(&mut self, position: LonLat) {
+        let cadrage_a_venir = self.vue_ouverture
+            && self.zoom_ouverture.is_none()
+            && self.memoire.detached().is_none();
+        if cadrage_a_venir {
+            return;
+        }
+        let visible = self
+            .derniere_zone
+            .zip(self.projet_ecran(position))
+            .is_some_and(|(zone, point)| zone.contains(point));
+        if !visible || self.memoire.zoom() >= ZOOM_MIN_POINTS {
+            self.suivre(position);
+        }
     }
 
     /// Fait glisser doucement la carte pour centrer `position` au milieu (recentrage direct seulement sur un grand saut).
@@ -1281,6 +1313,111 @@ mod tests {
         }
         let dessin = maillage.calc_bounds();
         assert!(points.expand(10.0).contains_rect(dessin), "{dessin:?}");
+    }
+
+    #[test]
+    fn la_ligne_de_cap_mesure_cinquante_metres_dans_le_sens_du_vehicule() {
+        let zone = Rect::from_min_size(Pos2::ZERO, Vec2::splat(800.0));
+        let mut memoire = MapMemory::default();
+        memoire.set_zoom(18.0).expect("zoom valide");
+        let depart = lon_lat(DIJON.lon, DIJON.lat);
+        let projector = Projector::new(zone, &MercatorProjection, &memoire, depart);
+        let traits = |cap_du_vehicule| {
+            let contexte = Context::default();
+            let mut sortie = contexte.run_ui(RawInput::default(), |ui| {
+                let marqueur = Marqueur {
+                    position: DIJON,
+                    cap: 0.0,
+                    champ_horizontal: 1.0,
+                    cap_du_vehicule,
+                };
+                dessiner_marqueur(&ui.ctx().debug_painter(), &projector, marqueur);
+            });
+            sortie.textures_delta.clear();
+            let formes = sortie.shapes.into_iter().map(|forme| forme.shape);
+            formes
+                .filter_map(|forme| match forme {
+                    Shape::LineSegment { points, .. } => Some(points),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // Vers l'est, alors que la vue regarde le nord
+        let [de, vers] = *traits(Some(90.0)).last().expect("ligne de cap");
+        let metres = f64::from(vers.x - de.x) * metres_par_point(DIJON.lat, 18.0);
+        assert!(proches(metres, 50.0, 0.3), "{metres} m");
+        assert!(proches(f64::from(vers.y - de.y), 0.0, 0.01));
+        assert!(traits(None).is_empty(), "cap inconnu : pas de ligne");
+    }
+
+    const DIJON: LonLat = LonLat {
+        lon: 5.04,
+        lat: 47.32,
+    };
+
+    fn carte_d_essai() -> Carte {
+        let application = services::Application {
+            dossier_cache: "visura-essais",
+            agent: "visura-essais",
+        };
+        Carte::new(
+            &Context::default(),
+            Arc::new(ClientWeb::new(application, None)),
+            ApiPanoramax::default(),
+            FiltrePhotos::default(),
+            geo::departements::DEPARTEMENTS
+                .iter()
+                .find(|d| d.nom == "Côte-d'Or")
+                .expect("Côte-d'Or"),
+        )
+    }
+
+    /// Carte déjà affichée, centrée sur Dijon au zoom donné.
+    fn carte_sur_dijon(zoom: f64) -> Carte {
+        let mut carte = carte_d_essai();
+        carte.derniere_zone = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 600.0)));
+        carte.centrer_sur(DIJON, zoom);
+        carte
+    }
+
+    #[test]
+    fn la_photo_rouverte_au_lancement_laisse_le_departement_centre() {
+        // Photo reçue avant la première image de la carte
+        let mut carte = carte_d_essai();
+        carte.suivre_la_photo(DIJON);
+        assert_eq!(carte.suivi, None);
+        // ... ou après
+        let taille = Vec2::new(600.0, 600.0);
+        carte.ajuster_vue_ouverture(taille);
+        carte.derniere_zone = Some(Rect::from_min_size(Pos2::ZERO, taille));
+        carte.suivre_la_photo(DIJON);
+        assert_eq!(carte.suivi, None);
+        assert!(carte.memoire.detached().is_none());
+    }
+
+    #[test]
+    fn la_carte_suit_la_photo_au_zoom_ou_les_photos_se_voient() {
+        // Une centaine de mètres plus loin
+        let suivante = LonLat {
+            lat: DIJON.lat + 0.001,
+            ..DIJON
+        };
+        for (zoom, suit) in [(12.0, false), (14.9, false), (15.0, true), (18.0, true)] {
+            let mut carte = carte_sur_dijon(zoom);
+            carte.suivre_la_photo(suivante);
+            assert_eq!(carte.suivi.is_some(), suit, "zoom {zoom}");
+        }
+    }
+
+    #[test]
+    fn de_loin_la_carte_rejoint_une_photo_sortie_de_la_vue() {
+        let beaune = LonLat {
+            lon: 4.84,
+            lat: 47.02,
+        };
+        let mut carte = carte_sur_dijon(12.0);
+        carte.suivre_la_photo(beaune);
+        assert_eq!(carte.suivi.map(|s| s.cible), Some(beaune));
     }
 
     #[test]

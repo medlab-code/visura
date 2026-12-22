@@ -154,6 +154,7 @@ impl Visura {
             position: photo.fiche.position,
             cap: photo.cap_regarde(),
             champ_horizontal: photo.champ_horizontal(),
+            cap_du_vehicule: photo.fiche.cap,
         })
     }
 

@@ -23,7 +23,7 @@ use crate::tuiles_vectorielles::{COTE_TUILE, Cadrage, CleTuile, ReserveTuiles};
 const ZOOM_MIN_LIGNES: f64 = 6.0;
 const ZOOM_DONNEES_MAX: u8 = 15;
 /// Zoom à partir duquel les photos (points) existent.
-const ZOOM_MIN_POINTS: f64 = 15.0;
+pub const ZOOM_MIN_POINTS: f64 = 15.0;
 /// Deux photos plus proches que cela, en points d'écran, ne donnent qu'un point.
 const ECART_POINTS: f32 = 2.0;
 /// Orange du site `web-measures` (#ff6f00), à 45 % d'opacité.
