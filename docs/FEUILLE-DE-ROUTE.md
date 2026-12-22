@@ -329,6 +329,9 @@ Versions portables Windows, fabriquées à la main par `windows-portable.yml` :
 - 0.0.1 (17/12/2026) : carte et visionneuse ;
 - 0.0.2 (19/12/2026) : mesures de hauteur et de largeur, vue du dessus, carte échangée ou détachée, Orthophoto +, profil en travers (P1 à P3).
 - 0.0.3 (20/12/2026) : profil en long et export PNG/PDF (P4 à P7), finitions de la vue du dessus (D4c, D5, teintes multi-échelles), favoris, onglet Services, ergonomie hauteur/largeur et barre photo, priorité d'affichage carte.
+- 0.0.4 (22/12/2026) : couche SIG (import, export, recalage, sélection sur la carte, annuler et refaire, fiches PDF),
+  cadastre et parcelle visée, interface redessinée (trois zones bord à bord, sept onglets), pont sous la photo (nom, ce
+  qu'il franchit, hauteur de chute), icônes fidèles au logo.
 
 Guide, version portable Windows et installation Linux. À étudier avant une large diffusion : installateur, signature
 du programme Windows, message « nouvelle version disponible ».
