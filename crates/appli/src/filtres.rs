@@ -413,8 +413,12 @@ impl Filtres {
     }
 
     /// Le producteur par défaut ne photographie que la Côte-d'Or : il est mis de côté hors d'elle, et rétabli au retour
-    /// si l'utilisateur n'en a pas choisi un autre.
+    /// si l'utilisateur n'en a pas choisi un autre. Une séquence de l'ancien département viderait la carte : elle est
+    /// retirée, comme sa recherche en cours.
     pub fn choisir_departement(&mut self, departement: &'static Departement) {
+        if departement != self.departement {
+            self.retirer_sequence();
+        }
         let cote_dor = Departement::cote_dor();
         if self.departement == cote_dor
             && departement != cote_dor
@@ -780,6 +784,16 @@ mod tests {
         filtres.choisir_departement(Departement::trouver("71").expect("Saône-et-Loire"));
         assert_eq!(filtres.criteres.producteur, None);
         assert!(filtres.producteur_suspendu);
+    }
+
+    #[test]
+    fn changer_de_departement_retire_la_sequence() {
+        let mut filtres = Filtres::par_defaut();
+        filtres.criteres.sequence = Some("sequence".to_owned());
+        filtres.choisir_departement(Departement::cote_dor());
+        assert!(filtres.criteres.sequence.is_some(), "même département");
+        filtres.choisir_departement(jura());
+        assert_eq!(filtres.criteres.sequence, None);
     }
 
     #[test]

@@ -3,28 +3,27 @@
 
 # Revue de code : suivi
 
-Trois revues : celle du 22/12/2026 au soir, à corriger (ponts, cadastre, carte, interface redessinée) ; celle du
+Trois revues : celle du 22/12/2026 au soir, en cours (ponts, cadastre, carte, interface redessinée) ; celle du
 22/12/2026 au matin (onglet SIG, fiches PDF, filtres, cache) ; celle du 20/12/2026, soldée (profils, export PNG/PDF,
 réglage manuel de la chute, vue du dessus, carte et favoris).
 
 ## Revue du 22/12/2026, soir
 
-Code ajouté de `235a6a8` à `46ec7e4`. Défauts trouvés à la lecture et vérifiés dans le code, pas encore reproduits à
-l'écran. Ni panique, ni perte de données définitive, ni erreur de signe ou d'unité trouvées.
+Code ajouté de `235a6a8` à `46ec7e4`. Défauts trouvés à la lecture et vérifiés dans le code, sans avoir été
+reproduits à l'écran. Ni panique, ni perte de données définitive, ni erreur de signe ou d'unité trouvées.
 
-### Lot 1 — Valeurs trompeuses et gestes bloqués
+### Lot 1 — Valeurs trompeuses et gestes bloqués (corrigé le 22/12/2026, reste à valider à l'écran)
 
-- [ ] **Pont, source du terrain** (`ponts/lecture.rs`, `chute_du_terrain`) : la source rendue par `altitudes_sol` est
-  ignorée. Lue dans le RGE ALTI (± 0,30 m par altitude), la chute est annoncée à ± 0,2 ou 0,3 m, sans dire sa source.
-- [ ] **Pont, service en panne** (`ponts/mod.rs`, `ATTENTE`) : aucun redessin n'est programmé, donc pas de nouvel essai
-  application au repos. L'état « sur un pont » de la photo précédente reste alors retenu 60 s au moins (10 s avant) : le
-  LiDAR du fond franchi peut servir aux mesures.
-- [ ] **Pont, terrain illisible** (`ponts/mod.rs`, `chute`) : « ne se distingue pas du tablier » s'affiche aussi quand
-  aucune altitude n'a été lue, et cette réponse vide est gardée toute la séance.
-- [ ] **Changement de département** (`main.rs`, `changer_de_departement`) : le filtre par séquence et la recherche d'une
-  séquence en cours survivent ; la carte reste vide, ou se recadre sur l'ancien département. Le message précédent reste.
-- [ ] **Lecture et échange** (`visionneuse.rs`) : carte et photo échangées pendant la lecture, plus aucune commande ne la
-  met en pause.
+- [x] **Pont, source du terrain** (`ponts/lecture.rs`) : la source de l'altitude est gardée et nommée ; lue dans le
+  RGE ALTI, la chute est annoncée à ± 0,5 m au lieu de ± 0,2 ou 0,3 m.
+- [x] **Pont, service en panne** (`ponts/mod.rs`) : le nouvel essai est programmé même application au repos ; les routes
+  sont relues après 10 s au lieu de 60, pour ne pas garder longtemps l'état « sur un pont » de la photo précédente.
+- [x] **Pont, terrain illisible** (`ponts/lecture.rs`) : « altitude non reçue », relue après une minute, au lieu de « ne se
+  distingue pas du tablier » gardé toute la séance.
+- [x] **Changement de département** (`filtres.rs`, `main.rs`) : le filtre par séquence, la recherche d'une séquence en
+  cours et le message précédent sont retirés.
+- [x] **Lecture et échange** (`espace_carte.rs`) : échanger la carte et la photo met la lecture en pause ; la petite photo
+  n'a pas de barre de lecture.
 
 ### Lot 2 — Carte, réseau et SIG
 

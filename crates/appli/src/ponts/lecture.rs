@@ -11,7 +11,7 @@ use coeur::pont::terrain::{self, ChuteDuTerrain};
 use coeur::pont::{Alentours, Voie};
 use coeur::repere::{PointLocal, vers_geographique, vers_local};
 use geo::geodesie::{LonLat, wgs84_vers_lambert93};
-use services::altimetrie::altitudes_sol;
+use services::altimetrie::{ResultatAltimetrie, SourceAltimetrie, altitudes_sol};
 use services::nuage::{self, Dalle, Noeud, PointNuage};
 use services::voirie::{self, LigneNommee};
 use services::{ClientWeb, eau};
@@ -94,14 +94,20 @@ pub fn tablier_du_nuage(
     Ok(tablier)
 }
 
-/// Hauteur de chute d'après le modèle de terrain, le pont fait de `lignes` étant vu depuis `origine` ; `None` si le terrain
-/// manque.
+/// Chute lue dans un modèle de terrain, et lequel : le RGE ALTI est moins précis que le LiDAR HD.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChuteLue {
+    pub chute: ChuteDuTerrain,
+    pub source: SourceAltimetrie,
+}
+
+/// Hauteur de chute d'après le modèle de terrain, le pont fait de `lignes` étant vu depuis `origine`.
 pub fn chute_du_terrain(
     client: &ClientWeb,
     origine: LonLat,
     lignes: &[Vec<LonLat>],
     largeur: f64,
-) -> Result<Option<ChuteDuTerrain>, String> {
+) -> Result<ChuteLue, String> {
     let locales: Vec<Vec<PointLocal>> = lignes
         .iter()
         .map(|ligne| ligne.iter().map(|p| vers_local(*p, origine)).collect())
@@ -114,7 +120,16 @@ pub fn chute_du_terrain(
         .map(|p| vers_geographique(p, origine))
         .collect();
     let lus = altitudes_sol(client, &[points])?;
-    Ok(lus.first().and_then(|lu| a_lire.mesurer(&lu.altitudes_m)))
+    chute_lue(&a_lire, lus.first().ok_or("aucune réponse")?)
+}
+
+/// Une chute absente est une erreur, à relire plus tard : le RGE ALTI couvre tout le pays, il manque donc une réponse.
+fn chute_lue(a_lire: &terrain::Lecture, lu: &ResultatAltimetrie) -> Result<ChuteLue, String> {
+    a_lire
+        .mesurer(&lu.altitudes_m)
+        .zip(lu.source)
+        .map(|(chute, source)| ChuteLue { chute, source })
+        .ok_or_else(|| "altitude du terrain non reçue".to_owned())
 }
 
 impl Nuage {
@@ -215,6 +230,21 @@ fn est_proche(bloc: &Noeud, graines: &[[f64; 2]]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_terrain_sans_altitude_est_a_relire_et_non_un_pont_sans_chute() {
+        let ligne = [0.0, 20.0].map(|nord| PointLocal { est: 0.0, nord });
+        let a_lire = terrain::Lecture::preparer(&[&ligne], 6.0);
+        let nombre = a_lire.points().len();
+        let lu = |altitude, source| ResultatAltimetrie {
+            altitudes_m: vec![altitude; nombre],
+            source,
+        };
+        assert!(chute_lue(&a_lire, &lu(None, None)).is_err());
+        let source = SourceAltimetrie::RgeAlti;
+        let lue = chute_lue(&a_lire, &lu(Some(300.0), Some(source))).expect("terrain plat");
+        assert_eq!((lue.chute.hauteur, lue.source), (0.0, source));
+    }
 
     #[test]
     fn la_boite_et_le_carre_de_recherche_contiennent_le_pont() {

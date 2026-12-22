@@ -1584,6 +1584,8 @@ impl Visura {
     /// Reporte le département choisi sur le territoire, la carte et le requêteur.
     fn changer_de_departement(&mut self, contexte: &Context) {
         let departement = self.filtres.departement;
+        self.message = None;
+        self.boite.synchroniser_sequence("");
         self.territoire.changer_departement(departement);
         self.carte.changer_departement(contexte, departement);
         self.carte.limiter_au_territoire(self.territoire.filtre());

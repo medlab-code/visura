@@ -194,6 +194,10 @@ impl Visura {
         self.menu(ui);
         if disposition::bouton_echange(ui, self.disposition) {
             self.disposition = self.disposition.echangee();
+            // La petite photo n'a pas de barre de lecture : rien n'y arrêterait la séquence.
+            if let Some(lecteur) = &mut self.lecteur {
+                lecteur.mettre_en_pause();
+            }
             ui.ctx().request_repaint();
         }
         if disposition::bouton_detacher(ui, self.disposition) {

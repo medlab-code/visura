@@ -85,8 +85,12 @@ impl Lecteur {
         if self.en_pause {
             self.reprendre(maintenant);
         } else {
-            self.en_pause = true;
+            self.mettre_en_pause();
         }
+    }
+
+    pub fn mettre_en_pause(&mut self) {
+        self.en_pause = true;
     }
 
     /// Lit dans ce sens, et reprend si la lecture était en pause.

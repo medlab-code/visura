@@ -12,27 +12,29 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use coeur::pont::chute::Chute as ChuteDuNuage;
-use coeur::pont::terrain::ChuteDuTerrain;
 use coeur::pont::{self, Identite};
 use coeur::profil::Troncon;
-use coeur::triangulation::ERREUR_LIDAR;
+use coeur::triangulation::{ERREUR_LIDAR, ERREUR_RGE_ALTI};
 use eframe::egui::Context;
 use geo::geodesie::LonLat;
 use interface::tache::Tache;
 use interface::theme::nombre;
 use services::ClientWeb;
+use services::altimetrie::SourceAltimetrie;
 use services::panoramax::{Photo, distance_m};
 use services::voirie::{TronconRoute, troncons_autour};
 
 use crate::profil::{sens_de_la_photo, troncon_local};
-use lecture::RAYON;
+use lecture::{ChuteLue, RAYON};
 
 /// Une zone de routes sert aux photos à cette distance de son centre (m) ; au-delà de la première, la suivante est lue.
 const ZONE_A_RENOUVELER: f64 = 150.0;
 const ZONE_UTILE: f64 = 250.0;
 const ZONES_GARDEES: usize = 8;
-/// Attente avant de relire après l'échec d'un service.
+/// Attente avant de relire un pont après l'échec d'un service.
 const ATTENTE: Duration = Duration::from_secs(60);
+/// ... et avant de relire les routes : en attendant, l'état « sur un pont » de la photo précédente reste retenu.
+const ATTENTE_DES_ROUTES: Duration = Duration::from_secs(10);
 /// Sous cette hauteur (m), le terrain ne se distingue pas du tablier.
 const CHUTE_MIN: f64 = 0.5;
 /// Incertitude (m) de la chute lue dans le nuage : tablier et dessous viennent du même relevé, deux lectures LiDAR.
@@ -41,6 +43,8 @@ const INCERTITUDE_DU_NUAGE: f64 = ERREUR_LIDAR * std::f64::consts::SQRT_2;
 /// au plus si le terrain contient le tablier, 0,35 m au plus s'il est déduit de la route de part et d'autre.
 const INCERTITUDE_TABLIER_LU: f64 = 0.2;
 const INCERTITUDE_TABLIER_DEDUIT: f64 = 0.3;
+/// S'y ajoute (m), quand le terrain vient du RGE ALTI : une différence de deux altitudes.
+const INCERTITUDE_DU_RGE_ALTI: f64 = ERREUR_RGE_ALTI * std::f64::consts::SQRT_2;
 /// Longueur (m) au-delà de laquelle le niveau déduit de la route n'est plus qu'une estimation : écart au nuage jusqu'à
 /// 1,7 m sur 9 ponts de 57 à 108 m.
 const PONT_LONG: f64 = 40.0;
@@ -65,6 +69,21 @@ impl<T> Lecture<T> {
             Self::Faite(_) => false,
         }
     }
+
+    /// Temps restant avant de relire, après un échec récent.
+    fn reste_avant_essai(&self) -> Option<Duration> {
+        match self {
+            Self::Echec(quand) => reste(*quand, ATTENTE),
+            _ => None,
+        }
+    }
+}
+
+/// Temps restant avant la fin de `attente`, commencée à `debut` ; `None` si elle est finie.
+fn reste(debut: Instant, attente: Duration) -> Option<Duration> {
+    attente
+        .checked_sub(debut.elapsed())
+        .filter(|reste| !reste.is_zero())
 }
 
 impl<T> From<Result<T, String>> for Lecture<T> {
@@ -122,14 +141,14 @@ pub struct Pont {
     /// Nom et franchissement connus à ce jour : incomplets tant que leur lecture n'est pas faite.
     identite: Option<Identite>,
     lecture_de_l_identite: Lecture<()>,
-    terrain: Lecture<Option<ChuteDuTerrain>>,
+    terrain: Lecture<ChuteLue>,
     nuage: Lecture<Option<ChuteDuNuage>>,
     /// La chute a été demandée ; pendant que la séquence défile, elle ne l'est pas.
     mesure_demandee: bool,
 }
 
 /// Ce que l'on sait de la hauteur de chute.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Chute {
     /// Pas encore demandée : la séquence défile.
     Inconnue,
@@ -140,7 +159,7 @@ pub enum Chute {
         hauteur: f64,
         /// `None` : simple estimation.
         incertitude: Option<f64>,
-        methode: &'static str,
+        methode: String,
     },
     /// Le terrain sous le pont ne se distingue pas du tablier.
     TropFaible,
@@ -162,7 +181,7 @@ pub struct Ponts {
     photo: Option<(String, Option<f64>, Option<Situation>)>,
     connus: Vec<Pont>,
     identites: Atelier<(Identite, bool)>,
-    terrains: Atelier<Option<ChuteDuTerrain>>,
+    terrains: Atelier<ChuteLue>,
     nuages: Atelier<Option<ChuteDuNuage>>,
 }
 
@@ -213,13 +232,39 @@ impl Ponts {
         if let Some((_, _, Some(Situation::Sur(rang)))) = self.photo {
             self.lire_le_pont(contexte, photo.position, rang, defilement);
         }
+        // Rien d'autre ne réveillerait l'interface au repos.
+        if let Some(reste) = self.reste_avant_essai() {
+            contexte.request_repaint_after(reste);
+        }
+    }
+
+    /// Temps restant avant le prochain essai d'une lecture qui a échoué, pour la photo affichée.
+    fn reste_avant_essai(&self) -> Option<Duration> {
+        let routes = self
+            .echec_de_zone
+            .and_then(|quand| reste(quand, ATTENTE_DES_ROUTES));
+        let pont = match self.photo {
+            Some((_, _, Some(Situation::Sur(rang)))) => {
+                let pont = &self.connus[rang];
+                [
+                    pont.lecture_de_l_identite.reste_avant_essai(),
+                    pont.terrain.reste_avant_essai(),
+                    pont.nuage.reste_avant_essai(),
+                ]
+            }
+            _ => [None; 3],
+        };
+        pont.into_iter().chain([routes]).flatten().min()
     }
 
     fn relever(&mut self) {
         if let Some(resultat) = self.zone_en_lecture.as_mut().and_then(issue) {
             self.zone_en_lecture = None;
             match resultat {
-                Ok(zone) => self.garder_la_zone(zone),
+                Ok(zone) => {
+                    self.echec_de_zone = None;
+                    self.garder_la_zone(zone);
+                }
                 Err(_) => self.echec_de_zone = Some(Instant::now()),
             }
         }
@@ -266,7 +311,7 @@ impl Ponts {
             .is_some_and(|(_, distance)| distance <= ZONE_A_RENOUVELER);
         let echec_recent = self
             .echec_de_zone
-            .is_some_and(|quand| quand.elapsed() < ATTENTE);
+            .is_some_and(|quand| reste(quand, ATTENTE_DES_ROUTES).is_some());
         if deja_lues || echec_recent || self.zone_en_lecture.is_some() {
             return;
         }
@@ -407,35 +452,49 @@ impl Pont {
     pub fn chute(&self) -> Chute {
         let nuage_attendu = matches!(self.nuage, Lecture::AFaire);
         if let Lecture::Faite(Some(chute)) = &self.nuage {
-            return mesuree(chute.hauteur, Some(INCERTITUDE_DU_NUAGE), "nuage LiDAR HD");
+            return mesuree(
+                chute.hauteur,
+                Some(INCERTITUDE_DU_NUAGE),
+                "nuage LiDAR HD".to_owned(),
+            );
         }
         match &self.terrain {
             Lecture::AFaire if !self.mesure_demandee => Chute::Inconnue,
             Lecture::AFaire => Chute::EnCours,
-            Lecture::Faite(Some(chute)) if nuage_attendu => Chute::Provisoire(chute.hauteur),
-            Lecture::Faite(Some(chute)) if chute.tablier_lu => mesuree(
-                chute.hauteur,
-                Some(INCERTITUDE_TABLIER_LU),
-                "terrain, qui contient le tablier",
-            ),
-            Lecture::Faite(Some(chute)) if chute.longueur > PONT_LONG => mesuree(
-                chute.hauteur,
-                None,
-                "terrain, simple estimation à 2 m près car le pont est long",
-            ),
-            Lecture::Faite(Some(chute)) => mesuree(
-                chute.hauteur,
-                Some(INCERTITUDE_TABLIER_DEDUIT),
-                "terrain, niveau du tablier déduit de la route",
-            ),
-            _ if nuage_attendu => Chute::EnCours,
-            Lecture::Faite(None) => Chute::TropFaible,
+            Lecture::Faite(lue) if nuage_attendu => Chute::Provisoire(lue.chute.hauteur),
+            Lecture::Faite(lue) => mesuree_dans_le_terrain(lue),
+            Lecture::Echec(_) if nuage_attendu => Chute::EnCours,
             Lecture::Echec(_) => Chute::Injoignable,
         }
     }
 }
 
-fn mesuree(hauteur: f64, incertitude: Option<f64>, methode: &'static str) -> Chute {
+fn mesuree_dans_le_terrain(lue: &ChuteLue) -> Chute {
+    let (incertitude, tablier) = if lue.chute.tablier_lu {
+        (Some(INCERTITUDE_TABLIER_LU), "qui contient le tablier")
+    } else if lue.chute.longueur > PONT_LONG {
+        (None, "simple estimation à 2 m près car le pont est long")
+    } else {
+        (
+            Some(INCERTITUDE_TABLIER_DEDUIT),
+            "niveau du tablier déduit de la route",
+        )
+    };
+    let (modele, incertitude) = match lue.source {
+        SourceAltimetrie::LidarHd => ("terrain LiDAR HD", incertitude),
+        SourceAltimetrie::RgeAlti => (
+            "terrain RGE ALTI, moins précis que le LiDAR HD",
+            incertitude.map(|i| i.hypot(INCERTITUDE_DU_RGE_ALTI)),
+        ),
+    };
+    mesuree(
+        lue.chute.hauteur,
+        incertitude,
+        format!("{modele}, {tablier}"),
+    )
+}
+
+fn mesuree(hauteur: f64, incertitude: Option<f64>, methode: String) -> Chute {
     if hauteur < CHUTE_MIN {
         return Chute::TropFaible;
     }
@@ -448,7 +507,7 @@ fn mesuree(hauteur: f64, incertitude: Option<f64>, methode: &'static str) -> Chu
 
 impl Chute {
     /// « 12,4 m ± 0,1 m », « ≈ 12,3 m », sinon pourquoi elle manque.
-    pub fn texte(self) -> String {
+    pub fn texte(&self) -> String {
         match self {
             Self::Inconnue => "à l'arrêt de la lecture".to_owned(),
             Self::EnCours => "calcul en cours…".to_owned(),
@@ -457,19 +516,19 @@ impl Chute {
                 hauteur,
                 incertitude: None,
                 ..
-            } => format!("≈ {} m", nombre(hauteur, 1)),
+            } => format!("≈ {} m", nombre(*hauteur, 1)),
             Self::Mesuree {
                 hauteur,
                 incertitude: Some(incertitude),
                 ..
-            } => format!("{} m ± {} m", nombre(hauteur, 1), nombre(incertitude, 1)),
+            } => format!("{} m ± {} m", nombre(*hauteur, 1), nombre(*incertitude, 1)),
             Self::TropFaible => "non mesurable".to_owned(),
-            Self::Injoignable => "service injoignable".to_owned(),
+            Self::Injoignable => "altitude non reçue".to_owned(),
         }
     }
 
     /// Explication, pour une infobulle.
-    pub fn explication(self) -> String {
+    pub fn explication(&self) -> String {
         match self {
             Self::Inconnue => "Elle n'est pas lue pendant que la séquence défile".to_owned(),
             Self::EnCours => "Lecture du terrain sous le pont".to_owned(),
@@ -486,7 +545,7 @@ impl Chute {
                 "Le terrain sous le pont ne se distingue pas du tablier : buse ou végétation".to_owned()
             }
             Self::Injoignable => {
-                "Le service d'altitude de l'IGN ne répond pas ; nouvel essai dans une minute".to_owned()
+                "L'IGN n'a pas donné l'altitude du terrain sous le pont ; nouvel essai dans une minute".to_owned()
             }
         }
     }
@@ -494,6 +553,7 @@ impl Chute {
 
 #[cfg(test)]
 pub mod essais {
+    use coeur::pont::terrain::ChuteDuTerrain;
     use services::Application;
 
     use super::*;
@@ -518,12 +578,15 @@ pub mod essais {
         }
     }
 
-    fn du_terrain(hauteur: f64, tablier_lu: bool) -> Lecture<Option<ChuteDuTerrain>> {
-        Lecture::Faite(Some(ChuteDuTerrain {
-            hauteur,
-            tablier_lu,
-            longueur: 20.0,
-        }))
+    fn du_terrain(hauteur: f64, tablier_lu: bool, longueur: f64) -> ChuteLue {
+        ChuteLue {
+            chute: ChuteDuTerrain {
+                hauteur,
+                tablier_lu,
+                longueur,
+            },
+            source: SourceAltimetrie::LidarHd,
+        }
     }
 
     #[test]
@@ -532,24 +595,51 @@ pub mod essais {
         assert_eq!(pont.chute().texte(), "12,4 m ± 0,1 m");
         pont.nuage = Lecture::AFaire;
         assert_eq!(pont.chute(), Chute::EnCours);
-        pont.terrain = du_terrain(12.1, false);
+        pont.terrain = Lecture::Faite(du_terrain(12.1, false, 20.0));
         assert_eq!(pont.chute().texte(), "≈ 12,1 m");
         for nuage in [Lecture::Faite(None), Lecture::Echec(Instant::now())] {
             pont.nuage = nuage;
             assert_eq!(pont.chute().texte(), "12,1 m ± 0,3 m");
         }
-        pont.terrain = Lecture::Faite(Some(ChuteDuTerrain {
-            hauteur: 6.2,
-            tablier_lu: false,
-            longueur: 74.0,
-        }));
+        pont.terrain = Lecture::Faite(du_terrain(6.2, false, 74.0));
         assert_eq!(pont.chute().texte(), "≈ 6,2 m", "pont long");
-        pont.terrain = du_terrain(4.6, true);
+        pont.terrain = Lecture::Faite(du_terrain(4.6, true, 20.0));
         assert_eq!(pont.chute().texte(), "4,6 m ± 0,2 m");
-        pont.terrain = du_terrain(0.2, true);
+        pont.terrain = Lecture::Faite(du_terrain(0.2, true, 20.0));
         assert_eq!(pont.chute(), Chute::TropFaible);
         pont.terrain = Lecture::Echec(Instant::now());
         assert_eq!(pont.chute(), Chute::Injoignable);
+    }
+
+    #[test]
+    fn le_rge_alti_est_nomme_et_elargit_l_incertitude() {
+        let mut pont = pont_joly();
+        pont.nuage = Lecture::Faite(None);
+        for (tablier_lu, attendu) in [(true, "4,6 m ± 0,5 m"), (false, "4,6 m ± 0,5 m")] {
+            pont.terrain = Lecture::Faite(ChuteLue {
+                source: SourceAltimetrie::RgeAlti,
+                ..du_terrain(4.6, tablier_lu, 20.0)
+            });
+            let chute = pont.chute();
+            assert_eq!(chute.texte(), attendu);
+            assert!(chute.explication().contains("RGE ALTI"));
+        }
+    }
+
+    #[test]
+    fn apres_un_echec_le_prochain_essai_est_programme() {
+        let mut ponts = ponts();
+        assert_eq!(ponts.reste_avant_essai(), None);
+        ponts.connus.push(Pont {
+            terrain: Lecture::Echec(Instant::now()),
+            ..pont_joly()
+        });
+        ponts.photo = Some(("a".to_owned(), None, Some(Situation::Sur(0))));
+        let pont = ponts.reste_avant_essai().expect("relecture du pont");
+        assert!(pont > ATTENTE_DES_ROUTES && pont <= ATTENTE);
+        ponts.echec_de_zone = Some(Instant::now());
+        let routes = ponts.reste_avant_essai().expect("relecture des routes");
+        assert!(routes <= ATTENTE_DES_ROUTES);
     }
 
     #[test]
@@ -640,7 +730,7 @@ pub mod essais {
         let rang = ponts.retenir(pont(vec![ligne(47.0)]));
         ponts
             .terrains
-            .lancer(&Context::default(), rang, || Ok(None));
+            .lancer(&Context::default(), rang, || Err(String::new()));
         assert_eq!(ponts.retenir(pont(vec![ligne(47.0)])), rang);
         assert!(ponts.terrains.0.is_some(), "même pont : la mesure continue");
         assert_eq!(ponts.retenir(pont(vec![ligne(47.0), ligne(47.1)])), rang);
