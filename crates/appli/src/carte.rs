@@ -57,8 +57,8 @@ const RAYON_CLIC_MAX_M: f64 = 150.0;
 /// Rayon du cône de vue sur la carte, en points d'écran.
 const RAYON_CONE: f32 = 46.0;
 const SEGMENTS_CONE: usize = 16;
-/// Bleu du cône, du véhicule et de la ligne de cap : plus foncé que la route sélectionnée, qu'ils recouvrent.
-const BLEU_VEHICULE: Color32 = Color32::from_rgb(0x0d, 0x47, 0xa1);
+/// Bleu du cône, du véhicule et de la ligne de cap : un peu plus foncé que la route sélectionnée, qu'ils recouvrent.
+const BLEU_VEHICULE: Color32 = Color32::from_rgb(0x19, 0x76, 0xd2);
 /// Constante de temps du glissement doux de la carte au zoom courant (<= 17), en secondes.
 const CONSTANTE_SUIVI_BASE_S: f64 = 0.18;
 /// Constante de temps aux zooms très avancés (>= 21), en secondes, pour adoucir les grands déplacements en points.
@@ -453,7 +453,35 @@ fn bout_de_la_ligne_de_cap(centre: Pos2, cap: f64, zone: Rect) -> Pos2 {
     centre + zone.size().length() * Vec2::new(cap.sin() as f32, -cap.cos() as f32)
 }
 
-fn dessiner_marqueur(peintre: &Painter, projector: &Projector, marqueur: Marqueur) {
+/// Part de `depuis`-`vers` parcourue avant de couper `a`-`b` ; `None` s'ils ne se coupent pas.
+fn part_avant_de_couper(depuis: Pos2, vers: Pos2, a: Pos2, b: Pos2) -> Option<f32> {
+    let (ligne, cote, ecart) = (vers - depuis, b - a, a - depuis);
+    let produit =
+        |u: Vec2, v: Vec2| f64::from(u.x) * f64::from(v.y) - f64::from(u.y) * f64::from(v.x);
+    let denominateur = produit(ligne, cote);
+    let part = produit(ecart, cote) / denominateur;
+    let sur_le_cote = produit(ecart, ligne) / denominateur;
+    // Parallèles : les parts ne sont pas des nombres finis, donc dans aucun intervalle.
+    ((0.0..=1.0).contains(&part) && (0.0..=1.0).contains(&sur_le_cote)).then_some(part as f32)
+}
+
+/// `bout` ramené à la première limite que la ligne de cap rencontre ; `anneaux` : limites à l'écran.
+fn arreter_aux_limites(centre: Pos2, bout: Pos2, anneaux: &[Vec<Pos2>]) -> Pos2 {
+    let part = anneaux
+        .iter()
+        .flat_map(|anneau| anneau.iter().zip(anneau.iter().cycle().skip(1)))
+        .filter_map(|(&a, &b)| part_avant_de_couper(centre, bout, a, b))
+        .fold(1.0, f32::min);
+    centre + part * (bout - centre)
+}
+
+/// Le véhicule, son cône de vue et sa ligne de cap, qui ne sort pas du département.
+fn dessiner_marqueur(
+    peintre: &Painter,
+    projector: &Projector,
+    marqueur: Marqueur,
+    territoire: &Territoire,
+) {
     let centre = projeter(projector, marqueur.position);
     let contour = contour_du_cone(centre, marqueur.cap, marqueur.champ_horizontal);
     let [r, g, b, _] = BLEU_VEHICULE.to_array();
@@ -462,8 +490,17 @@ fn dessiner_marqueur(peintre: &Painter, projector: &Projector, marqueur: Marqueu
         Color32::from_rgba_unmultiplied(r, g, b, 90),
         Stroke::new(1.5, BLEU_VEHICULE),
     ));
-    let bout = bout_de_la_ligne_de_cap(centre, marqueur.cap, peintre.clip_rect());
-    peintre.line_segment([centre, bout], Stroke::new(2.0, BLEU_VEHICULE));
+    if territoire.contient(marqueur.position) {
+        let limites: Vec<Vec<Pos2>> = territoire
+            .contour()
+            .iter()
+            .flat_map(|contour| contour.anneaux.iter().chain(&contour.enclaves))
+            .map(|anneau| anneau_a_l_ecran(projector, anneau))
+            .collect();
+        let bord = bout_de_la_ligne_de_cap(centre, marqueur.cap, peintre.clip_rect());
+        let bout = arreter_aux_limites(centre, bord, &limites);
+        peintre.line_segment([centre, bout], Stroke::new(2.0, BLEU_VEHICULE));
+    }
     peintre.circle_filled(centre, 6.0, BLEU_VEHICULE);
     peintre.circle_stroke(centre, 6.0, Stroke::new(2.0, Color32::WHITE));
 }
@@ -1059,7 +1096,7 @@ impl Carte {
                 sig.dessiner_sur_carte(projector, peintre, reponse.rect, zoom);
             }
             if let Some(marqueur) = marqueur {
-                dessiner_marqueur(peintre, projector, marqueur);
+                dessiner_marqueur(peintre, projector, marqueur, territoire);
             }
             if let Some(profil) = profil {
                 profil.dessiner_les_curseurs(peintre, projector, curseur_actif);
@@ -1409,6 +1446,30 @@ mod tests {
             let ecart = (bout - centre).normalized() - sens.normalized();
             assert!(ecart.length() < 1e-5, "cap {cap}");
         }
+    }
+
+    #[test]
+    fn la_ligne_de_cap_s_arrete_a_la_premiere_limite() {
+        let carre = |x: f32, cote: f32| {
+            let coins = Rect::from_min_size(Pos2::new(x, 0.0), Vec2::splat(cote));
+            vec![
+                coins.left_top(),
+                coins.right_top(),
+                coins.right_bottom(),
+                coins.left_bottom(),
+            ]
+        };
+        let (centre, bout) = (Pos2::new(50.0, 20.0), Pos2::new(1050.0, 20.0));
+        let departement = carre(0.0, 400.0);
+        let enclave = carre(200.0, 50.0);
+        let arret = |anneaux: &[Vec<Pos2>]| arreter_aux_limites(centre, bout, anneaux);
+        assert!(arret(std::slice::from_ref(&departement)).distance(Pos2::new(400.0, 20.0)) < 0.01);
+        assert!(arret(&[departement, enclave]).distance(Pos2::new(200.0, 20.0)) < 0.01);
+        assert_eq!(arret(&[]), bout, "contour pas encore reçu");
+        // Le dernier côté, du dernier sommet au premier, compte aussi.
+        let vers_la_gauche =
+            arreter_aux_limites(centre, Pos2::new(-950.0, 20.0), &[carre(0.0, 400.0)]);
+        assert!(vers_la_gauche.distance(Pos2::new(0.0, 20.0)) < 0.01);
     }
 
     const DIJON: LonLat = LonLat {
