@@ -220,8 +220,6 @@ struct Visura {
     plein_ecran: bool,
     /// Fermeture demandée en plein écran : Visura repasse d'abord en fenêtre, puis se ferme.
     fermer_hors_plein_ecran: bool,
-    /// Commandes de la photo dépliées (sinon, seule la boussole) : préférence gardée d'une séance à l'autre.
-    commandes_depliees: bool,
     /// Place de la carte et de la photo : préférence gardée d'une séance à l'autre.
     disposition: Disposition,
     partage: Partage,
@@ -278,6 +276,8 @@ struct Visura {
     sens: Sens,
     /// Lecture de la séquence, en cours ou en pause ; `None` si elle est arrêtée.
     lecteur: Option<Lecteur>,
+    /// Vitesse de lecture choisie, en photos par seconde : gardée le temps de la séance.
+    vitesse_lecture: u32,
     /// Vrai sur l'image courante quand une saisie de texte, une modale ou un popup bloque les raccourcis photo.
     clavier_photo_bloque: bool,
     /// Photos alentour de la photo ouverte (numéro d'ouverture, résultat), pour la navigation au sol.
@@ -438,10 +438,6 @@ impl Visura {
             ),
             boite,
             filtres,
-            commandes_depliees: creation
-                .storage
-                .and_then(|stockage| stockage.get_string(CLE_COMMANDES_DEPLIEES))
-                .is_none_or(|valeur| valeur != "0"),
             favoris: creation
                 .storage
                 .and_then(|stockage| stockage.get_string(CLE_FAVORIS))
@@ -495,6 +491,7 @@ impl Visura {
             voisines: Voisines::default(),
             sens: Sens::default(),
             lecteur: None,
+            vitesse_lecture: 1,
             clavier_photo_bloque: false,
             recherche_alentours: None,
             alentours_cherches: 0,
@@ -648,7 +645,7 @@ impl Visura {
         self.ouvrir_par_id(contexte, id);
     }
 
-    /// Exécute une commande de la barre de lecture ou du bouton ⏯.
+    /// Exécute une commande de la barre de lecture.
     fn commander_lecteur(&mut self, commande: Commande) {
         match (commande, &mut self.lecteur) {
             (Commande::Lecture, Some(lecteur)) => lecteur.basculer_pause(Instant::now()),
@@ -669,17 +666,24 @@ impl Visura {
                         };
                     }
                 }
-                self.lecteur = Some(Lecteur::nouveau(self.sens, Instant::now()));
+                let lecteur = Lecteur::nouveau(self.sens, self.vitesse_lecture, Instant::now());
+                self.lecteur = Some(lecteur);
             }
             (Commande::Sens(sens), lecteur) => {
                 lecteur
-                    .get_or_insert_with(|| Lecteur::nouveau(sens, Instant::now()))
+                    .get_or_insert_with(|| {
+                        Lecteur::nouveau(sens, self.vitesse_lecture, Instant::now())
+                    })
                     .lire_dans_le_sens(sens, Instant::now());
                 self.sens = sens;
             }
-            (Commande::ChoisirVitesse(vitesse), Some(lecteur)) => lecteur.choisir_vitesse(vitesse),
-            (Commande::Arreter, _) => self.lecteur = None,
-            (Commande::Vitesse, _) | (Commande::ChoisirVitesse(_), None) => {}
+            (Commande::ChoisirVitesse(vitesse), lecteur) => {
+                self.vitesse_lecture = vitesse;
+                if let Some(lecteur) = lecteur {
+                    lecteur.choisir_vitesse(vitesse);
+                }
+            }
+            (Commande::Vitesse, _) => {}
         }
     }
 
@@ -1628,11 +1632,10 @@ impl Visura {
         Interrupteurs {
             plein_ecran: self.plein_ecran,
             suivre_le_cap: self.suivre_le_cap,
-            commandes_depliees: self.commandes_depliees,
             vue_du_dessus: self.vue_dessus.allumee,
             profil: self.profil.ouvert(),
-            sens: self.sens,
             lecteur: self.lecteur,
+            vitesse_lecture: self.vitesse_lecture,
             reduite: self.vues_echangees(),
             rotation_de_la_carte: 0.0,
             saisie_texte: self.clavier_photo_bloque,
@@ -1692,9 +1695,6 @@ impl Visura {
 /// Délai minimal avant de revérifier si une photo est prête pour la lecture (valeur de départ, à ajuster à l'essai).
 const ATTENTE_IMAGE: Duration = Duration::from_millis(30);
 
-/// Clé de la préférence « commandes de la photo dépliées » (« 1 » ou « 0 ») dans le stockage de l'application.
-const CLE_COMMANDES_DEPLIEES: &str = "commandes_depliees";
-
 /// Orientation d'une photo qu'on ouvre.
 #[derive(Clone, Copy)]
 enum Orientation {
@@ -1748,7 +1748,7 @@ const TAILLE_MAX_CACHE: u64 = 2 * 1024 * 1024 * 1024;
 const PRECHARGEE_A_DEMANDER: u8 = 2;
 
 impl Visura {
-    /// Retire le focus à l'appui sur Entrée : sinon elle actionnerait le bouton qui l'a, dont ⏯.
+    /// Retire le focus à l'appui sur Entrée : sinon elle actionnerait le bouton qui l'a, dont celui de la lecture.
     fn liberer_la_touche_entree(&self, contexte: &Context) {
         if !self.clavier_photo_bloque
             && self.photo.is_some()
@@ -2013,9 +2013,6 @@ impl Visura {
                 self.plein_ecran = !self.plein_ecran;
                 contexte.send_viewport_cmd(ViewportCommand::Fullscreen(self.plein_ecran));
             }
-            ActionVisionneuse::BasculerCommandes => {
-                self.commandes_depliees = !self.commandes_depliees;
-            }
             ActionVisionneuse::SuivreLeCap => self.suivre_le_cap = !self.suivre_le_cap,
             ActionVisionneuse::Profil => self.basculer_le_profil(),
             ActionVisionneuse::VueDuDessus => self.basculer_la_vue_du_dessus(),
@@ -2078,10 +2075,6 @@ impl eframe::App for Visura {
     }
 
     fn save(&mut self, stockage: &mut dyn eframe::Storage) {
-        stockage.set_string(
-            CLE_COMMANDES_DEPLIEES,
-            if self.commandes_depliees { "1" } else { "0" }.to_owned(),
-        );
         stockage.set_string(CLE_LUMINOSITE, self.reglage.luminosite.to_string());
         stockage.set_string(CLE_CONTRASTE, self.reglage.contraste.to_string());
         stockage.set_string(

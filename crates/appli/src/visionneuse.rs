@@ -38,7 +38,6 @@ use crate::rendu_photo::{Cible, Parametres, RappelPhoto};
 use crate::sig::{SessionSig, VueSig};
 use crate::telechargement::Telechargeur;
 use crate::vignettes::Vignettes;
-use crate::voisines::Sens;
 use crate::vue_dessus;
 
 /// Zoom par point de molette (facteur = exp(point × ce coefficient)).
@@ -56,9 +55,7 @@ pub enum ActionVisionneuse {
     Profil,
     /// Allumer ou éteindre la vue du dessus.
     VueDuDessus,
-    /// Déplier ou replier les commandes posées sur la photo.
-    BasculerCommandes,
-    /// Commande du lecteur de séquence (la barre de lecture ou ⏯).
+    /// Commande du lecteur de séquence (la barre de lecture).
     Lecteur(Commande),
 }
 
@@ -67,16 +64,14 @@ pub enum ActionVisionneuse {
 pub struct Interrupteurs {
     pub plein_ecran: bool,
     pub suivre_le_cap: bool,
-    /// Commandes de la photo dépliées (sinon, seule la boussole).
-    pub commandes_depliees: bool,
     /// La vue du dessus est allumée.
     pub vue_du_dessus: bool,
     /// La fenêtre du profil en travers est ouverte.
     pub profil: bool,
-    /// Sens de la marche.
-    pub sens: Sens,
     /// Lecture de la séquence, en cours ou en pause ; `None` si elle est arrêtée.
     pub lecteur: Option<Lecteur>,
+    /// Vitesse de lecture choisie, en photos par seconde.
+    pub vitesse_lecture: u32,
     /// Photo dans la colonne, la carte étant en grand : ni outils, ni curseurs, ni visée ; la navigation reste.
     pub reduite: bool,
     /// Rotation des touches ← et → tenues dans la fenêtre de la carte détachée (voir [`ClavierDeLaCarte`]).
@@ -112,10 +107,6 @@ struct Navigation<'a> {
     mesure_active: bool,
     plein_ecran: bool,
     suivre_le_cap: bool,
-    commandes_depliees: bool,
-    /// Sens de la lecture en cours, sinon sens de la marche.
-    sens: Sens,
-    lecteur: Option<Lecteur>,
     rotation_de_la_carte: f64,
     saisie_texte: bool,
     /// Un objet SIG est en cours de recalage : les flèches le déplacent au lieu de tourner la vue.
@@ -135,9 +126,6 @@ impl<'a> Navigation<'a> {
             mesure_active,
             plein_ecran: interrupteurs.plein_ecran,
             suivre_le_cap: interrupteurs.suivre_le_cap,
-            commandes_depliees: interrupteurs.commandes_depliees,
-            sens: interrupteurs.lecteur.map_or(interrupteurs.sens, |l| l.sens),
-            lecteur: interrupteurs.lecteur,
             rotation_de_la_carte: interrupteurs.rotation_de_la_carte,
             saisie_texte: interrupteurs.saisie_texte,
             recalage_sig: false,
@@ -236,9 +224,7 @@ pub fn afficher(
     let largeur_encart = dates.as_ref().map_or(0.0, |dates| {
         carte_dates::largeur_encart(ui, zone, dates, outils.legende)
     });
-    let depliees = navigation.commandes_depliees;
-    let sur_barre = navigation.lecteur.is_some()
-        && barre_lecture::pointeur_dessus(ui, zone, depliees, largeur_encart);
+    let sur_barre = barre_lecture::pointeur_dessus(ui, zone, largeur_encart);
     let masque = outils
         .capture
         .masque()
@@ -249,7 +235,7 @@ pub fn afficher(
         .map(str::to_owned)
         .or_else(|| outils.sig.consigne_recalage().map(str::to_owned))
         .or_else(|| message_du_haut(photo, hauteur));
-    let sur_outils = commandes_photo::pointeur_dessus(ui, zone, depliees)
+    let sur_outils = commandes_photo::pointeur_dessus(ui, zone)
         || barre_photo::pointeur_dessus(ui, zone, message.as_deref())
         || sur_barre;
     let sur_commandes = sur_carte || (sur_outils && !reduite);
@@ -367,22 +353,16 @@ pub fn afficher(
         let a_ouvrir = carte_dates::afficher(ui, zone, dates, outils.legende, outils.vignettes);
         action = action.or(a_ouvrir.map(ActionVisionneuse::Aller));
     }
-    // Pendant une capture ou sur la petite photo, ni barres d'outils, ni grille de commandes, ni barre de lecture.
+    // Pendant une capture ou sur la petite photo, ni barres d'outils, ni colonne de commandes, ni barre de lecture.
     if masque.is_none() && !reduite {
-        if let Some(lecteur) = &navigation.lecteur {
-            let sens_possibles = (
-                photo.fiche.precedente.is_some(),
-                photo.fiche.suivante.is_some(),
-            );
-            let commande = barre_lecture::afficher(
-                ui,
-                zone,
-                lecteur,
-                (depliees, largeur_encart),
-                sens_possibles,
-            );
-            action = action.or(commande.map(ActionVisionneuse::Lecteur));
-        }
+        let lecture = barre_lecture::Etat {
+            lecteur: interrupteurs.lecteur,
+            vitesse: interrupteurs.vitesse_lecture,
+            arriere: photo.fiche.precedente.is_some(),
+            avant: photo.fiche.suivante.is_some(),
+        };
+        let commande = barre_lecture::afficher(ui, zone, largeur_encart, &lecture);
+        action = action.or(commande.map(ActionVisionneuse::Lecteur));
         let barre = BarreDuHaut {
             message: message.as_deref(),
             plein_ecran: navigation.plein_ecran,
@@ -946,7 +926,6 @@ fn executer(
     let mouvement = &mut *navigation.mouvement;
     match ordre {
         Ordre::PleinEcran => return Some(ActionVisionneuse::PleinEcran),
-        Ordre::Replier | Ordre::Deplier => return Some(ActionVisionneuse::BasculerCommandes),
         Ordre::SuivreLeCap => {
             // En l'allumant, la vue se tourne aussitôt vers le cap, comme les nouvelles photos le feront.
             if !navigation.suivre_le_cap && affichable(photo) && photo.est_a_360() {
@@ -954,7 +933,6 @@ fn executer(
             }
             return Some(ActionVisionneuse::SuivreLeCap);
         }
-        Ordre::Lecture => return Some(ActionVisionneuse::Lecteur(Commande::Lecture)),
         Ordre::Suivante => {
             return photo
                 .fiche
@@ -976,6 +954,12 @@ fn executer(
         Ordre::QuartGauche => mouvement.tourner_de(vue, -FRAC_PI_2, &dosage),
         Ordre::QuartDroite => mouvement.tourner_de(vue, FRAC_PI_2, &dosage),
         Ordre::DemiTour => mouvement.tourner_de(vue, PI, &dosage),
+        Ordre::FaceAuCap => {
+            // Une rotation en cours ferait arriver à côté du cap.
+            mouvement.arreter();
+            // Le lacet est dans ]-π, π] : la rotation prend le plus court chemin.
+            mouvement.tourner_de(vue, -vue.lacet, &dosage);
+        }
     }
     None
 }
@@ -992,17 +976,9 @@ fn commandes(
         a_360: photo.est_a_360(),
         a_cap: photo.fiche.cap.is_some(),
         cap_regarde: photo.cap_regarde(),
-        plein_ecran: navigation.plein_ecran,
-        depliees: navigation.commandes_depliees,
         suivre_le_cap: navigation.suivre_le_cap,
         a_suivante: photo.fiche.suivante.is_some(),
         a_precedente: photo.fiche.precedente.is_some(),
-        a_voisine_dans_le_sens: match navigation.sens {
-            Sens::Avant => photo.fiche.suivante.is_some(),
-            Sens::Arriere => photo.fiche.precedente.is_some(),
-        },
-        lecture_en_cours: navigation.lecteur.is_some_and(|l| !l.en_pause),
-        lecteur_ouvert: navigation.lecteur.is_some(),
     };
     commandes_photo::afficher(ui, zone, &etat).and_then(|ordre| executer(ordre, photo, navigation))
 }
@@ -1118,7 +1094,7 @@ mod tests {
                     &mut SessionHauteur::default(),
                     &mut Mouvement::default(),
                     Dosage::default(),
-                    interrupteurs_depliees(),
+                    interrupteurs_d_essai(),
                 );
             });
         });
@@ -1126,10 +1102,10 @@ mod tests {
         action
     }
 
-    /// Interrupteurs par défaut, commandes dépliées (comme au premier lancement).
-    fn interrupteurs_depliees() -> Interrupteurs {
+    /// Interrupteurs par défaut, lecture à 1× (comme au premier lancement).
+    fn interrupteurs_d_essai() -> Interrupteurs {
         Interrupteurs {
-            commandes_depliees: true,
+            vitesse_lecture: 1,
             ..Interrupteurs::default()
         }
     }
@@ -1238,7 +1214,7 @@ mod tests {
                 temps: 0.0,
                 zone: Rect::NOTHING,
                 zone_photo: Rect::NOTHING,
-                interrupteurs: interrupteurs_depliees(),
+                interrupteurs: interrupteurs_d_essai(),
                 sig: crate::sig::SessionSig::default(),
             }
         }
@@ -1308,7 +1284,7 @@ mod tests {
 
         /// Centre à l'écran du bouton d'une commande (la zone exacte de la photo est celle de la dernière image).
         fn centre_commande(&self, ordre: Ordre) -> Pos2 {
-            commandes_photo::centre_du_bouton(self.zone, true, ordre).expect("commandes visibles")
+            commandes_photo::centre_du_bouton(self.zone, ordre).expect("commandes visibles")
         }
 
         /// Centre à l'écran d'un bouton de la barre d'outils du haut.
@@ -1442,7 +1418,7 @@ mod tests {
                     (&mut SessionHauteur::default(), &mut SessionSig::default()),
                     &mut Mouvement::default(),
                     Dosage::default(),
-                    interrupteurs_depliees(),
+                    interrupteurs_d_essai(),
                 );
             });
             sortie.textures_delta.clear();
@@ -1700,20 +1676,18 @@ mod tests {
     }
 
     #[test]
-    fn un_clic_sur_une_commande_ne_pose_pas_de_visee_et_agit() {
+    fn un_clic_sur_la_boussole_revient_face_au_cap_sans_poser_de_visee() {
         let mut banc = Banc::nouveau();
         banc.image(Vec::new());
         banc.image(Vec::new());
-        let centre = banc.centre_commande(Ordre::QuartDroite);
-        let lacet = banc.photo.vue.lacet;
-        banc.image(pointeur(centre, None));
-        banc.image(pointeur(centre, Some(true)));
-        banc.image(pointeur(centre, Some(false)));
-        assert!(banc.hauteur.mesures.courante().is_none(), "aucune visée");
+        banc.photo.vue.lacet = 1.0;
+        let centre = banc.centre_commande(Ordre::FaceAuCap);
+        assert!(cliquer(&mut banc, centre).is_none());
         for _ in 0..20 {
             banc.image(Vec::new());
         }
-        assert!(banc.photo.vue.lacet != lacet, "le quart de tour a agi");
+        assert!(banc.photo.vue.lacet.abs() < 1e-6, "face au cap");
+        assert!(banc.hauteur.mesures.courante().is_none(), "aucune visée");
     }
 
     #[test]
@@ -1837,33 +1811,18 @@ mod tests {
     }
 
     #[test]
-    fn replie_un_clic_sur_la_boussole_deplie_sans_regarder_au_nord() {
+    fn la_barre_de_lecture_est_la_sans_lecteur_et_son_triangle_lance_la_lecture() {
         let mut banc = Banc::nouveau();
-        banc.interrupteurs.commandes_depliees = false;
+        banc.photo = photo_avec_deux_voisines();
         banc.image(Vec::new());
         banc.image(Vec::new());
-        banc.photo.vue.lacet = 1.0;
-        let centre = commandes_photo::centre_du_bouton(banc.zone, false, Ordre::Deplier).unwrap();
+        let centre = barre_lecture::centre_du_bouton(banc.zone_photo, 0.0, Commande::Lecture)
+            .expect("barre visible");
         let action = cliquer(&mut banc, centre);
-        assert!(matches!(action, Some(ActionVisionneuse::BasculerCommandes)));
-        for _ in 0..20 {
-            banc.image(Vec::new());
-        }
-        assert!(
-            (banc.photo.vue.lacet - 1.0).abs() < 1e-6,
-            "la vue n'a pas tourné"
-        );
-        assert!(banc.hauteur.mesures.courante().is_none(), "aucune visée");
-    }
-
-    #[test]
-    fn deplie_la_case_replier_replie_les_commandes() {
-        let mut banc = Banc::nouveau();
-        banc.image(Vec::new());
-        banc.image(Vec::new());
-        let centre = banc.centre_commande(Ordre::Replier);
-        let action = cliquer(&mut banc, centre);
-        assert!(matches!(action, Some(ActionVisionneuse::BasculerCommandes)));
+        assert!(matches!(
+            action,
+            Some(ActionVisionneuse::Lecteur(Commande::Lecture))
+        ));
     }
 
     #[test]
@@ -1900,7 +1859,7 @@ mod tests {
         let mut banc = Banc::nouveau();
         banc.image(Vec::new());
         banc.image(Vec::new());
-        let centre = banc.centre_commande(Ordre::QuartGauche);
+        let centre = banc.centre_commande(Ordre::FaceAuCap);
         let lacet = banc.photo.vue.lacet;
         banc.image(pointeur(centre, None));
         banc.image(pointeur(centre, Some(true)));
@@ -1917,12 +1876,14 @@ mod tests {
         banc.photo.fiche.cap = None;
         banc.image(Vec::new());
         banc.image(Vec::new());
-        let centre = banc.centre_commande(Ordre::Suivante);
-        banc.image(pointeur(centre, None));
-        banc.image(pointeur(centre, Some(true)));
-        banc.image(pointeur(centre, Some(false)));
-        assert!(banc.hauteur.mesures.courante().is_none());
-        assert!(!banc.mouvement.en_cours());
+        banc.photo.vue.lacet = 1.0;
+        // Sans suivante ni cap : les deux boutons sont grisés.
+        for ordre in [Ordre::Suivante, Ordre::FaceAuCap] {
+            let centre = banc.centre_commande(ordre);
+            assert!(cliquer(&mut banc, centre).is_none());
+            assert!(banc.hauteur.mesures.courante().is_none());
+            assert!(!banc.mouvement.en_cours());
+        }
     }
 
     /// Lieu à `distance` mètres de la photo, dans la direction `lacet` (relative à son cap).
@@ -1991,7 +1952,7 @@ mod tests {
     #[test]
     fn un_clic_au_sol_devant_ouvre_la_photo_suivante() {
         let mut banc = banc_au_sol();
-        let sol = banc.ecran_du_sol(0.0, 3.5);
+        let sol = banc.ecran_du_sol(0.0, 5.0);
         let id = identifiant(banc.cliquer(sol));
         assert_eq!(id.as_deref(), Some("apres"));
     }
@@ -2008,7 +1969,7 @@ mod tests {
         let mut banc = banc_au_sol();
         banc.hauteur.mesures.definir_active(true);
         banc.image(Vec::new());
-        let sol = banc.ecran_du_sol(0.0, 3.5);
+        let sol = banc.ecran_du_sol(0.0, 5.0);
         assert!(banc.cliquer(sol).is_none());
         let courante = banc.hauteur.mesures.courante().expect("une mesure");
         assert_eq!(courante.saisie.visees.len(), 1);
@@ -2050,11 +2011,11 @@ mod tests {
     }
 
     #[test]
-    fn un_clic_au_sol_sous_le_panneau_de_commandes_ne_navigue_pas() {
+    fn un_clic_au_sol_sous_les_commandes_ne_navigue_pas() {
         let mut banc = banc_au_sol();
-        let bouton = commandes_photo::centre_du_bouton(banc.zone_photo, true, Ordre::QuartGauche)
+        let bouton = commandes_photo::centre_du_bouton(banc.zone_photo, Ordre::FaceAuCap)
             .expect("commandes visibles");
-        // Une photo de la séquence exactement au sol sous le bouton : sans le panneau, le clic l'ouvrirait.
+        // Une photo de la séquence exactement au sol sous le bouton : sans les commandes, le clic l'ouvrirait.
         let (x, y) = depuis_ecran_pour_essai(&banc, bouton);
         let (lacet, tangage) = banc.photo.vue.direction(x, y, banc.projection().rapport);
         let vise =

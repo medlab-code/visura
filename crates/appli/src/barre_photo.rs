@@ -4,7 +4,7 @@
 //! Barre d'outils posée en haut de la photo, sans réserver de hauteur : à gauche les mesures de largeur et de hauteur,
 //! le profil en travers, la vue du dessus, puis annuler, refaire et tout effacer (avec diviseurs verticaux), au centre
 //! un message d'une ligne (consigne de mesure, haute définition en cours), à droite la luminosité et le contraste, la
-//! capture et le plein écran. Même style que la grille de commandes (`barre_sombre`).
+//! capture et le plein écran. Même style que la colonne de commandes (`barre_sombre`).
 //! Dessin et clics seulement : l'état est dans `visionneuse` et `mesure_hauteur`.
 
 use std::f32::consts::FRAC_PI_4;

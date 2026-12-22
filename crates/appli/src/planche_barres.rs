@@ -130,16 +130,17 @@ fn visionneuse(contexte: &Context, taille: Vec2, ouvert: Option<Demande>) -> Ful
         a_360: true,
         a_cap: true,
         cap_regarde: 0.6,
-        plein_ecran: false,
-        depliees: true,
         suivre_le_cap: true,
         a_suivante: true,
         a_precedente: false,
-        a_voisine_dans_le_sens: true,
-        lecture_en_cours: false,
-        lecteur_ouvert: true,
     };
-    let lecteur = Lecteur::nouveau(Sens::Avant, Instant::now());
+    // Arrêtée sur la photo seule, en lecture sous les panneaux ouverts.
+    let lecture = barre_lecture::Etat {
+        lecteur: ouvert.map(|_| Lecteur::nouveau(Sens::Avant, 2, Instant::now())),
+        vitesse: 2,
+        arriere: true,
+        avant: true,
+    };
     let mut vignettes = Vignettes::new(client());
     let mut reglage = ReglageImage::lu(Some("120"), None);
     reglage.ouvert = ouvert == Some(Demande::Image);
@@ -154,7 +155,7 @@ fn visionneuse(contexte: &Context, taille: Vec2, ouvert: Option<Demande>) -> Ful
         barre_photo::afficher(ui, zone, &etat);
         commandes_photo::afficher(ui, zone, &commandes);
         let encart = carte_dates::largeur_encart(ui, zone, &dates, legende);
-        barre_lecture::afficher(ui, zone, &lecteur, (true, encart), (true, true));
+        barre_lecture::afficher(ui, zone, encart, &lecture);
         carte_dates::deplier_pour_essai(ui);
         carte_dates::afficher(ui, zone, &dates, legende, &mut vignettes);
         let place = |demande| {

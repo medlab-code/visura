@@ -24,8 +24,6 @@ pub enum Commande {
     Vitesse,
     /// Lire à cette vitesse (photos par seconde), choisie dans le sélecteur.
     ChoisirVitesse(u32),
-    /// Arrêter : la barre de lecture disparaît.
-    Arreter,
 }
 
 /// Lecture en cours ou en pause.
@@ -40,14 +38,15 @@ pub struct Lecteur {
 }
 
 impl Lecteur {
-    /// Lecture qui démarre à 1×, dans le sens donné.
-    pub fn nouveau(sens: Sens, maintenant: Instant) -> Self {
+    /// Lecture qui démarre dans le sens donné, à `vitesse` photos par seconde (1 si elle n'est pas dans `VITESSES`).
+    pub fn nouveau(sens: Sens, vitesse: u32, maintenant: Instant) -> Self {
         let mut lecteur = Self {
             sens,
             rang_vitesse: 0,
             en_pause: false,
             dernier_pas: maintenant,
         };
+        lecteur.choisir_vitesse(vitesse);
         lecteur.dernier_pas = maintenant
             .checked_sub(lecteur.intervalle())
             .unwrap_or(maintenant);
@@ -152,14 +151,14 @@ mod tests {
     #[test]
     fn le_premier_pas_est_du_tout_de_suite() {
         let depart = Instant::now();
-        let lecteur = Lecteur::nouveau(Sens::Avant, depart);
+        let lecteur = Lecteur::nouveau(Sens::Avant, 1, depart);
         assert_eq!(lecteur.intervalles_dus(depart), 1);
     }
 
     #[test]
     fn les_intervalles_dus_se_comptent_depuis_le_dernier_pas() {
         let depart = Instant::now();
-        let mut lecteur = Lecteur::nouveau(Sens::Avant, depart);
+        let mut lecteur = Lecteur::nouveau(Sens::Avant, 1, depart);
         lecteur.marquer_pas(depart);
         assert_eq!(lecteur.intervalles_dus(apres(depart, 999)), 0);
         assert_eq!(lecteur.intervalles_dus(apres(depart, 1000)), 1);
@@ -171,8 +170,16 @@ mod tests {
     }
 
     #[test]
+    fn une_lecture_demarre_a_la_vitesse_donnee() {
+        let depart = Instant::now();
+        let lecteur = Lecteur::nouveau(Sens::Avant, 8, depart);
+        assert_eq!(lecteur.vitesse(), 8);
+        assert_eq!(lecteur.intervalles_dus(depart), 1);
+    }
+
+    #[test]
     fn la_vitesse_choisie_est_prise() {
-        let mut lecteur = Lecteur::nouveau(Sens::Avant, Instant::now());
+        let mut lecteur = Lecteur::nouveau(Sens::Avant, 1, Instant::now());
         assert_eq!(lecteur.vitesse(), 1);
         lecteur.choisir_vitesse(16);
         assert_eq!(lecteur.vitesse(), 16);
@@ -184,7 +191,7 @@ mod tests {
     #[test]
     fn la_pause_bloque_les_pas_et_la_reprise_les_rend() {
         let depart = Instant::now();
-        let mut lecteur = Lecteur::nouveau(Sens::Avant, depart);
+        let mut lecteur = Lecteur::nouveau(Sens::Avant, 1, depart);
         lecteur.marquer_pas(depart);
         lecteur.basculer_pause(depart);
         assert_eq!(lecteur.intervalles_dus(apres(depart, 5000)), 0);
@@ -198,7 +205,7 @@ mod tests {
 
     #[test]
     fn lire_dans_un_sens_reprend_la_lecture() {
-        let mut lecteur = Lecteur::nouveau(Sens::Avant, Instant::now());
+        let mut lecteur = Lecteur::nouveau(Sens::Avant, 1, Instant::now());
         lecteur.basculer_pause(Instant::now());
         lecteur.lire_dans_le_sens(Sens::Arriere, Instant::now());
         assert_eq!(lecteur.sens, Sens::Arriere);

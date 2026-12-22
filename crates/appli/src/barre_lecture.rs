@@ -1,51 +1,101 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Barre de lecture en bas au centre de la photo, visible seulement pendant la lecture ou la pause : lire en arrière,
-//! pause ou reprise, lire en avant, vitesse, arrêt. Même style que la carte des dates. Dessin et clics seulement :
-//! l'état est dans `lecteur`.
+//! Barre de lecture, toujours là en bas au centre de la photo : lire en arrière, lecture ou pause, lire en avant,
+//! vitesse. Même style que la carte des dates. Dessin et clics seulement : l'état est dans `lecteur`.
 
 use eframe::egui::{
     Align2, Color32, CursorIcon, FontId, Id, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2,
     vec2,
 };
 
-use crate::barre_sombre::{self, COTE, COTE_ICONE, ESPACE, MARGE, REMBOURRAGE};
+use crate::barre_sombre::{self, COTE, ESPACE, MARGE, REMBOURRAGE};
 use crate::commandes_photo::{largeur_occupee, zone_assez_grande};
-use crate::icones::Icone;
 use crate::lecteur::{Commande, Lecteur, VITESSES};
 use crate::voisines::Sens;
 
 /// Largeur du badge de vitesse.
 const LARGEUR_VITESSE: f32 = 44.0;
-/// Largeur laissée libre à gauche pour la carte des dates, au moins ; la barre tient compte de l'encart réel s'il est
-/// plus large (valeur de départ, à ajuster à l'essai).
-const RESERVE_GAUCHE: f32 = 260.0;
 /// Écart laissé entre la barre et les commandes de droite (valeur de départ, à ajuster à l'essai).
 const ECART_COMMANDES: f32 = 16.0;
 
-/// Emplacement de la barre et de ses boutons, dans l'ordre : lire en arrière, pause, lire en avant, vitesse, arrêt.
-struct Disposition {
-    barre: Rect,
-    boutons: [(Commande, Rect); 5],
+/// Hauteur de la barre, posée à `MARGE` du bas de la photo.
+pub const HAUTEUR: f32 = COTE + 2.0 * REMBOURRAGE;
+
+/// Ce que la barre a besoin de savoir de la lecture et de la photo.
+pub struct Etat {
+    /// Lecture en cours ou en pause ; `None` si elle est arrêtée.
+    pub lecteur: Option<Lecteur>,
+    /// Vitesse choisie, en photos par seconde.
+    pub vitesse: u32,
+    /// Il reste une photo à lire en arrière.
+    pub arriere: bool,
+    /// Il reste une photo à lire en avant.
+    pub avant: bool,
 }
 
-/// Emplacements dans la zone de la photo ; `None` si la zone est trop petite. La barre est centrée, et décalée si elle
-/// recouvrirait la carte des dates ou le panneau de commandes.
-fn disposition(zone: Rect, commandes_depliees: bool, largeur_encart: f32) -> Option<Disposition> {
+impl Etat {
+    /// La lecture tourne : elle n'est ni arrêtée ni en pause.
+    fn en_lecture(&self) -> bool {
+        self.lecteur.is_some_and(|lecteur| !lecteur.en_pause)
+    }
+
+    /// Le bouton peut-il agir ?
+    fn actif(&self, commande: Commande) -> bool {
+        match commande {
+            Commande::Sens(Sens::Arriere) => self.arriere,
+            Commande::Sens(Sens::Avant) => self.avant,
+            Commande::Lecture => self.arriere || self.avant || self.en_lecture(),
+            Commande::Vitesse | Commande::ChoisirVitesse(_) => true,
+        }
+    }
+
+    /// Le bouton est-il bleu : celui du sens dans lequel la lecture tourne.
+    fn allume(&self, commande: Commande) -> bool {
+        self.en_lecture()
+            && self
+                .lecteur
+                .is_some_and(|lecteur| commande == Commande::Sens(lecteur.sens))
+    }
+
+    fn aide(&self, commande: Commande) -> String {
+        match commande {
+            Commande::Sens(Sens::Arriere) => "Lire en arrière".to_owned(),
+            Commande::Sens(Sens::Avant) => "Lire en avant".to_owned(),
+            Commande::Lecture if !self.actif(commande) => {
+                "Aucune autre photo dans la séquence".to_owned()
+            }
+            Commande::Lecture if self.en_lecture() => "Mettre en pause".to_owned(),
+            Commande::Lecture if self.lecteur.is_some() => "Reprendre la lecture".to_owned(),
+            Commande::Lecture => "Lire la séquence".to_owned(),
+            Commande::Vitesse => format!("Vitesse : {} photo(s) par seconde", self.vitesse),
+            Commande::ChoisirVitesse(vitesse) => format!("{vitesse} photo(s) par seconde"),
+        }
+    }
+}
+
+/// Emplacement de la barre et de ses boutons, dans l'ordre : lire en arrière, lecture, lire en avant, vitesse.
+struct Disposition {
+    barre: Rect,
+    boutons: [(Commande, Rect); 4],
+}
+
+/// Emplacements dans la zone de la photo. La barre est centrée, et décalée si elle recouvrirait la carte des dates ou
+/// les commandes ; `None` si la zone est trop petite ou s'il n'y a pas la place entre les deux.
+fn disposition(zone: Rect, largeur_encart: f32) -> Option<Disposition> {
     if !zone_assez_grande(zone) {
         return None;
     }
-    let largeur = 3.0 * COTE + LARGEUR_VITESSE + COTE + 4.0 * ESPACE + 2.0 * REMBOURRAGE;
-    let hauteur = COTE + 2.0 * REMBOURRAGE;
-    let plus_a_gauche = zone.left() + MARGE + RESERVE_GAUCHE.max(largeur_encart + ESPACE);
-    let reserve_droite = largeur_occupee(commandes_depliees) + ECART_COMMANDES;
-    let plus_a_droite = zone.right() - reserve_droite - largeur;
-    let gauche =
-        (zone.center().x - largeur / 2.0).clamp(plus_a_gauche, plus_a_droite.max(plus_a_gauche));
+    let largeur = 3.0 * COTE + LARGEUR_VITESSE + 3.0 * ESPACE + 2.0 * REMBOURRAGE;
+    let plus_a_gauche = zone.left() + MARGE + largeur_encart + ESPACE;
+    let plus_a_droite = zone.right() - largeur_occupee() - ECART_COMMANDES - largeur;
+    if plus_a_droite < plus_a_gauche {
+        return None;
+    }
+    let gauche = (zone.center().x - largeur / 2.0).clamp(plus_a_gauche, plus_a_droite);
     let barre = Rect::from_min_size(
-        pos2(gauche, zone.bottom() - MARGE - hauteur),
-        vec2(largeur, hauteur),
+        pos2(gauche, zone.bottom() - MARGE - HAUTEUR),
+        vec2(largeur, HAUTEUR),
     );
     let mut x = barre.left() + REMBOURRAGE;
     let mut case = |largeur_case: f32| {
@@ -61,9 +111,18 @@ fn disposition(zone: Rect, commandes_depliees: bool, largeur_encart: f32) -> Opt
             (Commande::Lecture, case(COTE)),
             (Commande::Sens(Sens::Avant), case(COTE)),
             (Commande::Vitesse, case(LARGEUR_VITESSE)),
-            (Commande::Arreter, case(COTE)),
         ],
     })
+}
+
+/// Centre du bouton d'une commande, pour les essais.
+#[cfg(test)]
+pub fn centre_du_bouton(zone: Rect, largeur_encart: f32, commande: Commande) -> Option<Pos2> {
+    disposition(zone, largeur_encart)?
+        .boutons
+        .iter()
+        .find(|(autre, _)| *autre == commande)
+        .map(|(_, rect)| rect.center())
 }
 
 /// Sélecteur de vitesse, en colonne au-dessus du badge de vitesse `badge` posé dans la barre `barre` : son fond et une
@@ -117,13 +176,13 @@ fn selecteur_ouvert(ui: &Ui, disposition: &Disposition) -> bool {
 }
 
 /// Vrai si le pointeur est sur la barre, ou sur le sélecteur de vitesse ouvert.
-pub fn pointeur_dessus(ui: &Ui, zone: Rect, commandes_depliees: bool, largeur_encart: f32) -> bool {
+pub fn pointeur_dessus(ui: &Ui, zone: Rect, largeur_encart: f32) -> bool {
     let position = ui.input(|i| i.pointer.interact_pos());
     let ouvert = ui.data(|d| {
         d.get_temp::<bool>(Id::unique(ID_SELECTEUR_OUVERT))
             .unwrap_or(false)
     });
-    disposition(zone, commandes_depliees, largeur_encart)
+    disposition(zone, largeur_encart)
         .zip(position)
         .is_some_and(|(disposition, position)| {
             disposition.barre.contains(position)
@@ -131,25 +190,9 @@ pub fn pointeur_dessus(ui: &Ui, zone: Rect, commandes_depliees: bool, largeur_en
         })
 }
 
-/// Vrai si le bouton de sens `commande` a une photo à lire dans son sens (`arriere`, `avant` : il y en a une).
-fn sens_possible(commande: Commande, arriere: bool, avant: bool) -> bool {
-    match commande {
-        Commande::Sens(Sens::Arriere) => arriere,
-        Commande::Sens(Sens::Avant) => avant,
-        _ => true,
-    }
-}
-
-/// Dessine la barre ; retourne la commande sur laquelle l'utilisateur vient de cliquer. `arriere` et `avant` disent
-/// s'il reste une photo dans chaque sens : sinon le bouton de ce sens est grisé.
-pub fn afficher(
-    ui: &Ui,
-    zone: Rect,
-    lecteur: &Lecteur,
-    (commandes_depliees, largeur_encart): (bool, f32),
-    (arriere, avant): (bool, bool),
-) -> Option<Commande> {
-    let disposition = disposition(zone, commandes_depliees, largeur_encart)?;
+/// Dessine la barre ; retourne la commande sur laquelle l'utilisateur vient de cliquer.
+pub fn afficher(ui: &Ui, zone: Rect, largeur_encart: f32, etat: &Etat) -> Option<Commande> {
+    let disposition = disposition(zone, largeur_encart)?;
     let peintre = ui.painter_at(zone);
     barre_sombre::fond(&peintre, disposition.barre);
     // Sous les boutons : le fond de la barre garde clics et glissés.
@@ -160,7 +203,7 @@ pub fn afficher(
     );
     let mut demande = None;
     for (commande, rect) in disposition.boutons {
-        let actif = sens_possible(commande, arriere, avant);
+        let actif = etat.actif(commande);
         let sens = if actif {
             Sense::click_and_drag()
         } else {
@@ -171,21 +214,20 @@ pub fn afficher(
         let reponse = if commande == Commande::Vitesse {
             reponse
         } else {
-            reponse.on_hover_text(aide(commande, lecteur))
+            reponse.on_hover_text(etat.aide(commande))
         };
         let survole = actif && reponse.hovered();
         if survole {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let choisi = commande == Commande::Sens(lecteur.sens);
-        barre_sombre::fond_du_bouton(&peintre, rect, choisi, survole);
-        dessiner_icone(ui, &peintre, commande, rect, lecteur, actif);
+        barre_sombre::fond_du_bouton(&peintre, rect, etat.allume(commande), survole);
+        dessiner_icone(&peintre, commande, rect.center(), etat);
         if actif && reponse.clicked() {
             demande = Some(commande);
         }
     }
     if selecteur_ouvert(ui, &disposition) {
-        demande = demande.or(afficher_selecteur(ui, &peintre, &disposition, lecteur));
+        demande = demande.or(afficher_selecteur(ui, &peintre, &disposition, etat.vitesse));
     }
     demande
 }
@@ -195,7 +237,7 @@ fn afficher_selecteur(
     ui: &Ui,
     peintre: &Painter,
     disposition: &Disposition,
-    lecteur: &Lecteur,
+    vitesse_choisie: u32,
 ) -> Option<Commande> {
     let badge = badge(disposition);
     let (fond, cases) = selecteur(disposition.barre, badge);
@@ -217,7 +259,7 @@ fn afficher_selecteur(
         if reponse.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let choisie = vitesse == lecteur.vitesse();
+        let choisie = vitesse == vitesse_choisie;
         barre_sombre::fond_du_bouton(peintre, case, choisie, reponse.hovered());
         peintre.text(
             case.center(),
@@ -233,28 +275,8 @@ fn afficher_selecteur(
     None
 }
 
-fn aide(commande: Commande, lecteur: &Lecteur) -> String {
-    match commande {
-        Commande::Sens(Sens::Arriere) => "Lire en arrière".to_owned(),
-        Commande::Sens(Sens::Avant) => "Lire en avant".to_owned(),
-        Commande::Lecture if lecteur.en_pause => "Reprendre la lecture".to_owned(),
-        Commande::Lecture => "Mettre en pause".to_owned(),
-        Commande::Vitesse => format!("Vitesse : {} photo(s) par seconde", lecteur.vitesse()),
-        Commande::ChoisirVitesse(vitesse) => format!("{vitesse} photo(s) par seconde"),
-        Commande::Arreter => "Arrêter la lecture".to_owned(),
-    }
-}
-
-fn dessiner_icone(
-    ui: &Ui,
-    peintre: &Painter,
-    commande: Commande,
-    rect: Rect,
-    lecteur: &Lecteur,
-    actif: bool,
-) {
-    let centre = rect.center();
-    let blanc = barre_sombre::encre(actif);
+fn dessiner_icone(peintre: &Painter, commande: Commande, centre: Pos2, etat: &Etat) {
+    let blanc = barre_sombre::encre(etat.actif(commande));
     match commande {
         Commande::Sens(Sens::Arriere) => {
             triangle(peintre, centre - vec2(4.0, 0.0), -1.0, blanc);
@@ -264,21 +286,18 @@ fn dessiner_icone(
             triangle(peintre, centre - vec2(4.0, 0.0), 1.0, blanc);
             triangle(peintre, centre + vec2(4.0, 0.0), 1.0, blanc);
         }
-        Commande::Lecture => dessiner_lecture(peintre, centre, lecteur.en_pause, blanc),
+        Commande::Lecture => dessiner_lecture(peintre, centre, etat.en_lecture(), blanc),
         Commande::Vitesse => {
             peintre.text(
                 centre,
                 Align2::CENTER_CENTER,
-                format!("{}×", lecteur.vitesse()),
+                format!("{}×", etat.vitesse),
                 FontId::proportional(14.0),
                 blanc,
             );
         }
         // Pas de bouton dans la barre : cases du sélecteur, dessinées à part.
         Commande::ChoisirVitesse(_) => {}
-        Commande::Arreter => {
-            Icone::Croix.dessiner_a_la_taille(ui, rect, blanc, COTE_ICONE);
-        }
     }
 }
 
@@ -290,9 +309,9 @@ fn triangle(peintre: &Painter, centre: Pos2, sens: f32, couleur: Color32) {
     peintre.add(Shape::convex_polygon(points, couleur, Stroke::NONE));
 }
 
-/// Triangle de lecture quand la lecture est en pause, deux barres quand elle tourne.
-fn dessiner_lecture(peintre: &Painter, centre: Pos2, en_pause: bool, couleur: Color32) {
-    if en_pause {
+/// Deux barres quand la lecture tourne, sinon le triangle de lecture.
+fn dessiner_lecture(peintre: &Painter, centre: Pos2, en_lecture: bool, couleur: Color32) {
+    if !en_lecture {
         triangle(peintre, centre, 1.0, couleur);
         return;
     }
@@ -304,6 +323,8 @@ fn dessiner_lecture(peintre: &Painter, centre: Pos2, en_pause: bool, couleur: Co
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     fn zone(largeur: f32) -> Rect {
@@ -313,8 +334,9 @@ mod tests {
     #[test]
     fn la_barre_tient_dans_la_zone_sans_chevaucher_les_boutons() {
         let zone = zone(900.0);
-        let disposition = disposition(zone, true, 0.0).expect("zone assez grande");
+        let disposition = disposition(zone, 0.0).expect("zone assez grande");
         assert!(zone.contains_rect(disposition.barre));
+        assert!((disposition.barre.center().x - zone.center().x).abs() < 1e-3);
         for (i, (_, a)) in disposition.boutons.iter().enumerate() {
             assert!(disposition.barre.contains_rect(*a));
             for (_, b) in &disposition.boutons[i + 1..] {
@@ -324,39 +346,33 @@ mod tests {
     }
 
     #[test]
-    fn la_barre_laisse_la_place_de_la_carte_des_dates_et_du_panneau() {
-        let zone = zone(900.0);
-        let barre = disposition(zone, true, 0.0)
-            .expect("zone assez grande")
-            .barre;
-        assert!(barre.left() >= zone.left() + MARGE + RESERVE_GAUCHE);
-        assert!(barre.right() <= zone.right() - largeur_occupee(true) - ECART_COMMANDES);
-        // Commandes repliées : la barre peut aller plus à droite.
-        let repliees = disposition(zone, false, 0.0)
-            .expect("zone assez grande")
-            .barre;
-        assert!(repliees.right() <= zone.right() - largeur_occupee(false) - ECART_COMMANDES);
-        // Zone étroite : la barre ne passe pas sur la carte des dates.
-        let etroite = self::zone(450.0);
-        let barre = disposition(etroite, true, 0.0)
-            .expect("zone assez grande")
-            .barre;
-        assert!(barre.left() >= etroite.left() + MARGE + RESERVE_GAUCHE);
+    fn la_barre_ne_recouvre_jamais_l_encart_ni_les_commandes() {
+        for largeur in 300..=1400 {
+            let zone = zone(largeur as f32);
+            for encart in [0.0, 150.0, 400.0] {
+                let Some(disposition) = disposition(zone, encart) else {
+                    continue;
+                };
+                let barre = disposition.barre;
+                assert!(barre.left() >= zone.left() + MARGE + encart + ESPACE - 1e-3);
+                let commandes = zone.right() - largeur_occupee();
+                assert!(barre.right() <= commandes - ECART_COMMANDES + 1e-3);
+            }
+        }
     }
 
     #[test]
-    fn la_barre_s_ecarte_d_un_encart_plus_large_que_la_reserve() {
+    fn la_barre_s_ecarte_d_un_encart_large_ou_se_masque_faute_de_place() {
         let zone = zone(900.0);
-        let barre = disposition(zone, true, 400.0)
-            .expect("zone assez grande")
-            .barre;
-        assert!(barre.left() >= zone.left() + MARGE + 400.0);
+        let barre = disposition(zone, 400.0).expect("zone assez grande").barre;
+        assert!((barre.left() - (zone.left() + MARGE + 400.0 + ESPACE)).abs() < 1e-3);
+        assert!(disposition(zone, 700.0).is_none());
     }
 
     #[test]
     fn le_selecteur_de_vitesse_monte_au_dessus_du_badge_dans_la_zone() {
         let zone = zone(900.0);
-        let disposition = disposition(zone, true, 0.0).expect("zone assez grande");
+        let disposition = disposition(zone, 0.0).expect("zone assez grande");
         let badge = badge(&disposition);
         let (fond, cases) = selecteur(disposition.barre, badge);
         assert_eq!(cases.len(), VITESSES.len());
@@ -373,19 +389,51 @@ mod tests {
         }
     }
 
+    fn etat(lecteur: Option<Lecteur>, arriere: bool, avant: bool) -> Etat {
+        Etat {
+            lecteur,
+            vitesse: 1,
+            arriere,
+            avant,
+        }
+    }
+
     #[test]
-    fn un_bouton_de_sens_est_grise_sans_photo_dans_son_sens() {
+    fn un_bouton_sans_photo_a_lire_est_grise() {
         let arriere = Commande::Sens(Sens::Arriere);
         let avant = Commande::Sens(Sens::Avant);
-        assert!(!sens_possible(arriere, false, true));
-        assert!(sens_possible(avant, false, true));
-        assert!(sens_possible(arriere, true, false));
-        assert!(!sens_possible(avant, true, false));
-        assert!(sens_possible(Commande::Lecture, false, false));
+        assert!(!etat(None, false, true).actif(arriere));
+        assert!(etat(None, false, true).actif(avant));
+        assert!(etat(None, true, false).actif(arriere));
+        assert!(!etat(None, true, false).actif(avant));
+        assert!(etat(None, true, false).actif(Commande::Lecture));
+        assert!(!etat(None, false, false).actif(Commande::Lecture));
+        // En lecture, on peut toujours mettre en pause.
+        let lecteur = Lecteur::nouveau(Sens::Avant, 1, Instant::now());
+        assert!(etat(Some(lecteur), false, false).actif(Commande::Lecture));
+    }
+
+    #[test]
+    fn le_sens_n_est_bleu_que_pendant_la_lecture() {
+        let avant = Commande::Sens(Sens::Avant);
+        let mut lecteur = Lecteur::nouveau(Sens::Avant, 1, Instant::now());
+        assert!(etat(Some(lecteur), true, true).allume(avant));
+        assert!(!etat(Some(lecteur), true, true).allume(Commande::Sens(Sens::Arriere)));
+        assert!(!etat(None, true, true).allume(avant));
+        assert_eq!(
+            etat(None, true, true).aide(Commande::Lecture),
+            "Lire la séquence"
+        );
+        lecteur.basculer_pause(Instant::now());
+        assert!(!etat(Some(lecteur), true, true).allume(avant));
+        assert_eq!(
+            etat(Some(lecteur), true, true).aide(Commande::Lecture),
+            "Reprendre la lecture"
+        );
     }
 
     #[test]
     fn la_barre_est_masquee_dans_une_zone_trop_petite() {
-        assert!(disposition(zone(150.0), true, 0.0).is_none());
+        assert!(disposition(zone(150.0), 0.0).is_none());
     }
 }

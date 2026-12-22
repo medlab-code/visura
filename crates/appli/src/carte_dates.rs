@@ -16,8 +16,9 @@ use eframe::egui::{
 use interface::theme::{COULEUR_ACTION, famille_grasse};
 use services::panoramax::mois_annee;
 
+use crate::barre_lecture;
 use crate::barre_sombre::{self, MARGE};
-use crate::commandes_photo::zone_assez_grande;
+use crate::commandes_photo::{largeur_occupee, zone_assez_grande};
 use crate::dates::{Dates, Passage};
 use crate::icones::{COTE, Icone};
 use crate::ponts::{Chute, Pont};
@@ -37,8 +38,6 @@ const ESPACE: f32 = 6.0;
 const TAILLE_VIGNETTE: Vec2 = vec2(96.0, 58.0);
 /// Hauteur de la date sous une vignette.
 const HAUTEUR_DATE: f32 = 16.0;
-/// Largeur laissée libre à droite de la rangée pour le panneau de commandes.
-const LARGEUR_RESERVEE: f32 = 150.0;
 const GRIS_ATTENTE: Color32 = Color32::from_gray(70);
 
 /// Ce que l'encart dit de la photo, au-dessus de sa date.
@@ -142,7 +141,8 @@ fn disposition(
         })
         .collect();
     let rangee = depliee.then(|| {
-        let place = zone.width() - 2.0 * MARGE - LARGEUR_RESERVEE - 2.0 * REMBOURRAGE;
+        // La rangée s'arrête avant les commandes de droite.
+        let place = zone.width() - MARGE - largeur_occupee() - ESPACE - 2.0 * REMBOURRAGE;
         let tiennent = ((place + ESPACE) / (TAILLE_VIGNETTE.x + ESPACE))
             .floor()
             .max(1.0) as usize;
@@ -151,7 +151,9 @@ fn disposition(
             visibles as f32 * (TAILLE_VIGNETTE.x + ESPACE) - ESPACE + 2.0 * REMBOURRAGE,
             TAILLE_VIGNETTE.y + HAUTEUR_DATE + 2.0 * REMBOURRAGE,
         );
-        let bas_gauche = pos2(carte.left(), haut_encart - ESPACE);
+        // Au-dessus de l'encart, et de la barre de lecture, plus haute que la seule ligne de date.
+        let barre = zone.bottom() - MARGE - barre_lecture::HAUTEUR;
+        let bas_gauche = pos2(carte.left(), haut_encart.min(barre) - ESPACE);
         (
             Rect::from_min_size(bas_gauche - vec2(0.0, taille.y), taille),
             visibles,
@@ -472,7 +474,7 @@ mod tests {
         let (rangee, _) = disposition(zone, 100.0, 0, 12, true)
             .and_then(|d| d.rangee)
             .expect("dépliée");
-        assert!(rangee.right() <= zone.right() - MARGE - LARGEUR_RESERVEE + 1e-3);
+        assert!(rangee.right() <= zone.right() - largeur_occupee() - ESPACE + 1e-3);
     }
 
     #[test]
@@ -484,6 +486,15 @@ mod tests {
         assert_eq!(derniere.bottom(), d.carte.top());
         assert!(rangee.bottom() < premiere.top());
         assert_eq!(d.encart().height(), 3.0 * HAUTEUR_LIGNE + HAUTEUR_CARTE);
+    }
+
+    #[test]
+    fn la_rangee_reste_au_dessus_de_la_barre_de_lecture() {
+        let zone = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 500.0));
+        let (rangee, _) = disposition(zone, 200.0, 0, 3, true)
+            .and_then(|d| d.rangee)
+            .expect("dépliée");
+        assert!(rangee.bottom() < zone.bottom() - MARGE - barre_lecture::HAUTEUR);
     }
 
     #[test]

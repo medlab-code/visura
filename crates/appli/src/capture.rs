@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Capture de la photo affichée, en deux versions : « Image seule » (la photo, sans rien d'autre) et « Avec annotations »
-//! (la vue sans les barres d'outils, la grille de commandes ni la barre de lecture). Le menu s'ouvre sous le bouton de
+//! (la vue sans les barres d'outils, la colonne de commandes ni la barre de lecture). Le menu s'ouvre sous le bouton de
 //! la barre du haut ; l'image est enregistrée en PNG dans le dossier Images de l'utilisateur (sous-dossier `Visura`) et
 //! copiée dans le presse-papiers.
 //!
@@ -40,7 +40,7 @@ const SOUS_DOSSIER: &str = "Visura";
 pub enum Mode {
     /// La photo seule : ni barres, ni grille, ni encart du lieu, ni carte des dates, ni tracés, ni chevrons, ni loupe.
     ImageSeule,
-    /// La vue sans les barres d'outils, la grille de commandes ni la barre de lecture.
+    /// La vue sans les barres d'outils, la colonne de commandes ni la barre de lecture.
     Annotee,
     /// Capture pour une fiche PDF d'objet SIG : photo et marques SIG/mesures sans barres, flèches ni dates.
     Fiche,
