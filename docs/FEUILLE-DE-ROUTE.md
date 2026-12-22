@@ -324,8 +324,8 @@ Découpage proposé, un lot validé à l'écran par l'auteur avant le suivant :
 - U10, carte et photo affichée. Fait (22/12/2026), reste à valider à l'écran : au lancement, le département reste centré,
   avec la dernière photo repérée dessus. La carte suit la photo à partir du zoom 15, où les points des photos se
   voient ; de plus loin, elle reste en place, sauf si la photo sort de la partie visible.
-  Cône et point du véhicule en bleu foncé, plus foncé que la route sélectionnée ; ligne de cap dans l'axe de
-  la vue, jusqu'au bord de la carte, comme dans `web-measures`.
+  Cône et point du véhicule en bleu, un peu plus foncé que la route sélectionnée ; ligne de cap dans l'axe de la vue,
+  jusqu'au bord de la carte ou aux limites du département.
 - U11, netteté sous Windows. Fait (22/12/2026), reste à valider sous Windows : caractères calés sur un pixel entier
   (Windows seulement) ; tuiles de la carte prises au niveau plus fin dès qu'elles seraient agrandies de plus de 1,2 fois,
   échelle de l'écran comprise, sans dépasser ce que `walkers` garde en mémoire sur un très grand écran.
@@ -347,6 +347,9 @@ Versions portables Windows, fabriquées à la main par `windows-portable.yml` :
 - 0.0.4 (22/12/2026) : couche SIG (import, export, recalage, sélection sur la carte, annuler et refaire, fiches PDF),
   cadastre et parcelle visée, interface redessinée (trois zones bord à bord, sept onglets), pont sous la photo (nom, ce
   qu'il franchit, hauteur de chute), icônes fidèles au logo.
+- 0.0.5 (22/12/2026) : filtre par département, commandes de la photo en colonne, lecture rapide, nouvelles icônes et
+  couleurs du profil, étiquettes de mesure qui ne se recouvrent plus, ligne de cap, netteté sous Windows, revue de code
+  (trois lots) et audit de sécurité (deux lots).
 
 Guide, version portable Windows et installation Linux. À étudier avant une large diffusion : installateur, signature
 du programme Windows, message « nouvelle version disponible ».
