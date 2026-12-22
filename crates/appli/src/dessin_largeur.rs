@@ -477,7 +477,7 @@ fn icone_du_pointeur(
     let survole = pointeur.map(|p| (trace.bord_a(p), trace.corps_a(p)));
     match (geste.map(|g| g.action), survole) {
         (Some(Action::Bord { .. }), _) | (None, Some((Some(_), _))) => {
-            contexte.set_cursor_icon(CursorIcon::Grab);
+            contexte.set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
         (Some(_), _) | (None, Some((None, true))) => {
             contexte.set_cursor_icon(CursorIcon::ResizeVertical);
@@ -826,6 +826,30 @@ mod tests {
         inverse.droite.reverse();
         let retournee = TraceLargeur::nouvelle(&cadre(), &inverse);
         assert_eq!(retournee.sens_a_l_ecran(Bord::Droit), -1.0);
+    }
+
+    #[test]
+    fn le_pointeur_montre_dans_quel_sens_tirer() {
+        let banc = Banc::nouveau();
+        let trace = banc.trace();
+        let pointeur = |ou: Pos2| {
+            let mut sortie = banc.contexte.run_ui(RawInput::default(), |ui| {
+                ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                icone_du_pointeur(ui.ctx(), &trace, None, Some(ou));
+            });
+            sortie.textures_delta.clear();
+            sortie.platform_output.cursor_icon
+        };
+        assert_eq!(
+            pointeur(banc.poignee(Bord::Gauche)),
+            CursorIcon::ResizeHorizontal
+        );
+        assert_eq!(pointeur(banc.droite()), CursorIcon::ResizeVertical);
+        assert_eq!(
+            pointeur(pos2(20.0, 20.0)),
+            CursorIcon::Grab,
+            "la photo garde sa main"
+        );
     }
 
     #[test]

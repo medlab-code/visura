@@ -199,6 +199,10 @@ pub fn afficher(
         ui.ctx().request_repaint();
     }
     let (cadre, trace, trace_largeur) = cadre_et_traces(photo, zone, rapport, hauteur, !reduite);
+    // Avant les mesures : au survol d'un curseur ou d'une droite, leur flèche remplace la main.
+    if affichable(photo) && reponse.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grab);
+    }
     let curseur_de_hauteur = dessin_hauteur::saisir(
         ui,
         trace.as_ref(),
@@ -786,12 +790,8 @@ fn glisser_et_molette(
     reponse: &eframe::egui::Response,
     navigation: &mut Navigation,
 ) {
-    if reponse.hovered() || reponse.dragged() {
-        ui.ctx().set_cursor_icon(if reponse.dragged() {
-            CursorIcon::Grabbing
-        } else {
-            CursorIcon::Grab
-        });
+    if reponse.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     }
     let hauteur_zone = f64::from(zone.height());
     if reponse.is_pointer_button_down_on() {

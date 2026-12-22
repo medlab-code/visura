@@ -611,7 +611,7 @@ pub fn saisir(
         occupe |= pivoter_la_droite(ui, trace, calage, mesures, &mut pivot, corps);
     }
     if survole.is_some() || reglage.is_some() {
-        contexte.set_cursor_icon(CursorIcon::Grab);
+        contexte.set_cursor_icon(CursorIcon::ResizeVertical);
     } else if corps.is_some() || pivot.is_some() {
         contexte.set_cursor_icon(CursorIcon::ResizeHorizontal);
     }
