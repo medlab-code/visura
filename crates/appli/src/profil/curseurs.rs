@@ -11,9 +11,10 @@ use super::saisie::{Geste, Saisie, Vue};
 use super::trace::{SurLaCarte, Trace};
 use crate::carte::projeter;
 use crate::dessin_hauteur::{
-    EPAISSEUR_CURSEUR, EPAISSEUR_CURSEUR_SURVOL, LONGUEUR_CURSEUR, SAISIE_PX, etiquette_a,
+    EPAISSEUR_CURSEUR, EPAISSEUR_CURSEUR_SURVOL, LONGUEUR_CURSEUR, POLICE_ETIQUETTE, SAISIE_PX,
     projeter_sur_segment, trait_de_curseur,
 };
+use crate::etiquettes::Etiquettes;
 
 /// Couleurs du site (`src/style.css`), communes à la carte et au graphique.
 pub const BORD: Color32 = Color32::from_rgb(0x00, 0xb8, 0xd4);
@@ -122,8 +123,14 @@ impl SurLaCarte<'_> {
             if en_evidence {
                 let haut = bouts[0].y.min(bouts[1].y) - 8.0;
                 let place = droite.point(curseur.abscisse);
-                let place = (vec2(place.x, haut).to_pos2(), Align2::CENTER_BOTTOM);
-                etiquette_a(peintre, place, &curseur.texte, None, &mut Vec::new());
+                let place = vec2(place.x, haut).to_pos2();
+                Etiquettes::default().ecrire(
+                    peintre,
+                    &curseur.texte,
+                    POLICE_ETIQUETTE,
+                    place,
+                    |taille| vec![Align2::CENTER_BOTTOM.anchor_size(place, taille)],
+                );
             }
         }
     }

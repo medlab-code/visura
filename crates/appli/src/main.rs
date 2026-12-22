@@ -29,6 +29,7 @@ mod dessin_largeur;
 mod dessin_mesures_carte;
 mod disposition;
 mod espace_carte;
+mod etiquettes;
 mod export_dessus;
 mod favoris;
 mod fenetre_carte;

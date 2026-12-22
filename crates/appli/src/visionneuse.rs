@@ -22,6 +22,7 @@ use crate::commandes_photo::{self, Ordre};
 use crate::dates;
 use crate::dessin_hauteur::{self, Cadre};
 use crate::dessin_largeur::{self, LoupeLargeur, TraceLargeur};
+use crate::etiquettes::Etiquettes;
 use crate::historique;
 use crate::lecteur::{Commande, Lecteur};
 use crate::loupe::{Loupe, LoupeHauteur, Traits, Visee};
@@ -307,7 +308,7 @@ pub fn afficher(
             outils
                 .sig
                 .afficher_dans_photo(ui, &vue_sig, &reponse, interactif_sig, clavier_libre);
-        dessiner_mesures(
+        let etiquettes = dessiner_mesures(
             ui,
             photo,
             &cadre,
@@ -316,7 +317,15 @@ pub fn afficher(
             facteurs,
             en_visee,
         );
-        dessiner_largeurs(ui, photo, &cadre, trace_largeur.as_ref(), hauteur, facteurs);
+        dessiner_largeurs(
+            ui,
+            photo,
+            &cadre,
+            trace_largeur.as_ref(),
+            hauteur,
+            facteurs,
+            etiquettes,
+        );
         if let Some(parcelle) = outils.parcelle {
             let camera = Camera {
                 position: photo.fiche.position,
@@ -477,6 +486,7 @@ fn viser_au_clic(
 }
 
 /// Dessins de la mesure sur la photo : droite et curseurs, pointillés et croix de la mesure courante, mesures faites.
+/// Rend les étiquettes posées, que celles des largeurs éviteront.
 fn dessiner_mesures(
     ui: &Ui,
     photo: &PhotoOuverte,
@@ -485,8 +495,9 @@ fn dessiner_mesures(
     hauteur: &SessionHauteur,
     reglage: [f32; 2],
     en_visee: bool,
-) {
+) -> Etiquettes {
     let peintre = ui.painter_at(cadre.zone);
+    let mut etiquettes = Etiquettes::default();
     let calage = hauteur.preparations.calage();
     let courante = hauteur
         .mesures
@@ -502,7 +513,7 @@ fn dessiner_mesures(
         }
     }
     if !hauteur.mesures.active() {
-        return;
+        return etiquettes;
     }
     let traces = hauteur
         .mesures
@@ -520,12 +531,8 @@ fn dessiner_mesures(
         let contexte = (photo, &hauteur.mesures, calage);
         let loupe = LoupeHauteur::nouvelle(ui.ctx(), cadre, trace, photo)
             .map(|loupe| loupe.avec_reglage(reglage));
-        dessin_hauteur::dessiner_droite(
-            &peintre,
-            ui.ctx(),
-            trace,
-            loupe.as_ref().map(LoupeHauteur::zone),
-        );
+        etiquettes.masquer(loupe.as_ref().map(LoupeHauteur::zone));
+        dessin_hauteur::dessiner_droite(&peintre, ui.ctx(), trace, &mut etiquettes);
         if let Some(loupe) = loupe {
             loupe.dessiner(ui, cadre, trace, contexte);
         }
@@ -548,6 +555,7 @@ fn dessiner_mesures(
                 .dessiner(ui, photo, cadre, &Traits::visee());
         }
     }
+    etiquettes
 }
 
 /// Dessins de la largeur : les largeurs faites sur cette photo, la droite en cours, ses poignées et la loupe d'une poignée.
@@ -558,26 +566,25 @@ fn dessiner_largeurs(
     trace: Option<&TraceLargeur>,
     hauteur: &SessionHauteur,
     reglage: [f32; 2],
+    mut etiquettes: Etiquettes,
 ) {
     let peintre = ui.painter_at(cadre.zone);
     let fixes = hauteur.mesures.fixes_sur(&photo.fiche.id);
     dessin_largeur::dessiner_fixes(&peintre, cadre, &fixes);
     if !hauteur.mesures.largeur_active() {
+        dessin_largeur::etiqueter_les_fixes(&peintre, cadre, &fixes, &mut etiquettes);
         return;
     }
     let largeur_hd = dessin_hauteur::largeur_hd(photo.fiche.dimensions.map(|d| d.0));
     let loupe = LoupeLargeur::nouvelle(ui.ctx(), cadre, trace, largeur_hd)
         .map(|loupe| loupe.avec_reglage(reglage));
+    etiquettes.masquer(loupe.as_ref().map(LoupeLargeur::zone));
     if let Some(trace) = trace {
-        dessin_largeur::dessiner(
-            &peintre,
-            ui.ctx(),
-            trace,
-            loupe.as_ref().map(LoupeLargeur::zone),
-        );
-        if let Some(loupe) = &loupe {
-            loupe.dessiner(ui, photo, cadre, trace);
-        }
+        dessin_largeur::dessiner(&peintre, ui.ctx(), trace, &mut etiquettes);
+    }
+    dessin_largeur::etiqueter_les_fixes(&peintre, cadre, &fixes, &mut etiquettes);
+    if let (Some(trace), Some(loupe)) = (trace, &loupe) {
+        loupe.dessiner(ui, photo, cadre, trace);
     }
 }
 

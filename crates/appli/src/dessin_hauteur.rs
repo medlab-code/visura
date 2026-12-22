@@ -14,12 +14,12 @@ use coeur::calage::Calage;
 use coeur::hauteur::Direction;
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{
-    Align2, Color32, Context, CursorIcon, Event, FontId, Id, MouseWheelUnit, Painter,
-    PointerButton, Pos2, Rect, Shape, Stroke, Ui, Vec2, pos2, vec2,
+    Align2, Color32, Context, CursorIcon, Event, Id, MouseWheelUnit, Painter, PointerButton, Pos2,
+    Rect, Shape, Stroke, Ui, Vec2, pos2, vec2,
 };
 use interface::theme::{COULEUR_ACCENT, nombre, nombre_signe};
 
-use crate::barre_sombre;
+use crate::etiquettes::Etiquettes;
 use crate::mesure_hauteur::{
     DROITE_BAS, DROITE_HAUT, DROITE_PAS, Mesure, Mesures, Verticale, direction_brute_a,
     est_inclinee, hauteur_du_pied_permise, hauteur_permise, metres_par_pixel_hd,
@@ -51,6 +51,8 @@ const POINTS_PAR_CRAN: f32 = 40.0;
 const LARGEUR_HD_DEFAUT: f64 = 8192.0;
 /// Au-delà de ces coordonnées normalisées, un point de la droite est trop loin de l'écran pour être tracé.
 const PORTEE_ECRAN: f64 = 8.0;
+/// Taille du texte d'une étiquette de valeur.
+pub(crate) const POLICE_ETIQUETTE: f32 = 14.0;
 const LONGUEUR_TIRET: f32 = 6.0;
 const ECART_TIRET: f32 = 5.0;
 const DEMI_CROIX: f32 = 7.0;
@@ -730,8 +732,13 @@ fn enregistrer(mesures: &mut Mesures, calage: &Calage, fini: &Reglage, contexte:
 
 /// Droite verte et curseurs rouges de la mesure en cours sur cette photo.
 ///
-/// `masque` : zone que la loupe occupe ; les étiquettes de valeur, que la loupe montre aussi, ne s'y dessinent pas.
-pub fn dessiner_droite(painter: &Painter, contexte: &Context, trace: &Trace, masque: Option<Rect>) {
+/// Les étiquettes de valeur s'ajoutent à `posees`.
+pub fn dessiner_droite(
+    painter: &Painter,
+    contexte: &Context,
+    trace: &Trace,
+    posees: &mut Etiquettes,
+) {
     let hauteurs = hauteurs_affichees(contexte, trace);
     let pointeur = contexte.input(|i| i.pointer.latest_pos());
     let survol = pointeur.and_then(|p| trace.curseur_a(p, &hauteurs));
@@ -754,10 +761,9 @@ pub fn dessiner_droite(painter: &Painter, contexte: &Context, trace: &Trace, mas
         let actif = survol == Some(curseur) || regle == Some(curseur);
         dessiner_curseur(painter, trace, h, actif, attenue);
     }
-    let mut placees = Vec::new();
     for (curseur, texte) in etiquettes(&hauteurs, regle) {
         if let Some(h) = hauteurs.de(curseur) {
-            etiquette(painter, trace, h, &texte, masque, &mut placees);
+            etiquette(painter, trace, h, &texte, posees);
         }
     }
 }
@@ -860,52 +866,14 @@ pub(crate) fn etiquettes(hauteurs: &Hauteurs, regle: Option<Curseur>) -> Vec<(Cu
     etiquettes
 }
 
-/// La zone d'une étiquette est libre : ni sous la loupe (`masque`), ni sur une étiquette déjà placée.
-pub(crate) fn zone_libre(zone: Rect, masque: Option<Rect>, placees: &[Rect]) -> bool {
-    !masque.is_some_and(|m| m.intersects(zone)) && !placees.iter().any(|p| p.intersects(zone))
-}
-
-/// Texte à côté du trait du curseur à la hauteur `h`, s'il ne touche ni le masque ni une étiquette déjà placée ; la
-/// zone prise s'ajoute alors à `placees`.
-fn etiquette(
-    painter: &Painter,
-    trace: &Trace,
-    h: f64,
-    texte: &str,
-    masque: Option<Rect>,
-    placees: &mut Vec<Rect>,
-) {
+/// Texte à côté du trait du curseur à la hauteur `h`.
+fn etiquette(painter: &Painter, trace: &Trace, h: f64, texte: &str, posees: &mut Etiquettes) {
     let Some([_, bout]) = trace.trait_du_curseur(h) else {
         return;
     };
-    etiquette_a(
-        painter,
-        (bout + vec2(18.0, 0.0), Align2::LEFT_CENTER),
-        texte,
-        masque,
-        placees,
-    );
-}
-
-/// Texte blanc ombré posé en `ancre` de `place`, s'il ne touche ni le masque ni une étiquette déjà placée ; la zone
-/// prise s'ajoute alors à `placees`.
-pub(crate) fn etiquette_a(
-    painter: &Painter,
-    (place, ancre): (Pos2, Align2),
-    texte: &str,
-    masque: Option<Rect>,
-    placees: &mut Vec<Rect>,
-) {
-    let police = FontId::proportional(14.0);
-    let rembourrage = vec2(8.0, 3.0);
-    let galerie = painter.layout_no_wrap(texte.to_owned(), police, Color32::WHITE);
-    let fond = ancre.anchor_size(place, galerie.size() + 2.0 * rembourrage);
-    if !zone_libre(fond, masque, placees) {
-        return;
-    }
-    placees.push(fond);
-    barre_sombre::fond(painter, fond);
-    painter.galley(fond.min + rembourrage, galerie, Color32::WHITE);
+    posees.ecrire(painter, texte, POLICE_ETIQUETTE, bout, |taille| {
+        vec![Align2::LEFT_CENTER.anchor_size(bout + vec2(18.0, 0.0), taille)]
+    });
 }
 
 /// Mesure faite ou à l'arrêt : droite du pied au plus haut sommet et curseurs fixes au pied et à chaque sommet
@@ -1003,7 +971,9 @@ pub fn trace_de_la_mesure_courante(
 #[cfg(test)]
 mod tests {
     use coeur::hauteur::Direction;
-    use eframe::egui::{Modifiers, MouseWheelSource, PointerButton, RawInput, TouchPhase, pos2};
+    use eframe::egui::{
+        FontId, Modifiers, MouseWheelSource, PointerButton, RawInput, TouchPhase, pos2,
+    };
 
     use coeur::repere::{PointLocal, vers_geographique, vers_local};
     use geo::geodesie::LonLat;
@@ -1957,17 +1927,6 @@ mod tests {
         assert_eq!(etiquettes(&sans, Some(sommet(0)))[0].1, "1,90 m");
         // Un indice périmé n'a pas d'étiquette.
         assert!(etiquettes(&sans, Some(sommet(7))).is_empty());
-    }
-
-    #[test]
-    fn deux_etiquettes_ou_une_etiquette_et_la_loupe_ne_se_chevauchent_pas() {
-        let zone = Rect::from_min_size(pos2(100.0, 100.0), vec2(50.0, 16.0));
-        let touche = Rect::from_min_size(pos2(140.0, 110.0), vec2(50.0, 16.0));
-        let loin = Rect::from_min_size(pos2(100.0, 130.0), vec2(50.0, 16.0));
-        assert!(zone_libre(zone, None, &[]));
-        assert!(zone_libre(zone, Some(loin), &[loin]));
-        assert!(!zone_libre(zone, Some(touche), &[]));
-        assert!(!zone_libre(zone, None, &[loin, touche]));
     }
 
     /// Signes des boutons de la mesure : présents dans les polices, sinon egui dessine un carré.

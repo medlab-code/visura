@@ -21,9 +21,10 @@ use eframe::egui::{
 
 use crate::dessin_hauteur::{
     ATTENTE_MOLETTE, Cadre, DUREE_LOUPE_MOLETTE, EPAISSEUR_CURSEUR, EPAISSEUR_CURSEUR_SURVOL,
-    EPAISSEUR_DROITE, EPAISSEUR_DROITE_SURVOL, RAYON_POINT, ROUGE, SAISIE_PX, VERT,
-    crans_de_l_image, etiquette_a, morceaux_visibles, projeter_sur_segment, tracer_morceau_en,
+    EPAISSEUR_DROITE, EPAISSEUR_DROITE_SURVOL, POLICE_ETIQUETTE, RAYON_POINT, ROUGE, SAISIE_PX,
+    VERT, crans_de_l_image, morceaux_visibles, projeter_sur_segment, tracer_morceau_en,
 };
+use crate::etiquettes::{Etiquettes, LE_LONG_DU_TRAIT};
 use crate::loupe::{LONGUEUR_TRAIT, Loupe, Traits, Visee};
 use crate::mesure_hauteur::Mesures;
 use crate::mesure_largeur::{Apercu, Bord, Fixe, PAS_DE_LA_DROITE, Prise};
@@ -489,8 +490,13 @@ fn icone_du_pointeur(
 
 /// Droite, poignées rouges et valeur de la mesure en cours.
 ///
-/// `masque` : zone de la loupe ; l'étiquette de valeur, que la loupe montre aussi, ne s'y dessine pas.
-pub fn dessiner(painter: &Painter, contexte: &Context, trace: &TraceLargeur, masque: Option<Rect>) {
+/// L'étiquette de valeur s'ajoute à `posees`.
+pub fn dessiner(
+    painter: &Painter,
+    contexte: &Context,
+    trace: &TraceLargeur,
+    posees: &mut Etiquettes,
+) {
     let pointeur = contexte.input(|i| i.pointer.latest_pos());
     let geste = geste_en_cours(contexte, trace.photo());
     let bord_actif = match geste.as_ref().map(|g| g.action) {
@@ -524,32 +530,58 @@ pub fn dessiner(painter: &Painter, contexte: &Context, trace: &TraceLargeur, mas
         }
     }
     if let Some(valeur) = trace.apercu.valeur {
-        let milieu = f64::midpoint(trace.apercu.decalages[0], trace.apercu.decalages[1]);
-        if let Some(centre) = trace.position_a(milieu) {
-            let place = (centre - vec2(0.0, ECART_ETIQUETTE), Align2::CENTER_BOTTOM);
-            let texte = format!("{} m", nombre(valeur, 2));
-            etiquette_a(painter, place, &texte, masque, &mut Vec::new());
+        let [gauche, droite] = trace.apercu.decalages;
+        let texte = format!("{} m", nombre(valeur, 2));
+        etiquette_au_dessus(painter, &texte, posees, |part| {
+            trace.position_a(gauche + f64::from(part) * (droite - gauche))
+        });
+    }
+}
+
+/// Valeur au-dessus d'une largeur, en son milieu si la place est libre. `position` : point à l'écran à une fraction de la
+/// largeur, de 0 à 1.
+fn etiquette_au_dessus(
+    painter: &Painter,
+    texte: &str,
+    posees: &mut Etiquettes,
+    position: impl Fn(f32) -> Option<Pos2>,
+) {
+    let Some(milieu) = position(LE_LONG_DU_TRAIT[0]) else {
+        return;
+    };
+    posees.ecrire(painter, texte, POLICE_ETIQUETTE, milieu, |taille| {
+        let points = LE_LONG_DU_TRAIT.into_iter().filter_map(position);
+        points
+            .map(|p| Align2::CENTER_BOTTOM.anchor_size(p - vec2(0.0, ECART_ETIQUETTE), taille))
+            .collect()
+    });
+}
+
+/// Largeurs déjà faites, vues de cette photo : trait atténué entre les deux bords. Leurs valeurs s'écrivent ensuite
+/// ([`etiqueter_les_fixes`]) : la mesure en cours choisit sa place avant elles.
+pub fn dessiner_fixes(painter: &Painter, cadre: &Cadre, fixes: &[Fixe]) {
+    for fixe in fixes {
+        let couleur = if fixe.calee { VERT } else { ROUGE }.gamma_multiply(ATTENUATION_FIXE);
+        let points = fixe.directions.iter().map(|d| cadre.vers_ecran(*d));
+        for morceau in morceaux_visibles(points) {
+            tracer_morceau_en(painter, morceau, EPAISSEUR_FIXE, couleur);
         }
     }
 }
 
-/// Largeurs déjà faites, vues de cette photo : trait atténué entre les deux bords et valeur.
-pub fn dessiner_fixes(painter: &Painter, cadre: &Cadre, fixes: &[Fixe]) {
-    let mut placees = Vec::new();
+/// Valeurs des largeurs déjà faites.
+pub fn etiqueter_les_fixes(
+    painter: &Painter,
+    cadre: &Cadre,
+    fixes: &[Fixe],
+    posees: &mut Etiquettes,
+) {
     for fixe in fixes {
-        let couleur = if fixe.calee { VERT } else { ROUGE }.gamma_multiply(ATTENUATION_FIXE);
-        let points: Vec<Option<Pos2>> = fixe
-            .directions
-            .iter()
-            .map(|d| cadre.vers_ecran(*d))
-            .collect();
-        for morceau in morceaux_visibles(points.iter().copied()) {
-            tracer_morceau_en(painter, morceau, EPAISSEUR_FIXE, couleur);
-        }
-        if let Some(milieu) = points.get(points.len() / 2).copied().flatten() {
-            let place = (milieu - vec2(0.0, ECART_ETIQUETTE), Align2::CENTER_BOTTOM);
-            etiquette_a(painter, place, &fixe.etiquette, None, &mut placees);
-        }
+        etiquette_au_dessus(painter, &fixe.etiquette, posees, |part| {
+            let rang = part * fixe.directions.len() as f32;
+            let direction = fixe.directions.get(rang as usize)?;
+            cadre.vers_ecran(*direction)
+        });
     }
 }
 

@@ -17,9 +17,9 @@ use walkers::Projector;
 
 use interface::theme::COULEUR_ACTION;
 
-use crate::barre_sombre;
 use crate::carte::projeter;
 use crate::dessin_hauteur::{EPAISSEUR_CURSEUR, trait_de_curseur};
+use crate::etiquettes::{Etiquettes, LE_LONG_DU_TRAIT};
 use crate::mesure_carte::{MesureCarte, Outil, Resultat};
 use crate::mesure_largeur::{DroiteDeLaCarte, Largeur};
 
@@ -79,16 +79,25 @@ pub fn dessiner(
     mesurage: &Mesurage,
     pointeur: Option<(Pos2, LonLat)>,
 ) {
+    // Les étiquettes après tous les traits : aucun ne les barre.
+    let mut a_etiqueter: Vec<(Vec<Pos2>, String)> = Vec::new();
     for (indice, mesure) in mesurage.mesures.iter().enumerate() {
         let en_evidence = mesurage.en_evidence == Some(indice);
-        dessiner_mesure(peintre, projector, mesure, en_evidence);
+        let points = mesure.points.iter().map(|&p| projeter(projector, p));
+        let points: Vec<Pos2> = points.collect();
+        dessiner_mesure(peintre, &points, mesure, en_evidence);
+        a_etiqueter.push((points, mesure.resultat.etiquette()));
     }
     for largeur in mesurage.largeurs {
         let bords = largeur.bords_sur_la_carte().map(|p| projeter(projector, p));
         let trait_ = Stroke::new(EPAISSEUR, couleur_de_la_droite(largeur.calee));
         peintre.line_segment(bords, trait_);
         dessiner_curseurs(peintre, bords);
-        dessiner_etiquette(peintre, &bords, largeur.etiquette());
+        a_etiqueter.push((bords.to_vec(), largeur.etiquette()));
+    }
+    let mut etiquettes = Etiquettes::default();
+    for (points, texte) in &a_etiqueter {
+        dessiner_etiquette(peintre, points, texte, &mut etiquettes);
     }
     if let Some(droite) = mesurage.droite {
         let bords = droite.bords.map(|p| projeter(projector, p));
@@ -106,17 +115,7 @@ pub fn dessiner(
     }
 }
 
-fn dessiner_mesure(
-    peintre: &Painter,
-    projector: &Projector,
-    mesure: &MesureCarte,
-    en_evidence: bool,
-) {
-    let points: Vec<Pos2> = mesure
-        .points
-        .iter()
-        .map(|&p| projeter(projector, p))
-        .collect();
+fn dessiner_mesure(peintre: &Painter, points: &[Pos2], mesure: &MesureCarte, en_evidence: bool) {
     let epaisseur = if en_evidence {
         EPAISSEUR_EVIDENCE
     } else {
@@ -124,13 +123,12 @@ fn dessiner_mesure(
     };
     let trait_ = Stroke::new(epaisseur, ROUGE);
     peintre.add(match mesure.resultat {
-        Resultat::Longueur { .. } => Shape::line(points.clone(), trait_),
-        Resultat::Surface { .. } => Shape::closed_line(points.clone(), trait_),
+        Resultat::Longueur { .. } => Shape::line(points.to_vec(), trait_),
+        Resultat::Surface { .. } => Shape::closed_line(points.to_vec(), trait_),
     });
-    for &point in &points {
+    for &point in points {
         dessiner_croix(peintre, point);
     }
-    dessiner_etiquette(peintre, &points, mesure.resultat.etiquette());
 }
 
 /// Une largeur est verte si sa photo est calée, rouge sinon, comme sur la photo, que l'outil soit actif ou non.
@@ -152,21 +150,20 @@ fn traits_des_curseurs([a, b]: [Pos2; 2]) -> [[Pos2; 2]; 2] {
 }
 
 /// Étiquette sombre dans le style des pastilles de la visionneuse : à côté du trait pour deux points, au-dessus du centre sinon.
-fn dessiner_etiquette(peintre: &Painter, points: &[Pos2], etiquette: String) {
-    let galerie = peintre.layout_no_wrap(
-        etiquette,
-        FontId::proportional(POLICE_ETIQUETTE),
-        Color32::WHITE,
-    );
-    let rembourrage = vec2(8.0, 3.0);
-    let taille = galerie.size() + 2.0 * rembourrage;
-    let centre = match points[..] {
-        [a, b] => centre_a_cote_du_trait(a, b, taille),
-        _ => centre_des_points(points) - vec2(0.0, ECART_SURFACE),
-    };
-    let fond = Rect::from_center_size(centre, taille);
-    barre_sombre::fond(peintre, fond);
-    peintre.galley(fond.min + rembourrage, galerie, Color32::WHITE);
+fn dessiner_etiquette(peintre: &Painter, points: &[Pos2], texte: &str, posees: &mut Etiquettes) {
+    let milieu = centre_des_points(points);
+    posees.ecrire(peintre, texte, POLICE_ETIQUETTE, milieu, |taille| {
+        let cadre = |centre| Rect::from_center_size(centre, taille);
+        match points[..] {
+            [a, b] => {
+                let au_milieu = cadre(centre_a_cote_du_trait(a, b, taille));
+                LE_LONG_DU_TRAIT
+                    .map(|part| au_milieu.translate((part - 0.5) * (b - a)))
+                    .to_vec()
+            }
+            _ => vec![cadre(milieu - vec2(0.0, ECART_SURFACE))],
+        }
+    });
 }
 
 /// Tracé en cours : tirets jusqu'au pointeur (contour refermé pour une surface), points posés et valeur du moment.
