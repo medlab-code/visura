@@ -71,8 +71,7 @@ const SEUIL_VITESSE_SUIVI_PX: f64 = 2.0;
 /// Distance au sol minimale (mètres) pour qu'un déplacement hors écran recentre directement sans glisser.
 const SEUIL_SAUT_M: f64 = 200.0;
 const PAS_DECIMATION_PX: f32 = 1.5;
-const MARGE_INCRUSTATION: f32 = 8.0;
-const MARGE_TEXTE_INCRUSTATION: f32 = 3.0;
+const MARGE_TEXTE_INCRUSTATION: Vec2 = Vec2::new(6.0, 3.0);
 
 /// Interaction détectée sur la carte.
 #[derive(Clone, Copy, Debug)]
@@ -133,6 +132,14 @@ impl Fond {
             Fond::PlanIgn => "Plan IGN (IGN)",
             Fond::Orthophotos => "Photographies aériennes (IGN)",
             Fond::OrthophotoPlus => "Orthophoto + (IGN)",
+        }
+    }
+
+    /// Teinte moyenne du fond, posée dessous : elle se fond avec lui au bord de son emprise et pendant le chargement.
+    fn teinte(self) -> Color32 {
+        match self {
+            Fond::PlanIgn => Color32::from_rgb(232, 232, 224),
+            Fond::Orthophotos | Fond::OrthophotoPlus => Color32::from_rgb(77, 91, 63),
         }
     }
 }
@@ -540,23 +547,15 @@ fn formes_couches_fixes(
 
 fn afficher_attribution(ui: &Ui, zone: Rect, texte: &str) {
     let peintre = ui.painter();
-    let texte = peintre.layout_no_wrap(
-        texte.to_owned(),
-        TextStyle::Small.resolve(ui.style()),
-        Color32::BLACK,
+    let encre = barre_sombre::encre(true);
+    let police = TextStyle::Small.resolve(ui.style());
+    let texte = peintre.layout_no_wrap(texte.to_owned(), police, encre);
+    let rectangle = Align2::RIGHT_BOTTOM.anchor_size(
+        zone.right_bottom() - Vec2::splat(barre_sombre::MARGE),
+        texte.size() + 2.0 * MARGE_TEXTE_INCRUSTATION,
     );
-    let rectangle = Align2::RIGHT_BOTTOM
-        .anchor_size(
-            zone.right_bottom() - Vec2::splat(MARGE_INCRUSTATION + MARGE_TEXTE_INCRUSTATION),
-            texte.size(),
-        )
-        .expand(MARGE_TEXTE_INCRUSTATION);
-    peintre.rect_filled(rectangle, 2.0, Color32::from_white_alpha(200));
-    peintre.galley(
-        rectangle.shrink(MARGE_TEXTE_INCRUSTATION).min,
-        texte,
-        Color32::BLACK,
-    );
+    barre_sombre::fond(peintre, rectangle);
+    peintre.galley(rectangle.min + MARGE_TEXTE_INCRUSTATION, texte, encre);
 }
 
 impl Carte {
@@ -862,6 +861,8 @@ impl Carte {
             &mut self.couches_fixes,
             self.version_contour_recherche,
         );
+        ui.painter()
+            .rect_filled(ui.available_rect_before_wrap(), 0.0, fond.teinte());
         let reponse = carte.show(ui, |ui, reponse, projector, _| {
             // Découpé à la carte : la découpe du panneau couvre aussi la boîte d'informations, en dessous.
             let peintre = &ui.painter().with_clip_rect(reponse.rect);

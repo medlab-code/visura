@@ -16,12 +16,14 @@ use services::{Application, ClientWeb};
 use crate::barre_photo::Demande;
 use crate::capture::Capture;
 use crate::carte::Fond;
+use crate::carte_dates::Legende;
 use crate::dates::{Dates, Passage};
 use crate::disposition::Disposition;
 use crate::lecteur::Lecteur;
 use crate::mesure_carte::Outil;
 use crate::mesure_hauteur::Mesures;
 use crate::planche::{ecrire, rendre};
+use crate::ponts::essais::pont_joly;
 use crate::profil::{self, PhotoDuProfil, Preferences, ProfilEnTravers};
 use crate::reglage_image::ReglageImage;
 use crate::sig::ActionSensible;
@@ -143,14 +145,18 @@ fn visionneuse(contexte: &Context, taille: Vec2, ouvert: Option<Demande>) -> Ful
     reglage.ouvert = ouvert == Some(Demande::Image);
     let mut capture = Capture::default();
     capture.menu_ouvert = ouvert == Some(Demande::Capture);
-    let (dates, lieu) = (dates(), Some("Pouilly-en-Auxois – D981 – PR 28 +1619"));
+    let (dates, pont) = (dates(), pont_joly());
+    let legende = Legende {
+        lieu: Some("Pouilly-en-Auxois – D981 – PR 28 +1619"),
+        pont: Some(&pont),
+    };
     image(contexte, taille, |ui, zone| {
         barre_photo::afficher(ui, zone, &etat);
         commandes_photo::afficher(ui, zone, &commandes);
-        let encart = carte_dates::largeur_encart(ui, zone, &dates, lieu);
+        let encart = carte_dates::largeur_encart(ui, zone, &dates, legende);
         barre_lecture::afficher(ui, zone, &lecteur, (true, encart), (true, true));
         carte_dates::deplier_pour_essai(ui);
-        carte_dates::afficher(ui, zone, &dates, lieu, &mut vignettes);
+        carte_dates::afficher(ui, zone, &dates, legende, &mut vignettes);
         let place = |demande| {
             let bouton = barre_photo::rectangle_du_bouton(zone, demande).expect("bouton");
             let ancre = barre_photo::coin_bas_droit_du_groupe(zone, demande).expect("groupe");
@@ -209,7 +215,6 @@ fn menu(contexte: &Context, taille: Vec2) -> FullOutput {
                 filaire: &mut filaire,
                 cadastre: &mut cadastre,
                 parcelle: &mut parcelle,
-                cache_libre: true,
             };
             menu_carte::contenu(ui, reglages);
         });

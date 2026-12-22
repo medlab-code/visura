@@ -16,7 +16,7 @@ use crate::icones::Icone;
 use crate::valeur_mesuree::ValeurMesuree;
 
 /// Marge autour du contenu d'un onglet.
-pub const MARGE_CONTENU: i8 = 12;
+pub const MARGE_CONTENU: i8 = 10;
 /// Espace vertical entre deux fiches.
 pub const ESPACE_FICHES: f32 = 8.0;
 const RAYON: u8 = 8;
@@ -309,7 +309,17 @@ pub fn fiche_repliable<R>(
     resume: &str,
     contenu: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
-    fiche(ui, |ui| {
+    fiche(ui, |ui| repliable(ui, titre, resume, contenu))
+}
+
+/// Comme [`fiche_repliable`], sans cadre : à la fin d'une fiche.
+pub fn repliable<R>(
+    ui: &mut Ui,
+    titre: &str,
+    resume: &str,
+    contenu: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    ui.scope(|ui| {
         let mut etat = etat_de_la_fiche(ui.ctx(), titre);
         let taille = vec2(ui.available_width(), ui.spacing().interact_size.y);
         let ligne = UiBuilder::new().id_salt("titre").sense(Sense::click());
@@ -339,6 +349,7 @@ pub fn fiche_repliable<R>(
         etat.show_body_unindented(ui, contenu)
             .map(|reponse| reponse.inner)
     })
+    .inner
 }
 
 /// Fond de la ligne choisie d'une liste.

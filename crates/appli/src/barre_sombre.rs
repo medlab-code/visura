@@ -5,6 +5,7 @@
 //! couleurs partout, quel que soit le thème, pour rester lisibles sur l'image.
 
 use eframe::egui::{Color32, Painter, Rect};
+use interface::requeteur::MARGE_CARTE;
 use interface::theme;
 
 /// Côté d'un bouton carré, en points.
@@ -18,8 +19,8 @@ pub const ESPACE: f32 = 4.0;
 /// Marge entre une barre et ses boutons.
 pub const REMBOURRAGE: f32 = 6.0;
 /// Marge entre une barre et le bord de la photo.
-pub const MARGE: f32 = 12.0;
-const RAYON: f32 = 10.0;
+pub const MARGE: f32 = MARGE_CARTE;
+const RAYON: f32 = 8.0;
 const RAYON_BOUTON: f32 = 6.0;
 
 /// Fond d'une barre ou d'une étiquette.

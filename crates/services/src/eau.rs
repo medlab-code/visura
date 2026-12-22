@@ -11,7 +11,7 @@ use geo::geodesie::LonLat;
 use crate::ClientWeb;
 use crate::lieu::{anneaux_geojson, features, lignes_geojson, texte_propriete};
 use crate::requeteur::requete_wfs_geojson;
-use crate::voirie::niveau;
+use crate::voirie::{autour_de, niveau};
 
 const TRONCONS: &str = "BDTOPO_V3:troncon_hydrographique";
 const SURFACES: &str = "BDTOPO_V3:surface_hydrographique";
@@ -55,18 +55,8 @@ pub fn autour(
     centre: LonLat,
     rayon_m: f64,
 ) -> Result<(Vec<TronconEau>, Vec<SurfaceEau>), String> {
-    let filtre = format!(
-        "DWITHIN(geometrie,POINT({} {}),{rayon_m},meters)",
-        centre.lat, centre.lon
-    );
-    let troncons = lire_troncons(&requete_wfs_geojson(
-        client,
-        TRONCONS,
-        &filtre,
-        Some(PROPRIETES_TRONCONS),
-        NOMBRE_MAX,
-        None,
-    )?)?;
+    let troncons = cours_d_eau_autour(client, centre, rayon_m)?;
+    let filtre = autour_de(centre, rayon_m);
     let surfaces = lire_surfaces(&requete_wfs_geojson(
         client,
         SURFACES,
@@ -76,6 +66,22 @@ pub fn autour(
         None,
     )?)?;
     Ok((troncons, surfaces))
+}
+
+/// Cours d'eau seuls, dont une partie est à moins de `rayon_m` mètres de `centre`.
+pub fn cours_d_eau_autour(
+    client: &ClientWeb,
+    centre: LonLat,
+    rayon_m: f64,
+) -> Result<Vec<TronconEau>, String> {
+    lire_troncons(&requete_wfs_geojson(
+        client,
+        TRONCONS,
+        &autour_de(centre, rayon_m),
+        Some(PROPRIETES_TRONCONS),
+        NOMBRE_MAX,
+        None,
+    )?)
 }
 
 fn lire_troncons(json: &str) -> Result<Vec<TronconEau>, String> {

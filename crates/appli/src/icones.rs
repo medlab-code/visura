@@ -35,6 +35,7 @@ pub enum Icone {
     Filtres,
     Services,
     Lieu,
+    Pont,
     Cache,
     Hauteur,
     Largeur,
@@ -98,6 +99,10 @@ impl Icone {
             Self::Lieu => icone!(
                 "lieu",
                 r#"<path d="M12 21s-6-5.5-6-11a6 6 0 0 1 12 0c0 5.5-6 11-6 11z"/><circle cx="12" cy="10" r="2.2"/>"#
+            ),
+            Self::Pont => icone!(
+                "pont",
+                r#"<path d="M2 9h20M4 9v10M20 9v10M4 19c0-9 16-9 16 0M6 9V6M12 9V6M18 9V6"/>"#
             ),
             Self::Cache => icone!(
                 "cache",

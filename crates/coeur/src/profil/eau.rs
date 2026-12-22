@@ -296,6 +296,7 @@ mod tests {
             &[Troncon {
                 ligne: vec![point(0.0, -100.0), point(0.0, 100.0)],
                 nom: Some("D16".to_owned()),
+                rue: None,
                 nature: "Route à 1 chaussée".to_owned(),
                 importance: "4".to_owned(),
                 niveau: 0,

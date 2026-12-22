@@ -45,6 +45,7 @@ fn troncon(nom: &str, points: &[(f64, f64)]) -> Troncon {
             .map(|&(est, nord)| PointLocal { est, nord })
             .collect(),
         nom: Some(nom.to_owned()),
+        rue: None,
         nature: "Route à 1 chaussée".to_owned(),
         importance: "4".to_owned(),
         niveau: 0,

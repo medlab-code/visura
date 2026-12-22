@@ -561,11 +561,6 @@ impl Mesures {
         self.largeur.active = active;
     }
 
-    /// Il y a quelque chose à montrer : une largeur, ou l'outil est actif.
-    pub fn largeur_visible(&self) -> bool {
-        self.largeur.active || !self.largeur.liste.is_empty()
-    }
-
     /// Un des deux outils (hauteur, largeur) est actif.
     pub fn outil_de_photo_actif(&self) -> bool {
         self.active() || self.largeur_active()

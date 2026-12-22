@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use eframe::egui::{Align2, Area, Frame, Id, Order, Rect, Ui, Vec2, vec2};
+use eframe::egui::{Align2, Area, Frame, Id, Order, Rect, Ui, Vec2, pos2, vec2};
 use interface::requeteur::{self, ActionRequeteur};
 use interface::theme;
 
@@ -21,8 +21,38 @@ use crate::selecteur_fond;
 
 /// Espace entre les boutons de la barre d'outils.
 const ECART_BOUTONS: f32 = 2.0;
+/// Largeur de la barre verticale, bords du cadre compris.
+const LARGEUR_BARRE_VERTICALE: f32 = barre_outils_carte::LARGEUR_ICONE_SEULE + 16.0;
 /// Espace entre les boutons et les messages d'état.
 const ECART_ETAT: f32 = 6.0;
+
+/// Largeur laissée à la mention des sources, en bas à droite de la carte.
+const LARGEUR_SOURCES: f32 = 140.0;
+
+/// Forme de la barre d'outils de la carte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormeBarre {
+    /// Icônes en colonne, à côté de la recherche.
+    Verticale,
+    /// Icônes en ligne, au-dessus de la recherche : la carte est trop étroite pour les deux côte à côte.
+    EnLigne,
+    /// Icônes et libellés en ligne, gestes à annuler et état : la carte est en grand.
+    Complete,
+}
+
+impl FormeBarre {
+    fn choisir(disposition: Disposition, largeur_carte: f32) -> Self {
+        let cote_a_cote =
+            requeteur::LARGEUR_MIN_CARTE + requeteur::MARGE_CARTE + LARGEUR_BARRE_VERTICALE;
+        if disposition != Disposition::Normale {
+            Self::Complete
+        } else if largeur_carte >= cote_a_cote {
+            Self::Verticale
+        } else {
+            Self::EnLigne
+        }
+    }
+}
 
 /// Ce que rend l'espace de la carte à chaque image.
 pub struct CarteAffichee {
@@ -126,25 +156,30 @@ impl Visura {
         })
     }
 
-    /// Barre d'outils en haut à gauche de la carte : verticale en icônes seules quand la carte est dans la colonne,
-    /// horizontale avec libellés et état sinon.
+    /// Barre d'outils en haut à gauche de la carte.
     fn barre_flottante(&mut self, ui: &Ui, zone_carte: Rect) -> Rect {
         let marge = requeteur::MARGE_CARTE;
         let cadre = Frame::window(ui.style());
         let largeur_contenu =
             (zone_carte.width() - 2.0 * marge - cadre.total_margin().sum().x).max(0.0);
-        let verticale = self.disposition == Disposition::Normale;
+        let forme = FormeBarre::choisir(self.disposition, zone_carte.width());
+        // Couchée, elle commence au même bord que la recherche, en dessous.
+        let gauche = if forme == FormeBarre::EnLigne {
+            zone_carte.right() - marge - requeteur::LARGEUR_CADRE
+        } else {
+            zone_carte.left() + marge
+        };
         Area::new(Id::unique("barre_flottante"))
             .order(Order::Middle)
-            .fixed_pos(zone_carte.min + Vec2::splat(marge))
+            .fixed_pos(pos2(gauche, zone_carte.top() + marge))
             .show(ui.ctx(), |ui| {
                 cadre.show(ui, |ui| {
                     ui.set_max_width(largeur_contenu);
-                    if verticale {
+                    if forme == FormeBarre::Verticale {
                         ui.set_max_width(barre_outils_carte::LARGEUR_ICONE_SEULE);
-                        ui.vertical(|ui| self.contenu_barre(ui, true));
+                        ui.vertical(|ui| self.contenu_barre(ui, forme));
                     } else {
-                        ui.horizontal_wrapped(|ui| self.contenu_barre(ui, false));
+                        ui.horizontal_wrapped(|ui| self.contenu_barre(ui, forme));
                     }
                 });
             })
@@ -152,9 +187,9 @@ impl Visura {
             .rect
     }
 
-    fn contenu_barre(&mut self, ui: &mut Ui, verticale: bool) {
+    fn contenu_barre(&mut self, ui: &mut Ui, forme: FormeBarre) {
         ui.spacing_mut().item_spacing = Vec2::splat(ECART_BOUTONS);
-        selecteur_fond::afficher(ui, &mut self.fond, verticale);
+        selecteur_fond::afficher(ui, &mut self.fond, forme == FormeBarre::Verticale);
         self.menu(ui);
         if disposition::bouton_echange(ui, self.disposition) {
             self.disposition = self.disposition.echangee();
@@ -162,20 +197,17 @@ impl Visura {
         }
         if disposition::bouton_detacher(ui, self.disposition) {
             self.disposition = self.disposition.detachee();
-            // Seule dans la colonne, la boîte s'ouvre.
-            self.boite.repliee &= self.disposition != Disposition::Detachee;
             ui.ctx().request_repaint();
         }
         ui.separator();
-        let outil = barre_outils_carte::afficher(ui, self.outils_carte.outil(), !verticale);
+        let complete = forme == FormeBarre::Complete;
+        let outil = barre_outils_carte::afficher(ui, self.outils_carte.outil(), complete);
         if let Some(outil) = outil {
             self.outils_carte.basculer(outil);
         }
-        if !verticale {
-            if self.disposition != Disposition::Normale {
-                ui.separator();
-                self.outils_repris_de_la_photo(ui);
-            }
+        if complete {
+            ui.separator();
+            self.outils_repris_de_la_photo(ui);
             ui.add_space(ECART_ETAT);
             self.etat(ui);
         }
@@ -186,21 +218,20 @@ impl Visura {
             || self.ouverture.is_some()
             || self.vidage_cache.is_some()
             || self.message_cache.is_some()
-            || self.photo.is_none()
             || self.carte.filaire_en_panne()
             || self.carte.cadastre_en_panne()
             || self.carte.avertissement_cache.is_some()
     }
 
-    /// Messages d'état en bas à gauche de la carte (quand la barre d'outils du haut est verticale).
+    /// Messages d'état en bas à gauche de la petite carte, à côté des sources.
     fn barre_etat(&self, ui: &Ui, zone_carte: Rect) {
         if !self.a_un_etat() {
             return;
         }
         let marge = requeteur::MARGE_CARTE;
         let cadre = Frame::window(ui.style());
-        let largeur_contenu =
-            (zone_carte.width() - 2.0 * marge - cadre.total_margin().sum().x).max(0.0);
+        let occupee = 2.0 * marge + LARGEUR_SOURCES + cadre.total_margin().sum().x;
+        let largeur_contenu = (zone_carte.width() - occupee).max(0.0);
         Area::new(Id::unique("etat_carte"))
             .order(Order::Middle)
             .fixed_pos(zone_carte.left_bottom() + vec2(marge, -marge))
@@ -213,23 +244,19 @@ impl Visura {
             });
     }
 
-    /// Menu : thème, filaire Panoramax, cadastre et vidage du cache.
+    /// Menu : thème, filaire Panoramax et cadastre.
     fn menu(&mut self, ui: &mut Ui) {
-        let vider = menu_carte::afficher(
+        menu_carte::afficher(
             ui,
             Reglages {
                 filaire: &mut self.carte.afficher_filaire,
                 cadastre: &mut self.carte.afficher_cadastre,
                 parcelle: &mut self.numero_de_parcelle,
-                cache_libre: self.vidage_cache.is_none(),
             },
         );
-        if vider {
-            self.lancer_vidage_cache(ui.ctx());
-        }
     }
 
-    /// Consigne, recherche en cours, vidage du cache et avertissement du cache.
+    /// Recherche en cours, vidage du cache et avertissement du cache.
     fn etat(&self, ui: &mut Ui) {
         let vigilance = theme::texte_colore(ui, theme::COULEUR_VIGILANCE);
         if self.recherche.is_some() || self.ouverture.is_some() {
@@ -238,13 +265,6 @@ impl Visura {
             theme::statut(ui, "Vidage du cache…");
         } else if let Some((texte, _)) = &self.message_cache {
             theme::statut(ui, texte);
-        } else if self.photo.is_none() {
-            let invite = if self.carte.afficher_filaire {
-                "Cliquez sur une ligne orange"
-            } else {
-                "Cliquez sur la carte"
-            };
-            theme::statut(ui, invite);
         }
         if self.carte.filaire_en_panne() {
             ui.colored_label(vigilance, "⚠ Panoramax ne répond pas")
@@ -268,17 +288,30 @@ impl Visura {
     /// Annuler, refaire et tout effacer : repris sur la carte en grand (la petite photo n'a pas sa barre) et sur la
     /// carte détachée (la barre de la photo est sur l'autre écran).
     fn outils_repris_de_la_photo(&mut self, ui: &mut Ui) {
-        let (mesures, sig) = (&mut self.hauteur.mesures, &mut self.sig);
-        let etat = barre_photo::Etat {
+        let etat = self.etat_des_gestes();
+        if let Some(demande) = barre_photo::afficher_en_ligne(ui, &etat, &OUTILS_REPRIS) {
+            self.executer_le_geste(demande);
+        }
+    }
+
+    /// Gestes à annuler, à refaire ou à effacer, pour une barre sans photo.
+    pub fn etat_des_gestes(&self) -> barre_photo::Etat<'static> {
+        let (mesures, sig) = (&self.hauteur.mesures, &self.sig);
+        barre_photo::Etat {
             peut_annuler: historique::peut_annuler(mesures, sig),
             peut_refaire: historique::peut_refaire(mesures, sig),
             peut_tout_effacer: mesures.peut_tout_effacer(),
             ..barre_photo::Etat::default()
-        };
-        match barre_photo::afficher_en_ligne(ui, &etat, &OUTILS_REPRIS) {
-            Some(Demande::Annuler) => historique::annuler(mesures, sig),
-            Some(Demande::Refaire) => historique::refaire(mesures, sig),
-            Some(Demande::ToutEffacer) => mesures.tout_effacer(),
+        }
+    }
+
+    /// Annule, refait ou efface tout ; les autres demandes concernent la photo.
+    pub fn executer_le_geste(&mut self, demande: Demande) {
+        let (mesures, sig) = (&mut self.hauteur.mesures, &mut self.sig);
+        match demande {
+            Demande::Annuler => historique::annuler(mesures, sig),
+            Demande::Refaire => historique::refaire(mesures, sig),
+            Demande::ToutEffacer => mesures.tout_effacer(),
             _ => {}
         }
     }
@@ -286,3 +319,19 @@ impl Visura {
 
 /// Boutons de la barre de la photo que la carte en grand ou détachée reprend.
 const OUTILS_REPRIS: [Demande; 3] = [Demande::Annuler, Demande::Refaire, Demande::ToutEffacer];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_barre_se_couche_quand_la_recherche_ne_tient_plus_a_cote() {
+        let forme = |largeur| FormeBarre::choisir(Disposition::Normale, largeur);
+        assert_eq!(forme(480.0), FormeBarre::Verticale);
+        assert_eq!(forme(requeteur::LARGEUR_MIN_CARTE), FormeBarre::EnLigne);
+        assert_eq!(
+            FormeBarre::choisir(Disposition::Echangee, 1440.0),
+            FormeBarre::Complete
+        );
+    }
+}

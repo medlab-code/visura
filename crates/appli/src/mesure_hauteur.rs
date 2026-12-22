@@ -537,11 +537,6 @@ impl Mesures {
         self.survol_carte = indice;
     }
 
-    /// Il y a quelque chose à montrer : une mesure, ou la mesure est active.
-    pub fn visible(&self) -> bool {
-        self.active || !self.mesures.is_empty()
-    }
-
     /// Les résultats sont à refaire (par exemple une inclinaison est arrivée).
     pub fn marquer_a_recalculer(&mut self) {
         self.a_recalculer = true;

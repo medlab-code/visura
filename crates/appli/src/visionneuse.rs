@@ -9,15 +9,14 @@ use coeur::cadastre::Camera;
 use coeur::hauteur::Direction;
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{
-    Align2, Area, Button, Color32, CursorIcon, Event, FontId, Frame, Id, Key, Order, Rect, Sense,
-    Ui, vec2,
+    Align2, Area, Color32, CursorIcon, Event, FontId, Frame, Id, Key, Order, Rect, Sense, Ui, vec2,
 };
 use eframe::egui_wgpu::Callback;
 
 use crate::barre_lecture;
 use crate::barre_photo::{self, Demande};
 use crate::capture::{self, Capture, Mode};
-use crate::carte_dates;
+use crate::carte_dates::{self, Legende};
 use crate::commandes_photo::{self, Ordre};
 use crate::dates;
 use crate::dessin_hauteur::{self, Cadre};
@@ -88,8 +87,8 @@ pub struct Interrupteurs {
 pub struct Outils<'a> {
     pub telechargeur: &'a Telechargeur,
     pub vignettes: &'a mut Vignettes,
-    /// Étiquette du lieu de la photo, une fois trouvée.
-    pub lieu: Option<&'a str>,
+    /// Lieu de la photo et pont sous elle, une fois trouvés.
+    pub legende: Legende<'a>,
     /// Luminosité et contraste de la photo.
     pub reglage: &'a mut ReglageImage,
     /// Captures de la photo.
@@ -224,9 +223,9 @@ pub fn afficher(
     let dates = affichable(photo).then(|| dates::dates(photo)).flatten();
     let sur_carte = dates
         .as_ref()
-        .is_some_and(|dates| carte_dates::pointeur_dessus(ui, zone, dates, outils.lieu));
+        .is_some_and(|dates| carte_dates::pointeur_dessus(ui, zone, dates, outils.legende));
     let largeur_encart = dates.as_ref().map_or(0.0, |dates| {
-        carte_dates::largeur_encart(ui, zone, dates, outils.lieu)
+        carte_dates::largeur_encart(ui, zone, dates, outils.legende)
     });
     let depliees = navigation.commandes_depliees;
     let sur_barre = navigation.lecteur.is_some()
@@ -348,7 +347,7 @@ pub fn afficher(
         .as_ref()
         .filter(|_| !image_seule && masque != Some(Mode::Fiche))
     {
-        let a_ouvrir = carte_dates::afficher(ui, zone, dates, outils.lieu, outils.vignettes);
+        let a_ouvrir = carte_dates::afficher(ui, zone, dates, outils.legende, outils.vignettes);
         action = action.or(a_ouvrir.map(ActionVisionneuse::Aller));
     }
     // Pendant une capture ou sur la petite photo, ni barres d'outils, ni grille de commandes, ni barre de lecture.
@@ -634,6 +633,7 @@ fn barre_du_haut(
         image_modifiee: reglage.modifie(),
         capture_possible: barre.affichable,
         plein_ecran: barre.plein_ecran,
+        sans_photo: false,
         message: barre.message,
     };
     let demande = barre_photo::afficher(ui, zone, &etat);
@@ -726,44 +726,6 @@ fn panneau_flottant_largeur(ui: &Ui, zone: Rect, hauteur: &mut SessionHauteur) {
                 panneau_largeur::commandes_et_bilan(ui, &mut hauteur.mesures);
             });
         });
-}
-
-/// Bouton « Hauteur » : active ou arrête la mesure ; grisé sans photo à 360° munie de son cap.
-pub fn bouton_hauteur(ui: &mut Ui, possible: bool, hauteur: &mut SessionHauteur) {
-    let active = hauteur.mesures.active();
-    let bouton = Button::selectable(active && possible, "↕ Hauteur");
-    let reponse = ui
-        .add_enabled(possible, bouton)
-        .on_hover_text(if active {
-            "Arrêter la mesure de hauteur (les mesures faites restent affichées)"
-        } else {
-            "Mesurer la hauteur d'un objet : cliquez à son pied depuis deux photos"
-        })
-        .on_disabled_hover_text(
-            "La mesure de hauteur demande une photo à 360° qui a son cap : ouvrez-en une",
-        );
-    if reponse.clicked() {
-        hauteur.mesures.definir_active(!active);
-    }
-}
-
-/// Bouton « ↔ Largeur » : active ou arrête la mesure de largeur ; grisé sans photo à 360° munie de son cap.
-pub fn bouton_largeur(ui: &mut Ui, possible: bool, hauteur: &mut SessionHauteur) {
-    let active = hauteur.mesures.largeur_active();
-    let bouton = Button::selectable(active && possible, "↔ Largeur");
-    let reponse = ui
-        .add_enabled(possible, bouton)
-        .on_hover_text(if active {
-            "Arrêter la mesure de largeur (les largeurs faites restent affichées)"
-        } else {
-            "Mesurer la largeur de la route : réglez les deux bords sur la droite posée au sol"
-        })
-        .on_disabled_hover_text(
-            "La mesure de largeur demande une photo à 360° qui a son cap : ouvrez-en une",
-        );
-    if reponse.clicked() {
-        hauteur.mesures.definir_largeur_active(!active);
-    }
 }
 
 /// Glisser pour tourner (avec élan au lâcher), molette pour zoomer vers le curseur, puis avance le mouvement en cours
@@ -1132,7 +1094,7 @@ mod tests {
                     Outils {
                         telechargeur: &telechargeur,
                         vignettes: &mut vignettes,
-                        lieu: None,
+                        legende: Legende::default(),
                         reglage: &mut ReglageImage::default(),
                         capture: &mut Capture::default(),
                         sig: &mut crate::sig::SessionSig::default(),
@@ -1307,7 +1269,7 @@ mod tests {
                         Outils {
                             telechargeur: &telechargeur,
                             vignettes,
-                            lieu: None,
+                            legende: Legende::default(),
                             reglage: &mut ReglageImage::default(),
                             capture: &mut Capture::default(),
                             sig,

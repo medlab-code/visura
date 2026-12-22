@@ -110,7 +110,7 @@ pub fn etat_de_la_photo(preparations: &Preparations, photo: &PhotoOuverte) -> St
     }
 }
 
-/// Commandes de la mesure (« Nouvelle mesure », « Ajouter un sommet »…), état de la photo et alertes : l'onglet « Informations » de la
+/// Commandes de la mesure (« Nouvelle mesure », « Ajouter un sommet »…), état de la photo et alertes : l'onglet « Mesures » de la
 /// boîte ; la visionneuse les montre dans un panneau flottant quand la colonne de la carte est masquée.
 pub fn commandes_et_alertes(
     ui: &mut Ui,
@@ -126,7 +126,13 @@ pub fn commandes_et_alertes(
         let etat = etat_de_la_photo(preparations, photo);
         // Le voyant orange remplace le signe d'alerte du texte.
         let etat = etat.trim_start_matches("⚠ ");
-        ui.add(Label::new(RichText::new(etat).small()).wrap());
+        let texte = if photo_sure(preparations, photo) {
+            "Photo fiable : position et inclinaison vérifiées"
+        } else {
+            etat
+        };
+        ui.add(Label::new(RichText::new(texte).small()).wrap())
+            .on_hover_text(etat);
     });
     if let Some(mesure) = mesures.courante() {
         let axe = mesure.axe_qui_compte(&photo.fiche.id);
@@ -143,15 +149,20 @@ pub fn commandes_et_alertes(
 
 /// Vert si la position et l'inclinaison de la photo sont sûres, orange sinon ou en attendant de le savoir.
 fn couleur_de_l_etat(preparations: &Preparations, photo: &PhotoOuverte) -> Color32 {
-    let fiche = &photo.fiche;
-    let position_sure = preparations
-        .precision(fiche)
-        .is_some_and(|resultat| !resultat.degrade());
-    if position_sure && preparations.calage().inclinaison(&fiche.id).is_some() {
+    if photo_sure(preparations, photo) {
         COULEUR_CONFORT
     } else {
         COULEUR_VIGILANCE
     }
+}
+
+/// La position et l'inclinaison de la photo sont vérifiées.
+fn photo_sure(preparations: &Preparations, photo: &PhotoOuverte) -> bool {
+    let fiche = &photo.fiche;
+    let position_sure = preparations
+        .precision(fiche)
+        .is_some_and(|resultat| !resultat.degrade());
+    position_sure && preparations.calage().inclinaison(&fiche.id).is_some()
 }
 
 /// Étapes d'une mesure de hauteur, dans l'ordre.
@@ -177,14 +188,6 @@ fn entete(ui: &mut Ui, mesures: &Mesures) {
         Icone::Hauteur.afficher(ui, theme::bleu_texte(ui));
         let nom = mesures.courante().map_or("Hauteur", |m| &m.saisie.nom);
         ui.label(gras(nom));
-        if !mesures.active() {
-            ui.label(
-                RichText::new("Arrêtée : les mesures restent affichées")
-                    .small()
-                    .weak(),
-            );
-            return;
-        }
         let en_cours = etape_en_cours(mesures);
         for (rang, etape) in ETAPES.into_iter().enumerate() {
             let vert = theme::texte_colore(ui, COULEUR_CONFORT);
@@ -317,13 +320,21 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
             icone: Icone::Hauteur,
             nom: &mesure.saisie.nom,
             resultat: valeur.as_ref().ok_or(resume.as_str()),
-            choisie: courante == Some(indice),
+            // Pendant une mesure, sa fiche est encadrée au-dessus : pas de second cadre.
+            choisie: !mesures.outil_de_photo_actif() && courante == Some(indice),
             infobulle: Some("Rendre cette mesure courante et ouvrir sa photo"),
         };
         let clic = ligne.afficher(ui, |ui| {
             for detail in mesure.details() {
                 if ligne_de_detail(ui, &detail) {
                     sommet_a_supprimer = detail.sommet.map(|sommet| (indice, sommet));
+                }
+            }
+            // La fiche de la mesure en cours, au-dessus, dit déjà les siennes.
+            if !(mesures.active() && courante == Some(indice)) {
+                for alerte in alertes(mesure) {
+                    let couleur = theme::texte_colore(ui, COULEUR_VIGILANCE);
+                    theme::alerte(ui, couleur, &alerte);
                 }
             }
         });
@@ -501,5 +512,37 @@ mod tests {
             "Droite inclinée de 3,2° : la mesure est la longueur entre les curseurs, le long de la droite."
         ));
         assert!(texte.ends_with("vers la photo ou en arrière, cela ne se voit pas."));
+    }
+
+    /// Textes de la liste des mesures, mesure arrêtée ou en cours.
+    fn textes_de_la_liste(active: bool, cible: &str) -> bool {
+        use eframe::egui::{CentralPanel, Context, RawInput, Shape};
+
+        fn contient(forme: &Shape, cible: &str) -> bool {
+            match forme {
+                Shape::Text(texte) => texte.galley.text() == cible,
+                Shape::Vec(formes) => formes.iter().any(|forme| contient(forme, cible)),
+                _ => false,
+            }
+        }
+        let (mut mesures, _) = mesures_a_deux_visees();
+        mesures.definir_active(active);
+        let mut sortie = Context::default().run_ui(RawInput::default(), |ui| {
+            CentralPanel::default().show(ui, |ui| liste(ui, &mut mesures));
+        });
+        sortie.textures_delta.clear();
+        sortie
+            .shapes
+            .iter()
+            .any(|forme| contient(&forme.shape, cible))
+    }
+
+    #[test]
+    fn la_liste_garde_les_alertes_d_une_mesure_arretee() {
+        let (mesures, _) = mesures_a_deux_visees();
+        let alertes = alertes(mesures.courante().unwrap());
+        let alerte = alertes.first().expect("une alerte sur le GPS");
+        assert!(textes_de_la_liste(false, alerte));
+        assert!(!textes_de_la_liste(true, alerte), "déjà dans la fiche");
     }
 }

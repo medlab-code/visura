@@ -29,6 +29,10 @@ const MAX_PRS_AFFICHES: usize = 12;
 const LARGEUR_CONTENU: f32 = 300.0;
 /// Écart entre les cadres flottants et les bords de la carte, en points d'écran.
 pub const MARGE_CARTE: f32 = 10.0;
+/// Largeur du requêteur, bords du cadre compris.
+pub const LARGEUR_CADRE: f32 = LARGEUR_CONTENU + 16.0;
+/// Largeur de carte sous laquelle le requêteur déborderait.
+pub const LARGEUR_MIN_CARTE: f32 = LARGEUR_CADRE + 2.0 * MARGE_CARTE;
 
 /// Action émise par le requêteur vers la carte.
 pub enum ActionRequeteur {

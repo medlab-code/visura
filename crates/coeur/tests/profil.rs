@@ -43,6 +43,7 @@ fn troncon(v: &Value) -> Troncon {
             })
             .collect(),
         nom: v["nom"].as_str().map(str::to_owned),
+        rue: None,
         nature: texte(&v["nature"]).to_owned(),
         importance: texte(&v["importance"]).to_owned(),
         niveau: i32::try_from(v["niveau"].as_i64().expect("niveau")).expect("niveau"),

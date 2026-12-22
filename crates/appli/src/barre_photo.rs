@@ -84,6 +84,8 @@ pub struct Etat<'a> {
     /// Une photo est affichée : on peut la capturer.
     pub capture_possible: bool,
     pub plein_ecran: bool,
+    /// Aucune photo ouverte : ni réglage de l'image, ni plein écran.
+    pub sans_photo: bool,
     /// Message d'une ligne au centre, s'il y en a un.
     pub message: Option<&'a str>,
 }
@@ -161,12 +163,16 @@ impl Etat<'_> {
             Demande::VueDuDessus => {
                 Ok("Vue du dessus : le sol autour de la photo, posé sur la carte")
             }
+            Demande::Image if self.sans_photo => Err("Aucune photo à régler"),
             Demande::Image if self.image_modifiee => {
                 Ok("Luminosité et contraste de la photo (modifiés)")
             }
             Demande::Image => Ok("Luminosité et contraste de la photo"),
             Demande::Capture if !self.capture_possible => Err("Aucune photo à capturer"),
             Demande::Capture => Ok("Capturer la photo (image PNG et presse-papiers)"),
+            Demande::PleinEcran if self.sans_photo => {
+                Err("Le plein écran demande une photo : ouvrez-en une")
+            }
             Demande::PleinEcran if self.plein_ecran => Ok("Quitter le plein écran (Échap)"),
             Demande::PleinEcran => Ok("Plein écran (F11)"),
         }
@@ -497,6 +503,7 @@ mod tests {
             image_modifiee: false,
             capture_possible: true,
             plein_ecran: false,
+            sans_photo: false,
             message: None,
         }
     }

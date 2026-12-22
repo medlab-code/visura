@@ -384,6 +384,11 @@ impl Filtres {
         self.instance.as_deref() == Some(SITE_IGN) && self.criteres == FiltrePhotos::par_defaut()
     }
 
+    /// Vrai si les photos sont réduites à celles du conseil départemental.
+    pub fn est_le_producteur_par_defaut(&self) -> bool {
+        self.criteres.producteur == FiltrePhotos::par_defaut().producteur
+    }
+
     pub fn reinitialiser(&mut self) {
         self.instance = Some(SITE_IGN.to_owned());
         self.criteres = FiltrePhotos::par_defaut();

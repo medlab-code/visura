@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Carte des dates en bas à gauche de la photo : repliée, la date de la photo et le nombre d'autres passages ; dépliée,
-//! une rangée de vignettes, une par passage. Dessin et clics seulement : les passages viennent de `dates`.
+//! une rangée de vignettes, une par passage. Au-dessus, le lieu et, sur un pont, son nom, sa hauteur de chute et ce qu'il
+//! franchit. Dessin et clics seulement : les passages viennent de `dates`.
 
 use std::sync::Arc;
 
@@ -19,14 +20,15 @@ use crate::barre_sombre::{self, MARGE};
 use crate::commandes_photo::zone_assez_grande;
 use crate::dates::{Dates, Passage};
 use crate::icones::{COTE, Icone};
+use crate::ponts::{Chute, Pont};
 use crate::vignettes::Vignettes;
 
 const HAUTEUR_CARTE: f32 = 28.0;
-/// Hauteur de la ligne du lieu, au-dessus de la carte.
-const HAUTEUR_LIEU: f32 = 22.0;
-/// Largeur maximale de l'étiquette du lieu, en part de la largeur de la photo ; au-delà, elle est coupée par « … »
+/// Hauteur d'une ligne de la légende (pont, lieu), au-dessus de la carte.
+const HAUTEUR_LIGNE: f32 = 22.0;
+/// Largeur maximale de la légende, en part de la largeur de la photo ; au-delà, elle est coupée par « … »
 /// (valeur de départ, à ajuster à l'essai).
-const LARGEUR_MAX_LIEU: f32 = 0.45;
+const LARGEUR_MAX_LEGENDE: f32 = 0.45;
 /// Marge intérieure de la carte et de la rangée de vignettes.
 const REMBOURRAGE: f32 = 8.0;
 /// Espace entre la carte et la rangée, et entre deux vignettes.
@@ -39,12 +41,58 @@ const HAUTEUR_DATE: f32 = 16.0;
 const LARGEUR_RESERVEE: f32 = 150.0;
 const GRIS_ATTENTE: Color32 = Color32::from_gray(70);
 
+/// Ce que l'encart dit de la photo, au-dessus de sa date.
+#[derive(Clone, Copy, Default)]
+pub struct Legende<'a> {
+    /// Étiquette du lieu.
+    pub lieu: Option<&'a str>,
+    /// Pont sur lequel la photo est posée.
+    pub pont: Option<&'a Pont>,
+}
+
+/// Ligne de la légende : son texte, son infobulle, et si elle est mise en avant.
+struct Ligne {
+    texte: String,
+    aide: String,
+    grasse: bool,
+}
+
+impl Legende<'_> {
+    /// Lignes de haut en bas. La chute suit le nom du pont : coupée, la ligne la plus longue est celle de ce qu'il franchit.
+    fn lignes(self) -> Vec<Ligne> {
+        let mut lignes = Vec::new();
+        if let Some(pont) = self.pont {
+            let chute = pont.chute();
+            let texte = match chute {
+                Chute::Inconnue => pont.nom().to_owned(),
+                _ => format!("{} · chute {}", pont.nom(), chute.texte()),
+            };
+            lignes.push(Ligne {
+                texte,
+                aide: chute.explication(),
+                grasse: true,
+            });
+            lignes.extend(pont.franchi().map(|franchi| Ligne {
+                texte: franchi.to_owned(),
+                aide: franchi.to_owned(),
+                grasse: false,
+            }));
+        }
+        lignes.extend(self.lieu.map(|lieu| Ligne {
+            texte: lieu.to_owned(),
+            aide: lieu.to_owned(),
+            grasse: true,
+        }));
+        lignes
+    }
+}
+
 /// Emplacements de la carte et de la rangée de vignettes.
 struct Disposition {
     /// Ligne de la date, sur toute la largeur de l'encart.
     carte: Rect,
-    /// Ligne du lieu, au-dessus de la carte ; `None` sans lieu.
-    lieu: Option<Rect>,
+    /// Lignes de la légende, au-dessus de la carte, de haut en bas.
+    legende: Vec<Rect>,
     /// Rangée dépliée, avec le nombre de vignettes qui y tiennent ; `None` si elle est repliée.
     rangee: Option<(Rect, usize)>,
 }
@@ -61,19 +109,21 @@ impl Disposition {
 }
 
 impl Disposition {
-    /// Encart : la carte et, au-dessus, la ligne du lieu.
+    /// Encart : la carte et, au-dessus, la légende.
     fn encart(&self) -> Rect {
-        self.lieu.map_or(self.carte, |lieu| self.carte.union(lieu))
+        self.legende
+            .iter()
+            .fold(self.carte, |encart, ligne| encart.union(*ligne))
     }
 }
 
-/// Emplacements dans la zone de la photo, pour un encart de `largeur` (avec une ligne de lieu si `avec_lieu`) et
+/// Emplacements dans la zone de la photo, pour un encart de `largeur` (avec `lignes` lignes de légende) et
 /// `passages` passages ; `None` si la zone est trop petite. Quand toutes les vignettes ne tiennent pas, les plus
 /// récentes restent.
 fn disposition(
     zone: Rect,
     largeur: f32,
-    avec_lieu: bool,
+    lignes: usize,
     passages: usize,
     depliee: bool,
 ) -> Option<Disposition> {
@@ -84,12 +134,13 @@ fn disposition(
         pos2(zone.left() + MARGE, zone.bottom() - MARGE - HAUTEUR_CARTE),
         vec2(largeur, HAUTEUR_CARTE),
     );
-    let lieu = avec_lieu.then(|| {
-        Rect::from_min_size(
-            carte.left_top() - vec2(0.0, HAUTEUR_LIEU),
-            vec2(largeur, HAUTEUR_LIEU),
-        )
-    });
+    let haut_encart = carte.top() - lignes as f32 * HAUTEUR_LIGNE;
+    let legende = (0..lignes)
+        .map(|rang| {
+            let haut = haut_encart + rang as f32 * HAUTEUR_LIGNE;
+            Rect::from_min_size(pos2(carte.left(), haut), vec2(largeur, HAUTEUR_LIGNE))
+        })
+        .collect();
     let rangee = depliee.then(|| {
         let place = zone.width() - 2.0 * MARGE - LARGEUR_RESERVEE - 2.0 * REMBOURRAGE;
         let tiennent = ((place + ESPACE) / (TAILLE_VIGNETTE.x + ESPACE))
@@ -100,7 +151,6 @@ fn disposition(
             visibles as f32 * (TAILLE_VIGNETTE.x + ESPACE) - ESPACE + 2.0 * REMBOURRAGE,
             TAILLE_VIGNETTE.y + HAUTEUR_DATE + 2.0 * REMBOURRAGE,
         );
-        let haut_encart = lieu.map_or(carte.top(), |lieu| lieu.top());
         let bas_gauche = pos2(carte.left(), haut_encart - ESPACE);
         (
             Rect::from_min_size(bas_gauche - vec2(0.0, taille.y), taille),
@@ -109,7 +159,7 @@ fn disposition(
     });
     Some(Disposition {
         carte,
-        lieu,
+        legende,
         rangee,
     })
 }
@@ -128,47 +178,51 @@ pub fn deplier_pour_essai(ui: &Ui) {
     ui.data_mut(|d| d.insert_temp(id_etat(), true));
 }
 
-/// Textes de l'encart : la date et, si le lieu est connu, son étiquette.
+/// Textes de l'encart : la date, et la légende mise en page.
 struct Textes {
     date: Arc<Galley>,
-    lieu: Option<Arc<Galley>>,
+    legende: Vec<(Ligne, Arc<Galley>)>,
 }
 
-/// Textes de l'encart, la date de la couleur voulue. L'étiquette du lieu, en gras sur une ligne, est coupée par « … »
-/// à `LARGEUR_MAX_LIEU` de la largeur de la zone.
-fn textes(ui: &Ui, zone: Rect, dates: &Dates, lieu: Option<&str>, couleur: Color32) -> Textes {
+/// Textes de l'encart, la date de la couleur voulue. Une ligne de la légende est coupée par « … » à
+/// `LARGEUR_MAX_LEGENDE` de la largeur de la zone.
+fn textes(ui: &Ui, zone: Rect, dates: &Dates, legende: Legende, couleur: Color32) -> Textes {
     let date =
         ui.painter()
             .layout_no_wrap(dates.libelle.clone(), FontId::proportional(13.0), couleur);
-    let lieu = lieu.map(|texte| {
-        let police = FontId::new(13.0, famille_grasse());
-        let mut ligne = LayoutJob::simple_singleline(texte.to_owned(), police, Color32::WHITE);
-        ligne.wrap.max_width = zone.width() * LARGEUR_MAX_LIEU - 2.0 * REMBOURRAGE;
-        ligne.wrap.max_rows = 1;
-        ligne.wrap.break_anywhere = true;
-        ligne.wrap.overflow_character = Some('…');
-        ui.painter().layout_job(ligne)
-    });
-    Textes { date, lieu }
+    let mettre_en_page = |ligne: Ligne| {
+        let police = if ligne.grasse {
+            FontId::new(13.0, famille_grasse())
+        } else {
+            FontId::proportional(13.0)
+        };
+        let mut texte = LayoutJob::simple_singleline(ligne.texte.clone(), police, Color32::WHITE);
+        texte.wrap.max_width = zone.width() * LARGEUR_MAX_LEGENDE - 2.0 * REMBOURRAGE;
+        texte.wrap.max_rows = 1;
+        texte.wrap.break_anywhere = true;
+        texte.wrap.overflow_character = Some('…');
+        (ligne, ui.painter().layout_job(texte))
+    };
+    let legende = legende.lignes().into_iter().map(mettre_en_page).collect();
+    Textes { date, legende }
 }
 
 impl Textes {
-    /// Largeur de l'encart : la plus large des deux lignes, avec leurs marges et, si la carte se déplie, la place de la
+    /// Largeur de l'encart : la plus large des lignes, avec leurs marges et, si la carte se déplie, la place de la
     /// flèche.
     fn largeur(&self, depliable: bool) -> f32 {
         let fleche = if depliable { 18.0 } else { 0.0 };
-        let date = self.date.size().x + 2.0 * REMBOURRAGE + fleche;
-        let lieu = self
-            .lieu
-            .as_ref()
-            .map_or(0.0, |lieu| lieu.size().x + 2.0 * REMBOURRAGE);
-        date.max(lieu)
+        self.legende
+            .iter()
+            .map(|(_, ligne)| ligne.size().x)
+            .fold(self.date.size().x + fleche, f32::max)
+            + 2.0 * REMBOURRAGE
     }
 }
 
-/// Largeur de l'encart (date et lieu), pour que la barre de lecture le laisse libre.
-pub fn largeur_encart(ui: &Ui, zone: Rect, dates: &Dates, lieu: Option<&str>) -> f32 {
-    textes(ui, zone, dates, lieu, Color32::WHITE).largeur(dates.autres() > 0)
+/// Largeur de l'encart (date et légende), pour que la barre de lecture le laisse libre.
+pub fn largeur_encart(ui: &Ui, zone: Rect, dates: &Dates, legende: Legende) -> f32 {
+    textes(ui, zone, dates, legende, Color32::WHITE).largeur(dates.autres() > 0)
 }
 
 fn couleur_du_texte(depliable: bool) -> Color32 {
@@ -176,13 +230,13 @@ fn couleur_du_texte(depliable: bool) -> Color32 {
 }
 
 /// Vrai si le pointeur est sur l'encart ou sur la rangée de vignettes.
-pub fn pointeur_dessus(ui: &Ui, zone: Rect, dates: &Dates, lieu: Option<&str>) -> bool {
+pub fn pointeur_dessus(ui: &Ui, zone: Rect, dates: &Dates, legende: Legende) -> bool {
     let depliable = dates.autres() > 0;
-    let textes = textes(ui, zone, dates, lieu, Color32::WHITE);
+    let textes = textes(ui, zone, dates, legende, Color32::WHITE);
     let disposition = disposition(
         zone,
         textes.largeur(depliable),
-        textes.lieu.is_some(),
+        textes.legende.len(),
         dates.passages.len(),
         depliable && depliee(ui),
     );
@@ -202,16 +256,16 @@ pub fn afficher(
     ui: &mut Ui,
     zone: Rect,
     dates: &Dates,
-    lieu: Option<&str>,
+    legende: Legende,
     vignettes: &mut Vignettes,
 ) -> Option<String> {
     let depliable = dates.autres() > 0;
-    let textes = textes(ui, zone, dates, lieu, couleur_du_texte(depliable));
+    let textes = textes(ui, zone, dates, legende, couleur_du_texte(depliable));
     let depliee = depliable && depliee(ui);
     let disposition = disposition(
         zone,
         textes.largeur(depliable),
-        textes.lieu.is_some(),
+        textes.legende.len(),
         dates.passages.len(),
         depliee,
     )?;
@@ -220,17 +274,30 @@ pub fn afficher(
         afficher_rangee(ui, &peintre, rangee, dates, visibles, vignettes)
     });
     barre_sombre::fond(&peintre, disposition.encart());
-    if let (Some(rect), Some(galley), Some(texte)) = (disposition.lieu, textes.lieu, lieu) {
-        afficher_lieu(ui, &peintre, rect, galley, texte);
+    for (rang, (rect, (ligne, galley))) in
+        disposition.legende.iter().zip(textes.legende).enumerate()
+    {
+        afficher_ligne(ui, &peintre, rang, *rect, &ligne, galley);
     }
     afficher_carte(ui, &peintre, &disposition, textes.date, depliable, depliee);
     a_ouvrir
 }
 
-/// Dessine la ligne du lieu, le texte entier en infobulle ; clic et glisser ne doivent pas atteindre la photo dessous.
-fn afficher_lieu(ui: &Ui, peintre: &Painter, rect: Rect, galley: Arc<Galley>, texte: &str) {
-    ui.interact(rect, Id::unique("lieu_photo"), Sense::click_and_drag())
-        .on_hover_text(texte);
+/// Dessine une ligne de la légende ; clic et glisser ne doivent pas atteindre la photo dessous.
+fn afficher_ligne(
+    ui: &Ui,
+    peintre: &Painter,
+    rang: usize,
+    rect: Rect,
+    ligne: &Ligne,
+    galley: Arc<Galley>,
+) {
+    ui.interact(
+        rect,
+        Id::unique(("legende_photo", rang)),
+        Sense::click_and_drag(),
+    )
+    .on_hover_text(&ligne.aide);
     let position = pos2(
         rect.left() + REMBOURRAGE,
         rect.center().y - galley.size().y / 2.0,
@@ -360,7 +427,7 @@ fn uv_recadre(image: Vec2, cible: Vec2) -> Rect {
 /// Un point de la carte repliée, pour les essais (le texte n'est pas mesuré).
 #[cfg(test)]
 pub fn point_de_la_carte(zone: Rect) -> Pos2 {
-    disposition(zone, 20.0, false, 2, false)
+    disposition(zone, 20.0, 0, 2, false)
         .expect("zone assez grande")
         .carte
         .center()
@@ -369,7 +436,7 @@ pub fn point_de_la_carte(zone: Rect) -> Pos2 {
 /// Centre de la vignette de rang `rang` (parmi `passages`, tous visibles) de la rangée dépliée, pour les essais.
 #[cfg(test)]
 pub fn centre_de_la_vignette(zone: Rect, passages: usize, rang: usize) -> Pos2 {
-    let (rangee, _) = disposition(zone, 20.0, false, passages, true)
+    let (rangee, _) = disposition(zone, 20.0, 0, passages, true)
         .and_then(|d| d.rangee)
         .expect("zone assez grande");
     Disposition::vignette(rangee, rang).center()
@@ -398,30 +465,30 @@ mod tests {
     #[test]
     fn la_rangee_garde_les_plus_recentes_quand_elle_ne_tient_pas() {
         let zone = Rect::from_min_size(Pos2::ZERO, vec2(500.0, 400.0));
-        let (_, visibles) = disposition(zone, 100.0, false, 12, true)
+        let (_, visibles) = disposition(zone, 100.0, 0, 12, true)
             .and_then(|d| d.rangee)
             .expect("dépliée");
         assert!((1..12).contains(&visibles));
-        let (rangee, _) = disposition(zone, 100.0, false, 12, true)
+        let (rangee, _) = disposition(zone, 100.0, 0, 12, true)
             .and_then(|d| d.rangee)
             .expect("dépliée");
         assert!(rangee.right() <= zone.right() - MARGE - LARGEUR_RESERVEE + 1e-3);
     }
 
     #[test]
-    fn la_rangee_reste_au_dessus_de_l_etiquette_du_lieu() {
+    fn la_rangee_reste_au_dessus_de_la_legende() {
         let zone = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 500.0));
-        let d = disposition(zone, 200.0, true, 3, true).expect("zone assez grande");
-        let lieu = d.lieu.expect("lieu");
+        let d = disposition(zone, 200.0, 3, 3, true).expect("zone assez grande");
+        let (premiere, derniere) = (d.legende[0], d.legende[2]);
         let (rangee, _) = d.rangee.expect("dépliée");
-        assert_eq!(lieu.bottom(), d.carte.top());
-        assert!(rangee.bottom() < lieu.top());
-        assert_eq!(d.encart().height(), HAUTEUR_LIEU + HAUTEUR_CARTE);
+        assert_eq!(derniere.bottom(), d.carte.top());
+        assert!(rangee.bottom() < premiere.top());
+        assert_eq!(d.encart().height(), 3.0 * HAUTEUR_LIGNE + HAUTEUR_CARTE);
     }
 
     #[test]
     fn rien_n_est_dessine_dans_une_zone_trop_petite() {
         let zone = Rect::from_min_size(Pos2::ZERO, vec2(150.0, 150.0));
-        assert!(disposition(zone, 100.0, false, 3, true).is_none());
+        assert!(disposition(zone, 100.0, 0, 3, true).is_none());
     }
 }

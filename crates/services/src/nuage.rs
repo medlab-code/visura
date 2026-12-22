@@ -78,6 +78,9 @@ impl Bande {
 #[derive(Clone, Copy, Debug)]
 pub struct Noeud {
     pub profondeur: i32,
+    /// Coin sud-ouest et côté de son carré (m, Lambert 93).
+    pub coin: [f64; 2],
+    pub cote: f64,
     pub at: u64,
     pub taille: i64,
     pub points: i32,
@@ -300,6 +303,8 @@ fn pages(
             } else if points > 0 {
                 noeuds.push(Noeud {
                     profondeur,
+                    coin: [x0, y0],
+                    cote,
                     at,
                     taille: i64::from(taille),
                     points,

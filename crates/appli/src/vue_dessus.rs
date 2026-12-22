@@ -44,10 +44,6 @@ use crate::voisines_dessus::{Affichee, CleVoisine, VoisinesDessus};
 
 /// Grilles de terrain gardées, une par photo (comme le site : les 8 dernières photos).
 const GRILLES_GARDEES: usize = 8;
-/// Détections du tablier gardées, une par photo (comme les grilles : les 8 dernières photos).
-const PONTS_GARDES: usize = 8;
-/// Détection du tablier échouée sur le réseau : nouvel essai après ce délai.
-const ATTENTE_PONT: Duration = Duration::from_secs(10);
 /// Position de la caméra de la photo affichée : l'origine du repère local de la vue.
 const ORIGINE: PointLocal = PointLocal {
     est: 0.0,
@@ -262,6 +258,17 @@ pub struct Lignes {
     pub part_du_devers: String,
     /// État du recalage des photos : « calcul… », « écart entre photos ramené de 7,2 à 2,8 cm »…
     pub raccords: String,
+    pub bilan: Bilan,
+}
+
+/// Ce que vaut le calcul de la vue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Bilan {
+    EnCours,
+    /// Photo calée, sur le relief du LiDAR HD.
+    Sur,
+    /// Ce qui est supposé ou refusé, une phrase chacun.
+    Reserves(Vec<String>),
 }
 
 /// Où en est le calage de la photo affichée pour mesurer dessus (pose, relief, inclinaison).
@@ -337,13 +344,6 @@ pub struct VueDuDessus {
     lecture: Option<Lecture>,
     /// Photo dont la lecture a échoué, et pourquoi : pas de nouvel essai avant d'éteindre la vue ou de changer de photo.
     echec: Option<(String, String)>,
-    /// Détections du tablier faites (les plus récentes à la fin) : la BD TOPO a dit si la photo est posée sur un
-    /// pont, pour imposer le sol plat dès l'allumage de la vue, sans attendre le profil.
-    ponts: Vec<(String, bool)>,
-    /// Détection du tablier en cours : photo et tâche.
-    lecture_pont: Option<(String, Tache<Result<bool, String>>)>,
-    /// Détection échouée (réseau) : photo et instant, nouvel essai après [`ATTENTE_PONT`].
-    echec_pont: Option<(String, Instant)>,
     terrain: Option<TerrainCalcule>,
     versions_terrain: u64,
     scene: Option<Scene>,
@@ -374,8 +374,6 @@ impl VueDuDessus {
             self.echec = None;
             self.raccords.abandonner();
         }
-        self.lecture_pont = None;
-        self.echec_pont = None;
     }
 
     /// Un outil de mesure demande (ou ne demande plus) le calage de la photo affichée : à poser à chaque image, avant
@@ -434,8 +432,6 @@ impl VueDuDessus {
     ///
     /// `chargees` : les photos voisines déjà préparées (fiche et SD). Les tuiles HD que reçoivent les voisines viennent de
     /// `photo`, qui reçoit en échange les demandes de tuiles des voisines (vides si la vue ou la case est éteinte).
-    /// `pont_connu` : la photo est-elle posée sur un pont d'après le profil ? `None` tant que rien de lu : la vue
-    /// lance alors sa propre détection, pour imposer le sol plat dès l'allumage.
     #[allow(clippy::too_many_arguments)]
     pub fn avancer(
         &mut self,
@@ -445,7 +441,6 @@ impl VueDuDessus {
         preparations: &mut Preparations,
         chargees: &mut Voisines,
         limite_texture: u32,
-        pont_connu: Option<bool>,
     ) {
         self.scene = None;
         let Some(photo) = photo else {
@@ -460,10 +455,6 @@ impl VueDuDessus {
             self.mettre_au_repos(photo);
             return;
         };
-        if self.allumee {
-            self.relever_le_pont();
-            self.detecter_le_pont(contexte, client, &photo.fiche, pont_connu);
-        }
         if !self.doit_avancer(contexte, &photo.fiche.id) {
             self.mettre_au_repos(photo);
             return;
@@ -522,76 +513,6 @@ impl VueDuDessus {
         let (client, centre) = (Arc::clone(client), fiche.position);
         let tache = Tache::lancer(contexte, move || lire_terrain_dessus(&client, centre));
         self.lecture = Some((fiche.id.clone(), tache));
-    }
-
-    /// La photo `id` est-elle posée sur un pont, d'après la détection déjà faite ? `None` tant que rien de tranché.
-    pub fn pont_de_la_photo(&self, id: &str) -> Option<bool> {
-        self.ponts
-            .iter()
-            .find(|(autre, _)| autre == id)
-            .map(|&(_, pont)| pont)
-    }
-
-    /// Garde la détection du tablier arrivée : les 8 dernières photos sont conservées.
-    fn relever_le_pont(&mut self) {
-        let Some((id, tache)) = &mut self.lecture_pont else {
-            return;
-        };
-        let Some(resultat) = tache.relever() else {
-            return;
-        };
-        let id = std::mem::take(id);
-        self.lecture_pont = None;
-        match resultat {
-            Ok(pont) => {
-                if self.ponts.len() >= PONTS_GARDES {
-                    self.ponts.remove(0);
-                }
-                self.ponts.push((id, pont));
-            }
-            Err(_) => self.echec_pont = Some((id, Instant::now())),
-        }
-    }
-
-    /// Lance la détection du tablier de la photo si le profil ne la connaît pas déjà, ni la vue : un seul appel à
-    /// la BD TOPO (tronçons de route autour), sans le terrain ni l'eau. Une détection échouée sur le réseau repart
-    /// après [`ATTENTE_PONT`].
-    fn detecter_le_pont(
-        &mut self,
-        contexte: &Context,
-        client: &Arc<ClientWeb>,
-        fiche: &Photo,
-        pont_connu: Option<bool>,
-    ) {
-        if pont_connu.is_some() || self.pont_de_la_photo(&fiche.id).is_some() {
-            return;
-        }
-        if self
-            .lecture_pont
-            .as_ref()
-            .is_some_and(|(de, _)| *de == fiche.id)
-        {
-            return;
-        }
-        if let Some((de, le)) = &self.echec_pont
-            && de == &fiche.id
-            && le.elapsed() < ATTENTE_PONT
-        {
-            return;
-        }
-        if self
-            .echec_pont
-            .as_ref()
-            .is_some_and(|(_, le)| le.elapsed() >= ATTENTE_PONT)
-        {
-            self.echec_pont = None;
-        }
-        // Une détection en cours pour une autre photo est abandonnée : son résultat serait ignoré.
-        let (client, photo) = (Arc::clone(client), fiche.clone());
-        let tache = Tache::lancer(contexte, move || {
-            crate::profil::sur_un_pont(&client, &photo)
-        });
-        self.lecture_pont = Some((fiche.id.clone(), tache));
     }
 
     /// Terrain lissé de la photo, recalculé seulement si la photo ou son cap ont changé.
@@ -986,7 +907,53 @@ impl VueDuDessus {
             inclinaison: texte_inclinaison_reglee(&scene.pose, scene.reglage),
             part_du_devers: self.texte_part_du_devers(scene),
             raccords: scene.raccords.texte(),
+            bilan: self.bilan(scene, preparations, fiche),
         })
+    }
+
+    fn bilan(&self, scene: &Scene, preparations: &Preparations, fiche: &Photo) -> Bilan {
+        let calage = etat_du_calage(
+            self.terrain_lu_de(&scene.photo),
+            scene.raccords.decide(),
+            scene.pose.origine_inclinaison,
+        );
+        let sol_plat = scene.pose.sol_plat.map(|_| self.texte_terrain(scene));
+        let relief = preparations
+            .calage()
+            .photos
+            .get(&fiche.id)
+            .and_then(|photo| photo.relief.as_ref())
+            .filter(|relief| !relief.raisons.is_empty())
+            .map(|relief| format!("Relief : {}", relief.raisons.join(", ")));
+        bilan_du_calcul(calage, &scene.pose, sol_plat, relief, &scene.raccords)
+    }
+}
+
+/// Bilan d'après le calage, la pose, les réserves déjà écrites sur le terrain et le relief, et les raccords.
+fn bilan_du_calcul(
+    calage: EtatCalage,
+    pose: &PoseDessus,
+    sol_plat: Option<String>,
+    relief: Option<String>,
+    raccords: &Avancement,
+) -> Bilan {
+    if calage == EtatCalage::EnCours {
+        return Bilan::EnCours;
+    }
+    let non_calee = (calage == EtatCalage::NonCalee)
+        .then(|| "Photo non calée : inclinaison supposée".to_owned());
+    let hauteur = (pose.origine_hauteur == OrigineHauteur::Supposee)
+        .then(|| "Hauteur de la caméra supposée".to_owned());
+    let non_recales = (raccords.recalage().is_none() && matches!(raccords, Avancement::Termine(_)))
+        .then(|| format!("Raccords {}", raccords.texte()));
+    let reserves: Vec<String> = [non_calee, sol_plat, relief, hauteur, non_recales]
+        .into_iter()
+        .flatten()
+        .collect();
+    if reserves.is_empty() {
+        Bilan::Sur
+    } else {
+        Bilan::Reserves(reserves)
     }
 }
 
@@ -1098,6 +1065,41 @@ mod tests {
             sigma_sol: 0.02,
             origine_sigma_sol: OrigineSigmaSol::LidarHd,
         }
+    }
+
+    #[test]
+    fn le_bilan_dit_tout_ce_qui_est_suppose() {
+        let sans_voisine = Avancement::SansVoisine;
+        let bilan = |calage, pose: &PoseDessus, sol_plat: Option<&str>| {
+            let sol_plat = sol_plat.map(str::to_owned);
+            bilan_du_calcul(calage, pose, sol_plat, None, &sans_voisine)
+        };
+        let mut pose = pose();
+        assert_eq!(bilan(EtatCalage::Calee, &pose, None), Bilan::Sur);
+        assert_eq!(bilan(EtatCalage::EnCours, &pose, None), Bilan::EnCours);
+        pose.origine_hauteur = OrigineHauteur::Supposee;
+        let Bilan::Reserves(reserves) = bilan(EtatCalage::NonCalee, &pose, Some("Sol plat")) else {
+            panic!("des réserves étaient attendues");
+        };
+        assert_eq!(
+            reserves,
+            [
+                "Photo non calée : inclinaison supposée",
+                "Sol plat",
+                "Hauteur de la caméra supposée"
+            ]
+        );
+        let interrompu = Avancement::Termine(crate::raccords_dessus::Issue::Interrompu);
+        assert_eq!(
+            bilan_du_calcul(
+                EtatCalage::Calee,
+                &super::tests::pose(),
+                None,
+                None,
+                &interrompu
+            ),
+            Bilan::Reserves(vec!["Raccords non recalés : calcul interrompu".to_owned()])
+        );
     }
 
     fn cle(images_hd: usize) -> CleRendu {

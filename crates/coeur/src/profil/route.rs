@@ -44,6 +44,8 @@ pub struct Troncon {
     pub ligne: Vec<PointLocal>,
     /// Numéro de la route, sinon nom de la voie.
     pub nom: Option<String>,
+    /// Nom de la voie, même quand elle a un numéro : il est parfois celui du pont.
+    pub rue: Option<String>,
     pub nature: String,
     pub importance: String,
     /// Position par rapport au sol : 1 ou plus sur un pont, négative en tunnel.
@@ -53,7 +55,7 @@ pub struct Troncon {
 }
 
 impl Troncon {
-    fn largeur_type(&self) -> f64 {
+    pub fn largeur_type(&self) -> f64 {
         if ["Route à 2 chaussées", "Type autoroutier"].contains(&self.nature.as_str()) {
             return LARGEUR_CHAUSSEE_SEPAREE;
         }
@@ -213,7 +215,7 @@ fn porte_sur_un_pont(troncon: &Troncon, cap: Option<f64>) -> bool {
 }
 
 /// Le tronçon en pont sous la photo, le plus proche : celui sur lequel elle est posée quand le profil y est autorisé.
-fn troncon_sur_le_pont(troncons: &[Troncon], cap: Option<f64>) -> Option<usize> {
+pub(crate) fn troncon_sur_le_pont(troncons: &[Troncon], cap: Option<f64>) -> Option<usize> {
     troncons
         .iter()
         .enumerate()
@@ -433,12 +435,12 @@ fn distance(a: PointLocal, b: PointLocal) -> f64 {
     norme(vecteur(a, b))
 }
 
-fn longueur(ligne: &[PointLocal]) -> f64 {
+pub(crate) fn longueur(ligne: &[PointLocal]) -> f64 {
     ligne.windows(2).map(|c| distance(c[0], c[1])).sum()
 }
 
 /// Distance de `p` à la ligne et abscisse curviligne du point le plus proche (m).
-pub(super) fn projeter(ligne: &[PointLocal], p: PointLocal) -> (f64, f64) {
+pub(crate) fn projeter(ligne: &[PointLocal], p: PointLocal) -> (f64, f64) {
     let mut meilleur = (f64::INFINITY, 0.0);
     let mut parcouru = 0.0;
     for cote in ligne.windows(2) {
@@ -462,7 +464,7 @@ pub(super) fn projeter(ligne: &[PointLocal], p: PointLocal) -> (f64, f64) {
 }
 
 /// Point de la ligne à l'abscisse `s`, bornée à ses bouts.
-pub(super) fn point_a(ligne: &[PointLocal], s: f64) -> PointLocal {
+pub(crate) fn point_a(ligne: &[PointLocal], s: f64) -> PointLocal {
     let mut parcouru = 0.0;
     for cote in ligne.windows(2) {
         let ab = vecteur(cote[0], cote[1]);
@@ -480,7 +482,7 @@ pub(super) fn point_a(ligne: &[PointLocal], s: f64) -> PointLocal {
 }
 
 /// Vecteur unitaire vers la droite de la ligne à l'abscisse `s`, lu sur 1 m de part et d'autre.
-pub(super) fn droite_a(ligne: &[PointLocal], s: f64) -> PointLocal {
+pub(crate) fn droite_a(ligne: &[PointLocal], s: f64) -> PointLocal {
     let sens = vecteur(point_a(ligne, s - 1.0), point_a(ligne, s + 1.0));
     let l = norme(sens);
     if l == 0.0 {
@@ -522,6 +524,7 @@ mod tests {
         Troncon {
             ligne: ligne(points),
             nom: nom.map(str::to_owned),
+            rue: None,
             nature: "Route à 1 chaussée".to_owned(),
             importance: "4".to_owned(),
             niveau: 0,

@@ -295,10 +295,28 @@ Découpage proposé, un lot validé à l'écran par l'auteur avant le suivant :
 - U5, le reste : barres de la visionneuse et de la carte, menus, pastilles, graphiques des profils et fenêtres.
   Fait (22/12/2026), reste à valider à l'écran : fond, icônes et bleu communs à toutes les barres (plus de jaune, ni
   dans les outils de la carte, ni dans le liseré et les croix de ses mesures) ; menu de la carte en interrupteurs ;
-  commandes du profil sur une rangée, 2e page du PDF rangée dans « Options » ; confirmations et « À propos » assortis.
+  commandes du profil sur une rangée, 2e page du PDF rangée dans « Options » ; confirmations et « À propos » assortis ;
+- U6, place des trois zones (photo, carte, boîte d'informations). Fait (22/12/2026), reste à valider à l'écran : zones
+  bord à bord dans toutes les dispositions, séparées par un filet qui bleuit au survol, se glisse, et reprend sa place
+  d'un double clic (`partage`, `vues`) ; parts gardées d'une fois sur l'autre et relatives à la fenêtre ; même marge de
+  10 pour tout ce qui est posé sur la photo, sur la carte et dans la boîte ; colonne étroite : barre de la carte couchée
+  au-dessus de la recherche, qui ne déborde plus sur la photo ; sans photo : barre grisée et consigne au centre ;
+- U7, onglets regroupés et informations triées. Fait (22/12/2026), reste à valider à l'écran : « Informations » supprimé,
+  « Services » devenu « Application » (services, cache, version) ; en haut « Mesures », « Photo », « Favoris » et « SIG »,
+  en bas « Dessus », « Filtres » et « Application » ; la mesure en cours est au-dessus de la liste des mesures. Restent
+  visibles ce qu'il faut faire, ce que vaut le résultat et ce que l'on cite ; les valeurs techniques sont repliées dans
+  « Détails », mais une réserve ou une panne se voit toujours. Bouton « Voir seulement cette séquence » dans « Photo » ;
+- U8, pont sous la photo. Fait (22/12/2026), reste à valider à l'écran : nom, ce qu'il franchit et hauteur de chute
+  dans l'encart en bas à gauche de la photo, sans clic, et dans l'onglet « Photo » avec la source (`coeur::pont`,
+  `ponts`). Noms identiques à `web-measures` sur onze photos ; hauteurs identiques au centimètre sur huit ponts à
+  portée égale. Écarts voulus : dessous cherché à 5 m du bord au lieu de 10 (un fossé voisin gonflait la chute, 0,5 m
+  au plus) ; sans points classés pont dans le nuage, chute lue dans le modèle de terrain et non dans l'altitude GPS
+  des photos (écart au nuage de 0,35 m au plus sur 25 ponts, jusqu'à 1,7 m au-delà de 40 m de long : simple
+  estimation) ; deux ponts qui se suivent mesurés chacun pour soi, là où le site les réunit (Vandenesse-en-Auxois,
+  D977BIS et D18A : canal et rivière) ; voie ferrée et routes numérotées citées même quand il y a aussi de l'eau.
 
 À vérifier à chaque lot : thèmes clair et sombre, panneau étroit et large, carte détachée, échelles d'affichage de
-100 à 200 %, Linux et Windows. Aucune fonction ni aucun calcul ne change ; les boutons sans effet restent grisés.
+100 à 200 %, Linux et Windows. Sauf U8, aucune fonction ni aucun calcul ne change ; les boutons sans effet restent grisés.
 
 ### 8. Livraison — à faire
 

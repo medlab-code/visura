@@ -33,6 +33,7 @@ fn troncon_de_la_route(debut: f64, fin: f64, niveau: i32) -> Troncon {
             .map(|nord| PointLocal { est: 0.0, nord })
             .to_vec(),
         nom: Some("D70".to_owned()),
+        rue: None,
         nature: "Route à 1 chaussée".to_owned(),
         importance: "3".to_owned(),
         niveau,

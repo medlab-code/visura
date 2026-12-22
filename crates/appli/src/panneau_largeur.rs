@@ -7,7 +7,9 @@
 use eframe::egui::{Button, Label, RichText, Ui, vec2};
 use interface::theme::{self, COULEUR_CONFORT, COULEUR_VIGILANCE, nombre, nombre_signe};
 
-use crate::fiche::{Ligne, bouton_bleu, grande_valeur, gras, largeur_de_bouton, lignes, voyant};
+use crate::fiche::{
+    Ligne, bouton_bleu, grande_valeur, gras, largeur_de_bouton, lignes, repliable, voyant,
+};
 use crate::icones::Icone;
 use crate::ligne_de_mesure::{ActionDeMesure, LigneDeMesure};
 use crate::mesure_carte::INFOBULLE_INCERTITUDE;
@@ -28,10 +30,13 @@ pub fn consigne(mesures: &Mesures) -> &'static str {
     }
 }
 
+/// Titre des détails repliés.
+pub const DETAILS: &str = "Détails de la largeur";
+
 /// Distances de la droite à la photo, une ligne chacune.
 fn lignes_du_bilan(bilan: &Bilan) -> Vec<Ligne<'static>> {
     let [gauche, droit] = bilan.bords;
-    let mut lignes = vec![
+    vec![
         Ligne::new(
             "Bords",
             format!(
@@ -47,14 +52,18 @@ fn lignes_du_bilan(bilan: &Bilan) -> Vec<Ligne<'static>> {
                 nombre(bilan.distance, 1)
             ),
         ),
-    ];
+    ]
+}
+
+/// Rotation de la droite, si elle n'est pas perpendiculaire à la route.
+fn ligne_de_la_rotation(bilan: &Bilan) -> Option<Ligne<'static>> {
     if bilan.rotation.abs() >= ROTATION_NEGLIGEABLE {
         let sens = if bilan.rotation > 0.0 {
             "gauche"
         } else {
             "droite"
         };
-        lignes.push(Ligne::new(
+        return Some(Ligne::new(
             "Rotation",
             format!(
                 "{}° vers la {sens} par rapport à la perpendiculaire à la route",
@@ -62,18 +71,20 @@ fn lignes_du_bilan(bilan: &Bilan) -> Vec<Ligne<'static>> {
             ),
         ));
     }
-    lignes
+    None
 }
 
-/// Valeur, distances, source de la pose, alerte et commandes de la largeur : l'onglet « Informations » de la boîte ;
+/// Valeur, distances, source de la pose, alerte et commandes de la largeur : l'onglet « Mesures » de la boîte ;
 /// la visionneuse les montre dans un panneau flottant quand la colonne de la carte est masquée.
 pub fn commandes_et_bilan(ui: &mut Ui, mesures: &mut Mesures) {
     ui.spacing_mut().item_spacing.y = 6.0;
     entete(ui, mesures);
     valeur(ui, mesures);
-    let mut details = mesures
-        .bilan()
-        .map_or_else(Vec::new, |bilan| lignes_du_bilan(&bilan));
+    let bilan = mesures.bilan();
+    if let Some(rotation) = bilan.as_ref().and_then(ligne_de_la_rotation) {
+        ui.scope(|ui| lignes(ui, &[rotation]));
+    }
+    let mut details = bilan.as_ref().map_or_else(Vec::new, lignes_du_bilan);
     let description = mesures.description();
     if let Some(description) = &description {
         let hauteur = texte_hauteur_de_la_photo(description.pose, description.fiche);
@@ -83,14 +94,17 @@ pub fn commandes_et_bilan(ui: &mut Ui, mesures: &mut Mesures) {
             texte_inclinaison(description.pose),
         ));
     }
-    ui.scope(|ui| lignes(ui, &details));
-    if description.is_some_and(|description| !description.calee) {
+    let non_calee = description.is_some_and(|description| !description.calee);
+    if non_calee {
         theme::alerte(
             ui,
             theme::texte_colore(ui, COULEUR_VIGILANCE),
             "Photo non calée : l'inclinaison n'a été lue ni sur la route, ni sur les verticales, ni sur les raccords. \
              La largeur est peu sûre.",
         );
+    }
+    if !details.is_empty() {
+        repliable(ui, DETAILS, "", |ui| lignes(ui, &details));
     }
     commandes(ui, mesures);
 }
@@ -101,13 +115,7 @@ fn entete(ui: &mut Ui, mesures: &Mesures) {
         Icone::Largeur.afficher(ui, theme::bleu_texte(ui));
         let nom = mesures.largeur_courante().map_or("Largeur", |l| &l.nom);
         ui.label(gras(nom));
-        if !mesures.largeur_active() {
-            ui.label(
-                RichText::new("Arrêtée : les largeurs restent affichées")
-                    .small()
-                    .weak(),
-            );
-        } else if let Some(description) = mesures.description() {
+        if let Some(description) = mesures.description() {
             let (couleur, texte) = if description.calee {
                 (COULEUR_CONFORT, "photo calée")
             } else {
@@ -179,10 +187,17 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
             icone: Icone::Largeur,
             nom: &largeur.nom,
             resultat: Ok(&largeur.resume()),
-            choisie: courante == Some(indice),
+            choisie: !mesures.outil_de_photo_actif() && courante == Some(indice),
             infobulle: Some("Rendre cette largeur courante et ouvrir sa photo"),
         };
-        match ligne.afficher(ui, |_| {}).action {
+        let en_cours = mesures.largeur_active() && courante == Some(indice);
+        let clic = ligne.afficher(ui, |ui| {
+            if !largeur.calee && !en_cours {
+                let couleur = theme::texte_colore(ui, COULEUR_VIGILANCE);
+                theme::alerte(ui, couleur, "Photo non calée : largeur peu sûre");
+            }
+        });
+        match clic.action {
             Some(ActionDeMesure::Ouvrir) => a_ouvrir = Some(indice),
             Some(ActionDeMesure::Supprimer) => a_supprimer = Some(indice),
             None => {}
@@ -215,20 +230,19 @@ mod tests {
             rotation: 0.0,
         };
         let lignes = lignes_du_bilan(&bilan);
-        assert_eq!(lignes.len(), 2);
+        assert!(ligne_de_la_rotation(&bilan).is_none());
         assert_eq!(lignes[0].valeur, "−3,33 m et +1,67 m de l'axe du véhicule");
         assert_eq!(
             lignes[1].valeur,
             "à 5,0 m devant la photo, le long de la route"
         );
         bilan.rotation = -12.34;
-        let lignes = lignes_du_bilan(&bilan);
-        assert_eq!(lignes.len(), 3);
+        let rotation = |bilan: &Bilan| ligne_de_la_rotation(bilan).unwrap().valeur;
         assert_eq!(
-            lignes[2].valeur,
+            rotation(&bilan),
             "12,3° vers la droite par rapport à la perpendiculaire à la route"
         );
         bilan.rotation = 3.0;
-        assert!(lignes_du_bilan(&bilan)[2].valeur.contains("vers la gauche"));
+        assert!(rotation(&bilan).contains("vers la gauche"));
     }
 }

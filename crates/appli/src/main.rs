@@ -49,19 +49,25 @@ mod mesure_hauteur;
 mod mesure_largeur;
 mod mouvement;
 mod navigation_sol;
+mod onglet_application;
+mod onglet_dessus;
 mod onglet_favoris;
 mod onglet_filtres;
+mod onglet_photo;
 mod panneau_hauteur;
 mod panneau_largeur;
 mod panneau_sig;
 mod panorama;
 mod parcelle_visee;
+mod partage;
 mod photo;
+mod photo_absente;
 #[cfg(test)]
 mod planche;
 #[cfg(test)]
 mod planche_barres;
 mod point_pr;
+mod ponts;
 mod preparation;
 mod profil;
 mod raccords_dessus;
@@ -86,6 +92,7 @@ mod visionneuse;
 mod voisines;
 mod voisines_dessus;
 mod vue_dessus;
+mod vues;
 
 use std::fs;
 use std::sync::Arc;
@@ -94,8 +101,8 @@ use std::time::{Duration, Instant};
 use boite_infos::{Boite, Onglet, ReponseBoite};
 use coeur::dessus::cadre::DEMI_LONG;
 use eframe::egui::{
-    Align2, Area, CentralPanel, Color32, Context, Frame, Id, Key, Label, Margin, Modifiers, Order,
-    Panel, Popup, Rect, RichText, Ui, Vec2, ViewportCommand,
+    Align2, Area, Color32, Context, Frame, Id, Key, Margin, Modifiers, Order, Popup, Rect,
+    RichText, Ui, Vec2, ViewportCommand,
 };
 use geo::geodesie::LonLat;
 use interface::requeteur::RequeteurGeo;
@@ -109,6 +116,7 @@ use services::{Application, ClientWeb};
 
 use capture::Capture;
 use carte::{ActionCarte, Carte, Fond};
+use carte_dates::Legende;
 use chrono::{Chrono, FinImage};
 use disposition::{CLE_DISPOSITION, Disposition};
 use espace_carte::CarteAffichee;
@@ -124,8 +132,10 @@ use mesure_hauteur::{SessionHauteur, hauteur_camera};
 use mouvement::{Dosage, Mouvement};
 use panneau_sig::ActionSig;
 use parcelle_visee::{ParcelleVisee, PhotoRegardee};
+use partage::{CLE_PARTAGE, Partage};
 use photo::{Alentours, CHAMP_OUVERTURE_DEG, PhotoOuverte, Regard};
 use point_pr::{RAYON_POINT_PR_M, choisir_photo_au_point};
+use ponts::Ponts;
 use profil::{CLE_PROFIL, PhotoDuProfil, Preferences, ProfilEnTravers};
 use reglage_dessus::{CLE_REGLAGES_DESSUS, Reglages};
 use reglage_image::{CLE_CONTRASTE, CLE_LUMINOSITE, ReglageImage};
@@ -137,12 +147,13 @@ use sig::{ActionSensible, SessionSig};
 use telechargement::Telechargeur;
 use territoire::{MESSAGE_HORS_TERRITOIRE, Territoire};
 use vignettes::Vignettes;
-use visionneuse::{ActionVisionneuse, ClavierDeLaCarte, Interrupteurs, Outils};
+use visionneuse::{ActionVisionneuse, Interrupteurs, Outils};
 use voisines::{
     ChargementPhoto, FichesConnues, PhotoPrete, Sens, Voisine, Voisines, chaine_devant,
     photos_a_preparer,
 };
 use vue_dessus::{VueAffichee, VueDuDessus};
+use vues::Vues;
 
 /// Identité de Visura pour les services web : dossier du cache disque et agent HTTP.
 const APPLICATION: Application = Application {
@@ -150,16 +161,6 @@ const APPLICATION: Application = Application {
     agent: concat!("Visura/", env!("CARGO_PKG_VERSION")),
 };
 
-/// Part de la largeur de la fenêtre donnée à la colonne de droite à l'ouverture.
-const PART_COLONNE: f32 = 0.25;
-const LARGEUR_MIN_COLONNE: f32 = 280.0;
-/// Part de la hauteur de la colonne donnée à la boîte d'informations à l'ouverture (valeur de départ, à
-/// ajuster à l'essai).
-const PART_BOITE: f32 = 0.3;
-/// Hauteur minimale de la boîte d'informations dépliée, en points (valeur de départ, à ajuster à l'essai).
-const HAUTEUR_MIN_BOITE: f32 = 180.0;
-/// Hauteur laissée à la carte (ou à la photo, vues échangées) au minimum quand on agrandit la boîte, en points (valeur de départ, à ajuster à l'essai).
-const HAUTEUR_MIN_VUE: f32 = 200.0;
 /// Demi-côté du carré où l'on cherche les photos alentour, en mètres (valeur de départ, à ajuster à l'essai).
 const RAYON_ALENTOURS_M: f64 = 25.0;
 /// Nombre de photos demandées au plus pour un clic sur la carte.
@@ -200,6 +201,7 @@ struct Visura {
     requeteur: RequeteurGeo,
     /// Lieu des photos (route, PR, commune), cherché quand une photo reste affichée.
     lieux: LieuxPhoto,
+    ponts: Ponts,
     photo: Option<PhotoOuverte>,
     /// Photo ouverte à la fin de la séance précédente, à rouvrir à la première image.
     a_rouvrir: Option<String>,
@@ -217,6 +219,7 @@ struct Visura {
     commandes_depliees: bool,
     /// Place de la carte et de la photo : préférence gardée d'une séance à l'autre.
     disposition: Disposition,
+    partage: Partage,
     fenetre_carte: FenetreCarte,
     /// Boîte d'informations, en bas de la colonne.
     boite: Boite,
@@ -348,9 +351,7 @@ impl Visura {
             creation
                 .storage
                 .and_then(|s| s.get_string(CLE_ONGLET))
-                .map_or(Onglet::Informations, |chaine| {
-                    Onglet::depuis_chaine(&chaine)
-                }),
+                .map_or(Onglet::Photo, |chaine| Onglet::depuis_chaine(&chaine)),
             creation
                 .storage
                 .and_then(|s| s.get_string(CLE_BOITE_REPLIEE))
@@ -386,6 +387,7 @@ impl Visura {
             vignettes: Vignettes::new(Arc::clone(&client)),
             requeteur: RequeteurGeo::new(Arc::clone(&client)),
             lieux: LieuxPhoto::new(Arc::clone(&client)),
+            ponts: Ponts::new(Arc::clone(&client)),
             photo: None,
             a_rouvrir: creation
                 .storage
@@ -402,6 +404,11 @@ impl Visura {
                 .map_or(Disposition::default(), |chaine| {
                     Disposition::depuis_chaine(&chaine)
                 }),
+            partage: creation
+                .storage
+                .and_then(|s| s.get_string(CLE_PARTAGE))
+                .and_then(|texte| Partage::lire(&texte))
+                .unwrap_or_default(),
             fenetre_carte: FenetreCarte::new(
                 creation
                     .storage
@@ -1230,10 +1237,6 @@ impl Visura {
     fn avancer_la_vue_du_dessus(&mut self, contexte: &Context, cadre: &eframe::Frame) {
         self.vue_dessus
             .demander_le_calage(self.hauteur.mesures.largeur_active());
-        let pont_connu = self
-            .photo
-            .as_ref()
-            .and_then(|photo| self.profil.sur_un_pont(&photo.fiche.id));
         self.vue_dessus.avancer(
             contexte,
             &self.client,
@@ -1241,7 +1244,6 @@ impl Visura {
             &mut self.hauteur.preparations,
             &mut self.voisines,
             self.limite_texture,
-            pont_connu,
         );
         self.rendu_dessus
             .liberer_sauf(&self.vue_dessus.cotes_des_voisines());
@@ -1425,56 +1427,22 @@ impl Visura {
         !self.plein_ecran && self.disposition == Disposition::Echangee
     }
 
-    /// Boîte d'informations, en bas de la colonne, dont la carte ou la photo garde le reste ; rend ce que l'utilisateur
-    /// y a demandé (ouvrir une photo, ajouter un favori, exporter ou importer les favoris). En plein écran, la colonne
-    /// est masquée, donc la boîte aussi.
-    fn boite_d_informations(&mut self, ui: &mut Ui) -> ReponseBoite {
-        let hauteur_colonne = ui.available_height();
-        // Repliée, la boîte garde la hauteur de sa barre d'onglets et un autre identifiant : la taille retenue de la
-        // boîte dépliée n'est pas écrasée.
-        let panneau = if self.boite.repliee {
-            Panel::bottom("boite_infos_repliee").resizable(false)
-        } else {
-            Panel::bottom("boite_infos")
-                .resizable(true)
-                .default_size(hauteur_colonne * PART_BOITE)
-                .min_size(HAUTEUR_MIN_BOITE)
-                .max_size((hauteur_colonne - HAUTEUR_MIN_VUE).max(HAUTEUR_MIN_BOITE))
-        };
-        panneau
-            .frame(Frame::side_top_panel(ui.style()).inner_margin(Margin::ZERO))
-            .show(ui, |ui| self.contenu_de_la_boite(ui))
-            .inner
-    }
-
-    /// Colonne quand la carte est détachée : de quoi la ramener, puis la boîte sur toute la hauteur.
-    fn colonne_sans_carte(&mut self, ui: &mut Ui) -> ReponseBoite {
-        Frame::NONE
-            .inner_margin(Margin::symmetric(fiche::MARGE_CONTENU, 6))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    theme::note(ui, "Carte dans sa propre fenêtre");
-                    if ui.button("Remettre la carte ici").clicked() {
-                        self.disposition = Disposition::Normale;
-                        ui.ctx().request_repaint();
-                    }
-                });
-            });
-        self.contenu_de_la_boite(ui)
-    }
-
     fn contenu_de_la_boite(&mut self, ui: &mut Ui) -> ReponseBoite {
         let lieu = self
             .photo
             .as_ref()
             .and_then(|photo| self.lieux.etiquette(&photo.fiche.id));
+        let pont = self
+            .photo
+            .as_ref()
+            .and_then(|photo| self.ponts.sous(&photo.fiche.id));
         let etat_favoris = (self.ajout_favori.is_some(), self.fichier_favoris.is_some());
         self.boite.afficher(
             ui,
             &mut self.hauteur.mesures,
             &mut self.hauteur.preparations,
             self.photo.as_ref(),
-            lieu,
+            Legende { lieu, pont },
             (
                 &mut self.vue_dessus,
                 self.limite_texture,
@@ -1608,7 +1576,9 @@ impl Visura {
             ..self.interrupteurs()
         };
         if let Some(message) = &self.message {
-            theme::alerte(ui, theme::COULEUR_DANGER, message);
+            Frame::NONE
+                .inner_margin(Margin::symmetric(fiche::MARGE_CONTENU, 6))
+                .show(ui, |ui| theme::alerte(ui, theme::COULEUR_DANGER, message));
         }
         match &mut self.photo {
             Some(photo) => visionneuse::afficher(
@@ -1617,7 +1587,10 @@ impl Visura {
                 Outils {
                     telechargeur: &self.telechargeur,
                     vignettes: &mut self.vignettes,
-                    lieu: self.lieux.etiquette(&photo.fiche.id),
+                    legende: Legende {
+                        lieu: self.lieux.etiquette(&photo.fiche.id),
+                        pont: self.ponts.sous(&photo.fiche.id),
+                    },
                     reglage: &mut self.reglage,
                     capture: &mut self.capture,
                     sig: &mut self.sig,
@@ -1635,18 +1608,7 @@ impl Visura {
                 if !interrupteurs.saisie_texte {
                     historique::raccourcis(ui, &mut self.hauteur.mesures, &mut self.sig);
                 }
-                if !interrupteurs.reduite {
-                    ui.horizontal(|ui| {
-                        visionneuse::bouton_largeur(ui, false, &mut self.hauteur);
-                        visionneuse::bouton_hauteur(ui, false, &mut self.hauteur);
-                    });
-                }
-                ui.centered_and_justified(|ui| {
-                    ui.add(
-                        Label::new(RichText::new("Cliquez sur une ligne orange de la carte pour afficher une photo Panoramax.").color(Color32::GRAY))
-                            .wrap(),
-                    );
-                });
+                self.zone_sans_photo(ui, interrupteurs.reduite);
                 None
             }
         }
@@ -1707,14 +1669,6 @@ fn chemin_couche_sig() -> Option<std::path::PathBuf> {
 const TAILLE_MAX_CACHE: u64 = 2 * 1024 * 1024 * 1024;
 /// Valeur de la colonne `prechargee` du chronomètre quand la photo n'était pas dans les voisines préparées.
 const PRECHARGEE_A_DEMANDER: u8 = 2;
-
-/// Ce que rendent les vues après une image.
-struct Vues {
-    reponse_boite: ReponseBoite,
-    /// Action de la visionneuse, sinon touche tapée dans la fenêtre de la carte.
-    action_photo: Option<ActionVisionneuse>,
-    carte: Option<CarteAffichee>,
-}
 
 impl Visura {
     /// Retire le focus à l'appui sur Entrée : sinon elle actionnerait le bouton qui l'a, dont ⏯.
@@ -1828,7 +1782,7 @@ impl Visura {
             let pont = self
                 .profil
                 .sur_un_pont(&photo.fiche.id)
-                .or_else(|| self.vue_dessus.pont_de_la_photo(&photo.fiche.id));
+                .or_else(|| self.ponts.sur_un_pont(&photo.fiche.id));
             if self
                 .hauteur
                 .preparations
@@ -1836,63 +1790,6 @@ impl Visura {
             {
                 self.hauteur.mesures.marquer_a_recalculer();
             }
-        }
-    }
-
-    /// Affiche la boîte d'informations, la carte et la photo selon la disposition choisie.
-    fn afficher_les_vues(&mut self, ui: &mut Ui) -> Vues {
-        // En plein écran, la photo est seule ; la colonne retrouve sa largeur en sortant.
-        // Choix figé pour l'image : un clic sur un bouton de disposition ne compte qu'à la suivante.
-        let echangees = self.vues_echangees();
-        let detachee = self.disposition == Disposition::Detachee;
-        let largeur_colonne = (ui.available_width() * PART_COLONNE).max(LARGEUR_MIN_COLONNE);
-        let mut reponse_boite = ReponseBoite::default();
-        let (mut action_photo, mut carte) = (None, None);
-        if !self.plein_ecran {
-            Panel::right("colonne")
-                .resizable(true)
-                .default_size(largeur_colonne)
-                .min_size(LARGEUR_MIN_COLONNE)
-                .frame(Frame::NONE)
-                .show(ui, |ui| {
-                    if detachee {
-                        reponse_boite = self.colonne_sans_carte(ui);
-                        return;
-                    }
-                    reponse_boite = self.boite_d_informations(ui);
-                    if echangees {
-                        let cadre = Frame::central_panel(ui.style());
-                        action_photo = cadre.show(ui, |ui| self.panneau_photo(ui, 0.0)).inner;
-                    } else {
-                        // Isoler la carte dans son propre Ui : `boite_d_informations` a élargi le `min_rect` de `ui`
-                        // en bas ; sans ce cadre, `walkers::Map::ui_contains_pointer()` resterait vrai sur la boîte
-                        // d'informations et la molette zoomerait la carte en fin de défilement.
-                        carte = Some(Frame::NONE.show(ui, |ui| self.afficher_la_carte(ui)).inner);
-                    }
-                });
-        }
-        // Après la boîte, qui dit quelle mesure mettre en évidence sur la carte, et avant la photo, que ses touches tournent.
-        let mut clavier = ClavierDeLaCarte::default();
-        if detachee {
-            let (affichee, touches) = self.afficher_la_fenetre_de_la_carte(ui.ctx());
-            carte = Some(affichee);
-            clavier = touches;
-        } else {
-            self.fenetre_carte.fermer();
-        }
-        if echangees {
-            CentralPanel::default()
-                .frame(Frame::NONE)
-                .show(ui, |ui| carte = Some(self.afficher_la_carte(ui)));
-        } else {
-            CentralPanel::default().show(ui, |ui| {
-                action_photo = self.panneau_photo(ui, clavier.rotation);
-            });
-        }
-        Vues {
-            reponse_boite,
-            action_photo: action_photo.or(clavier.action),
-            carte,
         }
     }
 
@@ -1920,6 +1817,9 @@ impl Visura {
         }
         if reponse.vider_cache {
             self.lancer_vidage_cache(contexte);
+        }
+        if reponse.basculer_dessus {
+            self.basculer_la_vue_du_dessus();
         }
         if reponse.ouvrir_a_propos {
             self.a_propos = true;
@@ -2096,6 +1996,7 @@ impl eframe::App for Visura {
             if self.suivre_le_cap { "1" } else { "0" }.to_owned(),
         );
         stockage.set_string(CLE_DISPOSITION, self.disposition.en_chaine().to_owned());
+        stockage.set_string(CLE_PARTAGE, self.partage.texte());
         stockage.set_string(CLE_FORMAT, self.fenetre_carte.format.texte());
         stockage.set_string(CLE_ONGLET, self.boite.onglet.en_chaine().to_owned());
         stockage.set_string(
@@ -2164,6 +2065,11 @@ impl eframe::App for Visura {
         self.importer_les_fichiers_deposes(&contexte, cadre);
         self.lire_les_altitudes_du_sig(&contexte);
         self.suivre_la_sequence_filtree();
+        self.ponts.avancer(
+            &contexte,
+            self.photo.as_ref().map(|photo| &photo.fiche),
+            self.lecteur.is_some_and(|lecteur| !lecteur.en_pause),
+        );
         self.poser_la_photo_sur_un_pont();
         self.hauteur.avancer(
             &contexte,
@@ -2183,10 +2089,8 @@ impl eframe::App for Visura {
             self.lecteur.is_some_and(|lecteur| !lecteur.en_pause),
         );
         self.suivre_la_parcelle_visee(&contexte);
-        self.boite.suivre_la_mesure(
-            self.hauteur.mesures.outil_de_photo_actif(),
-            self.hauteur.mesures.nombre_total() == 0,
-        );
+        self.boite
+            .suivre_la_mesure(self.hauteur.mesures.outil_de_photo_actif());
         // La liste des mesures, si elle est affichée, dit quelle mesure de la carte est survolée.
         self.hauteur.mesures.survoler_carte(None);
         let Vues {
@@ -2305,46 +2209,5 @@ mod tests {
         assert_eq!(reste_avant_recherche(debut, debut), Some(DELAI_ALENTOURS));
         assert!(reste_avant_recherche(debut, debut + DELAI_ALENTOURS / 2).is_some());
         assert_eq!(reste_avant_recherche(debut, debut + DELAI_ALENTOURS), None);
-    }
-
-    #[test]
-    fn la_boite_d_informations_n_entre_pas_dans_le_survol_de_la_carte() {
-        use eframe::egui::{Event, Pos2, RawInput, Rect, pos2};
-
-        let tester = |pointeur: Pos2| {
-            let contexte = Context::default();
-            let entree = RawInput {
-                screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 800.0))),
-                events: vec![Event::PointerMoved(pointeur)],
-                ..Default::default()
-            };
-            let mut parent_contient = false;
-            let mut cadre_carte_contient = false;
-            let mut sortie = contexte.run_ui(entree, |ui| {
-                Panel::right("colonne").default_size(300.0).show(ui, |ui| {
-                    Panel::bottom("boite_infos")
-                        .default_size(250.0)
-                        .show(ui, |ui| {
-                            ui.allocate_space(ui.available_size());
-                        });
-                    parent_contient = ui.ui_contains_pointer();
-                    Frame::NONE.show(ui, |ui| {
-                        ui.allocate_space(ui.available_size());
-                        cadre_carte_contient = ui.ui_contains_pointer();
-                    });
-                });
-            });
-            sortie.textures_delta.clear();
-            (parent_contient, cadre_carte_contient)
-        };
-
-        // Pointeur dans la boîte d'informations (en bas à droite) : le parent le voit, pas la carte.
-        let (parent_boite, carte_boite) = tester(pos2(850.0, 700.0));
-        assert!(parent_boite);
-        assert!(!carte_boite);
-
-        // Pointeur dans la zone de la carte (en haut à droite) : la carte le voit.
-        let (_, carte_dessus) = tester(pos2(850.0, 200.0));
-        assert!(carte_dessus);
     }
 }

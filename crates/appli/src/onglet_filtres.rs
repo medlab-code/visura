@@ -7,15 +7,23 @@ use eframe::egui::{Align, Button, ComboBox, Label, Layout, RichText, TextEdit, U
 use interface::theme;
 use services::panoramax::SITE_IGN;
 
-use crate::boite_infos::{ReponseBoite, identifiant_photo, texte_du_presse_papiers, texte_grise};
+use crate::boite_infos::{ReponseBoite, texte_grise};
 use crate::fiche::{
     ESPACE_FICHES, bouton_de_champ, fiche, gras, intertitre, largeur_de_champ, reglage,
 };
 use crate::filtres::{FiltrePhotos, Filtres, TypePhoto, valider_date};
 use crate::icones::Icone;
+use crate::onglet_photo::{identifiant_photo, texte_du_presse_papiers};
 
 /// Place d'un bouton à droite d'un champ.
 const PLACE_BOUTON: f32 = 80.0;
+
+/// Avertissement quand les photos ne sont pas réduites à celles du conseil départemental.
+const AUTRE_PRODUCTEUR: &str =
+    "Mesures peu fiables hors des photos RTK du conseil départemental, que demandent les calculs.";
+const INSTANCE: &str = "Par défaut : l'IGN, qui sert les photos du conseil départemental, plus vite que le méta-catalogue";
+const PORTEE: &str =
+    "Valent pour les lignes orange de la carte et pour les photos ouvertes d'un clic sur elle";
 
 /// Onglet « Filtres » : instance Panoramax, critères sur les photos et filtre par séquence.
 pub fn onglet_filtres(
@@ -36,20 +44,16 @@ pub fn onglet_filtres(
     intertitre(ui, "Source");
     fiche(ui, |ui| {
         reponse.instance_modifiee |= choix_de_l_instance(ui, filtres);
-        note(
-            ui,
-            "Par défaut : l'IGN, qui sert les photos du conseil départemental (plus rapide que le méta-catalogue).",
-        );
     });
     intertitre(ui, "Photos");
     fiche(ui, |ui| {
         reponse.filtres_modifies |= criteres_des_photos(ui, filtres, date_saisie);
         filtre_par_sequence(ui, filtres, sequence_saisie, &mut reponse);
     });
-    note(
-        ui,
-        "S'applique au filaire et aux photos ouvertes par un clic sur la carte. Par défaut : photos RTK du conseil départemental de la Côte-d'Or, ce que demandent les calculs (autres producteurs : mesures peu fiables).",
-    );
+    if !filtres.est_le_producteur_par_defaut() {
+        let couleur = theme::texte_colore(ui, theme::COULEUR_VIGILANCE);
+        theme::alerte(ui, couleur, AUTRE_PRODUCTEUR);
+    }
     reponse
 }
 
@@ -70,7 +74,8 @@ fn resume_des_filtres(ui: &mut Ui, filtres: &Filtres) -> bool {
                     .on_disabled_hover_text("Ce sont les filtres par défaut")
                     .clicked();
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(Label::new(gras("Filtres appliqués")).truncate());
+                    ui.add(Label::new(gras("Filtres appliqués")).truncate())
+                        .on_hover_text(PORTEE);
                 });
                 clic
             })
@@ -120,7 +125,9 @@ fn choix_de_l_instance(ui: &mut Ui, filtres: &mut Filtres) -> bool {
                 }
             }
         });
-    });
+    })
+    .response
+    .on_hover_text(INSTANCE);
     filtres.instance != instance_avant
 }
 

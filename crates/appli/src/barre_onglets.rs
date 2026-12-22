@@ -58,13 +58,22 @@ impl Signaux<'_> {
     /// Couleur du voyant de l'onglet et son explication.
     fn voyant(&self, onglet: Onglet) -> Option<(Color32, &str)> {
         match onglet {
-            Onglet::Services if self.alerte_services => {
+            Onglet::Application if self.alerte_services => {
                 Some((theme::COULEUR_DANGER, "Un service ne répond pas"))
             }
             Onglet::Filtres => self.filtres.map(|resume| (theme::COULEUR_ACCENT, resume)),
             _ => None,
         }
     }
+}
+
+/// État de la boîte pour le bouton qui la replie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repli {
+    Depliee,
+    Repliee,
+    /// La boîte est seule dans la colonne : la replier ne laisserait que du vide.
+    Impossible,
 }
 
 /// Ce que l'utilisateur vient de cliquer dans une barre.
@@ -125,7 +134,7 @@ pub fn barre_du_haut(
     ui: &mut Ui,
     choisi: Option<Onglet>,
     signaux: &Signaux,
-    repliee: bool,
+    repli: Repli,
 ) -> Option<Clic> {
     let (barre, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), HAUTEUR_HAUT), Sense::hover());
@@ -134,7 +143,7 @@ pub fn barre_du_haut(
     let interieur = barre.shrink2(vec2(MARGE_BARRE, 0.0));
     let (onglets, replier) = interieur.split_left_right_at_x(interieur.right() - LARGEUR_REPLIER);
     let clic = onglets_dans(ui, onglets, Place::Haut, choisi, signaux);
-    bouton_replier(ui, replier, repliee)
+    bouton_replier(ui, replier, repli)
         .then_some(Clic::Replier)
         .or(clic.map(Clic::Onglet))
 }
@@ -156,11 +165,18 @@ pub fn barre_du_bas(
     onglets_dans(ui, interieur, Place::Bas, choisi, signaux).map(Clic::Onglet)
 }
 
-fn bouton_replier(ui: &Ui, zone: Rect, repliee: bool) -> bool {
-    let (icone, infobulle) = if repliee {
-        (Icone::Deplier, "Déplier la boîte")
-    } else {
-        (Icone::Replier, "Replier la boîte")
+fn bouton_replier(ui: &Ui, zone: Rect, repli: Repli) -> bool {
+    let (icone, infobulle) = match repli {
+        Repli::Repliee => (Icone::Deplier, "Déplier la boîte"),
+        Repli::Depliee => (Icone::Replier, "Replier la boîte"),
+        Repli::Impossible => {
+            let raison = "Seule dans la colonne, la boîte reste ouverte";
+            ui.interact(zone, Id::unique("replier_boite"), Sense::hover())
+                .on_hover_text(raison);
+            let couleur = couleur_du_texte(ui, false).gamma_multiply(0.4);
+            Icone::Replier.dessiner(ui, zone, couleur);
+            return false;
+        }
     };
     let reponse = ui
         .interact(zone, Id::unique("replier_boite"), Sense::click())
@@ -202,9 +218,9 @@ fn cases_qui_tiennent(
     choisi: Option<Onglet>,
     signaux: &Signaux,
 ) -> Vec<Case> {
-    let onglets = match place {
-        Place::Haut => Onglet::HAUT,
-        Place::Bas => Onglet::BAS,
+    let onglets: &[Onglet] = match place {
+        Place::Haut => &Onglet::HAUT,
+        Place::Bas => &Onglet::BAS,
     };
     let style = match place {
         Place::Haut => TextStyle::Body,
@@ -213,8 +229,8 @@ fn cases_qui_tiennent(
     let police = style.resolve(ui.style());
     let composer = |nomme: &dyn Fn(Onglet) -> bool, icones: bool| -> Vec<Case> {
         onglets
-            .into_iter()
-            .map(|onglet| case(ui, onglet, nomme(onglet), icones, &police, signaux))
+            .iter()
+            .map(|&onglet| case(ui, onglet, nomme(onglet), icones, &police, signaux))
             .collect()
     };
     let tient = |cases: &Vec<Case>| cases.iter().map(Case::largeur).sum::<f32>() <= largeur;
@@ -393,7 +409,7 @@ mod tests {
     #[test]
     fn les_noms_s_effacent_quand_la_barre_est_etroite() {
         assert_eq!(noms_affiches(480.0), Onglet::BAS);
-        assert_eq!(noms_affiches(230.0), [Onglet::Filtres]);
+        assert_eq!(noms_affiches(200.0), [Onglet::Filtres]);
         assert!(noms_affiches(100.0).is_empty());
     }
 
@@ -414,7 +430,7 @@ mod tests {
             signaux.voyant(Onglet::Filtres).map(|(_, texte)| texte),
             Some("360°")
         );
-        assert!(signaux.voyant(Onglet::Services).is_some());
-        assert!(Signaux::default().voyant(Onglet::Services).is_none());
+        assert!(signaux.voyant(Onglet::Application).is_some());
+        assert!(Signaux::default().voyant(Onglet::Application).is_none());
     }
 }

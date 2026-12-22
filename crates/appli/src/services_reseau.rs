@@ -184,13 +184,13 @@ impl VerificationServices {
             .any(|etat| matches!(etat, EtatService::Echec(_)))
     }
 
-    /// Résumé lisible affiché en tête de l'onglet « Services ».
+    /// Résumé lisible affiché en tête de l'onglet « Application ».
     pub fn resume(&self) -> String {
         let (accessibles, _, total) = self.bilan();
         let en_cours = self.etats.iter().filter(|etat| etat.est_en_cours()).count();
         let s = if accessibles > 1 { "s" } else { "" };
         if accessibles == total {
-            format!("{total} services accessibles")
+            "Tous les services répondent".to_owned()
         } else if en_cours == total {
             "Vérification en cours".to_owned()
         } else if en_cours > 0 {
@@ -253,6 +253,13 @@ impl VerificationServices {
             recepteur: None,
         }
     }
+
+    /// Le premier service est bloqué, les autres répondent.
+    pub fn avec_un_echec_pour_essai() -> Self {
+        let mut services = Self::avec_etats_pour_essai();
+        services.etats[0] = EtatService::Echec("bloqué".to_owned());
+        services
+    }
 }
 
 #[cfg(test)]
@@ -294,6 +301,6 @@ mod tests {
         verif.etats.fill(EtatService::Accessible);
         assert!(!verif.en_cours());
         assert!(!verif.a_un_echec());
-        assert_eq!(verif.resume(), format!("{total} services accessibles"));
+        assert_eq!(verif.resume(), "Tous les services répondent");
     }
 }

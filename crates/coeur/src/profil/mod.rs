@@ -30,6 +30,7 @@ pub use nuage::{AnalyseFine, CLASSES_NUAGE, Demande, PointNuage, analyser, etend
 pub use ouvrages::{Fond, Genre as GenreOuvrage, Ouvrage, Source as SourceTablier, Tablier};
 pub use plateforme::Devers;
 pub use route::{Carrefour, Route, SansRoute, Troncon};
+pub(crate) use route::{droite_a, longueur, point_a, projeter, troncon_sur_le_pont};
 pub use travers::{COUPES, DemiTravers, Lecture, Origine, PAS, Terrain, ZONE_MAX};
 
 use bord::{BordLu, lire_bords};

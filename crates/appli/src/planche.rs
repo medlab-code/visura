@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Images de la boîte d'informations, dessinées sans fenêtre ni carte graphique, pour juger son apparence. À lancer à
+//! Images de la boîte d'mesures, dessinées sans fenêtre ni carte graphique, pour juger son apparence. À lancer à
 //! la main : `cargo test -p appli planche -- --ignored` ; les images vont dans `target/planches`.
 
 use std::collections::HashMap;
@@ -17,6 +17,7 @@ use interface::theme;
 
 use crate::boite_infos::essais::centre_du_texte;
 use crate::boite_infos::{Boite, Onglet};
+use crate::carte_dates::Legende;
 use crate::export_dessus::ExportDessus;
 use crate::favoris::{Favori, Favoris};
 use crate::fiche::deplier_pour_essai;
@@ -28,10 +29,12 @@ use crate::mesure_largeur::essais::posee;
 use crate::panneau_hauteur::essais::mesures_a_deux_visees;
 use crate::photo::PhotoOuverte;
 use crate::photo::essais::photo_pour_essai;
+use crate::ponts::essais::pont_joly;
 use crate::preparation::Preparations;
 use crate::services_reseau::VerificationServices;
 use crate::sig::SessionSig;
 use crate::vue_dessus::{EtatCalage, VueDuDessus};
+use crate::{onglet_application, onglet_dessus, onglet_photo, panneau_largeur};
 
 /// Pixels par point des images.
 const ECHELLE: f32 = 2.0;
@@ -259,7 +262,10 @@ fn afficher(contexte: &Context, decor: &mut Decor, boite: &mut Boite, taille: Ve
                 &mut decor.mesures,
                 &mut decor.preparations,
                 Some(&decor.photo),
-                Some("D981 – PR 28 +1619 – Pouilly-en-Auxois"),
+                Legende {
+                    lieu: Some("D981 – PR 28 +1619 – Pouilly-en-Auxois"),
+                    pont: Some(&pont_joly()),
+                },
                 (&mut decor.dessus, 8192, &mut decor.export),
                 &mut decor.favoris,
                 (false, false),
@@ -350,8 +356,11 @@ fn un_contenu_trop_large_ne_pousse_pas_la_barre_du_bas() {
     for _ in 0..2 {
         let mut sortie = afficher(&contexte, &mut decor, &mut boite, taille);
         sortie.textures_delta.clear();
-        let services = centre_du_texte(&sortie.shapes, "Services");
-        assert!(services.x < taille.x - 30.0, "« Services » en {services:?}");
+        let derniere = centre_du_texte(&sortie.shapes, "Application");
+        assert!(
+            derniere.x < taille.x - 30.0,
+            "« Application » en {derniere:?}"
+        );
     }
 }
 
@@ -365,7 +374,15 @@ fn aucun_onglet_ne_deborde_du_panneau() {
                 let contexte = Context::default();
                 theme::appliquer(&contexte);
                 let (mut decor, mut boite) = (decor(), Boite::new(onglet, false));
-                for titre in ["Filtre", "Couleurs et légende", "Étiquettes"] {
+                for titre in [
+                    "Filtre",
+                    "Couleurs et légende",
+                    "Étiquettes",
+                    onglet_photo::DETAILS,
+                    onglet_dessus::DETAILS,
+                    onglet_application::DETAILS,
+                    panneau_largeur::DETAILS,
+                ] {
                     deplier_pour_essai(&contexte, titre);
                 }
                 // La première image sert à egui à mesurer les textes et les zones.
@@ -395,7 +412,6 @@ fn planche_de_la_boite() {
     let taille = vec2(464.0, 400.0);
     let etroite = vec2(280.0, 400.0);
     let haute = vec2(taille.x, 700.0);
-    let informations = (Onglet::Informations, false);
     let mesures = (Onglet::Mesures, false);
     let mut planches: Vec<Planche> = vec![
         (
@@ -446,18 +462,13 @@ fn planche_de_la_boite() {
             (Onglet::Filtres, false),
             Decor::new,
         ),
-        ("hauteur", taille, informations, || {
+        ("hauteur", taille, mesures, || {
             Decor::avec_une_hauteur(false)
         }),
-        ("hauteur-2", taille, informations, || {
+        ("hauteur-2", taille, mesures, || {
             Decor::avec_une_hauteur(true)
         }),
-        (
-            "largeur",
-            taille,
-            informations,
-            Decor::avec_toutes_les_mesures,
-        ),
+        ("largeur", taille, mesures, Decor::avec_toutes_les_mesures),
         ("liste", taille, mesures, Decor::avec_toutes_les_mesures),
         (
             "etroite-liste",
@@ -468,7 +479,7 @@ fn planche_de_la_boite() {
         (
             "etroite-largeur",
             etroite,
-            informations,
+            mesures,
             Decor::avec_toutes_les_mesures,
         ),
         ("etroite-photo", etroite, (Onglet::Photo, false), Decor::new),

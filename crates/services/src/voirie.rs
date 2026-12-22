@@ -34,6 +34,8 @@ pub struct TronconRoute {
     pub ligne: Vec<LonLat>,
     /// Numéro de la route, sinon nom de la voie.
     pub nom: Option<String>,
+    /// Nom de la voie, même quand elle a un numéro.
+    pub rue: Option<String>,
     pub nature: String,
     /// De « 1 », la plus forte, à « 6 » ; vide si inconnue.
     pub importance: String,
@@ -49,10 +51,7 @@ pub fn troncons_autour(
     centre: LonLat,
     rayon_m: f64,
 ) -> Result<Vec<TronconRoute>, String> {
-    let filtre = format!(
-        "DWITHIN(geometrie,POINT({} {}),{rayon_m},meters)",
-        centre.lat, centre.lon
-    );
+    let filtre = autour_de(centre, rayon_m);
     let json = requete_wfs_geojson(client, COUCHE, &filtre, Some(PROPRIETES), NOMBRE_MAX, None)?;
     lire_troncons(&json)
 }
@@ -77,8 +76,8 @@ pub fn noms_de_ponts(
     rayon_m: f64,
 ) -> Result<Vec<PontNomme>, String> {
     let filtre = format!(
-        "nature_de_l_objet='Pont' AND DWITHIN(geometrie,POINT({} {}),{rayon_m},meters)",
-        centre.lat, centre.lon
+        "nature_de_l_objet='Pont' AND {}",
+        autour_de(centre, rayon_m)
     );
     let json = requete_wfs_geojson(
         client,
@@ -119,15 +118,15 @@ fn lire_troncons(json: &str) -> Result<Vec<TronconRoute>, String> {
     for feature in features(json)? {
         let proprietes = &feature["properties"];
         let nature = texte_propriete(proprietes, "nature");
-        let nom = ["cpx_numero", "nom_collaboratif_gauche"]
-            .map(|propriete| texte_propriete(proprietes, propriete))
-            .into_iter()
-            .find(|nom| !nom.is_empty());
+        let [numero, rue] = ["cpx_numero", "nom_collaboratif_gauche"]
+            .map(|propriete| texte_facultatif(proprietes, propriete));
+        let nom = numero.or_else(|| rue.clone());
         let carrossable = est_carrossable(proprietes, &nature, nom.as_deref());
         for ligne in lignes_geojson(&feature["geometry"]) {
             troncons.push(TronconRoute {
                 ligne,
                 nom: nom.clone(),
+                rue: rue.clone(),
                 nature: nature.clone(),
                 importance: texte_propriete(proprietes, "importance"),
                 niveau: niveau(&proprietes["position_par_rapport_au_sol"]),
@@ -136,6 +135,84 @@ fn lire_troncons(json: &str) -> Result<Vec<TronconRoute>, String> {
         }
     }
     Ok(troncons)
+}
+
+/// Ligne de la BD TOPO : ouvrage nommé, ou voie ferrée dont `nom` est la nature.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LigneNommee {
+    pub ligne: Vec<LonLat>,
+    pub nom: Option<String>,
+    /// Position par rapport au sol.
+    pub niveau: i32,
+}
+
+/// Lignes des ponts nommés dont une partie est à moins de `rayon_m` mètres de `centre`.
+pub fn ouvrages_nommes(
+    client: &ClientWeb,
+    centre: LonLat,
+    rayon_m: f64,
+) -> Result<Vec<LigneNommee>, String> {
+    let filtre = format!(
+        "nature='Pont' AND toponyme IS NOT NULL AND {}",
+        autour_de(centre, rayon_m)
+    );
+    let json = requete_wfs_geojson(
+        client,
+        "BDTOPO_V3:construction_lineaire",
+        &filtre,
+        Some("nature,toponyme,geometrie"),
+        NOMBRE_PONTS,
+        None,
+    )?;
+    lire_lignes_nommees(&json, "toponyme")
+}
+
+/// Voies ferrées, sauf celles en projet, dont une partie est à moins de `rayon_m` mètres de `centre`.
+pub fn voies_ferrees(
+    client: &ClientWeb,
+    centre: LonLat,
+    rayon_m: f64,
+) -> Result<Vec<LigneNommee>, String> {
+    let filtre = format!(
+        "etat_de_l_objet<>'En projet' AND {}",
+        autour_de(centre, rayon_m)
+    );
+    let json = requete_wfs_geojson(
+        client,
+        "BDTOPO_V3:troncon_de_voie_ferree",
+        &filtre,
+        Some("nature,position_par_rapport_au_sol,geometrie"),
+        NOMBRE_MAX,
+        None,
+    )?;
+    lire_lignes_nommees(&json, "nature")
+}
+
+fn lire_lignes_nommees(json: &str, propriete_du_nom: &str) -> Result<Vec<LigneNommee>, String> {
+    let mut lignes = Vec::new();
+    for feature in features(json)? {
+        let proprietes = &feature["properties"];
+        for ligne in lignes_geojson(&feature["geometry"]) {
+            lignes.push(LigneNommee {
+                ligne,
+                nom: texte_facultatif(proprietes, propriete_du_nom),
+                niveau: niveau(&proprietes["position_par_rapport_au_sol"]),
+            });
+        }
+    }
+    Ok(lignes)
+}
+
+/// Filtre WFS : objets dont une partie est à moins de `rayon_m` mètres de `centre`.
+pub(crate) fn autour_de(centre: LonLat, rayon_m: f64) -> String {
+    format!(
+        "DWITHIN(geometrie,POINT({} {}),{rayon_m},meters)",
+        centre.lat, centre.lon
+    )
+}
+
+fn texte_facultatif(proprietes: &Value, nom: &str) -> Option<String> {
+    Some(texte_propriete(proprietes, nom)).filter(|texte| !texte.is_empty())
 }
 
 fn est_carrossable(proprietes: &Value, nature: &str, nom: Option<&str>) -> bool {
@@ -188,6 +265,7 @@ mod tests {
                 },
             ],
             nom: Some("D70".to_owned()),
+            rue: Some("RTE DE DIJON".to_owned()),
             nature: "Route à 1 chaussée".to_owned(),
             importance: "4".to_owned(),
             niveau: 1,
@@ -243,6 +321,18 @@ mod tests {
                 .iter()
                 .any(|t| t.nom.as_deref() == Some("D70") && t.carrossable && t.niveau == 0)
         );
+    }
+
+    #[test]
+    fn les_ouvrages_et_les_voies_ferrees_gardent_leur_nom_s_ils_en_ont_un() {
+        let json = collection(r#""nature":"Pont","toponyme":"Pont de la Planche""#, LIGNE);
+        let ouvrages = lire_lignes_nommees(&json, "toponyme").unwrap();
+        assert_eq!(ouvrages.len(), 1);
+        assert_eq!(ouvrages[0].nom.as_deref(), Some("Pont de la Planche"));
+        assert_eq!(ouvrages[0].ligne.len(), 2);
+        let json = collection(r#""nature":null,"position_par_rapport_au_sol":"-1""#, LIGNE);
+        let voies = lire_lignes_nommees(&json, "nature").unwrap();
+        assert_eq!((voies[0].nom.clone(), voies[0].niveau), (None, -1));
     }
 
     #[test]
