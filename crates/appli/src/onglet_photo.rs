@@ -180,7 +180,7 @@ fn lignes_des_details(photo: &Photo) -> Vec<Ligne<'static>> {
 }
 
 /// Infobulle du champ « Aller à une photo ».
-const ALLER_A_UNE_PHOTO: &str = "Ouvre la photo par son identifiant (l'identifiant de la photo ouverte peut être copié plus bas)";
+const ALLER_A_UNE_PHOTO: &str = "Ouvre la photo par son identifiant (l'identifiant de la photo ouverte peut être copié plus haut)";
 
 /// Place gardée à droite du champ pour le bouton « Aller ».
 const LARGEUR_ALLER: f32 = 60.0;

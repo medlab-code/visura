@@ -36,6 +36,9 @@ pub fn onglet_dessus(
     fiche(ui, |ui| {
         reponse.basculer_dessus = allumer(ui, dessus.allumee, possible);
         if dessus.allumee {
+            if !possible {
+                texte_grise(ui, "Aucune photo à 360° munie de son cap.");
+            }
             ui.separator();
             options_du_dessus(ui, dessus, preparations, limite_texture);
         } else {

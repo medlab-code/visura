@@ -40,9 +40,10 @@ const CHUTE_MIN: f64 = 0.5;
 /// Incertitude (m) de la chute lue dans le nuage : tablier et dessous viennent du même relevé, deux lectures LiDAR.
 const INCERTITUDE_DU_NUAGE: f64 = ERREUR_LIDAR * std::f64::consts::SQRT_2;
 /// Incertitudes (m) de la chute lue dans le terrain, d'après son écart au nuage sur 25 ponts essayés le 22/12/2026 : 0,17 m
-/// au plus si le terrain contient le tablier, 0,35 m au plus s'il est déduit de la route de part et d'autre.
+/// au plus si le terrain contient le tablier, 0,35 m au plus s'il est déduit de la route de part et d'autre ; arrondies
+/// au-dessus.
 const INCERTITUDE_TABLIER_LU: f64 = 0.2;
-const INCERTITUDE_TABLIER_DEDUIT: f64 = 0.3;
+const INCERTITUDE_TABLIER_DEDUIT: f64 = 0.4;
 /// S'y ajoute (m), quand le terrain vient du RGE ALTI : une différence de deux altitudes.
 const INCERTITUDE_DU_RGE_ALTI: f64 = ERREUR_RGE_ALTI * std::f64::consts::SQRT_2;
 /// Longueur (m) au-delà de laquelle le niveau déduit de la route n'est plus qu'une estimation : écart au nuage jusqu'à
@@ -467,6 +468,8 @@ impl Pont {
         match &self.terrain {
             Lecture::AFaire if !self.mesure_demandee => Chute::Inconnue,
             Lecture::AFaire => Chute::EnCours,
+            // Sous le seuil, une première valeur ne dit rien : le nuage tranchera.
+            Lecture::Faite(lue) if nuage_attendu && lue.chute.hauteur < CHUTE_MIN => Chute::EnCours,
             Lecture::Faite(lue) if nuage_attendu => Chute::Provisoire(lue.chute.hauteur),
             Lecture::Faite(lue) => mesuree_dans_le_terrain(lue),
             Lecture::Echec(_) if nuage_attendu => Chute::EnCours,
@@ -603,9 +606,12 @@ pub mod essais {
         assert_eq!(pont.chute(), Chute::EnCours);
         pont.terrain = Lecture::Faite(du_terrain(12.1, false, 20.0));
         assert_eq!(pont.chute().texte(), "≈ 12,1 m");
+        pont.terrain = Lecture::Faite(du_terrain(-0.2, false, 20.0));
+        assert_eq!(pont.chute(), Chute::EnCours, "le nuage tranchera");
+        pont.terrain = Lecture::Faite(du_terrain(12.1, false, 20.0));
         for nuage in [Lecture::Faite(None), Lecture::Echec(Instant::now())] {
             pont.nuage = nuage;
-            assert_eq!(pont.chute().texte(), "12,1 m ± 0,3 m");
+            assert_eq!(pont.chute().texte(), "12,1 m ± 0,4 m");
         }
         pont.terrain = Lecture::Faite(du_terrain(6.2, false, 74.0));
         assert_eq!(pont.chute().texte(), "≈ 6,2 m", "pont long");
@@ -621,7 +627,7 @@ pub mod essais {
     fn le_rge_alti_est_nomme_et_elargit_l_incertitude() {
         let mut pont = pont_joly();
         pont.nuage = Lecture::Faite(None);
-        for (tablier_lu, attendu) in [(true, "4,6 m ± 0,5 m"), (false, "4,6 m ± 0,5 m")] {
+        for (tablier_lu, attendu) in [(true, "4,6 m ± 0,5 m"), (false, "4,6 m ± 0,6 m")] {
             pont.terrain = Lecture::Faite(ChuteLue {
                 source: SourceAltimetrie::RgeAlti,
                 ..du_terrain(4.6, tablier_lu, 20.0)

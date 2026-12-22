@@ -26,7 +26,7 @@ const MARGE: i8 = 24;
 /// Hauteur de la liste des bibliothèques, réduite si la fenêtre de l'application est basse.
 const HAUTEUR_BIBLIOTHEQUES: RangeInclusive<f32> = 60.0..=240.0;
 /// Hauteur du reste de la fenêtre, marges comprises.
-const HAUTEUR_HORS_LISTE: f32 = 530.0;
+const HAUTEUR_HORS_LISTE: f32 = 552.0;
 /// Espace entre deux blocs de la fenêtre.
 const ESPACE: f32 = 14.0;
 
@@ -116,4 +116,47 @@ fn afficher_liste(ui: &mut Ui, lignes: &[Vec<&str>]) {
                     }
                 });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Event, Pos2, RawInput, Rect, vec2};
+
+    use super::*;
+    use crate::boite_infos::essais::{centre_du_texte, clic};
+
+    #[test]
+    fn la_liste_depliee_tient_dans_une_fenetre_basse() {
+        let contexte = Context::default();
+        egui_extras::install_image_loaders(&contexte);
+        theme::appliquer(&contexte);
+        let ecran = Rect::from_min_size(Pos2::ZERO, vec2(960.0, 650.0));
+        let (mut zone, mut titre) = (Rect::NOTHING, Pos2::ZERO);
+        let mut hauteur_repliee = 0.0;
+        for image in 0..16 {
+            let events = match image {
+                4 => vec![Event::PointerMoved(titre)],
+                5 => vec![clic(titre, true)],
+                6 => vec![clic(titre, false)],
+                _ => Vec::new(),
+            };
+            let entree = RawInput {
+                screen_rect: Some(ecran),
+                time: Some(f64::from(image) * 0.1),
+                events,
+                ..RawInput::default()
+            };
+            let mut sortie = contexte.run_ui(entree, |ui| fenetre(ui.ctx(), &mut true));
+            sortie.textures_delta.clear();
+            zone = contexte
+                .memory(|memoire| memoire.area_rect(Id::unique("a_propos")))
+                .unwrap_or(Rect::NOTHING);
+            if image == 3 {
+                titre = centre_du_texte(&sortie.shapes, "Bibliothèques externes");
+                hauteur_repliee = zone.height();
+            }
+        }
+        assert!(zone.height() > hauteur_repliee, "la liste est dépliée");
+        assert!(ecran.contains_rect(zone), "{zone:?}");
+    }
 }

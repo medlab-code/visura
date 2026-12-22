@@ -966,7 +966,7 @@ fn reste_a_attendre(ecoule: Duration) -> Option<Duration> {
 
 fn texte_raison(raison: RaisonSolPlat) -> &'static str {
     match raison {
-        RaisonSolPlat::Case => "case « Sol plat » cochée",
+        RaisonSolPlat::Case => "« Sol plat » allumé",
         RaisonSolPlat::SurUnPont => "photo prise sur un pont",
         RaisonSolPlat::TerrainNonLidarHd => "terrain pas entièrement en LiDAR HD",
     }

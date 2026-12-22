@@ -38,19 +38,18 @@ reproduits à l'écran. Ni panique, ni perte de données définitive, ni erreur 
   geste de plus ; Ctrl+Z ne défait qu'elle.
 - [x] **Import SIG** (`sig.rs`, `relever`) : une confirmation ou une demande de fiche sur l'ancienne couche est abandonnée.
 
-### Lot 3 — Mineurs
+### Lot 3 — Mineurs (corrigé le 22/12/2026, reste à valider à l'écran)
 
-- [ ] **« Haute définition en cours… »** affiché en lecture à 2× ou plus, alors qu'elle est suspendue (`visionneuse.rs`).
-- [ ] **Tablier déduit de la route** : ± 0,3 m annoncé, écart constaté jusqu'à 0,35 m (`ponts/mod.rs`).
-- [ ] **Chute provisoire** : affichée même sous 0,5 m, voire négative, avant « non mesurable » (`ponts/mod.rs`).
-- [ ] **Dernière photo** : fermée par un changement de département, elle est redemandée au lancement suivant puis refusée
-  (`main.rs`, `save`).
-- [ ] **Vue du dessus** allumée sur une photo sans vue possible : l'onglet ne dit plus pourquoi (`onglet_dessus.rs`).
-- [ ] **Longueurs et surfaces** : leur ligne se présente comme cliquable, sans effet (`ligne_de_mesure.rs`).
-- [ ] **Textes** : identifiant à copier « plus bas », alors qu'il est plus haut (`onglet_photo.rs`) ; « case « Sol plat »
-  cochée », devenue un interrupteur (`vue_dessus.rs`) ; origine de l'incertitude des largeurs plus affichée
-  (`panneau_largeur.rs`).
-- [ ] À regarder à l'écran : « À propos » dans une fenêtre basse, « Fermer » reste-t-il visible (`a_propos.rs`) ?
+- [x] **« Haute définition en cours… »** : n'est plus affiché en lecture à 2× ou plus (`photo.rs`, `hd_a_annoncer`).
+- [x] **Tablier déduit de la route** : ± 0,4 m, pour un écart constaté jusqu'à 0,35 m (`ponts/mod.rs`).
+- [x] **Chute provisoire** : sous 0,5 m, le nuage est attendu avant d'afficher quoi que ce soit (`ponts/mod.rs`).
+- [x] **Dernière photo** : fermée, elle n'est plus redemandée au lancement suivant (`main.rs`, `derniere_photo`).
+- [x] **Vue du dessus** allumée sur une photo sans vue possible : l'onglet dit pourquoi (`onglet_dessus.rs`).
+- [x] **Longueurs et surfaces** : leur ligne ne se présente plus comme cliquable (`ligne_de_mesure.rs`).
+- [x] **Textes** : « plus haut » (`onglet_photo.rs`), « « Sol plat » allumé » (`vue_dessus.rs`), origine de
+  l'incertitude des largeurs dans l'infobulle (`panneau_largeur.rs`).
+- [x] **« À propos »** : liste dépliée, la fenêtre dépassait de l'écran jusqu'à 720 points de haut ; elle tient
+  maintenant à partir de 620 environ (`a_propos.rs`).
 
 ## Revue du 22/12/2026, matin
 

@@ -323,6 +323,7 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
             // Pendant une mesure, sa fiche est encadrée au-dessus : pas de second cadre.
             choisie: !mesures.outil_de_photo_actif() && courante == Some(indice),
             infobulle: Some("Rendre cette mesure courante et ouvrir sa photo"),
+            ouvrable: true,
         };
         let clic = ligne.afficher(ui, |ui| {
             for detail in mesure.details() {
@@ -387,6 +388,7 @@ fn lignes_des_mesures_de_la_carte(
             resultat: Ok(&mesure.resultat.valeur()),
             choisie: false,
             infobulle,
+            ouvrable: false,
         };
         let clic = ligne.afficher(ui, |_| {});
         if clic.action == Some(ActionDeMesure::Supprimer) {

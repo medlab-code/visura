@@ -586,7 +586,7 @@ fn message_du_haut(photo: &PhotoOuverte, hauteur: &SessionHauteur) -> Option<Str
         });
     }
     photo
-        .hd_en_cours()
+        .hd_a_annoncer()
         .then(|| "Haute définition en cours…".to_owned())
 }
 

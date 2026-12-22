@@ -23,6 +23,8 @@ pub struct LigneDeMesure<'a> {
     /// Mesure courante : cadre bleu.
     pub choisie: bool,
     pub infobulle: Option<&'a str>,
+    /// Un clic ouvre la mesure ; sinon la ligne ne réagit pas.
+    pub ouvrable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,9 +62,15 @@ impl LigneDeMesure<'_> {
         let taille = vec2(ui.available_width(), ui.spacing().interact_size.y);
         let (zone, _) = ui.allocate_exact_size(taille, Sense::hover());
         // Avant le contenu : le bouton de suppression, posé par-dessus, garde ses propres clics.
-        let mut ligne = ui
-            .interact(zone, Id::unique(("mesure", self.nom)), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
+        let sens = if self.ouvrable {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let mut ligne = ui.interact(zone, Id::unique(("mesure", self.nom)), sens);
+        if self.ouvrable {
+            ligne = ligne.on_hover_cursor(CursorIcon::PointingHand);
+        }
         if let Some(infobulle) = self.infobulle {
             ligne = ligne.on_hover_text(infobulle);
         }
@@ -129,7 +137,11 @@ mod tests {
     use crate::boite_infos::essais::{centre_du_texte, clic};
 
     /// Action demandée par un clic en `cible` sur une fiche ; sans cible, la place du nom.
-    fn cliquer(contexte: &Context, cible: Option<Pos2>) -> (Option<ActionDeMesure>, Pos2, Rect) {
+    fn cliquer(
+        contexte: &Context,
+        ouvrable: bool,
+        cible: Option<Pos2>,
+    ) -> (Option<ActionDeMesure>, Pos2, Rect) {
         let valeur = ValeurMesuree::en_metres(8.38, 0.12);
         let (mut action, mut nom, mut cadre) = (None, Pos2::ZERO, Rect::NOTHING);
         let images = match cible {
@@ -154,6 +166,7 @@ mod tests {
                         resultat: Ok(&valeur),
                         choisie: false,
                         infobulle: None,
+                        ouvrable,
                     };
                     action = action.or(ligne.afficher(ui, |_| {}).action);
                     cadre = ui.min_rect();
@@ -168,16 +181,26 @@ mod tests {
     #[test]
     fn un_clic_ouvre_la_mesure_sauf_sur_la_suppression() {
         let contexte = Context::default();
-        let (rien, nom, cadre) = cliquer(&contexte, None);
+        let (rien, nom, cadre) = cliquer(&contexte, true, None);
         assert_eq!(rien, None);
         assert_eq!(
-            cliquer(&contexte, Some(nom)).0,
+            cliquer(&contexte, true, Some(nom)).0,
             Some(ActionDeMesure::Ouvrir)
         );
         let suppression = pos2(cadre.right() - 20.0, nom.y);
         assert_eq!(
-            cliquer(&contexte, Some(suppression)).0,
+            cliquer(&contexte, true, Some(suppression)).0,
             Some(ActionDeMesure::Supprimer)
         );
+    }
+
+    #[test]
+    fn une_ligne_qui_n_ouvre_rien_garde_sa_suppression() {
+        let contexte = Context::default();
+        let (_, nom, cadre) = cliquer(&contexte, false, None);
+        assert_eq!(cliquer(&contexte, false, Some(nom)).0, None);
+        let suppression = pos2(cadre.right() - 20.0, nom.y);
+        let action = cliquer(&contexte, false, Some(suppression)).0;
+        assert_eq!(action, Some(ActionDeMesure::Supprimer));
     }
 }

@@ -210,6 +210,8 @@ struct Visura {
     photo: Option<PhotoOuverte>,
     /// Photo ouverte à la fin de la séance précédente, à rouvrir à la première image.
     a_rouvrir: Option<String>,
+    /// Identifiant de la dernière photo ouverte, à rouvrir au prochain lancement ; vide si elle a été fermée.
+    derniere_photo: String,
     /// Mesures de hauteur et leurs lectures.
     hauteur: SessionHauteur,
     /// Outil de mesure de la carte (longueur, surface) et tracé en cours ; les mesures faites sont dans `hauteur.mesures`.
@@ -359,6 +361,10 @@ impl Visura {
         }
         let mut services = VerificationServices::new();
         services.lancer(contexte, &client);
+        let derniere_photo = creation
+            .storage
+            .and_then(|stockage| stockage.get_string(CLE_DERNIERE_PHOTO))
+            .unwrap_or_default();
         let mut filtres = creation
             .storage
             .and_then(|stockage| stockage.get_string(CLE_FILTRES))
@@ -409,10 +415,8 @@ impl Visura {
             lieux: LieuxPhoto::new(Arc::clone(&client)),
             ponts: Ponts::new(Arc::clone(&client)),
             photo: None,
-            a_rouvrir: creation
-                .storage
-                .and_then(|stockage| stockage.get_string(CLE_DERNIERE_PHOTO))
-                .filter(|id| !id.is_empty()),
+            a_rouvrir: Some(derniere_photo.clone()).filter(|id| !id.is_empty()),
+            derniere_photo,
             hauteur: SessionHauteur::default(),
             outils_carte: OutilsCarte::default(),
             mouvement: Mouvement::default(),
@@ -1154,6 +1158,7 @@ impl Visura {
             self.mouvement
                 .changer_de_photo(photo.vue.lacet - ancien_lacet);
         }
+        self.derniere_photo.clone_from(&photo.fiche.id);
         self.photo = Some(photo);
         self.message = None;
         if let Some(chrono) = &mut self.chrono {
@@ -1577,6 +1582,7 @@ impl Visura {
             return;
         };
         self.photo = None;
+        self.derniere_photo.clear();
         self.lecteur = None;
         self.message = Some(format!("Photo fermée : {raison}."));
     }
@@ -1611,6 +1617,7 @@ impl Visura {
             return;
         }
         self.photo = None;
+        self.derniere_photo.clear();
         self.lecteur = None;
         self.message = Some(format!(
             "Photo fermée : hors du département choisi ({}).",
@@ -2113,9 +2120,7 @@ impl eframe::App for Visura {
             }
             .to_owned(),
         );
-        if let Some(photo) = &self.photo {
-            stockage.set_string(CLE_DERNIERE_PHOTO, photo.fiche.id.clone());
-        }
+        stockage.set_string(CLE_DERNIERE_PHOTO, self.derniere_photo.clone());
         if let Some(chemin) = chemin_couche_sig() {
             stockage.set_string(CLE_SIG, self.sig.sauvegarder_session(&chemin));
         }

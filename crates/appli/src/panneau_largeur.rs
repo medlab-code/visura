@@ -182,13 +182,18 @@ fn commandes(ui: &mut Ui, mesures: &mut Mesures) {
 pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
     let (mut a_ouvrir, mut a_supprimer) = (None, None);
     let courante = mesures.indice_largeur_courante();
+    let infobulle = format!(
+        "Rendre cette largeur courante et ouvrir sa photo. Incertitude : {}",
+        INFOBULLE_INCERTITUDE.to_lowercase()
+    );
     for (indice, largeur) in mesures.largeurs().iter().enumerate() {
         let ligne = LigneDeMesure {
             icone: Icone::Largeur,
             nom: &largeur.nom,
             resultat: Ok(&largeur.resume()),
             choisie: !mesures.outil_de_photo_actif() && courante == Some(indice),
-            infobulle: Some("Rendre cette largeur courante et ouvrir sa photo"),
+            infobulle: Some(&infobulle),
+            ouvrable: true,
         };
         let en_cours = mesures.largeur_active() && courante == Some(indice);
         let clic = ligne.afficher(ui, |ui| {
