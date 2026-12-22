@@ -107,10 +107,10 @@ impl Etat {
         if ordre == Ordre::Lecture {
             return match (self.lecture_en_cours, self.lecteur_ouvert) {
                 _ if !self.affichable => Err(SANS_PHOTO),
-                (true, _) => Ok("Mettre la lecture en pause (Entrée)"),
-                (false, true) => Ok("Reprendre la lecture (Entrée)"),
+                (true, _) => Ok("Mettre la lecture en pause"),
+                (false, true) => Ok("Reprendre la lecture"),
                 _ if !self.a_voisine_dans_le_sens => Err("Fin de la séquence dans ce sens"),
-                _ => Ok("Lire la séquence dans le sens de la marche (Entrée)"),
+                _ => Ok("Lire la séquence dans le sens de la marche"),
             };
         }
         // Passer à une autre photo reste possible pendant le chargement : on peut enchaîner.

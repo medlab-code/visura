@@ -249,8 +249,8 @@ fn aide(commande: Commande, lecteur: &Lecteur) -> String {
     match commande {
         Commande::Sens(Sens::Arriere) => "Lire en arrière".to_owned(),
         Commande::Sens(Sens::Avant) => "Lire en avant".to_owned(),
-        Commande::Lecture if lecteur.en_pause => "Reprendre la lecture (Entrée)".to_owned(),
-        Commande::Lecture => "Mettre en pause (Entrée)".to_owned(),
+        Commande::Lecture if lecteur.en_pause => "Reprendre la lecture".to_owned(),
+        Commande::Lecture => "Mettre en pause".to_owned(),
         Commande::Vitesse => format!("Vitesse : {} photo(s) par seconde", lecteur.vitesse()),
         Commande::ChoisirVitesse(vitesse) => format!("{vitesse} photo(s) par seconde"),
         Commande::Arreter => "Arrêter la lecture".to_owned(),

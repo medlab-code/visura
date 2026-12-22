@@ -599,7 +599,7 @@ impl Visura {
         self.ouvrir_par_id(contexte, id);
     }
 
-    /// Exécute une commande de la barre de lecture, du bouton ⏯ ou de la touche Entrée.
+    /// Exécute une commande de la barre de lecture ou du bouton ⏯.
     fn commander_lecteur(&mut self, commande: Commande) {
         match (commande, &mut self.lecteur) {
             (Commande::Lecture, Some(lecteur)) => lecteur.basculer_pause(Instant::now()),
@@ -1751,6 +1751,7 @@ impl eframe::App for Visura {
             || self.fiches_sig.est_occupee()
             || self.sig.a_confirmer().is_some()
             || Popup::is_any_open(&contexte);
+        // Sans cela, Entrée actionnerait le bouton qui a le focus, dont ⏯.
         if !self.clavier_photo_bloque
             && self.photo.is_some()
             && contexte.memory(|m| m.focused().is_some())

@@ -55,7 +55,7 @@ pub enum ActionVisionneuse {
     VueDuDessus,
     /// Déplier ou replier les commandes posées sur la photo.
     BasculerCommandes,
-    /// Commande du lecteur de séquence (la barre de lecture, ⏯ ou Entrée).
+    /// Commande du lecteur de séquence (la barre de lecture ou ⏯).
     Lecteur(Commande),
 }
 
@@ -906,7 +906,7 @@ fn rotation_au_clavier(entree: &eframe::egui::InputState, rotation_animee: bool)
     )
 }
 
-/// Ordres des touches enfoncées à l'instant : Maj + flèches (quarts de tour, demi-tour), + et −, F11, Échap, C (suivre le cap) et Entrée (lecture).
+/// Ordres des touches enfoncées à l'instant : Maj + flèches (quarts de tour, demi-tour), + et −, F11, Échap et C (suivre le cap).
 fn ordres_du_clavier(entree: &eframe::egui::InputState, plein_ecran: bool) -> Vec<Ordre> {
     let m = entree.modifiers;
     if m.command || m.alt {
@@ -940,9 +940,6 @@ fn ordres_du_clavier(entree: &eframe::egui::InputState, plein_ecran: bool) -> Ve
     }
     if !m.shift && vient_d_etre_enfoncee(entree, Key::C) {
         ordres.push(Ordre::SuivreLeCap);
-    }
-    if !m.shift && vient_d_etre_enfoncee(entree, Key::Enter) {
-        ordres.push(Ordre::Lecture);
     }
     ordres
 }
@@ -1682,25 +1679,9 @@ mod tests {
     }
 
     #[test]
-    fn entree_declenche_la_lecture_meme_si_un_bouton_a_le_focus() {
+    fn entree_ne_declenche_pas_la_lecture() {
         let mut banc = Banc::nouveau();
         banc.image(Vec::new());
-        banc.contexte
-            .memory_mut(|m| m.request_focus(Id::unique("bouton_quelconque")));
-        let action = banc.image(touche(Key::Enter).events);
-        assert!(matches!(
-            action,
-            Some(ActionVisionneuse::Lecteur(Commande::Lecture))
-        ));
-    }
-
-    #[test]
-    fn entree_ne_declenche_pas_la_lecture_pendant_une_saisie_de_texte() {
-        let mut banc = Banc::nouveau();
-        banc.image(Vec::new());
-        let id = Id::unique("champ_de_texte_entree");
-        eframe::egui::text_edit::TextEditState::default().store(&banc.contexte, id);
-        banc.contexte.memory_mut(|m| m.request_focus(id));
         let action = banc.image(touche(Key::Enter).events);
         assert!(action.is_none());
     }
