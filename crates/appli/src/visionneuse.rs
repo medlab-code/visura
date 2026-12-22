@@ -853,6 +853,7 @@ fn dessiner_photo(ui: &Ui, photo: &PhotoOuverte, zone: Rect, rapport: f64, regla
     let pixels = ui.ctx().pixels_per_point();
     let rappel = RappelPhoto {
         cible: Cible::Principale,
+        zone,
         parametres: Parametres {
             reglage,
             ..photo.parametres(rapport, [zone.width() * pixels, zone.height() * pixels])

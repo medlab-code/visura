@@ -196,6 +196,7 @@ impl Loupe {
         let (champ_vertical, decentrage) = self.extrait(cadre);
         let rappel = RappelPhoto {
             cible: Cible::Loupe,
+            zone: self.disque,
             parametres: Parametres {
                 vue: Vue {
                     champ_vertical,

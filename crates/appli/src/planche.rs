@@ -269,7 +269,16 @@ fn afficher(contexte: &Context, decor: &mut Decor, boite: &mut Boite, taille: Ve
                 (&mut decor.dessus, 8192, &mut decor.export),
                 &mut decor.favoris,
                 (false, false),
-                (&decor.services, false),
+                (
+                    &decor.services,
+                    false,
+                    &crate::onglet_application::decrire_la_carte(
+                        "Intel UHD Graphics",
+                        eframe::egui_wgpu::wgpu::Backend::Dx12,
+                        eframe::egui_wgpu::wgpu::DeviceType::IntegratedGpu,
+                    ),
+                    false,
+                ),
                 &mut decor.filtres,
                 (&mut decor.sig, false, None),
             );

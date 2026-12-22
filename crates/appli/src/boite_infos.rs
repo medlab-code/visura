@@ -15,7 +15,7 @@ use crate::fiche::{ESPACE_FICHES, MARGE_CONTENU, fiche_selon, fiche_vide, intert
 use crate::filtres::{Filtres, formater_date_fr};
 use crate::icones::Icone;
 use crate::mesure_hauteur::Mesures;
-use crate::onglet_application::onglet_application;
+use crate::onglet_application::{CarteGraphique, onglet_application};
 use crate::onglet_dessus::onglet_dessus;
 use crate::onglet_favoris::{Renommage, onglet_favoris};
 use crate::onglet_filtres::onglet_filtres;
@@ -123,6 +123,8 @@ pub struct ReponseBoite {
     pub verifier_services: bool,
     /// Le vidage du cache disque est demandé.
     pub vider_cache: bool,
+    /// La limite à 30 images par seconde doit être mise ou retirée.
+    pub basculer_cadence: bool,
     /// La fenêtre « À propos » est demandée.
     pub ouvrir_a_propos: bool,
     /// Au moins un critère de filtrage des photos a changé.
@@ -222,8 +224,8 @@ impl Boite {
 
     /// Barre du haut, contenu de l'onglet, barre du bas (les deux barres seules si la boîte est repliée). `favoris` : la liste, que l'onglet
     /// « Favoris » modifie (renommage, suppression, réorganisation). `(ajout_en_cours, fichier_en_cours)` : l'état
-    /// des opérations de favoris lancées par l'application. `(services, vidage_cache_en_cours)` : état de la
-    /// vérification réseau et du vidage du cache disque.
+    /// des opérations de favoris lancées par l'application. `(services, vidage_cache_en_cours, carte_graphique,
+    /// cadence_limitee)` : ce que montre l'onglet « Application ».
     #[allow(clippy::too_many_arguments)]
     pub fn afficher(
         &mut self,
@@ -235,7 +237,12 @@ impl Boite {
         (dessus, limite_texture, export): (&mut VueDuDessus, u32, &mut ExportDessus),
         favoris: &mut Favoris,
         (ajout_en_cours, fichier_en_cours): (bool, bool),
-        (services, vidage_cache_en_cours): (&VerificationServices, bool),
+        (services, vidage_cache_en_cours, carte_graphique, cadence_limitee): (
+            &VerificationServices,
+            bool,
+            &CarteGraphique,
+            bool,
+        ),
         filtres: &mut Filtres,
         (sig, fiche_en_cours, message_fiche): (&mut SessionSig, bool, Option<&str>),
     ) -> ReponseBoite {
@@ -284,7 +291,13 @@ impl Boite {
                     &mut self.date_saisie,
                     &mut self.sequence_saisie,
                 ),
-                Onglet::Application => onglet_application(ui, services, vidage_cache_en_cours),
+                Onglet::Application => onglet_application(
+                    ui,
+                    services,
+                    vidage_cache_en_cours,
+                    carte_graphique,
+                    cadence_limitee,
+                ),
             });
             if reponse.retirer_sequence {
                 self.sequence_saisie.clear();

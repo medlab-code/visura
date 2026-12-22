@@ -11,10 +11,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use bytemuck::{Pod, Zeroable};
 use coeur::vue::Vue;
+use eframe::egui::{PaintCallbackInfo, Rect};
 use eframe::egui_wgpu::wgpu;
 use eframe::egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 
 use crate::panorama::{Panorama, creer_disposition};
+use crate::photo_gardee::{Cle, PhotoGardee};
 use crate::table_couches::ENTREES_MAX;
 
 /// Couches du tableau de tuiles HD au plus.
@@ -102,8 +104,8 @@ impl Cible {
 
 /// Contenu de l'uniforme de `photo.wgsl` ; chaque champ est un `vec4` (voir le shader).
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct Uniforme {
+#[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct Uniforme {
     vue: [f32; 4],
     taille: [f32; 4],
     image: [f32; 4],
@@ -214,6 +216,8 @@ pub struct RenduPhoto {
     /// Uniformes et groupes de liaison (groupe 1) de chaque cible, dans l'ordre de `Cible::indice`.
     uniformes: [wgpu::Buffer; 2],
     groupes: [wgpu::BindGroup; 2],
+    /// Dernier dessin de la visionneuse.
+    gardee: PhotoGardee,
 }
 
 /// Entrée de groupe de liaison pour un uniforme lu par les étapes `etapes`.
@@ -362,6 +366,7 @@ impl RenduPhoto {
             panorama: Panorama::new(device, &disposition_panorama),
             uniformes,
             groupes,
+            gardee: PhotoGardee::new(device, format),
         }
     }
 
@@ -383,11 +388,46 @@ impl RenduPhoto {
         envois: Vec<Envoi>,
         parametres: &Parametres,
         table: &[i32; ENTREES_MAX],
-    ) {
+    ) -> Uniforme {
+        if !envois.is_empty() {
+            self.gardee.perimer();
+        }
         for envoi in envois {
             self.panorama.appliquer(device, queue, envoi);
         }
-        self.ecrire_parametres(queue, Cible::Principale, parametres, table);
+        self.ecrire_parametres(queue, Cible::Principale, parametres, table)
+    }
+
+    /// Comme `mettre_a_jour`, puis redessine la photo gardée, de `taille` pixels, si elle a changé ; vrai dans ce
+    /// cas. Le dessin est soumis tout de suite : egui abandonne son encodeur quand la fenêtre n'a pas d'image à
+    /// présenter, et la texture resterait alors périmée.
+    pub fn preparer_principale(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        envois: Vec<Envoi>,
+        parametres: &Parametres,
+        table: &[i32; ENTREES_MAX],
+        taille: [u32; 2],
+    ) -> bool {
+        let uniforme = self.mettre_a_jour(device, queue, envois, parametres, table);
+        let cle = Cle {
+            uniforme,
+            table: *table,
+        };
+        let Some(vue) = self.gardee.a_redessiner(device, taille, cle) else {
+            return false;
+        };
+        let mut encodeur =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        self.dessiner(&mut passe_effacee(&mut encodeur, &vue), Cible::Principale);
+        queue.submit([encodeur.finish()]);
+        true
+    }
+
+    /// Recopie la photo gardée sur toute la zone du rendu en cours.
+    pub fn recopier(&self, passe: &mut wgpu::RenderPass<'_>) {
+        self.gardee.recopier(passe);
     }
 
     /// Écrit les paramètres de `cible` pour cette image (les textures ne changent pas).
@@ -397,7 +437,7 @@ impl RenduPhoto {
         cible: Cible,
         parametres: &Parametres,
         table: &[i32; ENTREES_MAX],
-    ) {
+    ) -> Uniforme {
         let echantillons = echantillons_par_pixel(
             parametres.vue.champ_vertical,
             parametres.taille_pixels[1],
@@ -412,6 +452,7 @@ impl RenduPhoto {
             bytemuck::bytes_of(&uniforme),
         );
         self.panorama.ecrire(queue, table);
+        uniforme
     }
 
     /// Dessine la photo de `cible` sur toute la zone du rendu en cours.
@@ -423,10 +464,48 @@ impl RenduPhoto {
     }
 }
 
+/// Passe de rendu qui remplit `vue`, d'abord effacée en noir.
+fn passe_effacee<'a>(
+    encodeur: &'a mut wgpu::CommandEncoder,
+    vue: &wgpu::TextureView,
+) -> wgpu::RenderPass<'a> {
+    encodeur.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("photo"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: vue,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+/// Taille en pixels entiers de la zone d'un rappel, comme egui la calcule pour son viewport : au moins 1 × 1, et au
+/// plus `limite` de côté.
+fn taille_de_la_zone(zone: Rect, ecran: &ScreenDescriptor, limite: u32) -> [u32; 2] {
+    let info = PaintCallbackInfo {
+        viewport: zone,
+        clip_rect: zone,
+        pixels_per_point: ecran.pixels_per_point,
+        screen_size_px: ecran.size_in_pixels,
+    };
+    let viewport = info.viewport_in_pixels();
+    [viewport.width_px, viewport.height_px].map(|cote| (cote.max(1) as u32).min(limite))
+}
+
 /// Rappel d'egui : photo à dessiner dans le rectangle de la visionneuse ou de la loupe. Les envois de textures
 /// ne sont pris que par la visionneuse : la loupe montre les mêmes textures.
 pub struct RappelPhoto {
     pub cible: Cible,
+    /// Zone du rappel, en points.
+    pub zone: Rect,
     pub parametres: Parametres,
     pub table: [i32; ENTREES_MAX],
     pub envois: FileEnvois,
@@ -437,7 +516,7 @@ impl CallbackTrait for RappelPhoto {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        _ecran: &ScreenDescriptor,
+        ecran: &ScreenDescriptor,
         _encodeur: &mut wgpu::CommandEncoder,
         ressources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
@@ -448,7 +527,10 @@ impl CallbackTrait for RappelPhoto {
                     let envois = prendre_envois(&mut file);
                     let table = table_sans_envois_en_attente(&self.table, &file);
                     drop(file);
-                    rendu.mettre_a_jour(device, queue, envois, &self.parametres, &table);
+                    let limite = device.limits().max_texture_dimension_2d;
+                    let taille = taille_de_la_zone(self.zone, ecran, limite);
+                    let parametres = &self.parametres;
+                    rendu.preparer_principale(device, queue, envois, parametres, &table, taille);
                 }
                 Cible::Loupe => {
                     let file = self.envois.lock().unwrap_or_else(PoisonError::into_inner);
@@ -463,12 +545,15 @@ impl CallbackTrait for RappelPhoto {
 
     fn paint(
         &self,
-        _info: eframe::egui::PaintCallbackInfo,
+        _info: PaintCallbackInfo,
         passe: &mut wgpu::RenderPass<'static>,
         ressources: &CallbackResources,
     ) {
         if let Some(rendu) = ressources.get::<RenduPhoto>() {
-            rendu.dessiner(passe, self.cible);
+            match self.cible {
+                Cible::Principale => rendu.recopier(passe),
+                Cible::Loupe => rendu.dessiner(passe, Cible::Loupe),
+            }
         }
     }
 }
@@ -562,12 +647,28 @@ pub mod hors_ecran {
         table: &[i32; ENTREES_MAX],
         loupe: Option<(&Parametres, [f32; 4])>,
     ) -> Vec<[u8; 4]> {
-        let [largeur, hauteur] = parametres.taille_pixels.map(|n| n as u32);
-        assert_eq!(largeur % 64, 0);
+        let taille = parametres.taille_pixels.map(|n| n as u32);
         rendu.mettre_a_jour(device, queue, envois, parametres, table);
         if let Some((parametres_loupe, _)) = loupe {
             rendu.ecrire_parametres(queue, Cible::Loupe, parametres_loupe, table);
         }
+        lire_image(device, queue, taille, |passe| {
+            rendu.dessiner(passe, Cible::Principale);
+            if let Some((_, [x, y, l, h])) = loupe {
+                passe.set_viewport(x, y, l, h, 0.0, 1.0);
+                rendu.dessiner(passe, Cible::Loupe);
+            }
+        })
+    }
+
+    /// Remplit par `dessin` une image de `largeur` × `hauteur` pixels (largeur multiple de 64) et rend ses pixels.
+    pub fn lire_image(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        [largeur, hauteur]: [u32; 2],
+        dessin: impl FnOnce(&mut wgpu::RenderPass<'_>),
+    ) -> Vec<[u8; 4]> {
+        assert_eq!(largeur % 64, 0);
         let cible = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("cible"),
             size: wgpu::Extent3d {
@@ -590,30 +691,8 @@ pub mod hors_ecran {
         });
         let mut encodeur =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        {
-            let vue = cible.create_view(&wgpu::TextureViewDescriptor::default());
-            let mut passe = encodeur.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("photo"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &vue,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            rendu.dessiner(&mut passe, Cible::Principale);
-            if let Some((_, [x, y, l, h])) = loupe {
-                passe.set_viewport(x, y, l, h, 0.0, 1.0);
-                rendu.dessiner(&mut passe, Cible::Loupe);
-            }
-        }
+        let vue = cible.create_view(&wgpu::TextureViewDescriptor::default());
+        dessin(&mut passe_effacee(&mut encodeur, &vue));
         encodeur.copy_texture_to_buffer(
             cible.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -648,7 +727,7 @@ pub mod hors_ecran {
 mod tests {
     use std::f64::consts::TAU;
 
-    use super::hors_ecran::{image, peripherique, rendre, rendre_avec_loupe};
+    use super::hors_ecran::{image, lire_image, peripherique, rendre, rendre_avec_loupe};
     use super::*;
 
     const LARGEUR: u32 = 128;
@@ -1319,5 +1398,91 @@ mod tests {
             .filter(|i| pixel(&autre, LARGEUR - 40 + i, 40) != pixel(&seule, LARGEUR - 40 + i, 40))
             .count();
         assert!(differents > 8, "l'essai distingue le décentrage");
+    }
+
+    /// Photo à 360° sans aucune symétrie : ni haut et bas, ni gauche et droite ne se ressemblent.
+    fn dissymetrique() -> Vec<Envoi> {
+        vec![
+            Envoi::NouvellePhoto {
+                grille: None,
+                couches: 0,
+            },
+            Envoi::Base(image(1024, 512, |x, y| {
+                [(x / 4) as u8, (y / 2) as u8, (x * y / 2048) as u8]
+            })),
+        ]
+    }
+
+    #[test]
+    fn la_photo_recopiee_est_celle_du_rendu_direct() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let (device, queue) = &peripherique;
+        let mut rendu = RenduPhoto::new(device, FORMAT_TEXTURE);
+        let parametres = parametres(vue(30.0, 20.0, 90.0), ProjectionImage::Equirectangulaire);
+        let directe = rendre(
+            &peripherique,
+            &mut rendu,
+            dissymetrique(),
+            &parametres,
+            &SANS_TABLE,
+        );
+        let taille = [LARGEUR, HAUTEUR];
+        rendu.preparer_principale(device, queue, Vec::new(), &parametres, &SANS_TABLE, taille);
+        let recopiee = lire_image(device, queue, taille, |passe| rendu.recopier(passe));
+        assert_ne!(pixel(&directe, 10, 5), pixel(&directe, 10, 58));
+        assert_ne!(pixel(&directe, 10, 5), pixel(&directe, 117, 5));
+        assert_eq!(recopiee, directe);
+    }
+
+    #[test]
+    fn la_photo_n_est_redessinee_que_si_elle_change() {
+        let Some((device, queue)) = peripherique_ou_arret() else {
+            return;
+        };
+        let mut rendu = RenduPhoto::new(&device, FORMAT_TEXTURE);
+        let mut preparer = |envois, parametres: &Parametres, table, taille| {
+            rendu.preparer_principale(&device, &queue, envois, parametres, table, taille)
+        };
+        let taille = [LARGEUR, HAUTEUR];
+        let initiaux = parametres(vue(0.0, 0.0, 60.0), ProjectionImage::Equirectangulaire);
+        assert!(preparer(dissymetrique(), &initiaux, &SANS_TABLE, taille));
+        assert!(!preparer(Vec::new(), &initiaux, &SANS_TABLE, taille));
+
+        let tournee = Parametres {
+            vue: vue(1.0, 0.0, 60.0),
+            ..initiaux
+        };
+        assert!(preparer(Vec::new(), &tournee, &SANS_TABLE, taille));
+        let eclaircie = Parametres {
+            reglage: [1.2, 1.0],
+            ..tournee
+        };
+        assert!(preparer(Vec::new(), &eclaircie, &SANS_TABLE, taille));
+        let mut table = SANS_TABLE;
+        table[0] = 0;
+        assert!(preparer(Vec::new(), &eclaircie, &table, taille));
+        assert!(preparer(Vec::new(), &eclaircie, &table, [64, 64]));
+        assert!(!preparer(Vec::new(), &eclaircie, &table, [64, 64]));
+        let base = vec![Envoi::Base(bandes())];
+        assert!(preparer(base, &eclaircie, &table, [64, 64]));
+        assert!(!preparer(Vec::new(), &eclaircie, &table, [64, 64]));
+    }
+
+    #[test]
+    fn la_taille_gardee_est_celle_du_viewport_d_egui() {
+        let ecran = ScreenDescriptor {
+            size_in_pixels: [1000, 800],
+            pixels_per_point: 1.25,
+        };
+        let zone =
+            |x: f32, y: f32, l: f32, h: f32| Rect::from_min_size([x, y].into(), [l, h].into());
+        // Bords arrondis un à un : de 0,625 (1) à 126,25 (126), soit 125 pixels.
+        let decalee = zone(0.5, 0.0, 100.5, 40.0);
+        assert_eq!(taille_de_la_zone(decalee, &ecran, 4096), [125, 50]);
+        assert_eq!(taille_de_la_zone(Rect::NOTHING, &ecran, 4096), [1, 1]);
+        let immense = zone(0.0, 0.0, 800.0, 40.0);
+        assert_eq!(taille_de_la_zone(immense, &ecran, 512), [512, 50]);
     }
 }

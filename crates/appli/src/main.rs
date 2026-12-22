@@ -15,6 +15,7 @@ mod barre_photo;
 mod barre_sombre;
 mod boite_infos;
 mod cadastre_carte;
+mod cadence;
 mod capture;
 mod carte;
 mod carte_dates;
@@ -62,6 +63,7 @@ mod parcelle_visee;
 mod partage;
 mod photo;
 mod photo_absente;
+mod photo_gardee;
 #[cfg(test)]
 mod planche;
 #[cfg(test)]
@@ -99,15 +101,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use boite_infos::{Boite, Onglet, ReponseBoite};
+use cadence::Cadence;
 use coeur::dessus::cadre::DEMI_LONG;
 use eframe::egui::{
-    Align2, Area, Color32, Context, Frame, Id, Key, Margin, Modifiers, Order, Popup, Rect,
-    RichText, Ui, Vec2, ViewportCommand,
+    Align2, Area, Color32, Context, Frame, Id, Key, Margin, Modifiers, Order, Popup, RawInput,
+    Rect, RichText, Ui, Vec2, ViewportCommand,
 };
 use geo::geodesie::LonLat;
 use interface::requeteur::RequeteurGeo;
 use interface::tache::Tache;
 use interface::theme;
+use onglet_application::CarteGraphique;
 use services::cache::{dossier_cache, emplacement_cache, limiter_taille, vider_dossier};
 use services::fichier::ecrire_atomique;
 use services::panoramax::{Photo, distance_m};
@@ -291,6 +295,10 @@ struct Visura {
     accueil_ouvert: bool,
     a_propos: bool,
     services: VerificationServices,
+    /// Carte graphique qui dessine, montrée dans l'onglet « Application ».
+    carte_graphique: CarteGraphique,
+    /// Limite à 30 images par seconde.
+    cadence: Cadence,
     vidage_cache: Option<Tache<Result<(), String>>>,
     /// Export de la vue du dessus en GeoTIFF.
     export_dessus: ExportDessus,
@@ -316,6 +324,12 @@ impl Visura {
             .as_ref()
             .expect("eframe est compilé avec le rendu wgpu");
         let limite_texture = rendu.device.limits().max_texture_dimension_2d;
+        let adaptateur = rendu.adapter.get_info();
+        let carte_graphique = onglet_application::decrire_la_carte(
+            &adaptateur.name,
+            adaptateur.backend,
+            adaptateur.device_type,
+        );
         let rendu_photo = RenduPhoto::new(&rendu.device, rendu.target_format);
         let rendu_dessus = RenduDessus::new(
             &rendu.device,
@@ -485,6 +499,13 @@ impl Visura {
             accueil_ouvert: true,
             a_propos: false,
             services,
+            carte_graphique,
+            cadence: Cadence::new(
+                creation
+                    .storage
+                    .and_then(|stockage| stockage.get_string(CLE_CADENCE_LIMITEE))
+                    .is_some_and(|valeur| valeur == "1"),
+            ),
             vidage_cache: None,
             export_dessus: ExportDessus::default(),
             message_cache: None,
@@ -1450,7 +1471,12 @@ impl Visura {
             ),
             &mut self.favoris,
             etat_favoris,
-            (&self.services, self.vidage_cache.is_some()),
+            (
+                &self.services,
+                self.vidage_cache.is_some(),
+                &self.carte_graphique,
+                self.cadence.limitee,
+            ),
             &mut self.filtres,
             (
                 &mut self.sig,
@@ -1634,6 +1660,9 @@ enum Orientation {
 
 /// Clé de l'interrupteur « Suivre le cap » (« 1 » ou « 0 ») ; activé au premier lancement.
 const CLE_SUIVRE_LE_CAP: &str = "suivre_le_cap";
+
+/// Clé de la limite à 30 images par seconde (« 1 » ou « 0 ») ; désactivée au premier lancement.
+const CLE_CADENCE_LIMITEE: &str = "cadence_limitee";
 
 /// Clé de l'onglet de la boîte d'informations (voir `Onglet::en_chaine`).
 const CLE_ONGLET: &str = "onglet_boite";
@@ -1821,6 +1850,9 @@ impl Visura {
         if reponse.basculer_dessus {
             self.basculer_la_vue_du_dessus();
         }
+        if reponse.basculer_cadence {
+            self.cadence.limitee = !self.cadence.limitee;
+        }
         if reponse.ouvrir_a_propos {
             self.a_propos = true;
         }
@@ -1984,6 +2016,11 @@ impl Visura {
 }
 
 impl eframe::App for Visura {
+    /// Appelé une fois par image, avant tout calcul (`ui` peut l'être plusieurs fois).
+    fn raw_input_hook(&mut self, _contexte: &Context, _entree: &mut RawInput) {
+        self.cadence.patienter();
+    }
+
     fn save(&mut self, stockage: &mut dyn eframe::Storage) {
         stockage.set_string(
             CLE_COMMANDES_DEPLIEES,
@@ -2010,6 +2047,7 @@ impl eframe::App for Visura {
         for (cle, valeur) in [
             (CLE_AFFICHER_CADASTRE, self.carte.afficher_cadastre),
             (CLE_NUMERO_DE_PARCELLE, self.numero_de_parcelle),
+            (CLE_CADENCE_LIMITEE, self.cadence.limitee),
         ] {
             stockage.set_string(cle, if valeur { "1" } else { "0" }.to_owned());
         }
