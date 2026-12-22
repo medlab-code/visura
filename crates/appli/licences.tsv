@@ -32,14 +32,17 @@ atspi-proxies	0.13.0	Apache-2.0 OR MIT
 aws-lc-rs	1.20.0	ISC AND (Apache-2.0 OR ISC)
 aws-lc-sys	0.48.0	ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)
 base64	0.21.7	MIT OR Apache-2.0
+base64	0.22.1	MIT OR Apache-2.0
 base64	0.23.1	MIT OR Apache-2.0
 bit-set	0.10.0	Apache-2.0 OR MIT
 bit-vec	0.9.1	Apache-2.0 OR MIT
 bitflags	2.13.2	MIT OR Apache-2.0
 block-buffer	0.10.4	MIT OR Apache-2.0
 blocking	1.7.0	Apache-2.0 OR MIT
+bumpalo	3.20.4	MIT OR Apache-2.0
 bytemuck	1.25.2	Zlib OR Apache-2.0 OR MIT
 bytemuck_derive	1.12.1 (proc-macro)	Zlib OR Apache-2.0 OR MIT
+byteorder	1.5.1	Unlicense OR MIT
 byteorder-lite	0.1.0	Unlicense OR MIT
 bytes	1.12.2	MIT
 cacache	13.1.0	Apache-2.0
@@ -52,8 +55,10 @@ clipboard-win	5.5.0	BSL-1.0
 cobs	0.3.0	MIT OR Apache-2.0
 codespan-reporting	0.13.1	Apache-2.0
 color	0.3.3	Apache-2.0 OR MIT
+color_quant	1.1.0	MIT
 concurrent-queue	2.5.0	Apache-2.0 OR MIT
 configparser	3.3.0	MIT OR LGPL-3.0-or-later
+core_maths	0.1.1	MIT
 cpufeatures	0.2.17	MIT OR Apache-2.0
 crc32fast	1.5.6	MIT OR Apache-2.0
 crossbeam-utils	0.8.23	MIT OR Apache-2.0
@@ -101,6 +106,7 @@ flate2	1.1.11	MIT OR Apache-2.0
 float-cmp	0.9.0	MIT
 foldhash	0.1.5	Zlib
 foldhash	0.2.0	Zlib
+font-types	0.11.3	MIT OR Apache-2.0
 font-types	0.12.7	MIT OR Apache-2.0
 fontique	0.13.0	Apache-2.0 OR MIT
 form_urlencoded	1.2.3	MIT OR Apache-2.0
@@ -119,6 +125,7 @@ generic-array	0.14.7	MIT
 geo-types	0.7.21	MIT OR Apache-2.0
 gethostname	1.1.0	Apache-2.0
 getrandom	0.4.4	MIT OR Apache-2.0
+gif	0.14.2	MIT OR Apache-2.0
 glifo	0.5.0	Apache-2.0 OR MIT
 glow	0.17.0	MIT OR Apache-2.0 OR Zlib
 glutin_wgl_sys	0.6.1	Apache-2.0
@@ -153,6 +160,7 @@ idna	1.1.0	MIT OR Apache-2.0
 idna_adapter	1.2.2	Apache-2.0 OR MIT
 image	0.25.10	MIT OR Apache-2.0
 image-webp	0.2.5	MIT OR Apache-2.0
+imagesize	0.14.0	MIT
 imagesize	0.15.0	MIT
 indexmap	2.15.0	Apache-2.0 OR MIT
 ipnet	2.12.3	MIT OR Apache-2.0
@@ -160,7 +168,9 @@ itertools	0.15.0	MIT OR Apache-2.0
 itoa	1.0.19	MIT OR Apache-2.0
 jpeg-decoder	0.3.2	MIT OR Apache-2.0
 khronos-egl	6.0.0	MIT/Apache-2.0
+krilla	0.8.2	MIT OR Apache-2.0
 kurbo	0.13.1	Apache-2.0 OR MIT
+laz	0.14.0	Apache-2.0
 libc	0.2.191	MIT OR Apache-2.0
 libloading	0.8.9	ISC
 libm	0.2.16	MIT
@@ -203,6 +213,7 @@ parking	2.2.1	Apache-2.0 OR MIT
 parking_lot	0.12.5	MIT OR Apache-2.0
 parking_lot_core	0.9.12	MIT OR Apache-2.0
 parlance	0.1.2	Apache-2.0 OR MIT
+pdf-writer	0.15.0	MIT OR Apache-2.0
 peniko	0.6.1	Apache-2.0 OR MIT
 percent-encoding	2.3.2	MIT OR Apache-2.0
 petgraph	0.8.3	MIT OR Apache-2.0
@@ -227,17 +238,20 @@ proc-macro-crate	3.5.0	MIT OR Apache-2.0
 proc-macro2	1.0.107	MIT OR Apache-2.0
 profiling	1.0.18	MIT OR Apache-2.0
 pxfm	0.2.1	BSD-3-Clause OR Apache-2.0
+qrcode	0.14.1	MIT OR Apache-2.0
 quick-error	2.0.1	MIT/Apache-2.0
 quick-xml	0.41.0	MIT
 quote	1.0.47	MIT OR Apache-2.0
 range-alloc	0.1.5	MIT OR Apache-2.0
 raw-window-handle	0.6.2	MIT OR Apache-2.0 OR Zlib
+read-fonts	0.39.2	MIT OR Apache-2.0
 read-fonts	0.46.0	MIT OR Apache-2.0
 reflink-copy	0.1.34	MIT/Apache-2.0
 renderdoc-sys	1.1.0	MIT OR Apache-2.0
 reqwest	0.13.5	MIT OR Apache-2.0
 reqwest-middleware	0.5.2	MIT OR Apache-2.0
 resvg	0.50.0	Apache-2.0 OR MIT
+rfd	0.18.0	MIT
 rgb	0.8.53	MIT
 ron	0.12.3	MIT OR Apache-2.0
 roxmltree	0.21.3	MIT OR Apache-2.0
@@ -251,6 +265,8 @@ rustls-native-certs	0.8.5	Apache-2.0 OR ISC OR MIT
 rustls-pki-types	1.16.0	MIT OR Apache-2.0
 rustls-platform-verifier	0.7.1	MIT OR Apache-2.0
 rustls-webpki	0.103.17	ISC
+rustybuzz	0.20.1	MIT
+ryu	1.0.23	Apache-2.0 OR BSL-1.0
 same-file	1.0.6	Unlicense/MIT
 scoped-tls	1.0.1	MIT/Apache-2.0
 scopeguard	1.2.0	MIT OR Apache-2.0
@@ -268,6 +284,7 @@ signal-hook-registry	1.4.9	MIT OR Apache-2.0
 simd-adler32	0.3.10	MIT
 simplecss	0.2.2	Apache-2.0 OR MIT
 siphasher	1.0.5	MIT OR Apache-2.0
+skrifa	0.42.1	MIT OR Apache-2.0
 skrifa	0.49.0	MIT OR Apache-2.0
 slab	0.4.12	MIT
 smallvec	1.16.6	MIT OR Apache-2.0
@@ -282,6 +299,7 @@ stable_deref_trait	1.2.1	MIT OR Apache-2.0
 static_assertions	1.1.0	MIT OR Apache-2.0
 strength_reduce	0.2.4	MIT OR Apache-2.0
 strict-num	0.1.1	MIT
+subsetter	0.2.6	MIT OR Apache-2.0
 subtle	2.6.1	BSD-3-Clause
 svgtypes	0.16.2	Apache-2.0 OR MIT
 syn	2.0.119	MIT OR Apache-2.0
@@ -324,6 +342,8 @@ type-map	0.5.1	MIT/Apache-2.0
 typeid	1.0.3	MIT OR Apache-2.0
 typenum	1.20.1	MIT OR Apache-2.0
 unicase	2.10.0	MIT OR Apache-2.0
+unicode-bidi-mirroring	0.4.0	MIT/Apache-2.0
+unicode-ccc	0.4.0	MIT/Apache-2.0
 unicode-general-category	1.1.0	Apache-2.0
 unicode-ident	1.0.27	(MIT OR Apache-2.0) AND Unicode-3.0
 unicode-properties	0.1.5	(MIT OR Apache-2.0) AND Unicode-3.0
@@ -355,6 +375,7 @@ wayland-scanner	0.31.11 (proc-macro)	MIT
 wayland-sys	0.31.11	MIT
 web-time	1.1.0	MIT OR Apache-2.0
 webbrowser	1.2.8	MIT OR Apache-2.0
+weezl	0.1.12	MIT OR Apache-2.0
 wgpu	30.0.2	MIT OR Apache-2.0
 wgpu-core	30.0.2	MIT OR Apache-2.0
 wgpu-core-deps-windows-linux-android	30.0.2	MIT OR Apache-2.0
@@ -386,6 +407,7 @@ windows_x86_64_msvc	0.52.6	MIT OR Apache-2.0
 winit	0.30.13	Apache-2.0
 winnow	1.0.5	MIT
 wl-clipboard-rs	0.9.5	MIT OR Apache-2.0
+write-fonts	0.48.1	MIT OR Apache-2.0
 writeable	0.6.4	Unicode-3.0
 x11-dl	2.21.0	MIT
 x11rb	0.13.2	MIT OR Apache-2.0
@@ -393,6 +415,7 @@ x11rb-protocol	0.13.2	MIT OR Apache-2.0
 xcursor	0.3.12	MIT
 xkbcommon-dl	0.4.2	MIT
 xkeysym	0.2.1	MIT OR Apache-2.0 OR Zlib
+xmp-writer	0.3.4	MIT OR Apache-2.0
 xxhash-rust	0.8.21	BSL-1.0
 yeslogic-fontconfig-sys	6.0.2	MIT
 yoke	0.8.4	Unicode-3.0
