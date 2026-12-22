@@ -27,8 +27,8 @@ use coeur::sig::style::{
 use coeur::sig::{CoucheSig, Crs, Geometrie, PointGeo, Recalage, Valeur, est_uuid};
 use coeur::vue::normaliser_angle;
 use eframe::egui::{
-    Align2, Color32, Context, FontId, Key, Mesh, Painter, Pos2, Rect, Response, Shape, Stroke, Ui,
-    Vec2, pos2, vec2,
+    Align2, Color32, Context, CursorIcon, FontId, Key, Mesh, Painter, Pos2, Rect, Response, Shape,
+    Stroke, Ui, Vec2, pos2, vec2,
 };
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use interface::tache::Tache;
@@ -868,7 +868,8 @@ impl SessionSig {
         }
     }
 
-    /// Dessine les objets SIG proches dans la photo 360° et, hors mesure active, gère leur recalage et leur fiche.
+    /// Dessine les objets SIG proches dans la photo 360° et, hors mesure active, gère leur recalage et leur fiche. Vrai
+    /// si le pointeur est réservé à ces objets (recalage en cours ou pastille survolée) : il ne navigue alors pas.
     pub fn afficher_dans_photo(
         &mut self,
         ui: &mut Ui,
@@ -876,10 +877,10 @@ impl SessionSig {
         reponse: &Response,
         interactif: bool,
         clavier_libre: bool,
-    ) {
+    ) -> bool {
         if !self.couche.as_ref().is_some_and(|c| c.visible) {
             self.recalage_photo = None;
-            return;
+            return false;
         }
         self.suivre_recalage(vue);
         let pastilles = self.dessiner_marques(ui, vue, interactif);
@@ -887,7 +888,18 @@ impl SessionSig {
             self.recaler_au_clavier(ui, vue);
         }
         if !interactif {
-            return;
+            return false;
+        }
+        // Relevé avant le clic, qui peut terminer le recalage.
+        let en_recalage = self.recalage_en_cours();
+        let survole = reponse
+            .hover_pos()
+            .or(reponse.interact_pointer_pos())
+            .is_some_and(|pos| pastille_proche(&pastilles, pos).is_some());
+        if survole {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        } else if en_recalage && reponse.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
         }
         if let Some(clic) = reponse.interact_pointer_pos() {
             let vise = pastille_proche(&pastilles, clic);
@@ -897,6 +909,7 @@ impl SessionSig {
                 self.recaler_au_clic(vue, clic, vise);
             }
         }
+        en_recalage || survole
     }
 
     /// Abandonne le recalage si la photo a changé, et note si le sol dont il dépend est lu.
@@ -2077,6 +2090,11 @@ pub mod essais {
             decalage_initial: None,
             sol_lu,
         });
+    }
+
+    /// Abandonne la sélection de recalage : l'objet 0 attend un clic sur sa pastille.
+    pub fn quitter_le_recalage(session: &mut SessionSig) {
+        session.recalage_photo = None;
     }
 
     /// Décalage de l'objet 0 dans la photo d'identifiant `id`.

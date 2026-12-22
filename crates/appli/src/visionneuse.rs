@@ -282,6 +282,7 @@ pub fn afficher(
     if en_visee && reponse.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
     }
+    let mut pointeur_sig = false;
     if let Some(cadre) = cadre.filter(|_| !image_seule) {
         let interactif_sig = !reduite
             && !hauteur.mesures.outil_de_photo_actif()
@@ -294,9 +295,10 @@ pub fn afficher(
             hauteur_camera: hauteur_camera(&hauteur.preparations, &photo.fiche),
         };
         let clavier_libre = !saisie_texte_active(ui, navigation.saisie_texte);
-        outils
-            .sig
-            .afficher_dans_photo(ui, &vue_sig, &reponse, interactif_sig, clavier_libre);
+        pointeur_sig =
+            outils
+                .sig
+                .afficher_dans_photo(ui, &vue_sig, &reponse, interactif_sig, clavier_libre);
         dessiner_mesures(
             ui,
             photo,
@@ -315,7 +317,13 @@ pub fn afficher(
             zone,
             rapport,
         };
-        let a_ouvrir = navigation_sol::afficher(ui, photo, &projection, &reponse, sur_commandes);
+        let a_ouvrir = navigation_sol::afficher(
+            ui,
+            photo,
+            &projection,
+            &reponse,
+            sur_commandes || pointeur_sig,
+        );
         action = action.or(a_ouvrir.map(ActionVisionneuse::Aller));
     }
     if let Some(dates) = dates
@@ -1382,6 +1390,29 @@ mod tests {
         assert!(crate::sig::essais::decalage(&banc.sig, &id).is_none());
         let haut = banc.image(touche(Key::ArrowUp).events);
         assert_eq!(identifiant(haut).as_deref(), Some("apres"));
+    }
+
+    #[test]
+    fn un_clic_sur_la_pastille_puis_au_sol_recale_sans_changer_de_photo() {
+        let mut banc = banc_au_sol();
+        let photo = banc.photo.fiche.clone();
+        // Objet au sol, 8 m devant la photo.
+        let cap = photo.cap_de_mesure().expect("cap").to_radians();
+        let lat = photo.position.lat + 8.0 * cap.cos() / 111_200.0;
+        let lon = photo.position.lon
+            + 8.0 * cap.sin() / (111_200.0 * photo.position.lat.to_radians().cos());
+        banc.sig = crate::sig::essais::session(&[(lon, lat)]);
+        crate::sig::essais::recaler_le_premier(&mut banc.sig, &photo, true);
+        crate::sig::essais::quitter_le_recalage(&mut banc.sig);
+        banc.image(Vec::new());
+
+        let pastille = banc.ecran_du_sol(0.0, 8.0);
+        assert!(banc.cliquer(pastille).is_none(), "aucune photo ouverte");
+        assert!(banc.sig.recalage_en_cours());
+        assert!(banc.cliquer(pastille + vec2(40.0, 0.0)).is_none());
+        assert!(!banc.sig.recalage_en_cours());
+        let [lacet, _] = crate::sig::essais::decalage(&banc.sig, &photo.id).expect("recalé");
+        assert!(lacet > 0.0, "déplacé vers la droite");
     }
 
     #[test]
