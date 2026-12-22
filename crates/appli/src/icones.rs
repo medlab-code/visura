@@ -57,6 +57,8 @@ pub enum Icone {
     Annuler,
     Refaire,
     Profil,
+    /// Vue du dessus, dans la barre de la photo.
+    Faucon,
     Luminosite,
     PleinEcran,
     QuitterPleinEcran,
@@ -160,7 +162,11 @@ impl Icone {
                 "refaire",
                 r#"<path d="m16 5 4 4-4 4M20 9H10a5 5 0 0 0 0 10h3"/>"#
             ),
-            Self::Profil => icone!("profil", r#"<path d="M3 17h4l3-6h5l2 4h4"/>"#),
+            Self::Profil => icone!("profil", r#"<path d="M2 12h9l2.5 6h2l6-13"/>"#),
+            Self::Faucon => icone!(
+                "faucon",
+                r#"<path transform="rotate(45 12 12) translate(0 .6)" fill="white" stroke="none" d="M12 3.2c1 0 1.6.9 1.6 2.2 0 1 .5 1.6 1.5 2C18.5 8.8 21 11.2 22.7 15.5c-2.9-2.6-5.6-3.4-8.7-3.1l-.7 3.6 1.9 4.6L12 19.3l-3.2 1.3L10.7 16l-.7-3.6c-3.1-.3-5.8.5-8.7 3.1C3 11.2 5.5 8.8 8.9 7.4c1-.4 1.5-1 1.5-2 0-1.3.6-2.2 1.6-2.2z"/>"#
+            ),
             Self::Luminosite => icone!(
                 "luminosite",
                 r#"<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/>"#

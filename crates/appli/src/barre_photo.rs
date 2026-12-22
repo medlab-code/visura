@@ -7,12 +7,11 @@
 //! capture et le plein écran. Même style que la colonne de commandes (`barre_sombre`).
 //! Dessin et clics seulement : l'état est dans `visionneuse` et `mesure_hauteur`.
 
-use std::f32::consts::FRAC_PI_4;
 use std::sync::Arc;
 
 use eframe::egui::{
     Color32, Context, CursorIcon, FontId, Galley, Id, Key, Modifiers, Painter, Pos2, Rect, Sense,
-    Shape, Stroke, Ui, Vec2, pos2, vec2,
+    Stroke, Ui, Vec2, pos2, vec2,
 };
 
 use crate::barre_outils_carte::bouton_de_barre;
@@ -91,21 +90,21 @@ pub struct Etat<'a> {
 }
 
 impl Demande {
-    /// Icône du bouton ; `None` pour la vue du dessus, dont le faucon est dessiné au pinceau.
-    fn icone(self, plein_ecran: bool) -> Option<Icone> {
-        Some(match self {
+    /// Icône du bouton.
+    fn icone(self, plein_ecran: bool) -> Icone {
+        match self {
             Self::Hauteur => Icone::Hauteur,
             Self::Largeur => Icone::Largeur,
             Self::Annuler => Icone::Annuler,
             Self::Refaire => Icone::Refaire,
             Self::ToutEffacer => Icone::Supprimer,
             Self::Profil => Icone::Profil,
-            Self::VueDuDessus => return None,
+            Self::VueDuDessus => Icone::Faucon,
             Self::Image => Icone::Luminosite,
             Self::Capture => Icone::Photo,
             Self::PleinEcran if plein_ecran => Icone::QuitterPleinEcran,
             Self::PleinEcran => Icone::PleinEcran,
-        })
+        }
     }
 }
 
@@ -393,10 +392,8 @@ fn bouton(ui: &Ui, peintre: &Painter, id: Id, quoi: Demande, rect: Rect, etat: &
     }
     barre_sombre::fond_du_bouton(peintre, rect, etat.allume(quoi), survole);
     let couleur = barre_sombre::encre(actif);
-    match quoi.icone(etat.plein_ecran) {
-        Some(icone) => icone.dessiner_a_la_taille(ui, rect, couleur, COTE_ICONE),
-        None => dessiner_faucon(peintre, rect.center(), couleur),
-    }
+    quoi.icone(etat.plein_ecran)
+        .dessiner_a_la_taille(ui, rect, couleur, COTE_ICONE);
     reponse.clicked() && actif
 }
 
@@ -405,9 +402,7 @@ fn bouton(ui: &Ui, peintre: &Painter, id: Id, quoi: Demande, rect: Rect, etat: &
 pub fn afficher_en_ligne(ui: &mut Ui, etat: &Etat, demandes: &[Demande]) -> Option<Demande> {
     let mut demande = None;
     for &quoi in demandes {
-        let Some(icone) = quoi.icone(etat.plein_ecran) else {
-            continue;
-        };
+        let icone = quoi.icone(etat.plein_ecran);
         let aide = etat.aide(quoi);
         let clic = ui
             .add_enabled_ui(aide.is_ok(), |ui| {
@@ -435,48 +430,6 @@ fn separateurs(peintre: &Painter, disposition: &Disposition) {
             Stroke::new(1.0, Color32::from_white_alpha(70)),
         );
     }
-}
-
-/// Faucon vu de dessous, penché à 45°, comme le bouton de la vue du dessus du site (`Attente.icones.faucon`,
-/// `src/attente.js`). Coordonnées du dessin du site (carré de 24), en morceaux convexes : tête, corps, queue, ailes.
-fn dessiner_faucon(peintre: &Painter, centre: Pos2, couleur: Color32) {
-    const TETE: [[f32; 2]; 5] = [
-        [10.7, 6.2],
-        [11.0, 4.9],
-        [12.0, 4.0],
-        [13.0, 4.9],
-        [13.3, 6.2],
-    ];
-    const CORPS: [[f32; 2]; 4] = [[10.7, 6.2], [13.3, 6.2], [13.3, 16.0], [10.7, 16.0]];
-    const QUEUE: [[f32; 2]; 4] = [[10.7, 16.0], [13.3, 16.0], [15.3, 19.5], [8.7, 19.5]];
-    const AILE: [[f32; 2]; 7] = [
-        [13.3, 9.0],
-        [16.0, 8.7],
-        [19.0, 9.1],
-        [22.0, 10.5],
-        [19.0, 10.9],
-        [16.0, 12.0],
-        [13.3, 13.2],
-    ];
-    // Un point du dessin du site, centré, agrandi et tourné de 45° dans le sens horaire.
-    let placer = |[x, y]: [f32; 2]| centre + tourner(vec2(x - 12.0, y - 12.0));
-    let remplir = |points: &[[f32; 2]]| {
-        let points = points.iter().map(|&p| placer(p)).collect();
-        peintre.add(Shape::convex_polygon(points, couleur, Stroke::NONE));
-    };
-    remplir(&TETE);
-    remplir(&CORPS);
-    remplir(&QUEUE);
-    remplir(&AILE);
-    let aile_gauche: Vec<[f32; 2]> = AILE.iter().rev().map(|&[x, y]| [24.0 - x, y]).collect();
-    remplir(&aile_gauche);
-}
-
-/// Rotation de 45° dans le sens horaire à l'écran (y vers le bas) et agrandissement du dessin du site à l'icône.
-fn tourner(v: Vec2) -> Vec2 {
-    const ECHELLE: f32 = 0.95;
-    let (s, c) = FRAC_PI_4.sin_cos();
-    vec2(c * v.x - s * v.y, s * v.x + c * v.y) * ECHELLE
 }
 
 #[cfg(test)]
