@@ -51,6 +51,11 @@ relus.
   signalé.
 - [x] **Écritures** : une seule écriture atomique (`services::fichier`), aussi pour l'export des favoris.
 
+### Défauts trouvés à l'essai (22/12/2026)
+
+- [x] **Recalage** : le clic sur une pastille, ou à la vraie place de l'objet, ouvrait aussi la photo voisine et
+  abandonnait le recalage ; le pointeur est maintenant réservé à l'objet (validé à l'écran).
+
 ### Lot 3 — Optimisations et maintenabilité
 
 - [ ] Écarter les objets SIG lointains par leur emprise (5 000 lignes de 40 sommets : environ 10 ms par image).
