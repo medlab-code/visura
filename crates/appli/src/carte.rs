@@ -878,19 +878,8 @@ impl Carte {
             .first()
             .map_or("", |a| a.text)
             .to_owned();
-        let boutons = if curseur_actif.is_some() {
-            DragPanButtons::empty()
-        } else {
-            DragPanButtons::PRIMARY
-        };
-        // Molette seule pour zoomer ; le double clic ne zoome pas, il chercherait deux fois la photo.
-        let carte = Map::new(None, &mut self.memoire, depart)
-            .zoom_with_ctrl(false)
-            .zoom_gesture(curseur_actif.is_none())
-            .drag_pan_buttons(boutons)
-            .double_click_to_zoom(false)
-            .double_click_to_zoom_out(false)
-            .with_layer(sources, 1.0);
+        let carte = Map::new(None, &mut self.memoire, depart);
+        let carte = avec_gestes(carte, curseur_actif.is_none()).with_layer(sources, 1.0);
         let cadastre = self.afficher_cadastre.then_some(&self.cadastre);
         let (filaire, afficher_filaire, repere, contour_recherche, couches_fixes, version_contour) = (
             &self.filaire,
@@ -1071,6 +1060,24 @@ impl Carte {
     }
 }
 
+/// Gestes de la carte : molette seule pour zoomer ; le double clic ne zoome pas, il chercherait deux fois la photo.
+/// `libre` faux : le pointeur et la molette sont à un curseur, la carte ne bouge pas. Couper le zoom ne suffit pas : la
+/// molette ferait glisser la carte (`panning`).
+fn avec_gestes<'a, 'b, 'c>(carte: Map<'a, 'b, 'c>, libre: bool) -> Map<'a, 'b, 'c> {
+    let boutons = if libre {
+        DragPanButtons::PRIMARY
+    } else {
+        DragPanButtons::empty()
+    };
+    carte
+        .zoom_with_ctrl(false)
+        .zoom_gesture(libre)
+        .panning(libre)
+        .drag_pan_buttons(boutons)
+        .double_click_to_zoom(false)
+        .double_click_to_zoom_out(false)
+}
+
 /// Constante de temps du glissement doux selon le zoom : plus souple aux zooms très avancés.
 fn constante_suivi(zoom: f64) -> f64 {
     let t = ((zoom - ZOOM_SUIVI_BASE) / (ZOOM_SUIVI_FORT - ZOOM_SUIVI_BASE)).clamp(0.0, 1.0);
@@ -1113,11 +1120,55 @@ fn etape_suivi(
 #[cfg(test)]
 mod tests {
     use eframe::egui::epaint::Tessellator;
+    use eframe::egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, RawInput, TouchPhase};
 
     use super::*;
 
     fn proches(a: f64, b: f64, tolerance: f64) -> bool {
         (a - b).abs() < tolerance
+    }
+
+    /// Centre et zoom de la carte après un cran de molette en son milieu et le temps que le défilement s'amortisse.
+    fn apres_un_cran_de_molette(libre: bool) -> (Position, f64) {
+        let contexte = Context::default();
+        let mut memoire = MapMemory::default();
+        let depart = lon_lat(4.8, 47.0);
+        memoire.center_at(depart);
+        memoire.set_zoom(18.0).expect("zoom");
+        let milieu = Pos2::new(200.0, 150.0);
+        for image in 0..40 {
+            let events = match image {
+                0 => vec![Event::PointerMoved(milieu)],
+                2 => vec![Event::MouseWheel {
+                    unit: MouseWheelUnit::Line,
+                    delta: Vec2::new(0.0, 1.0),
+                    phase: TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: MouseWheelSource::Wheel,
+                }],
+                _ => Vec::new(),
+            };
+            let entree = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
+                time: Some(f64::from(image) / 60.0),
+                events,
+                ..RawInput::default()
+            };
+            let mut sortie = contexte.run_ui(entree, |ui| {
+                ui.add(avec_gestes(Map::new(None, &mut memoire, depart), libre));
+            });
+            sortie.textures_delta.clear();
+        }
+        (memoire.detached().expect("centre"), memoire.zoom())
+    }
+
+    #[test]
+    fn la_molette_sur_un_curseur_ne_deplace_ni_ne_zoome_la_carte() {
+        let (centre, zoom) = apres_un_cran_de_molette(false);
+        assert!(proches(zoom, 18.0, 1e-9));
+        assert!(proches(centre.x(), 4.8, 1e-9) && proches(centre.y(), 47.0, 1e-9));
+        let (_, zoom) = apres_un_cran_de_molette(true);
+        assert!(zoom > 18.0, "loin des curseurs, la molette zoome");
     }
 
     #[test]
