@@ -3,7 +3,7 @@
 
 # Feuille de route
 
-Date : 21/12/2026. Statut de chaque étape : fait, en cours ou à faire.
+Date : 22/12/2026. Statut de chaque étape : fait, en cours ou à faire.
 
 ## Objet
 
@@ -96,11 +96,8 @@ Fait aussi (19/12/2026) : fond « Orthophoto + » par défaut, liste des fonds o
 crate commune `interface` (`ortho_plus`), utilisée par Trajecta.
 
 Fait aussi (19/12/2026) : carte et photo échangées d'un clic (`disposition`), carte détachée dans sa propre fenêtre
-(`fenetre_carte`), disposition et taille de la fenêtre retenues. Essayé par l'auteur sous Linux, sur un seul écran.
-
-**À rappeler à l'auteur** : essayer la carte détachée sur un poste à plusieurs écrans. Vérifier surtout que la photo reste
-fluide quand la fenêtre de la carte est recouverte ou réduite, et l'inverse : les deux fenêtres se dessinent dans la même
-image, l'une pourrait donc ralentir l'autre.
+(`fenetre_carte`), disposition et taille de la fenêtre retenues. Essayé par l'auteur sous Linux sur un seul
+écran, puis sur plusieurs écrans (validé le 22/12/2026).
 
 ### À faire avant ou après le SIG (noté le 19/12/2026)
 
@@ -121,11 +118,11 @@ Créer le dépôt, y extraire de Trajecta `geo`, `services` et `interface`, puis
 `bdtopo` reste dans Trajecta pour l'instant : son filtre ne garde que les routes gérées par le Département. Ce qui
 est commun en sortira quand Visura en aura besoin (étape 5).
 
-### 1. Carte et photo — en cours
+### 1. Carte et photo — fait (22/12/2026)
 
 Carte IGN, photos Panoramax, visionneuse 360°, navigation dans la séquence. Étape la plus risquée, donc la première.
 *Contrôle* : essai sous Linux et Windows, et sur un portable modeste (type Core i3, carte graphique intégrée).
-Essais sous Linux et Windows validés par l'auteur le 17/12/2026 ; reste l'essai sur un portable modeste.
+Essais validés par l'auteur : Linux et Windows le 17/12/2026, portable modeste le 22/12/2026.
 
 ### 2. Première mesure complète — en cours
 
