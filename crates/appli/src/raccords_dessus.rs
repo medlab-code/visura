@@ -3,7 +3,7 @@
 
 //! Recalage des photos de la vue du dessus (lot D4b, `docs/VUE-DU-DESSUS.md` § 3quinquies) : la photo affichée et ses
 //! voisines utilisables sont recalées les unes sur les autres par `coeur::dessus::raccords::recaler`, en tâche de fond, à
-//! partir des images SD déjà en mémoire. Aucun calcul ici, aucune requête. Le calcul ne part que pour une mesure de largeur.
+//! partir des images SD déjà en mémoire. Aucun calcul ici, aucune requête.
 //!
 //! Le problème posé est décrit par une clé, toujours faite avec les poses d'ORIGINE (celles d'avant tout recalage) : deux
 //! clés égales donnent le même résultat, et le résultat d'un recalage ne change jamais la clé (pas de boucle). Les derniers
@@ -113,8 +113,6 @@ pub enum Issue {
 #[derive(Clone, Debug)]
 pub enum Avancement {
     SansVoisine,
-    /// Aucune mesure de largeur en cours : rien n'est calculé, les poses d'origine servent.
-    NonDemande,
     /// Pas encore lancé : une condition manque, ou la clé n'est pas stable depuis [`DELAI`].
     EnAttente,
     Calcul,
@@ -142,17 +140,13 @@ impl Avancement {
     /// La question du recalage est réglée : les tuiles HD des voisines peuvent se demander avec les poses en usage. Sans
     /// voisine, il n'y a rien à demander.
     pub fn decide(&self) -> bool {
-        matches!(
-            self,
-            Self::SansVoisine | Self::NonDemande | Self::Termine(_)
-        )
+        matches!(self, Self::SansVoisine | Self::Termine(_))
     }
 
     /// Texte de la ligne « Raccords » de l'onglet.
     pub fn texte(&self) -> String {
         match self {
             Self::SansVoisine => "pas de photo voisine utilisable".to_owned(),
-            Self::NonDemande => "calculés pendant une mesure de largeur".to_owned(),
             Self::EnAttente | Self::Calcul => "calcul…".to_owned(),
             Self::Termine(Issue::Retenu(recalage)) => format!(
                 "écart entre photos ramené de {} à {} cm{}",
@@ -213,14 +207,12 @@ pub struct RaccordsDessus {
 
 impl RaccordsDessus {
     /// Fait avancer le recalage d'une image : relève la tâche finie, puis rend l'état du problème posé, en lançant le
-    /// calcul quand sa clé est stable depuis [`DELAI`] et qu'aucun résultat n'est gardé pour elle. Sans `demande` (aucune
-    /// mesure de largeur en cours), aucun calcul ne part ; un résultat déjà gardé sert quand même.
+    /// calcul quand sa clé est stable depuis [`DELAI`] et qu'aucun résultat n'est gardé pour elle.
     pub fn avancer(
         &mut self,
         contexte: &Context,
         maintenant: Instant,
         entree: Entree,
-        demande: bool,
     ) -> Avancement {
         self.relever();
         let probleme = match entree {
@@ -228,13 +220,9 @@ impl RaccordsDessus {
                 self.posee = None;
                 return Avancement::SansVoisine;
             }
-            Entree::NonPret if demande => {
+            Entree::NonPret => {
                 self.posee = None;
                 return Avancement::EnAttente;
-            }
-            Entree::NonPret => {
-                self.abandonner();
-                return Avancement::NonDemande;
             }
             Entree::Pret(probleme) => probleme,
         };
@@ -242,10 +230,6 @@ impl RaccordsDessus {
         if let Some(issue) = self.issue_de(&cle) {
             self.posee = None;
             return Avancement::Termine(issue);
-        }
-        if !demande {
-            self.abandonner();
-            return Avancement::NonDemande;
         }
         let depuis = match &self.posee {
             Some((posee, depuis)) if *posee == cle => *depuis,
@@ -381,7 +365,7 @@ mod tests {
     ) -> Avancement {
         let limite = Instant::now() + Duration::from_secs(20);
         loop {
-            let avancement = etat.avancer(&Context::default(), maintenant, entree(), true);
+            let avancement = etat.avancer(&Context::default(), maintenant, entree());
             if etat.tache.is_none() || Instant::now() > limite {
                 return avancement;
             }
@@ -440,57 +424,29 @@ mod tests {
         let contexte = Context::default();
         let apres = |ms| t0 + Duration::from_millis(ms);
         assert!(matches!(
-            etat.avancer(&contexte, t0, pret(2.0), true),
+            etat.avancer(&contexte, t0, pret(2.0)),
             Avancement::EnAttente
         ));
         assert!(matches!(
-            etat.avancer(&contexte, apres(199), pret(2.0), true),
+            etat.avancer(&contexte, apres(199), pret(2.0)),
             Avancement::EnAttente
         ));
         assert!(etat.tache.is_none());
         // Une autre clé repart de zéro, comme une réglette qu'on tire
         assert!(matches!(
-            etat.avancer(&contexte, apres(250), pret(2.1), true),
+            etat.avancer(&contexte, apres(250), pret(2.1)),
             Avancement::EnAttente
         ));
         assert!(matches!(
-            etat.avancer(&contexte, apres(449), pret(2.1), true),
+            etat.avancer(&contexte, apres(449), pret(2.1)),
             Avancement::EnAttente
         ));
         assert!(etat.tache.is_none());
         assert!(matches!(
-            etat.avancer(&contexte, apres(450), pret(2.1), true),
+            etat.avancer(&contexte, apres(450), pret(2.1)),
             Avancement::Calcul
         ));
         assert!(etat.tache.is_some());
-    }
-
-    #[test]
-    fn sans_mesure_de_largeur_rien_ne_se_calcule_mais_un_resultat_garde_sert() {
-        let (mut etat, t0) = (RaccordsDessus::default(), Instant::now());
-        let contexte = Context::default();
-        for ms in [0, 200, 60_000] {
-            let maintenant = t0 + Duration::from_millis(ms);
-            for entree in [pret(2.0), Entree::NonPret] {
-                let avancement = etat.avancer(&contexte, maintenant, entree, false);
-                assert!(matches!(avancement, Avancement::NonDemande));
-                assert!(avancement.decide() && avancement.recalage().is_none());
-                assert!(!avancement.echoue());
-            }
-            assert!(etat.tache.is_none());
-        }
-        // La mesure s'arrête pendant le calcul : il est abandonné
-        etat.avancer(&contexte, t0, pret(2.0), true);
-        etat.avancer(&contexte, t0 + DELAI, pret(2.0), true);
-        assert!(etat.tache.is_some());
-        etat.avancer(&contexte, t0 + DELAI, pret(2.0), false);
-        assert!(etat.tache.is_none());
-        // Un résultat gardé sert encore une fois la mesure finie : l'image ne bouge pas
-        etat.garder(cle_de(pret(2.0)), refuse());
-        assert!(matches!(
-            etat.avancer(&contexte, t0, pret(2.0), false),
-            Avancement::Termine(_)
-        ));
     }
 
     #[test]
@@ -498,10 +454,10 @@ mod tests {
         let (mut etat, t0) = (RaccordsDessus::default(), Instant::now());
         let contexte = Context::default();
         let apres = |ms| t0 + Duration::from_millis(ms);
-        etat.avancer(&contexte, t0, pret(2.0), true);
-        etat.avancer(&contexte, apres(150), Entree::NonPret, true);
+        etat.avancer(&contexte, t0, pret(2.0));
+        etat.avancer(&contexte, apres(150), Entree::NonPret);
         assert!(matches!(
-            etat.avancer(&contexte, apres(210), pret(2.0), true),
+            etat.avancer(&contexte, apres(210), pret(2.0)),
             Avancement::EnAttente
         ));
         assert!(etat.tache.is_none());
@@ -514,7 +470,7 @@ mod tests {
         etat.garder(cle_de(pret(2.0)), refuse());
         for ms in [0, 1, 500, 60_000] {
             let maintenant = t0 + Duration::from_millis(ms);
-            let avancement = etat.avancer(&contexte, maintenant, pret(2.0), true);
+            let avancement = etat.avancer(&contexte, maintenant, pret(2.0));
             assert!(matches!(
                 avancement,
                 Avancement::Termine(Issue::Refuse(Refus::BordSansMesures))
@@ -522,9 +478,9 @@ mod tests {
             assert!(etat.tache.is_none(), "aucun calcul pour une clé gardée");
         }
         // Une autre photo puis retour : toujours rien à recalculer
-        etat.avancer(&contexte, t0, pret(2.5), true);
+        etat.avancer(&contexte, t0, pret(2.5));
         assert!(matches!(
-            etat.avancer(&contexte, t0, pret(2.0), true),
+            etat.avancer(&contexte, t0, pret(2.0)),
             Avancement::Termine(_)
         ));
     }
@@ -543,7 +499,7 @@ mod tests {
         assert!(etat.issue_de(&ancienne).is_some(), "gardé sous sa clé");
         assert!(etat.issue_de(&courante).is_none(), "pas appliqué ici");
         // Revenir à l'ancienne clé donne ce résultat
-        let retour = etat.avancer(&Context::default(), t0, pret(2.0), true);
+        let retour = etat.avancer(&Context::default(), t0, pret(2.0));
         assert!(matches!(
             retour,
             Avancement::Termine(Issue::Refuse(Refus::BordSansMesures))
@@ -561,7 +517,7 @@ mod tests {
         assert!(matches!(avancement, Avancement::Termine(Issue::Interrompu)));
         // Bien après le délai : pas de nouveau calcul pour la même clé
         let plus_tard = t0 + Duration::from_secs(10);
-        let encore = etat.avancer(&Context::default(), plus_tard, pret(2.0), true);
+        let encore = etat.avancer(&Context::default(), plus_tard, pret(2.0));
         assert!(matches!(encore, Avancement::Termine(Issue::Interrompu)));
         assert!(etat.tache.is_none());
         assert_eq!(encore.texte(), "non recalés : calcul interrompu".to_owned());
@@ -588,15 +544,15 @@ mod tests {
     fn eteindre_la_vue_abandonne_la_tache_et_le_delai() {
         let (mut etat, t0) = (RaccordsDessus::default(), Instant::now());
         let contexte = Context::default();
-        etat.avancer(&contexte, t0, pret(2.0), true);
-        etat.avancer(&contexte, t0 + DELAI, pret(2.0), true);
+        etat.avancer(&contexte, t0, pret(2.0));
+        etat.avancer(&contexte, t0 + DELAI, pret(2.0));
         assert!(etat.tache.is_some());
         etat.abandonner();
         assert!(etat.tache.is_none() && etat.posee.is_none());
         // Rallumée : le délai repart, rien ne se lance tout de suite
         let apres = t0 + Duration::from_secs(5);
         assert!(matches!(
-            etat.avancer(&contexte, apres, pret(2.0), true),
+            etat.avancer(&contexte, apres, pret(2.0)),
             Avancement::EnAttente
         ));
         assert!(etat.tache.is_none());
@@ -606,8 +562,8 @@ mod tests {
     fn un_calcul_de_bout_en_bout_sur_des_images_sans_detail_est_refuse() {
         let (mut etat, t0) = (RaccordsDessus::default(), Instant::now());
         let contexte = Context::default();
-        etat.avancer(&contexte, t0, pret(2.0), true);
-        let lance = etat.avancer(&contexte, t0 + DELAI, pret(2.0), true);
+        etat.avancer(&contexte, t0, pret(2.0));
+        let lance = etat.avancer(&contexte, t0 + DELAI, pret(2.0));
         assert!(matches!(lance, Avancement::Calcul));
         let fini = attendre_la_fin(&mut etat, t0 + DELAI, || pret(2.0));
         assert!(

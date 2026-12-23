@@ -647,9 +647,7 @@ impl VueDuDessus {
                 .filter(|_| pose.sol_plat.is_none())
                 .map(|t| Arc::clone(&t.maillage)),
         );
-        let raccords = self
-            .raccords
-            .avancer(contexte, Instant::now(), entree, self.calage_demande);
+        let raccords = self.raccords.avancer(contexte, Instant::now(), entree);
         self.voisines.utiliser(&affichee, &raccords, reglage);
         let recalage = raccords.recalage();
         Scene {
@@ -749,9 +747,6 @@ impl VueDuDessus {
     /// chargement est fini (ou a échoué) et que le calcul est terminé.
     pub fn photo_calee(&self) -> Option<PhotoCalee> {
         let scene = self.scene.as_ref()?;
-        // Raccords pas demandés : la pose n'est pas celle d'une mesure, les largeurs déjà faites ne se relisent pas avec elle
-        let raccords_regles =
-            scene.raccords.decide() && !matches!(scene.raccords, Avancement::NonDemande);
         Some(PhotoCalee {
             photo: scene.photo.clone(),
             pose: scene.pose,
@@ -761,7 +756,7 @@ impl VueDuDessus {
                 .map(|t| Arc::clone(&t.maillage)),
             etat: etat_du_calage(
                 self.terrain_lu_de(&scene.photo),
-                raccords_regles,
+                scene.raccords.decide(),
                 scene.pose.origine_inclinaison,
             ),
         })
@@ -1670,28 +1665,6 @@ mod tests {
             OrigineInclinaison::Route,
         ));
         assert_eq!(vue.photo_calee().expect("scène").etat, EtatCalage::EnCours);
-    }
-
-    #[test]
-    fn sans_raccords_demandes_la_vue_est_prete_mais_aucune_largeur_ne_se_relit() {
-        let vue = VueDuDessus {
-            grilles: vec![("a".to_owned(), None)],
-            scene: Some(scene_d_essai(
-                "a",
-                Avancement::NonDemande,
-                OrigineInclinaison::Route,
-            )),
-            ..VueDuDessus::default()
-        };
-        assert_eq!(vue.photo_calee().expect("scène").etat, EtatCalage::EnCours);
-        // Le bilan de l'onglet, lui, n'attend rien
-        let scene = vue.scene.as_ref().expect("scène");
-        let calage = etat_du_calage(
-            vue.terrain_lu_de("a"),
-            scene.raccords.decide(),
-            scene.pose.origine_inclinaison,
-        );
-        assert_eq!(calage, EtatCalage::Calee);
     }
 
     #[test]
