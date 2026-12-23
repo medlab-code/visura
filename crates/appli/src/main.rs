@@ -29,6 +29,7 @@ mod dessin_largeur;
 mod dessin_mesures_carte;
 mod disposition;
 mod espace_carte;
+mod etiquette_instance;
 mod etiquettes;
 mod export_dessus;
 mod favoris;
@@ -1713,6 +1714,8 @@ impl Visura {
         ui: &mut Ui,
         interrupteurs: Interrupteurs,
     ) -> Option<ActionVisionneuse> {
+        let site = self.photo.as_ref().and_then(|p| p.fiche.site.as_deref());
+        let instance = site.map(|site| self.filtres.nom_du_site(site));
         match &mut self.photo {
             Some(photo) => visionneuse::afficher(
                 ui,
@@ -1724,6 +1727,7 @@ impl Visura {
                         lieu: self.lieux.etiquette(&photo.fiche.id),
                         pont: self.ponts.sous(&photo.fiche.id),
                     },
+                    instance: instance.as_deref(),
                     reglage: &mut self.reglage,
                     capture: &mut self.capture,
                     sig: &mut self.sig,

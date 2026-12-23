@@ -14,6 +14,10 @@ use coeur::triangulation::{
 use commun::*;
 use serde_json::Value;
 
+/// Tolérance relative sur une covariance, au-delà de 10 000 m² : des visées presque parallèles amplifient le dernier
+/// arrondi d'un cap, qui déplace déjà une covariance de 640 000 m² de 1,6e-6 m² et dépend de la machine.
+const COVARIANCE_RELATIVE: f64 = 1e-10;
+
 fn fichier() -> Value {
     lire_cas(include_str!("references/triangulation.json"))
 }
@@ -114,7 +118,11 @@ fn comparer_resultat(ecarts: &mut Ecarts, r: &coeur::triangulation::Triangulatio
     );
     match (&r.covariance, s["covariance"].is_null()) {
         (Some(c), false) => {
-            ecarts.comparer_vecteur("covariance (m²)", c, &s["covariance"], LONGUEUR)
+            let plus_grande = nombres(&s["covariance"])
+                .iter()
+                .fold(0.0, |m: f64, v| m.max(v.abs()));
+            let tolerance = LONGUEUR.max(COVARIANCE_RELATIVE * plus_grande);
+            ecarts.comparer_vecteur("covariance (m²)", c, &s["covariance"], tolerance)
         }
         (None, true) => {}
         (c, _) => panic!("covariance {c:?} au lieu de {}", s["covariance"]),

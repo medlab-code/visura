@@ -907,6 +907,7 @@ mod tests {
                             telechargeur: &telechargeur,
                             vignettes,
                             legende: Legende::default(),
+                            instance: None,
                             reglage: &mut ReglageImage::default(),
                             capture: &mut Capture::default(),
                             sig: &mut crate::sig::SessionSig::default(),

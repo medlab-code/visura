@@ -115,6 +115,11 @@ fn disposition(zone: Rect, largeur_encart: f32) -> Option<Disposition> {
     })
 }
 
+/// Bord droit de la barre ; `None` si elle est masquée.
+pub fn bord_droit(zone: Rect, largeur_encart: f32) -> Option<f32> {
+    disposition(zone, largeur_encart).map(|disposition| disposition.barre.right())
+}
+
 /// Centre du bouton d'une commande, pour les essais.
 #[cfg(test)]
 pub fn centre_du_bouton(zone: Rect, largeur_encart: f32, commande: Commande) -> Option<Pos2> {

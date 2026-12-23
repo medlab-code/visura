@@ -760,8 +760,9 @@ pub fn dessiner_droite(
         dessiner_curseur(painter, trace, h, actif);
     }
     for (curseur, texte) in etiquettes(&hauteurs, regle) {
-        if let Some(h) = hauteurs.de(curseur) {
-            etiquette(painter, trace, h, &texte, posees);
+        let trait_ = hauteurs.de(curseur).and_then(|h| trace.trait_du_curseur(h));
+        if let Some([_, bout]) = trait_ {
+            etiquette(painter, bout, &texte, posees);
         }
     }
 }
@@ -842,7 +843,7 @@ pub(crate) fn etiquettes(hauteurs: &Hauteurs, regle: Option<Curseur>) -> Vec<(Cu
     let texte_du_sommet = |i: usize| {
         hauteurs
             .hauteur_du_sommet(i)
-            .map(|h| (Curseur::Sommet(i), format!("{} m", nombre(h, 2))))
+            .map(|h| (Curseur::Sommet(i), texte_de_la_hauteur(h)))
     };
     let regle_un_sommet = match regle {
         Some(Curseur::Sommet(i)) => texte_du_sommet(i),
@@ -859,47 +860,90 @@ pub(crate) fn etiquettes(hauteurs: &Hauteurs, regle: Option<Curseur>) -> Vec<(Cu
     etiquettes
 }
 
-/// Texte à côté du trait du curseur à la hauteur `h`.
-fn etiquette(painter: &Painter, trace: &Trace, h: f64, texte: &str, posees: &mut Etiquettes) {
-    let Some([_, bout]) = trace.trait_du_curseur(h) else {
-        return;
-    };
+/// « 4,25 m » : valeur d'un sommet sur la photo (l'incertitude reste dans le panneau et la liste).
+fn texte_de_la_hauteur(h: f64) -> String {
+    format!("{} m", nombre(h, 2))
+}
+
+/// Texte à droite du trait d'un curseur, qui finit en `bout`.
+fn etiquette(painter: &Painter, bout: Pos2, texte: &str, posees: &mut Etiquettes) {
     posees.ecrire(painter, texte, POLICE_ETIQUETTE, bout, |taille| {
         vec![Align2::LEFT_CENTER.anchor_size(bout + vec2(18.0, 0.0), taille)]
     });
 }
 
-/// Mesure faite ou à l'arrêt : droite du pied au plus haut sommet et curseurs fixes au pied et à chaque sommet
-/// (`hauteurs`, en m). Rien sans hauteur.
-pub fn dessiner_fixe(
-    painter: &Painter,
-    cadre: &Cadre,
-    calage: &Calage,
-    verticale: &Verticale,
-    hauteurs: &[f64],
-) {
-    let Some(haut) = hauteurs.iter().copied().max_by(f64::total_cmp) else {
-        return;
-    };
-    let direction = |h: f64| cadre.vers_ecran(direction_brute_a(calage, verticale, h));
-    let pas = (haut / DROITE_PAS).ceil().max(1.0) as usize;
-    let points: Vec<Option<Pos2>> = (0..=pas)
-        .map(|i| direction((i as f64 * DROITE_PAS).min(haut)))
-        .collect();
-    trace_de_la_droite(painter, &points, EPAISSEUR_DROITE);
-    for h in std::iter::once(0.0).chain(hauteurs.iter().copied()) {
+/// Droite d'une mesure faite ou à l'arrêt, vue de la photo : du pied au plus haut sommet.
+pub struct DroiteFixe<'a> {
+    cadre: &'a Cadre,
+    calage: &'a Calage,
+    verticale: &'a Verticale,
+    /// Hauteurs des sommets (m).
+    hauteurs: Vec<f64>,
+    /// La plus grande des hauteurs (m).
+    haut: f64,
+}
+
+impl<'a> DroiteFixe<'a> {
+    /// `None` sans hauteur.
+    pub fn nouvelle(
+        cadre: &'a Cadre,
+        calage: &'a Calage,
+        verticale: &'a Verticale,
+        hauteurs: Vec<f64>,
+    ) -> Option<Self> {
+        let haut = hauteurs.iter().copied().max_by(f64::total_cmp)?;
+        Some(Self {
+            cadre,
+            calage,
+            verticale,
+            hauteurs,
+            haut,
+        })
+    }
+
+    fn position_a(&self, h: f64) -> Option<Pos2> {
+        self.cadre
+            .vers_ecran(direction_brute_a(self.calage, self.verticale, h))
+    }
+
+    /// Bouts du curseur à la hauteur `h`, le premier à gauche de la droite, le second à droite.
+    fn curseur_a(&self, h: f64) -> Option<[Pos2; 2]> {
         // Le voisin donne le sens de la droite ; au bout, on regarde vers le bas.
-        let vers = if h + DROITE_PAS <= haut {
-            h + DROITE_PAS
+        let signe = if h + DROITE_PAS <= self.haut {
+            1.0
         } else {
-            h - DROITE_PAS
+            -1.0
         };
-        if let (Some(c), Some(v)) = (direction(h), direction(vers)) {
-            let sens = v - c;
-            if sens.length() > 1e-6 {
-                let normale = vec2(-sens.y, sens.x).normalized() * LONGUEUR_CURSEUR / 2.0;
-                let bouts = [c - normale, c + normale];
+        let centre = self.position_a(h)?;
+        let voisin = self.position_a(h + signe * DROITE_PAS)?;
+        let sens = (voisin - centre) * signe as f32;
+        if sens.length() < 1e-6 {
+            return None;
+        }
+        let normale = vec2(-sens.y, sens.x).normalized() * LONGUEUR_CURSEUR / 2.0;
+        Some([centre - normale, centre + normale])
+    }
+
+    /// La droite, et un curseur au pied et à chaque sommet. Les valeurs s'écrivent ensuite ([`Self::etiqueter`]) : la
+    /// mesure en cours choisit sa place avant elles.
+    pub fn dessiner(&self, painter: &Painter) {
+        let pas = (self.haut / DROITE_PAS).ceil().max(1.0) as usize;
+        let points: Vec<Option<Pos2>> = (0..=pas)
+            .map(|i| self.position_a((i as f64 * DROITE_PAS).min(self.haut)))
+            .collect();
+        trace_de_la_droite(painter, &points, EPAISSEUR_DROITE);
+        for h in std::iter::once(0.0).chain(self.hauteurs.iter().copied()) {
+            if let Some(bouts) = self.curseur_a(h) {
                 trait_de_curseur(painter, bouts, EPAISSEUR_CURSEUR, ROUGE);
+            }
+        }
+    }
+
+    /// La hauteur de chaque sommet.
+    pub fn etiqueter(&self, painter: &Painter, posees: &mut Etiquettes) {
+        for &h in &self.hauteurs {
+            if let Some([_, bout]) = self.curseur_a(h) {
+                etiquette(painter, bout, &texte_de_la_hauteur(h), posees);
             }
         }
     }

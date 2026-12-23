@@ -19,6 +19,7 @@ use crate::carte::Fond;
 use crate::carte_dates::Legende;
 use crate::dates::{Dates, Passage};
 use crate::disposition::Disposition;
+use crate::etiquette_instance;
 use crate::lecteur::Lecteur;
 use crate::mesure_carte::Outil;
 use crate::mesure_hauteur::Mesures;
@@ -159,6 +160,7 @@ fn visionneuse(contexte: &Context, taille: Vec2, ouvert: Option<Demande>) -> Ful
         commandes_photo::afficher(ui, zone, &commandes);
         let encart = carte_dates::largeur_encart(ui, zone, &dates, legende);
         barre_lecture::afficher(ui, zone, encart, &lecture);
+        etiquette_instance::afficher(ui, zone, encart, "IGN");
         carte_dates::deplier_pour_essai(ui);
         carte_dates::afficher(ui, zone, &dates, legende, &mut vignettes);
         let place = |demande| {

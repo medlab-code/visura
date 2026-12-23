@@ -115,6 +115,8 @@ pub struct Photo {
     pub grille: Option<GrilleTuiles>,
     pub precedente: Option<Voisine>,
     pub suivante: Option<Voisine>,
+    /// Site de l'instance où la photo est publiée (sans `/api` ni `/` final), si la fiche le donne.
+    pub site: Option<String>,
 }
 
 impl Photo {
@@ -281,6 +283,20 @@ fn producteur(fiche: &Value) -> Option<String> {
     })
 }
 
+/// Site de l'instance où la photo est publiée : le lien `via` d'une fiche du méta-catalogue, sinon la racine (`root`) de
+/// l'API qui a donné la fiche.
+fn site_d_origine(fiche: &Value) -> Option<String> {
+    let liens = fiche.get("links")?.as_array()?;
+    let lien = |rel: &str| {
+        liens
+            .iter()
+            .find(|lien| texte(lien, &["rel"]).as_deref() == Some(rel))
+            .and_then(|lien| texte(lien, &["href"]))
+    };
+    let adresse = lien("via").or_else(|| lien("root"))?;
+    Some(ApiPanoramax::depuis_site(Some(&adresse)).site().to_owned())
+}
+
 /// Identifiant du compte producteur : le premier `providers[].id` de la fiche.
 fn compte(fiche: &Value) -> Option<String> {
     fiche
@@ -367,6 +383,7 @@ pub fn parser_photo(fiche: &Value) -> Result<Photo, String> {
         url_vignette: texte(fiche, &["assets", "thumb", "href"]),
         precedente: voisine(fiche, "prev"),
         suivante: voisine(fiche, "next"),
+        site: site_d_origine(fiche),
         grille,
         id,
     })
@@ -444,6 +461,7 @@ pub fn distance_m(a: LonLat, b: LonLat) -> f64 {
 /// Instance Panoramax connue du méta-catalogue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Instance {
+    /// Nom affiché par l'instance (« IGN »), sinon son nom court dans le méta-catalogue (« ign »).
     pub nom: String,
     pub url: String,
 }
@@ -608,8 +626,8 @@ pub fn lister_instances(client: &ClientWeb) -> Result<Vec<Instance>, String> {
     parser_instances(&texte)
 }
 
-fn parser_instances(texte: &str) -> Result<Vec<Instance>, String> {
-    let racine: Value = serde_json::from_str(texte)
+fn parser_instances(json: &str) -> Result<Vec<Instance>, String> {
+    let racine: Value = serde_json::from_str(json)
         .map_err(|erreur| format!("réponse instances illisible : {erreur}"))?;
     let mut instances: Vec<Instance> = racine
         .get("instances")
@@ -622,14 +640,11 @@ fn parser_instances(texte: &str) -> Result<Vec<Instance>, String> {
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())?;
-            let nom = entree
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(url);
+            let nom = texte(entree, &["configuration", "name", "label"])
+                .or_else(|| texte(entree, &["name"]))
+                .unwrap_or_else(|| url.to_owned());
             Some(Instance {
-                nom: nom.to_owned(),
+                nom,
                 url: url.to_owned(),
             })
         })
@@ -1375,15 +1390,34 @@ mod tests {
     fn lecture_liste_instances_triees() {
         let json = r#"{
           "instances": [
-            {"name": "OSM France", "url": "https://panoramax.openstreetmap.fr"},
-            {"name": "IGN", "url": "https://panoramax.ign.fr"},
+            {"name": "osm-fr", "url": "https://panoramax.openstreetmap.fr", "configuration": {"name": "sans titre"}},
+            {"name": "ign", "url": "https://panoramax.ign.fr", "configuration": {"name": {"label": "IGN"}}},
             {"name": "Invalide", "url": ""}
           ]
         }"#;
         let liste = parser_instances(json).unwrap();
         assert_eq!(liste.len(), 2);
         assert_eq!(liste[0].nom, "IGN");
-        assert_eq!(liste[1].nom, "OSM France");
+        assert_eq!(liste[1].nom, "osm-fr", "sans nom affiché : le nom court");
+    }
+
+    #[test]
+    fn le_site_d_une_photo_est_celui_de_son_instance_d_origine() {
+        let site = |liens: &str| {
+            let mut fiche = valeur(PHOTO_360);
+            fiche["links"] = valeur(liens);
+            parser_photo(&fiche).expect("photo valide").site
+        };
+        let racine = r#"{"rel": "root", "href": "https://api.panoramax.xyz/api"}"#;
+        let via = r#"{"rel": "via", "href": "https://panoramax.openstreetmap.fr", "instance_name": "osm-fr"}"#;
+        assert_eq!(
+            site(&format!("[{racine}, {via}]")).as_deref(),
+            Some("https://panoramax.openstreetmap.fr"),
+            "fiche du méta-catalogue"
+        );
+        let ign = r#"[{"rel": "root", "href": "https://panoramax.ign.fr/api/"}]"#;
+        assert_eq!(site(ign).as_deref(), Some(SITE_IGN), "fiche de l'instance");
+        assert_eq!(site("[]"), None);
     }
 
     #[test]

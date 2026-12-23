@@ -21,8 +21,9 @@ use crate::capture::{self, Capture, Mode};
 use crate::carte_dates::{self, Legende};
 use crate::commandes_photo::{self, Ordre};
 use crate::dates;
-use crate::dessin_hauteur::{self, Cadre};
+use crate::dessin_hauteur::{self, Cadre, DroiteFixe};
 use crate::dessin_largeur::{self, LoupeLargeur, TraceLargeur};
+use crate::etiquette_instance;
 use crate::etiquettes::Etiquettes;
 use crate::historique;
 use crate::lecteur::{Commande, Lecteur};
@@ -45,7 +46,7 @@ use crate::vue_dessus;
 const ZOOM_PAR_POINT: f32 = 0.0025;
 
 /// Largeur de photo à partir de laquelle tout ce qui est posé dessus s'affiche : les deux groupes de boutons du haut, la
-/// colonne de commandes, et la barre de lecture à côté de la carte des dates (essai
+/// colonne de commandes, et la barre de lecture à côté de la carte des dates ; l'étiquette de l'instance demande plus (essai
 /// `tout_s_affiche_sur_la_plus_petite_photo`). La vue partagée, coupée en deux, en demande davantage.
 pub const LARGEUR_MIN: f32 = 490.0;
 
@@ -108,6 +109,8 @@ pub struct Outils<'a> {
     pub vignettes: &'a mut Vignettes,
     /// Lieu de la photo et pont sous elle, une fois trouvés.
     pub legende: Legende<'a>,
+    /// Nom de l'instance Panoramax qui publie la photo, si sa fiche la donne.
+    pub instance: Option<&'a str>,
     /// Luminosité et contraste de la photo.
     pub reglage: &'a mut ReglageImage,
     /// Captures de la photo.
@@ -250,8 +253,11 @@ pub fn afficher(
     let largeur_encart = dates.as_ref().map_or(0.0, |dates| {
         carte_dates::largeur_encart(ui, zone, dates, outils.legende)
     });
-    let sur_barre =
-        !interrupteurs.vue_partagee && barre_lecture::pointeur_dessus(ui, zone, largeur_encart);
+    let sur_barre = !interrupteurs.vue_partagee
+        && (barre_lecture::pointeur_dessus(ui, zone, largeur_encart)
+            || outils.instance.is_some_and(|instance| {
+                etiquette_instance::pointeur_dessus(ui, zone, largeur_encart, instance)
+            }));
     let masque = outils
         .capture
         .masque()
@@ -402,6 +408,9 @@ pub fn afficher(
         if !interrupteurs.vue_partagee {
             let commande = barre_lecture::afficher(ui, zone, largeur_encart, &lecture);
             action = action.or(commande.map(ActionVisionneuse::Lecteur));
+            if let Some(instance) = outils.instance {
+                etiquette_instance::afficher(ui, zone, largeur_encart, instance);
+            }
         }
         let barre = BarreDuHaut {
             message: message.as_deref(),
@@ -526,7 +535,8 @@ fn viser_au_clic(
     false
 }
 
-/// Dessins de la mesure sur la photo : droite et curseurs, pointillés et croix de la mesure courante, mesures faites.
+/// Dessins de la mesure sur la photo : droite et curseurs, pointillés et croix de la mesure courante ; mesures faites, avec
+/// leurs valeurs, même outil arrêté.
 /// Rend les étiquettes posées, que celles des largeurs éviteront.
 pub(crate) fn dessiner_mesures(
     ui: &Ui,
@@ -544,16 +554,28 @@ pub(crate) fn dessiner_mesures(
         .mesures
         .indice_courante()
         .filter(|_| hauteur.mesures.active());
-    for (indice, mesure) in hauteur.mesures.liste().iter().enumerate() {
-        if Some(indice) == courante {
-            continue;
-        }
-        if let Some(verticale) = mesure.calcul.verticale(&photo.fiche.id) {
+    let fixes: Vec<DroiteFixe> = hauteur
+        .mesures
+        .liste()
+        .iter()
+        .enumerate()
+        .filter(|(indice, _)| Some(*indice) != courante)
+        .filter_map(|(_, mesure)| {
+            let verticale = mesure.calcul.verticale(&photo.fiche.id)?;
             let hauteurs = mesure.calcul.hauteurs_acceptees();
-            dessin_hauteur::dessiner_fixe(&peintre, cadre, calage, verticale, &hauteurs);
+            DroiteFixe::nouvelle(cadre, calage, verticale, hauteurs)
+        })
+        .collect();
+    let etiqueter_les_fixes = |etiquettes: &mut Etiquettes| {
+        for fixe in &fixes {
+            fixe.etiqueter(&peintre, etiquettes);
         }
+    };
+    for fixe in &fixes {
+        fixe.dessiner(&peintre);
     }
     if !hauteur.mesures.active() {
+        etiqueter_les_fixes(&mut etiquettes);
         return etiquettes;
     }
     let traces = hauteur
@@ -574,10 +596,14 @@ pub(crate) fn dessiner_mesures(
             .map(|loupe| loupe.avec_reglage(reglage));
         etiquettes.masquer(loupe.as_ref().map(LoupeHauteur::zone));
         dessin_hauteur::dessiner_droite(&peintre, ui.ctx(), trace, &mut etiquettes);
+        etiqueter_les_fixes(&mut etiquettes);
         if let Some(loupe) = loupe {
             loupe.dessiner(ui, cadre, trace, contexte);
         }
-    } else if en_visee {
+        return etiquettes;
+    }
+    etiqueter_les_fixes(&mut etiquettes);
+    if en_visee {
         let pointeur = ui
             .input(|i| i.pointer.latest_pos())
             .filter(|p| cadre.zone.contains(*p));
@@ -1154,8 +1180,9 @@ fn voisine_au_clavier(ui: &Ui, photo: &PhotoOuverte) -> Option<ActionVisionneuse
 #[cfg(test)]
 mod tests {
     use coeur::au_sol::PointSol;
-    use eframe::egui::{CentralPanel, Context, Id, Key, Modifiers, Pos2, RawInput, pos2};
+    use eframe::egui::{CentralPanel, Context, Id, Key, Modifiers, Pos2, RawInput, Shape, pos2};
     use geo::geodesie::LonLat;
+    use interface::theme::nombre;
     use services::panoramax::{Voisine, mois_annee};
 
     use super::*;
@@ -1164,6 +1191,7 @@ mod tests {
     use crate::photo::essais::photo_pour_essai;
 
     const ZONE_ESSAI: &str = "zone_de_la_photo_pour_essai";
+    const METRES_PAR_DEGRE_D_ESSAI: f64 = 111_320.0;
 
     /// Note la zone de la photo, que seule la visionneuse connaît, pour que les essais y placent leurs clics.
     pub(super) fn noter_la_zone(ui: &Ui, zone: Rect) {
@@ -1210,6 +1238,7 @@ mod tests {
                         telechargeur: &telechargeur,
                         vignettes: &mut vignettes,
                         legende: Legende::default(),
+                        instance: None,
                         reglage: &mut ReglageImage::default(),
                         capture: &mut Capture::default(),
                         sig: &mut crate::sig::SessionSig::default(),
@@ -1376,6 +1405,21 @@ mod tests {
         zone_photo: Rect,
         interrupteurs: Interrupteurs,
         sig: crate::sig::SessionSig,
+        /// Textes dessinés à la dernière image.
+        textes: Vec<String>,
+    }
+
+    /// Ajoute à `textes` ceux de la forme.
+    fn relever_les_textes(forme: &Shape, textes: &mut Vec<String>) {
+        match forme {
+            Shape::Text(texte) => textes.push(texte.galley.text().to_owned()),
+            Shape::Vec(formes) => {
+                for forme in formes {
+                    relever_les_textes(forme, textes);
+                }
+            }
+            _ => {}
+        }
     }
 
     impl Banc {
@@ -1393,6 +1437,7 @@ mod tests {
                 zone_photo: Rect::NOTHING,
                 interrupteurs: interrupteurs_d_essai(),
                 sig: crate::sig::SessionSig::default(),
+                textes: Vec::new(),
             }
         }
 
@@ -1436,6 +1481,7 @@ mod tests {
                             telechargeur: &telechargeur,
                             vignettes,
                             legende: Legende::default(),
+                            instance: Some("IGN"),
                             reglage: &mut ReglageImage::default(),
                             capture: &mut Capture::default(),
                             sig,
@@ -1456,6 +1502,10 @@ mod tests {
                 .data(|d| d.get_temp(Id::NULL.with(ZONE_ESSAI)))
                 .unwrap_or(Rect::NOTHING);
             sortie.textures_delta.clear();
+            self.textes.clear();
+            for forme in &sortie.shapes {
+                relever_les_textes(&forme.shape, &mut self.textes);
+            }
             action
         }
 
@@ -2306,6 +2356,48 @@ mod tests {
             identifiant(banc.cliquer(vignette)).as_deref(),
             Some("ouverte")
         );
+    }
+
+    /// Vise, de la photo du banc puis d'une autre 5 m à l'est, le pied d'un objet à 10 m, et y pose un sommet à 3 m ;
+    /// rend l'étiquette attendue.
+    fn mesurer_une_hauteur(banc: &mut Banc) -> String {
+        let ici = banc.photo.fiche.clone();
+        let est = 5.0 / (METRES_PAR_DEGRE_D_ESSAI * ici.position.lat.to_radians().cos());
+        let mut autre = ici.clone();
+        autre.id = "autre".to_owned();
+        autre.position.lon += est;
+        let mesures = &mut banc.hauteur.mesures;
+        for (fiche, cap, distance) in [(&ici, 10.0, 10.0_f64), (&autre, 341.66, 10.375)] {
+            let elevation = (-2.0 / distance).atan().to_degrees();
+            mesures.poser_visee(fiche, Direction { cap, elevation });
+        }
+        mesures.actualiser(&banc.hauteur.preparations);
+        mesures.poser_sommet(banc.hauteur.preparations.calage(), &ici.id, 0, 3.0);
+        mesures.actualiser(&banc.hauteur.preparations);
+        let calcul = &mesures.courante().expect("une mesure").calcul;
+        format!("{} m", nombre(calcul.hauteurs_acceptees()[0], 2))
+    }
+
+    #[test]
+    fn la_valeur_d_une_hauteur_reste_sur_sa_photo_outil_arrete() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        let etiquette = mesurer_une_hauteur(&mut banc);
+        let affichee = |banc: &mut Banc| {
+            // Les polices ne servent qu'à partir de la seconde image.
+            banc.image(Vec::new());
+            banc.image(Vec::new());
+            banc.textes.contains(&etiquette)
+        };
+        assert!(affichee(&mut banc), "outil actif : {:?}", banc.textes);
+        banc.hauteur.mesures.definir_active(false);
+        assert!(affichee(&mut banc), "outil arrêté : {:?}", banc.textes);
+        let ici = std::mem::replace(&mut banc.photo.fiche.id, "ailleurs".to_owned());
+        assert!(!affichee(&mut banc), "sur une photo sans visée");
+        banc.photo.fiche.id = ici;
+        assert!(affichee(&mut banc), "de retour sur la photo");
+        banc.hauteur.mesures.supprimer(0);
+        assert!(!affichee(&mut banc), "mesure effacée");
     }
 
     #[test]

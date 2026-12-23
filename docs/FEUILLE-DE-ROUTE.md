@@ -334,7 +334,8 @@ Découpage proposé, un lot validé à l'écran par l'auteur avant le suivant :
   large, sans couleur pour ne pas distraire (boussole et « Suivre le cap », puis photo suivante et précédente) ; un clic sur la boussole revient face au cap
   de la photo ; quarts de tour et demi-tour au clavier seulement (Maj + flèches), plus de repli des commandes ; barre de
   lecture toujours là en bas au centre, sans croix d'arrêt, vitesse réglable à l'arrêt et retenue pendant la séance ;
-  faute de place entre l'encart du lieu et les commandes, la barre est masquée. En lecture à 2× ou plus, aucune image en
+  faute de place entre l'encart du lieu et les commandes, la barre est masquée. À droite de la barre, l'instance qui publie
+  la photo (« Panoramax | IGN », 23/12/2026), masquée elle aussi faute de place. En lecture à 2× ou plus, aucune image en
   haute définition n'est demandée ; elle revient à la pause et à la fin de la séquence.
 - U10, carte et photo affichée. Fait (22/12/2026), reste à valider à l'écran : au lancement, le département reste centré,
   avec la dernière photo repérée dessus. La carte suit la photo à partir du zoom 15, où les points des photos se
@@ -366,8 +367,9 @@ Versions portables Windows, fabriquées à la main par `windows-portable.yml` :
   couleurs du profil, étiquettes de mesure qui ne se recouvrent plus, ligne de cap, netteté sous Windows, revue de code
   (trois lots) et audit de sécurité (deux lots).
 - 0.0.6 (23/12/2026) : véhicule masqué dans la visionneuse, vue partagée pour viser le pied d'une hauteur sur deux
-  photos, vue du dessus (relief, raccords, teintes et nadir), dessin allégé pour les petites cartes graphiques, ouverture
-  en fenêtre unique et taille minimum de la fenêtre.
+  photos, valeurs des hauteurs gardées sur la photo outil arrêté, instance Panoramax de la photo, vue du dessus (relief,
+  raccords, teintes et nadir), dessin allégé pour les petites cartes graphiques, ouverture en fenêtre unique et taille
+  minimum de la fenêtre.
 
 Guide, version portable Windows et installation Linux. À étudier avant une large diffusion : installateur, signature
 du programme Windows, message « nouvelle version disponible ».

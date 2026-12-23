@@ -667,6 +667,7 @@ pub mod essais {
             grille: None,
             precedente: None,
             suivante: None,
+            site: None,
         }
     }
 

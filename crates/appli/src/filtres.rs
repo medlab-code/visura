@@ -551,17 +551,29 @@ impl Filtres {
         let Some(url) = &self.instance else {
             return "Toutes les instances (méta-catalogue)".to_owned();
         };
-        if let Some(trouvee) = self
-            .instances_connues
-            .iter()
-            .find(|i| i.url.trim_end_matches('/') == url.trim_end_matches('/'))
-        {
-            return trouvee.nom.clone();
+        if let Some(connue) = self.instance_connue(url) {
+            return connue.nom.clone();
         }
         if url.trim_end_matches('/') == SITE_IGN {
             return "IGN (panoramax.ign.fr)".to_owned();
         }
         url.clone()
+    }
+
+    fn instance_connue(&self, site: &str) -> Option<&Instance> {
+        let site = site.trim_end_matches('/');
+        self.instances_connues
+            .iter()
+            .find(|instance| instance.url.trim_end_matches('/') == site)
+    }
+
+    /// Nom court de l'instance qui publie une photo, d'après son site ; l'adresse du site si l'instance est inconnue.
+    pub fn nom_du_site(&self, site: &str) -> String {
+        match self.instance_connue(site) {
+            Some(connue) => connue.nom.clone(),
+            None if site == SITE_IGN => "IGN".to_owned(),
+            None => site.trim_start_matches("https://").to_owned(),
+        }
     }
 }
 
@@ -574,6 +586,19 @@ mod tests {
 
     use super::*;
     use crate::photo::essais::fiche_a_360;
+
+    #[test]
+    fn le_nom_du_site_est_celui_de_l_instance_connue() {
+        let mut filtres = Filtres::default();
+        assert_eq!(filtres.nom_du_site(SITE_IGN), "IGN", "liste pas encore lue");
+        let osm = "https://panoramax.openstreetmap.fr";
+        assert_eq!(filtres.nom_du_site(osm), "panoramax.openstreetmap.fr");
+        filtres.instances_connues = vec![Instance {
+            nom: "OSM-FR".to_owned(),
+            url: format!("{osm}/"),
+        }];
+        assert_eq!(filtres.nom_du_site(osm), "OSM-FR");
+    }
 
     fn entite(couche: &str, attributs: &[(&str, &str)]) -> (&'static str, EntiteMvt) {
         let _ = couche;
