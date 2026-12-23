@@ -100,7 +100,7 @@ Fait aussi (19/12/2026) : carte et photo échangées d'un clic (`disposition`), 
 écran, puis sur plusieurs écrans (validé le 22/12/2026). Demande de l'auteur (23/12/2026) : Visura s'ouvre toujours en
 fenêtre unique, carte rattachée, et la fenêtre d'ouverture contient au moins l'accueil entier (planche et avertissement).
 Demande de l'auteur (23/12/2026) : la fenêtre ne descend pas sous 827 × 421 points (`partage::FENETRE_MIN`), pour que tout ce qui
-est posé sur la photo reste affiché, quel que soit le réglage de la colonne ; reste à valider à l'écran. La vue partagée, coupée
+est posé sur la photo reste affiché, quel que soit le réglage de la colonne ; validé à l'écran le 23/12/2026. La vue partagée, coupée
 en deux, demande environ 1 190 points de large pour garder tous ses boutons ; ce minimum-là dépasserait certains petits écrans.
 
 ### À faire avant ou après le SIG (noté le 19/12/2026)
