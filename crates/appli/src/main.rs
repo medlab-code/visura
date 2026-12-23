@@ -82,6 +82,7 @@ mod remplissage;
 mod rendu_dessus;
 mod rendu_masque;
 mod rendu_photo;
+mod seconde_photo;
 mod selecteur_fond;
 mod services_reseau;
 mod sig;
@@ -150,6 +151,7 @@ use reglage_image::{CLE_CONTRASTE, CLE_LUMINOSITE, ReglageImage};
 use rendu_dessus::RenduDessus;
 use rendu_photo::RenduPhoto;
 use rfd::FileDialog;
+use seconde_photo::VuePartagee;
 use services_reseau::VerificationServices;
 use sig::{ActionSensible, SessionSig};
 use telechargement::Telechargeur;
@@ -221,6 +223,8 @@ struct Visura {
     outils_carte: OutilsCarte,
     /// Mouvement de la vue (élan, rotation animée, zoom), gardé d'une photo à l'autre.
     mouvement: Mouvement,
+    /// Vue coupée en deux pour viser le même pied depuis une seconde photo.
+    vue_partagee: VuePartagee,
     /// La photo occupe toute la fenêtre : ni carte, ni barre flottante.
     plein_ecran: bool,
     /// Fermeture demandée en plein écran : Visura repasse d'abord en fenêtre, puis se ferme.
@@ -423,6 +427,7 @@ impl Visura {
             hauteur: SessionHauteur::default(),
             outils_carte: OutilsCarte::default(),
             mouvement: Mouvement::default(),
+            vue_partagee: VuePartagee::default(),
             plein_ecran: false,
             fermer_hors_plein_ecran: false,
             disposition: creation
@@ -1676,6 +1681,8 @@ impl Visura {
             reduite: self.vues_echangees(),
             rotation_de_la_carte: 0.0,
             saisie_texte: self.clavier_photo_bloque,
+            vue_partagee: self.vue_partagee.ouverte(),
+            clavier_a_droite: false,
         }
     }
 
@@ -1694,6 +1701,18 @@ impl Visura {
                 .inner_margin(Margin::symmetric(fiche::MARGE_CONTENU, 6))
                 .show(ui, |ui| theme::alerte(ui, theme::COULEUR_DANGER, message));
         }
+        if self.vue_partagee.ouverte() && self.photo.is_some() {
+            return self.afficher_les_deux_photos(ui, interrupteurs);
+        }
+        self.photo_ou_consigne(ui, interrupteurs)
+    }
+
+    /// Visionneuse de la photo ouverte, ou la consigne pour en ouvrir une.
+    fn photo_ou_consigne(
+        &mut self,
+        ui: &mut Ui,
+        interrupteurs: Interrupteurs,
+    ) -> Option<ActionVisionneuse> {
         match &mut self.photo {
             Some(photo) => visionneuse::afficher(
                 ui,
@@ -2170,6 +2189,7 @@ impl eframe::App for Visura {
             || self.fiches_sig.est_occupee()
             || self.sig.a_confirmer().is_some()
             || Popup::is_any_open(&contexte);
+        self.fermer_la_vue_partagee_si_echap(&contexte);
         self.liberer_la_touche_entree(&contexte);
         self.supprimer_l_objet_au_clavier(&contexte);
         if let Some(chrono) = &mut self.chrono {
@@ -2224,6 +2244,7 @@ impl eframe::App for Visura {
         if let Some(photo) = &mut self.photo {
             photo.suspendre_la_hd(self.lecteur.is_some_and(|lecteur| lecteur.sans_hd()));
         }
+        self.avancer_la_vue_partagee(&contexte, cadre);
         let Vues {
             reponse_boite,
             action_photo,
@@ -2263,6 +2284,7 @@ impl eframe::App for Visura {
         a_propos::fenetre(&contexte, &mut self.a_propos);
         accueil::afficher(&contexte, &mut self.accueil_ouvert);
         self.avancer_les_fiches(&contexte, cadre);
+        self.redessiner_si_la_vue_partagee_change(&contexte);
         self.terminer_le_chrono(&contexte, carte.as_ref());
     }
 }
@@ -2316,6 +2338,8 @@ fn options_fenetre() -> eframe::NativeOptions {
             .with_title("Visura")
             .with_app_id("visura")
             .with_icon(icone())
+            .with_inner_size(accueil::TAILLE_MIN_OUVERTURE)
+            .with_min_inner_size(partage::FENETRE_MIN)
             .with_maximized(true),
         wgpu_options,
         ..Default::default()

@@ -98,7 +98,7 @@ impl Sens {
 }
 
 /// Identifiant de la voisine de `photo` dans le sens `sens`.
-fn voisine_dans_le_sens(photo: &Photo, sens: Sens) -> Option<&str> {
+pub(crate) fn voisine_dans_le_sens(photo: &Photo, sens: Sens) -> Option<&str> {
     let voisine = match sens {
         Sens::Avant => &photo.suivante,
         Sens::Arriere => &photo.precedente,

@@ -135,6 +135,7 @@ fn visionneuse(contexte: &Context, taille: Vec2, ouvert: Option<Demande>) -> Ful
         suivre_le_cap: true,
         a_suivante: true,
         a_precedente: false,
+        vue_partagee: false,
     };
     // Arrêtée sur la photo seule, en lecture sous les panneaux ouverts.
     let lecture = barre_lecture::Etat {

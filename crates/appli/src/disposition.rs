@@ -24,7 +24,8 @@ pub enum Disposition {
 }
 
 impl Disposition {
-    const TOUTES: [Self; 3] = [Self::Normale, Self::Echangee, Self::Detachee];
+    /// Dispositions retrouvées à l'ouverture.
+    const RETENUES: [Self; 2] = [Self::Normale, Self::Echangee];
 
     /// Disposition où la carte et la photo ont changé de place (sans effet sur une carte détachée).
     pub fn echangee(self) -> Self {
@@ -43,17 +44,17 @@ impl Disposition {
         }
     }
 
+    /// Texte à retenir. Visura s'ouvre toujours en fenêtre unique : une carte détachée est retenue comme normale.
     pub fn en_chaine(self) -> &'static str {
         match self {
-            Self::Normale => "normale",
+            Self::Normale | Self::Detachee => "normale",
             Self::Echangee => "echangee",
-            Self::Detachee => "detachee",
         }
     }
 
     /// Disposition normale pour une valeur inconnue.
     pub fn depuis_chaine(chaine: &str) -> Self {
-        Self::TOUTES
+        Self::RETENUES
             .into_iter()
             .find(|disposition| disposition.en_chaine() == chaine)
             .unwrap_or_default()
@@ -110,12 +111,20 @@ mod tests {
 
     #[test]
     fn la_disposition_est_relue_et_une_valeur_inconnue_est_normale() {
-        for disposition in Disposition::TOUTES {
+        for disposition in Disposition::RETENUES {
             assert_eq!(
                 Disposition::depuis_chaine(disposition.en_chaine()),
                 disposition
             );
         }
         assert_eq!(Disposition::depuis_chaine("?"), Disposition::Normale);
+    }
+
+    #[test]
+    fn visura_ne_se_rouvre_jamais_avec_la_carte_detachee() {
+        // « detachee » : valeur écrite par les versions précédentes.
+        for texte in [Disposition::Detachee.en_chaine(), "detachee"] {
+            assert_eq!(Disposition::depuis_chaine(texte), Disposition::Normale);
+        }
     }
 }

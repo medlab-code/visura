@@ -5,9 +5,11 @@
 
 use eframe::egui::{
     Area, Color32, Context, Frame, Id, Image, Label, Margin, Order, Rect, RichText, Sense, Shadow,
-    Theme, Ui, UiBuilder, Vec2, include_image, pos2, vec2,
+    Theme, Ui, UiBuilder, Vec2, ViewportCommand, include_image, pos2, vec2,
 };
 use interface::theme;
+
+use crate::partage::FENETRE_MIN;
 
 /// Fond de `assets/planche-accueil-nuit.svg`, pour que l'image se fonde dans la fenêtre.
 const FOND: Color32 = Color32::from_rgb(0x1f, 0x1f, 0x1f);
@@ -19,6 +21,16 @@ const LARGEUR_AVERTISSEMENT: f32 = 360.0;
 const HAUTEUR_AVERTISSEMENT: f32 = 206.0;
 const MARGE: i8 = 20;
 const COTE_ICONE: f32 = 36.0;
+/// Marge autour de l'accueil dans la plus petite fenêtre d'ouverture.
+const MARGE_FENETRE: f32 = 24.0;
+/// Plus petite fenêtre à l'ouverture : la planche entière et l'avertissement, avec une marge, sans être plus étroite que la
+/// plus petite fenêtre permise ensuite ([`FENETRE_MIN`]).
+pub const TAILLE_MIN_OUVERTURE: Vec2 = vec2(
+    (TAILLE_PLANCHE.x + 2.0 * MARGE_FENETRE).max(FENETRE_MIN.x),
+    TAILLE_PLANCHE.y + ESPACE + HAUTEUR_AVERTISSEMENT + 2.0 * MARGE_FENETRE,
+);
+/// Hauteur laissée à la barre de titre et à la barre des tâches, qui cacheraient sinon le bouton sur un petit écran.
+const HAUTEUR_BARRES: f32 = 96.0;
 
 /// Affiche l'écran d'accueil ; seul son bouton le ferme.
 pub fn afficher(contexte: &Context, ouvert: &mut bool) {
@@ -26,6 +38,9 @@ pub fn afficher(contexte: &Context, ouvert: &mut bool) {
         return;
     }
     let fenetre = contexte.content_rect();
+    if contexte.cumulative_frame_nr() == 0 {
+        agrandir_si_trop_petite(contexte, fenetre.size());
+    }
     Area::new(Id::unique("accueil"))
         .order(Order::Foreground)
         .fixed_pos(fenetre.min)
@@ -62,6 +77,21 @@ pub fn afficher(contexte: &Context, ouvert: &mut bool) {
         });
 }
 
+/// Agrandit la fenêtre si elle a été laissée trop petite à la séance précédente.
+fn agrandir_si_trop_petite(contexte: &Context, fenetre: Vec2) {
+    let ecran = contexte.input(|i| i.viewport().monitor_size);
+    let voulue = taille_a_l_ouverture(fenetre, ecran);
+    if voulue != fenetre {
+        contexte.send_viewport_cmd(ViewportCommand::InnerSize(voulue));
+    }
+}
+
+/// Taille de la fenêtre portée au besoin à [`TAILLE_MIN_OUVERTURE`], dans la limite de l'écran s'il est connu.
+fn taille_a_l_ouverture(fenetre: Vec2, ecran: Option<Vec2>) -> Vec2 {
+    let place = ecran.map_or(Vec2::INFINITY, |ecran| ecran - vec2(0.0, HAUTEUR_BARRES));
+    fenetre.max(TAILLE_MIN_OUVERTURE.min(place))
+}
+
 /// Planche réduite au besoin pour laisser la place de l'avertissement, l'ensemble centré dans la fenêtre.
 fn rect_planche(fenetre: Rect) -> Rect {
     let reste = ESPACE + HAUTEUR_AVERTISSEMENT;
@@ -95,4 +125,40 @@ fn afficher_avertissement(ui: &mut Ui) -> bool {
             theme::bouton_principal(ui, "J'ai compris").clicked()
         })
         .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GRAND_ECRAN: Option<Vec2> = Some(vec2(1920.0, 1080.0));
+
+    #[test]
+    fn la_plus_petite_fenetre_contient_la_planche_entiere_et_l_avertissement() {
+        let fenetre = Rect::from_min_size(pos2(0.0, 0.0), TAILLE_MIN_OUVERTURE);
+        let planche = rect_planche(fenetre);
+        assert_eq!(planche.size(), TAILLE_PLANCHE);
+        let bas = planche.bottom() + ESPACE + HAUTEUR_AVERTISSEMENT;
+        assert!((planche.top() - MARGE_FENETRE).abs() < 1e-3);
+        assert!((fenetre.bottom() - bas - MARGE_FENETRE).abs() < 1e-3);
+    }
+
+    #[test]
+    fn une_fenetre_trop_petite_est_agrandie_une_grande_est_gardee() {
+        let petite = vec2(500.0, 400.0);
+        assert_eq!(
+            taille_a_l_ouverture(petite, GRAND_ECRAN),
+            TAILLE_MIN_OUVERTURE
+        );
+        assert_eq!(taille_a_l_ouverture(petite, None), TAILLE_MIN_OUVERTURE);
+        let grande = vec2(1600.0, 900.0);
+        assert_eq!(taille_a_l_ouverture(grande, GRAND_ECRAN), grande);
+    }
+
+    #[test]
+    fn sur_un_petit_ecran_la_fenetre_laisse_la_place_des_barres() {
+        // 1920 × 1080 affiché à 150 %.
+        let taille = taille_a_l_ouverture(vec2(500.0, 400.0), Some(vec2(1280.0, 720.0)));
+        assert_eq!(taille, vec2(TAILLE_MIN_OUVERTURE.x, 720.0 - HAUTEUR_BARRES));
+    }
 }

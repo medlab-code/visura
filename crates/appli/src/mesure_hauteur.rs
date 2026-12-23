@@ -100,6 +100,16 @@ pub struct VisePhoto {
 }
 
 impl VisePhoto {
+    /// Visée neuve : sans pied de mesure, droite à la verticale.
+    fn nouvelle(fiche: &Photo, direction: Direction) -> Self {
+        Self {
+            fiche: fiche.clone(),
+            direction,
+            pied: None,
+            axe: 0.0,
+        }
+    }
+
     /// Direction brute d'où part la hauteur : le pied réglé, sinon la visée.
     pub fn pied_de_mesure(&self) -> Direction {
         self.pied.unwrap_or(self.direction)
@@ -323,7 +333,7 @@ impl Mesure {
             Some(sommet) => texte_du_resultat(&sommet.hauteur),
             None => match (&self.calcul.triangulation, self.saisie.visees.len()) {
                 (_, 0) => "aucune visée".to_owned(),
-                (_, 1) => "1 visée : passez à une autre photo".to_owned(),
+                (_, 1) => "1 visée : il en manque une".to_owned(),
                 (Err(erreur), _) => erreur.to_string(),
                 (Ok(_), _) => "sommet à poser".to_owned(),
             },
@@ -569,16 +579,58 @@ impl Mesures {
                 visee.pied = None;
                 visee.axe = 0.0;
             }
-            None => mesure.saisie.visees.push(VisePhoto {
-                fiche: fiche.clone(),
-                direction,
-                pied: None,
-                axe: 0.0,
-            }),
+            None => mesure
+                .saisie
+                .visees
+                .push(VisePhoto::nouvelle(fiche, direction)),
         }
-        mesure.lectures_sol = 0;
-        self.a_recalculer = true;
+        self.visees_changees(indice);
         true
+    }
+
+    /// Visée du pied depuis la photo de droite de la vue partagée : la première visée de la mesure courante est gardée et
+    /// toutes les autres, dont une visée refusée sur une autre photo, sont remplacées par celle-ci, en un seul geste.
+    /// Sans effet sans première visée, sur la photo de celle-ci, ou après un sommet. Vrai si la visée a été posée.
+    pub fn poser_visee_de_droite(&mut self, fiche: &Photo, direction: Direction) -> bool {
+        let Some(indice) = self.courante else {
+            return false;
+        };
+        let saisie = &self.mesures[indice].saisie;
+        let premiere_ailleurs = saisie
+            .visees
+            .first()
+            .is_some_and(|v| v.fiche.id != fiche.id);
+        if !premiere_ailleurs || !saisie.sommets.is_empty() {
+            return false;
+        }
+        self.memoriser();
+        let visees = &mut self.mesures[indice].saisie.visees;
+        visees.truncate(1);
+        visees.push(VisePhoto::nouvelle(fiche, direction));
+        self.visees_changees(indice);
+        true
+    }
+
+    /// Vue partagée fermée sans avoir triangulé : la mesure courante ne garde que sa première visée. Une visée refusée,
+    /// restée sur une photo qu'on ne voit plus, pourrait croiser par hasard la première une fois corrigée. Annulable ;
+    /// sans effet s'il n'y a rien à retirer.
+    pub fn retirer_les_visees_refusees(&mut self) {
+        let Some(indice) = self.courante else {
+            return;
+        };
+        let mesure = &self.mesures[indice];
+        if mesure.calcul.triangulation.is_ok() || mesure.saisie.visees.len() < 2 {
+            return;
+        }
+        self.memoriser();
+        self.mesures[indice].saisie.visees.truncate(1);
+        self.visees_changees(indice);
+    }
+
+    /// Les visées de la mesure `indice` ont changé : le sol est à relire et les résultats à refaire.
+    fn visees_changees(&mut self, indice: usize) {
+        self.mesures[indice].lectures_sol = 0;
+        self.a_recalculer = true;
     }
 
     /// Place le sommet d'indice `indice` à `hauteur` m sur la verticale du pied vue de `photo`, à une place permise
@@ -1142,6 +1194,11 @@ impl SessionHauteur {
             return None;
         }
         self.orientee = Some(fiche.id.clone());
+        self.regard_sur(fiche)
+    }
+
+    /// Direction brute où regarder sur `fiche` pendant la mesure, sans rien retenir : voir [`Self::regard_a_l_arrivee`].
+    pub fn regard_sur(&self, fiche: &Photo) -> Option<Direction> {
         if !self.mesures.active() {
             return None;
         }
@@ -1738,6 +1795,36 @@ mod tests {
     }
 
     #[test]
+    fn la_visee_de_droite_remplace_une_visee_refusee_en_un_seul_geste() {
+        let [a, b, c] = photos();
+        let preparations = Preparations::default();
+        let mut mesures = Mesures::default();
+        assert!(!mesures.poser_visee_de_droite(&b, viser_objet(&b, 0.0)));
+        mesures.poser_visee(&a, viser_objet(&a, 0.0));
+        assert!(!mesures.poser_visee_de_droite(&a, viser_objet(&a, 0.0)));
+        // Une visée parallèle à la première : refusée par la triangulation.
+        mesures.poser_visee_de_droite(&b, viser_objet(&a, 0.0));
+        mesures.actualiser(&preparations);
+        assert!(mesures.courante().unwrap().calcul.triangulation.is_err());
+        let avant = mesures.courante().unwrap().saisie.clone();
+        let gestes = mesures.historique.nombre();
+        assert!(mesures.poser_visee_de_droite(&c, viser_objet(&c, 0.0)));
+        mesures.actualiser(&preparations);
+        let courante = mesures.courante().unwrap();
+        let photos: Vec<_> = courante
+            .saisie
+            .visees
+            .iter()
+            .map(|v| v.fiche.id.as_str())
+            .collect();
+        assert_eq!(photos, ["a", "c"]);
+        assert!(courante.calcul.triangulation.is_ok());
+        assert_eq!(mesures.historique.nombre(), gestes + 1);
+        mesures.annuler();
+        assert_eq!(mesures.courante().unwrap().saisie, avant);
+    }
+
+    #[test]
     fn remplacer_la_visee_efface_le_pied_de_mesure() {
         let [a, b, _] = photos();
         let preparations = Preparations::default();
@@ -1929,7 +2016,7 @@ mod tests {
         mesures.actualiser(&preparations);
         let mesure = mesures.courante().unwrap();
         assert!(mesure.calcul.verticales.is_empty());
-        assert_eq!(mesure.resume(), "1 visée : passez à une autre photo");
+        assert_eq!(mesure.resume(), "1 visée : il en manque une");
         assert!(!mesures.poser_sommet(preparations.calage(), "a", 0, 2.0));
     }
 

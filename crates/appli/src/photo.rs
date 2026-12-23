@@ -12,8 +12,8 @@ use geo::geodesie::LonLat;
 use services::panoramax::{Photo, Projection, Voisine};
 
 use crate::rendu_photo::{
-    COUCHES_MAX, Envoi, FileEnvois, Grille, Image, Parametres, ProjectionImage, base_en_attente,
-    table_sans_envois_en_attente,
+    COUCHES_MAX, COUCHES_SECOND, Envoi, FileEnvois, Grille, Image, Panneau, Parametres,
+    ProjectionImage, base_en_attente, table_sans_envois_en_attente,
 };
 use crate::table_couches::{ENTREES_MAX, TableCouches};
 #[cfg(test)]
@@ -136,6 +136,8 @@ pub struct PhotoOuverte {
     /// Photos proches, pour la navigation au sol.
     pub alentours: Alentours,
     pub vue: Vue,
+    /// Panneau qui l'affiche.
+    panneau: Panneau,
     generation: u64,
     envois: FileEnvois,
     table: Option<TableCouches>,
@@ -201,8 +203,37 @@ impl PhotoOuverte {
         limite_texture: u32,
         regard: Option<Regard>,
     ) -> Self {
+        Self::ouvrir_dans(
+            Panneau::Principal,
+            fiche,
+            generation,
+            limite_texture,
+            regard,
+        )
+    }
+
+    /// Ouvre la photo du second panneau : moins de couches de tuiles HD, sans regard à reprendre.
+    pub fn ouvrir_dans_le_second_panneau(
+        fiche: Photo,
+        generation: u64,
+        limite_texture: u32,
+    ) -> Self {
+        Self::ouvrir_dans(Panneau::Second, fiche, generation, limite_texture, None)
+    }
+
+    fn ouvrir_dans(
+        panneau: Panneau,
+        fiche: Photo,
+        generation: u64,
+        limite_texture: u32,
+        regard: Option<Regard>,
+    ) -> Self {
         let grille = grille_utilisable(&fiche, limite_texture);
-        let couches = grille.map_or(0, |g| ((g.colonnes * g.lignes) as usize).min(COUCHES_MAX));
+        let couches_max = match panneau {
+            Panneau::Principal => COUCHES_MAX,
+            Panneau::Second => COUCHES_SECOND,
+        };
+        let couches = grille.map_or(0, |g| ((g.colonnes * g.lignes) as usize).min(couches_max));
         let table = grille.map(|g| TableCouches::new(g.colonnes, g.lignes, couches));
         let envois = vec![Envoi::NouvellePhoto { grille, couches }];
         let vue = match (fiche.projection, regard) {
@@ -221,6 +252,7 @@ impl PhotoOuverte {
             fiche,
             alentours: Alentours::default(),
             vue,
+            panneau,
             generation,
             envois: Arc::new(Mutex::new(envois)),
             table,
@@ -292,6 +324,10 @@ impl PhotoOuverte {
     /// échoué ne sont plus attendues).
     pub fn sol_complet(&self) -> bool {
         self.sol_demande && self.sd_recue && !self.hd_manquante && !self.envois_en_attente()
+    }
+
+    pub fn panneau(&self) -> Panneau {
+        self.panneau
     }
 
     /// Numéro de cette ouverture.

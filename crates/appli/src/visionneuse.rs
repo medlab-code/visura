@@ -10,7 +10,8 @@ use coeur::cadastre::Camera;
 use coeur::hauteur::Direction;
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{
-    Align2, Area, Color32, CursorIcon, Event, FontId, Frame, Id, Key, Order, Rect, Sense, Ui, vec2,
+    Align2, Area, Color32, CursorIcon, Event, FontId, Frame, Id, Key, Order, Pos2, Rect, Sense, Ui,
+    vec2,
 };
 use eframe::egui_wgpu::Callback;
 
@@ -42,6 +43,15 @@ use crate::vue_dessus;
 
 /// Zoom par point de molette (facteur = exp(point × ce coefficient)).
 const ZOOM_PAR_POINT: f32 = 0.0025;
+
+/// Largeur de photo à partir de laquelle tout ce qui est posé dessus s'affiche : les deux groupes de boutons du haut, la
+/// colonne de commandes, et la barre de lecture à côté de la carte des dates (essai
+/// `tout_s_affiche_sur_la_plus_petite_photo`). La vue partagée, coupée en deux, en demande davantage.
+pub const LARGEUR_MIN: f32 = 490.0;
+
+/// Gris posé sur la photo de départ de la vue partagée (composantes prémultipliées ; valeur de départ, à ajuster à
+/// l'essai).
+const VOILE_DU_DEPART: Color32 = Color32::from_rgba_premultiplied(25, 25, 25, 155);
 
 /// Ce que l'utilisateur demande à l'application.
 pub enum ActionVisionneuse {
@@ -86,6 +96,10 @@ pub struct Interrupteurs {
     pub rotation_de_la_carte: f64,
     /// Vrai lorsqu'une saisie de texte ou une fenêtre modale/menu bloque les raccourcis clavier de la photo.
     pub saisie_texte: bool,
+    /// La visionneuse est coupée en deux pour viser le même pied : la photo de départ ne change pas.
+    pub vue_partagee: bool,
+    /// Vue partagée, pointeur sur la photo de droite : les touches qui tournent et zooment sont pour elle.
+    pub clavier_a_droite: bool,
 }
 
 /// Ce que la visionneuse emprunte à l'application pour charger des images.
@@ -119,6 +133,9 @@ struct Navigation<'a> {
     saisie_texte: bool,
     /// Un objet SIG est en cours de recalage : les flèches le déplacent au lieu de tourner la vue.
     recalage_sig: bool,
+    vue_partagee: bool,
+    /// Les touches qui tournent et zooment sont pour cette photo.
+    clavier: bool,
 }
 
 impl<'a> Navigation<'a> {
@@ -137,6 +154,8 @@ impl<'a> Navigation<'a> {
             rotation_de_la_carte: interrupteurs.rotation_de_la_carte,
             saisie_texte: interrupteurs.saisie_texte,
             recalage_sig: false,
+            vue_partagee: interrupteurs.vue_partagee,
+            clavier: !interrupteurs.clavier_a_droite,
         }
     }
 }
@@ -222,14 +241,17 @@ pub fn afficher(
     }
     navigation.recalage_sig = outils.sig.recalage_en_cours();
     gerer_gestes(ui, photo, zone, &reponse, curseurs, &mut navigation);
-    let dates = affichable(photo).then(|| dates::dates(photo)).flatten();
+    let dates = (affichable(photo) && !interrupteurs.vue_partagee)
+        .then(|| dates::dates(photo))
+        .flatten();
     let sur_carte = dates
         .as_ref()
         .is_some_and(|dates| carte_dates::pointeur_dessus(ui, zone, dates, outils.legende));
     let largeur_encart = dates.as_ref().map_or(0.0, |dates| {
         carte_dates::largeur_encart(ui, zone, dates, outils.legende)
     });
-    let sur_barre = barre_lecture::pointeur_dessus(ui, zone, largeur_encart);
+    let sur_barre =
+        !interrupteurs.vue_partagee && barre_lecture::pointeur_dessus(ui, zone, largeur_encart);
     let masque = outils
         .capture
         .masque()
@@ -239,7 +261,7 @@ pub fn afficher(
         .message()
         .map(str::to_owned)
         .or_else(|| outils.sig.consigne_recalage().map(str::to_owned))
-        .or_else(|| message_du_haut(photo, hauteur));
+        .or_else(|| message_du_haut(photo, hauteur, interrupteurs.vue_partagee));
     let sur_outils = commandes_photo::pointeur_dessus(ui, zone)
         || barre_photo::pointeur_dessus(ui, zone, message.as_deref())
         || sur_barre;
@@ -277,6 +299,10 @@ pub fn afficher(
         ..photo.parametres(rapport, taille_en_pixels(ui, zone))
     };
     dessiner_photo(ui, photo, zone, parametres);
+    if interrupteurs.vue_partagee && masque.is_none() {
+        // Déjà visée : grisée sous sa croix, pour montrer que c'est dans l'autre photo qu'il faut cliquer.
+        ui.painter_at(zone).rect_filled(zone, 0.0, VOILE_DU_DEPART);
+    }
     let image_seule = masque == Some(Mode::ImageSeule);
     let en_visee = hauteur.mesures.active()
         && !reduite
@@ -373,8 +399,10 @@ pub fn afficher(
             arriere: photo.fiche.precedente.is_some(),
             avant: photo.fiche.suivante.is_some(),
         };
-        let commande = barre_lecture::afficher(ui, zone, largeur_encart, &lecture);
-        action = action.or(commande.map(ActionVisionneuse::Lecteur));
+        if !interrupteurs.vue_partagee {
+            let commande = barre_lecture::afficher(ui, zone, largeur_encart, &lecture);
+            action = action.or(commande.map(ActionVisionneuse::Lecteur));
+        }
         let barre = BarreDuHaut {
             message: message.as_deref(),
             plein_ecran: navigation.plein_ecran,
@@ -442,7 +470,7 @@ fn cadre_et_traces(
 }
 
 /// La mesure de hauteur demande une photo à 360° qui a son cap.
-fn peut_mesurer(photo: &PhotoOuverte) -> bool {
+pub(crate) fn peut_mesurer(photo: &PhotoOuverte) -> bool {
     photo.est_a_360() && photo.fiche.cap_de_mesure().is_some()
 }
 
@@ -455,6 +483,12 @@ fn orienter_a_l_arrivee(photo: &mut PhotoOuverte, hauteur: &mut SessionHauteur) 
     ) else {
         return false;
     };
+    orienter_vers(photo, direction, cap);
+    true
+}
+
+/// Tourne la vue vers la direction brute `direction` d'une photo de cap `cap` (degrés) ; le champ est gardé.
+pub(crate) fn orienter_vers(photo: &mut PhotoOuverte, direction: Direction, cap: f64) {
     photo.vue = Vue {
         lacet: normaliser_angle((direction.cap - cap).to_radians()),
         tangage: direction
@@ -463,7 +497,12 @@ fn orienter_a_l_arrivee(photo: &mut PhotoOuverte, hauteur: &mut SessionHauteur) 
             .clamp(-FRAC_PI_2, FRAC_PI_2),
         champ_vertical: photo.vue.champ_vertical,
     };
-    true
+}
+
+/// Clic qui pose une visée. Le second clic d'un double clic n'en pose pas : la photo a pu changer sous le pointeur après
+/// le premier (vue partagée qui s'ouvre ou se ferme, retour sur la première photo).
+pub(crate) fn clic_de_visee(reponse: &eframe::egui::Response) -> bool {
+    reponse.clicked() && !reponse.double_clicked()
 }
 
 /// Un clic simple pendant la mesure vise le pied à l'endroit cliqué. Vrai si une visée a été posée.
@@ -475,7 +514,7 @@ fn viser_au_clic(
     curseurs: bool,
     hauteur: &mut SessionHauteur,
 ) -> bool {
-    if !hauteur.mesures.active() || curseurs || !reponse.clicked() {
+    if !hauteur.mesures.active() || curseurs || !clic_de_visee(reponse) {
         return false;
     }
     if let (Some(cadre), Some(point)) = (cadre, reponse.interact_pointer_pos()) {
@@ -489,7 +528,7 @@ fn viser_au_clic(
 
 /// Dessins de la mesure sur la photo : droite et curseurs, pointillés et croix de la mesure courante, mesures faites.
 /// Rend les étiquettes posées, que celles des largeurs éviteront.
-fn dessiner_mesures(
+pub(crate) fn dessiner_mesures(
     ui: &Ui,
     photo: &PhotoOuverte,
     cadre: &Cadre,
@@ -592,7 +631,14 @@ fn dessiner_largeurs(
 }
 
 /// Message d'une ligne en haut de la photo : la consigne de la mesure, sinon « Haute définition en cours… ».
-fn message_du_haut(photo: &PhotoOuverte, hauteur: &SessionHauteur) -> Option<String> {
+fn message_du_haut(
+    photo: &PhotoOuverte,
+    hauteur: &SessionHauteur,
+    vue_partagee: bool,
+) -> Option<String> {
+    if vue_partagee {
+        return Some("Pied visé : cliquez pour le corriger".to_owned());
+    }
     if hauteur.mesures.active() {
         return Some(panneau_hauteur::consigne(&hauteur.mesures).to_owned());
     }
@@ -692,11 +738,15 @@ fn barre_du_haut(
         capture.demander(mode, &photo.fiche.id, barre.vehicule_masque);
     }
     // Colonne de la carte masquée : les commandes de la mesure sont dans un panneau sous le groupe de gauche.
-    if barre.plein_ecran && hauteur.mesures.active() {
-        panneau_flottant_hauteur(ui, photo, zone, hauteur);
-    }
-    if barre.plein_ecran && hauteur.mesures.largeur_active() {
-        panneau_flottant_largeur(ui, zone, hauteur);
+    if barre.plein_ecran
+        && let Some(coin) = barre_photo::coin_sous_le_groupe_de_gauche(ui, zone, barre.message)
+    {
+        if hauteur.mesures.active() {
+            panneau_flottant_hauteur(ui, photo, coin, hauteur);
+        }
+        if hauteur.mesures.largeur_active() {
+            panneau_flottant_largeur(ui, coin, hauteur);
+        }
     }
     None
 }
@@ -706,20 +756,17 @@ const LARGEUR_PANNEAU_HAUTEUR: f32 = 340.0;
 /// Écart entre la barre du haut et le panneau flottant (valeur de départ, à ajuster à l'essai).
 const ECART_PANNEAU_HAUTEUR: f32 = 6.0;
 
-/// Panneau flottant des commandes de hauteur, son coin haut gauche sous le groupe de gauche de la barre du haut. Il
-/// n'a pas de liste des mesures : elle reste masquée avec la colonne de la carte.
+/// Panneau flottant des commandes de hauteur, son coin haut gauche sous `coin`, celui du groupe de gauche de la barre du
+/// haut. Il n'a pas de liste des mesures : elle reste masquée avec la colonne de la carte.
 fn panneau_flottant_hauteur(
     ui: &Ui,
     photo: &PhotoOuverte,
-    zone: Rect,
+    coin: Pos2,
     hauteur: &mut SessionHauteur,
 ) {
-    let Some(groupe) = barre_photo::rectangle_du_groupe(zone, Demande::Hauteur) else {
-        return;
-    };
     Area::new(Id::unique("panneau_flottant_hauteur"))
         .order(Order::Foreground)
-        .fixed_pos(groupe.left_bottom() + vec2(0.0, ECART_PANNEAU_HAUTEUR))
+        .fixed_pos(coin + vec2(0.0, ECART_PANNEAU_HAUTEUR))
         .sense(Sense::click_and_drag())
         .show(ui.ctx(), |ui| {
             Frame::popup(ui.style()).show(ui, |ui| {
@@ -735,13 +782,10 @@ fn panneau_flottant_hauteur(
 }
 
 /// Panneau flottant des commandes de largeur, sous le groupe de gauche de la barre du haut, comme celui de la hauteur.
-fn panneau_flottant_largeur(ui: &Ui, zone: Rect, hauteur: &mut SessionHauteur) {
-    let Some(groupe) = barre_photo::rectangle_du_groupe(zone, Demande::Largeur) else {
-        return;
-    };
+fn panneau_flottant_largeur(ui: &Ui, coin: Pos2, hauteur: &mut SessionHauteur) {
     Area::new(Id::unique("panneau_flottant_largeur"))
         .order(Order::Foreground)
-        .fixed_pos(groupe.left_bottom() + vec2(0.0, ECART_PANNEAU_HAUTEUR))
+        .fixed_pos(coin + vec2(0.0, ECART_PANNEAU_HAUTEUR))
         .sense(Sense::click_and_drag())
         .show(ui.ctx(), |ui| {
             Frame::popup(ui.style()).show(ui, |ui| {
@@ -749,6 +793,43 @@ fn panneau_flottant_largeur(ui: &Ui, zone: Rect, hauteur: &mut SessionHauteur) {
                 panneau_largeur::commandes_et_bilan(ui, &mut hauteur.mesures);
             });
         });
+}
+
+/// Gestes et touches de la photo de droite de la vue partagée : glisser, molette, et, si le pointeur est sur elle
+/// (`clavier`), rotation et zoom au clavier. Les autres touches restent à la photo de gauche.
+pub(crate) fn piloter_la_seconde_photo(
+    ui: &Ui,
+    photo: &mut PhotoOuverte,
+    zone: Rect,
+    reponse: &eframe::egui::Response,
+    mouvement: &mut Mouvement,
+    interrupteurs: Interrupteurs,
+) {
+    let mut navigation = Navigation::nouvelle(mouvement, Dosage::default(), interrupteurs, true);
+    navigation.clavier = interrupteurs.clavier_a_droite;
+    // Les touches de la carte détachée tournent la photo de départ.
+    navigation.rotation_de_la_carte = 0.0;
+    gerer_gestes(ui, photo, zone, reponse, false, &mut navigation);
+    if !navigation.clavier || saisie_texte_active(ui, navigation.saisie_texte) {
+        return;
+    }
+    for ordre in ui.input(|i| ordres_du_clavier(i, false)) {
+        if bouge_la_vue(ordre) {
+            executer(ordre, photo, &mut navigation);
+        }
+    }
+}
+
+/// Ordre du clavier qui tourne ou zoome la vue.
+fn bouge_la_vue(ordre: Ordre) -> bool {
+    matches!(
+        ordre,
+        Ordre::QuartGauche
+            | Ordre::QuartDroite
+            | Ordre::DemiTour
+            | Ordre::ZoomPlus
+            | Ordre::ZoomMoins
+    )
 }
 
 /// Glisser pour tourner (avec élan au lâcher), molette pour zoomer vers le curseur, puis avance le mouvement en cours
@@ -784,7 +865,10 @@ fn saisie_texte_active(ui: &Ui, saisie_au_debut: bool) -> bool {
 
 /// Rotation des touches ← et → tenues dans la fenêtre de `ui`, nulle pendant une saisie de texte.
 fn rotation_demandee(ui: &Ui, navigation: &Navigation) -> f64 {
-    if navigation.recalage_sig || saisie_texte_active(ui, navigation.saisie_texte) {
+    if !navigation.clavier
+        || navigation.recalage_sig
+        || saisie_texte_active(ui, navigation.saisie_texte)
+    {
         return 0.0;
     }
     let animee = navigation.mouvement.rotation_animee();
@@ -842,7 +926,7 @@ fn glisser_et_molette(
 }
 
 /// La photo est affichée : ni en chargement, ni en erreur.
-fn affichable(photo: &PhotoOuverte) -> bool {
+pub(crate) fn affichable(photo: &PhotoOuverte) -> bool {
     !photo.en_chargement() && photo.erreur.is_none()
 }
 
@@ -853,12 +937,12 @@ fn masquage_permis(hauteur: &SessionHauteur, sig: &SessionSig, capture: Option<M
     !hauteur.mesures.active() && !sig.recalage_en_cours() && capture != Some(Mode::Fiche)
 }
 
-fn taille_en_pixels(ui: &Ui, zone: Rect) -> [f32; 2] {
+pub(crate) fn taille_en_pixels(ui: &Ui, zone: Rect) -> [f32; 2] {
     let pixels = ui.ctx().pixels_per_point();
     [zone.width() * pixels, zone.height() * pixels]
 }
 
-fn dessiner_photo(ui: &Ui, photo: &PhotoOuverte, zone: Rect, parametres: Parametres) {
+pub(crate) fn dessiner_photo(ui: &Ui, photo: &PhotoOuverte, zone: Rect, parametres: Parametres) {
     let peintre = ui.painter_at(zone);
     peintre.rect_filled(zone, 0.0, Color32::from_gray(24));
     if let Some(erreur) = &photo.erreur {
@@ -882,6 +966,7 @@ fn dessiner_photo(ui: &Ui, photo: &PhotoOuverte, zone: Rect, parametres: Paramet
         return;
     }
     let rappel = RappelPhoto {
+        panneau: photo.panneau(),
         cible: Cible::Principale,
         zone,
         parametres,
@@ -1014,6 +1099,7 @@ fn commandes(
         suivre_le_cap: navigation.suivre_le_cap,
         a_suivante: photo.fiche.suivante.is_some(),
         a_precedente: photo.fiche.precedente.is_some(),
+        vue_partagee: navigation.vue_partagee,
     };
     commandes_photo::afficher(ui, zone, &etat).and_then(|ordre| executer(ordre, photo, navigation))
 }
@@ -1034,7 +1120,12 @@ fn touches(
     historique::raccourcis(ui, &mut hauteur.mesures, sig);
     let mut action = None;
     for ordre in ui.input(|i| ordres_du_clavier(i, navigation.plein_ecran)) {
-        action = action.or(executer(ordre, photo, navigation));
+        if navigation.clavier || !bouge_la_vue(ordre) {
+            action = action.or(executer(ordre, photo, navigation));
+        }
+    }
+    if navigation.vue_partagee {
+        return action;
     }
     action.or_else(|| voisine_au_clavier(ui, photo))
 }
@@ -1065,7 +1156,7 @@ mod tests {
     use coeur::au_sol::PointSol;
     use eframe::egui::{CentralPanel, Context, Id, Key, Modifiers, Pos2, RawInput, pos2};
     use geo::geodesie::LonLat;
-    use services::panoramax::Voisine;
+    use services::panoramax::{Voisine, mois_annee};
 
     use super::*;
     use crate::navigation_sol::marques;
@@ -1192,6 +1283,57 @@ mod tests {
             Some(ActionVisionneuse::Aller(id)) => Some(id),
             _ => None,
         }
+    }
+
+    #[test]
+    fn tout_s_affiche_sur_la_plus_petite_photo() {
+        let contexte = Context::default();
+        interface::theme::appliquer(&contexte);
+        let mut largeur_utile = None;
+        // Les polices ne servent qu'à partir de la seconde image.
+        for _ in 0..2 {
+            let mut sortie = contexte.run_ui(RawInput::default(), |ui| {
+                largeur_utile = (200..1000)
+                    .map(|largeur| largeur as f32)
+                    .find(|largeur| tout_s_affiche(ui, *largeur));
+            });
+            sortie.textures_delta.clear();
+        }
+        let largeur_utile = largeur_utile.expect("une photo de 1000 points suffit");
+        assert!(largeur_utile <= LARGEUR_MIN, "{largeur_utile} points");
+        assert!(LARGEUR_MIN - largeur_utile < 10.0, "{largeur_utile} points");
+    }
+
+    /// Les boutons du haut, les commandes et la barre de lecture ont leur place sur une photo de cette largeur, à la hauteur
+    /// minimale, avec les plus longs textes dans l'encart des dates.
+    fn tout_s_affiche(ui: &Ui, largeur: f32) -> bool {
+        let zone =
+            Rect::from_min_size(Pos2::ZERO, vec2(largeur, commandes_photo::HAUTEUR_MIN_ZONE));
+        let passage = dates::Passage {
+            id: String::new(),
+            date: String::new(),
+            url_vignette: None,
+            ouvert: false,
+        };
+        let encart = (1..=12).map(|mois| {
+            let date = mois_annee(&format!("2025-{mois:02}-15"));
+            let dates = dates::Dates {
+                passages: vec![passage.clone(); dates::PASSAGES_MAX],
+                libelle: format!("{date} · {} autres dates", dates::PASSAGES_MAX - 1),
+            };
+            let legende = Legende {
+                lieu: Some(
+                    "Route départementale 1234, commune au nom interminable, lieu-dit de même",
+                ),
+                pont: None,
+            };
+            carte_dates::largeur_encart(ui, zone, &dates, legende)
+        });
+        let encart = encart.fold(0.0, f32::max);
+        barre_photo::centre_du_bouton(zone, Demande::Largeur).is_some()
+            && barre_photo::centre_du_bouton(zone, Demande::PleinEcran).is_some()
+            && commandes_photo::centre_du_bouton(zone, Ordre::FaceAuCap).is_some()
+            && barre_lecture::centre_du_bouton(zone, encart, Commande::Lecture).is_some()
     }
 
     #[test]

@@ -38,7 +38,7 @@ pub fn consigne(mesures: &Mesures) -> &'static str {
         return "Cliquez au pied de l'objet";
     };
     match (mesure.saisie.visees.len(), &mesure.calcul.triangulation) {
-        (1, _) => "Passez à une autre photo et cliquez au même pied",
+        (1, _) => "Cliquez au même pied sur une autre photo",
         (_, Err(_)) => "Cliquez au même pied depuis une autre photo, plus de côté",
         (_, Ok(_)) if mesure.saisie.sommets.is_empty() => {
             "Glissez le curseur rouge jusqu'au sommet"
@@ -484,7 +484,7 @@ mod tests {
         );
         assert_eq!(
             consigne(&mesures),
-            "Passez à une autre photo et cliquez au même pied"
+            "Cliquez au même pied sur une autre photo"
         );
         assert_eq!(etape_en_cours(&mesures), 1);
     }

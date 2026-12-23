@@ -185,6 +185,7 @@ impl Loupe {
         let pixels = contexte.pixels_per_point();
         let (champ_vertical, decentrage) = self.extrait(cadre);
         let rappel = RappelPhoto {
+            panneau: photo.panneau(),
             cible: Cible::Loupe,
             zone: self.disque,
             parametres: Parametres {
