@@ -2284,6 +2284,7 @@ fn options_fenetre() -> eframe::NativeOptions {
             .with_title("Visura")
             .with_app_id("visura")
             .with_icon(icone())
+            .with_inner_size(accueil::TAILLE_MIN_OUVERTURE)
             .with_maximized(true),
         wgpu_options,
         ..Default::default()

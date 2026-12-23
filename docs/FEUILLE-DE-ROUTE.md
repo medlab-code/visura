@@ -97,7 +97,8 @@ BAN d'abord) en Inter blanche à liseré noir, le long de leur courbe (22/12/202
 
 Fait aussi (19/12/2026) : carte et photo échangées d'un clic (`disposition`), carte détachée dans sa propre fenêtre
 (`fenetre_carte`), disposition et taille de la fenêtre retenues. Essayé par l'auteur sous Linux sur un seul
-écran, puis sur plusieurs écrans (validé le 22/12/2026).
+écran, puis sur plusieurs écrans (validé le 22/12/2026). Demande de l'auteur (23/12/2026) : Visura s'ouvre toujours en
+fenêtre unique, carte rattachée, et la fenêtre d'ouverture contient au moins l'accueil entier (planche et avertissement).
 
 ### À faire avant ou après le SIG (noté le 19/12/2026)
 
