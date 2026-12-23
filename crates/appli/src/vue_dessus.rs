@@ -15,12 +15,12 @@ use coeur::dessus::incertitude::{
     erreur_affichee, erreur_affichee_composee, erreur_affichee_recalee,
 };
 use coeur::dessus::pose::{
-    Connu, OrigineHauteur, OrigineInclinaison, PoseDessus, RaisonSolPlat, Reglage, part_du_devers,
-    poser,
+    Connu, OrigineHauteur, OrigineInclinaison, PoseDessus, RaisonSolPlat, Reglage,
+    devers_invraisemblable, part_du_devers, poser,
 };
 use coeur::dessus::profils::{Profil, profil_de};
 use coeur::dessus::source::{PhotoDessus, Photos};
-use coeur::dessus::terrain::{Grille, TerrainDessus};
+use coeur::dessus::terrain::{Grille, PlanRoute, TerrainDessus};
 use coeur::repere::PointLocal;
 use eframe::egui::{Context, TextureId};
 use geo::geodesie::LonLat;
@@ -925,16 +925,35 @@ impl VueDuDessus {
             .and_then(|photo| photo.relief.as_ref())
             .filter(|relief| !relief.raisons.is_empty())
             .map(|relief| format!("Relief : {}", relief.raisons.join(", ")));
-        bilan_du_calcul(calage, &scene.pose, sol_plat, relief, &scene.raccords)
+        let route = self.terrain_de(&scene.photo).map(|t| &t.valeur.route);
+        let devers = texte_devers_invraisemblable(&scene.pose, route);
+        let terrain = [sol_plat, devers, relief];
+        bilan_du_calcul(calage, &scene.pose, terrain, &scene.raccords)
     }
 }
 
-/// Bilan d'après le calage, la pose, les réserves déjà écrites sur le terrain et le relief, et les raccords.
+/// Réserve sur un dévers invraisemblable lu sous le véhicule, s'il sert à l'inclinaison (sol pas supposé plat, inclinaison
+/// qui ne vient pas des verticales de la photo).
+fn texte_devers_invraisemblable(pose: &PoseDessus, route: Option<&PlanRoute>) -> Option<String> {
+    let des_verticales = matches!(
+        pose.origine_inclinaison,
+        OrigineInclinaison::Verticales | OrigineInclinaison::VerticalesElargies
+    );
+    if pose.sol_plat.is_some() || des_verticales {
+        return None;
+    }
+    let devers = devers_invraisemblable(route?)?;
+    Some(format!(
+        "Dévers lu sur le terrain invraisemblable ({} %) : inclinaison et largeurs douteuses",
+        nombre(devers.abs() * 100.0, 0)
+    ))
+}
+
+/// Bilan d'après le calage, la pose, les réserves déjà écrites sur le terrain (sol plat, dévers, relief), et les raccords.
 fn bilan_du_calcul(
     calage: EtatCalage,
     pose: &PoseDessus,
-    sol_plat: Option<String>,
-    relief: Option<String>,
+    terrain: [Option<String>; 3],
     raccords: &Avancement,
 ) -> Bilan {
     if calage == EtatCalage::EnCours {
@@ -946,8 +965,9 @@ fn bilan_du_calcul(
         .then(|| "Hauteur de la caméra supposée".to_owned());
     let non_recales = (raccords.recalage().is_none() && matches!(raccords, Avancement::Termine(_)))
         .then(|| format!("Raccords {}", raccords.texte()));
-    let reserves: Vec<String> = [non_calee, sol_plat, relief, hauteur, non_recales]
-        .into_iter()
+    let reserves: Vec<String> = std::iter::once(non_calee)
+        .chain(terrain)
+        .chain([hauteur, non_recales])
         .flatten()
         .collect();
     if reserves.is_empty() {
@@ -1072,7 +1092,7 @@ mod tests {
         let sans_voisine = Avancement::SansVoisine;
         let bilan = |calage, pose: &PoseDessus, sol_plat: Option<&str>| {
             let sol_plat = sol_plat.map(str::to_owned);
-            bilan_du_calcul(calage, pose, sol_plat, None, &sans_voisine)
+            bilan_du_calcul(calage, pose, [sol_plat, None, None], &sans_voisine)
         };
         let mut pose = pose();
         assert_eq!(bilan(EtatCalage::Calee, &pose, None), Bilan::Sur);
@@ -1094,11 +1114,35 @@ mod tests {
             bilan_du_calcul(
                 EtatCalage::Calee,
                 &super::tests::pose(),
-                None,
-                None,
+                [None, None, None],
                 &interrompu
             ),
             Bilan::Reserves(vec!["Raccords non recalés : calcul interrompu".to_owned()])
+        );
+    }
+
+    #[test]
+    fn un_devers_invraisemblable_se_dit_s_il_sert_a_l_inclinaison() {
+        let route = |devers| PlanRoute {
+            pente: 0.0,
+            devers,
+            niveau: 250.0,
+        };
+        let mut pose = pose();
+        assert_eq!(
+            texte_devers_invraisemblable(&pose, Some(&route(-0.4))).as_deref(),
+            Some(
+                "Dévers lu sur le terrain invraisemblable (40 %) : inclinaison et largeurs douteuses"
+            )
+        );
+        assert_eq!(
+            texte_devers_invraisemblable(&pose, Some(&route(0.07))),
+            None
+        );
+        pose.origine_inclinaison = OrigineInclinaison::Verticales;
+        assert_eq!(
+            texte_devers_invraisemblable(&pose, Some(&route(-0.4))),
+            None
         );
     }
 

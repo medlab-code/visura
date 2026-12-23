@@ -9,10 +9,12 @@
 //! l'indice `j × côté + i`. Les altitudes sont **absolues** (IGN69), partout : écart voulu avec le site, qui les prend
 //! relatives au centre de la grille (`docs/VUE-DU-DESSUS.md` § 3.3).
 //!
-//! Porté de `web-measures` (`src/dessus-terrain.js` : `terrainAt`, `groundSlopes`, `groundLevel`, `smoothTerrain`).
+//! Porté de `web-measures` (`src/dessus-terrain.js` : `terrainAt`, `groundSlopes`, `groundLevel`, `smoothTerrain`), sauf ce qui borde la route (falaise, mur, fossé), écarté du lissage et
+//! du plan.
 
 use geo::geodesie::LonLat;
 
+use crate::dessus::raccords::outils::resoudre;
 use crate::repere::{PointLocal, vers_geographique};
 
 /// Pas de la grille (m) : `STEP`, `src/dessus-terrain.js`.
@@ -34,6 +36,13 @@ const DEMI_LONG_PLAN: f64 = 2.5;
 const DEMI_LARGE_PLAN: f64 = 1.5;
 /// Pas des points du plan sous le véhicule (m) : `groundSlopes`.
 const PAS_PLAN: f64 = 0.5;
+/// Écart d'altitude (m) à partir duquel un point voisin n'est plus de la route mais de ce qui la borde (falaise, mur,
+/// fossé) : choix de Visura, essais du 23/12/2026 à Orches et sur la D30 (`docs/VUE-DU-DESSUS.md` § 3.3).
+const MARCHE: f64 = 0.3;
+/// Ce que le lissage tolère en plus par mètre de distance (m/m), pour suivre un changement de pente : même choix.
+const MARCHE_PAR_METRE: f64 = 0.15;
+/// Passes de l'ajustement du plan sous le véhicule.
+const PASSES_PLAN: usize = 6;
 /// Poids de la gaussienne sous lequel un point du noyau est ignoré : `smoothTerrain`.
 const POIDS_MIN: f64 = 1e-4;
 
@@ -150,34 +159,22 @@ impl Grille {
         (altitude, vers_l_est, vers_le_nord)
     }
 
-    /// Plan moyen de la grille par moindres carrés : (altitude au centre, pente vers l'est, pente vers le nord).
-    /// Les coordonnées étant centrées sur une grille complète, les trois colonnes du système sont orthogonales et la
-    /// solution tient en trois rapports.
-    fn plan_moyen(&self) -> (f64, f64, f64) {
-        let demi = (self.cote - 1) as f64 / 2.0;
-        let (mut somme, mut sx, mut sy, mut xx) = (0.0, 0.0, 0.0, 0.0);
-        for (k, z) in self.altitudes.iter().enumerate() {
-            let x = (k % self.cote) as f64 - demi;
-            let y = (k / self.cote) as f64 - demi;
-            somme += z;
-            sx += x * z;
-            sy += y * z;
-            xx += x * x;
-        }
-        (somme / self.altitudes.len() as f64, sx / xx, sy / xx)
-    }
-
-    /// Grille lissée : le plan moyen est gardé tel quel, seuls les écarts au plan sont lissés (pas de biais au bord
-    /// de la grille), par une gaussienne allongée dans le sens du cap (`cap`, degrés) : `long` le long, `travers` en
-    /// travers (m). `smoothTerrain`.
+    /// Grille lissée : le plan de la route sous la caméra est gardé tel quel, seuls les écarts à ce plan sont lissés (pas
+    /// de biais au bord de la grille), par une gaussienne allongée dans le sens du cap (`cap`, degrés) : `long` le long,
+    /// `travers` en travers (m). `smoothTerrain`.
+    ///
+    /// Écarts voulus avec le site : son plan moyen de toute la grille penche avec une falaise, et sa gaussienne mélange la
+    /// route et le mur qui la borde. Ici, un point voisin compte d'autant moins que son altitude s'écarte de celle du point
+    /// lissé, et plus du tout au-delà de [`MARCHE`] plus [`MARCHE_PAR_METRE`] par mètre de distance.
     pub fn lisser(&self, cap: f64, long: f64, travers: f64) -> Self {
         let n = self.cote as isize;
         let demi = (self.cote - 1) as f64 / 2.0;
-        let (moyenne, pente_x, pente_y) = self.plan_moyen();
+        let (sin, cos) = cap.to_radians().sin_cos();
+        let route = self.plan_sous_le_vehicule(cap);
         let plan = |k: usize| {
-            let x = (k % self.cote) as f64 - demi;
-            let y = (k / self.cote) as f64 - demi;
-            moyenne + pente_x * x + pente_y * y
+            let est = ((k % self.cote) as f64 - demi) * PAS;
+            let nord = ((k / self.cote) as f64 - demi) * PAS;
+            route.altitude(est * sin + nord * cos, est * cos - nord * sin)
         };
         let ecarts: Vec<f64> = self
             .altitudes
@@ -193,7 +190,11 @@ impl Grille {
                 for &(di, dj, w) in &noyau {
                     let (ii, jj) = (i + di, j + dj);
                     if ii >= 0 && jj >= 0 && ii < n && jj < n {
-                        somme += ecarts[(jj * n + ii) as usize] * w;
+                        let ecart = ecarts[(jj * n + ii) as usize];
+                        let distance = (di as f64).hypot(dj as f64) * PAS;
+                        let limite = MARCHE + MARCHE_PAR_METRE * distance;
+                        let w = w * poids_selon_l_ecart(ecart - ecarts[k], limite);
+                        somme += ecart * w;
                         poids += w;
                     }
                 }
@@ -215,28 +216,70 @@ impl Grille {
 
     /// Plan de la route sous un véhicule de cap `cap` (degrés) situé à (`est`, `nord`) mètres du centre de la grille :
     /// même ajustement que [`Grille::plan_sous_le_vehicule`]. Hors de la grille, l'altitude du bord est prise.
+    ///
+    /// Un point à plus de [`MARCHE`] du plan (falaise, mur, fossé) n'est pas de la route : il ne compte pas. L'ajustement
+    /// part du plan horizontal sous le véhicule et se resserre en [`PASSES_PLAN`] passes.
     pub fn plan_sous_le_vehicule_en(&self, est: f64, nord: f64, cap: f64) -> PlanRoute {
         let (sin, cos) = cap.to_radians().sin_cos();
-        let (mut en_long, mut en_travers, mut niveau) = (0.0, 0.0, 0.0);
-        let (mut aa, mut ss, mut nombre) = (0.0, 0.0, 0.0);
-        for a in pas_du_plan(DEMI_LONG_PLAN) {
-            for s in pas_du_plan(DEMI_LARGE_PLAN) {
-                // a vers l'avant (sin, cos), s vers la droite (cos, −sin)
+        // a vers l'avant (sin, cos), s vers la droite (cos, −sin)
+        let points: Vec<[f64; 3]> = pas_du_plan(DEMI_LONG_PLAN)
+            .flat_map(|a| pas_du_plan(DEMI_LARGE_PLAN).map(move |s| (a, s)))
+            .map(|(a, s)| {
                 let z = self.altitude(est + a * sin + s * cos, nord + a * cos - s * sin);
-                en_long += a * z;
-                en_travers += s * z;
-                aa += a * a;
-                ss += s * s;
-                niveau += z;
-                nombre += 1.0;
+                [a, s, z]
+            })
+            .collect();
+        let mut plan = PlanRoute {
+            pente: 0.0,
+            devers: 0.0,
+            niveau: self.altitude(est, nord),
+        };
+        for passe in 0..PASSES_PLAN {
+            // La première passe ne connaît pas encore la pente : elle tolère le double
+            let limite = if passe == 0 { 2.0 * MARCHE } else { MARCHE };
+            let Some(ajuste) = plan.ajuster(&points, limite) else {
+                break;
+            };
+            plan = ajuste;
+        }
+        plan
+    }
+}
+
+impl PlanRoute {
+    /// Altitude du plan (m) à `avant` mètres devant le véhicule et `droite` mètres à sa droite.
+    fn altitude(&self, avant: f64, droite: f64) -> f64 {
+        self.niveau + self.pente * avant + self.devers * droite
+    }
+
+    /// Plan des moindres carrés sur les `points` (avant, droite, altitude), chacun pesé selon son écart au plan présent
+    /// (nul au-delà de `limite`). `None` si les points gardés ne définissent pas un plan.
+    fn ajuster(&self, points: &[[f64; 3]], limite: f64) -> Option<Self> {
+        let (mut a, mut b) = (vec![0.0; 9], vec![0.0; 3]);
+        for &[avant, droite, z] in points {
+            let poids = poids_selon_l_ecart(z - self.altitude(avant, droite), limite);
+            let ligne = [1.0, avant, droite];
+            for i in 0..3 {
+                for j in 0..3 {
+                    a[i * 3 + j] += poids * ligne[i] * ligne[j];
+                }
+                // Altitudes relatives : elles gardent leur précision
+                b[i] += poids * ligne[i] * (z - self.niveau);
             }
         }
-        PlanRoute {
-            pente: en_long / aa,
-            devers: en_travers / ss,
-            niveau: niveau / nombre,
-        }
+        let solution = resoudre(a, b)?;
+        Some(Self {
+            niveau: self.niveau + solution[0],
+            pente: solution[1],
+            devers: solution[2],
+        })
     }
+}
+
+/// Poids d'un point selon son `ecart` (m) : entier jusqu'à la moitié de `limite` (la route, sa courbure et son bombement ne
+/// sont pas déformés), puis décroissant jusqu'à 0 à `limite`.
+fn poids_selon_l_ecart(ecart: f64, limite: f64) -> f64 {
+    (2.0 - 2.0 * ecart.abs() / limite).clamp(0.0, 1.0)
 }
 
 /// Abscisses de −`demi` à +`demi` au pas de [`PAS_PLAN`].
@@ -383,10 +426,10 @@ mod tests {
         let mut grille = plan(31, 100.0, 0.0, 0.0);
         let milieu = 15 * 31 + 15;
         let mut altitudes = grille.altitudes().to_vec();
-        altitudes[milieu] += 1.0;
+        altitudes[milieu] += 0.1;
         grille = Grille::nouvelle(31, altitudes).unwrap();
         let lisse = grille.lisser(0.0, 2.0, 2.0);
-        assert!(lisse.altitudes()[milieu] < 100.3 && lisse.altitudes()[milieu] > 100.0);
+        assert!(lisse.altitudes()[milieu] < 100.03 && lisse.altitudes()[milieu] > 100.0);
     }
 
     #[test]
@@ -438,5 +481,41 @@ mod tests {
         assert!((terrain.route.niveau - 250.0).abs() < 1e-9);
         // Cap nord-est : pente = (0,05 + 0,01) / √2
         assert!((terrain.route.pente - 0.06 / 2.0_f64.sqrt()).abs() < 1e-9);
+    }
+
+    /// Route de cap nord, de pente et de dévers connus, bordée à droite (est) par une falaise de 10 m dès `bord` mètres.
+    fn route_au_pied_d_une_falaise(bord: f64) -> Grille {
+        let mut grille = plan(COTE_LECTURE, 500.0, 0.03, -0.07);
+        for (k, z) in grille.altitudes.iter_mut().enumerate() {
+            if (k % COTE_LECTURE) as f64 - 25.0 >= bord {
+                *z += 10.0;
+            }
+        }
+        grille
+    }
+
+    #[test]
+    fn une_falaise_au_bord_de_la_route_ne_penche_pas_le_plan_sous_le_vehicule() {
+        // La falaise d'Orches (D17I) : 8 à 17 m de haut, à 2 à 5 m de la caméra ; le dévers lu valait 40 %
+        for bord in [2.0, 3.0, 5.0] {
+            let terrain = TerrainDessus::calculer(&route_au_pied_d_une_falaise(bord), 0.0);
+            for route in [terrain.route, terrain.route_en(0.0, 5.0, 0.0)] {
+                assert!((route.devers - 0.03).abs() < 1e-6, "{bord} m : {route:?}");
+                assert!((route.pente + 0.07).abs() < 1e-6, "{bord} m : {route:?}");
+            }
+            assert!((terrain.route.niveau - 500.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn une_falaise_au_bord_de_la_route_ne_releve_pas_le_maillage() {
+        let terrain = TerrainDessus::calculer(&route_au_pied_d_une_falaise(3.0), 0.0);
+        for est in [-4.0, 0.0, 2.0] {
+            let z = terrain.maillage.altitude(est, 6.0);
+            assert!((z - (500.0 + 0.03 * est - 0.42)).abs() < 1e-6, "{est} m");
+        }
+        // La falaise reste à sa hauteur
+        let haut = terrain.maillage.altitude(3.0, 6.0);
+        assert!((haut - (510.0 + 0.09 - 0.42)).abs() < 1e-6);
     }
 }

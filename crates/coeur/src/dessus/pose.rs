@@ -43,6 +43,9 @@ pub const HAUTEUR_SIGMA_SUPPOSEE: f64 = 0.3;
 pub const LIDAR_SIGMA: f64 = 0.02;
 /// Écart (m) du sol à un plan horizontal supposé : `FLAT_SIGMA`, `src/dessus.js:67`.
 pub const FLAT_SIGMA: f64 = 0.1;
+/// Dévers (m/m) au-delà duquel le plan lu sous le véhicule n'est sans doute pas celui de la route : choix de Visura, au-dessus
+/// des dévers lus à Orches et sur la D30 une fois la falaise écartée (7 % au plus, essais du 23/12/2026).
+pub const DEVERS_PLAUSIBLE_MAX: f64 = 0.12;
 /// Part du dévers prise en roulis : `ROLL_SHARE_DEFAULT`, `src/dessus.js:652` (100 % depuis le 10/12/2026).
 pub const PART_DU_DEVERS: f64 = 1.0;
 /// Bornes et pas (degrés) des réglettes de tangage et de roulis : `ROLL_PITCH_LIMIT`, `src/dessus.js:652`, et `step` des
@@ -301,13 +304,26 @@ pub fn part_du_devers(route: Option<&PlanRoute>, sol_plat: Option<RaisonSolPlat>
 }
 
 /// Incertitude de l'inclinaison tirée de la route : [`SIGMA_ROUTE`] quand le tangage de fixation de la caméra est connu
-/// (profil), sinon [`SIGMA_ROUTE_SANS_TANGAGE`].
-fn sigma_de_la_route(profil: Option<&Profil>) -> SigmaInclinaison {
-    if profil.is_some() {
+/// (profil), sinon [`SIGMA_ROUTE_SANS_TANGAGE`]. Dévers invraisemblable : il est peut-être faux en entier, et le roulis est
+/// donc incertain de tout ce dévers.
+fn sigma_de_la_route(plan: &PlanRoute, profil: Option<&Profil>) -> SigmaInclinaison {
+    let sigma = if profil.is_some() {
         SIGMA_ROUTE
     } else {
         SIGMA_ROUTE_SANS_TANGAGE
+    };
+    match devers_invraisemblable(plan) {
+        Some(devers) => SigmaInclinaison {
+            roulis: sigma.roulis.max(devers.abs().atan().to_degrees()),
+            ..sigma
+        },
+        None => sigma,
     }
+}
+
+/// Dévers lu sous le véhicule (m/m), s'il dépasse [`DEVERS_PLAUSIBLE_MAX`].
+pub fn devers_invraisemblable(plan: &PlanRoute) -> Option<f64> {
+    (plan.devers.abs() > DEVERS_PLAUSIBLE_MAX).then_some(plan.devers)
 }
 
 /// Inclinaison de la caméra : (verticale vraie, incertitude, origine). Dans l'ordre : verticales acceptées,
@@ -336,7 +352,7 @@ pub fn choisir_inclinaison(
     if let (None, Some(route)) = (sol_plat, connu.route) {
         return (
             verticale_de_la_route(route, profil, connu.cap),
-            sigma_de_la_route(profil),
+            sigma_de_la_route(route, profil),
             OrigineInclinaison::Route,
         );
     }
@@ -590,6 +606,29 @@ mod tests {
             ..connu()
         });
         assert_eq!(sans_profil.sigma_inclinaison, SIGMA_ROUTE_SANS_TANGAGE);
+    }
+
+    #[test]
+    fn un_devers_invraisemblable_rend_le_roulis_incertain_de_tout_ce_devers() {
+        let sigma = |devers: f64| {
+            let route = PlanRoute {
+                pente: 0.0,
+                devers,
+                niveau: 300.0,
+            };
+            let pose = poser(&Connu {
+                route: Some(&route),
+                profil: Some(&crate::dessus::profils::profils()[0]),
+                ..connu()
+            });
+            pose.sigma_inclinaison
+        };
+        // 40 % : le dévers lu au pied de la falaise d'Orches, annoncé à 1° près
+        for devers in [0.4_f64, -0.4] {
+            assert!((sigma(devers).roulis - 0.4_f64.atan().to_degrees()).abs() < 1e-9);
+            assert_eq!(sigma(devers).tangage, SIGMA_ROUTE.tangage);
+        }
+        assert_eq!(sigma(0.07), SIGMA_ROUTE);
     }
 
     #[test]

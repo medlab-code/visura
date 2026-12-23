@@ -26,7 +26,7 @@ pub mod dessin;
 #[cfg(test)]
 mod essais;
 pub mod gris;
-mod outils;
+pub(in crate::dessus) mod outils;
 
 use std::sync::Arc;
 

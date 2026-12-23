@@ -101,6 +101,22 @@ est donnée dans l'onglet.
   - pour le plan sous le véhicule et le niveau de la caméra : 2 m dans les deux sens (`levelOf`).
 - Niveau de la route sous la caméra : moyenne du terrain lissé à 2 m sur ±2,5 × ±1,5 m (`groundLevel`) ; la caméra
   est à ce niveau plus la hauteur.
+- **Ce qui borde la route est écarté** (falaise, mur, fossé ; écart voulu avec le site, 23/12/2026) : un point à plus de 0,3 m
+  du plan ne compte pas dans le plan sous le véhicule, ajusté en 6 passes ; dans le lissage, un voisin compte en entier jusqu'à
+  la moitié de la limite, puis de moins en moins, et plus du tout au-delà de 0,3 m plus 0,15 m par mètre de distance. Les
+  écarts se comptent au plan de la route sous la caméra, non au plan moyen de la grille, qui penche avec une falaise.
+  Cause : à Orches (D17I, photo `7a0cd04b-65be-46a3-8f64-20fddeb7d149`), un mur de 8 à 17 m se dresse à 2 à 5 m de la caméra ;
+  le lissage de 2 m donnait un dévers de 40 % (roulis de −21,6° annoncé à 1° près), et le calage échouait.
+  Essai avec les images SD, calages retenus et écart au bord avant calage (médiane ; moyenne) :
+
+  | Photos | Ancien terrain | Nouveau terrain |
+  |---|---|---|
+  | Orches, 13 photos de suite | 1 ; 34,1 cm ; 31,5 cm | 8 ; 9,4 cm ; 9,6 cm |
+  | D30 au nord de Renève, 26 photos | 20 ; 5,4 cm ; 7,9 cm | 19 ; 5,3 cm ; 7,2 cm |
+
+  Les limites sont choisies et jugées sur les mêmes photos.
+- **Dévers invraisemblable** (plus de 12 %, choix de Visura) : l'incertitude du roulis tiré de la route devient ce dévers
+  entier, et le bilan de l'onglet le dit.
 - **Écart voulu avec le site** : le site place la caméra par rapport au centre de la grille lissée à 2 m, mais le
   maillage par rapport au centre de la grille lissée à 2 × 0,5 m. Sur une route bombée, les deux centres diffèrent de
   1 à 2 cm, soit 0,5 à 1 % d'échelle. Visura travaille en altitudes absolues : le maillage et la caméra ont la même
@@ -683,6 +699,8 @@ Bouton « Exporter en GeoTIFF… » de l'onglet « Vue du dessus » (`export_des
 | Portée de la lecture | 25 m (51 × 51 points) | `fetchGrid`, `docs/BIRDEYE.md` § 2 |
 | Lissage du maillage | 2 m le long, 0,5 m en travers | `TERRAIN_SMOOTH`, `TERRAIN_SMOOTH_ACROSS`, `src/dessus-terrain.js` |
 | Plan sous le véhicule | ±2,5 m × ±1,5 m, pas de 0,5 m | `groundSlopes`, `groundLevel`, `src/dessus-terrain.js` |
+| Écart d'un point qui n'est plus de la route | 0,3 m ; plus 0,15 m par mètre dans le lissage | choix de Visura (§ 3.3) |
+| Dévers invraisemblable | plus de 12 % | choix de Visura (§ 3.3) |
 | Part du dévers en roulis | 100 % | `ROLL_SHARE`, `py/web_pose.py` (mesure du 10/12/2026) |
 | Grisé | au-delà de 10 m | `SURE`, `src/dessus-webgl.js:11` |
 | Bande gardée | ±8 m en travers | `BEST.wide`, `src/dessus-webgl.js:13` |
