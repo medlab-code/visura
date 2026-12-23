@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // Teinte des voisines (« Véhicule masqué », `teinte.rs`) : passes plein cadre sur la grille basse. Le flou gaussien est
-// séparable (une passe par axe) ; l'écart de teinte de chaque voisine à la photo affichée se mesure sur les couleurs
-// floutées et normalisées par la présence. Affichage seulement : aucune mesure ne doit s'appuyer sur ce fichier.
+// séparable (une passe par axe) ; l'écart de teinte de chaque voisine à la photo affichée se mesure case par case, là où
+// les deux photos se voient, puis se floute. Affichage seulement : aucune mesure ne doit s'appuyer sur ce fichier.
 
-// Seuil de présence floutée (0 à 1) au-dessus duquel une photo compte en un point : `mask[q] > 0.05`, `renderBlended`
-// de `src/dessus-webgl.js`.
-const PRESENCE_MIN: f32 = 0.05;
+// Ajouté aux couleurs (0 à 1) avant leur rapport, pour qu'un noir ne donne pas un écart démesuré : même valeur dans
+// `dessus.wgsl`.
+const PLANCHER: f32 = 0.02;
 
 struct Flou {
     // sens du flou en texels : (1, 0) ou (0, 1)
@@ -54,15 +54,21 @@ fn fs_flou(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     return somme / poids_total;
 }
 
-// Écart de teinte (photo affichée moins voisine, signé, par canal) là où les deux présences floutées dépassent le seuil :
-// (écart, 1) ; ailleurs 0. Entrées : couleur × présence et présence, déjà floutées.
+// Écart de teinte (logarithme du rapport de la photo affichée à la voisine, par canal) des cases que les deux photos
+// montrent : (écart × poids, poids) ; ailleurs 0. Un rapport, car une exposition différente multiplie les couleurs : une différence lue
+// sur l'accotement serait fausse sur la chaussée. Mesuré case par case, avant tout flou : flouter d'abord chaque photo comparerait, au bord du véhicule, des
+// moyennes prises sur des sols différents (l'accotement pour l'une, la chaussée cachée pour l'autre). Une case compte
+// d'autant moins que les photos y diffèrent : une ombre ou un bord décalés de l'une à l'autre ne disent rien de l'exposition.
 @fragment
 fn fs_ecart(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let place = vec2<i32>(position.xy);
     let a = textureLoad(affichee, place, 0);
     let v = textureLoad(voisine, place, 0);
-    if a.a > PRESENCE_MIN && v.a > PRESENCE_MIN {
-        return vec4<f32>(a.rgb / a.a - v.rgb / v.a, 1.0);
+    if a.a > 0.5 && v.a > 0.5 {
+        let ecart = log((a.rgb + PLANCHER) / (v.rgb + PLANCHER));
+        // Poids : l'inverse du plus grand rapport des trois canaux.
+        let poids = exp(-max(abs(ecart.r), max(abs(ecart.g), abs(ecart.b))));
+        return vec4<f32>(ecart * poids, poids);
     }
     return vec4<f32>(0.0);
 }

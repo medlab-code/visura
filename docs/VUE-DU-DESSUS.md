@@ -338,8 +338,9 @@ téléchargeur (4 fils), et sont abandonnées si la photo change. Finesse le lon
 **Rendu** : une passe par photo avec le même shader et un tampon de profondeur, la photo affichée d'abord. Mémoire graphique :
 environ 30 Mo par voisine en grille de 720 px (base SD et 10 tuiles au plus).
 
-**Teinte** (D3c, faite) : comme le site, la luminosité lente de la voisine (flou d'environ 1 m) est amenée à celle de la photo
-affichée, l'écart étant lu autour du véhicule et étendu dessous (3 m). **Écart proposé** : tout sur la carte graphique,
+**Teinte** (D3c, faite) : comme le site, la luminosité lente de la voisine est amenée à celle de la photo affichée, l'écart
+étant lu autour du véhicule et étendu dessous (jusqu'à 3,5 m). **Écart voulu** (23/12/2026) : l'écart est un rapport
+de couleurs, mesuré case par case avant tout flou, pour que l'accotement ne bave pas sur la chaussée (§ D3c). **Écart proposé** : tout sur la carte graphique,
 l'écart appliqué dans la passe de la voisine ; ni relecture ni passe de mélange.
 
 **Incertitude** : deux bouts sur la même photo, formule actuelle avec sa pose ; sur deux photos, quadrature des deux erreurs
@@ -415,13 +416,36 @@ un groupe 2 dans `dessus.wgsl`.
 - Passes, à chaque rendu avec au moins une voisine, dans le même encodeur que le dessin final, avant lui : (a) chaque photo
   seule (affichée et voisines) dans la grille, avec le même maillage et le même uniforme (`fs_seul` : mêmes rejets que
   `fs_main`, c'est-à-dire hors de son propre contour et dans les portées, mais ni grisé ni transparence ; sortie
-  (couleur, 1), fond (0, 0, 0, 0) ; le suréchantillonnage est partagé avec `fs_main`) ; (b) flou gaussien séparable de 0,5 m
-  (1 m avant le 20/12/2026) de (couleur × présence, présence) ; (c) écart de chaque voisine : `affichée/présence − voisine/présence` (signé, par
-  canal) là où les deux présences floutées dépassent 0,05, sortie (écart, 1), sinon 0 ; (d) flou gaussien séparable
+  (couleur, 1), fond (0, 0, 0, 0) ; le suréchantillonnage est partagé avec `fs_main`) ; (b) écart de chaque voisine : `ln((affichée + 0,02) / (voisine + 0,02))`
+  (par canal) dans les cases que les deux photos montrent, sortie (écart × poids, poids), sinon 0 ; (c) flou gaussien séparable
   multi-échelles (0,5 m, 1,5 m et 3,5 m, depuis le 20/12/2026) de l'écart prémultiplié puis combinaison `fs_combiner`
   (`large → moyen → fin` par `smoothstep` sur la présence) : précis au bord, doux sous le véhicule. Noyau tronqué à 3 écarts-types, hors cadre = 0 (présence nulle, donc bien normalisé).
+- Écart en rapport, mesuré avant tout flou (23/12/2026 ; écarts voulus avec le site). Avant, chaque photo était d'abord floutée (0,5 m)
+  et divisée par sa propre présence : au bord du véhicule, la moyenne de la photo affichée ne portait que sur le sol visible
+  (l'accotement), celle de la voisine aussi sur la chaussée cachée. Leur différence donnait à la chaussée reconstituée la
+  couleur de l'accotement, même avec des photos identiques. Scène d'essai (chaussée 110, accotement à 2 m), plus grand
+  écart de la chaussée reconstituée, en niveaux :
+
+  | Voisines | Herbe, avant | Herbe, après | Graves, avant | Graves, après |
+  |---|---|---|---|---|
+  | identiques à la photo affichée | 26 | 0 | 47 | 0 |
+  | plus claires de 10 %, accotement décalé de 10 cm | 27 | 4 | 49 | 8 |
+
+  Une exposition différente multiplie les couleurs : une différence lue sur un accotement brun bleuissait la chaussée
+  (`7a0cd04b-65be-46a3-8f64-20fddeb7d149`), un rapport non. Mais une ombre décalée d'une photo à l'autre donne un rapport
+  énorme : chaque case pèse donc l'inverse du plus grand rapport de ses trois canaux. Saut de couleur moyen au bord du
+  masque, en niveaux (images SD, sol plat, sans recalage) :
+
+  | Photo | Ancienne teinte | Différence | Rapport | Rapport pesé (retenu) |
+  |---|---|---|---|---|
+  | D30 `b874626b-fe90-4f32-b224-8e197dc752db` | 7,1 | 6,7 | 8,0 | 6,5 |
+  | D30 `790d05d4-0ae5-4e1f-8083-f0be741470ed` | 13,3 | 12,9 | 13,1 | 13,0 |
+  | Orches `7a0cd04b-65be-46a3-8f64-20fddeb7d149` | 6,9 | 9,0 | 6,2 | 6,6 |
+
+  Poids choisi et jugé sur ces trois mêmes photos. Le tableau de la scène d'essai a été relevé avec la différence ; le test
+  borne le rapport pesé à 1 niveau (photos identiques) et 10 (exposition et décalage).
 - Dessin final : la voisine lit sa grille d'écart (bilinéaire, coordonnées normalisées du cadre), `rgb / a` si `a > 0,001`
-  sinon 0, l'ajoute à sa couleur avant le grisé et l'opacité, puis borne à [0, 1] ; son détail fin reste le sien. La photo
+  sinon 0, multiplie sa couleur (plus 0,02) par l'exponentielle de l'écart avant le grisé et l'opacité, puis borne à [0, 1] ; son détail fin reste le sien. La photo
   affichée lit une texture nulle de 1 texel (`Rgba8Unorm`, toujours filtrable) : ses pixels ne changent pas.
 - Si l'adaptateur ne sait pas dessiner et filtrer `Rgba16Float` (`get_texture_format_features`, adaptateur de l'état wgpu
   d'eframe), `RenduDessus` n'a pas de teinte : l'image est celle de D3b, sans erreur.
@@ -437,7 +461,7 @@ un groupe 2 dans `dessus.wgsl`.
   image inchangée et grilles nulles, sans valeur aberrante ; grilles libérées sans voisine ; halo de la voisine
   retrouvé au bon endroit (cadre 128 × 256 px, axe à 35°) à 0,1 m dans la grille de la photo seule ; correction du pixel
   égale à la grille lue en bilinéaire à son emplacement (moins de 2 niveaux) ; sans teinte, image de D3b (essais de
-  D3b inchangés). Mutations vérifiées (signe de l'écart, normalisation par la présence, garde de présence, photo affichée
+  D3b inchangés). Mutations vérifiées (signe de l'écart, normalisation par la présence, garde de présence (ces deux-là avant le 23/12/2026), photo affichée
   retouchée, détail remplacé, ordonnée de lecture inversée) : chacune fait échouer au moins un essai.
 - Mesure (`cargo test -p appli --release mesure_du_rendu -- --ignored --nocapture`, AMD Radeon 680M, scène de relief à
   deux voisines, 30 rendus après 5 de chauffe, attente de la fin du travail de la carte après chacun) :
@@ -751,9 +775,7 @@ Bouton « Exporter en GeoTIFF… » de l'onglet « Vue du dessus » (`export_des
 | Pas de l'échantillonnage du sol caché | 0,10 m | choix de Visura (tuiles utiles) |
 | Couches de tuiles HD d'une voisine | 12 | choix de Visura (§ 3quater, D3b) |
 | Teinte : cases de la grille basse dans la longueur du cadre | 256 | `LOW`, `src/dessus-webgl.js:362` |
-| Teinte : écart-type du flou de la luminosité lente | 1 m | `LOW_SIGMA`, `src/dessus-webgl.js:362` |
-| Teinte : écart-type du flou qui étend l'écart sous le véhicule | 3 m | `FILL_SIGMA`, `src/dessus-webgl.js:362` |
-| Teinte : présence floutée minimale pour mesurer l'écart | 0,05 | `mask[q] > 0.05`, `renderBlended`, `src/dessus-webgl.js` |
+| Teinte : écarts-types des flous qui étendent l'écart sous le véhicule | 0,5 m, 1,5 m et 3,5 m | choix de Visura (site : 3 m, `FILL_SIGMA`, `src/dessus-webgl.js:362`) |
 | Teinte : rayon du noyau gaussien | 3 écarts-types | choix de Visura (§ 3quater, D3c) |
 | Profondeur d'une voisine, de la photo affichée sous son contour | 0,01 + 0,49 e/(e+1) ; 0,9 | choix de Visura (le site : 0,01 + 0,49 min(e/50, 1) ; 0,80 + 0,19 × enfoncement) |
 | Précision d'un clic | 1 pixel (1,5 cm) | choix de Visura, à vérifier (§ 3ter) |

@@ -5,11 +5,12 @@
 //! affichée, entièrement sur la carte graphique (aucune relecture), comme `renderBlended` de `src/dessus-webgl.js`.
 //!
 //! Sur une grille basse qui couvre le cadre (256 cases dans sa longueur) : chaque photo seule est dessinée hors de son
-//! véhicule (`fs_seul` de `dessus.wgsl`), puis floutée (1 m) ; l'écart de chaque voisine à la photo affichée (signé, par
-//! canal) est mesuré là où les deux photos se voient, puis flouté (3 m) pour s'étendre sous le véhicule. `dessus.wgsl`
-//! l'ajoute à la couleur de la voisine ; la photo affichée n'est jamais retouchée.
-//! Écart au site : flous gaussiens (noyau à 3 écarts-types) au lieu de trois flous en boîte, dont l'écart-type vaut environ
-//! 1,7 fois le rayon : mêmes largeurs, sans l'arrondi du rayon à une case.
+//! véhicule (`fs_seul` de `dessus.wgsl`) ; l'écart de chaque voisine à la photo affichée (logarithme du rapport des
+//! couleurs, par canal) est mesuré dans les cases que les deux photos montrent, puis flouté à trois échelles (jusqu'à 3,5 m) pour s'étendre sous le
+//! véhicule. `dessus.wgsl` multiplie la couleur de la voisine par ce rapport ; la photo affichée n'est jamais retouchée.
+//! Écart au site : un rapport et non une différence, car l'exposition multiplie les couleurs ; il est mesuré avant tout flou ; le site floute d'abord chaque photo, et la couleur de l'accotement
+//! bave alors sur la chaussée reconstituée. Flous gaussiens (noyau à 3 écarts-types) au lieu de trois flous en boîte, dont
+//! l'écart-type vaut environ 1,7 fois le rayon : mêmes largeurs, sans l'arrondi du rayon à une case.
 //! Affichage seulement : aucune mesure ne doit s'appuyer sur ce fichier.
 
 use bytemuck::bytes_of;
@@ -27,8 +28,6 @@ pub const VOISINES_MAX: usize = 2;
 const PHOTOS_MAX: usize = 1 + VOISINES_MAX;
 /// Cases de la grille basse dans la longueur du cadre (`LOW`, `src/dessus-webgl.js:362`) : 256 cases pour 30 m.
 const CASES_DANS_LA_LONGUEUR: u32 = 256;
-/// Écart-type du flou de la luminosité lente d'une photo (m) : suit les ombres jusqu'au bord du masque.
-const SIGMA_LUMINOSITE: f64 = 0.5;
 /// Écarts-types du flou multi-échelles de l'écart de teinte (m) : précis au bord, doux sous le véhicule.
 const SIGMA_FIN: f64 = 0.5;
 const SIGMA_MOYEN: f64 = 1.5;
@@ -200,7 +199,7 @@ impl Flou {
 /// Ce qui dépend de la taille de la grille : textures, uniformes et groupes de liaison.
 struct Ressources {
     cases: [u32; 2],
-    /// Chaque photo seule, puis floutée (couleur × présence, présence), par rang.
+    /// Chaque photo seule (couleur, présence), par rang.
     seules: [wgpu::TextureView; PHOTOS_MAX],
     /// Résultat de la première passe d'un flou.
     intermediaire: wgpu::TextureView,
@@ -211,13 +210,9 @@ struct Ressources {
     ecart_large: wgpu::TextureView,
     /// Écart de chaque voisine (écart, 1), combiné sur les trois échelles.
     ecarts: [wgpu::TextureView; VOISINES_MAX],
-    flou_bas: Flou,
     flou_fin: Flou,
     flou_moyen: Flou,
     flou_large: Flou,
-    /// Passe horizontale du flou de chaque photo seule.
-    horizontale_des_seules: [wgpu::BindGroup; PHOTOS_MAX],
-    verticale_des_seules: wgpu::BindGroup,
     mesure_des_ecarts: [wgpu::BindGroup; VOISINES_MAX],
     horizontale_fin: wgpu::BindGroup,
     verticale_fin: wgpu::BindGroup,
@@ -378,12 +373,8 @@ impl Teinte {
         let ecart_moyen = creer_grille(device, cases);
         let ecart_large = creer_grille(device, cases);
         let ecarts = [(); VOISINES_MAX].map(|()| creer_grille(device, cases));
-        let (flou_bas, flou_fin, flou_moyen, flou_large) = (
-            Flou::new(device),
-            Flou::new(device),
-            Flou::new(device),
-            Flou::new(device),
-        );
+        let (flou_fin, flou_moyen, flou_large) =
+            (Flou::new(device), Flou::new(device), Flou::new(device));
         let flou = |uniforme: &wgpu::Buffer, entree: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("teinte : flou"),
@@ -415,8 +406,6 @@ impl Teinte {
         });
         Ressources {
             cases,
-            horizontale_des_seules: std::array::from_fn(|k| flou(&flou_bas.horizontal, &seules[k])),
-            verticale_des_seules: flou(&flou_bas.vertical, &intermediaire),
             mesure_des_ecarts: std::array::from_fn(|k| mesure(&seules[0], &seules[1 + k])),
             horizontale_fin: flou(&flou_fin.horizontal, &ecart_brut),
             verticale_fin: flou(&flou_fin.vertical, &intermediaire),
@@ -432,7 +421,6 @@ impl Teinte {
             ecart_moyen,
             ecart_large,
             ecarts,
-            flou_bas,
             flou_fin,
             flou_moyen,
             flou_large,
@@ -462,24 +450,11 @@ impl Teinte {
             largeur / (2.0 * cadre.demi_large),
             hauteur / (2.0 * cadre.demi_long),
         ];
-        r.flou_bas.ecrire(queue, SIGMA_LUMINOSITE, cases_par_metre);
         r.flou_fin.ecrire(queue, SIGMA_FIN, cases_par_metre);
         r.flou_moyen.ecrire(queue, SIGMA_MOYEN, cases_par_metre);
         r.flou_large.ecrire(queue, SIGMA_LARGE, cases_par_metre);
         for photo in photos {
             self.dessiner_seule(encodeur, &r.seules[photo.rang], photo, maillage);
-            self.passe(
-                encodeur,
-                &self.pipeline_flou,
-                &r.horizontale_des_seules[photo.rang],
-                &r.intermediaire,
-            );
-            self.passe(
-                encodeur,
-                &self.pipeline_flou,
-                &r.verticale_des_seules,
-                &r.seules[photo.rang],
-            );
         }
         let echelles = [
             (&r.horizontale_fin, &r.verticale_fin, &r.ecart_fin),
@@ -544,7 +519,7 @@ impl Teinte {
         self.ressources.as_ref().map(|r| r.ecarts[k].texture())
     }
 
-    /// Texture de la photo `rang` seule et floutée, pour les essais qui la relisent.
+    /// Texture de la photo `rang` seule, pour les essais qui la relisent.
     #[cfg(test)]
     pub fn texture_de_la_photo_seule(&self, rang: usize) -> Option<&wgpu::Texture> {
         self.ressources.as_ref().map(|r| r.seules[rang].texture())

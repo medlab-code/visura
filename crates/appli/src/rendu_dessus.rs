@@ -1595,6 +1595,8 @@ mod tests {
     /// sommes pondérées sur des grilles `Rgba16Float` (11 bits de mantisse, soit 0,05 % de la valeur, 0,12 niveau) et
     /// la couleur finale est arrondie à l'octet (0,5 niveau) ; 1 niveau couvre les deux.
     const TOLERANCE_UNIE: u8 = 1;
+    /// `PLANCHER` de `teinte.wgsl` et de `dessus.wgsl`, en niveaux.
+    const PLANCHER: f64 = 0.02 * 255.0;
 
     #[test]
     fn une_voisine_plus_claire_prend_la_couleur_de_la_photo_affichee_sous_le_vehicule() {
@@ -1713,7 +1715,7 @@ mod tests {
         let voisines = scene.voisines();
         let photos = photos_de(&scene, &voisines);
         let images = (
-            uni([180, 150, 120]),
+            uni([130, 110, 90]),
             (1..3)
                 .map(|k| panorama_du_sol(scene.positions[k], 1.9, damier_moyen))
                 .collect(),
@@ -1726,8 +1728,8 @@ mod tests {
             false,
         );
         let (avec, _) = rendre_scene(&peripherique, &photos, images, &cadre_d_essai(), true);
-        // Écart ajouté (avec moins sans), par canal, sur les cases jaunes et sur les cases bleues, loin des bords de case
-        let mut ajoutes = [[0.0_f64; 3]; 2];
+        // Rapport (avec sur sans), par canal, sur les cases jaunes et sur les cases bleues, loin des bords de case
+        let mut rapports = [[0.0_f64; 3]; 2];
         let mut comptes = [0_usize; 2];
         for (x, y, source) in pixels_stables(&photos) {
             let centre = point_du_pixel(x, y);
@@ -1739,27 +1741,29 @@ mod tests {
                 continue;
             }
             let jaune = usize::from(damier_moyen(centre.est, centre.nord)[0] > 100);
-            let ajoute = ecart_de_couleur(pixel(&avec, x, y), pixel(&sans, x, y));
-            for (somme, a) in ajoutes[jaune].iter_mut().zip(ajoute) {
-                *somme += a;
+            let (avec, sans) = (pixel(&avec, x, y), pixel(&sans, x, y));
+            for (canal, somme) in rapports[jaune].iter_mut().enumerate() {
+                *somme += (f64::from(avec[canal]) + PLANCHER) / (f64::from(sans[canal]) + PLANCHER);
             }
             comptes[jaune] += 1;
         }
         assert!(comptes.iter().all(|&n| n > 100), "{comptes:?}");
-        let moyens = [0, 1].map(|c| ajoutes[c].map(|somme| somme / comptes[c] as f64));
-        // La même correction sur les deux couleurs de case : le contraste de la voisine est gardé (sans quoi l'écart
-        // entre cases serait effacé, jusqu'à 90 niveaux), à 3 niveaux près (écart lent : il varie un peu d'une case à l'autre)
+        let moyens = [0, 1].map(|c| rapports[c].map(|somme| somme / comptes[c] as f64));
+        // Le même rapport sur les deux couleurs de case : le contraste de la voisine est gardé (effacé, les rapports
+        // différeraient d'un facteur 2,4), à 3 % près (écart lent : il varie un peu d'une case à l'autre)
         for canal in 0..3 {
             assert!(
-                (moyens[0][canal] - moyens[1][canal]).abs() < 3.0,
+                (moyens[0][canal] / moyens[1][canal] - 1.0).abs() < 0.03,
                 "canal {canal} : {moyens:?}"
             );
         }
-        // Et la moyenne a bien changé : la photo affichée (180, 150, 120) moins la moyenne du damier (105, 105, 105)
-        for (canal, attendu) in [75.0, 45.0, 15.0].into_iter().enumerate() {
+        // Et la moyenne a bien changé : la photo affichée (130, 110, 90) sur la moyenne géométrique du damier (150 et 60)
+        let damier = ((150.0 + PLANCHER) * (60.0 + PLANCHER)).sqrt();
+        for (canal, niveau) in [130.0, 110.0, 90.0].into_iter().enumerate() {
+            let attendu = (niveau + PLANCHER) / damier;
             let moyenne = (moyens[0][canal] + moyens[1][canal]) / 2.0;
             assert!(
-                (moyenne - attendu).abs() < 12.0,
+                (moyenne / attendu - 1.0).abs() < 0.1,
                 "canal {canal} : {moyenne} au lieu de {attendu}"
             );
         }
@@ -1974,8 +1978,8 @@ mod tests {
         );
         let (_, montage) = rendre_scene(&peripherique, &photos, images, &cadre, true);
         let teinte = montage.rendu.teinte.as_ref().expect("teinte permise");
-        // La précédente seule, floutée de 0,5 m : couleur / présence, halo au-dessus de 101 niveaux (1 niveau au-dessus
-        // du fond pour écarter l'arrondi 16 bits flottant). Aucun bord du cadre à moins de 4 écarts-types du halo :
+        // La précédente seule : couleur / présence, halo au-dessus de 101 niveaux (1 niveau au-dessus du fond pour
+        // écarter l'arrondi 16 bits flottant). Aucun bord du cadre à moins de 4 écarts-types du halo :
         // son centre de gravité est exact.
         let seule = teinte.texture_de_la_photo_seule(1).expect("photo seule");
         let (largeur, hauteur, texels) = lire_grille(&peripherique, seule);
@@ -2097,8 +2101,12 @@ mod tests {
                 if sol.est.hypot(sol.nord) > 9.0 || photos.source(sol) != Source::Voisine(0) {
                     continue;
                 }
-                let attendu = ecart_lu(&texels, largeur, u, v).map(|e| e * 255.0);
-                let ajoute = ecart_de_couleur(pixel(&avec, x, y), pixel(&sans, x, y));
+                let sans = pixel(&sans, x, y);
+                let ecart = ecart_lu(&texels, largeur, u, v);
+                let attendu: [f64; 3] = std::array::from_fn(|c| {
+                    (f64::from(sans[c]) + PLANCHER) * (ecart[c].exp() - 1.0)
+                });
+                let ajoute = ecart_de_couleur(pixel(&avec, x, y), sans);
                 for (obtenu, attendu) in ajoute.into_iter().zip(attendu) {
                     plus_grand = plus_grand.max((obtenu - attendu).abs());
                 }
@@ -2159,6 +2167,85 @@ mod tests {
             centre[0] <= 130,
             "centre corrigé vers le sombre : {centre:?}"
         );
+    }
+
+    /// Images d'une chaussée grise bordée à droite, à 2 m de la photo affichée, d'un accotement : celle de la photo
+    /// affichée, puis celles des voisines, d'exposition `exposition` et qui voient l'accotement `decalage` m plus loin.
+    fn images_avec_accotement(
+        scene: &Scene,
+        accotement: [f64; 3],
+        exposition: f64,
+        decalage: f64,
+    ) -> (Arc<Image>, Vec<Arc<Image>>) {
+        let vue = |rang: usize, exposition: f64, bord: f64| {
+            panorama_du_sol(scene.positions[rang], 1.9, move |est, _| {
+                let couleur = if est > bord { accotement } else { [110.0; 3] };
+                couleur.map(|niveau| (niveau * exposition).round() as u8)
+            })
+        };
+        let voisines = (1..3)
+            .map(|rang| vue(rang, exposition, 2.0 + decalage))
+            .collect();
+        (vue(0, 1.0, 2.0), voisines)
+    }
+
+    #[test]
+    fn la_chaussee_reconstituee_ne_prend_pas_la_couleur_de_l_accotement() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let scene = Scene::nouvelle(false, Contour::Ellipse, false);
+        let voisines = scene.voisines();
+        let photos = photos_de(&scene, &voisines);
+        // Chaussée sous le véhicule, à plus de 20 cm de l'accotement
+        let mut chaussee = pixels_stables(&photos);
+        chaussee.retain(|&(x, y, _)| point_du_pixel(x, y).est < 1.8);
+        let (herbe, graves) = ([90.0, 130.0, 60.0], [200.0, 200.0, 195.0]);
+        // (exposition des voisines, décalage de l'accotement, tolérance en niveaux). Trois photos identiques : rien à
+        // corriger ; exposition seule différente : un rapport la corrige partout ; sinon il reste la frange où l'accotement
+        // est décalé.
+        for (exposition, decalage, tolerance) in
+            [(1.0, 0.0, TOLERANCE_UNIE), (0.6, 0.0, 2), (1.1, 0.1, 10)]
+        {
+            for accotement in [herbe, graves] {
+                let images = images_avec_accotement(&scene, accotement, exposition, decalage);
+                let (avec, _) =
+                    rendre_scene(&peripherique, &photos, images, &cadre_d_essai(), true);
+                for rang in 0..2 {
+                    let (ecart, comptes) = ecart_maximal(&avec, &chaussee, rang, [110; 3]);
+                    assert!(comptes > 100, "voisine {rang} : {comptes} pixels");
+                    assert!(
+                        ecart <= tolerance,
+                        "exposition {exposition}, décalage {decalage} m, accotement {accotement:?}, voisine {rang} : \
+                         la chaussée s'écarte de {ecart} niveaux"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn une_ombre_decalee_entre_les_photos_deteint_peu_sur_la_chaussee() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let scene = Scene::nouvelle(false, Contour::Ellipse, false);
+        let voisines = scene.voisines();
+        let photos = photos_de(&scene, &voisines);
+        let mut chaussee = pixels_stables(&photos);
+        chaussee.retain(|&(x, y, _)| point_du_pixel(x, y).est < 1.8);
+        // Bord de l'ombre à 2 m sur la photo affichée, à 2,4 m sur les voisines. Écart obtenu : 18 niveaux, et 40 si toutes
+        // les cases comptent autant.
+        let images = images_avec_accotement(&scene, [30.0; 3], 1.0, 0.4);
+        let (avec, _) = rendre_scene(&peripherique, &photos, images, &cadre_d_essai(), true);
+        for rang in 0..2 {
+            let (ecart, comptes) = ecart_maximal(&avec, &chaussee, rang, [110; 3]);
+            assert!(comptes > 100, "voisine {rang} : {comptes} pixels");
+            assert!(
+                ecart <= 22,
+                "voisine {rang} : la chaussée s'écarte de {ecart} niveaux"
+            );
+        }
     }
 
     /// Durée moyenne et plus courte d'un rendu (`REPETITIONS` rendus après `CHAUFFE`), en attendant la fin du travail de

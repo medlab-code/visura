@@ -14,7 +14,7 @@
 //    et `VOISINE_MIN + VOISINE_ETENDUE`, croissante avec l'erreur attendue (choix de Visura : e / (e + 1), strictement
 //    croissante, là où le site écrête l'erreur à 1 et perdrait l'ordre des erreurs fortes).
 // Sans voisine, le contour est ignoré (genre AUCUN) : l'image est celle d'une photo seule.
-// Teinte (`teinte.rs`) : la voisine ajoute à sa couleur l'écart de teinte lu dans sa texture (groupe 2), avant le grisé ;
+// Teinte (`teinte.rs`) : la voisine multiplie sa couleur par le rapport lu dans sa texture (groupe 2), avant le grisé ;
 // la photo affichée lit une texture nulle et reste intacte. `fs_seul` dessine une photo seule, sans grisé, pour mesurer
 // sa luminosité lente.
 // Affichage seulement : aucune mesure ne doit s'appuyer sur ce fichier.
@@ -27,6 +27,8 @@ const VOISINE_MIN: f32 = 0.01;
 const VOISINE_ETENDUE: f32 = 0.49;
 const DEMI_EMPRISE_DEFORMATION: f32 = 15.0;
 const DEPLACEMENT_MAX: f32 = 0.15;
+// Même valeur que dans `teinte.wgsl`.
+const PLANCHER: f32 = 0.02;
 
 struct Dessus {
     // matrice 3 × 3, une ligne par vecteur : direction vraie (est, nord, haut) vers le repère de la photo
@@ -181,7 +183,7 @@ fn deplacement_au_point(monde: vec3<f32>) -> vec2<f32> {
     return textureSampleLevel(deformation, echantillonneur_teinte, uv, 0.0).xy * DEPLACEMENT_MAX;
 }
 
-// Écart de teinte au point, lu en bilinéaire dans la grille basse (coordonnées normalisées du cadre) : couleur / poids,
+// Écart de teinte (logarithme d'un rapport) au point, lu en bilinéaire dans la grille basse (coordonnées normalisées du cadre) : couleur / poids,
 // 0 là où le poids est presque nul. La texture nulle de la photo affichée donne 0.
 fn ecart_de_teinte(monde: vec3<f32>) -> vec3<f32> {
     let place = place_dans_le_cadre(monde);
@@ -229,7 +231,8 @@ fn fs_main(entree: Sortie) -> SortieFragment {
         par_pixel_y,
         d.photo.y != AUCUN && profondeur != DERNIER_RECOURS,
     );
-    let couleur = clamp(brute + ecart_de_teinte(entree.monde), vec3<f32>(0.0), vec3<f32>(1.0));
+    let retouche = (brute + PLANCHER) * (exp(ecart_de_teinte(entree.monde)) - 1.0);
+    let couleur = clamp(brute + retouche, vec3<f32>(0.0), vec3<f32>(1.0));
     let eloigne = smoothstep(d.reglages.z, d.reglages.x, distance);
     let gris = dot(couleur, vec3<f32>(0.30, 0.59, 0.11));
     let opacite = 1.0 - 0.5 * eloigne;
