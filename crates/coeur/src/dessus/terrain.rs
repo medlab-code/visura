@@ -250,6 +250,15 @@ impl PlanRoute {
         self.niveau + self.pente * avant + self.devers * droite
     }
 
+    /// Montée du plan (m/m) vers l'est et vers le nord, `cap` étant celui du véhicule (degrés).
+    pub fn montee(&self, cap: f64) -> [f64; 2] {
+        let (sin, cos) = cap.to_radians().sin_cos();
+        [
+            self.pente * sin + self.devers * cos,
+            self.pente * cos - self.devers * sin,
+        ]
+    }
+
     /// Plan des moindres carrés sur les `points` (avant, droite, altitude), chacun pesé selon son écart au plan présent
     /// (nul au-delà de `limite`). `None` si les points gardés ne définissent pas un plan.
     fn ajuster(&self, points: &[[f64; 3]], limite: f64) -> Option<Self> {
@@ -346,6 +355,19 @@ mod tests {
             .map(|k| base + a * ((k % cote) as f64 - demi) + b * ((k / cote) as f64 - demi))
             .collect();
         Grille::nouvelle(cote, altitudes).unwrap()
+    }
+
+    #[test]
+    fn la_montee_de_la_route_vers_l_est_et_le_nord_redonne_ses_altitudes() {
+        // Plan qui monte de 3 % vers l'est et descend de 5 % vers le nord, lu par un véhicule de cap quelconque
+        for cap in [0.0, 35.0, 200.0] {
+            let route = plan(COTE_LECTURE, 300.0, 0.03, -0.05).plan_sous_le_vehicule(cap);
+            let [vers_l_est, vers_le_nord] = route.montee(cap);
+            assert!(
+                (vers_l_est - 0.03).abs() < 1e-9 && (vers_le_nord + 0.05).abs() < 1e-9,
+                "cap {cap} : {vers_l_est} et {vers_le_nord}"
+            );
+        }
     }
 
     #[test]

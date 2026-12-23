@@ -19,40 +19,20 @@
 // sa luminosité lente.
 // Affichage seulement : aucune mesure ne doit s'appuyer sur ce fichier.
 
-const AUCUN: f32 = 0.0;
-const RELEVE: f32 = 1.0;
-const ELLIPSE: f32 = 2.0;
 const DERNIER_RECOURS: f32 = 0.9;
-const VOISINE_MIN: f32 = 0.01;
-const VOISINE_ETENDUE: f32 = 0.49;
 const DEMI_EMPRISE_DEFORMATION: f32 = 15.0;
 const DEPLACEMENT_MAX: f32 = 0.15;
 // Même valeur que dans `teinte.wgsl`.
 const PLANCHER: f32 = 0.02;
 
 struct Dessus {
-    // matrice 3 × 3, une ligne par vecteur : direction vraie (est, nord, haut) vers le repère de la photo
-    // (`Projection::matrice_f32`)
-    ligne0: vec4<f32>,
-    ligne1: vec4<f32>,
-    ligne2: vec4<f32>,
     // sinus et cosinus du cap de l'axe de la route, demi-longueur et demi-largeur du cadre (m)
     cadre: vec4<f32>,
-    // portée de la vue (m, depuis la photo affichée), portée d'une voisine (m, depuis sa caméra), distance à partir de
-    // laquelle l'image est grisée (m, depuis la photo affichée), échantillons par côté de pixel
+    // portée de la vue (m, depuis la photo affichée), inutilisé, distance à partir de laquelle l'image est grisée (m,
+    // depuis la photo affichée), échantillons par côté de pixel
     reglages: vec4<f32>,
-    // caméra de la photo dans le repère des sommets : est, nord (m depuis la photo affichée), hauteur au-dessus de
-    // l'altitude de référence des sommets (m)
-    camera: vec4<f32>,
-    // rôle (0 : photo affichée, 1 : voisine), genre du contour (AUCUN, RELEVE, ELLIPSE), colonnes du contour relevé,
-    // facteur de l'erreur d'une voisine dans l'ellipse de son véhicule
-    photo: vec4<f32>,
-    // erreur attendue d'une voisine à la distance d : a × d² + b (`PhotoDessus::coefficients_de_l_erreur`)
-    erreur: vec4<f32>,
-    // ellipse du véhicule : demi-longueur, demi-largeur (m), sinus et cosinus du cap de la photo
-    ellipse: vec4<f32>,
-    // élévations du contour relevé (degrés), 4 par vecteur
-    contour: array<vec4<f32>, 32>,
+    // la photo que dessine cette passe (`photo_au_sol.wgsl`)
+    photos: array<PhotoAuSol, 1>,
 }
 
 @group(1) @binding(0) var<uniform> d: Dessus;
@@ -86,64 +66,6 @@ fn vs_main(@location(0) sommet: vec3<f32>) -> Sortie {
     return Sortie(vec4<f32>(place_dans_le_cadre(sommet), 0.0, 1.0), sommet);
 }
 
-// Direction `rayon` (est, nord, haut) depuis la caméra, dans le repère de la photo.
-fn dans_la_photo(rayon: vec3<f32>) -> vec3<f32> {
-    return vec3<f32>(dot(d.ligne0.xyz, rayon), dot(d.ligne1.xyz, rayon), dot(d.ligne2.xyz, rayon));
-}
-
-// Couleur du panorama pour le rayon `rayon` (est, nord, haut) depuis la caméra.
-fn couleur_du_rayon(rayon: vec3<f32>) -> vec3<f32> {
-    return couleur_equirectangulaire(dans_la_photo(rayon)).rgb;
-}
-
-// Élévation du contour relevé (degrés) à la colonne fractionnaire `x` : interpolation linéaire, la dernière colonne se
-// raccorde à la première (`limite` de `coeur::dessus::contour`).
-fn limite_du_releve(x: f32) -> f32 {
-    let colonnes = i32(d.photo.z);
-    let colonne = floor(x);
-    let k = i32(colonne) % colonnes;
-    let suivante = (k + 1) % colonnes;
-    let bas = d.contour[k / 4][k % 4];
-    let haut = d.contour[suivante / 4][suivante % 4];
-    return mix(bas, haut, x - colonne);
-}
-
-// Le point est dans l'ellipse au sol du véhicule (`dans_ellipse` de `coeur::dessus::contour`) ; `depuis_la_camera` en
-// est, nord (m).
-fn dans_l_ellipse(depuis_la_camera: vec2<f32>) -> bool {
-    let le_long = depuis_la_camera.x * d.ellipse.z + depuis_la_camera.y * d.ellipse.w;
-    let en_travers = depuis_la_camera.x * d.ellipse.w - depuis_la_camera.y * d.ellipse.z;
-    let a = le_long / d.ellipse.x;
-    let b = en_travers / d.ellipse.y;
-    return a * a + b * b < 1.0;
-}
-
-// Le véhicule de la photo cache le point vu dans la direction `rayon` (`Contour::cache_avec`).
-fn cache_par_le_vehicule(rayon: vec3<f32>) -> bool {
-    if d.photo.y == ELLIPSE {
-        return dans_l_ellipse(rayon.xy);
-    }
-    let v = dans_la_photo(rayon);
-    let u = atan2(v.x, v.z) / TAU + 0.5;
-    let elevation = degrees(atan2(v.y, length(v.xz)));
-    return elevation < limite_du_releve(fract(u) * d.photo.z);
-}
-
-// Profondeur d'une voisine : croît avec l'erreur attendue, triplée dans l'ellipse de son véhicule (`erreur_au_point`).
-fn profondeur_de_la_voisine(rayon: vec3<f32>) -> f32 {
-    let distance_carree = dot(rayon.xy, rayon.xy);
-    var erreur = d.erreur.x * distance_carree + d.erreur.y;
-    if dans_l_ellipse(rayon.xy) {
-        erreur *= d.photo.w;
-    }
-    return VOISINE_MIN + VOISINE_ETENDUE * erreur / (erreur + 1.0);
-}
-
-// Une voisine ne sert pas au point : son véhicule le cache ou il est au-delà de sa portée.
-fn voisine_inutilisable(depuis_la_camera: vec3<f32>) -> bool {
-    return cache_par_le_vehicule(depuis_la_camera) || length(depuis_la_camera.xy) > d.reglages.y;
-}
-
 // Couleur de la photo au point, moyenne des échantillons du pixel (parmi n × n) qui ne tombent pas dans le véhicule
 // quand `filtrer_vehicule` est vrai : évite de mordre dans la carrosserie au bord du masque ou sur sol très déformé.
 fn couleur_surechantillonnee(
@@ -159,18 +81,18 @@ fn couleur_surechantillonnee(
         for (var i = 0; i < n; i++) {
             let decalage = (vec2<f32>(f32(i), f32(j)) + 0.5) / f32(n) - 0.5;
             let point = monde + par_pixel_x * decalage.x + par_pixel_y * decalage.y;
-            let rayon = point - d.camera.xyz;
-            if filtrer_vehicule && cache_par_le_vehicule(rayon) {
+            let rayon = point - d.photos[0].camera.xyz;
+            if filtrer_vehicule && cache_par_le_vehicule(0, rayon) {
                 continue;
             }
-            somme += couleur_du_rayon(rayon);
+            somme += couleur_du_rayon(0, rayon);
             comptes += 1.0;
         }
     }
     if comptes > 0.0 {
         return somme / comptes;
     }
-    return couleur_du_rayon(monde - d.camera.xyz);
+    return couleur_du_rayon(0, monde - d.photos[0].camera.xyz);
 }
 
 // Déplacement (mètres, est et nord) de la lecture de la voisine pour résorber les petits écarts aux raccords (D4c).
@@ -206,30 +128,30 @@ fn fs_main(entree: Sortie) -> SortieFragment {
     if distance > d.reglages.x {
         discard;
     }
-    let depuis_la_camera = entree.monde - d.camera.xyz;
+    let depuis_la_camera = entree.monde - d.photos[0].camera.xyz;
     var profondeur = 0.0;
-    if d.photo.y != AUCUN {
-        let cache = cache_par_le_vehicule(depuis_la_camera);
-        if d.photo.x < 0.5 {
+    if d.photos[0].photo.y != AUCUN {
+        let cache = cache_par_le_vehicule(0, depuis_la_camera);
+        if d.photos[0].photo.x < 0.5 {
             if cache {
                 profondeur = DERNIER_RECOURS;
             }
         } else {
-            if voisine_inutilisable(depuis_la_camera) {
+            if voisine_inutilisable(0, depuis_la_camera) {
                 discard;
             }
-            profondeur = profondeur_de_la_voisine(depuis_la_camera);
+            profondeur = profondeur_de_la_voisine(0, depuis_la_camera);
         }
     }
     let decale = entree.monde + vec3<f32>(deplacement_au_point(entree.monde), 0.0);
-    if d.photo.y != AUCUN && d.photo.x >= 0.5 && cache_par_le_vehicule(decale - d.camera.xyz) {
+    if d.photos[0].photo.y != AUCUN && d.photos[0].photo.x >= 0.5 && cache_par_le_vehicule(0, decale - d.photos[0].camera.xyz) {
         discard;
     }
     let brute = couleur_surechantillonnee(
         decale,
         par_pixel_x,
         par_pixel_y,
-        d.photo.y != AUCUN && profondeur != DERNIER_RECOURS,
+        d.photos[0].photo.y != AUCUN && profondeur != DERNIER_RECOURS,
     );
     let retouche = (brute + PLANCHER) * (exp(ecart_de_teinte(entree.monde)) - 1.0);
     let couleur = clamp(brute + retouche, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -248,19 +170,19 @@ fn fs_seul(entree: Sortie) -> @location(0) vec4<f32> {
     if length(entree.monde.xy) > d.reglages.x {
         discard;
     }
-    let depuis_la_camera = entree.monde - d.camera.xyz;
-    if d.photo.y != AUCUN {
+    let depuis_la_camera = entree.monde - d.photos[0].camera.xyz;
+    if d.photos[0].photo.y != AUCUN {
         let ecartee = select(
-            cache_par_le_vehicule(depuis_la_camera),
-            voisine_inutilisable(depuis_la_camera),
-            d.photo.x > 0.5,
+            cache_par_le_vehicule(0, depuis_la_camera),
+            voisine_inutilisable(0, depuis_la_camera),
+            d.photos[0].photo.x > 0.5,
         );
         if ecartee {
             discard;
         }
     }
     return vec4<f32>(
-        couleur_surechantillonnee(entree.monde, par_pixel_x, par_pixel_y, d.photo.y != AUCUN),
+        couleur_surechantillonnee(entree.monde, par_pixel_x, par_pixel_y, d.photos[0].photo.y != AUCUN),
         1.0,
     );
 }

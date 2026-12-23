@@ -13,14 +13,15 @@ use std::sync::mpsc;
 
 use bytemuck::{Pod, Zeroable};
 use coeur::dessus::cadre::Cadre;
-use coeur::dessus::contour::{COLONNES, Contour, ELLIPSE_DEMI_LARGE, ELLIPSE_DEMI_LONG};
 use coeur::dessus::raccords::deformation::ChampDeformation;
-use coeur::dessus::source::{FACTEUR_OMBRE, PORTEE_VOISINE, PhotoDessus, Photos};
+use coeur::dessus::source::{PhotoDessus, Photos};
 use coeur::dessus::terrain::{COTE_VUE, Grille, SOMMETS_SOL_PLAT};
 use eframe::egui::TextureId;
 use eframe::egui_wgpu::{Renderer, wgpu};
 
 use crate::panorama::Panorama;
+use crate::photo_au_sol::PhotoAuSol;
+use crate::rendu_masque::{Masque, PanoramaVoisin};
 use crate::rendu_photo::{Envoi, creer_uniforme, entree_uniforme};
 use crate::table_couches::ENTREES_MAX;
 use crate::teinte::{self, Maillage, PhotoSeule, Teinte};
@@ -43,27 +44,16 @@ const SOMMETS_MAILLAGE: usize = COTE_VUE * COTE_VUE;
 const DESSINS_MAX: usize = 3;
 // Une grille d'écart de teinte par voisine.
 const _: () = assert!(DESSINS_MAX == 1 + teinte::VOISINES_MAX);
-/// Valeurs de `genre du contour` de `dessus.wgsl` (AUCUN, RELEVE, ELLIPSE).
-const GENRE_AUCUN: f32 = 0.0;
-const GENRE_RELEVE: f32 = 1.0;
-const GENRE_ELLIPSE: f32 = 2.0;
 
 /// Contenu de l'uniforme de `dessus.wgsl` (voir le shader), un par photo dessinée.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct UniformeDessus {
-    matrice: [[f32; 4]; 3],
     cadre: [f32; 4],
     reglages: [f32; 4],
-    camera: [f32; 4],
-    photo: [f32; 4],
-    erreur: [f32; 4],
-    ellipse: [f32; 4],
-    contour: [[f32; 4]; COLONNES / 4],
+    photo: PhotoAuSol,
 }
 
-// Le tableau du contour est lu par 4 dans le shader : `array<vec4<f32>, 32>`.
-const _: () = assert!(COLONNES == 4 * 32);
 // Limite des uniformes de la voie GL.
 const _: () = assert!(size_of::<UniformeDessus>() <= 16 * 1024);
 
@@ -304,49 +294,18 @@ fn uniforme_de(
     masque: bool,
 ) -> UniformeDessus {
     let (sin_axe, cos_axe) = cadre.axe.to_radians().sin_cos();
-    let (sin_cap, cos_cap) = photo.pose.cap.to_radians().sin_cos();
-    let camera = photos.camera_dans_les_sommets(photo);
-    let (coefficient, ordonnee) = photo.coefficients_de_l_erreur();
     // Parité avec `dessus.wgsl` (`DEMI_EMPRISE_DEFORMATION` et `DEPLACEMENT_MAX`).
     const _: () = assert!(coeur::dessus::raccords::deformation::DEMI_EMPRISE == 15.0);
     const _: () = assert!(coeur::dessus::raccords::deformation::DEPLACEMENT_MAX == 0.15);
-    let (genre, contour) = match (masque, photo.contour) {
-        (false, _) => (GENRE_AUCUN, [0.0; COLONNES]),
-        (true, Contour::Ellipse) => (GENRE_ELLIPSE, [0.0; COLONNES]),
-        (true, releve @ Contour::Releve(_)) => (
-            GENRE_RELEVE,
-            releve.pour_le_shader().unwrap_or([0.0; COLONNES]),
-        ),
-    };
     UniformeDessus {
-        matrice: photo.projection().matrice_f32(),
         cadre: [
             sin_axe as f32,
             cos_axe as f32,
             cadre.demi_long as f32,
             cadre.demi_large as f32,
         ],
-        reglages: [
-            PORTEE,
-            PORTEE_VOISINE as f32,
-            DISTANCE_SURE,
-            ECHANTILLONS_PAR_COTE,
-        ],
-        camera: [camera[0] as f32, camera[1] as f32, camera[2] as f32, 0.0],
-        photo: [
-            f32::from(u8::from(voisine)),
-            genre,
-            COLONNES as f32,
-            FACTEUR_OMBRE as f32,
-        ],
-        erreur: [coefficient as f32, ordonnee as f32, 0.0, 0.0],
-        ellipse: [
-            ELLIPSE_DEMI_LONG as f32,
-            ELLIPSE_DEMI_LARGE as f32,
-            sin_cap as f32,
-            cos_cap as f32,
-        ],
-        contour: bytemuck::cast(contour),
+        reglages: [PORTEE, 0.0, DISTANCE_SURE, ECHANTILLONS_PAR_COTE],
+        photo: PhotoAuSol::nouvelle(photos, photo, voisine, masque),
     }
 }
 
@@ -363,7 +322,12 @@ impl RenduDessus {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("dessus"),
             source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("panorama.wgsl"), include_str!("dessus.wgsl")).into(),
+                concat!(
+                    include_str!("panorama.wgsl"),
+                    include_str!("photo_au_sol.wgsl"),
+                    include_str!("dessus.wgsl")
+                )
+                .into(),
             ),
         });
         let disposition = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -706,6 +670,23 @@ impl RenduDessus {
         }
         queue.submit([encodeur.finish()]);
         neuve
+    }
+
+    /// De quoi masquer le véhicule dans la visionneuse avec les photos que [`RenduDessus::rendre`] vient de dessiner ;
+    /// `montee` : pente de la route vers l'est et vers le nord. Voir [`Masque::nouveau`].
+    pub fn masque_de_la_visionneuse(&self, entrees: &Entrees, montee: [f64; 2]) -> Option<Masque> {
+        let panoramas = entrees
+            .tables_voisines
+            .iter()
+            .map(|(cote, table)| {
+                let panorama = self.panoramas[rang(*cote)].as_ref()?;
+                Some(PanoramaVoisin {
+                    groupe: panorama.groupe().clone(),
+                    table: *table,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Masque::nouveau(&entrees.photos(), montee, panoramas)
     }
 
     /// Enregistre la texture auprès d'egui (la première fois, ou quand elle a changé de taille) et retourne son

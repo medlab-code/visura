@@ -374,6 +374,7 @@ impl PhotoOuverte {
 
     pub fn parametres(&self, rapport: f64, taille_pixels: [f32; 2]) -> Parametres {
         Parametres {
+            vehicule_masque: false,
             vue: self.vue,
             rapport,
             decentrage: [0.0, 0.0],

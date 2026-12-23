@@ -64,6 +64,7 @@ mod parcelle_visee;
 mod partage;
 mod photo;
 mod photo_absente;
+mod photo_au_sol;
 mod photo_gardee;
 #[cfg(test)]
 mod planche;
@@ -78,6 +79,7 @@ mod reglage_dessus;
 mod reglage_image;
 mod remplissage;
 mod rendu_dessus;
+mod rendu_masque;
 mod rendu_photo;
 mod selecteur_fond;
 mod services_reseau;
@@ -1292,6 +1294,7 @@ impl Visura {
         );
         self.rendu_dessus
             .liberer_sauf(&self.vue_dessus.cotes_des_voisines());
+        self.oublier_le_masque_perime(cadre);
         self.suivre_la_photo_pour_la_largeur();
         if self.vue_dessus.allumee
             && self.vue_dessus.terrain_lu()
@@ -1325,11 +1328,15 @@ impl Visura {
             photo.sol_complet(),
         );
         let mut renderer = wgpu.renderer.write();
-        let Some(rendu_photo) = renderer.callback_resources.get::<RenduPhoto>() else {
+        let Some(rendu_photo) = renderer.callback_resources.get_mut::<RenduPhoto>() else {
             return;
         };
         self.rendu_dessus
             .rendre(&wgpu.device, &wgpu.queue, rendu_photo.panorama(), &entrees);
+        let masque = self
+            .rendu_dessus
+            .masque_de_la_visionneuse(&entrees, self.vue_dessus.montee_de_la_route());
+        rendu_photo.definir_le_masque(&wgpu.device, &wgpu.queue, masque);
         if let Some(chrono) = &mut self.chrono {
             // Durée sur la carte graphique : du `submit` au rappel de la file, qui se relève une fois par image.
             let (fini, contexte) = (chrono.dessus_rendu(px, sol_complet), contexte.clone());
@@ -1341,6 +1348,27 @@ impl Visura {
         let texture = self.rendu_dessus.enregistrer(&wgpu.device, &mut renderer);
         self.vue_dessus.rendu_fait(texture, maintenant);
         contexte.request_repaint();
+    }
+
+    /// Rend les panoramas voisins que la visionneuse garde pour masquer le véhicule, quand la case est décochée, la vue
+    /// éteinte ou la photo changée.
+    fn oublier_le_masque_perime(&self, cadre: &eframe::Frame) {
+        let a_jour = self
+            .photo
+            .as_ref()
+            .is_some_and(|photo| self.vue_dessus.masque_rendu_pour(&photo.fiche.id));
+        if a_jour {
+            return;
+        }
+        if let Some(wgpu) = cadre.wgpu_render_state()
+            && let Some(rendu_photo) = wgpu
+                .renderer
+                .write()
+                .callback_resources
+                .get_mut::<RenduPhoto>()
+        {
+            rendu_photo.definir_le_masque(&wgpu.device, &wgpu.queue, None);
+        }
     }
 
     /// Fige la vue du dessus affichée sur la carte (image du dernier rendu, coins, photo, date) et lance son export en
@@ -1644,6 +1672,10 @@ impl Visura {
             plein_ecran: self.plein_ecran,
             suivre_le_cap: self.suivre_le_cap,
             vue_du_dessus: self.vue_dessus.allumee,
+            vehicule_masque: self
+                .photo
+                .as_ref()
+                .is_some_and(|photo| self.vue_dessus.masque_pret_pour(&photo.fiche.id)),
             profil: self.profil.ouvert(),
             lecteur: self.lecteur,
             vitesse_lecture: self.vitesse_lecture,

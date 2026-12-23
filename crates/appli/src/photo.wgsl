@@ -54,12 +54,17 @@ fn couleur_plane(d: vec3<f32>) -> vec4<f32> {
     return textureSampleLevel(base, echantillonneur, vec2<f32>(x, y), 0.0);
 }
 
+// Direction vue au point `normalisee` de l'écran, dans le repère de la photo.
+fn direction_du_pixel(normalisee: vec2<f32>) -> vec3<f32> {
+    return u.avant.xyz + u.droite.xyz * (normalisee.x * u.vue.w * u.vue.z) + u.haut.xyz * (normalisee.y * u.vue.z);
+}
+
 fn couleur(normalisee: vec2<f32>) -> vec4<f32> {
-    let d = u.avant.xyz + u.droite.xyz * (normalisee.x * u.vue.w * u.vue.z) + u.haut.xyz * (normalisee.y * u.vue.z);
+    let direction = direction_du_pixel(normalisee);
     if u.image.x < 0.5 {
-        return couleur_equirectangulaire(d);
+        return couleur_equirectangulaire(direction);
     }
-    return couleur_plane(d);
+    return couleur_plane(direction);
 }
 
 // Comme le filtre CSS `brightness(l) contrast(c)` du site d'origine, dans cet ordre, chaque étape bornée à [0, 1] ;
@@ -67,6 +72,12 @@ fn couleur(normalisee: vec2<f32>) -> vec4<f32> {
 fn regler(couleur: vec3<f32>) -> vec3<f32> {
     let claire = clamp(couleur * u.reglage.x, vec3<f32>(0.0), vec3<f32>(1.0));
     return clamp((claire - 0.5) * u.reglage.y + 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Place de l'échantillon `i` (0 à 3) du suréchantillonnage 2×2 par rapport au centre du pixel : un quart de pixel.
+fn decalage_de_l_echantillon(i: i32) -> vec2<f32> {
+    let signe = vec2<f32>(select(-1.0, 1.0, (i & 1) == 1), select(-1.0, 1.0, (i & 2) == 2));
+    return signe * u.taille.zw * 0.25;
 }
 
 // Un seul échantillon au centre du pixel quand la photo est agrandie ; sinon suréchantillonnage 2×2 : moyenne de
@@ -79,11 +90,9 @@ fn fs_main(entree: Sortie) -> @location(0) vec4<f32> {
     if u.disque.y < 1.5 {
         return vec4<f32>(regler(couleur(entree.normalisee).rgb), 1.0);
     }
-    let quart = u.taille.zw * 0.25;
     var somme = vec4<f32>(0.0);
     for (var i = 0; i < 4; i++) {
-        let signe = vec2<f32>(select(-1.0, 1.0, (i & 1) == 1), select(-1.0, 1.0, (i & 2) == 2));
-        somme += couleur(entree.normalisee + signe * quart);
+        somme += couleur(entree.normalisee + decalage_de_l_echantillon(i));
     }
     return vec4<f32>(regler(somme.rgb / 4.0), 1.0);
 }

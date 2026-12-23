@@ -15,6 +15,8 @@ use crate::table_couches::ENTREES_MAX;
 pub struct Cle {
     pub uniforme: Uniforme,
     pub table: [i32; ENTREES_MAX],
+    /// Version du masque du véhicule dessiné par-dessus la photo ; `None` : véhicule visible.
+    pub masque: Option<u64>,
 }
 
 pub struct PhotoGardee {

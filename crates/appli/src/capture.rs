@@ -61,6 +61,8 @@ struct Demande {
     mode: Mode,
     /// Identifiant de la photo, pour le nom du fichier.
     id: String,
+    /// Le véhicule est masqué : une partie du sol vient des photos voisines.
+    vehicule_masque: bool,
     etape: Etape,
 }
 
@@ -81,9 +83,10 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// Lance une capture de la photo `id` dans la version `mode`.
+    /// Lance une capture de la photo `id` dans la version `mode` ; `vehicule_masque` : l'image est recomposée, le nom du
+    /// fichier le dira.
     /// Sans effet tant qu'un enregistrement précédent n'est pas fini (voir `occupee`).
-    pub fn demander(&mut self, mode: Mode, id: &str) {
+    pub fn demander(&mut self, mode: Mode, id: &str, vehicule_masque: bool) {
         if self.occupee() {
             return;
         }
@@ -91,6 +94,7 @@ impl Capture {
         self.demande = Some(Demande {
             mode,
             id: id.to_owned(),
+            vehicule_masque,
             etape: Etape::Preparation,
         });
     }
@@ -214,7 +218,12 @@ impl Capture {
             .ok_or("Capture impossible : dossier Images de l'utilisateur introuvable")?;
         std::fs::create_dir_all(&dossier)
             .map_err(|e| format!("Capture impossible : dossier {} : {e}", dossier.display()))?;
-        let nom = nom_de_fichier(horloge::maintenant(), &demande.id, demande.mode);
+        let nom = nom_de_fichier(
+            horloge::maintenant(),
+            &demande.id,
+            demande.mode,
+            demande.vehicule_masque,
+        );
         let mut presse_papiers = self.presse_papiers.take();
         let (envoi, reception) = channel();
         let contexte = ctx.clone();
@@ -307,15 +316,20 @@ pub fn afficher_menu(ui: &Ui, bouton: Rect, ancre: Pos2, capture: &mut Capture) 
     choix
 }
 
-/// `visura-AAAA-MM-JJ-HHMMSS-<identifiant entier de la photo>[-annotee].png` (date et heure de France).
-fn nom_de_fichier(date: DateHeure, id: &str, mode: Mode) -> String {
+/// `visura-AAAA-MM-JJ-HHMMSS-<identifiant entier de la photo>[-annotee][-vehicule-masque].png` (date et heure de France).
+fn nom_de_fichier(date: DateHeure, id: &str, mode: Mode, vehicule_masque: bool) -> String {
     let [an, mois, jour, heure, minute, seconde] = date;
     let suffixe = match mode {
         Mode::ImageSeule | Mode::Fiche => "",
         Mode::Annotee => "-annotee",
     };
+    let recomposee = if vehicule_masque {
+        "-vehicule-masque"
+    } else {
+        ""
+    };
     format!(
-        "visura-{an:04}-{mois:02}-{jour:02}-{heure:02}{minute:02}{seconde:02}-{id}{suffixe}.png"
+        "visura-{an:04}-{mois:02}-{jour:02}-{heure:02}{minute:02}{seconde:02}-{id}{suffixe}{recomposee}.png"
     )
 }
 
@@ -371,16 +385,21 @@ mod tests {
         let date = [2026, 12, 18, 13, 5, 9];
         let id = "0a1b2c3d-1111-2222-3333-444455556666";
         assert_eq!(
-            nom_de_fichier(date, id, Mode::ImageSeule),
+            nom_de_fichier(date, id, Mode::ImageSeule, false),
             "visura-2026-12-18-130509-0a1b2c3d-1111-2222-3333-444455556666.png"
         );
         assert_eq!(
-            nom_de_fichier(date, id, Mode::Annotee),
+            nom_de_fichier(date, id, Mode::Annotee, false),
             "visura-2026-12-18-130509-0a1b2c3d-1111-2222-3333-444455556666-annotee.png"
         );
         assert_eq!(
-            nom_de_fichier(date, "abc", Mode::ImageSeule),
+            nom_de_fichier(date, "abc", Mode::ImageSeule, false),
             "visura-2026-12-18-130509-abc.png"
+        );
+        // Image recomposée avec les photos voisines
+        assert_eq!(
+            nom_de_fichier(date, "abc", Mode::Annotee, true),
+            "visura-2026-12-18-130509-abc-annotee-vehicule-masque.png"
         );
     }
 
@@ -433,7 +452,7 @@ mod tests {
         let mut capture = Capture::default();
         assert_eq!(capture.masque(), None);
         capture.menu_ouvert = true;
-        capture.demander(Mode::ImageSeule, "id");
+        capture.demander(Mode::ImageSeule, "id", false);
         assert_eq!(capture.masque(), Some(Mode::ImageSeule));
         assert!(!capture.menu_ouvert);
     }
@@ -446,7 +465,7 @@ mod tests {
         };
         assert!(capture.occupee());
         capture.menu_ouvert = true;
-        capture.demander(Mode::Annotee, "id");
+        capture.demander(Mode::Annotee, "id", false);
         assert_eq!(capture.masque(), None);
         assert!(capture.menu_ouvert);
     }

@@ -25,7 +25,8 @@ découpage en lots, organisation du code, puis le détail du lot en cours.
   Le véhicule masqué (D3) ajoute `contour`, `source`, `voisine`, `tuiles` ; D4 ajoute `raccords` (dossier : un fichier par rôle).
 - `appli` : `vue_dessus.rs` (état, tâches de fond, cache), `voisines_dessus.rs` (précédente et suivante du véhicule
   masqué), `panorama.rs` (textures et table d'un panorama, une par photo dessinée), `rendu_dessus.rs` et `dessus.wgsl`
-  (rendu wgpu hors écran), le dessin sur la carte dans `carte.rs`, l'onglet dans `boite_infos.rs`. Aucun calcul dans
+  (rendu wgpu hors écran), `rendu_masque.rs` et `masque.wgsl` (véhicule masqué dans la visionneuse), `photo_au_sol.rs` et
+  `photo_au_sol.wgsl` (ce que ces deux rendus partagent), le dessin sur la carte dans `carte.rs`, l'onglet dans `boite_infos.rs`. Aucun calcul dans
   ces fichiers.
 - `services` : lecture des fournisseurs de la fiche STAC (ajout compatible, pour Trajecta aussi).
 
@@ -470,6 +471,35 @@ un groupe 2 dans `dessus.wgsl`.
   |---|---|---|
   | normale, 1 092 × 2 048 px | 11,65 ms, 11,20 ms | 13,69 ms, 12,49 ms |
   | haute résolution, 2 185 × 4 096 px | 42,16 ms, 41,00 ms | 44,89 ms, 42,85 ms |
+
+**D3d (véhicule masqué dans la visionneuse, 23/12/2026)** : `masque.wgsl` et `rendu_masque.rs` ; le contour, le choix de la voisine
+et la lecture de son panorama sont partagés avec la vue du dessus (`photo_au_sol.wgsl`, `photo_au_sol.rs`).
+
+- Quand : vue du dessus allumée, case cochée, voisines rendues et recalage décidé (retenu ou refusé). Rien n'est demandé ni calculé
+  en plus : poses, contours, SD et tuiles HD sont ceux du dernier rendu de la vue du dessus.
+- Comment : la photo se dessine comme avant, puis une passe par voisine. Un pixel que cache le véhicule va jusqu'au plan de la route
+  sous la photo (`PlanRoute::montee`, sol horizontal en sol plat) ; la voisine que retiendrait `choisir_source` en donne la couleur.
+  Le choix se fait au centre du pixel, une seule photo par pixel : ni mélange ni trou au raccord. Personne ne voit le point : le
+  véhicule reste, comme dans la vue du dessus.
+- Le véhicule reparaît dès qu'on pointe la photo : mesure de hauteur ou de largeur (donc sous la loupe), recalage d'un objet SIG. Le sol
+  reconstitué vient d'une autre photo, une visée y serait fausse. La droite de largeur commence à 4,5 m et le contour du Captur va
+  jusqu'à 5 m environ devant la caméra : un bord proche de l'axe pourrait y tomber.
+- Fiche PDF d'un objet SIG : la photo telle quelle. Capture en PNG : le nom du fichier finit par `-vehicule-masque`.
+- La photo gardée porte la version du masque : elle n'est refaite que si le masque montré change. Case décochée ou vue éteinte : ni passe
+  ni panorama gardé (reste le pipeline, s'il a servi), image identique.
+- Limites : tout est supposé au ras de la route, un objet en hauteur ou un talus est donc déformé ; voisines à 15 m au plus ; ni
+  teinte ni déformation légère, donc un saut de couleur au contour quand l'exposition change d'une photo à l'autre ; contour relevé
+  seulement (véhicules du CD21), l'ellipse effacerait ce que la photo montre bien ; texture étirée en long, floue sans la HD.
+- Mesure (AMD Radeon 680M, `--release`, panoramas synthétiques en HD, voisines à 5 m, médiane de 100 dessins, d'autres calculs
+  tournant sur la machine), par image redessinée :
+
+  | Vue | Sans | Avec |
+  |---|---|---|
+  | 1 920 × 1 080, horizon | 1,2 ms | 1,8 ms |
+  | 1 920 × 1 080, 35° vers le bas | 1,4 ms | 3,0 ms |
+  | 1 920 × 1 080, à la verticale | 2,9 ms | 5,3 ms |
+  | 2 560 × 1 440, 35° vers le bas | 2,2 ms | 5,0 ms |
+  | 2 560 × 1 440, à la verticale | 3,1 ms | 7,7 ms |
 
 ## 3quinquies. Lot D4 : raccords et recalages (validé le 18/12/2026)
 

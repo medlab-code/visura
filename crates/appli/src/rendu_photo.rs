@@ -17,6 +17,7 @@ use eframe::egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 
 use crate::panorama::{Panorama, creer_disposition};
 use crate::photo_gardee::{Cle, PhotoGardee};
+use crate::rendu_masque::{Masque, RenduMasque};
 use crate::table_couches::ENTREES_MAX;
 
 /// Couches du tableau de tuiles HD au plus.
@@ -83,6 +84,8 @@ pub struct Parametres {
     pub fond: [f32; 3],
     /// Luminosité et contraste en facteurs (1 = inchangé) : voir `reglage_image`.
     pub reglage: [f32; 2],
+    /// Le véhicule est masqué, si un masque est défini ([`RenduPhoto::definir_le_masque`]). Sans effet sur la loupe.
+    pub vehicule_masque: bool,
 }
 
 /// Ce que dessine un rappel : la photo de la visionneuse, ou celle de la loupe (disque, vue et taille à elle).
@@ -212,12 +215,20 @@ pub struct RenduPhoto {
     pipeline: wgpu::RenderPipeline,
     /// Disposition du groupe 0 (le panorama, `panorama.wgsl`).
     disposition_panorama: wgpu::BindGroupLayout,
+    /// Disposition du groupe 1 (l'uniforme de `photo.wgsl`).
+    disposition: wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
     panorama: Panorama,
     /// Uniformes et groupes de liaison (groupe 1) de chaque cible, dans l'ordre de `Cible::indice`.
     uniformes: [wgpu::Buffer; 2],
     groupes: [wgpu::BindGroup; 2],
     /// Dernier dessin de la visionneuse.
     gardee: PhotoGardee,
+    /// Pipeline du véhicule masqué, créé au premier masque.
+    rendu_masque: Option<RenduMasque>,
+    masque: Option<Masque>,
+    /// Change avec `masque` : fait partie de la clé de la photo gardée.
+    version_du_masque: u64,
 }
 
 /// Entrée de groupe de liaison pour un uniforme lu par les étapes `etapes`.
@@ -363,10 +374,15 @@ impl RenduPhoto {
         Self {
             pipeline,
             disposition_panorama: disposition_panorama.clone(),
+            disposition,
+            format,
             panorama: Panorama::new(device, &disposition_panorama),
             uniformes,
             groupes,
             gardee: PhotoGardee::new(device, format),
+            rendu_masque: None,
+            masque: None,
+            version_du_masque: 0,
         }
     }
 
@@ -378,6 +394,33 @@ impl RenduPhoto {
     /// Panorama de la photo affichée : la vue du dessus le lit aussi.
     pub fn panorama(&self) -> &Panorama {
         &self.panorama
+    }
+
+    /// Change ce qui masque le véhicule de la photo affichée ; `None` rend les panoramas des voisines. Un masque égal au
+    /// précédent ne fait rien redessiner.
+    pub fn definir_le_masque(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        masque: Option<Masque>,
+    ) {
+        if self.masque == masque {
+            return;
+        }
+        if let Some(masque) = &masque {
+            self.rendu_masque
+                .get_or_insert_with(|| {
+                    RenduMasque::new(
+                        device,
+                        &self.disposition_panorama,
+                        &self.disposition,
+                        self.format,
+                    )
+                })
+                .ecrire(queue, masque);
+        }
+        self.masque = masque;
+        self.version_du_masque += 1;
     }
 
     /// Applique les envois en attente et écrit les paramètres de cette image.
@@ -411,16 +454,23 @@ impl RenduPhoto {
         taille: [u32; 2],
     ) -> bool {
         let uniforme = self.mettre_a_jour(device, queue, envois, parametres, table);
+        let masquer = parametres.vehicule_masque && self.masque.is_some();
         let cle = Cle {
             uniforme,
             table: *table,
+            masque: masquer.then_some(self.version_du_masque),
         };
         let Some(vue) = self.gardee.a_redessiner(device, taille, cle) else {
             return false;
         };
         let mut encodeur =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        self.dessiner(&mut passe_effacee(&mut encodeur, &vue), Cible::Principale);
+        let mut passe = passe_effacee(&mut encodeur, &vue);
+        self.dessiner(&mut passe, Cible::Principale);
+        if masquer {
+            self.masquer_le_vehicule(&mut passe);
+        }
+        drop(passe);
         queue.submit([encodeur.finish()]);
         true
     }
@@ -461,6 +511,13 @@ impl RenduPhoto {
         passe.set_bind_group(0, self.panorama.groupe(), &[]);
         passe.set_bind_group(1, &self.groupes[cible.indice()], &[]);
         passe.draw(0..3, 0..1);
+    }
+
+    /// Remplace le véhicule par le sol des photos voisines, juste après [`RenduPhoto::dessiner`].
+    fn masquer_le_vehicule(&self, passe: &mut wgpu::RenderPass<'_>) {
+        if let (Some(rendu), Some(masque)) = (&self.rendu_masque, &self.masque) {
+            rendu.dessiner(passe, masque);
+        }
     }
 }
 
@@ -758,6 +815,7 @@ mod tests {
             projection,
             fond: [0.2, 0.2, 0.2],
             reglage: [1.0, 1.0],
+            vehicule_masque: false,
         }
     }
 

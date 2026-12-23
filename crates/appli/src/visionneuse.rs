@@ -66,6 +66,8 @@ pub struct Interrupteurs {
     pub suivre_le_cap: bool,
     /// La vue du dessus est allumée.
     pub vue_du_dessus: bool,
+    /// Les photos voisines sont prêtes à masquer le véhicule (case « Véhicule masqué » de la vue du dessus).
+    pub vehicule_masque: bool,
     /// La fenêtre du profil en travers est ouverte.
     pub profil: bool,
     /// Lecture de la séquence, en cours ou en pause ; `None` si elle est arrêtée.
@@ -264,7 +266,14 @@ pub fn afficher(
     }
     let (cadre, trace, trace_largeur) = cadre_et_traces(photo, zone, rapport, hauteur, !reduite);
     let facteurs = outils.reglage.facteurs();
-    dessiner_photo(ui, photo, zone, rapport, facteurs);
+    let vehicule_masque =
+        interrupteurs.vehicule_masque && masquage_permis(hauteur, outils.sig, masque);
+    let parametres = Parametres {
+        reglage: facteurs,
+        vehicule_masque,
+        ..photo.parametres(rapport, taille_en_pixels(ui, zone))
+    };
+    dessiner_photo(ui, photo, zone, parametres);
     let image_seule = masque == Some(Mode::ImageSeule);
     let en_visee = hauteur.mesures.active()
         && !reduite
@@ -367,6 +376,7 @@ pub fn afficher(
             message: message.as_deref(),
             plein_ecran: navigation.plein_ecran,
             affichable: affichable(photo),
+            vehicule_masque,
             vue_du_dessus: interrupteurs.vue_du_dessus,
             profil: interrupteurs.profil,
         };
@@ -596,6 +606,8 @@ struct BarreDuHaut<'a> {
     plein_ecran: bool,
     /// La photo est affichée : on peut la capturer.
     affichable: bool,
+    /// La photo est affichée véhicule masqué : sa capture le dira.
+    vehicule_masque: bool,
     /// La vue du dessus est allumée.
     vue_du_dessus: bool,
     /// La fenêtre du profil en travers est ouverte.
@@ -662,7 +674,7 @@ fn barre_du_haut(
         && let Some(ancre) = barre_photo::coin_bas_droit_du_groupe(zone, Demande::Capture)
         && let Some(mode) = capture::afficher_menu(ui, bouton, ancre, capture)
     {
-        capture.demander(mode, &photo.fiche.id);
+        capture.demander(mode, &photo.fiche.id, barre.vehicule_masque);
     }
     // Colonne de la carte masquée : les commandes de la mesure sont dans un panneau sous le groupe de gauche.
     if barre.plein_ecran && hauteur.mesures.active() {
@@ -819,7 +831,20 @@ fn affichable(photo: &PhotoOuverte) -> bool {
     !photo.en_chargement() && photo.erreur.is_none()
 }
 
-fn dessiner_photo(ui: &Ui, photo: &PhotoOuverte, zone: Rect, rapport: f64, reglage: [f32; 2]) {
+/// Le véhicule peut être masqué : pas quand on pointe la photo (mesure, recalage d'un objet SIG), car le sol reconstitué vient
+/// d'une autre photo, ni dans une fiche PDF, qui montre la photo telle quelle.
+fn masquage_permis(hauteur: &SessionHauteur, sig: &SessionSig, capture: Option<Mode>) -> bool {
+    !hauteur.mesures.outil_de_photo_actif()
+        && !sig.recalage_en_cours()
+        && capture != Some(Mode::Fiche)
+}
+
+fn taille_en_pixels(ui: &Ui, zone: Rect) -> [f32; 2] {
+    let pixels = ui.ctx().pixels_per_point();
+    [zone.width() * pixels, zone.height() * pixels]
+}
+
+fn dessiner_photo(ui: &Ui, photo: &PhotoOuverte, zone: Rect, parametres: Parametres) {
     let peintre = ui.painter_at(zone);
     peintre.rect_filled(zone, 0.0, Color32::from_gray(24));
     if let Some(erreur) = &photo.erreur {
@@ -842,14 +867,10 @@ fn dessiner_photo(ui: &Ui, photo: &PhotoOuverte, zone: Rect, rapport: f64, regla
         );
         return;
     }
-    let pixels = ui.ctx().pixels_per_point();
     let rappel = RappelPhoto {
         cible: Cible::Principale,
         zone,
-        parametres: Parametres {
-            reglage,
-            ..photo.parametres(rapport, [zone.width() * pixels, zone.height() * pixels])
-        },
+        parametres,
         table: photo.table(),
         envois: photo.envois(),
     };
@@ -1327,6 +1348,27 @@ mod tests {
         banc.sig = crate::sig::essais::session(&[(position.lon, position.lat + 0.0001)]);
         crate::sig::essais::recaler_le_premier(&mut banc.sig, &banc.photo.fiche, sol_lu);
         banc
+    }
+
+    #[test]
+    fn le_vehicule_reparait_des_qu_on_pointe_la_photo() {
+        let mut banc = Banc::nouveau();
+        let permis = |banc: &Banc| masquage_permis(&banc.hauteur, &banc.sig, None);
+        assert!(!permis(&banc), "mesure de hauteur");
+        banc.hauteur.mesures.definir_largeur_active(true);
+        assert!(!permis(&banc), "mesure de largeur");
+        banc.hauteur.mesures.definir_largeur_active(false);
+        assert!(permis(&banc), "aucun outil");
+        assert!(
+            !masquage_permis(&banc.hauteur, &banc.sig, Some(Mode::Fiche)),
+            "fiche PDF"
+        );
+        assert!(masquage_permis(
+            &banc.hauteur,
+            &banc.sig,
+            Some(Mode::ImageSeule)
+        ));
+        assert!(!permis(&banc_en_recalage(true)), "recalage d'un objet SIG");
     }
 
     #[test]

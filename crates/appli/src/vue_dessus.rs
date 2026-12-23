@@ -741,6 +741,36 @@ impl VueDuDessus {
         })
     }
 
+    /// Montée de la route sous la photo affichée, vers l'est et vers le nord (m/m) : le sol du véhicule masqué dans la
+    /// visionneuse. Nulle en sol plat.
+    pub fn montee_de_la_route(&self) -> [f64; 2] {
+        self.scene
+            .as_ref()
+            .filter(|scene| scene.pose.sol_plat.is_none())
+            .and_then(|scene| self.terrain_de(&scene.photo))
+            .map_or([0.0; 2], |t| t.valeur.route.montee(t.cap))
+    }
+
+    /// Le dernier rendu a composé des voisines pour la photo `id`, et la case est toujours cochée : la visionneuse peut
+    /// garder de quoi masquer le véhicule.
+    pub fn masque_rendu_pour(&self, id: &str) -> bool {
+        let rendue = self
+            .dernier_rendu
+            .as_ref()
+            .is_some_and(|(cle, _)| cle.masque && cle.photo == id);
+        self.masque_le_vehicule() && rendue
+    }
+
+    /// La visionneuse masque le véhicule de la photo `id` : les voisines sont rendues, et leurs poses décidées (recalage
+    /// retenu ou refusé), pour que le sol ne bouge pas sous les yeux.
+    pub fn masque_pret_pour(&self, id: &str) -> bool {
+        let decidees = self
+            .scene
+            .as_ref()
+            .is_some_and(|scene| scene.photo == id && scene.raccords.decide());
+        decidees && self.masque_rendu_pour(id)
+    }
+
     /// La photo de la scène, posée, avec l'état de son calage ; `None` sans scène (photo qui ne se prête pas à la vue,
     /// calage demandé depuis moins de [`ATTENTE_PREPARATION`]). L'état n'est jamais « en cours » sans fin : le terrain
     /// est lu ou sa lecture a échoué, et les raccords sont décidés dès qu'il n'y a pas de voisine utilisable, que leur
@@ -1157,6 +1187,40 @@ mod tests {
             masque: false,
             voisines: Vec::new(),
         }
+    }
+
+    #[test]
+    fn la_visionneuse_masque_le_vehicule_une_fois_les_voisines_rendues_et_leurs_poses_decidees() {
+        let masquee = CleRendu {
+            masque: true,
+            ..cle(0)
+        };
+        let mut vue = VueDuDessus {
+            allumee: true,
+            vehicule_masque: true,
+            scene: Some(scene_d_essai(
+                "photo",
+                Avancement::Calcul,
+                OrigineInclinaison::Route,
+            )),
+            ..VueDuDessus::default()
+        };
+        assert!(!vue.masque_rendu_pour("photo"), "rien n'est rendu");
+        vue.dernier_rendu = Some((masquee, Instant::now()));
+        assert!(vue.masque_rendu_pour("photo"));
+        assert!(!vue.masque_pret_pour("photo"), "poses pas décidées");
+        vue.scene = Some(scene_d_essai(
+            "photo",
+            Avancement::SansVoisine,
+            OrigineInclinaison::Route,
+        ));
+        assert!(vue.masque_pret_pour("photo"));
+        assert!(!vue.masque_pret_pour("autre"), "autre photo affichée");
+        vue.vehicule_masque = false;
+        assert!(!vue.masque_rendu_pour("photo"), "case décochée");
+        vue.vehicule_masque = true;
+        vue.allumee = false;
+        assert!(!vue.masque_rendu_pour("photo"), "vue éteinte");
     }
 
     #[test]
