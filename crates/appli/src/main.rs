@@ -45,6 +45,7 @@ mod lectures;
 mod lieu_photo;
 mod ligne_de_mesure;
 mod loupe;
+mod memoire_images;
 mod menu_carte;
 mod mesure_carte;
 mod mesure_hauteur;
@@ -1313,16 +1314,17 @@ impl Visura {
             return;
         };
         let maintenant = Instant::now();
-        if !self.vue_dessus.doit_rendre(contexte, images_hd, maintenant) {
+        let sol_complet = photo.sol_complet();
+        if !self
+            .vue_dessus
+            .doit_rendre(contexte, images_hd, sol_complet, maintenant)
+        {
             return;
         }
         let Some(entrees) = self.vue_dessus.entrees(&table) else {
             return;
         };
-        let (px, sol_complet) = (
-            [entrees.cadre.largeur_px, entrees.cadre.hauteur_px],
-            photo.sol_complet(),
-        );
+        let px = [entrees.cadre.largeur_px, entrees.cadre.hauteur_px];
         let mut renderer = wgpu.renderer.write();
         let Some(rendu_photo) = renderer.callback_resources.get_mut::<RenduPhoto>() else {
             return;
@@ -2200,6 +2202,9 @@ impl eframe::App for Visura {
             self.photo.as_ref().map(|p| &p.fiche),
         );
 
+        if let Some(photo) = &mut self.photo {
+            photo.relever_les_images(&self.telechargeur);
+        }
         self.avancer_la_vue_du_dessus(&contexte, cadre);
         self.profil.avancer(
             &contexte,

@@ -31,8 +31,8 @@ struct Dessus {
     // portée de la vue (m, depuis la photo affichée), inutilisé, distance à partir de laquelle l'image est grisée (m,
     // depuis la photo affichée), échantillons par côté de pixel
     reglages: vec4<f32>,
-    // la photo que dessine cette passe (`photo_au_sol.wgsl`)
-    photos: array<PhotoAuSol, 1>,
+    // la photo que dessine cette passe, puis la photo affichée (`photo_au_sol.wgsl`)
+    photos: array<PhotoAuSol, 2>,
 }
 
 @group(1) @binding(0) var<uniform> d: Dessus;
@@ -66,6 +66,24 @@ fn vs_main(@location(0) sommet: vec3<f32>) -> Sortie {
     return Sortie(vec4<f32>(place_dans_le_cadre(sommet), 0.0, 1.0), sommet);
 }
 
+// Couleur de la photo au point, moyenne de n × n échantillons du pixel. Leurs places dans le panorama se déduisent de trois
+// d'entre elles : les angles sont ce qui coûte le plus.
+fn couleur_moyenne(monde: vec3<f32>, par_pixel_x: vec3<f32>, par_pixel_y: vec3<f32>) -> vec3<f32> {
+    let n = i32(d.reglages.w);
+    let rayon = monde - d.photos[0].camera.xyz;
+    let place = place_equirectangulaire(dans_la_photo(0, rayon));
+    let en_x = sans_la_couture(place_equirectangulaire(dans_la_photo(0, rayon + par_pixel_x)) - place);
+    let en_y = sans_la_couture(place_equirectangulaire(dans_la_photo(0, rayon + par_pixel_y)) - place);
+    var somme = vec3<f32>(0.0);
+    for (var j = 0; j < n; j++) {
+        for (var i = 0; i < n; i++) {
+            let decalage = (vec2<f32>(f32(i), f32(j)) + 0.5) / f32(n) - 0.5;
+            somme += couleur_autour(place + en_x * decalage.x + en_y * decalage.y).rgb;
+        }
+    }
+    return somme / f32(n * n);
+}
+
 // Couleur de la photo au point, moyenne des échantillons du pixel (parmi n × n) qui ne tombent pas dans le véhicule
 // quand `filtrer_vehicule` est vrai : évite de mordre dans la carrosserie au bord du masque ou sur sol très déformé.
 fn couleur_surechantillonnee(
@@ -74,6 +92,9 @@ fn couleur_surechantillonnee(
     par_pixel_y: vec3<f32>,
     filtrer_vehicule: bool,
 ) -> vec3<f32> {
+    if !filtrer_vehicule {
+        return couleur_moyenne(monde, par_pixel_x, par_pixel_y);
+    }
     let n = i32(d.reglages.w);
     var somme = vec3<f32>(0.0);
     var comptes = 0.0;
@@ -82,7 +103,7 @@ fn couleur_surechantillonnee(
             let decalage = (vec2<f32>(f32(i), f32(j)) + 0.5) / f32(n) - 0.5;
             let point = monde + par_pixel_x * decalage.x + par_pixel_y * decalage.y;
             let rayon = point - d.photos[0].camera.xyz;
-            if filtrer_vehicule && cache_par_le_vehicule(0, rayon) {
+            if cache_par_le_vehicule(0, rayon) {
                 continue;
             }
             somme += couleur_du_rayon(0, rayon);
@@ -137,7 +158,9 @@ fn fs_main(entree: Sortie) -> SortieFragment {
                 profondeur = DERNIER_RECOURS;
             }
         } else {
-            if voisine_inutilisable(0, depuis_la_camera) {
+            // Là où la photo affichée voit le sol, elle l'emporte toujours : inutile de lire la voisine, c'est presque
+            // toute l'image.
+            if !cache_par_le_vehicule(1, entree.monde - d.photos[1].camera.xyz) || voisine_inutilisable(0, depuis_la_camera) {
                 discard;
             }
             profondeur = profondeur_de_la_voisine(0, depuis_la_camera);
@@ -151,7 +174,7 @@ fn fs_main(entree: Sortie) -> SortieFragment {
         decale,
         par_pixel_x,
         par_pixel_y,
-        d.photos[0].photo.y != AUCUN && profondeur != DERNIER_RECOURS,
+        d.photos[0].photo.y != AUCUN && profondeur != DERNIER_RECOURS && pres_du_vehicule(0, decale - d.photos[0].camera.xyz),
     );
     let retouche = (brute + PLANCHER) * (exp(ecart_de_teinte(entree.monde)) - 1.0);
     let couleur = clamp(brute + retouche, vec3<f32>(0.0), vec3<f32>(1.0));

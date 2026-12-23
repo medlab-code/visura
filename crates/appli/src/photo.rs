@@ -259,18 +259,14 @@ impl PhotoOuverte {
         self.demandes_voisines = demandes;
     }
 
-    /// Des résultats de tuiles de voisines attendent la vue du dessus : elle doit avoir une image de plus pour les prendre.
-    pub fn resultats_voisines_en_attente(&self) -> bool {
-        !self.resultats_voisines.is_empty()
-    }
-
     /// Résultats des tuiles des voisines arrivés depuis le dernier appel : à remettre à la vue du dessus.
     pub fn prendre_resultats_voisines(&mut self) -> Vec<Resultat> {
         std::mem::take(&mut self.resultats_voisines)
     }
 
     /// Une fois le panorama de la photo dans la carte graphique (sa base y est), la table des tuiles HD qui y sont et le
-    /// nombre d'images HD présentes (tuiles, ou image entière) ; `None` avant. C'est ce que lit la vue du dessus.
+    /// nombre d'images HD du sol (tuiles, ou image entière) ; `None` avant. C'est ce que lit la vue du dessus : une tuile du
+    /// ciel, reçue en tournant la photo, ne compte pas, elle la ferait redessiner pour rien.
     pub fn panorama_pret(&self) -> Option<([i32; ENTREES_MAX], usize)> {
         if self.en_chargement() || self.erreur.is_some() {
             return None;
@@ -280,7 +276,14 @@ impl PhotoOuverte {
             return None;
         }
         let table = table_sans_envois_en_attente(&self.table(), &file);
-        let images_hd = table.iter().filter(|&&couche| couche >= 0).count()
+        let (colonnes, lignes) =
+            (self.fiche.grille.as_ref()).map_or((0, 0), |grille| (grille.colonnes, grille.lignes));
+        let images_hd = tuiles_du_sol(colonnes, lignes)
+            .filter(|(colonne, ligne)| {
+                let couche = table.get((ligne * colonnes + colonne) as usize);
+                couche.is_some_and(|&couche| couche >= 0)
+            })
+            .count()
             + usize::from(self.hd_entiere_recue);
         Some((table, images_hd))
     }
@@ -411,17 +414,21 @@ impl PhotoOuverte {
             .push(envoi);
     }
 
-    /// Prend les images arrivées, puis demande celles qui manquent pour la vue courante (`rapport` : largeur/hauteur
-    /// de la zone d'affichage).
-    pub fn avancer(&mut self, telechargeur: &Telechargeur, rapport: f64) {
+    /// Prend les images arrivées. À faire en tête d'image, avant la vue du dessus : elle prend aussitôt les tuiles des
+    /// voisines, sans attendre une image de plus.
+    pub fn relever_les_images(&mut self, telechargeur: &Telechargeur) {
+        for resultat in telechargeur.relever() {
+            if resultat.generation == self.generation {
+                self.recevoir(resultat, self.rapport);
+            }
+        }
+    }
+
+    /// Demande les images qui manquent pour la vue courante (`rapport` : largeur/hauteur de la zone d'affichage).
+    pub fn demander_les_images(&mut self, telechargeur: &Telechargeur, rapport: f64) {
         self.rapport = rapport;
         if let Some(image) = self.sd_prete.take() {
             self.accepter(Contenu::Sd, image, rapport);
-        }
-        for resultat in telechargeur.relever() {
-            if resultat.generation == self.generation {
-                self.recevoir(resultat, rapport);
-            }
         }
         if self.erreur.is_some() {
             telechargeur.demander(self.generation, Vec::new());
@@ -700,7 +707,8 @@ mod tests {
     ) {
         let limite = Instant::now() + Duration::from_secs(180);
         loop {
-            photo.avancer(telechargeur, f64::from(LARGEUR) / f64::from(HAUTEUR));
+            photo.relever_les_images(telechargeur);
+            photo.demander_les_images(telechargeur, f64::from(LARGEUR) / f64::from(HAUTEUR));
             if fini(photo) || photo.erreur.is_some() {
                 return;
             }
@@ -947,6 +955,31 @@ mod tests {
                 champ_horizontal: 70.0_f64.to_radians()
             }
         );
+    }
+
+    #[test]
+    fn une_photo_a_trop_de_tuiles_pour_la_table_n_a_pas_d_image_hd_du_sol() {
+        let mut photo = essais::photo_prete_pour_essai(Some(0.0));
+        let grille = photo.fiche.grille.as_mut().expect("grille");
+        (grille.colonnes, grille.lignes) = (32, 16);
+        envois_en_attente(&photo);
+        assert_eq!(photo.panorama_pret().map(|(_, images)| images), Some(0));
+    }
+
+    #[test]
+    fn seules_les_tuiles_du_sol_font_redessiner_la_vue_du_dessus() {
+        let mut photo = essais::photo_prete_pour_essai(Some(0.0));
+        let mut images_hd_apres = |ligne| {
+            photo.recevoir(
+                resultat(Contenu::Tuile(1, ligne), image_unie(720, 720)),
+                1.5,
+            );
+            envois_en_attente(&photo);
+            photo.panorama_pret().expect("panorama prêt").1
+        };
+        // Grille de 8 colonnes sur 4 lignes : le sol commence à la ligne 2
+        assert_eq!(images_hd_apres(1), 0);
+        assert_eq!(images_hd_apres(2), 1);
     }
 
     #[test]

@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // Une photo posée au-dessus du sol : ce qu'elle voit dans une direction, ce que son véhicule cache, et ce qu'elle vaut
-// comme voisine de « Véhicule masqué » (`choisir_source` de `coeur::dessus::source`). Commun à `dessus.wgsl` (vue du
-// dessus) et à `masque.wgsl` (visionneuse) : concaténé après `panorama.wgsl` et avant eux. Chacun déclare un uniforme `d`
-// dont le tableau `photos` porte les photos ; `k` est le rang de la photo dans ce tableau.
+// comme voisine de « Véhicule masqué » (`choisir_source` de `coeur::dessus::source`). Concaténé après `panorama.wgsl` et avant
+// `dessus.wgsl` (vue du dessus), qui déclare l'uniforme `d` dont le tableau `photos` porte les photos ; `k` est le rang de la
+// photo dans ce tableau.
 // Affichage seulement : aucune mesure ne doit s'appuyer sur ce fichier.
 
 const AUCUN: f32 = 0.0;
 const RELEVE: f32 = 1.0;
 const ELLIPSE: f32 = 2.0;
+// Degrés au-delà desquels un pixel ne touche plus le bord du véhicule, même là où le contour monte raide (rétroviseurs).
+const MARGE_DU_BORD: f32 = 10.0;
 const VOISINE_MIN: f32 = 0.01;
 const VOISINE_ETENDUE: f32 = 0.49;
 
@@ -64,16 +66,19 @@ fn limite_du_releve(k: i32, x: f32) -> f32 {
 // Le point est dans l'ellipse au sol du véhicule (`dans_ellipse` de `coeur::dessus::contour`) ; `depuis_la_camera` en
 // est, nord (m).
 fn dans_l_ellipse(k: i32, depuis_la_camera: vec2<f32>) -> bool {
-    return place_dans_l_ellipse(k, depuis_la_camera) < 1.0;
-}
-
-// Carré de la distance du point au centre de l'ellipse, 1 sur son bord.
-fn place_dans_l_ellipse(k: i32, depuis_la_camera: vec2<f32>) -> f32 {
     let le_long = depuis_la_camera.x * d.photos[k].ellipse.z + depuis_la_camera.y * d.photos[k].ellipse.w;
     let en_travers = depuis_la_camera.x * d.photos[k].ellipse.w - depuis_la_camera.y * d.photos[k].ellipse.z;
     let a = le_long / d.photos[k].ellipse.x;
     let b = en_travers / d.photos[k].ellipse.y;
-    return a * a + b * b;
+    return a * a + b * b < 1.0;
+}
+
+// Degrés entre le rayon et le bord du véhicule relevé : négatifs sur le véhicule.
+fn marge_du_releve(k: i32, rayon: vec3<f32>) -> f32 {
+    let v = dans_la_photo(k, rayon);
+    let u = atan2(v.x, v.z) / TAU + 0.5;
+    let elevation = degrees(atan2(v.y, length(v.xz)));
+    return elevation - limite_du_releve(k, fract(u) * d.photos[k].photo.z);
 }
 
 // Le véhicule de la photo cache le point vu dans la direction `rayon` (`Contour::cache_avec`).
@@ -84,12 +89,10 @@ fn cache_par_le_vehicule(k: i32, rayon: vec3<f32>) -> bool {
     return marge_du_releve(k, rayon) < 0.0;
 }
 
-// Écart (degrés) entre la direction `rayon` et le bord relevé du véhicule, négatif s'il la cache (`Contour::marge`).
-fn marge_du_releve(k: i32, rayon: vec3<f32>) -> f32 {
-    let v = dans_la_photo(k, rayon);
-    let u = atan2(v.x, v.z) / TAU + 0.5;
-    let elevation = degrees(atan2(v.y, length(v.xz)));
-    return elevation - limite_du_releve(k, fract(u) * d.photos[k].photo.z);
+// Le véhicule peut cacher une partie du pixel (un à deux centimètres de sol) dont le centre est dans la direction `rayon` : le
+// contour n'est à examiner point par point que là.
+fn pres_du_vehicule(k: i32, rayon: vec3<f32>) -> bool {
+    return d.photos[k].photo.y == ELLIPSE || marge_du_releve(k, rayon) < MARGE_DU_BORD;
 }
 
 // Profondeur d'une voisine : croît avec l'erreur attendue, triplée dans l'ellipse de son véhicule (`erreur_au_point`).

@@ -18,12 +18,13 @@ use std::sync::Arc;
 use coeur::dessus::cadre::Cadre;
 use coeur::dessus::contour::Contour;
 use coeur::dessus::masque::SousLeVehicule;
+use coeur::dessus::nappe::Nappe;
 use coeur::dessus::pose::{Connu, PoseDessus, Reglage};
 use coeur::dessus::profils::profil_de;
 use coeur::dessus::raccords::deformation::ChampDeformation;
 use coeur::dessus::source::{PhotoDessus, Photos, voisine_utilisable};
 use coeur::dessus::terrain::{Grille as Maillage, TerrainDessus};
-use coeur::dessus::tuiles::{Tuile, tuiles_du_masque, tuiles_utiles};
+use coeur::dessus::tuiles::{Tuile, tuiles_utiles};
 use coeur::dessus::voisine::poser_voisine;
 use coeur::repere::{PointLocal, vers_local};
 use services::panoramax::Photo;
@@ -159,6 +160,23 @@ impl Affichee<'_> {
             .map_or([0.0; 2], |(terrain, _)| {
                 terrain.route.montee(self.connu.cap)
             })
+    }
+
+    /// Le sol sous son véhicule, elle à la pose `pose`, d'après les photos `voisines`.
+    fn sous_le_vehicule<'a>(
+        &'a self,
+        pose: &'a PoseDessus,
+        voisines: &'a [PhotoDessus<'a>],
+    ) -> SousLeVehicule<'a> {
+        SousLeVehicule {
+            photos: Photos {
+                affichee: PhotoDessus::nouvelle(ORIGINE, pose, &self.contour),
+                voisines,
+                sol: self.maillage(),
+            },
+            montee: self.montee(),
+            limite: None,
+        }
     }
 
     fn version_du_terrain(&self) -> Option<u64> {
@@ -378,8 +396,20 @@ struct CleTuiles {
     pose: PoseDessus,
     cadre: Cadre,
     terrain: Option<u64>,
-    voisines: [Option<(u64, PointLocal, PoseDessus)>; 2],
+    voisines: VoisinesDessinees,
 }
+
+/// Ce qui change le maillage du sol sous le véhicule : les poses en usage, la pente de la route et les voisines qui ont un
+/// dessin.
+#[derive(Clone, Debug, PartialEq)]
+struct CleNappe {
+    pose: PoseDessus,
+    montee: [f64; 2],
+    voisines: VoisinesDessinees,
+}
+
+/// Numéro, position et pose en usage de la voisine de chaque côté, si elle a un dessin.
+type VoisinesDessinees = [Option<(u64, PointLocal, PoseDessus)>; 2];
 
 /// Ce qui, dans une voisine, demande un nouveau rendu de la vue.
 #[derive(Clone, Debug, PartialEq)]
@@ -427,6 +457,8 @@ pub struct VoisinesDessus {
     dernier_numero: u64,
     cle_poses: Option<ClePoses>,
     cle_tuiles: Option<CleTuiles>,
+    /// Maillage du sol sous le véhicule, pour la visionneuse, recalculé seulement si une pose ou une voisine change.
+    nappe: Option<(CleNappe, Arc<Nappe>)>,
     usages: Usages,
     /// Photo affichée pour laquelle les voisines sont tenues : si elle change, elles sont reprises de zéro (leur position
     /// est relative à elle, leurs textures ne doivent rien montrer d'une autre photo).
@@ -684,8 +716,51 @@ impl VoisinesDessus {
         let pose = recalage
             .map_or(*affichee.pose, |recalage| recalage.affichee)
             .reglee(reglage);
+        self.mailler_le_sol(affichee, &pose);
         self.calculer_les_tuiles(affichee, &pose, avancement.decide());
         self.demander_les_tuiles();
+    }
+
+    fn voisines_dessinees(&self) -> VoisinesDessinees {
+        self.cotes.each_ref().map(|voisine| {
+            let voisine = voisine.as_ref().filter(|v| v.dessin.is_some())?;
+            Some((voisine.numero, voisine.position, voisine.pose))
+        })
+    }
+
+    /// Maillage du sol sous le véhicule, fait avec les voisines de [`VoisinesDessus::dessinables`] ; `None` si la visionneuse
+    /// ne le montre pas, si l'une d'elles n'est pas encore dans la carte graphique, ou si le contour du véhicule n'est pas
+    /// relevé.
+    pub fn nappe(&self) -> Option<&Arc<Nappe>> {
+        let (_, nappe) = self.nappe.as_ref()?;
+        self.dessins()
+            .all(|(_, dessin)| dessin.prete())
+            .then_some(nappe)
+    }
+
+    /// Recalcule le maillage du sol sous le véhicule avec les poses en usage, si quelque chose a changé.
+    fn mailler_le_sol(&mut self, affichee: &Affichee, pose: &PoseDessus) {
+        let voisines = self.voisines_dessinees();
+        if !self.usages.photo || voisines.iter().all(Option::is_none) {
+            self.nappe = None;
+            return;
+        }
+        let cle = CleNappe {
+            pose: *pose,
+            montee: affichee.montee(),
+            voisines,
+        };
+        if self
+            .nappe
+            .as_ref()
+            .is_some_and(|(ancienne, _)| *ancienne == cle)
+        {
+            return;
+        }
+        let photos: Vec<PhotoDessus> = self.dessins().map(|(v, _)| v.photo_dessus()).collect();
+        let sol = affichee.sous_le_vehicule(pose, &photos);
+        let nappe = Nappe::nouvelle(&sol).map(|nappe| (cle, Arc::new(nappe)));
+        self.nappe = nappe;
     }
 
     /// Recalcule les tuiles utiles avec les poses en usage, seulement si elles, le cadre, le terrain ou les voisines ont
@@ -703,10 +778,7 @@ impl VoisinesDessus {
             pose: *pose,
             cadre: *affichee.cadre,
             terrain: affichee.version_du_terrain(),
-            voisines: self.cotes.each_ref().map(|voisine| {
-                let voisine = voisine.as_ref().filter(|v| v.dessin.is_some())?;
-                Some((voisine.numero, voisine.position, voisine.pose))
-            }),
+            voisines: self.voisines_dessinees(),
         };
         if self.cle_tuiles.as_ref() == Some(&cle) {
             return;
@@ -724,17 +796,8 @@ impl VoisinesDessus {
             .collect();
         let posee = PhotoDessus::nouvelle(ORIGINE, pose, &affichee.contour);
         let mut utiles = vec![Vec::new(); photos.len()];
-        if self.usages.photo {
-            let sol = SousLeVehicule {
-                photos: Photos {
-                    affichee: posee,
-                    voisines: &photos,
-                    sol: affichee.maillage(),
-                },
-                montee: affichee.montee(),
-                limite: None,
-            };
-            utiles = tuiles_du_masque(&sol, &grilles);
+        if let Some((_, nappe)) = &self.nappe {
+            utiles = nappe.tuiles(&affichee.sous_le_vehicule(pose, &photos), &grilles);
         }
         if self.usages.vue {
             let de_la_vue = tuiles_utiles(

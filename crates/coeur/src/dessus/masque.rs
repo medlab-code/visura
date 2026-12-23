@@ -187,9 +187,7 @@ impl SousLeVehicule<'_> {
             .filter_map(|(colonne, marge)| {
                 let u = (colonne as f64 + 0.5) / COLONNES_COMPAREES as f64;
                 let place = (u, 0.5 - (affichee.contour.elevation(u)? + marge) / 180.0);
-                let point = self
-                    .point_de_la_route(affichee.projection().direction_vraie(place.0, place.1))?;
-                Some((point, couleur(Source::Affichee, place)))
+                Some((self.point_vu(place)?, couleur(Source::Affichee, place)))
             })
             .collect();
         (0..self.photos.voisines.len())
@@ -236,6 +234,12 @@ impl SousLeVehicule<'_> {
             au_raccord: au_raccord.or(au_bout).unwrap_or_default(),
             au_bout: au_bout.or(au_raccord).unwrap_or_default(),
         }
+    }
+
+    /// Point de la route que montre la photo affichée à la place normalisée (`x`, `y`) de son panorama ; `None` si elle n'y
+    /// montre pas la route.
+    pub fn point_vu(&self, (x, y): (f64, f64)) -> Option<PointLocal> {
+        self.point_de_la_route(self.photos.affichee.projection().direction_vraie(x, y))
     }
 
     /// Point de la route dans la direction `rayon` depuis la photo affichée ; `None` si elle ne descend pas vers la route.

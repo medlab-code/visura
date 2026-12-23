@@ -81,14 +81,22 @@ fn decalage_de_l_echantillon(i: i32) -> vec2<f32> {
 }
 
 // Un seul échantillon au centre du pixel quand la photo est agrandie ; sinon suréchantillonnage 2×2 : moyenne de
-// quatre points décalés d'un quart de pixel, pour limiter le scintillement.
+// quatre points décalés d'un quart de pixel, pour limiter le scintillement. Pour un panorama, `couleur_du_pixel` en décide
+// pixel par pixel.
 @fragment
 fn fs_main(entree: Sortie) -> @location(0) vec4<f32> {
+    // Les écarts entre pixels voisins se prennent avant tout branchement.
+    let place = place_equirectangulaire(direction_du_pixel(entree.normalisee));
+    let en_x = dpdx(place);
+    let en_y = dpdy(place);
     if u.disque.x > 0.5 && length(entree.normalisee) > 1.0 {
         discard;
     }
     if u.disque.y < 1.5 {
         return vec4<f32>(regler(couleur(entree.normalisee).rgb), 1.0);
+    }
+    if u.image.x < 0.5 {
+        return vec4<f32>(regler(couleur_du_pixel(place, en_x, en_y).rgb), 1.0);
     }
     var somme = vec4<f32>(0.0);
     for (var i = 0; i < 4; i++) {

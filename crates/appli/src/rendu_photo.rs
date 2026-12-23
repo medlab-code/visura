@@ -348,7 +348,7 @@ impl RenduPhoto {
         let disposition_panorama = creer_disposition(device);
         let disposition = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("photo"),
-            entries: &[entree_uniforme(0, wgpu::ShaderStages::FRAGMENT)],
+            entries: &[entree_uniforme(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
         });
         let agencement = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("photo"),

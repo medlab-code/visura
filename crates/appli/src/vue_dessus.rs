@@ -42,7 +42,7 @@ use crate::rendu_dessus::{Entrees, RenduDessus};
 use crate::rendu_masque::{EntreesDuMasque, Masque};
 use crate::rendu_photo::{Envoi, Image};
 use crate::table_couches::ENTREES_MAX;
-use crate::telechargement::{Cote, Resultat};
+use crate::telechargement::{Cote, REGROUPEMENT, Resultat};
 use crate::voisines::Voisines;
 use crate::voisines_dessus::{Affichee, CleVoisine, Dessinable, Usages, VoisinesDessus};
 
@@ -53,8 +53,11 @@ const ORIGINE: PointLocal = PointLocal {
     est: 0.0,
     nord: 0.0,
 };
-/// Délai minimal entre deux rendus quand seules des tuiles HD arrivent (valeur de départ, à ajuster à l'essai).
+/// Délai minimal entre deux rendus quand seules des tuiles HD arrivent, une fois arrivées toutes celles que la vue attend.
 const INTERVALLE_RENDU: Duration = Duration::from_millis(250);
+/// Le même délai tant qu'il en manque : d'ordinaire elles sont toutes là avant, et la vue ne se redessine qu'une fois. Un rendu
+/// peut prendre des dixièmes de seconde sur une petite carte graphique. Valeur de départ, à ajuster à l'essai.
+const INTERVALLE_AVANT_LES_DERNIERES: Duration = Duration::from_secs(1);
 /// Plus grande dimension de texture que demande la « Haute résolution » (4 096 px pour 30 m).
 pub const TEXTURE_HAUTE_RESOLUTION: u32 = 4096;
 
@@ -165,10 +168,12 @@ enum Decision {
 }
 
 /// Décision d'après la clé du dernier rendu, la nouvelle clé et l'instant du dernier rendu : un changement de la vue se
-/// rend tout de suite, une simple arrivée de tuiles au plus toutes les [`INTERVALLE_RENDU`].
+/// rend tout de suite ; une simple arrivée de tuiles attend les dernières (`completes`), sans dépasser
+/// [`INTERVALLE_AVANT_LES_DERNIERES`].
 fn decider(
     derniere: Option<(&CleRendu, Instant)>,
     cle: &CleRendu,
+    completes: bool,
     maintenant: Instant,
 ) -> Decision {
     let Some((derniere, quand)) = derniere else {
@@ -181,7 +186,12 @@ fn decider(
         return Decision::Maintenant;
     }
     let ecoule = maintenant.saturating_duration_since(quand);
-    match INTERVALLE_RENDU.checked_sub(ecoule) {
+    let intervalle = if completes {
+        INTERVALLE_RENDU
+    } else {
+        INTERVALLE_AVANT_LES_DERNIERES
+    };
+    match intervalle.checked_sub(ecoule) {
         Some(reste) if !reste.is_zero() => Decision::Dans(reste),
         _ => Decision::Maintenant,
     }
@@ -722,12 +732,13 @@ impl VueDuDessus {
     }
 
     /// Faut-il refaire le rendu maintenant ? À n'appeler que le panorama de la photo étant dans la carte graphique ;
-    /// `images_hd` : nombre d'images HD présentes. Si le rendu est à refaire plus tard (tuiles qui arrivent), redemande une
+    /// `images_hd` : nombre d'images HD du sol présentes, `sol_complet` : il n'en manque plus. Si le rendu est à refaire plus tard (tuiles qui arrivent), redemande une
     /// image à ce moment-là.
     pub fn doit_rendre(
         &mut self,
         contexte: &Context,
         images_hd: usize,
+        sol_complet: bool,
         maintenant: Instant,
     ) -> bool {
         let Some(scene) = self.scene.as_ref().filter(|_| self.allumee) else {
@@ -753,7 +764,14 @@ impl VueDuDessus {
             .dernier_rendu
             .as_ref()
             .map(|(cle, quand)| (cle, *quand));
-        match decider(derniere, &cle, maintenant) {
+        let voisines_completes = !self.vehicule_masque
+            || !(self.voisines.hd_en_cours() || self.voisines.envois_en_attente());
+        match decider(
+            derniere,
+            &cle,
+            sol_complet && voisines_completes,
+            maintenant,
+        ) {
             Decision::Inutile => false,
             Decision::Dans(reste) => {
                 contexte.request_repaint_after(reste);
@@ -788,7 +806,7 @@ impl VueDuDessus {
     ) -> Option<Masque> {
         for (cote, envois) in self.envois_des_voisines() {
             rendu.appliquer_aux_voisines(device, queue, cote, envois);
-            contexte.request_repaint();
+            contexte.request_repaint_after(REGROUPEMENT);
         }
         let entrees = self.entrees_du_masque(droite)?;
         rendu.masque_de_la_visionneuse(queue, &entrees)
@@ -846,7 +864,9 @@ impl VueDuDessus {
             return None;
         }
         let scene = self.scene.as_ref()?;
+        let nappe = Arc::clone(self.voisines.nappe()?);
         Some(EntreesDuMasque {
+            nappe,
             affichee: PhotoDessus::nouvelle(ORIGINE, &scene.pose, &scene.contour),
             sol: self.maillage_de(scene),
             montee: self.montee_de_la_route(),
@@ -1338,14 +1358,17 @@ mod tests {
 
     #[test]
     fn le_premier_rendu_se_fait_tout_de_suite() {
-        assert_eq!(decider(None, &cle(0), Instant::now()), Decision::Maintenant);
+        assert_eq!(
+            decider(None, &cle(0), true, Instant::now()),
+            Decision::Maintenant
+        );
     }
 
     #[test]
     fn sans_changement_le_rendu_n_est_pas_refait() {
         let (avant, maintenant) = (cle(3), Instant::now());
         assert_eq!(
-            decider(Some((&avant, maintenant)), &cle(3), maintenant),
+            decider(Some((&avant, maintenant)), &cle(3), true, maintenant),
             Decision::Inutile
         );
         // Même longtemps après
@@ -1353,6 +1376,7 @@ mod tests {
             decider(
                 Some((&avant, maintenant)),
                 &cle(3),
+                true,
                 maintenant + Duration::from_secs(60)
             ),
             Decision::Inutile
@@ -1385,25 +1409,29 @@ mod tests {
             },
         ] {
             assert_eq!(
-                decider(Some((&avant, maintenant)), &changee, maintenant),
+                decider(Some((&avant, maintenant)), &changee, true, maintenant),
                 Decision::Maintenant
             );
         }
     }
 
     #[test]
-    fn l_arrivee_de_tuiles_attend_250_ms_depuis_le_dernier_rendu() {
+    fn les_dernieres_tuiles_attendent_250_ms_depuis_le_dernier_rendu_les_autres_une_seconde() {
         let (avant, depart) = (cle(3), Instant::now());
-        let apres_100_ms = depart + Duration::from_millis(100);
+        let decision = |completes, apres_ms| {
+            let maintenant = depart + Duration::from_millis(apres_ms);
+            decider(Some((&avant, depart)), &cle(4), completes, maintenant)
+        };
         assert_eq!(
-            decider(Some((&avant, depart)), &cle(4), apres_100_ms),
+            decision(true, 100),
             Decision::Dans(Duration::from_millis(150))
         );
-        let apres_250_ms = depart + INTERVALLE_RENDU;
+        assert_eq!(decision(true, 250), Decision::Maintenant);
         assert_eq!(
-            decider(Some((&avant, depart)), &cle(4), apres_250_ms),
-            Decision::Maintenant
+            decision(false, 250),
+            Decision::Dans(Duration::from_millis(750))
         );
+        assert_eq!(decision(false, 1000), Decision::Maintenant);
     }
 
     #[test]
@@ -1441,7 +1469,12 @@ mod tests {
             },
         ] {
             assert_eq!(
-                decider(Some((&avant, maintenant)), &cle_avec(regle), maintenant),
+                decider(
+                    Some((&avant, maintenant)),
+                    &cle_avec(regle),
+                    true,
+                    maintenant
+                ),
                 Decision::Maintenant
             );
         }
@@ -1510,7 +1543,7 @@ mod tests {
         };
         for changee in [case_cochee, voisine_arrivee] {
             assert_eq!(
-                decider(Some((&avant, maintenant)), &changee, maintenant),
+                decider(Some((&avant, maintenant)), &changee, true, maintenant),
                 Decision::Maintenant
             );
         }
@@ -1532,7 +1565,7 @@ mod tests {
             },
         );
         assert_eq!(
-            decider(Some((&avec, maintenant)), &autre, maintenant),
+            decider(Some((&avec, maintenant)), &autre, true, maintenant),
             Decision::Maintenant
         );
     }
@@ -1545,13 +1578,14 @@ mod tests {
             ..cle(3)
         };
         assert_eq!(
-            decider(Some((&avec(2), depart)), &avec(3), apres_100_ms),
+            decider(Some((&avec(2), depart)), &avec(3), true, apres_100_ms),
             Decision::Dans(Duration::from_millis(250) - apres_100_ms.duration_since(depart))
         );
         assert_eq!(
             decider(
                 Some((&avec(2), depart)),
                 &avec(3),
+                true,
                 depart + INTERVALLE_RENDU
             ),
             Decision::Maintenant
@@ -1861,13 +1895,13 @@ mod tests {
         // Vue éteinte, même case « Véhicule masqué » cochée : pas de dessin des voisines (donc pas de tuiles HD), pas de rendu
         assert!(!vue.masque_le_vehicule());
         let contexte = Context::default();
-        assert!(!vue.doit_rendre(&contexte, 0, Instant::now()));
+        assert!(!vue.doit_rendre(&contexte, 0, true, Instant::now()));
         assert!(vue.photo_calee().is_some(), "le calage reste disponible");
         vue.allumee = true;
         assert!(vue.masque_le_vehicule());
         vue.vehicule_masque = false;
         assert!(!vue.masque_le_vehicule());
-        assert!(vue.doit_rendre(&contexte, 0, Instant::now()));
+        assert!(vue.doit_rendre(&contexte, 0, true, Instant::now()));
     }
 
     #[test]
@@ -1938,7 +1972,11 @@ mod tests {
         assert!(!banc.vue.masque_pret_pour("autre"));
         assert!(!banc.vue.voisines.demandes().is_empty(), "tuiles HD");
         assert!(banc.vue.lecture.is_none(), "terrain pas demandé");
-        assert!(!banc.vue.doit_rendre(&Context::default(), 0, Instant::now()));
+        assert!(
+            !banc
+                .vue
+                .doit_rendre(&Context::default(), 0, true, Instant::now())
+        );
         // Vue allumée, sa case décochée : elle ne compose pas les voisines, la visionneuse oui
         banc.vue.allumee = true;
         assert!(banc.vue.entrees(&table).unwrap().voisines.is_empty());

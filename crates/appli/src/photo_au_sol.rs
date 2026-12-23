@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Une photo posée au-dessus du sol, telle que la lit `photo_au_sol.wgsl` : partagée par la vue du dessus
-//! (`rendu_dessus`) et par le véhicule masqué de la visionneuse (`rendu_masque`). Aucun calcul ici : la matrice, la
+//! Une photo posée au-dessus du sol, telle que la lit `photo_au_sol.wgsl` : pour la vue du dessus
+//! (`rendu_dessus`). Aucun calcul ici : la matrice, la
 //! caméra, le contour et les coefficients de l'erreur viennent de `coeur::dessus`.
 
 use bytemuck::{Pod, Zeroable};

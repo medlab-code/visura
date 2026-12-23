@@ -28,10 +28,53 @@ fn couche_de(indice: i32) -> i32 {
 
 // Couleur de la photo dans la direction `d` (repère de la photo : x à droite, y en haut, z devant le centre).
 fn couleur_equirectangulaire(d: vec3<f32>) -> vec4<f32> {
+    return couleur_a_la_place(place_equirectangulaire(d));
+}
+
+// Place normalisée (0 à 1) dans le panorama de la direction `d`.
+fn place_equirectangulaire(d: vec3<f32>) -> vec2<f32> {
     let lacet = atan2(d.x, d.z);
     let tangage = atan2(d.y, length(d.xz));
-    let x = lacet / TAU + 0.5;
-    let y = 0.5 - tangage / PI;
+    return vec2<f32>(lacet / TAU + 0.5, 0.5 - tangage / PI);
+}
+
+// Couleur moyenne d'un pixel de l'écran dont le centre est à la place `place` ; `en_x`, `en_y` : écart de place avec les
+// pixels voisins (`dpdx`, `dpdy`). S'il couvre moins d'un texel, un point suffit ; sinon, moyenne de quatre points décalés
+// d'un quart de pixel (2 × 2), pour limiter le scintillement. Les angles ne se calculent ainsi qu'une fois par pixel.
+fn couleur_du_pixel(place: vec2<f32>, en_x: vec2<f32>, en_y: vec2<f32>) -> vec4<f32> {
+    let dx = sans_la_couture(en_x);
+    let dy = sans_la_couture(en_y);
+    let etendue = (abs(dx) + abs(dy)) * taille_en_texels();
+    if max(etendue.x, etendue.y) <= 1.0 {
+        return couleur_a_la_place(place);
+    }
+    let a = 0.25 * (dx + dy);
+    let b = 0.25 * (dx - dy);
+    return 0.25 * (couleur_autour(place + a) + couleur_autour(place - a) + couleur_autour(place + b) + couleur_autour(place - b));
+}
+
+// Écart entre deux places voisines, de part et d'autre de la couture à ±180° ou non.
+fn sans_la_couture(ecart: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(ecart.x - round(ecart.x), ecart.y);
+}
+
+// Couleur à une place qui peut sortir du panorama d'un rien : il boucle en largeur.
+fn couleur_autour(place: vec2<f32>) -> vec4<f32> {
+    return couleur_a_la_place(vec2<f32>(fract(place.x), clamp(place.y, 0.0, 1.0)));
+}
+
+// Dimensions en texels de la meilleure image du panorama.
+fn taille_en_texels() -> vec2<f32> {
+    if panorama.presentes.x > 0.5 {
+        return panorama.grille.xy * panorama.grille.zw;
+    }
+    return vec2<f32>(textureDimensions(base));
+}
+
+// Couleur de la photo à la place normalisée `place` : la tuile HD si elle est présente, sinon la base.
+fn couleur_a_la_place(place: vec2<f32>) -> vec4<f32> {
+    let x = place.x;
+    let y = place.y;
     if panorama.presentes.x > 0.5 {
         let colonnes = panorama.grille.x;
         let lignes = panorama.grille.y;

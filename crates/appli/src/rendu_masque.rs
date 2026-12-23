@@ -5,40 +5,50 @@
 //! tient la vue du dessus, allumée ou non (`voisines_dessus`) : rien n'est chargé ni posé ici.
 //! Affichage seulement : aucune mesure ne s'appuie dessus.
 
+use std::sync::Arc;
+
 use bytemuck::{Pod, Zeroable};
-use coeur::dessus::contour::{Contour, DEGRES_PAR_ELLIPSE};
 use coeur::dessus::masque::{
-    Accord, DEBORD_D_UNE_VOISINE, DEMI_RACCORD, FONDU_D_UNE_VOISINE, FONDU_DU_CONTOUR,
-    LONGUEUR_DE_L_ACCORD, Limite, PLANCHER, SousLeVehicule, VOISINES_MAX,
+    Accord, LONGUEUR_DE_L_ACCORD, Limite, PLANCHER, SousLeVehicule, VOISINES_MAX,
 };
+use coeur::dessus::nappe::{INDICES_MAX, Nappe, SOMMETS};
 use coeur::dessus::source::{PhotoDessus, Photos};
 use coeur::dessus::terrain::Grille;
 use eframe::egui_wgpu::wgpu;
 
-use crate::photo_au_sol::PhotoAuSol;
 use crate::rendu_photo::{creer_uniforme, entree_uniforme};
 use crate::table_couches::ENTREES_MAX;
 use crate::telechargement::Cote;
 
-/// Une voisine dans l'uniforme de `masque.wgsl` (voir le shader).
+/// Une photo au-dessus du sol (voir le shader).
 #[repr(C)]
-#[derive(Clone, Copy, Default, PartialEq, Pod, Zeroable)]
-struct UniformeVoisine {
-    cote: [f32; 4],
-    au_raccord: [f32; 4],
-    au_bout: [f32; 4],
+#[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
+struct Camera {
+    matrice: [[f32; 4]; 3],
+    position: [f32; 4],
+}
+
+impl Camera {
+    fn nouvelle(photos: &Photos, photo: &PhotoDessus) -> Self {
+        let [est, nord, haut] = photos.camera_dans_les_sommets(photo).map(|v| v as f32);
+        Self {
+            matrice: photo.projection().matrice_f32(),
+            position: [est, nord, haut, 0.0],
+        }
+    }
 }
 
 /// Contenu de l'uniforme de `masque.wgsl` (voir le shader), un par voisine.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
 struct UniformeMasque {
-    reglages: [f32; 4],
-    fondus: [f32; 4],
+    affichee: Camera,
+    voisine: Camera,
+    route: [f32; 4],
+    cote: [f32; 4],
+    au_raccord: [f32; 4],
+    au_bout: [f32; 4],
     limite: [f32; 4],
-    accord: [f32; 4],
-    voisines: [UniformeVoisine; VOISINES_MAX],
-    photos: [PhotoAuSol; 1 + VOISINES_MAX],
 }
 
 /// Une voisine dans la carte graphique : son panorama (groupe 0) et la table de ses tuiles HD présentes.
@@ -60,6 +70,8 @@ pub struct EntreesDuMasque<'a> {
     pub montee: [f64; 2],
     /// Voir [`SousLeVehicule::limite`].
     pub limite: Option<Limite>,
+    /// Maillage du sol reconstitué avec ces voisines.
+    pub nappe: Arc<Nappe>,
 }
 
 impl EntreesDuMasque<'_> {
@@ -77,76 +89,84 @@ impl EntreesDuMasque<'_> {
 }
 
 /// De quoi masquer le véhicule de la photo affichée ; deux masques égaux donnent la même image.
-#[derive(PartialEq)]
 pub struct Masque {
     uniformes: Vec<UniformeMasque>,
     panoramas: Vec<PanoramaVoisin>,
+    nappe: Arc<Nappe>,
+}
+
+impl PartialEq for Masque {
+    /// Le maillage ne se compare pas sommet par sommet : il est gardé tant que rien ne le change.
+    fn eq(&self, autre: &Self) -> bool {
+        Arc::ptr_eq(&self.nappe, &autre.nappe)
+            && self.uniformes == autre.uniformes
+            && self.panoramas == autre.panoramas
+    }
 }
 
 impl Masque {
-    /// Masque de la photo affichée de `sol` ; `accords` et `panoramas` : ceux de ses voisines, dans le même ordre. `None`
-    /// sans voisine, ou si le contour du véhicule n'est pas relevé : l'ellipse au sol effacerait aussi ce que la photo
-    /// montre bien.
+    /// Masque de la photo affichée de `sol`, dont le maillage est `nappe` ; `accords` et `panoramas` : ceux de ses voisines,
+    /// dans le même ordre. `None` sans voisine.
     pub fn nouveau(
         sol: &SousLeVehicule,
+        nappe: Arc<Nappe>,
         accords: &[Accord],
         panoramas: Vec<PanoramaVoisin>,
     ) -> Option<Self> {
         let photos = &sol.photos;
         let nombre = photos.voisines.len();
-        let releve = matches!(photos.affichee.contour, Contour::Releve(_));
         let complet = panoramas.len() == nombre && accords.len() == nombre;
-        if !releve || nombre == 0 || nombre > VOISINES_MAX || !complet {
+        if nombre == 0 || nombre > VOISINES_MAX || !complet {
             return None;
         }
-        let mut au_sol = [PhotoAuSol::nouvelle(photos, &photos.affichee, false, true); 3];
-        for (place, voisine) in au_sol[1..].iter_mut().zip(photos.voisines) {
-            *place = PhotoAuSol::nouvelle(photos, voisine, true, true);
-        }
-        let mut voisines = [UniformeVoisine::default(); VOISINES_MAX];
-        for (rang, accord) in accords.iter().enumerate() {
-            let [est, nord] = sol.cote_de_la_voisine(rang).map(|v| v as f32);
-            let sur_quatre = |[r, v, b]: [f32; 3]| [r, v, b, 0.0];
-            voisines[rang] = UniformeVoisine {
-                cote: [est, nord, 0.0, 0.0],
-                au_raccord: sur_quatre(accord.au_raccord),
-                au_bout: sur_quatre(accord.au_bout),
-            };
-        }
-        let fondus = [FONDU_DU_CONTOUR, FONDU_D_UNE_VOISINE, DEMI_RACCORD, 0.0];
+        let [vers_l_est, vers_le_nord] = sol.montee.map(|m| m as f32);
         // Sans mesure, un sens nul : tous les points sont en deçà.
         let limite = sol.limite.map_or([0.0, 0.0, 1.0, 0.0], |limite| {
-            [limite.sens[0], limite.sens[1], limite.distance, 0.0]
+            [limite.sens[0], limite.sens[1], limite.distance, 0.0].map(|v| v as f32)
         });
-        let accord = [
-            LONGUEUR_DE_L_ACCORD,
-            f64::from(PLANCHER),
-            DEGRES_PAR_ELLIPSE,
-            DEBORD_D_UNE_VOISINE,
-        ];
-        let [vers_l_est, vers_le_nord] = sol.montee.map(|m| m as f32);
-        let uniformes = (1..=nombre)
-            .map(|rang| UniformeMasque {
-                reglages: [rang as f32, nombre as f32, vers_l_est, vers_le_nord],
-                fondus: fondus.map(|v| v as f32),
-                limite: limite.map(|v| v as f32),
-                accord: accord.map(|v| v as f32),
-                voisines,
-                photos: au_sol,
+        let sur_quatre = |[r, v, b]: [f32; 3]| [r, v, b, 0.0];
+        let uniformes = photos
+            .voisines
+            .iter()
+            .zip(accords)
+            .enumerate()
+            .map(|(rang, (voisine, accord))| {
+                let [est, nord] = sol.cote_de_la_voisine(rang).map(|v| v as f32);
+                UniformeMasque {
+                    affichee: Camera::nouvelle(photos, &photos.affichee),
+                    voisine: Camera::nouvelle(photos, voisine),
+                    route: [vers_l_est, vers_le_nord, rang as f32, 0.0],
+                    cote: [est, nord, LONGUEUR_DE_L_ACCORD as f32, PLANCHER],
+                    au_raccord: sur_quatre(accord.au_raccord),
+                    au_bout: sur_quatre(accord.au_bout),
+                    limite,
+                }
             })
             .collect();
         Some(Self {
             uniformes,
             panoramas,
+            nappe,
         })
     }
 }
 
-/// Pipeline de `masque.wgsl` et uniforme de chaque voisine (groupe 2).
+/// Un sommet du maillage pour `vs_sol` : point du sol (est, nord), part de chaque voisine.
+const ATTRIBUTS_D_UN_SOMMET: [wgpu::VertexAttribute; 2] =
+    wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2];
+const OCTETS_PAR_SOMMET: usize = 4 * size_of::<f32>();
+
+/// Pipeline de `masque.wgsl`, maillage du sol, triangles et uniforme (groupe 2) de chaque voisine.
 pub struct RenduMasque {
     pipeline: wgpu::RenderPipeline,
     uniformes: [wgpu::Buffer; VOISINES_MAX],
     groupes: [wgpu::BindGroup; VOISINES_MAX],
+    sommets: wgpu::Buffer,
+    triangles: [wgpu::Buffer; VOISINES_MAX],
+    /// Indices écrits dans chaque tampon de `triangles`.
+    nombres: [u32; VOISINES_MAX],
+    /// Maillage que portent `sommets` et `triangles`.
+    nappe: Option<Arc<Nappe>>,
 }
 
 impl RenduMasque {
@@ -159,7 +179,7 @@ impl RenduMasque {
     ) -> Self {
         let disposition = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("masque"),
-            entries: &[entree_uniforme(0, wgpu::ShaderStages::FRAGMENT)],
+            entries: &[entree_uniforme(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
         });
         let uniformes =
             [(); VOISINES_MAX].map(|()| creer_uniforme(device, size_of::<UniformeMasque>()));
@@ -173,28 +193,67 @@ impl RenduMasque {
                 }],
             })
         });
+        let tampon = |octets: usize, usage: wgpu::BufferUsages| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("sol sous le véhicule"),
+                size: octets as u64,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
         let dispositions = [disposition_panorama, disposition_photo, &disposition];
         Self {
             pipeline: creer_pipeline(device, dispositions, format),
             uniformes,
             groupes,
+            sommets: tampon(SOMMETS * OCTETS_PAR_SOMMET, wgpu::BufferUsages::VERTEX),
+            triangles: [(); VOISINES_MAX]
+                .map(|()| tampon(INDICES_MAX * size_of::<u16>(), wgpu::BufferUsages::INDEX)),
+            nombres: [0; VOISINES_MAX],
+            nappe: None,
         }
     }
 
-    /// Écrit les uniformes de `masque`, à faire avant de le dessiner.
-    pub fn ecrire(&self, queue: &wgpu::Queue, masque: &Masque) {
+    /// Écrit les uniformes de `masque`, et son maillage s'il a changé, à faire avant de le dessiner.
+    pub fn ecrire(&mut self, queue: &wgpu::Queue, masque: &Masque) {
         for (tampon, uniforme) in self.uniformes.iter().zip(&masque.uniformes) {
             queue.write_buffer(tampon, 0, bytemuck::bytes_of(uniforme));
+        }
+        let a_jour = self
+            .nappe
+            .as_ref()
+            .is_some_and(|nappe| Arc::ptr_eq(nappe, &masque.nappe));
+        if !a_jour {
+            self.ecrire_le_maillage(queue, &masque.nappe);
+            self.nappe = Some(Arc::clone(&masque.nappe));
+        }
+    }
+
+    fn ecrire_le_maillage(&mut self, queue: &wgpu::Queue, nappe: &Nappe) {
+        let sommets: Vec<[f32; 4]> = nappe
+            .sommets
+            .iter()
+            .map(|s| [s.point.est, s.point.nord, s.parts[0], s.parts[1]].map(|v| v as f32))
+            .collect();
+        queue.write_buffer(&self.sommets, 0, bytemuck::cast_slice(&sommets));
+        for (rang, tampon) in self.triangles.iter().enumerate() {
+            // Une écriture se fait par 4 octets : deux indices de 16 bits.
+            let mut indices = nappe.triangles(rang);
+            self.nombres[rang] = indices.len() as u32;
+            indices.resize(indices.len().next_multiple_of(2), 0);
+            queue.write_buffer(tampon, 0, bytemuck::cast_slice(&indices));
         }
     }
 
     /// Dessine le sol caché par-dessus la photo ; le groupe 1 de `photo.wgsl` est déjà lié à la passe.
     pub fn dessiner(&self, passe: &mut wgpu::RenderPass<'_>, masque: &Masque) {
         passe.set_pipeline(&self.pipeline);
-        for (panorama, groupe) in masque.panoramas.iter().zip(&self.groupes) {
+        passe.set_vertex_buffer(0, self.sommets.slice(..));
+        for (rang, panorama) in masque.panoramas.iter().enumerate() {
             passe.set_bind_group(0, &panorama.groupe, &[]);
-            passe.set_bind_group(2, groupe, &[]);
-            passe.draw(0..3, 0..1);
+            passe.set_bind_group(2, &self.groupes[rang], &[]);
+            passe.set_index_buffer(self.triangles[rang].slice(..), wgpu::IndexFormat::Uint16);
+            passe.draw_indexed(0..self.nombres[rang], 0, 0..1);
         }
     }
 }
@@ -223,7 +282,6 @@ fn creer_pipeline(
         source: wgpu::ShaderSource::Wgsl(
             concat!(
                 include_str!("panorama.wgsl"),
-                include_str!("photo_au_sol.wgsl"),
                 include_str!("photo.wgsl"),
                 include_str!("masque.wgsl")
             )
@@ -240,16 +298,20 @@ fn creer_pipeline(
         layout: Some(&agencement),
         vertex: wgpu::VertexState {
             module: &module,
-            entry_point: Some("vs_main"),
+            entry_point: Some("vs_sol"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &[],
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: OCTETS_PAR_SOMMET as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &ATTRIBUTS_D_UN_SOMMET,
+            })],
         },
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: &module,
-            entry_point: Some("fs_masque"),
+            entry_point: Some("fs_sol"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -264,14 +326,12 @@ fn creer_pipeline(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use coeur::dessus::contour::CLIO_5_BLANCHE;
+    use coeur::dessus::contour::{CLIO_5_BLANCHE, Contour};
     use coeur::dessus::pose::{
         OrigineHauteur, OrigineInclinaison, OrigineSigmaSol, PoseDessus, SigmaInclinaison,
     };
-    use coeur::dessus::source::{PhotoDessus, Source};
-    use coeur::dessus::terrain::{COTE_VUE, Grille};
+    use coeur::dessus::source::Source;
+    use coeur::dessus::terrain::COTE_VUE;
     use coeur::inclinaison::verticale_depuis_composantes;
     use coeur::repere::PointLocal;
     use coeur::vue::Vue;
@@ -282,7 +342,6 @@ mod tests {
     use crate::rendu_dessus::RenduDessus;
     use crate::rendu_photo::hors_ecran::{image, lire_image, peripherique, peripherique_avec};
     use crate::rendu_photo::{Envoi, Image, Parametres, ProjectionImage, RenduPhoto};
-    use crate::telechargement::Cote;
 
     type Peripherique = (wgpu::Device, wgpu::Queue);
 
@@ -477,6 +536,15 @@ mod tests {
         }
     }
 
+    /// Masque de `sol`, son maillage compris.
+    fn masque_de(
+        sol: &SousLeVehicule,
+        accords: &[Accord],
+        panoramas: Vec<PanoramaVoisin>,
+    ) -> Option<Masque> {
+        Masque::nouveau(sol, Arc::new(Nappe::nouvelle(sol)?), accords, panoramas)
+    }
+
     fn sans_accord(photos: &Photos) -> Vec<Accord> {
         vec![Accord::default(); photos.voisines.len()]
     }
@@ -502,7 +570,7 @@ mod tests {
             })
             .collect();
         let sol = sous_le_vehicule(photos, MONTEE);
-        Masque::nouveau(&sol, &sans_accord(photos), panoramas)
+        masque_de(&sol, &sans_accord(photos), panoramas)
     }
 
     /// La visionneuse qui montre `affichee`, avec le masque que donnent les images `voisines`.
@@ -604,6 +672,9 @@ mod tests {
             sol: photos.sol,
             montee: MONTEE,
             limite: None,
+            nappe: Arc::new(
+                Nappe::nouvelle(&sous_le_vehicule(&photos, MONTEE)).expect("contour relevé"),
+            ),
         };
         let masque = dessus.masque_de_la_visionneuse(queue, &entrees);
         assert!(masque.is_some(), "masque attendu");
@@ -693,12 +764,17 @@ mod tests {
                         (reste * canal(0) + parts[0] * canal(1) + parts[1] * canal(2)).round() as u8
                     });
                     differents += usize::from(!proche(pixel, attendue, 4));
+                    assert!(
+                        reste_du_vehicule || proche(pixel, attendue, 12),
+                        "{avances:?} {regard:?} {point:?} : {pixel:?}, {attendue:?}"
+                    );
                     melanges += usize::from(parts.iter().any(|part| (0.1..0.9).contains(part)));
                     let cache = point.is_some_and(|p| photos.affichee.cache(p, photos.sol));
                     vehicule += usize::from(cache && reste > 0.99);
                 }
-                // Arrondis sur 32 bits, juste là où une voisine cesse de voir le sol
-                assert!(differents < 40, "{avances:?} {regard:?} : {differents}");
+                // Le maillage interpole la règle ; là où le véhicule reste, il adoucit son bord franc sur une maille
+                let permis = if reste_du_vehicule { 5 } else { 1 } * pixels.len() / 100;
+                assert!(differents < permis, "{avances:?} {regard:?} : {differents}");
             }
             assert!(melanges > 1000, "{avances:?} : {melanges} pixels fondus");
             assert_eq!(
@@ -735,7 +811,7 @@ mod tests {
         rendu.definir_le_masque(
             device,
             queue,
-            Masque::nouveau(&sol, &sans_accord(&photos), panoramas),
+            masque_de(&sol, &sans_accord(&photos), panoramas),
         );
         let (mut au_dela, mut reconstitues) = (0, 0);
         for regard in REGARDS {
@@ -793,7 +869,7 @@ mod tests {
             let avant = dessiner(&peripherique, &mut rendu, regard, true);
             assert!(avant.iter().any(|p| !proche(*p, gris, 20)), "{regard:?}");
         }
-        rendu.definir_le_masque(device, queue, Masque::nouveau(&sol, &accords, panoramas));
+        rendu.definir_le_masque(device, queue, masque_de(&sol, &accords, panoramas));
         for regard in REGARDS {
             let apres = dessiner(&peripherique, &mut rendu, regard, true);
             assert!(apres.iter().all(|p| proche(*p, gris, 2)), "{regard:?}");
@@ -861,17 +937,19 @@ mod tests {
         let panoramas = masque(&peripherique, &photos, images())
             .expect("masque")
             .panoramas;
-        let definir = |rendu: &mut RenduPhoto, montee| {
-            let sol = sous_le_vehicule(&photos, montee);
-            let masque = Masque::nouveau(&sol, &sans_accord(&photos), panoramas.clone());
+        let sol = sous_le_vehicule(&photos, [0.0, 0.0]);
+        let nappe = || Arc::new(Nappe::nouvelle(&sol).expect("contour relevé"));
+        let definir = |rendu: &mut RenduPhoto, nappe| {
+            let masque = Masque::nouveau(&sol, nappe, &sans_accord(&photos), panoramas.clone());
             rendu.definir_le_masque(device, queue, masque);
         };
-        definir(&mut rendu, [0.0, 0.0]);
+        let gardee = nappe();
+        definir(&mut rendu, Arc::clone(&gardee));
         assert!(refaite(&mut rendu, true), "le masque a changé");
-        definir(&mut rendu, [0.0, 0.0]);
+        definir(&mut rendu, gardee);
         assert!(!refaite(&mut rendu, true), "le même masque");
         assert!(refaite(&mut rendu, false), "un outil de photo est actif");
-        definir(&mut rendu, MONTEE);
+        definir(&mut rendu, nappe());
         assert!(
             !refaite(&mut rendu, false),
             "masque changé sans être montré"
@@ -945,7 +1023,7 @@ mod tests {
         let scene = Scene::nouvelle(RELEVE, &[-5.0, 5.0]);
         let grain = || image(8192, 4096, |x, y| [(x * 7 + y * 13) as u8; 3]);
         let mut rendu = visionneuse(&peripherique, &scene, grain(), vec![grain(), grain()]);
-        for taille in [[1920, 1080], [2560, 1440]] {
+        for taille in [[1366, 768], [1920, 1080], [1920, 1200]] {
             for (vue, tangage) in [
                 ("horizon", 0.0),
                 ("35° vers le bas", -35.0),

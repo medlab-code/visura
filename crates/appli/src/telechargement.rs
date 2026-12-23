@@ -1,14 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Téléchargement et décodage des images d'une photo (SD, HD entière, tuiles HD) sur quelques fils. Rien n'est
-//! écrit sur disque. Chaque demande remplace la file : ce qui ne concerne plus la photo ou la vue courante est
-//! abandonné avant de partir (un téléchargement déjà commencé va à son terme, son résultat est ignoré).
+//! Téléchargement et décodage des images d'une photo (SD, HD entière, tuiles HD) sur quelques fils. Les dernières
+//! restent en mémoire (`memoire_images`), rien n'est écrit sur disque. Chaque demande remplace la file : ce qui ne concerne
+//! plus la photo ou la vue courante est abandonné avant de partir (un téléchargement déjà commencé va à son terme, son
+//! résultat est ignoré).
 
 use std::collections::{HashSet, VecDeque};
 use std::io::Cursor;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use eframe::egui::Context;
 use image::ImageDecoder;
@@ -16,6 +18,7 @@ use image::codecs::jpeg::JpegDecoder;
 use services::ClientWeb;
 use services::panoramax::octets;
 
+use crate::memoire_images::MemoireImages;
 use crate::rendu_photo::Image;
 
 const FILS: usize = 4;
@@ -78,12 +81,26 @@ impl Etat {
     }
 }
 
+/// Attente entre l'arrivée d'une tuile et le dessin suivant : les tuiles arrivent par dizaines à chaque photo, et chacune
+/// ferait sinon redessiner toute la fenêtre, ce que ne suit pas une petite carte graphique. Valeur de départ, à ajuster à
+/// l'essai.
+pub const REGROUPEMENT: Duration = Duration::from_millis(40);
+
+/// Une photo entière se montre tout de suite ; une tuile attend celles qui la suivent de près.
+fn attente_avant_dessin(contenu: Contenu) -> Duration {
+    match contenu {
+        Contenu::Sd | Contenu::HdEntiere => Duration::ZERO,
+        Contenu::Tuile(..) | Contenu::TuileVoisine(..) => REGROUPEMENT,
+    }
+}
+
 struct Partage {
     etat: Mutex<Etat>,
     reveil: Condvar,
     client: Arc<ClientWeb>,
     contexte: Context,
     envoi: Mutex<Sender<Resultat>>,
+    memoire: Mutex<MemoireImages>,
 }
 
 fn verrouiller<T>(verrou: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -104,6 +121,7 @@ impl Telechargeur {
             client,
             contexte,
             envoi: Mutex::new(envoi),
+            memoire: Mutex::default(),
         });
         for _ in 0..FILS {
             let partage = Arc::clone(&partage);
@@ -136,6 +154,17 @@ impl Drop for Telechargeur {
 }
 
 impl Partage {
+    /// Octets de l'image de l'adresse `url`, de la mémoire si elle y est encore, même si la photo qui la demandait a été
+    /// quittée avant son arrivée.
+    fn octets(&self, url: &str) -> Result<Arc<Vec<u8>>, String> {
+        if let Some(gardee) = verrouiller(&self.memoire).lire(url) {
+            return Ok(gardee);
+        }
+        let recue = Arc::new(octets(&self.client, url)?);
+        verrouiller(&self.memoire).garder(url.to_owned(), Arc::clone(&recue));
+        Ok(recue)
+    }
+
     fn boucle(&self) {
         loop {
             let (generation, demande) = {
@@ -155,7 +184,8 @@ impl Partage {
                         .unwrap_or_else(PoisonError::into_inner);
                 }
             };
-            let image = octets(&self.client, &demande.url)
+            let image = self
+                .octets(&demande.url)
                 .and_then(|octets| decoder(&octets, demande.contenu));
             let encore_utile = {
                 let mut etat = verrouiller(&self.etat);
@@ -169,7 +199,8 @@ impl Partage {
                     image,
                 };
                 let _ = verrouiller(&self.envoi).send(resultat);
-                self.contexte.request_repaint();
+                self.contexte
+                    .request_repaint_after(attente_avant_dessin(demande.contenu));
             }
         }
     }
@@ -362,6 +393,36 @@ mod tests {
             .and_then(|r| r.image.as_ref().err())
             .expect("erreur de la SD");
         assert!(message.contains("injoignable"), "{message}");
+    }
+
+    #[test]
+    fn les_tuiles_se_montrent_par_groupes_et_une_photo_tout_de_suite() {
+        for contenu in [
+            Contenu::Tuile(1, 2),
+            Contenu::TuileVoisine(Cote::Suivante, 1, 2),
+        ] {
+            assert_eq!(attente_avant_dessin(contenu), REGROUPEMENT);
+        }
+        for contenu in [Contenu::Sd, Contenu::HdEntiere] {
+            assert_eq!(attente_avant_dessin(contenu), Duration::ZERO);
+        }
+    }
+
+    #[test]
+    fn une_image_deja_recue_ressert_sans_reseau_meme_pour_une_autre_photo() {
+        let telechargeur = telechargeur();
+        verrouiller(&telechargeur.partage.memoire)
+            .garder(adresse_morte("tuile"), Arc::new(jpeg(16, 8)));
+        telechargeur.demander(
+            3,
+            vec![Demande {
+                contenu: Contenu::TuileVoisine(Cote::Precedente, 2, 1),
+                url: adresse_morte("tuile"),
+            }],
+        );
+        let resultats = attendre_resultats(&telechargeur, 1);
+        let image = resultats[0].image.as_ref().expect("gardée en mémoire");
+        assert_eq!((image.largeur, image.hauteur), (16, 8));
     }
 
     #[test]

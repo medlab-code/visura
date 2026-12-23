@@ -9,7 +9,7 @@
 //! Affichage seulement : aucune mesure ne s'appuie dessus. Aucun calcul ici : les poses, le cadre, les matrices, les
 //! sommets, la caméra de chaque photo et les coefficients de l'erreur viennent de `coeur::dessus`.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use bytemuck::{Pod, Zeroable};
 use coeur::dessus::cadre::Cadre;
@@ -51,7 +51,7 @@ const _: () = assert!(DESSINS_MAX == 1 + teinte::VOISINES_MAX);
 struct UniformeDessus {
     cadre: [f32; 4],
     reglages: [f32; 4],
-    photo: PhotoAuSol,
+    photos: [PhotoAuSol; 2],
 }
 
 // Limite des uniformes de la voie GL.
@@ -305,7 +305,10 @@ fn uniforme_de(
             cadre.demi_large as f32,
         ],
         reglages: [PORTEE, 0.0, DISTANCE_SURE, ECHANTILLONS_PAR_COTE],
-        photo: PhotoAuSol::nouvelle(photos, photo, voisine, masque),
+        photos: [
+            PhotoAuSol::nouvelle(photos, photo, voisine, masque),
+            PhotoAuSol::nouvelle(photos, &photos.affichee, false, masque),
+        ],
     }
 }
 
@@ -691,7 +694,12 @@ impl RenduDessus {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        Masque::nouveau(&entrees.sous_le_vehicule(), &entrees.accords, panoramas)
+        Masque::nouveau(
+            &entrees.sous_le_vehicule(),
+            Arc::clone(&entrees.nappe),
+            &entrees.accords,
+            panoramas,
+        )
     }
 
     /// Enregistre la texture auprès d'egui (la première fois, ou quand elle a changé de taille) et retourne son

@@ -465,16 +465,28 @@ un groupe 2 dans `dessus.wgsl`.
   D3b inchangés). Mutations vérifiées (signe de l'écart, normalisation par la présence, garde de présence (ces deux-là avant le 23/12/2026), photo affichée
   retouchée, détail remplacé, ordonnée de lecture inversée) : chacune fait échouer au moins un essai.
 - Mesure (`cargo test -p appli --release mesure_du_rendu -- --ignored --nocapture`, AMD Radeon 680M, scène de relief à
-  deux voisines, 30 rendus après 5 de chauffe, attente de la fin du travail de la carte après chacun) :
+  deux voisines, 30 rendus après 5 de chauffe, attente de la fin du travail de la carte après chacun), moyennes du 23/12/2026,
+  teinte comprise ; la machine était deux fois plus lente ce jour-là que lors de la première mesure (13,7 et 44,9 ms), seul le
+  rapport compte :
 
-  | Image | Sans teinte (moyenne, plus courte) | Avec teinte (moyenne, plus courte) |
+  | Image | Avant | Après |
   |---|---|---|
-  | normale, 1 092 × 2 048 px | 11,65 ms, 11,20 ms | 13,69 ms, 12,49 ms |
-  | haute résolution, 2 185 × 4 096 px | 42,16 ms, 41,00 ms | 44,89 ms, 42,85 ms |
+  | normale, 1 092 × 2 048 px | 25 ms | 7,5 ms |
+  | haute résolution, 2 185 × 4 096 px | 96 ms | 22 ms |
+
+- Allégements (23/12/2026, pour des portables à petite carte graphique) :
+  - une voisine n'est lue que là où le véhicule de la photo affichée cache le sol (ailleurs elle perdait toujours, après avoir été
+    calculée), et le contour n'est examiné échantillon par échantillon qu'à moins de 10° du bord (`pres_du_vehicule`) : image
+    identique au pixel près ;
+  - les 16 échantillons d'un pixel se placent d'après trois calculs d'angles (`couleur_moyenne`) : écart d'un niveau sur 255 au plus
+    véhicule masqué ; sans masque, davantage sur 200 pixels environ, sous la caméra ;
+  - tant qu'il manque des tuiles, la vue ne se redessine qu'une fois par seconde (`INTERVALLE_AVANT_LES_DERNIERES`), et une tuile
+    du ciel ne la fait plus redessiner. Dans l'application, sur 6 pas à Renève : 5 dessins par photo au lieu de 11, état final au
+    même moment.
 
 **D3d (véhicule masqué dans la visionneuse, 23/12/2026)** : `masque.wgsl` et `rendu_masque.rs`, règles dans
-`coeur::dessus::masque` ; le contour et la lecture d'un panorama sont partagés avec la vue du dessus (`photo_au_sol.wgsl`,
-`photo_au_sol.rs`).
+`coeur::dessus::masque`, maillage du sol dans `coeur::dessus::nappe` ; la lecture d'un panorama est partagée avec la vue du dessus
+(`panorama.wgsl`).
 
 - Quand : bouton « Masquer le véhicule » de la barre de la photo, éteint au lancement, indépendant de la vue du dessus et de sa case.
   Grisé sans contour relevé, sans voisine utilisable, et pendant une mesure de hauteur ou un recalage. Le masque s'affiche dès qu'une voisine est
@@ -492,9 +504,12 @@ un groupe 2 dans `dessus.wgsl`.
 - Délais dans l'application (D30 à Renève, voisines préchargées, dessin par le processeur, 23/12/2026) : véhicule masqué au premier relevé, moins de
   0,2 s après le clic ou le changement de photo ; HD vers 0,5 à 0,7 s ; vue allumée, terrain à 1,3 s et recalage à 2,1 s.
 - Décalage au raccord (28 photos, médiane) : 6,75 cm sur sol plat sans recalage (24 cm au pire), 3 cm recalé.
-- Comment : la photo se dessine comme avant, puis une passe par voisine, mélangée par son opacité. Un pixel que cache le véhicule, ou
-  qui en est à moins de 6°, va jusqu'au plan de la route sous la photo (`PlanRoute::montee`, sol horizontal en sol plat) ;
-  `SousLeVehicule::parts` dit ce que chaque voisine donne de sa couleur. Personne ne voit le point : le véhicule reste.
+- Comment : la photo se dessine comme avant, puis le sol caché par-dessus, une fois par voisine, mélangé par son opacité. Ce sol est
+  un maillage (`Nappe`, 128 × 29 sommets) du plan de la route sous la photo (`PlanRoute::montee`, sol horizontal en sol plat), jusqu'à 6°
+  hors du contour ; chaque sommet porte ce que chaque voisine donne de sa couleur (`SousLeVehicule::parts`). Personne ne voit le
+  point : le véhicule reste. Il est calculé par le processeur, une fois par photo et par pose (0,9 ms), et dit aussi quelles tuiles HD
+  demander. Entre deux sommets les parts s'interpolent : un bord franc est donc adouci sur une maille (1,2 m au plus, loin de la
+  caméra).
 - Choix de la voisine : celle qui est à l'opposé du point (devant le véhicule la photo de derrière, derrière celle de devant), et non la
   plus proche comme dans la vue du dessus. Vue de la caméra, la règle de la plus proche laissait des taches près des rétroviseurs et deux
   croissants sous la caméra ; il ne reste qu'un raccord, en travers, sous la caméra.
@@ -515,17 +530,20 @@ un groupe 2 dans `dessus.wgsl`.
 - Limites : tout est supposé au ras de la route, un objet en hauteur ou un talus est donc déformé ; voisines à 15 m au plus ; pas de
   déformation légère ; une ombre qui a bougé entre deux photos reste visible, l'accord des couleurs étant global ; contour relevé
   seulement (véhicules du CD21), l'ellipse effacerait ce que la photo montre bien ; texture étirée en long, floue sans la HD.
+- Fluidité (23/12/2026, pour des portables à petite carte graphique) :
+  - le maillage remplace deux passes plein écran qui refaisaient toute la géométrie à chaque pixel ;
+  - la photo se lit en un point, au lieu de quatre, là où un pixel de l'écran couvre moins d'un pixel de l'image (`couleur_du_pixel`) ;
+  - les 48 derniers Mo de JPEG reçus restent en mémoire (`memoire_images`) : une tuile vue comme voisine ressert à la photo, et l'inverse ;
+  - les tuiles arrivées se montrent par groupes, toutes les 40 ms (`REGROUPEMENT`), et la vue du dessus les prend dans l'image même
+    (`relever_les_images`) ; auparavant, chacune faisait redessiner la fenêtre jusqu'à cinq fois.
 - Mesure (`cargo test -p appli --release mesure_du_masque -- --ignored --nocapture`, AMD Radeon 680M, panoramas synthétiques de
-  8 192 × 4 096 px, voisines à 5 m, médiane de 100 dessins, d'autres calculs tournant sur la machine), par image redessinée :
+  8 192 × 4 096 px, voisines à 5 m, médiane de 100 dessins), par image redessinée en 1 920 × 1 080 :
 
-  | Vue | Sans | Avec |
-  |---|---|---|
-  | 1 920 × 1 080, horizon | 0,7 ms | 1,6 ms |
-  | 1 920 × 1 080, 35° vers le bas | 0,9 ms | 3,2 ms |
-  | 1 920 × 1 080, à la verticale | 1,1 ms | 5,1 ms |
-  | 2 560 × 1 440, horizon | 1,3 ms | 2,8 ms |
-  | 2 560 × 1 440, 35° vers le bas | 1,3 ms | 4,8 ms |
-  | 2 560 × 1 440, à la verticale | 1,5 ms | 8,4 ms |
+  | Vue | Sans masque | Avec, plein écran (avant) | Avec, maillage |
+  |---|---|---|---|
+  | Horizon | 0,6 ms | 1,6 ms | 0,7 ms |
+  | 35° vers le bas | 0,7 ms | 3,2 ms | 0,9 ms |
+  | À la verticale | 0,9 ms | 5,1 ms | 1,4 ms |
 
 ## 3quinquies. Lot D4 : raccords et recalages (validé le 18/12/2026)
 

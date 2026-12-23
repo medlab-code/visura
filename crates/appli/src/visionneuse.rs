@@ -36,7 +36,7 @@ use crate::photo::PhotoOuverte;
 use crate::reglage_image::{self, ReglageImage};
 use crate::rendu_photo::{Cible, Parametres, RappelPhoto};
 use crate::sig::{SessionSig, VueSig};
-use crate::telechargement::Telechargeur;
+use crate::telechargement::{REGROUPEMENT, Telechargeur};
 use crate::vignettes::Vignettes;
 use crate::vue_dessus;
 
@@ -187,12 +187,9 @@ pub fn afficher(
     #[cfg(test)]
     tests::noter_la_zone(ui, zone);
     let rapport = f64::from(zone.width() / zone.height());
-    photo.avancer(outils.telechargeur, rapport);
+    photo.demander_les_images(outils.telechargeur, rapport);
     if let Some(reste) = photo.reste_avant_hd(Instant::now()) {
         ui.ctx().request_repaint_after(reste);
-    }
-    if photo.resultats_voisines_en_attente() {
-        ui.ctx().request_repaint();
     }
     let (cadre, trace, trace_largeur) = cadre_et_traces(photo, zone, rapport, hauteur, !reduite);
     // Avant les mesures : au survol d'un curseur ou d'une droite, leur flèche remplace la main.
@@ -399,9 +396,12 @@ pub fn afficher(
         action = action.or(commandes(ui, photo, zone, &mut navigation));
     }
     action = action.or(touches(ui, photo, hauteur, outils.sig, &mut navigation));
-    // Les envois à la carte graphique se font par étapes : on redessine jusqu'au dernier.
-    if navigation.mouvement.en_cours() || (affichable(photo) && photo.envois_en_attente()) {
+    if navigation.mouvement.en_cours() {
         ui.ctx().request_repaint();
+    }
+    // Les envois à la carte graphique se font au dessin, par étapes, et la vue du dessus ne voit que ce qui est envoyé.
+    if affichable(photo) && photo.envois_en_attente() {
+        ui.ctx().request_repaint_after(REGROUPEMENT);
     }
     outils.capture.avancer(ui.ctx(), zone);
     action
