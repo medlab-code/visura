@@ -28,12 +28,11 @@ pub const LISSAGE_LONG: f64 = 2.0;
 /// Lissage en travers pour le maillage (m) : `TERRAIN_SMOOTH_ACROSS`, `src/dessus-terrain.js` (bombement et caniveaux
 /// gardés).
 pub const LISSAGE_TRAVERS_MAILLAGE: f64 = 0.5;
-/// Lissage en travers pour le plan sous le véhicule et le niveau de la caméra (m) : lissage isotrope de `levelOf`.
-pub const LISSAGE_TRAVERS_PLAN: f64 = 2.0;
 /// Demi-longueur du plan sous le véhicule (m) : `groundSlopes`, `src/dessus-terrain.js`.
 const DEMI_LONG_PLAN: f64 = 2.5;
-/// Demi-largeur du plan sous le véhicule (m) : `groundSlopes`.
-const DEMI_LARGE_PLAN: f64 = 1.5;
+/// Demi-largeur du plan sous le véhicule (m) : choix de Visura (1,5 m au site), étude du 23/12/2026 contre le nuage
+/// LiDAR HD et sur les calages (`docs/VUE-DU-DESSUS.md` § 3.3).
+const DEMI_LARGE_PLAN: f64 = 1.25;
 /// Pas des points du plan sous le véhicule (m) : `groundSlopes`.
 const PAS_PLAN: f64 = 0.5;
 /// Écart d'altitude (m) à partir duquel un point voisin n'est plus de la route mais de ce qui la borde (falaise, mur,
@@ -41,8 +40,9 @@ const PAS_PLAN: f64 = 0.5;
 const MARCHE: f64 = 0.3;
 /// Ce que le lissage tolère en plus par mètre de distance (m/m), pour suivre un changement de pente : même choix.
 const MARCHE_PAR_METRE: f64 = 0.15;
-/// Passes de l'ajustement du plan sous le véhicule.
-const PASSES_PLAN: usize = 6;
+/// Écart (m) au plan sous le véhicule au-delà duquel un point ne compte plus, à chaque passe de l'ajustement : large tant
+/// que la pente n'est pas connue, puis serré (accotement, bordure, talus). Même étude que [`DEMI_LARGE_PLAN`].
+const LIMITES_PLAN: [f64; 6] = [0.6, 0.3, 0.05, 0.05, 0.05, 0.05];
 /// Poids de la gaussienne sous lequel un point du noyau est ignoré : `smoothTerrain`.
 const POIDS_MIN: f64 = 1e-4;
 
@@ -71,7 +71,7 @@ pub const SOMMETS_SOL_PLAT: [[f32; 3]; 4] = [
     [15.0, 15.0, 0.0],
 ];
 
-/// Plan de la route sous le véhicule, ajusté sur le terrain lissé.
+/// Plan de la route sous le véhicule, ajusté sur le terrain lu.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlanRoute {
     /// Montée devant le véhicule (m/m).
@@ -208,8 +208,8 @@ impl Grille {
     }
 
     /// Plan de la route sous la caméra (au centre de la grille), orienté selon le cap (`cap`, degrés) : ajusté sur
-    /// ±2,5 m en long et ±1,5 m en travers, au pas de 0,5 m, soit 11 × 7 points (`groundSlopes`, `groundLevel`). À
-    /// appeler sur la grille lissée à 2 m dans les deux sens.
+    /// ±2,5 m en long et ±1,25 m en travers, au pas de 0,5 m, soit 11 × 6 points (`groundSlopes`, `groundLevel`). À appeler
+    /// sur la grille lue, sans lissage : le lissage en travers mélange la chaussée et ce qui la borde.
     pub fn plan_sous_le_vehicule(&self, cap: f64) -> PlanRoute {
         self.plan_sous_le_vehicule_en(0.0, 0.0, cap)
     }
@@ -217,8 +217,8 @@ impl Grille {
     /// Plan de la route sous un véhicule de cap `cap` (degrés) situé à (`est`, `nord`) mètres du centre de la grille :
     /// même ajustement que [`Grille::plan_sous_le_vehicule`]. Hors de la grille, l'altitude du bord est prise.
     ///
-    /// Un point à plus de [`MARCHE`] du plan (falaise, mur, fossé) n'est pas de la route : il ne compte pas. L'ajustement
-    /// part du plan horizontal sous le véhicule et se resserre en [`PASSES_PLAN`] passes.
+    /// Un point loin du plan (falaise, mur, fossé, accotement) n'est pas de la route : il ne compte pas. L'ajustement part
+    /// du plan horizontal sous le véhicule et se resserre selon [`LIMITES_PLAN`].
     pub fn plan_sous_le_vehicule_en(&self, est: f64, nord: f64, cap: f64) -> PlanRoute {
         let (sin, cos) = cap.to_radians().sin_cos();
         // a vers l'avant (sin, cos), s vers la droite (cos, −sin)
@@ -234,9 +234,7 @@ impl Grille {
             devers: 0.0,
             niveau: self.altitude(est, nord),
         };
-        for passe in 0..PASSES_PLAN {
-            // La première passe ne connaît pas encore la pente : elle tolère le double
-            let limite = if passe == 0 { 2.0 * MARCHE } else { MARCHE };
+        for limite in LIMITES_PLAN {
             let Some(ajuste) = plan.ajuster(&points, limite) else {
                 break;
             };
@@ -312,11 +310,11 @@ fn noyau_gaussien(cap: f64, long: f64, travers: f64) -> Vec<(isize, isize, f64)>
 pub struct TerrainDessus {
     /// Grille de la vue ([`COTE_VUE`] points), lissée à 2 m le long et 0,5 m en travers.
     pub maillage: Grille,
-    /// Plan de la route sous le véhicule, sur la grille lissée à 2 m dans les deux sens.
+    /// Plan de la route sous le véhicule, sur la grille lue.
     pub route: PlanRoute,
-    /// Grille lue en entier ([`COTE_LECTURE`] points, ±25 m), lissée à 2 m dans les deux sens : sert au plan de la route
+    /// Grille lue en entier ([`COTE_LECTURE`] points, ±25 m), sans lissage : sert au plan de la route
     /// sous une photo voisine ([`TerrainDessus::route_en`]), jusqu'à 15 m de la photo affichée plus le demi-plan.
-    plan_lisse: Grille,
+    lecture: Grille,
 }
 
 impl TerrainDessus {
@@ -325,18 +323,15 @@ impl TerrainDessus {
         let vue = lecture.centrale(COTE_VUE);
         Self {
             maillage: vue.lisser(cap, LISSAGE_LONG, LISSAGE_TRAVERS_MAILLAGE),
-            route: vue
-                .lisser(cap, LISSAGE_LONG, LISSAGE_TRAVERS_PLAN)
-                .plan_sous_le_vehicule(cap),
-            plan_lisse: lecture.lisser(cap, LISSAGE_LONG, LISSAGE_TRAVERS_PLAN),
+            route: vue.plan_sous_le_vehicule(cap),
+            lecture: lecture.clone(),
         }
     }
 
     /// Plan de la route sous un véhicule de cap `cap` (degrés) situé à (`est`, `nord`) mètres de la photo affichée (une
-    /// photo voisine). Le lissage est le même dans les deux sens : le cap de
-    /// la photo affichée, utilisé par [`TerrainDessus::calculer`], n'y change rien.
+    /// photo voisine).
     pub fn route_en(&self, est: f64, nord: f64, cap: f64) -> PlanRoute {
-        self.plan_lisse.plan_sous_le_vehicule_en(est, nord, cap)
+        self.lecture.plan_sous_le_vehicule_en(est, nord, cap)
     }
 }
 
@@ -504,6 +499,24 @@ mod tests {
                 assert!((route.pente + 0.07).abs() < 1e-6, "{bord} m : {route:?}");
             }
             assert!((terrain.route.niveau - 500.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn un_talus_et_un_fosse_pres_des_roues_ne_changent_ni_le_devers_ni_le_niveau() {
+        // Route de cap nord en dévers de 2 % vers la droite ; à 2 m à droite un talus à 60 %, à 3 m à gauche un fossé à 60 %
+        let altitudes = (0..COTE_LECTURE * COTE_LECTURE)
+            .map(|k| {
+                let est = (k % COTE_LECTURE) as f64 - 25.0;
+                let bords = 0.6 * (est - 2.0).max(0.0) - 0.6 * (-3.0 - est).max(0.0);
+                300.0 + 0.02 * est + bords.clamp(-1.0, 3.0)
+            })
+            .collect();
+        let lecture = Grille::nouvelle(COTE_LECTURE, altitudes).unwrap();
+        let terrain = TerrainDessus::calculer(&lecture, 0.0);
+        for route in [terrain.route, terrain.route_en(0.0, 5.0, 0.0)] {
+            assert!((route.devers - 0.02).abs() < 1e-6, "{route:?}");
+            assert!((route.niveau - 300.0).abs() < 1e-6, "{route:?}");
         }
     }
 

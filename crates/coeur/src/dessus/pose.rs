@@ -145,7 +145,7 @@ pub struct Connu<'a> {
     pub hauteurs_sequence: &'a [f64],
     /// Hauteur vérifiée de la photo (m).
     pub hauteur_photo: Option<f64>,
-    /// Plan de la route sous le véhicule (terrain lissé), `None` si le terrain n'est pas entièrement du LiDAR HD ou
+    /// Plan de la route sous le véhicule (terrain lu), `None` si le terrain n'est pas entièrement du LiDAR HD ou
     /// pas encore lu.
     pub route: Option<&'a PlanRoute>,
     /// Case « Sol plat ».

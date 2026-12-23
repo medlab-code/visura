@@ -74,8 +74,8 @@ L'écart RTK − sol n'est qu'une borne (dérive de ±10 à 15 cm dans la journ�
 
 1. verticales acceptées (`SourceInclinaison::Verticales`) ;
 2. verticales à seuil élargi (jusqu'à ±0,5°, permises pour la vue seulement) ;
-3. la route : plan ajusté sur le terrain lissé sous la caméra, ±2,5 m en long et ±1,5 m en travers au pas de 0,5 m
-   (`groundSlopes`, 77 points) ; tangage = pente entière + tangage du profil ; roulis = 100 % du dévers + roulis du
+3. la route : plan ajusté sur le terrain lu sous la caméra, ±2,5 m en long et ±1,25 m en travers au pas de 0,5 m
+   (`groundSlopes`, 66 points, § 3.3) ; tangage = pente entière + tangage du profil ; roulis = 100 % du dévers + roulis du
    profil. Même forme que `groundUp`, pente et dévers en m/m (montée devant, montée vers la droite) :
    `avant = atan(pente + tan(tangage))`, `droite = atan(dévers − tan(roulis du véhicule))`, puis
    `inclinaison::verticale_depuis_composantes`.
@@ -96,13 +96,13 @@ est donnée dans l'onglet.
   (`altimetrie::altitudes_sol` avec un seul groupe), comme le site (`fetchGrid`) : la portée de ±25 m servira au tangage
   lu sur les lignes (D5) sans nouvelle requête. À vérifier : que le POST de 2 601 points passe en une fois.
 - La vue utilise la grille de 31 × 31 points (±15 m) extraite au centre, lissée à part.
-- Deux lissages (`smoothTerrain`, écarts au plan moyen lissés par une gaussienne dans le sens du cap) :
-  - pour le maillage : 2 m le long, 0,5 m en travers (bombement et caniveaux gardés) ;
-  - pour le plan sous le véhicule et le niveau de la caméra : 2 m dans les deux sens (`levelOf`).
-- Niveau de la route sous la caméra : moyenne du terrain lissé à 2 m sur ±2,5 × ±1,5 m (`groundLevel`) ; la caméra
+- Maillage lissé (`smoothTerrain`, écarts au plan de la route lissés par une gaussienne dans le sens du cap) : 2 m le long,
+  0,5 m en travers (bombement et caniveaux gardés).
+- Plan sous le véhicule et niveau de la caméra : sur la grille lue, **sans lissage**, ±2,5 × ±1,25 m (écart voulu avec le site,
+  qui lisse à 2 m dans les deux sens, `levelOf` et `groundLevel`, sur ±1,5 m : voir l'étude plus bas) ; la caméra
   est à ce niveau plus la hauteur.
-- **Ce qui borde la route est écarté** (falaise, mur, fossé ; écart voulu avec le site, 23/12/2026) : un point à plus de 0,3 m
-  du plan ne compte pas dans le plan sous le véhicule, ajusté en 6 passes ; dans le lissage, un voisin compte en entier jusqu'à
+- **Ce qui borde la route est écarté** (falaise, mur, fossé ; écart voulu avec le site, 23/12/2026) : un point trop loin du
+  plan ne compte pas dans le plan sous le véhicule, ajusté en 6 passes (limite de 0,6 m, 0,3 m, puis 5 cm) ; dans le lissage, un voisin compte en entier jusqu'à
   la moitié de la limite, puis de moins en moins, et plus du tout au-delà de 0,3 m plus 0,15 m par mètre de distance. Les
   écarts se comptent au plan de la route sous la caméra, non au plan moyen de la grille, qui penche avec une falaise.
   Cause : à Orches (D17I, photo `7a0cd04b-65be-46a3-8f64-20fddeb7d149`), un mur de 8 à 17 m se dresse à 2 à 5 m de la caméra ;
@@ -114,7 +114,23 @@ est donnée dans l'onglet.
   | Orches, 13 photos de suite | 1 ; 34,1 cm ; 31,5 cm | 8 ; 9,4 cm ; 9,6 cm |
   | D30 au nord de Renève, 26 photos | 20 ; 5,4 cm ; 7,9 cm | 19 ; 5,3 cm ; 7,2 cm |
 
-  Les limites sont choisies et jugées sur les mêmes photos.
+  Les limites sont choisies et jugées sur les mêmes photos. Essai fait avant celui du plan sans lissage, qui suit.
+- **Plan sous le véhicule contre le nuage LiDAR HD** (23/12/2026) : plan robuste ajusté sur les points sol du nuage, ±2,5 m en long,
+  ±1 m en travers. 77 photos : Orches 13, D30 26, A38 7, et 31 de huit autres lieux de Côte-d'Or, ajoutées pour l'étude. Écart
+  quadratique moyen du plan de Visura au nuage :
+
+  | Plan | Dévers, toutes | Niveau, toutes | Dévers, huit autres lieux | Niveau, huit autres lieux |
+  |---|---|---|---|---|
+  | lissé à 2 m, ±1,5 m, limite 0,3 m (ancien) | 2,30 points | 3,5 cm | 2,05 points | 4,4 cm |
+  | sans lissage, ±1 m, limite 5 cm | 0,68 point | 1,2 cm | 0,80 point | 1,5 cm |
+  | sans lissage, ±1,25 m, limite 5 cm (retenu) | 0,75 point | 1,2 cm | 0,79 point | 1,5 cm |
+
+  Le lissage en travers mélangeait la chaussée et ses bords. Choix du lissage, de la longueur, de la largeur et de la limite par
+  balayage, un lieu exclu à la fois : l'absence de lissage l'emporte presque toujours, les autres réglages forment un plateau.
+  Calages (images SD) : 8 échecs avec l'ancien plan, 9 avec ±1 m, 5 avec ±1,25 m, d'où ce choix ; l'écart au bord avant calage ne
+  change pas de façon sensible (−0,1 cm, intervalle à 95 % de −0,8 à +0,6 cm). Les calages comparent les photos entre elles : ils
+  voient mal un dévers faux de la même façon sous les trois. Le modèle de terrain et le nuage viennent du même LiDAR : cette étude contrôle
+  le traitement, pas l'altitude absolue.
 - **Dévers invraisemblable** (plus de 12 %, choix de Visura) : l'incertitude du roulis tiré de la route devient ce dévers
   entier, et le bilan de l'onglet le dit.
 - **Écart voulu avec le site** : le site place la caméra par rapport au centre de la grille lissée à 2 m, mais le
@@ -339,7 +355,7 @@ D3c, teinte (faite).
 fournisseur CD21 et champ `outline` du profil, `cache` dans le repère de la photo, penchée comprise, tableau de 128 valeurs
 pour le shader), `source` (`PhotoDessus`, `choisir_source`, `voisine_utilisable` ; l'erreur attendue prend le plus grand des
 deux écarts-types d'inclinaison), `voisine` (`poser_voisine` : hauteur de la photo affichée, route sous la voisine par
-`TerrainDessus::route_en` sur la grille de ±25 m lissée à 2 m, montage reporté depuis les verticales ; son incertitude est la
+`TerrainDessus::route_en` sur la grille de ±25 m lue, sans lissage, montage reporté depuis les verticales ; son incertitude est la
 quadrature de `SIGMA_ROUTE` et de celle des verticales), `tuiles` (`tuiles_utiles`, pas de 0,10 m, tuiles touchées à ±1 pas),
 `incertitude` (`erreur_de_mesure_composee` et `erreur_affichee_composee` ; l'erreur d'un bout sur deux photos pondère les
 écarts-types de tangage et de roulis par la direction du point, ce qui redonne `single` du site à écarts égaux ; aucun
@@ -709,8 +725,8 @@ Bouton « Exporter en GeoTIFF… » de l'onglet « Vue du dessus » (`export_des
 | Pas de la grille | 1 m | `STEP`, `src/dessus.js:25` |
 | Portée de la lecture | 25 m (51 × 51 points) | `fetchGrid`, `docs/BIRDEYE.md` § 2 |
 | Lissage du maillage | 2 m le long, 0,5 m en travers | `TERRAIN_SMOOTH`, `TERRAIN_SMOOTH_ACROSS`, `src/dessus-terrain.js` |
-| Plan sous le véhicule | ±2,5 m × ±1,5 m, pas de 0,5 m | `groundSlopes`, `groundLevel`, `src/dessus-terrain.js` |
-| Écart d'un point qui n'est plus de la route | 0,3 m ; plus 0,15 m par mètre dans le lissage | choix de Visura (§ 3.3) |
+| Plan sous le véhicule | ±2,5 m × ±1,25 m, pas de 0,5 m, sans lissage | `groundSlopes`, `groundLevel`, `src/dessus-terrain.js` ; largeur et lissage : choix de Visura (§ 3.3) |
+| Écart d'un point qui n'est plus de la route | plan : 5 cm ; lissage : 0,3 m plus 0,15 m par mètre | choix de Visura (§ 3.3) |
 | Dévers invraisemblable | plus de 12 % | choix de Visura (§ 3.3) |
 | Part du dévers en roulis | 100 % | `ROLL_SHARE`, `py/web_pose.py` (mesure du 10/12/2026) |
 | Grisé | au-delà de 10 m | `SURE`, `src/dessus-webgl.js:11` |
