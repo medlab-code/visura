@@ -14,9 +14,11 @@ use coeur::triangulation::{
 use commun::*;
 use serde_json::Value;
 
-/// Tolérance relative sur une covariance, au-delà de 10 000 m² : des visées presque parallèles amplifient le dernier
-/// arrondi d'un cap, qui déplace déjà une covariance de 640 000 m² de 1,6e-6 m² et dépend de la machine.
-const COVARIANCE_RELATIVE: f64 = 1e-10;
+/// Visées presque parallèles : en dessous de cet angle (degrés), le dernier arrondi d'un cap déplace l'écart rapporté de
+/// 3e-9 et la covariance d'un milliardième de sa valeur ; les tolérances y sont élargies.
+const ANGLE_PRESQUE_PARALLELE: f64 = 0.5;
+const ECART_PRESQUE_PARALLELE: f64 = 1e-7;
+const COVARIANCE_PRESQUE_PARALLELE: f64 = 1e-8;
 
 fn fichier() -> Value {
     lire_cas(include_str!("references/triangulation.json"))
@@ -89,12 +91,18 @@ fn trianguler_comme_python() {
 }
 
 fn comparer_resultat(ecarts: &mut Ecarts, r: &coeur::triangulation::Triangulation, s: &Value) {
+    let presque_paralleles = nombre(&s["angle"]) < ANGLE_PRESQUE_PARALLELE;
+    let (tolerance_ecart, covariance_relative) = if presque_paralleles {
+        (ECART_PRESQUE_PARALLELE, COVARIANCE_PRESQUE_PARALLELE)
+    } else {
+        (SANS_UNITE, 0.0)
+    };
     ecarts.comparer_lon_lat(r.position, s);
     ecarts.comparer(
         "écart rapporté à l'erreur attendue (sans unité)",
         r.ecart,
         nombre(&s["ecart"]),
-        SANS_UNITE,
+        tolerance_ecart,
     );
     ecarts.comparer_option("altitude (m)", r.altitude, &s["altitude"], LONGUEUR);
     let methode = match r.methode {
@@ -121,7 +129,7 @@ fn comparer_resultat(ecarts: &mut Ecarts, r: &coeur::triangulation::Triangulatio
             let plus_grande = nombres(&s["covariance"])
                 .iter()
                 .fold(0.0, |m: f64, v| m.max(v.abs()));
-            let tolerance = LONGUEUR.max(COVARIANCE_RELATIVE * plus_grande);
+            let tolerance = LONGUEUR.max(covariance_relative * plus_grande);
             ecarts.comparer_vecteur("covariance (m²)", c, &s["covariance"], tolerance)
         }
         (None, true) => {}
