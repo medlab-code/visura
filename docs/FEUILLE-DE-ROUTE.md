@@ -365,6 +365,9 @@ Versions portables Windows, fabriquées à la main par `windows-portable.yml` :
 - 0.0.5 (22/12/2026) : filtre par département, commandes de la photo en colonne, lecture rapide, nouvelles icônes et
   couleurs du profil, étiquettes de mesure qui ne se recouvrent plus, ligne de cap, netteté sous Windows, revue de code
   (trois lots) et audit de sécurité (deux lots).
+- 0.0.6 (23/12/2026) : véhicule masqué dans la visionneuse, vue partagée pour viser le pied d'une hauteur sur deux
+  photos, vue du dessus (relief, raccords, teintes et nadir), dessin allégé pour les petites cartes graphiques, ouverture
+  en fenêtre unique et taille minimum de la fenêtre.
 
 Guide, version portable Windows et installation Linux. À étudier avant une large diffusion : installateur, signature
 du programme Windows, message « nouvelle version disponible ».
