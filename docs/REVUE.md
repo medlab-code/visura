@@ -3,8 +3,8 @@
 
 # Revue de code : suivi
 
-Quatre revues : celle du 23/12/2026, en cours (vue partagée de la mesure de hauteur, vue du dessus, corrections de la revue
-et de l'audit précédents) ; celle du 22/12/2026 au soir, en cours (ponts, cadastre, carte, interface redessinée) ; celle du
+Quatre revues : celle du 23/12/2026, soldée (vue partagée de la mesure de hauteur, vue du dessus, corrections de la revue
+et de l'audit précédents) ; celle du 22/12/2026 au soir, soldée (ponts, cadastre, carte, interface redessinée) ; celle du
 22/12/2026 au matin (onglet SIG, fiches PDF, filtres, cache) ; celle du 20/12/2026, soldée (profils, export PNG/PDF,
 réglage manuel de la chute, vue du dessus, carte et favoris).
 
@@ -43,10 +43,10 @@ fichier SIG piégé reçu d'un tiers. Aucun moyen trouvé d'exécuter du code ni
 ## Revue du 23/12/2026
 
 Code ajouté de `bce2dc0` à `baebb54`, y compris les corrections de la revue et de l'audit du 22/12/2026, jamais relues
-jusque-là. Quatre défauts trouvés à la lecture et vérifiés dans le code, sans avoir été reproduits à l'écran. Ni panique, ni
+jusque-là. Quatre défauts trouvés à la lecture et vérifiés dans le code. Ni panique, ni
 perte de données, ni erreur de calcul trouvées.
 
-### Corrigé le 23/12/2026, reste à valider à l'écran
+### Corrigé et validé à l'écran le 23/12/2026
 
 - [x] **Bilan de la vue du dessus** (`vue_dessus.rs`, `reserve_des_raccords`) : quand les raccords ne sont recalés qu'avec une
   seule voisine et que « Véhicule masqué » est allumé, une réserve dit que l'autre peut décaler le sol sous le véhicule ; le
@@ -64,7 +64,7 @@ perte de données, ni erreur de calcul trouvées.
 Code ajouté de `235a6a8` à `46ec7e4`. Défauts trouvés à la lecture et vérifiés dans le code, sans avoir été
 reproduits à l'écran. Ni panique, ni perte de données définitive, ni erreur de signe ou d'unité trouvées.
 
-### Lot 1 — Valeurs trompeuses et gestes bloqués (corrigé le 22/12/2026, reste à valider à l'écran)
+### Lot 1 — Valeurs trompeuses et gestes bloqués (corrigé le 22/12/2026, validé à l'écran le 23/12/2026)
 
 - [x] **Pont, source du terrain** (`ponts/lecture.rs`) : la source de l'altitude est gardée et nommée ; lue dans le
   RGE ALTI, la chute est annoncée à ± 0,5 m au lieu de ± 0,2 ou 0,3 m.
@@ -77,7 +77,7 @@ reproduits à l'écran. Ni panique, ni perte de données définitive, ni erreur 
 - [x] **Lecture et échange** (`espace_carte.rs`) : échanger la carte et la photo met la lecture en pause ; la petite photo
   n'a pas de barre de lecture.
 
-### Lot 2 — Carte, réseau et SIG (corrigé le 22/12/2026, reste à valider à l'écran)
+### Lot 2 — Carte, réseau et SIG (corrigé le 22/12/2026, validé à l'écran le 23/12/2026)
 
 - [x] **Côté des tuiles** (`carte.rs`, `FondNet`) : réglé au moment du dessin, au zoom d'après la molette ; plus d'image
   dessinée avec les tuiles du mauvais niveau.
@@ -90,7 +90,7 @@ reproduits à l'écran. Ni panique, ni perte de données définitive, ni erreur 
   geste de plus ; Ctrl+Z ne défait qu'elle.
 - [x] **Import SIG** (`sig.rs`, `relever`) : une confirmation ou une demande de fiche sur l'ancienne couche est abandonnée.
 
-### Lot 3 — Mineurs (corrigé le 22/12/2026, reste à valider à l'écran)
+### Lot 3 — Mineurs (corrigé le 22/12/2026, validé à l'écran le 23/12/2026)
 
 - [x] **« Haute définition en cours… »** : n'est plus affiché en lecture à 2× ou plus (`photo.rs`, `hd_a_annoncer`).
 - [x] **Tablier déduit de la route** : ± 0,4 m, pour un écart constaté jusqu'à 0,35 m (`ponts/mod.rs`).
