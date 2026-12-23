@@ -82,6 +82,11 @@ pub const LIMITE_AFFICHEE: f64 = 3.0;
 /// largeurs fausses. Choix de Visura, étude D5 du 18/12/2026 (`docs/VUE-DU-DESSUS.md` § 3sexies).
 pub const RESSERREMENT_INCLINAISON: f64 = 10.0;
 
+/// Écart médian au bord (m) jusqu'auquel des photos sont bien calées : le pire écart après recalage en ligne droite de
+/// l'étude D5 (5,5 cm, images SD, `docs/VUE-DU-DESSUS.md` § 3sexies). Sert à deux choix de Visura : des photos déjà à cet écart
+/// n'ont pas besoin d'être recalées, et un recalage sur une seule voisine doit y arriver pour être retenu.
+pub const ECART_BIEN_CALE: f64 = 0.055;
+
 /// Pourquoi le recalage n'est pas retenu.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Refus {
@@ -99,6 +104,9 @@ pub enum Refus {
     BordSansMesures,
     /// L'écart médian au bord (m) ne baisse pas.
     EcartNonReduit { avant: f64, apres: f64 },
+    /// Le recalage n'aboutit pas, mais l'écart médian au bord (m) était déjà d'au plus [`ECART_BIEN_CALE`] : les poses
+    /// d'origine conviennent.
+    DejaBienCalees { ecart: f64 },
 }
 
 impl Refus {
@@ -120,6 +128,10 @@ impl Refus {
                 "l'écart au bord ne baisse pas ({} cm avant, {} cm après)",
                 en_francais(avant * 100.0, 1),
                 en_francais(apres * 100.0, 1)
+            ),
+            Self::DejaBienCalees { ecart } => format!(
+                "déjà bien calés, écart de {} cm entre photos",
+                en_francais(ecart * 100.0, 1)
             ),
         }
     }
@@ -194,6 +206,9 @@ pub struct Recalage {
     pub ecarts_restants: Vec<EcartRestant>,
     /// Champ de déformation légère de chaque voisine (même ordre que `voisines`), affichage seulement (D4c).
     pub deformations: Vec<Arc<ChampDeformation>>,
+    /// Rang (dans `voisines`) de la seule voisine recalée, quand le recalage de toutes ensemble a échoué : les autres gardent
+    /// leur pose d'origine. `None` : toutes sont recalées.
+    pub seule_voisine: Option<usize>,
 }
 
 /// Inconnues libres : tangage et roulis de la photo affichée, les six de chaque voisine.
@@ -317,8 +332,80 @@ fn entrees_de<'a>(photos: &Photos<'a>, panoramas: &[&'a Panorama]) -> Vec<Entree
 /// (altitudes absolues), `None` en sol plat.
 ///
 /// Retenu seulement si les corrections restent dans leurs limites et si l'écart médian au bord du véhicule masqué baisse.
-/// Lent (de l'ordre de la demi-seconde) : à lancer dans un fil de fond.
+/// Sinon, sauf si les photos étaient déjà bien calées, chaque voisine est essayée seule : une mauvaise voisine (véhicule
+/// en travers, GPS qui saute) ne prive pas l'autre de son recalage. Le meilleur essai est retenu s'il arrive à
+/// [`ECART_BIEN_CALE`].
+///
+/// Lent (de l'ordre de la demi-seconde par essai, trois au plus) : à lancer dans un fil de fond.
 pub fn recaler(photos: &Photos, panoramas: &[&Panorama]) -> Result<Recalage, Refus> {
+    let refus = match recaler_ensemble(photos, panoramas) {
+        Ok(recalage) => return Ok(recalage),
+        Err(refus @ (Refus::DonneesIncompletes | Refus::DejaBienCalees { .. })) => {
+            return Err(refus);
+        }
+        Err(refus) => refus,
+    };
+    if photos.voisines.len() < 2 {
+        return Err(refus);
+    }
+    (0..photos.voisines.len())
+        .filter_map(|voisine| recaler_sur_une_seule(photos, panoramas, voisine))
+        .filter(|recalage| recalage.ecart_apres <= ECART_BIEN_CALE)
+        .min_by(|a, b| a.ecart_apres.total_cmp(&b.ecart_apres))
+        .ok_or(refus)
+}
+
+/// Recalage de la photo affichée et de la seule voisine de rang `voisine` ; les autres gardent leur pose d'origine, sans
+/// correction ni déformation.
+fn recaler_sur_une_seule(
+    photos: &Photos,
+    panoramas: &[&Panorama],
+    voisine: usize,
+) -> Option<Recalage> {
+    let une_seule = Photos {
+        voisines: std::slice::from_ref(&photos.voisines[voisine]),
+        ..*photos
+    };
+    let mut recalage =
+        recaler_ensemble(&une_seule, &[panoramas[0], panoramas[voisine + 1]]).ok()?;
+    let recalee = recalage.voisines[0];
+    let deformation = Arc::clone(&recalage.deformations[0]);
+    let correction = recalage.corrections[1];
+    recalage.voisines = photos
+        .voisines
+        .iter()
+        .map(|photo| VoisineRecalee {
+            position: photo.position,
+            pose: *photo.pose,
+        })
+        .collect();
+    recalage.voisines[voisine] = recalee;
+    let sans_deformation = Arc::new(ChampDeformation::nul());
+    recalage.deformations = vec![sans_deformation; photos.voisines.len()];
+    recalage.deformations[voisine] = deformation;
+    recalage
+        .corrections
+        .resize(1 + photos.voisines.len(), [0.0; INCONNUES]);
+    recalage.corrections[1] = [0.0; INCONNUES];
+    recalage.corrections[voisine + 1] = correction;
+    for ecart in &mut recalage.ecarts_restants {
+        ecart.paire = (0, voisine + 1);
+    }
+    recalage.seule_voisine = Some(voisine);
+    Some(recalage)
+}
+
+/// `refus`, ou [`Refus::DejaBienCalees`] si l'écart de départ `ecart` (m) était déjà bon.
+pub(crate) fn refus_ou_deja_bien_calees(refus: Refus, ecart: f64) -> Refus {
+    if ecart <= ECART_BIEN_CALE {
+        Refus::DejaBienCalees { ecart }
+    } else {
+        refus
+    }
+}
+
+/// Recalage de la photo affichée et de toutes les voisines ensemble.
+fn recaler_ensemble(photos: &Photos, panoramas: &[&Panorama]) -> Result<Recalage, Refus> {
     let Calcul {
         ajuste,
         ecart_avant,
@@ -326,13 +413,14 @@ pub fn recaler(photos: &Photos, panoramas: &[&Panorama]) -> Result<Recalage, Ref
         ecarts_bord,
     } = calculer(photos, panoramas)?;
     if let Some(refus) = depassement(&ajuste.corrections) {
-        return Err(refus);
+        return Err(refus_ou_deja_bien_calees(refus, ecart_avant));
     }
     if ecart_apres >= ecart_avant {
-        return Err(Refus::EcartNonReduit {
+        let refus = Refus::EcartNonReduit {
             avant: ecart_avant,
             apres: ecart_apres,
-        });
+        };
+        return Err(refus_ou_deja_bien_calees(refus, ecart_avant));
     }
     let entrees = entrees_de(photos, panoramas);
     let origine = photos.affichee.pose.position;
@@ -369,5 +457,6 @@ pub fn recaler(photos: &Photos, panoramas: &[&Panorama]) -> Result<Recalage, Ref
         dispersion: ajuste.dispersion,
         ecarts_restants: ajuste.restes,
         deformations,
+        seule_voisine: None,
     })
 }

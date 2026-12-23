@@ -1153,6 +1153,7 @@ mod tests {
             dispersion: 0.0,
             ecarts_restants: Vec::new(),
             deformations,
+            seule_voisine: None,
         })))
     }
 

@@ -128,6 +128,15 @@ impl Avancement {
         }
     }
 
+    /// Le recalage a échoué ; des photos déjà bien calées ne sont pas un échec.
+    pub fn echoue(&self) -> bool {
+        match self {
+            Self::Termine(Issue::Refuse(refus)) => !matches!(refus, Refus::DejaBienCalees { .. }),
+            Self::Termine(Issue::Interrompu) => true,
+            _ => false,
+        }
+    }
+
     /// La question du recalage est réglée : les tuiles HD des voisines peuvent se demander avec les poses en usage. Sans
     /// voisine, il n'y a rien à demander.
     pub fn decide(&self) -> bool {
@@ -140,10 +149,16 @@ impl Avancement {
             Self::SansVoisine => "pas de photo voisine utilisable".to_owned(),
             Self::EnAttente | Self::Calcul => "calcul…".to_owned(),
             Self::Termine(Issue::Retenu(recalage)) => format!(
-                "écart entre photos ramené de {} à {} cm",
+                "écart entre photos ramené de {} à {} cm{}",
                 nombre(recalage.ecart_avant * 100.0, 1),
-                nombre(recalage.ecart_apres * 100.0, 1)
+                nombre(recalage.ecart_apres * 100.0, 1),
+                if recalage.seule_voisine.is_some() {
+                    ", avec une seule photo voisine"
+                } else {
+                    ""
+                }
             ),
+            Self::Termine(Issue::Refuse(refus @ Refus::DejaBienCalees { .. })) => refus.texte(),
             Self::Termine(Issue::Refuse(refus)) => format!("non recalés : {}", refus.texte()),
             Self::Termine(Issue::Interrompu) => "non recalés : calcul interrompu".to_owned(),
         }
@@ -591,6 +606,7 @@ mod tests {
             dispersion: 0.0,
             ecarts_restants: Vec::new(),
             deformations: Vec::new(),
+            seule_voisine: None,
         })))
     }
 
@@ -614,6 +630,13 @@ mod tests {
             refus.texte(),
             "non recalés : l'écart au bord ne baisse pas (3,0 cm avant, 4,0 cm après)"
         );
+        assert!(refus.echoue());
+        let deja = Avancement::Termine(Issue::Refuse(Refus::DejaBienCalees { ecart: 0.043 }));
+        assert_eq!(
+            deja.texte(),
+            "déjà bien calés, écart de 4,3 cm entre photos"
+        );
+        assert!(deja.decide() && !deja.echoue());
     }
 
     #[test]

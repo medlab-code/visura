@@ -14,8 +14,8 @@ use crate::dessus::raccords::camera::{
 };
 use crate::dessus::raccords::gris::Panorama;
 use crate::dessus::raccords::{
-    LIMITE_AFFICHEE, LIMITE_VOISINE, Recalage, Refus, depassement, inconnues_libres, pose_recalee,
-    recaler,
+    ECART_BIEN_CALE, LIMITE_AFFICHEE, LIMITE_VOISINE, Recalage, Refus, depassement,
+    inconnues_libres, pose_recalee, recaler, refus_ou_deja_bien_calees,
 };
 use crate::dessus::scenes::une_pose;
 use crate::dessus::source::{PhotoDessus, Photos};
@@ -444,6 +444,41 @@ fn une_seule_voisine_en_bout_de_sequence() {
             "inconnue {q}"
         );
     }
+}
+
+#[test]
+fn une_mauvaise_voisine_ne_prive_pas_l_autre_de_son_recalage() {
+    // La voisine de devant est à 2 m et 8° de la place annoncée (GPS qui saute) : hors des limites
+    let mut vrais = erreurs();
+    vrais[2] = seule(LE_LONG, 2.0);
+    vrais[2][LACET] = 8.0;
+    let scene = en_ligne_droite(Monde::en_relief(), vrais);
+    let r = scene.recaler().unwrap();
+    assert_eq!(r.seule_voisine, Some(0));
+    assert!(r.ecart_apres < r.ecart_avant && r.ecart_apres <= ECART_BIEN_CALE);
+    for q in [LE_LONG, A_GAUCHE] {
+        assert!((r.corrections[1][q] - vrais[1][q]).abs() < 0.03, "{q}");
+    }
+    // L'autre garde sa pose d'origine : elle ne passe pas pour recalée
+    assert_eq!(r.corrections[2], [0.0; INCONNUES]);
+    assert_eq!(r.voisines[1].pose, scene.poses[2]);
+    assert_eq!(r.voisines[1].position, scene.prises[2].position);
+    assert_eq!((r.voisines.len(), r.deformations.len()), (2, 2));
+}
+
+#[test]
+fn des_photos_deja_bien_calees_ne_sont_pas_un_echec() {
+    let refus = Refus::EcartNonReduit {
+        avant: 0.038,
+        apres: 0.041,
+    };
+    let deja = refus_ou_deja_bien_calees(refus, 0.038);
+    assert_eq!(deja, Refus::DejaBienCalees { ecart: 0.038 });
+    assert_eq!(
+        deja.texte(),
+        "déjà bien calés, écart de 3,8 cm entre photos"
+    );
+    assert_eq!(refus_ou_deja_bien_calees(refus, 0.056), refus);
 }
 
 #[test]

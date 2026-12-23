@@ -963,7 +963,8 @@ fn bilan_du_calcul(
         .then(|| "Photo non calée : inclinaison supposée".to_owned());
     let hauteur = (pose.origine_hauteur == OrigineHauteur::Supposee)
         .then(|| "Hauteur de la caméra supposée".to_owned());
-    let non_recales = (raccords.recalage().is_none() && matches!(raccords, Avancement::Termine(_)))
+    let non_recales = raccords
+        .echoue()
         .then(|| format!("Raccords {}", raccords.texte()));
     let reserves: Vec<String> = std::iter::once(non_calee)
         .chain(terrain)

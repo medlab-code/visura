@@ -508,6 +508,17 @@ avec sa raison (pas assez de mesures, correction hors limites, pas de mesure au 
 - L'écart au bord est mesuré avec les blocs fins du banc mais seulement dans la bande (centres de blocs à 1,2 m du véhicule masqué), pas
   sur toute l'image : même médiane que le banc (mêmes blocs, gardés par leur centre), bien moins de blocs. Le pas de 8 px est gardé ; l'écart de départ se calcule en même
   temps que l'ajustement (il n'en dépend pas) ; la FFT du contrôle a 96 points de côté au lieu de 128 (facteurs 2 et 3).
+- **Repli sur une seule voisine** (23/12/2026) : si le recalage des trois photos est refusé, chaque voisine est essayée seule ;
+  le meilleur essai est retenu s'il ramène l'écart au bord à 5,5 cm au plus (le pire écart après recalage en ligne droite de
+  l'étude D5, § 3sexies). L'autre voisine garde sa pose d'origine et son incertitude de photo non recalée.
+- **Photos déjà bien calées** (23/12/2026) : un recalage refusé alors que l'écart de départ est d'au plus 5,5 cm n'est pas un
+  échec ; les poses d'origine sont gardées, sans réserve dans le bilan.
+- Essai de ces deux règles, images SD, avec le terrain du § 3.3 :
+
+  | Photos | Recalées à trois | Avec une seule voisine | Déjà bien calées | Échecs |
+  |---|---|---|---|---|
+  | Orches, 13 photos | 8 | 1 | 1 | 3 |
+  | D30 au nord de Renève, 26 photos | 19 | 1 | 5 | 1 |
 - Pas de repli « décalage seul » du site : le banc l'a écarté (la méthode retenue aboutit sur les 51 photos).
 - Hauteur de la voisine : a priori de 1 cm (banc), 0,5 cm au site ; correction maximale de 12 cm (banc), 6 cm au site. Photo affichée :
   correction maximale de 3° en tangage et en roulis (choix de Visura, comme les réglettes et les voisines).
@@ -583,7 +594,7 @@ le recalage décidé (retenu, refusé, interrompu, ou aucune voisine), avec les 
 quelques centaines de millisecondes ses tuiles de voisines (coût d'une demande en moins, pas de tuile de trop). Les mesures utilisent l'incertitude
 recalée (`erreur_affichee_recalee`, avec `Recalage::ecart_apres`) quand des voisines ont servi et que les photos sont recalées,
 l'incertitude d'une photo seule avec la pose corrigée sinon. Ligne « Raccords » de l'onglet : « calcul… », « écart entre photos
-ramené de 7,2 à 2,8 cm », « non recalés : <raison> », « pas de photo voisine utilisable ». Textes des refus : photo, inconnue,
+ramené de 7,2 à 2,8 cm », « non recalés : <raison> », « déjà bien calés, écart de 4,3 cm entre photos », « pas de photo voisine utilisable ». Textes des refus : photo, inconnue,
 valeur et limite.
 
 **Choix de Visura.** Délai de 200 ms sans changement de clé avant le calcul (pas de calcul pour les photos qu'on traverse) ; 8 résultats gardés ; une voisine qui charge fait attendre le recalage.
@@ -749,6 +760,7 @@ Bouton « Exporter en GeoTIFF… » de l'onglet « Vue du dessus » (`export_des
 | Écart-type d'une mesure de bloc | 0,02 m | `JOIN_PRIOR`, `src/dessus-cv.js:614` ; banc |
 | Coupure robuste | 3 écarts (1,4826 × médiane + 5 mm), 6 passes, 16 mesures au moins | `alignJoin`, `src/dessus-cv.js:950-970` ; banc |
 | Limites des corrections d'une voisine | 1,2 m, 1,2 m, 3°, 3°, 12 cm, 3° | `LIM` du banc (`JOIN_LIMIT`, `src/dessus-cv.js:615`, 6 cm en hauteur) |
+| Écart de photos bien calées | 5,5 cm au plus | étude D5 (§ 3sexies) : pire écart au bord, ligne droite, a priori divisé par 10 |
 | Limite des corrections de la photo affichée | 3° en tangage et en roulis | choix de Visura |
 | Pas de la jacobienne | 2 cm, 2 cm, 0,05°, 0,05°, 1 cm, 0,05° | banc de l'étude D4 (`jac`) |
 | Tours de l'ajustement | 2 | banc de l'étude D4 (`ajuster`) |
