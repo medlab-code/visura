@@ -58,6 +58,8 @@ pub struct Etat {
     pub a_suivante: bool,
     /// La photo a une précédente dans la séquence.
     pub a_precedente: bool,
+    /// La visionneuse est coupée en deux : la photo de départ reste affichée.
+    pub vue_partagee: bool,
 }
 
 impl Etat {
@@ -65,6 +67,9 @@ impl Etat {
     fn aide(&self, ordre: Ordre) -> Result<&'static str, &'static str> {
         // Passer à une autre photo reste possible pendant le chargement : on peut enchaîner.
         match ordre {
+            Ordre::Suivante | Ordre::Precedente if self.vue_partagee => {
+                Err("La photo reste affichée : fermez d'abord celle de droite (Échap)")
+            }
             Ordre::SuivreLeCap => Ok(if self.suivre_le_cap {
                 "Suivre le cap : chaque nouvelle photo s'ouvre face à sa direction de prise de vue (C) — activé"
             } else {
@@ -323,6 +328,7 @@ mod tests {
             suivre_le_cap: false,
             a_suivante: true,
             a_precedente: true,
+            vue_partagee: false,
         }
     }
 

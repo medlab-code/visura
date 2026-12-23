@@ -201,6 +201,12 @@ Gestes de la hauteur, décidés avec l'auteur (17/12/2026) :
   attente peut passer par-dessus les autres. Les sommets posés s'arrêtent à 5 cm de leurs voisins (et le pied à 5 cm du
   plus bas) ; la croix « × » de la liste supprime un sommet, ou le curseur en attente.
 - Flèches dans l'image masquées pendant la mesure : elles sont sur la chaussée, là où l'on vise.
+- Vue partagée (23/12/2026), essayée et validée par l'auteur : après la première visée, la visionneuse se coupe en deux,
+  la photo de départ, grisée, à gauche et la suivante à droite, tournée vers l'objet (deux boutons avancent ou reculent
+  d'une photo dans la séquence, aussi loin que voulu, en sautant celle de départ) ; on y vise le même pied, et le
+  panneau se ferme dès que la triangulation réussit. « × » ou Échap l'écarte jusqu'à une nouvelle visée à gauche et
+  retire une visée refusée. Si le pied sort de la moitié de gauche, plus étroite, la vue tourne pour le garder à
+  l'écran.
 
 Découpage du calage et de la précision (17/12/2026) :
 
@@ -250,6 +256,11 @@ accotements, remis à zéro par « Bords automatiques »).
 ### 6. Relevé et fiches — en cours
 
 Relevé d'objets, couches importées et fiches PDF.
+
+À faire, demande de l'auteur (23/12/2026) : le relevé d'objets réutilisera la vue partagée de la mesure de hauteur
+(étape 2) pour situer un objet en le visant sur deux photos. À reprendre de `appli::seconde_photo` : photo de départ
+grisée, photo voisine tournée vers l'objet, navigation dans la séquence, second rendu. À séparer d'abord de la hauteur :
+la condition d'ouverture (`est_voulue`) et la pose de la seconde visée (`poser_visee_de_droite`).
 
 Fait (20/12/2026) : favoris, portés de `favoris.js` de `web-measures`. Onglet « Favoris » de la boîte
 d'informations : ajout de la photo affichée (nom automatique « hameau – commune – voie – PR », cherché en tâche de
