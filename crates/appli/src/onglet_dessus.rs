@@ -165,7 +165,7 @@ fn bouton_export(ui: &mut Ui, export: &mut ExportDessus, vue_sur_la_carte: bool)
 }
 
 /// Infobulle de la ligne « Raccords ».
-const RACCORDS: &str = "Les photos voisines servent à lire l'inclinaison du véhicule et à ajuster les raccords entre photos. En cas de refus, la vue garde les positions d'origine.";
+const RACCORDS: &str = "Les photos voisines servent à lire l'inclinaison du véhicule et à ajuster les raccords entre photos, seulement pendant une mesure de largeur. En cas de refus, la vue garde les positions d'origine.";
 
 /// Infobulle de l'interrupteur « Véhicule masqué » quand il peut servir.
 const VEHICULE_MASQUE: &str =

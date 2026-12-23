@@ -590,14 +590,16 @@ Windows (`rustfft` en Rust pur, `std::thread::scope`) ; l'application (D4b).
 
 ### D4b. Branchement dans l'application (`appli::raccords_dessus`, réalisé le 18/12/2026)
 
-**Fonctionnement.** Dès que la vue est allumée, « Véhicule masqué » cochée ou non, la photo affichée et ses voisines utilisables
-sont recalées en tâche de fond avec leurs images SD, déjà en mémoire (aucune requête de plus). Les poses corrigées remplacent
+**Fonctionnement.** Pendant une mesure de largeur seulement (demande de l'auteur, 23/12/2026 ; avant, dès que la vue était allumée),
+vue allumée ou non, la photo affichée et ses voisines utilisables sont recalées en tâche de fond avec leurs images SD, déjà en mémoire (aucune requête de plus). Les poses corrigées remplacent
 les poses d'origine partout : image, tuiles, choix de la photo, mesures, ligne « Inclinaison ». Une clé décrit le problème
 (identifiants, poses et positions d'ORIGINE ; le sol, relief ou plat, y est par `sol_plat` de la pose) : deux
 clés égales, même résultat, et le résultat ne change jamais la clé, donc pas de boucle. Les 8 derniers résultats, retenus ou refusés,
 sont gardés par clé : revenir sur une photo, cocher ou décocher la case ne recalcule rien. Une seule tâche à la fois ; un résultat
 arrivé pour une ancienne clé est gardé sous la sienne et n'est pas appliqué à la vue courante ; un calcul qui panique est gardé
-comme « interrompu » (pas de relance sans fin). Conversion en gris dans la tâche. Vue éteinte : tâche abandonnée.
+comme « interrompu » (pas de relance sans fin). Conversion en gris dans la tâche. Mesure de largeur arrêtée : tâche abandonnée ; un
+résultat déjà gardé sert encore. Sans mesure de largeur, la vue du dessus et « Véhicule masqué » gardent les poses d'origine, et les
+largeurs déjà faites ne sont pas relues avec elles (`photo_calee` reste « en cours »).
 
 Départ : terrain de la photo lu (ou échec de lecture), aucune voisine en chargement, une voisine utilisée au moins, SD de la photo
 affichée là, et clé stable depuis 200 ms. Les réglettes ne changent pas la clé : leur correction
@@ -609,7 +611,7 @@ Voisines : tenues (fiche, SD, position, contour, pose d'origine) dès que la vue
 le recalage décidé (retenu, refusé, interrompu, ou aucune voisine), avec les poses en usage : la photo affichée peut ainsi attendre
 quelques centaines de millisecondes ses tuiles de voisines (coût d'une demande en moins, pas de tuile de trop). Les mesures utilisent l'incertitude
 recalée (`erreur_affichee_recalee`, avec `Recalage::ecart_apres`) quand des voisines ont servi et que les photos sont recalées,
-l'incertitude d'une photo seule avec la pose corrigée sinon. Ligne « Raccords » de l'onglet : « calcul… », « écart entre photos
+l'incertitude d'une photo seule avec la pose corrigée sinon. Ligne « Raccords » de l'onglet : « calculés pendant une mesure de largeur », « calcul… », « écart entre photos
 ramené de 7,2 à 2,8 cm », « non recalés : <raison> », « déjà bien calés, écart de 4,3 cm entre photos », « pas de photo voisine utilisable ». Textes des refus : photo, inconnue,
 valeur et limite.
 
