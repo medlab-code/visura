@@ -550,7 +550,8 @@ avec sa raison (pas assez de mesures, correction hors limites, pas de mesure au 
   temps que l'ajustement (il n'en dépend pas) ; la FFT du contrôle a 96 points de côté au lieu de 128 (facteurs 2 et 3).
 - **Repli sur une seule voisine** (23/12/2026) : si le recalage des trois photos est refusé, chaque voisine est essayée seule ;
   le meilleur essai est retenu s'il ramène l'écart au bord à 5,5 cm au plus (le pire écart après recalage en ligne droite de
-  l'étude D5, § 3sexies). L'autre voisine garde sa pose d'origine et son incertitude de photo non recalée.
+  l'étude D5, § 3sexies). L'autre voisine garde sa pose d'origine et son incertitude de photo non recalée ;
+  le bilan le dit quand « Véhicule masqué » est allumé, car elle peut alors fournir le sol sous le véhicule.
 - **Photos déjà bien calées** (23/12/2026) : un recalage refusé alors que l'écart de départ est d'au plus 5,5 cm n'est pas un
   échec ; les poses d'origine sont gardées, sans réserve dans le bilan.
 - Essai de ces deux règles, images SD, avec le terrain du § 3.3 :

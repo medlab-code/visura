@@ -16,7 +16,7 @@ use eframe::egui::{
 
 use crate::barre_outils_carte::bouton_de_barre;
 use crate::barre_sombre::{self, COTE, COTE_ICONE, ESPACE, MARGE, REMBOURRAGE};
-use crate::commandes_photo::zone_assez_grande;
+use crate::commandes_photo::{self, zone_assez_grande};
 use crate::icones::Icone;
 
 /// Place d'un diviseur vertical entre deux boutons.
@@ -250,14 +250,22 @@ fn disposition(zone: Rect) -> Option<Disposition> {
     })
 }
 
-/// Mise en page du message : texte et rectangle du fond, centrés en haut ; `None` sans message ou sans place.
+/// Mise en page du message : texte et rectangle du fond, centrés en haut entre les deux groupes de boutons, ou sous eux
+/// s'ils ne lui laissent pas la place (moitié de la vue partagée, fenêtre étroite) ; `None` si la zone est trop étroite.
 fn message(
     ui: &Ui,
     zone: Rect,
     disposition: &Disposition,
     texte: &str,
 ) -> Option<(Rect, Arc<Galley>)> {
-    let largeur_max = zone.width() - 2.0 * disposition.reserve_message - 2.0 * REMBOURRAGE;
+    let largeur_entre = |reserve: f32| zone.width() - 2.0 * reserve - 2.0 * REMBOURRAGE;
+    let entre_les_groupes = largeur_entre(disposition.reserve_message);
+    let sous_les_boutons = entre_les_groupes < LARGEUR_MESSAGE_MIN;
+    let largeur_max = if sous_les_boutons {
+        largeur_entre(commandes_photo::largeur_occupee() + ECART_MESSAGE)
+    } else {
+        entre_les_groupes
+    };
     if largeur_max < LARGEUR_MESSAGE_MIN {
         return None;
     }
@@ -268,9 +276,14 @@ fn message(
         largeur_max,
     );
     let taille = galerie.size() + vec2(4.0 * REMBOURRAGE, 2.0 * REMBOURRAGE);
-    // Une ligne : à mi-hauteur des boutons ; plusieurs : vers le bas, depuis le haut de la barre.
     let hauteur_barre = COTE + 2.0 * REMBOURRAGE;
-    let haut = zone.top() + MARGE + ((hauteur_barre - taille.y) / 2.0).max(0.0);
+    let decalage = if sous_les_boutons {
+        hauteur_barre + REMBOURRAGE
+    } else {
+        // Une ligne : à mi-hauteur des boutons ; plusieurs : vers le bas, depuis le haut de la barre.
+        ((hauteur_barre - taille.y) / 2.0).max(0.0)
+    };
+    let haut = zone.top() + MARGE + decalage;
     let fond = Rect::from_min_size(pos2(zone.center().x - taille.x / 2.0, haut), taille);
     Some((fond, galerie))
 }
@@ -302,6 +315,18 @@ pub fn rectangle_du_groupe(zone: Rect, demande: Demande) -> Option<Rect> {
 /// alignent, bord droit contre bord droit.
 pub fn coin_bas_droit_du_groupe(zone: Rect, demande: Demande) -> Option<Pos2> {
     rectangle_du_groupe(zone, demande).map(|groupe| groupe.right_bottom())
+}
+
+/// Coin sous le groupe de gauche et sous le message : les panneaux flottants des mesures s'y posent, sans cacher le message.
+pub fn coin_sous_le_groupe_de_gauche(ui: &Ui, zone: Rect, texte: Option<&str>) -> Option<Pos2> {
+    let disposition = disposition(zone)?;
+    let groupe = *disposition.groupes.first()?;
+    let bas = texte
+        .and_then(|texte| message(ui, zone, &disposition, texte))
+        .map_or(groupe.bottom(), |(fond, _)| {
+            fond.bottom().max(groupe.bottom())
+        });
+    Some(pos2(groupe.left(), bas))
 }
 
 /// Centre du bouton d'une demande, pour les essais.
@@ -511,6 +536,29 @@ mod tests {
             disposition.reserve_message
                 >= MARGE + BOUTONS_DROITE.len() as f32 * COTE + 2.0 * ESPACE
         );
+    }
+
+    #[test]
+    fn le_message_passe_sous_les_boutons_quand_ils_ne_lui_laissent_pas_la_place() {
+        let texte = "Pied visé : cliquez pour le corriger";
+        // 718 : une moitié de la vue partagée, écran de 1920 points et colonne par défaut
+        for (largeur, dessous) in [(400.0, true), (718.0, true), (1200.0, false)] {
+            let zone = zone(largeur);
+            let disposition = disposition(zone).expect("zone assez grande");
+            let mut sortie = Context::default().run_ui(Default::default(), |ui| {
+                let (fond, _) = message(ui, zone, &disposition, texte).expect("message affiché");
+                assert!(zone.contains_rect(fond), "{largeur} : {fond:?}");
+                assert!(disposition.groupes.iter().all(|g| !g.intersects(fond)));
+                let bas_des_boutons = disposition.groupes[0].bottom();
+                assert_eq!(fond.top() > bas_des_boutons, dessous, "{largeur}");
+                let coin = |texte| {
+                    coin_sous_le_groupe_de_gauche(ui, zone, texte).expect("groupe de gauche")
+                };
+                assert!(coin(Some(texte)).y >= fond.bottom(), "panneau flottant");
+                assert_eq!(coin(None).y, bas_des_boutons);
+            });
+            sortie.textures_delta.clear();
+        }
     }
 
     #[test]

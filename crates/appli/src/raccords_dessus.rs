@@ -291,7 +291,7 @@ impl RaccordsDessus {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use coeur::dessus::pose::{OrigineHauteur, OrigineSigmaSol, SIGMA_ROUTE};
     use coeur::dessus::raccords::VoisineRecalee;
     use geo::geodesie::LonLat;
@@ -587,7 +587,7 @@ mod tests {
         assert_eq!(calculer(probleme).err(), Some(Refus::DonneesIncompletes));
     }
 
-    fn retenu(avant: f64, apres: f64) -> Avancement {
+    pub(crate) fn retenu(avant: f64, apres: f64) -> Avancement {
         let recalee = VoisineRecalee {
             position: PointLocal {
                 est: 0.0,
@@ -607,6 +607,16 @@ mod tests {
             ecarts_restants: Vec::new(),
             deformations: Vec::new(),
             seule_voisine: None,
+        })))
+    }
+
+    /// Recalage retenu avec une seule des voisines, l'autre gardant sa pose d'origine.
+    pub(crate) fn retenu_sur_une_seule_voisine() -> Avancement {
+        let retenu = retenu(0.0724, 0.0281);
+        let recalage = retenu.recalage().expect("retenu").clone();
+        Avancement::Termine(Issue::Retenu(Arc::new(Recalage {
+            seule_voisine: Some(0),
+            ..recalage
         })))
     }
 

@@ -123,6 +123,8 @@ impl Visura {
         contexte.show_viewport_immediate(id, demande, |ui, _| {
             let contexte = ui.ctx().clone();
             self.fenetre_carte.suivre_le_format(&contexte);
+            // Avant la carte et ses touches, comme dans la fenêtre principale.
+            self.fermer_la_vue_partagee_si_echap(&contexte);
             self.abandonner_la_mesure_de_la_carte_si_echap(&contexte);
             let carte = CentralPanel::default()
                 .frame(Frame::NONE)

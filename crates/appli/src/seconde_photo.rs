@@ -11,16 +11,18 @@ use coeur::hauteur::Direction;
 use coeur::vue::normaliser_angle;
 use eframe::egui::{
     Align, Align2, Button, Color32, Context, CursorIcon, FontId, Frame, Key, Layout, Modifiers,
-    Rect, Sense, Ui, UiBuilder, pos2,
+    Popup, Rect, Sense, Ui, UiBuilder, pos2,
 };
 use services::panoramax::Photo;
 
 use crate::Visura;
+use crate::capture::Capture;
 use crate::dessin_hauteur::Cadre;
 use crate::fiche::filet;
 use crate::mesure_hauteur::{Mesures, SessionHauteur};
 use crate::mouvement::{Dosage, Mouvement};
 use crate::photo::PhotoOuverte;
+use crate::reglage_image::ReglageImage;
 use crate::rendu_photo::{RenduPhoto, SecondRendu};
 use crate::telechargement::Telechargeur;
 use crate::visionneuse::{self, ActionVisionneuse, Interrupteurs};
@@ -388,6 +390,27 @@ impl VuePartagee {
         self.ecartee = premiere_visee(mesures);
     }
 
+    /// Écarte le panneau si Échap est enfoncée dans la fenêtre de `contexte`, et prend la touche. Un champ de texte, un menu,
+    /// ou un panneau ouvert sous la barre de la photo passent avant : la touche leur est laissée.
+    fn ecarter_si_echap(
+        &mut self,
+        contexte: &Context,
+        mesures: &mut Mesures,
+        capture: &Capture,
+        reglage: &ReglageImage,
+    ) {
+        let touche_prise = capture.menu_ouvert
+            || reglage.ouvert
+            || contexte.text_edit_focused()
+            || Popup::is_any_open(contexte);
+        if self.ouverte()
+            && !touche_prise
+            && contexte.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.ecarter(mesures);
+        }
+    }
+
     fn oublier_l_ecart_perime(&mut self, mesures: &Mesures) {
         if premiere_visee(mesures).is_none() {
             self.ecartee = None;
@@ -396,13 +419,16 @@ impl VuePartagee {
 }
 
 impl Visura {
-    /// Échap ferme le panneau de droite, et rien d'autre (il ne quitte pas le plein écran).
+    /// Échap ferme le panneau de droite, et rien d'autre (il ne quitte pas le plein écran). `contexte` : celui de la fenêtre
+    /// dont on lit les touches, la principale ou celle de la carte détachée.
     pub(crate) fn fermer_la_vue_partagee_si_echap(&mut self, contexte: &Context) {
-        if self.vue_partagee.ouverte()
-            && !self.clavier_photo_bloque
-            && contexte.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
-        {
-            self.vue_partagee.ecarter(&mut self.hauteur.mesures);
+        if !self.clavier_photo_bloque {
+            self.vue_partagee.ecarter_si_echap(
+                contexte,
+                &mut self.hauteur.mesures,
+                &self.capture,
+                &self.reglage,
+            );
         }
     }
 
@@ -603,10 +629,8 @@ mod tests {
     use services::panoramax::Voisine;
 
     use super::*;
-    use crate::capture::Capture;
     use crate::carte_dates::Legende;
     use crate::photo::essais::{fiche_a_360, photo_prete_pour_essai};
-    use crate::reglage_image::ReglageImage;
     use crate::rendu_photo::hors_ecran::{image, lire_image, peripherique};
     use crate::rendu_photo::{Cible, Panneau, RappelPhoto};
     use crate::vignettes::Vignettes;
@@ -1032,6 +1056,60 @@ mod tests {
             assert!(clavier.action.is_none(), "depuis la carte détachée");
         });
         sortie.textures_delta.clear();
+    }
+
+    /// Échap dans une fenêtre, vue partagée ouverte et photo en plein écran. Rend vrai si le panneau de droite est écarté,
+    /// et vrai si la touche reste pour les autres.
+    fn echap(capture: &Capture, reglage: &ReglageImage) -> [bool; 2] {
+        let contexte = Context::default();
+        let telechargeur = Telechargeur::new(client(), contexte.clone());
+        let mut vue = VuePartagee {
+            ecartee: None,
+            seconde: Some(SecondePhoto::nouvelle("depart".to_owned(), telechargeur)),
+        };
+        let mut hauteur = hauteur_avec_une_visee();
+        let entree = RawInput {
+            events: touche(Key::Escape),
+            ..RawInput::default()
+        };
+        let mut reste = false;
+        let mut sortie = contexte.run_ui(entree, |ui| {
+            vue.ecarter_si_echap(ui.ctx(), &mut hauteur.mesures, capture, reglage);
+            let interrupteurs = Interrupteurs {
+                vue_partagee: true,
+                plein_ecran: true,
+                ..Interrupteurs::default()
+            };
+            let clavier = visionneuse::clavier_de_la_carte(
+                ui,
+                &photo_prete_pour_essai(Some(0.0)),
+                (&mut hauteur, &mut crate::sig::SessionSig::default()),
+                &mut Mouvement::default(),
+                Dosage::default(),
+                interrupteurs,
+            );
+            reste = clavier.action.is_some();
+        });
+        sortie.textures_delta.clear();
+        [vue.ecartee.is_some(), reste]
+    }
+
+    #[test]
+    fn echap_ferme_le_panneau_de_droite_sans_quitter_le_plein_ecran() {
+        let ferme = echap(&Capture::default(), &ReglageImage::default());
+        assert_eq!(ferme, [true, false]);
+    }
+
+    #[test]
+    fn echap_est_laissee_au_menu_ou_au_panneau_ouvert_sous_la_barre() {
+        let mut capture = Capture::default();
+        capture.menu_ouvert = true;
+        assert_eq!(echap(&capture, &ReglageImage::default()), [false, true]);
+        let reglage = ReglageImage {
+            ouvert: true,
+            ..ReglageImage::default()
+        };
+        assert_eq!(echap(&Capture::default(), &reglage), [false, true]);
     }
 
     #[test]

@@ -3,7 +3,8 @@
 
 # Revue de code : suivi
 
-Trois revues : celle du 22/12/2026 au soir, en cours (ponts, cadastre, carte, interface redessinée) ; celle du
+Quatre revues : celle du 23/12/2026, en cours (vue partagée de la mesure de hauteur, vue du dessus, corrections de la revue
+et de l'audit précédents) ; celle du 22/12/2026 au soir, en cours (ponts, cadastre, carte, interface redessinée) ; celle du
 22/12/2026 au matin (onglet SIG, fiches PDF, filtres, cache) ; celle du 20/12/2026, soldée (profils, export PNG/PDF,
 réglage manuel de la chute, vue du dessus, carte et favoris).
 
@@ -38,6 +39,25 @@ fichier SIG piégé reçu d'un tiers. Aucun moyen trouvé d'exécuter du code ni
   de signature : elle demande un certificat payant.
 - [x] **Dépendances** : `tools/avis-securite.py`, à lancer avant chaque version. Six avis informatifs le 22/12/2026, tous
   indirects ; `memmap2` 0.5.10 vient du cache HTTP de `walkers`, que Visura n'utilise pas.
+
+## Revue du 23/12/2026
+
+Code ajouté de `bce2dc0` à `baebb54`, y compris les corrections de la revue et de l'audit du 22/12/2026, jamais relues
+jusque-là. Quatre défauts trouvés à la lecture et vérifiés dans le code, sans avoir été reproduits à l'écran. Ni panique, ni
+perte de données, ni erreur de calcul trouvées.
+
+### Corrigé le 23/12/2026, reste à valider à l'écran
+
+- [x] **Bilan de la vue du dessus** (`vue_dessus.rs`, `reserve_des_raccords`) : quand les raccords ne sont recalés qu'avec une
+  seule voisine et que « Véhicule masqué » est allumé, une réserve dit que l'autre peut décaler le sol sous le véhicule ; le
+  bilan restait vert.
+- [x] **Message en haut de la photo** (`barre_photo.rs`, `message`) : il passe sous les boutons quand ils ne lui laissent pas la
+  place ; il disparaissait sous 732 points de large, donc dans chaque moitié de la vue partagée sur un écran de 1920. En
+  plein écran, le panneau flottant des mesures se place dessous.
+- [x] **Échap, vue partagée** (`seconde_photo.rs`, `ecarter_si_echap`) : la touche est laissée au menu « Capture » ou au panneau
+  « Luminosité et contraste » ouvert ; elle fermait la photo de droite à leur place.
+- [x] **Échap, carte détachée** (`fenetre_carte.rs`) : la touche ferme aussi la vue partagée depuis la fenêtre de la carte ; en
+  plein écran, elle en faisait sortir la photo. L'appel depuis cette fenêtre n'a pas d'essai automatique.
 
 ## Revue du 22/12/2026, soir
 

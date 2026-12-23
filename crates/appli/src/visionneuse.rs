@@ -10,7 +10,8 @@ use coeur::cadastre::Camera;
 use coeur::hauteur::Direction;
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{
-    Align2, Area, Color32, CursorIcon, Event, FontId, Frame, Id, Key, Order, Rect, Sense, Ui, vec2,
+    Align2, Area, Color32, CursorIcon, Event, FontId, Frame, Id, Key, Order, Pos2, Rect, Sense, Ui,
+    vec2,
 };
 use eframe::egui_wgpu::Callback;
 
@@ -705,11 +706,15 @@ fn barre_du_haut(
         capture.demander(mode, &photo.fiche.id);
     }
     // Colonne de la carte masquée : les commandes de la mesure sont dans un panneau sous le groupe de gauche.
-    if barre.plein_ecran && hauteur.mesures.active() {
-        panneau_flottant_hauteur(ui, photo, zone, hauteur);
-    }
-    if barre.plein_ecran && hauteur.mesures.largeur_active() {
-        panneau_flottant_largeur(ui, zone, hauteur);
+    if barre.plein_ecran
+        && let Some(coin) = barre_photo::coin_sous_le_groupe_de_gauche(ui, zone, barre.message)
+    {
+        if hauteur.mesures.active() {
+            panneau_flottant_hauteur(ui, photo, coin, hauteur);
+        }
+        if hauteur.mesures.largeur_active() {
+            panneau_flottant_largeur(ui, coin, hauteur);
+        }
     }
     None
 }
@@ -719,20 +724,17 @@ const LARGEUR_PANNEAU_HAUTEUR: f32 = 340.0;
 /// Écart entre la barre du haut et le panneau flottant (valeur de départ, à ajuster à l'essai).
 const ECART_PANNEAU_HAUTEUR: f32 = 6.0;
 
-/// Panneau flottant des commandes de hauteur, son coin haut gauche sous le groupe de gauche de la barre du haut. Il
-/// n'a pas de liste des mesures : elle reste masquée avec la colonne de la carte.
+/// Panneau flottant des commandes de hauteur, son coin haut gauche sous `coin`, celui du groupe de gauche de la barre du
+/// haut. Il n'a pas de liste des mesures : elle reste masquée avec la colonne de la carte.
 fn panneau_flottant_hauteur(
     ui: &Ui,
     photo: &PhotoOuverte,
-    zone: Rect,
+    coin: Pos2,
     hauteur: &mut SessionHauteur,
 ) {
-    let Some(groupe) = barre_photo::rectangle_du_groupe(zone, Demande::Hauteur) else {
-        return;
-    };
     Area::new(Id::unique("panneau_flottant_hauteur"))
         .order(Order::Foreground)
-        .fixed_pos(groupe.left_bottom() + vec2(0.0, ECART_PANNEAU_HAUTEUR))
+        .fixed_pos(coin + vec2(0.0, ECART_PANNEAU_HAUTEUR))
         .sense(Sense::click_and_drag())
         .show(ui.ctx(), |ui| {
             Frame::popup(ui.style()).show(ui, |ui| {
@@ -748,13 +750,10 @@ fn panneau_flottant_hauteur(
 }
 
 /// Panneau flottant des commandes de largeur, sous le groupe de gauche de la barre du haut, comme celui de la hauteur.
-fn panneau_flottant_largeur(ui: &Ui, zone: Rect, hauteur: &mut SessionHauteur) {
-    let Some(groupe) = barre_photo::rectangle_du_groupe(zone, Demande::Largeur) else {
-        return;
-    };
+fn panneau_flottant_largeur(ui: &Ui, coin: Pos2, hauteur: &mut SessionHauteur) {
     Area::new(Id::unique("panneau_flottant_largeur"))
         .order(Order::Foreground)
-        .fixed_pos(groupe.left_bottom() + vec2(0.0, ECART_PANNEAU_HAUTEUR))
+        .fixed_pos(coin + vec2(0.0, ECART_PANNEAU_HAUTEUR))
         .sense(Sense::click_and_drag())
         .show(ui.ctx(), |ui| {
             Frame::popup(ui.style()).show(ui, |ui| {

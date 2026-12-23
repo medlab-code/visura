@@ -928,8 +928,23 @@ impl VueDuDessus {
         let route = self.terrain_de(&scene.photo).map(|t| &t.valeur.route);
         let devers = texte_devers_invraisemblable(&scene.pose, route);
         let terrain = [sol_plat, devers, relief];
-        bilan_du_calcul(calage, &scene.pose, terrain, &scene.raccords)
+        let raccords = reserve_des_raccords(&scene.raccords, self.masque_le_vehicule());
+        bilan_du_calcul(calage, &scene.pose, terrain, raccords)
     }
+}
+
+/// Réserve sur les raccords : recalage en échec, ou réussi avec une seule voisine alors que l'autre, restée à sa pose
+/// d'origine, peut fournir le sol sous le véhicule masqué.
+fn reserve_des_raccords(raccords: &Avancement, vehicule_masque: bool) -> Option<String> {
+    if raccords.echoue() {
+        return Some(format!("Raccords {}", raccords.texte()));
+    }
+    let une_seule = raccords
+        .recalage()
+        .is_some_and(|recalage| recalage.seule_voisine.is_some());
+    (une_seule && vehicule_masque).then(|| {
+        "Une photo voisine n'est pas recalée : sol peut-être décalé sous le véhicule".to_owned()
+    })
 }
 
 /// Réserve sur un dévers invraisemblable lu sous le véhicule, s'il sert à l'inclinaison (sol pas supposé plat, inclinaison
@@ -949,12 +964,12 @@ fn texte_devers_invraisemblable(pose: &PoseDessus, route: Option<&PlanRoute>) ->
     ))
 }
 
-/// Bilan d'après le calage, la pose, les réserves déjà écrites sur le terrain (sol plat, dévers, relief), et les raccords.
+/// Bilan d'après le calage, la pose, et les réserves déjà écrites sur le terrain (sol plat, dévers, relief) et les raccords.
 fn bilan_du_calcul(
     calage: EtatCalage,
     pose: &PoseDessus,
     terrain: [Option<String>; 3],
-    raccords: &Avancement,
+    raccords: Option<String>,
 ) -> Bilan {
     if calage == EtatCalage::EnCours {
         return Bilan::EnCours;
@@ -963,12 +978,9 @@ fn bilan_du_calcul(
         .then(|| "Photo non calée : inclinaison supposée".to_owned());
     let hauteur = (pose.origine_hauteur == OrigineHauteur::Supposee)
         .then(|| "Hauteur de la caméra supposée".to_owned());
-    let non_recales = raccords
-        .echoue()
-        .then(|| format!("Raccords {}", raccords.texte()));
     let reserves: Vec<String> = std::iter::once(non_calee)
         .chain(terrain)
-        .chain([hauteur, non_recales])
+        .chain([hauteur, raccords])
         .flatten()
         .collect();
     if reserves.is_empty() {
@@ -1090,10 +1102,9 @@ mod tests {
 
     #[test]
     fn le_bilan_dit_tout_ce_qui_est_suppose() {
-        let sans_voisine = Avancement::SansVoisine;
         let bilan = |calage, pose: &PoseDessus, sol_plat: Option<&str>| {
             let sol_plat = sol_plat.map(str::to_owned);
-            bilan_du_calcul(calage, pose, [sol_plat, None, None], &sans_voisine)
+            bilan_du_calcul(calage, pose, [sol_plat, None, None], None)
         };
         let mut pose = pose();
         assert_eq!(bilan(EtatCalage::Calee, &pose, None), Bilan::Sur);
@@ -1116,10 +1127,25 @@ mod tests {
                 EtatCalage::Calee,
                 &super::tests::pose(),
                 [None, None, None],
-                &interrompu
+                reserve_des_raccords(&interrompu, false)
             ),
             Bilan::Reserves(vec!["Raccords non recalés : calcul interrompu".to_owned()])
         );
+    }
+
+    #[test]
+    fn une_voisine_non_recalee_se_dit_si_elle_peut_fournir_le_sol() {
+        let une_seule = crate::raccords_dessus::tests::retenu_sur_une_seule_voisine();
+        let reserve = reserve_des_raccords(&une_seule, true).expect("une réserve");
+        assert!(reserve.contains("n'est pas recalée"), "{reserve}");
+        assert_eq!(
+            reserve_des_raccords(&une_seule, false),
+            None,
+            "sans véhicule masqué, les voisines ne sont pas dessinées"
+        );
+        let toutes = crate::raccords_dessus::tests::retenu(0.0724, 0.0281);
+        assert_eq!(reserve_des_raccords(&toutes, true), None);
+        assert_eq!(reserve_des_raccords(&Avancement::SansVoisine, true), None);
     }
 
     #[test]
