@@ -12,13 +12,17 @@
 //    mais inférieure à 1 : le véhicule reste visible si personne d'autre ne voit le point ;
 //  - voisine : rejetée si son propre contour cache le point ou s'il est à plus de sa portée ; sinon entre `VOISINE_MIN`
 //    et `VOISINE_MIN + VOISINE_ETENDUE`, croissante avec l'erreur attendue (choix de Visura : e / (e + 1), strictement
-//    croissante, là où le site écrête l'erreur à 1 et perdrait l'ordre des erreurs fortes).
+//    croissante, là où le site écrête l'erreur à 1 et perdrait l'ordre des erreurs fortes) ;
+//  - voisine qui mord sur la marge de son contour (`voisine_qui_deborde`) : après toutes celles qui voient le point, avant
+//    `DERNIER_RECOURS`, le moindre débord d'abord.
 // Sans voisine, le contour est ignoré (genre AUCUN) : l'image est celle d'une photo seule.
 // Teinte (`teinte.rs`) : la voisine multiplie sa couleur par le rapport lu dans sa texture (groupe 2), avant le grisé ;
 // la photo affichée lit une texture nulle et reste intacte. `fs_seul` dessine une photo seule, sans grisé, pour mesurer
 // sa luminosité lente.
 // Affichage seulement : aucune mesure ne doit s'appuyer sur ce fichier.
 
+const DEBORD_MIN: f32 = 0.6;
+const DEBORD_ETENDUE: f32 = 0.2;
 const DERNIER_RECOURS: f32 = 0.9;
 const DEMI_EMPRISE_DEFORMATION: f32 = 15.0;
 const DEPLACEMENT_MAX: f32 = 0.15;
@@ -150,31 +154,35 @@ fn fs_main(entree: Sortie) -> SortieFragment {
         discard;
     }
     let depuis_la_camera = entree.monde - d.photos[0].camera.xyz;
+    let decale = entree.monde + vec3<f32>(deplacement_au_point(entree.monde), 0.0);
     var profondeur = 0.0;
     if d.photos[0].photo.y != AUCUN {
-        let cache = cache_par_le_vehicule(0, depuis_la_camera);
         if d.photos[0].photo.x < 0.5 {
-            if cache {
+            if cache_par_le_vehicule(0, depuis_la_camera) {
                 profondeur = DERNIER_RECOURS;
             }
         } else {
             // Là où la photo affichée voit le sol, elle l'emporte toujours : inutile de lire la voisine, c'est presque
             // toute l'image.
-            if !cache_par_le_vehicule(1, entree.monde - d.photos[1].camera.xyz) || voisine_inutilisable(0, depuis_la_camera) {
+            if !cache_par_le_vehicule(1, entree.monde - d.photos[1].camera.xyz) || trop_loin(0, depuis_la_camera) {
                 discard;
             }
-            profondeur = profondeur_de_la_voisine(0, depuis_la_camera);
+            let mord = max(debord(0, depuis_la_camera), debord(0, decale - d.photos[0].camera.xyz));
+            if mord > DEBORD_PERMIS {
+                discard;
+            }
+            profondeur = select(
+                profondeur_de_la_voisine(0, depuis_la_camera),
+                DEBORD_MIN + DEBORD_ETENDUE * mord / DEBORD_PERMIS,
+                mord > 0.0,
+            );
         }
-    }
-    let decale = entree.monde + vec3<f32>(deplacement_au_point(entree.monde), 0.0);
-    if d.photos[0].photo.y != AUCUN && d.photos[0].photo.x >= 0.5 && cache_par_le_vehicule(0, decale - d.photos[0].camera.xyz) {
-        discard;
     }
     let brute = couleur_surechantillonnee(
         decale,
         par_pixel_x,
         par_pixel_y,
-        d.photos[0].photo.y != AUCUN && profondeur != DERNIER_RECOURS && pres_du_vehicule(0, decale - d.photos[0].camera.xyz),
+        d.photos[0].photo.y != AUCUN && profondeur < DEBORD_MIN && pres_du_vehicule(0, decale - d.photos[0].camera.xyz),
     );
     let retouche = (brute + PLANCHER) * (exp(ecart_de_teinte(entree.monde)) - 1.0);
     let couleur = clamp(brute + retouche, vec3<f32>(0.0), vec3<f32>(1.0));

@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Une photo posée au-dessus du sol, telle que la lit `photo_au_sol.wgsl` : pour la vue du dessus
-//! (`rendu_dessus`). Aucun calcul ici : la matrice, la
-//! caméra, le contour et les coefficients de l'erreur viennent de `coeur::dessus`.
+//! Une photo posée au-dessus du sol, telle que la lit `photo_au_sol.wgsl` : pour la vue du dessus (`rendu_dessus`). Aucun
+//! calcul ici : la matrice, la caméra, le contour et les coefficients de l'erreur viennent de `coeur::dessus`.
 
 use bytemuck::{Pod, Zeroable};
 use coeur::dessus::contour::{COLONNES, Contour, ELLIPSE_DEMI_LARGE, ELLIPSE_DEMI_LONG};
-use coeur::dessus::source::{FACTEUR_OMBRE, PORTEE_VOISINE, PhotoDessus, Photos};
+use coeur::dessus::source::{
+    DEBORD_D_UNE_VOISINE, FACTEUR_OMBRE, PORTEE_VOISINE, PhotoDessus, Photos,
+};
 
 /// Valeurs du genre du contour de `photo_au_sol.wgsl` (AUCUN, RELEVE, ELLIPSE).
 const GENRE_AUCUN: f32 = 0.0;
@@ -25,6 +26,9 @@ pub struct PhotoAuSol {
     ellipse: [f32; 4],
     contour: [[f32; 4]; COLONNES / 4],
 }
+
+// Parité avec `DEBORD_PERMIS` de `photo_au_sol.wgsl`.
+const _: () = assert!(DEBORD_D_UNE_VOISINE == 2.0);
 
 // Le tableau du contour est lu par 4 dans le shader : `array<vec4<f32>, 32>`.
 const _: () = assert!(COLONNES == 4 * 32);

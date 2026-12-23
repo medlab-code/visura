@@ -474,6 +474,11 @@ un groupe 2 dans `dessus.wgsl`.
   | normale, 1 092 × 2 048 px | 25 ms | 7,5 ms |
   | haute résolution, 2 185 × 4 096 px | 96 ms | 22 ms |
 
+- Sol que personne ne voit (corrigé le 23/12/2026) : à moins de 5 m d'écart, les deux voisines cachent la même bande sous la caméra,
+  et le nadir de la photo affichée y restait (A38, photo 8402a94e : voisines à 5,06 m, puis 4,80 et 4,88 m une fois calées, bande de
+  0,5 × 2,3 m, qui paraissait donc au calage). Là, et là seulement, la voisine qui déborde le moins sur le contour de son véhicule
+  sert, de 2° au plus (`DEBORD_D_UNE_VOISINE`, commun avec la visionneuse), sur les 2,5° de marge des contours relevés. Vaut pour le
+  dessin, les tuiles et l'incertitude (`choisir_source`). Plus près encore, la vraie carrosserie cache le sol : le véhicule reste.
 - Allégements (23/12/2026, pour des portables à petite carte graphique) :
   - une voisine n'est lue que là où le véhicule de la photo affichée cache le sol (ailleurs elle perdait toujours, après avoir été
     calculée), et le contour n'est examiné échantillon par échantillon qu'à moins de 10° du bord (`pres_du_vehicule`) : image
@@ -488,7 +493,7 @@ un groupe 2 dans `dessus.wgsl`.
 `coeur::dessus::masque`, maillage du sol dans `coeur::dessus::nappe` ; la lecture d'un panorama est partagée avec la vue du dessus
 (`panorama.wgsl`).
 
-- Quand : bouton « Masquer le véhicule » de la barre de la photo, éteint au lancement, indépendant de la vue du dessus et de sa case.
+- Quand : bouton « Masquer le véhicule » de la barre de la photo (voiture vue de dessus, barrée quand elle est masquée), éteint au lancement, indépendant de la vue du dessus et de sa case.
   Grisé sans contour relevé, sans voisine utilisable, et pendant une mesure de hauteur ou un recalage. Le masque s'affiche dès qu'une voisine est
   dans la carte graphique, d'abord en SD (déjà préchargée), puis en HD ; il n'attend ni le terrain, ni les raccords, ni le rendu de la
   vue du dessus.

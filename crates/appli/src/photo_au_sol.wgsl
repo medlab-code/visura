@@ -12,6 +12,10 @@ const RELEVE: f32 = 1.0;
 const ELLIPSE: f32 = 2.0;
 // Degrés au-delà desquels un pixel ne touche plus le bord du véhicule, même là où le contour monte raide (rétroviseurs).
 const MARGE_DU_BORD: f32 = 10.0;
+// Degrés dont une voisine peut mordre sur le contour relevé de son véhicule (`DEBORD_D_UNE_VOISINE` de
+// `coeur::dessus::source`), et valeur au-delà pour l'ellipse, qui n'a pas de marge.
+const DEBORD_PERMIS: f32 = 2.0;
+const DEBORD_INTERDIT: f32 = 90.0;
 const VOISINE_MIN: f32 = 0.01;
 const VOISINE_ETENDUE: f32 = 0.49;
 
@@ -89,6 +93,14 @@ fn cache_par_le_vehicule(k: i32, rayon: vec3<f32>) -> bool {
     return marge_du_releve(k, rayon) < 0.0;
 }
 
+// Degrés dont la direction `rayon` mord sur le véhicule de la voisine, 0 si elle voit le sol.
+fn debord(k: i32, rayon: vec3<f32>) -> f32 {
+    if d.photos[k].photo.y == ELLIPSE {
+        return select(0.0, DEBORD_INTERDIT, dans_l_ellipse(k, rayon.xy));
+    }
+    return max(-marge_du_releve(k, rayon), 0.0);
+}
+
 // Le véhicule peut cacher une partie du pixel (un à deux centimètres de sol) dont le centre est dans la direction `rayon` : le
 // contour n'est à examiner point par point que là.
 fn pres_du_vehicule(k: i32, rayon: vec3<f32>) -> bool {
@@ -107,5 +119,10 @@ fn profondeur_de_la_voisine(k: i32, rayon: vec3<f32>) -> f32 {
 
 // Une voisine ne sert pas au point : son véhicule le cache ou il est au-delà de sa portée.
 fn voisine_inutilisable(k: i32, depuis_la_camera: vec3<f32>) -> bool {
-    return cache_par_le_vehicule(k, depuis_la_camera) || length(depuis_la_camera.xy) > d.photos[k].erreur.z;
+    return cache_par_le_vehicule(k, depuis_la_camera) || trop_loin(k, depuis_la_camera);
+}
+
+// Le point est au-delà de la portée d'une voisine.
+fn trop_loin(k: i32, depuis_la_camera: vec3<f32>) -> bool {
+    return length(depuis_la_camera.xy) > d.photos[k].erreur.z;
 }

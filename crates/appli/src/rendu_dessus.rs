@@ -851,7 +851,7 @@ mod tests {
     use std::sync::Arc;
 
     use coeur::dessus::cadre::cadre;
-    use coeur::dessus::contour::{CLIO_5_BLANCHE, Contour};
+    use coeur::dessus::contour::{CAPTUR, CLIO_5_BLANCHE, Contour};
     use coeur::dessus::pose::{
         OrigineHauteur, OrigineInclinaison, OrigineSigmaSol, PoseDessus, RaisonSolPlat,
         SigmaInclinaison,
@@ -1374,6 +1374,29 @@ mod tests {
                 "{etiquette} : les trois photos doivent paraître, comptes {comptes:?}"
             );
         }
+    }
+
+    #[test]
+    fn le_nadir_ne_reste_pas_ou_les_deux_voisines_mordent_sur_leur_marge() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let scene = Scene {
+            positions: [point(0.0, 0.0), point(0.0, -4.5), point(0.0, 4.5)],
+            ..Scene::nouvelle(false, Contour::Releve(&CAPTUR), false)
+        };
+        let voisines = scene.voisines();
+        let photos = photos_de(&scene, &voisines);
+        let milieu = point(0.0, 0.0);
+        assert!(voisines.iter().all(|v| v.cache(milieu, None)));
+        let comptes = comparer_aux_sources(&peripherique, &photos, "bande cachée par toutes");
+        assert!(comptes.iter().all(|&n| n > 20), "{comptes:?}");
+        let pixels = rendre_photos(&peripherique, &photos, images_unies());
+        let [r, v, b] = COULEURS[0];
+        assert!(
+            !proche(pixel_a(&pixels, 0.0, 0.0), [r, v, b, 255], 3),
+            "le nadir"
+        );
     }
 
     #[test]

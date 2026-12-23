@@ -14,7 +14,7 @@
 
 use geo::geodesie::LonLat;
 
-use crate::dessus::source::{PORTEE_VOISINE, PhotoDessus, Photos, Source};
+use crate::dessus::source::{DEBORD_D_UNE_VOISINE, PORTEE_VOISINE, PhotoDessus, Photos, Source};
 use crate::largeur::Droite;
 use crate::points::Vecteur;
 use crate::repere::{PointLocal, vers_local};
@@ -26,9 +26,6 @@ pub const VOISINES_MAX: usize = 2;
 pub const FONDU_DU_CONTOUR: f64 = 6.0;
 /// Largeur (degrés) sur laquelle une voisine s'efface à l'approche de son propre véhicule. Choix de Visura, à l'œil.
 pub const FONDU_D_UNE_VOISINE: f64 = 4.0;
-/// Débord (degrés) permis sur le véhicule d'une voisine : son contour a 2,5° de marge, où le sol se voit presque toujours. Il
-/// compte très peu, sauf là où l'autre voisine ne voit rien : sans lui, un filet de carrosserie resterait sous la caméra.
-pub const DEBORD_D_UNE_VOISINE: f64 = 2.0;
 /// Demi-largeur (m) du fondu entre les deux voisines, de part et d'autre de la caméra. Choix de Visura, à l'œil.
 pub const DEMI_RACCORD: f64 = 1.0;
 /// Écart (m) gardé entre une droite de largeur et le sol reconstitué : le trait et le bord de route qu'il croise, et le

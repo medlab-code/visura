@@ -59,7 +59,9 @@ pub enum Icone {
     Profil,
     /// Vue du dessus, dans la barre de la photo.
     Faucon,
-    /// Véhicule barré, dans la barre de la photo.
+    /// Véhicule vu de dessus, dans la barre de la photo : visible.
+    Vehicule,
+    /// Le même, barré : masqué.
     VehiculeMasque,
     Luminosite,
     PleinEcran,
@@ -169,9 +171,13 @@ impl Icone {
                 "faucon",
                 r#"<path transform="rotate(45 12 12) translate(0 .6)" fill="white" stroke="none" d="M12 3.2c1 0 1.6.9 1.6 2.2 0 1 .5 1.6 1.5 2C18.5 8.8 21 11.2 22.7 15.5c-2.9-2.6-5.6-3.4-8.7-3.1l-.7 3.6 1.9 4.6L12 19.3l-3.2 1.3L10.7 16l-.7-3.6c-3.1-.3-5.8.5-8.7 3.1C3 11.2 5.5 8.8 8.9 7.4c1-.4 1.5-1 1.5-2 0-1.3.6-2.2 1.6-2.2z"/>"#
             ),
+            Self::Vehicule => icone!(
+                "vehicule",
+                r#"<path d="M7 7a4 4 0 0 1 4-4h2a4 4 0 0 1 4 4v11a3 3 0 0 1-3 3h-4a3 3 0 0 1-3-3zM7.2 11c3-1.5 6.6-1.5 9.6 0M10 17.3h4M7 8.3l-2.2 1M17 8.3l2.2 1"/>"#
+            ),
             Self::VehiculeMasque => icone!(
                 "vehicule_masque",
-                r#"<path d="M4 17v-4.5l2.2-5.5h11.6l2.2 5.5v4.5zM4.5 12.5h15M6.5 17v2.5M17.5 17v2.5M3 3l18 18"/>"#
+                r#"<path d="M7 7a4 4 0 0 1 4-4h2a4 4 0 0 1 4 4v11a3 3 0 0 1-3 3h-4a3 3 0 0 1-3-3zM7.2 11c3-1.5 6.6-1.5 9.6 0M7 8.3l-2.2 1M17 8.3l2.2 1M3.8 20.6 20.2 4.2"/>"#
             ),
             Self::Luminosite => icone!(
                 "luminosite",

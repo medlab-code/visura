@@ -5,8 +5,8 @@
 //!
 //! Règle (`sourceOf`, `src/dessus-terrain.js:152`) : hors du contour de la photo affichée, c'est elle, non retouchée ;
 //! dessous, la voisine qui voit le point depuis 15 m au plus, d'erreur attendue [`PhotoDessus::erreur_attendue`] la plus
-//! faible, comptée [`FACTEUR_OMBRE`] fois dans l'ellipse de son propre véhicule (ombre et reflets) ; à défaut, la photo
-//! affichée. La même règle sert au rendu, aux tuiles utiles et à l'incertitude.
+//! faible, comptée [`FACTEUR_OMBRE`] fois dans l'ellipse de son propre véhicule (ombre et reflets) ; à défaut, celle qui ne
+//! mord que sur la marge de son contour ([`DEBORD_D_UNE_VOISINE`]) ; à défaut, la photo affichée. La même règle sert au rendu, aux tuiles utiles et à l'incertitude.
 //!
 //! Les positions sont en mètres (est, nord) depuis la caméra de la photo affichée.
 
@@ -24,6 +24,11 @@ pub const PORTEE_VOISINE: f64 = DEMI_LONG;
 /// Facteur de l'erreur attendue d'une voisine dans l'ellipse de son propre véhicule : `SHADE`, `src/dessus-terrain.js:54`
 /// (ville d946f2cf, 09/11/2026 : des taches sombres sans lui).
 pub const FACTEUR_OMBRE: f64 = 3.0;
+
+/// Débord (degrés) permis sur le véhicule d'une voisine là où aucune autre photo ne voit le sol : son contour relevé a 2,5° de
+/// marge, où le sol se voit presque toujours. Sans lui, à moins de 5 m d'écart, une bande de carrosserie resterait sous la
+/// caméra (photo 8402a94e, une fois calée).
+pub const DEBORD_D_UNE_VOISINE: f64 = 2.0;
 
 /// Une photo qui peut fournir du sol : sa position, sa pose et son contour.
 #[derive(Clone, Copy, Debug)]
@@ -172,8 +177,8 @@ impl<'a> PhotoDessus<'a> {
 }
 
 /// Photo qui fournit le point (mètres depuis la caméra de la photo affichée) : l'affichée hors de son contour ; dessous
-/// la voisine de plus faible erreur attendue qui voit le point d'au plus [`PORTEE_VOISINE`] ; à défaut l'affichée.
-/// `sol` : terrain autour de la photo affichée (`None` : sol plat). `sourceOf`, `src/dessus-terrain.js:152`.
+/// la voisine de plus faible erreur attendue qui voit le point d'au plus [`PORTEE_VOISINE`] ; à défaut
+/// [`voisine_qui_deborde`] ; à défaut l'affichée. `sol` : terrain autour de la photo affichée (`None` : sol plat). `sourceOf`, `src/dessus-terrain.js:152`.
 pub fn choisir_source(
     point: PointLocal,
     sol: Option<&Grille>,
@@ -193,13 +198,36 @@ pub fn choisir_source(
             meilleure = (Source::Voisine(rang), erreur);
         }
     }
+    if meilleure.0 == Source::Affichee {
+        return voisine_qui_deborde(point, sol, voisines).map_or(Source::Affichee, Source::Voisine);
+    }
     meilleure.0
+}
+
+/// Rang de la voisine dont le véhicule relevé cache le point du moindre angle, [`DEBORD_D_UNE_VOISINE`] au plus.
+fn voisine_qui_deborde(
+    point: PointLocal,
+    sol: Option<&Grille>,
+    voisines: &[PhotoDessus],
+) -> Option<usize> {
+    let marge = |voisine: &PhotoDessus| {
+        let releve = matches!(voisine.contour, Contour::Releve(_));
+        (releve && voisine.distance(point) <= PORTEE_VOISINE)
+            .then(|| voisine.marge_du_vehicule(voisine.vers_le_sol(point, sol)))
+            .filter(|&marge| marge >= -DEBORD_D_UNE_VOISINE)
+    };
+    voisines
+        .iter()
+        .enumerate()
+        .filter_map(|(rang, voisine)| Some((rang, marge(voisine)?)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(rang, _)| rang)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dessus::contour::CLIO_5_BLANCHE;
+    use crate::dessus::contour::{CAPTUR, CLIO_5_BLANCHE};
     use crate::dessus::scenes::une_pose;
 
     fn point(est: f64, nord: f64) -> PointLocal {
@@ -258,6 +286,32 @@ mod tests {
             choisir_source(point(0.0, 0.5), None, &affichee, &[loin]),
             Source::Affichee
         );
+    }
+
+    #[test]
+    fn le_sol_cache_par_les_deux_voisines_vient_de_la_marge_de_l_une_d_elles() {
+        // Photo 8402a94e (A38), une fois calée : ses voisines, à 4,80 et 4,88 m, cachent toutes deux une bande sous la caméra
+        let pose = une_pose(2.04, 0.0, 0.0, 0.0);
+        let contour = Contour::Releve(&CAPTUR);
+        let affichee = PhotoDessus::nouvelle(point(0.0, 0.0), &pose, &contour);
+        let voisines =
+            [-4.88, 4.80].map(|nord| PhotoDessus::nouvelle(point(0.0, nord), &pose, &contour));
+        let mut caches_par_tous = 0;
+        for (i, j) in (-120..=120).flat_map(|i| (-60..=60).map(move |j| (i, j))) {
+            let p = point(f64::from(j) * 0.05, f64::from(i) * 0.05);
+            if !affichee.cache(p, None) {
+                continue;
+            }
+            caches_par_tous += usize::from(voisines.iter().all(|v| v.cache(p, None)));
+            let source = choisir_source(p, None, &affichee, &voisines);
+            assert_ne!(source, Source::Affichee, "{p:?} : le véhicule reste");
+        }
+        assert!(caches_par_tous > 50, "{caches_par_tous} points");
+        // Bien plus près, leurs vraies carrosseries le cachent : la photo affichée reste
+        let voisines =
+            [-3.0, 3.0].map(|nord| PhotoDessus::nouvelle(point(0.0, nord), &pose, &contour));
+        let source = choisir_source(point(0.0, 0.0), None, &affichee, &voisines);
+        assert_eq!(source, Source::Affichee);
     }
 
     #[test]

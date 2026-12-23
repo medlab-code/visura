@@ -103,7 +103,7 @@ pub struct Etat<'a> {
 
 impl Demande {
     /// Icône du bouton.
-    fn icone(self, plein_ecran: bool) -> Icone {
+    fn icone(self, etat: &Etat) -> Icone {
         match self {
             Self::Hauteur => Icone::Hauteur,
             Self::Largeur => Icone::Largeur,
@@ -112,10 +112,11 @@ impl Demande {
             Self::ToutEffacer => Icone::Supprimer,
             Self::Profil => Icone::Profil,
             Self::VueDuDessus => Icone::Faucon,
-            Self::VehiculeMasque => Icone::VehiculeMasque,
+            Self::VehiculeMasque if etat.allume(self) => Icone::VehiculeMasque,
+            Self::VehiculeMasque => Icone::Vehicule,
             Self::Image => Icone::Luminosite,
             Self::Capture => Icone::Photo,
-            Self::PleinEcran if plein_ecran => Icone::QuitterPleinEcran,
+            Self::PleinEcran if etat.plein_ecran => Icone::QuitterPleinEcran,
             Self::PleinEcran => Icone::PleinEcran,
         }
     }
@@ -416,7 +417,7 @@ fn bouton(ui: &Ui, peintre: &Painter, id: Id, quoi: Demande, rect: Rect, etat: &
     }
     barre_sombre::fond_du_bouton(peintre, rect, etat.allume(quoi), survole);
     let couleur = barre_sombre::encre(actif);
-    quoi.icone(etat.plein_ecran)
+    quoi.icone(etat)
         .dessiner_a_la_taille(ui, rect, couleur, COTE_ICONE);
     reponse.clicked() && actif
 }
@@ -426,7 +427,7 @@ fn bouton(ui: &Ui, peintre: &Painter, id: Id, quoi: Demande, rect: Rect, etat: &
 pub fn afficher_en_ligne(ui: &mut Ui, etat: &Etat, demandes: &[Demande]) -> Option<Demande> {
     let mut demande = None;
     for &quoi in demandes {
-        let icone = quoi.icone(etat.plein_ecran);
+        let icone = quoi.icone(etat);
         let aide = etat.aide(quoi);
         let clic = ui
             .add_enabled_ui(aide.is_ok(), |ui| {
@@ -582,6 +583,20 @@ mod tests {
         };
         assert!(mesure.aide(Demande::VehiculeMasque).is_err());
         assert!(!mesure.allume(Demande::VehiculeMasque));
+    }
+
+    #[test]
+    fn l_icone_du_vehicule_n_est_barree_que_s_il_est_masque() {
+        let icone = |masque_allume, masque_suspendu| {
+            Demande::VehiculeMasque.icone(&Etat {
+                masque_allume,
+                masque_suspendu,
+                ..etat()
+            })
+        };
+        assert_eq!(icone(false, false), Icone::Vehicule);
+        assert_eq!(icone(true, false), Icone::VehiculeMasque);
+        assert_eq!(icone(true, true), Icone::Vehicule);
     }
 
     #[test]
