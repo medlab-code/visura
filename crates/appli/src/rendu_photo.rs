@@ -23,6 +23,9 @@ use crate::table_couches::ENTREES_MAX;
 /// 64 couches pour les tuiles du sol de la vue du dessus (moitié basse d'une grille de 16 × 8), plus celles que regarde
 /// la visionneuse (valeur de départ, à ajuster à l'essai).
 pub const COUCHES_MAX: usize = 80;
+/// Couches de tuiles HD de la photo du second panneau : elle n'a pas les tuiles du sol de la vue du dessus (valeur de
+/// départ, à ajuster à l'essai).
+pub const COUCHES_SECOND: usize = 24;
 #[cfg(test)]
 use crate::panorama::FORMAT_TEXTURE;
 
@@ -83,6 +86,36 @@ pub struct Parametres {
     pub fond: [f32; 3],
     /// Luminosité et contraste en facteurs (1 = inchangé) : voir `reglage_image`.
     pub reglage: [f32; 2],
+}
+
+/// Panneau de la visionneuse, seule ou coupée en deux : chacun a son [`RenduPhoto`], donc ses textures.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Panneau {
+    #[default]
+    Principal,
+    Second,
+}
+
+/// Rendu de la photo du second panneau. Les ressources des rappels d'egui sont rangées par type : cette enveloppe le
+/// distingue du rendu principal.
+pub struct SecondRendu(pub RenduPhoto);
+
+impl Panneau {
+    fn rendu(self, ressources: &CallbackResources) -> Option<&RenduPhoto> {
+        match self {
+            Self::Principal => ressources.get::<RenduPhoto>(),
+            Self::Second => ressources.get::<SecondRendu>().map(|second| &second.0),
+        }
+    }
+
+    fn rendu_a_preparer(self, ressources: &mut CallbackResources) -> Option<&mut RenduPhoto> {
+        match self {
+            Self::Principal => ressources.get_mut::<RenduPhoto>(),
+            Self::Second => ressources
+                .get_mut::<SecondRendu>()
+                .map(|second| &mut second.0),
+        }
+    }
 }
 
 /// Ce que dessine un rappel : la photo de la visionneuse, ou celle de la loupe (disque, vue et taille à elle).
@@ -503,6 +536,7 @@ fn taille_de_la_zone(zone: Rect, ecran: &ScreenDescriptor, limite: u32) -> [u32;
 /// Rappel d'egui : photo à dessiner dans le rectangle de la visionneuse ou de la loupe. Les envois de textures
 /// ne sont pris que par la visionneuse : la loupe montre les mêmes textures.
 pub struct RappelPhoto {
+    pub panneau: Panneau,
     pub cible: Cible,
     /// Zone du rappel, en points.
     pub zone: Rect,
@@ -520,7 +554,7 @@ impl CallbackTrait for RappelPhoto {
         _encodeur: &mut wgpu::CommandEncoder,
         ressources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if let Some(rendu) = ressources.get_mut::<RenduPhoto>() {
+        if let Some(rendu) = self.panneau.rendu_a_preparer(ressources) {
             match self.cible {
                 Cible::Principale => {
                     let mut file = self.envois.lock().unwrap_or_else(PoisonError::into_inner);
@@ -549,7 +583,7 @@ impl CallbackTrait for RappelPhoto {
         passe: &mut wgpu::RenderPass<'static>,
         ressources: &CallbackResources,
     ) {
-        if let Some(rendu) = ressources.get::<RenduPhoto>() {
+        if let Some(rendu) = self.panneau.rendu(ressources) {
             match self.cible {
                 Cible::Principale => rendu.recopier(passe),
                 Cible::Loupe => rendu.dessiner(passe, Cible::Loupe),

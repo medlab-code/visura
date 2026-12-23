@@ -200,6 +200,12 @@ Gestes de la hauteur, décidés avec l'auteur (17/12/2026) :
   attente peut passer par-dessus les autres. Les sommets posés s'arrêtent à 5 cm de leurs voisins (et le pied à 5 cm du
   plus bas) ; la croix « × » de la liste supprime un sommet, ou le curseur en attente.
 - Flèches dans l'image masquées pendant la mesure : elles sont sur la chaussée, là où l'on vise.
+- Vue partagée (23/12/2026), essayée et validée par l'auteur : après la première visée, la visionneuse se coupe en deux,
+  la photo de départ, grisée, à gauche et la suivante à droite, tournée vers l'objet (deux boutons avancent ou reculent
+  d'une photo dans la séquence, aussi loin que voulu, en sautant celle de départ) ; on y vise le même pied, et le
+  panneau se ferme dès que la triangulation réussit. « × » ou Échap l'écarte jusqu'à une nouvelle visée à gauche et
+  retire une visée refusée. Si le pied sort de la moitié de gauche, plus étroite, la vue tourne pour le garder à
+  l'écran.
 
 Découpage du calage et de la précision (17/12/2026) :
 
