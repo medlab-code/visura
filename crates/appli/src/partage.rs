@@ -9,7 +9,9 @@ use interface::requeteur::LARGEUR_MIN_CARTE;
 use interface::theme;
 
 use crate::barre_onglets::{HAUTEUR_BAS, HAUTEUR_HAUT};
+use crate::commandes_photo::HAUTEUR_MIN_ZONE;
 use crate::fiche::filet;
+use crate::visionneuse;
 
 /// Clé du partage dans le stockage de l'application (voir [`Partage::texte`]).
 pub const CLE_PARTAGE: &str = "partage";
@@ -20,10 +22,17 @@ const JONCTION: f32 = 1.0;
 const RELIEF: f32 = 1.0;
 /// Débord de la zone sensible, de chaque côté du filet.
 const PRISE: f32 = 4.0;
-const LARGEUR_MIN_PRINCIPALE: f32 = 320.0;
+/// Largeur laissée au minimum à la vue principale, jonction comprise : tout ce qui est posé sur la photo s'y affiche.
+const LARGEUR_MIN_PRINCIPALE: f32 = visionneuse::LARGEUR_MIN + JONCTION;
 const HAUTEUR_MIN_BOITE: f32 = 180.0;
-/// Hauteur laissée au minimum à la petite vue.
-const HAUTEUR_MIN_VUE: f32 = 200.0;
+/// Hauteur laissée au minimum à la petite vue, jonction comprise : la photo y garde l'encart de ses dates.
+const HAUTEUR_MIN_VUE: f32 = HAUTEUR_MIN_ZONE + JONCTION;
+
+/// Plus petite fenêtre : chaque zone y a sa taille minimale.
+pub const FENETRE_MIN: Vec2 = vec2(
+    LARGEUR_MIN_PRINCIPALE + LARGEUR_MIN_CARTE,
+    HAUTEUR_MIN_VUE + HAUTEUR_MIN_BOITE,
+);
 
 /// Parts de la largeur de la fenêtre données à la colonne, et de la hauteur de la colonne données à la boîte.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,7 +157,11 @@ impl Partage {
 
 /// `taille` bornée pour laisser `minimum` à la zone et `reste` à sa voisine, ou la moitié à chacune si c'est impossible.
 fn borner(taille: f32, total: f32, minimum: f32, reste: f32) -> f32 {
-    let maximum = (total - reste).max(total / 2.0);
+    let maximum = if total >= minimum + reste {
+        total - reste
+    } else {
+        total / 2.0
+    };
     taille.clamp(minimum.min(maximum), maximum)
 }
 
@@ -253,6 +266,25 @@ mod tests {
         let zones = Partage::default().zones(fenetre(300.0, 200.0), Boite::Depliee);
         assert!(zones.principale.is_positive() && zones.boite.is_positive());
         assert!(zones.vue.is_some_and(|vue| vue.is_positive()));
+    }
+
+    #[test]
+    fn dans_la_plus_petite_fenetre_chaque_zone_garde_sa_taille_minimale() {
+        for part in [0.0, 0.3, 1.0] {
+            let partage = Partage {
+                colonne: part,
+                boite: part,
+            };
+            // Tailles non entières : un écran agrandi en donne.
+            for en_plus in [0.0, 0.4, 0.7] {
+                let taille = FENETRE_MIN + Vec2::splat(en_plus);
+                let zones = partage.zones(fenetre(taille.x, taille.y), Boite::Depliee);
+                assert!(zones.principale.width() >= visionneuse::LARGEUR_MIN);
+                assert!(zones.vue.expect("vue").height() >= HAUTEUR_MIN_ZONE);
+                assert!(zones.boite.width() >= LARGEUR_MIN_CARTE - 0.5);
+                assert!(zones.boite.height() >= HAUTEUR_MIN_BOITE - 0.5);
+            }
+        }
     }
 
     #[test]

@@ -44,6 +44,11 @@ use crate::vue_dessus;
 /// Zoom par point de molette (facteur = exp(point × ce coefficient)).
 const ZOOM_PAR_POINT: f32 = 0.0025;
 
+/// Largeur de photo à partir de laquelle tout ce qui est posé dessus s'affiche : les deux groupes de boutons du haut, la
+/// colonne de commandes, et la barre de lecture à côté de la carte des dates (essai
+/// `tout_s_affiche_sur_la_plus_petite_photo`). La vue partagée, coupée en deux, en demande davantage.
+pub const LARGEUR_MIN: f32 = 490.0;
+
 /// Gris posé sur la photo de départ de la vue partagée (composantes prémultipliées ; valeur de départ, à ajuster à
 /// l'essai).
 const VOILE_DU_DEPART: Color32 = Color32::from_rgba_premultiplied(25, 25, 25, 155);
@@ -1122,7 +1127,7 @@ mod tests {
     use coeur::au_sol::PointSol;
     use eframe::egui::{CentralPanel, Context, Id, Key, Modifiers, Pos2, RawInput, pos2};
     use geo::geodesie::LonLat;
-    use services::panoramax::Voisine;
+    use services::panoramax::{Voisine, mois_annee};
 
     use super::*;
     use crate::navigation_sol::marques;
@@ -1249,6 +1254,57 @@ mod tests {
             Some(ActionVisionneuse::Aller(id)) => Some(id),
             _ => None,
         }
+    }
+
+    #[test]
+    fn tout_s_affiche_sur_la_plus_petite_photo() {
+        let contexte = Context::default();
+        interface::theme::appliquer(&contexte);
+        let mut largeur_utile = None;
+        // Les polices ne servent qu'à partir de la seconde image.
+        for _ in 0..2 {
+            let mut sortie = contexte.run_ui(RawInput::default(), |ui| {
+                largeur_utile = (200..1000)
+                    .map(|largeur| largeur as f32)
+                    .find(|largeur| tout_s_affiche(ui, *largeur));
+            });
+            sortie.textures_delta.clear();
+        }
+        let largeur_utile = largeur_utile.expect("une photo de 1000 points suffit");
+        assert!(largeur_utile <= LARGEUR_MIN, "{largeur_utile} points");
+        assert!(LARGEUR_MIN - largeur_utile < 10.0, "{largeur_utile} points");
+    }
+
+    /// Les boutons du haut, les commandes et la barre de lecture ont leur place sur une photo de cette largeur, à la hauteur
+    /// minimale, avec les plus longs textes dans l'encart des dates.
+    fn tout_s_affiche(ui: &Ui, largeur: f32) -> bool {
+        let zone =
+            Rect::from_min_size(Pos2::ZERO, vec2(largeur, commandes_photo::HAUTEUR_MIN_ZONE));
+        let passage = dates::Passage {
+            id: String::new(),
+            date: String::new(),
+            url_vignette: None,
+            ouvert: false,
+        };
+        let encart = (1..=12).map(|mois| {
+            let date = mois_annee(&format!("2025-{mois:02}-15"));
+            let dates = dates::Dates {
+                passages: vec![passage.clone(); dates::PASSAGES_MAX],
+                libelle: format!("{date} · {} autres dates", dates::PASSAGES_MAX - 1),
+            };
+            let legende = Legende {
+                lieu: Some(
+                    "Route départementale 1234, commune au nom interminable, lieu-dit de même",
+                ),
+                pont: None,
+            };
+            carte_dates::largeur_encart(ui, zone, &dates, legende)
+        });
+        let encart = encart.fold(0.0, f32::max);
+        barre_photo::centre_du_bouton(zone, Demande::Largeur).is_some()
+            && barre_photo::centre_du_bouton(zone, Demande::PleinEcran).is_some()
+            && commandes_photo::centre_du_bouton(zone, Ordre::FaceAuCap).is_some()
+            && barre_lecture::centre_du_bouton(zone, encart, Commande::Lecture).is_some()
     }
 
     #[test]

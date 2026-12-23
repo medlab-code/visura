@@ -9,6 +9,8 @@ use eframe::egui::{
 };
 use interface::theme;
 
+use crate::partage::FENETRE_MIN;
+
 /// Fond de `assets/planche-accueil-nuit.svg`, pour que l'image se fonde dans la fenêtre.
 const FOND: Color32 = Color32::from_rgb(0x1f, 0x1f, 0x1f);
 const TAILLE_PLANCHE: Vec2 = vec2(720.0, 460.0);
@@ -21,9 +23,10 @@ const MARGE: i8 = 20;
 const COTE_ICONE: f32 = 36.0;
 /// Marge autour de l'accueil dans la plus petite fenêtre d'ouverture.
 const MARGE_FENETRE: f32 = 24.0;
-/// Plus petite fenêtre à l'ouverture : la planche entière et l'avertissement, avec une marge.
+/// Plus petite fenêtre à l'ouverture : la planche entière et l'avertissement, avec une marge, sans être plus étroite que la
+/// plus petite fenêtre permise ensuite ([`FENETRE_MIN`]).
 pub const TAILLE_MIN_OUVERTURE: Vec2 = vec2(
-    TAILLE_PLANCHE.x + 2.0 * MARGE_FENETRE,
+    (TAILLE_PLANCHE.x + 2.0 * MARGE_FENETRE).max(FENETRE_MIN.x),
     TAILLE_PLANCHE.y + ESPACE + HAUTEUR_AVERTISSEMENT + 2.0 * MARGE_FENETRE,
 );
 /// Hauteur laissée à la barre de titre et à la barre des tâches, qui cacheraient sinon le bouton sur un petit écran.

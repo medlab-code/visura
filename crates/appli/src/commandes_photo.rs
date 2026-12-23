@@ -18,7 +18,7 @@ use eframe::egui::{
 use crate::barre_sombre::{self, COTE, ESPACE, MARGE, REMBOURRAGE};
 
 /// Hauteur de zone sous laquelle les commandes sont masquées.
-const HAUTEUR_MIN_ZONE: f32 = 240.0;
+pub const HAUTEUR_MIN_ZONE: f32 = 240.0;
 /// Largeur de zone sous laquelle les commandes sont masquées.
 const LARGEUR_MIN_ZONE: f32 = 200.0;
 const RAYON_BOUSSOLE: f32 = 11.0;
