@@ -168,7 +168,7 @@ fn bouton_export(ui: &mut Ui, export: &mut ExportDessus, vue_sur_la_carte: bool)
 const RACCORDS: &str = "Les photos voisines servent à lire l'inclinaison du véhicule et à ajuster les raccords entre photos. En cas de refus, la vue garde les positions d'origine.";
 
 /// Infobulle de l'interrupteur « Véhicule masqué » quand il peut servir.
-const VEHICULE_MASQUE: &str = "Le sol que cache le véhicule vient des photos précédente et suivante, à 15 m au plus, dans la vue du dessus et dans la photo. Dans la photo, tout est supposé au ras de la route : un objet en hauteur est déformé ; le véhicule reparaît dès qu'on mesure";
+const VEHICULE_MASQUE: &str = "Le sol que cache le véhicule vient des photos précédente et suivante, à 15 m au plus. Dans la photo, le véhicule se masque par le bouton de sa barre d'outils";
 /// Pourquoi l'interrupteur « Véhicule masqué » est grisé.
 const VEHICULE_MASQUE_GRISE: &str = "Aucune photo voisine ne peut servir : pas de photo précédente ni suivante, ou toutes à plus de 15 m, sans cap ou pas à 360°";
 

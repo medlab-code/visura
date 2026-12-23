@@ -5,7 +5,7 @@
 //! suivante de la photo affichée, qui fournissent le sol que le véhicule de la photo affichée cache.
 //!
 //! Dès que la vue du dessus est allumée, chaque côté utilisable est tenu : fiche, SD, position, contour et pose d'origine,
-//! de quoi recaler les photos (`raccords_dessus`). Si la case « Véhicule masqué » est cochée, il a aussi son dessin : table
+//! de quoi recaler les photos (`raccords_dessus`). Si le véhicule est masqué, dans la vue ou dans la photo, il a aussi son dessin : table
 //! des couches, file d'envois à la carte graphique, échecs et tuiles HD utiles. Les poses en usage sont celles du recalage
 //! retenu, sinon celles d'origine ; les tuiles HD ne se demandent qu'une fois le recalage décidé. La fiche et la SD viennent
 //! de `Voisines` (déjà préparées : aucune requête nouvelle pour les SD) ; seules les tuiles HD utiles sont demandées, par le
@@ -297,15 +297,12 @@ impl DessinVoisine {
         table_sans_envois_en_attente(&table, &self.envois)
     }
 
-    /// Images HD reçues (tuiles de la table, en attente d'envoi comprises).
+    /// Images HD présentes dans la carte graphique (tuiles).
     fn images_hd(&self) -> usize {
-        self.table.as_ref().map_or(0, |table| {
-            table
-                .uniforme()
-                .iter()
-                .filter(|&&couche| couche >= 0)
-                .count()
-        })
+        self.table_visible()
+            .iter()
+            .filter(|&&couche| couche >= 0)
+            .count()
     }
 
     fn marquer_visibles(&mut self) {
@@ -380,7 +377,10 @@ pub struct CleVoisine {
     pub pose: PoseDessus,
     pub position: PointLocal,
     pub deformee: bool,
-    /// Images HD reçues (tuiles) : une simple arrivée de tuile ne rend pas tout de suite (voir `vue_dessus`).
+    /// Sa base est dans la carte graphique : elle peut être dessinée.
+    pub prete: bool,
+    /// Images HD (tuiles) dans la carte graphique : une simple arrivée de tuile ne rend pas tout de suite (voir
+    /// `vue_dessus`).
     pub images_hd: usize,
 }
 
@@ -505,13 +505,22 @@ impl VoisinesDessus {
                 pose: voisine.pose,
                 position: voisine.position,
                 deformee: voisine.deformation.is_some(),
+                prete: dessin.prete(),
                 images_hd: dessin.images_hd(),
             })
             .collect()
     }
 
+    /// Une voisine au moins de la photo `fiche`, à 360° et munie de son cap, sert ou peut encore servir à masquer son
+    /// véhicule. Se demande sans tenir aucune voisine : la vue peut être éteinte.
+    pub fn peuvent_servir_a(fiche: &Photo, voisines: &mut Voisines) -> bool {
+        COTES
+            .into_iter()
+            .any(|cote| etat_du_cote(fiche, cote, voisines).peut_servir())
+    }
+
     /// Met à jour les voisines : leur état, leur création et leur pose d'origine dès que la vue est allumée ; leur partie
-    /// dessin (envois, tuiles) seulement si `voulues` (case « Véhicule masqué »). `affichee` est `None` sans vue du dessus
+    /// dessin (envois, tuiles) seulement si `voulues` (véhicule masqué dans la vue ou dans la photo). `affichee` est `None` sans vue du dessus
     /// possible. `resultats` : tuiles reçues des voisines. À suivre de [`VoisinesDessus::utiliser`].
     pub fn mettre_a_jour(
         &mut self,
@@ -711,31 +720,29 @@ impl VoisinesDessus {
     }
 }
 
+/// Photos d'essai : l'affichée et ses deux voisines.
 #[cfg(test)]
-mod tests {
+pub mod essais {
     use coeur::dessus::contour::PRODUCTEUR_CD21;
-    use coeur::dessus::pose::poser;
-    use coeur::dessus::raccords::{Recalage, Refus, VoisineRecalee};
     use coeur::repere::vers_geographique;
     use geo::geodesie::LonLat;
-    use services::panoramax::{Projection, Voisine as Lien};
+    use services::panoramax::Voisine as Lien;
 
     use super::*;
     use crate::photo::essais::fiche_a_360;
-    use crate::raccords_dessus::Issue;
     use crate::voisines::PhotoPrete;
 
-    const CENTRE: LonLat = LonLat {
+    pub const CENTRE: LonLat = LonLat {
         lon: 5.0,
         lat: 47.0,
     };
 
-    fn au_nord(nord: f64) -> LonLat {
+    pub fn au_nord(nord: f64) -> LonLat {
         vers_geographique(PointLocal { est: 0.0, nord }, CENTRE)
     }
 
     /// Fiche de la photo affichée, avec ses voisines à 5 m derrière et devant.
-    fn fiche_affichee() -> Photo {
+    pub fn fiche_affichee() -> Photo {
         Photo {
             id: "affichee".to_owned(),
             position: CENTRE,
@@ -752,7 +759,7 @@ mod tests {
         }
     }
 
-    fn fiche_voisine(id: &str, nord: f64) -> Photo {
+    pub fn fiche_voisine(id: &str, nord: f64) -> Photo {
         Photo {
             id: id.to_owned(),
             position: au_nord(nord),
@@ -761,7 +768,7 @@ mod tests {
         }
     }
 
-    fn image_unie() -> Arc<Image> {
+    pub fn image_unie() -> Arc<Image> {
         Arc::new(Image {
             largeur: 4,
             hauteur: 2,
@@ -769,7 +776,7 @@ mod tests {
         })
     }
 
-    fn voisines_pretes(fiches: Vec<Photo>) -> Voisines {
+    pub fn voisines_pretes(fiches: Vec<Photo>) -> Voisines {
         let mut voisines = Voisines::default();
         for fiche in fiches {
             let id = fiche.id.clone();
@@ -783,6 +790,18 @@ mod tests {
         }
         voisines
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use coeur::dessus::pose::poser;
+    use coeur::dessus::raccords::{Recalage, Refus, VoisineRecalee};
+    use services::panoramax::{Projection, Voisine as Lien};
+
+    use super::essais::*;
+    use super::*;
+    use crate::raccords_dessus::Issue;
+    use crate::voisines::PhotoPrete;
 
     fn connu() -> Connu<'static> {
         Connu {
@@ -933,6 +952,7 @@ mod tests {
         let recue = tuile_voisine(cote, colonne, ligne, true);
         avancer(&mut etat, &fiche, &mut voisines, true, vec![recue]);
         assert_eq!(etat.demandes().len(), avant - 2);
+        etat.prendre_les_envois();
         assert_eq!(etat.cles().iter().map(|c| c.images_hd).sum::<usize>(), 1);
     }
 
@@ -1118,7 +1138,7 @@ mod tests {
         let dessinables = etat.dessinables();
         let dessinee = dessinables.iter().find(|d| d.cote == cote).unwrap();
         assert!(dessinee.table.iter().all(|&couche| couche == -1));
-        assert_eq!(etat.cles()[rang(cote)].images_hd, 1);
+        assert_eq!(etat.cles()[rang(cote)].images_hd, 0, "pas encore envoyée");
     }
 
     /// Recalage retenu qui déplace de 0,3 m vers l'est chaque voisine de `origine` et leur donne une hauteur de 2,5 m.

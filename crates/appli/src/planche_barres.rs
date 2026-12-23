@@ -34,7 +34,7 @@ use crate::{
     commandes_photo, confirmation_sig, disposition, menu_carte, reglage_image, selecteur_fond,
 };
 
-fn client() -> Arc<ClientWeb> {
+pub fn client() -> Arc<ClientWeb> {
     let application = Application {
         dossier_cache: "essai",
         agent: "essai",
@@ -122,6 +122,8 @@ fn visionneuse(contexte: &Context, taille: Vec2, ouvert: Option<Demande>) -> Ful
         dessus_possible: true,
         dessus_allume: true,
         capture_possible: true,
+        masque_possible: true,
+        masque_allume: true,
         message: Some("Réglez les bords par leurs poignées rouges"),
         ..barre_photo::Etat::default()
     };

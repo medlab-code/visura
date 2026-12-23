@@ -113,6 +113,9 @@ pub enum Issue {
 #[derive(Clone, Debug)]
 pub enum Avancement {
     SansVoisine,
+    /// Rien n'est calculé, et aucun résultat n'est gardé pour ces photos : les poses d'origine servent
+    /// ([`RaccordsDessus::deja_connu`]).
+    NonDemande,
     /// Pas encore lancé : une condition manque, ou la clé n'est pas stable depuis [`DELAI`].
     EnAttente,
     Calcul,
@@ -140,13 +143,17 @@ impl Avancement {
     /// La question du recalage est réglée : les tuiles HD des voisines peuvent se demander avec les poses en usage. Sans
     /// voisine, il n'y a rien à demander.
     pub fn decide(&self) -> bool {
-        matches!(self, Self::SansVoisine | Self::Termine(_))
+        matches!(
+            self,
+            Self::SansVoisine | Self::NonDemande | Self::Termine(_)
+        )
     }
 
     /// Texte de la ligne « Raccords » de l'onglet.
     pub fn texte(&self) -> String {
         match self {
             Self::SansVoisine => "pas de photo voisine utilisable".to_owned(),
+            Self::NonDemande => "non calculés".to_owned(),
             Self::EnAttente | Self::Calcul => "calcul…".to_owned(),
             Self::Termine(Issue::Retenu(recalage)) => format!(
                 "écart entre photos ramené de {} à {} cm{}",
@@ -248,6 +255,18 @@ impl RaccordsDessus {
         }
         self.tache = Some((cle, Tache::lancer(contexte, move || calculer(probleme))));
         Avancement::Calcul
+    }
+
+    /// Le résultat déjà gardé pour ce problème, sans rien lancer : la tâche en cours est abandonnée.
+    pub fn deja_connu(&mut self, entree: Entree) -> Avancement {
+        self.abandonner();
+        match entree {
+            Entree::SansVoisine => Avancement::SansVoisine,
+            Entree::NonPret => Avancement::NonDemande,
+            Entree::Pret(probleme) => self
+                .issue_de(&probleme.cle())
+                .map_or(Avancement::NonDemande, Avancement::Termine),
+        }
     }
 
     /// Vue éteinte ou sans photo : plus de calcul, la tâche en cours est abandonnée (son résultat serait ignoré).
@@ -447,6 +466,19 @@ mod tests {
             Avancement::Calcul
         ));
         assert!(etat.tache.is_some());
+    }
+
+    #[test]
+    fn sans_demande_rien_ne_se_calcule_mais_un_resultat_garde_sert() {
+        let mut etat = RaccordsDessus::default();
+        for entree in [pret(2.0), Entree::NonPret, pret(2.0)] {
+            let avancement = etat.deja_connu(entree);
+            assert!(matches!(avancement, Avancement::NonDemande));
+            assert!(avancement.decide() && avancement.recalage().is_none());
+            assert!(etat.tache.is_none());
+        }
+        etat.garder(cle_de(pret(2.0)), refuse());
+        assert!(matches!(etat.deja_connu(pret(2.0)), Avancement::Termine(_)));
     }
 
     #[test]

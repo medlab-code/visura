@@ -475,8 +475,18 @@ un groupe 2 dans `dessus.wgsl`.
 **D3d (véhicule masqué dans la visionneuse, 23/12/2026)** : `masque.wgsl` et `rendu_masque.rs` ; le contour, le choix de la voisine
 et la lecture de son panorama sont partagés avec la vue du dessus (`photo_au_sol.wgsl`, `photo_au_sol.rs`).
 
-- Quand : vue du dessus allumée, case cochée, voisines rendues et recalage décidé (retenu ou refusé). Rien n'est demandé ni calculé
-  en plus : poses, contours, SD et tuiles HD sont ceux du dernier rendu de la vue du dessus.
+- Quand : bouton « Masquer le véhicule » de la barre de la photo, éteint au lancement, indépendant de la vue du dessus et de sa case.
+  Grisé sans contour relevé, sans voisine utilisable, et pendant une mesure ou un recalage. Le masque s'affiche dès qu'une voisine est
+  dans la carte graphique, d'abord en SD (déjà préchargée), puis en HD ; il n'attend ni le terrain, ni les raccords, ni le rendu de la
+  vue du dessus.
+- Vue éteinte : ni terrain, ni préparation, ni recalage ne sont lancés ; seules les tuiles HD utiles des voisines sont demandées. Ce qui
+  est déjà connu de la photo sert (terrain, recalage d'une vue éteinte depuis), sinon le sol est plat. Cette scène ne sert à aucune
+  mesure (`Scene::complete`, `photo_calee`).
+- Vue allumée : le masque prend les poses de la vue dès qu'elles arrivent. L'image bouge alors de quelques centimètres, deux fois au plus :
+  terrain, puis recalage.
+- Délais dans l'application (D30 à Renève, voisines préchargées, dessin par le processeur, 23/12/2026) : véhicule masqué au premier relevé, moins de
+  0,2 s après le clic ou le changement de photo ; HD vers 0,5 à 0,7 s ; vue allumée, terrain à 1,3 s et recalage à 2,1 s.
+- Décalage au raccord (28 photos, médiane) : 6,75 cm sur sol plat sans recalage (24 cm au pire), 3 cm recalé.
 - Comment : la photo se dessine comme avant, puis une passe par voisine. Un pixel que cache le véhicule va jusqu'au plan de la route
   sous la photo (`PlanRoute::montee`, sol horizontal en sol plat) ; la voisine que retiendrait `choisir_source` en donne la couleur.
   Le choix se fait au centre du pixel, une seule photo par pixel : ni mélange ni trou au raccord. Personne ne voit le point : le
@@ -485,7 +495,7 @@ et la lecture de son panorama sont partagés avec la vue du dessus (`photo_au_so
   reconstitué vient d'une autre photo, une visée y serait fausse. La droite de largeur commence à 4,5 m et le contour du Captur va
   jusqu'à 5 m environ devant la caméra : un bord proche de l'axe pourrait y tomber.
 - Fiche PDF d'un objet SIG : la photo telle quelle. Capture en PNG : le nom du fichier finit par `-vehicule-masque`.
-- La photo gardée porte la version du masque : elle n'est refaite que si le masque montré change. Case décochée ou vue éteinte : ni passe
+- La photo gardée porte la version du masque : elle n'est refaite que si le masque montré change. Bouton éteint : ni passe
   ni panorama gardé (reste le pipeline, s'il a servi), image identique.
 - Limites : tout est supposé au ras de la route, un objet en hauteur ou un talus est donc déformé ; voisines à 15 m au plus ; ni
   teinte ni déformation légère, donc un saut de couleur au contour quand l'exposition change d'une photo à l'autre ; contour relevé

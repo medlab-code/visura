@@ -40,7 +40,7 @@ use crate::rendu_photo::{Envoi, Image};
 use crate::table_couches::ENTREES_MAX;
 use crate::telechargement::{Cote, Resultat};
 use crate::voisines::Voisines;
-use crate::voisines_dessus::{Affichee, CleVoisine, VoisinesDessus};
+use crate::voisines_dessus::{Affichee, CleVoisine, Dessinable, VoisinesDessus};
 
 /// Grilles de terrain gardées, une par photo (comme le site : les 8 dernières photos).
 const GRILLES_GARDEES: usize = 8;
@@ -57,6 +57,14 @@ pub const TEXTURE_HAUTE_RESOLUTION: u32 = 4096;
 /// La photo peut-elle être vue du dessus : à 360° et munie de son cap.
 pub fn possible(photo: &PhotoOuverte) -> bool {
     est_a_360(&photo.fiche) && photo.fiche.cap_de_mesure().is_some()
+}
+
+/// Le contour du véhicule de la photo est relevé : lui seul se masque dans la visionneuse (`rendu_masque`).
+fn contour_releve(fiche: &Photo) -> bool {
+    matches!(
+        Contour::choisir(&fiche.fournisseurs, None),
+        Contour::Releve(_)
+    )
 }
 
 /// Lecture de la grille de terrain d'une photo : identifiant de la photo, tâche.
@@ -76,6 +84,9 @@ struct TerrainCalcule {
 /// Ce qui est connu de la vue à cette image : pose, cadre et profil retenu.
 struct Scene {
     photo: String,
+    /// La vue du dessus ou une mesure demande cette scène : terrain, préparation et raccords sont lancés. Sinon elle ne sert
+    /// qu'à masquer le véhicule dans la photo, avec ce qui est déjà connu.
+    complete: bool,
     /// Pose en usage : celle du recalage retenu, sinon la pose d'origine, penchée de plus par les réglettes.
     pose: PoseDessus,
     reglage: Reglage,
@@ -138,18 +149,16 @@ enum Decision {
 }
 
 /// Décision d'après la clé du dernier rendu, la nouvelle clé et l'instant du dernier rendu : un changement de la vue se
-/// rend tout de suite, une simple arrivée de tuiles au plus toutes les [`INTERVALLE_RENDU`]. `envois_en_attente` : des
-/// textures de voisines attendent d'être envoyées à la carte graphique, ce qui ne se fait qu'au rendu : même cadence.
+/// rend tout de suite, une simple arrivée de tuiles au plus toutes les [`INTERVALLE_RENDU`].
 fn decider(
     derniere: Option<(&CleRendu, Instant)>,
     cle: &CleRendu,
     maintenant: Instant,
-    envois_en_attente: bool,
 ) -> Decision {
     let Some((derniere, quand)) = derniere else {
         return Decision::Maintenant;
     };
-    if derniere == cle && !envois_en_attente {
+    if derniere == cle {
         return Decision::Inutile;
     }
     if !derniere.meme_vue(cle) {
@@ -321,6 +330,8 @@ struct DeLaPhoto<'a> {
     sd: Option<Arc<Image>>,
     /// Tuiles reçues pour les voisines.
     resultats: Vec<Resultat>,
+    /// Voir [`Scene::complete`].
+    complete: bool,
 }
 
 #[derive(Default)]
@@ -331,6 +342,11 @@ pub struct VueDuDessus {
     pub haute_resolution: bool,
     /// Case « Véhicule masqué » : le sol caché par le véhicule vient des photos précédente et suivante.
     pub vehicule_masque: bool,
+    /// Bouton « Masquer le véhicule » de la visionneuse, indépendant de la vue du dessus et de sa case. Vue éteinte, la
+    /// scène avance tout de suite, sans rien lire ni calculer de plus : elle prend ce qui est déjà connu, sinon le sol plat.
+    pub masque_dans_la_photo: bool,
+    /// Le véhicule de la photo affichée peut être masqué dans la visionneuse : contour relevé et voisine utilisable.
+    masquable: bool,
     /// Un outil de mesure demande le calage de la photo affichée, vue éteinte : la scène avance (préparation, terrain,
     /// pose, voisines déjà en mémoire, recalage) mais rien n'est rendu, rien n'est posé sur la carte et aucune tuile HD
     /// n'est demandée. Posé à chaque image par l'application.
@@ -388,9 +404,14 @@ impl VueDuDessus {
         self.allumee && self.vehicule_masque
     }
 
-    /// La scène avance-t-elle pour cette photo ? Toujours vue allumée ; vue éteinte, seulement si le calage est demandé
+    /// La visionneuse masque le véhicule de cette photo : bouton allumé, et rien ne s'y oppose.
+    fn masque_la_photo(&self) -> bool {
+        self.masque_dans_la_photo && self.masquable
+    }
+
+    /// La scène de cette photo doit-elle être complète (préparation, terrain, raccords) ? Toujours vue allumée ; vue éteinte, seulement si le calage est demandé
     /// et que la photo est affichée depuis [`ATTENTE_PREPARATION`] : on ne lit rien en traversant les photos.
-    fn doit_avancer(&mut self, contexte: &Context, id: &str) -> bool {
+    fn doit_tout_lire(&mut self, contexte: &Context, id: &str) -> bool {
         let depuis = match &self.affichee_depuis {
             Some((affichee, depuis)) if affichee == id => *depuis,
             _ => {
@@ -428,7 +449,7 @@ impl VueDuDessus {
 
     /// À chaque image : lance la préparation de la photo et la lecture du terrain, relève leurs résultats, puis pose la
     /// caméra. Éteinte (sauf calage demandé, après [`ATTENTE_PREPARATION`] d'affichage), ou sans photo utilisable, la vue
-    /// n'a pas de scène.
+    /// n'a pas de scène ; si seul le véhicule de la photo est à masquer, la scène avance sans rien lancer.
     ///
     /// `chargees` : les photos voisines déjà préparées (fiche et SD). Les tuiles HD que reçoivent les voisines viennent de
     /// `photo`, qui reçoit en échange les demandes de tuiles des voisines (vides si la vue ou la case est éteinte).
@@ -443,6 +464,7 @@ impl VueDuDessus {
         limite_texture: u32,
     ) {
         self.scene = None;
+        self.masquable = false;
         let Some(photo) = photo else {
             self.voisines = VoisinesDessus::default();
             self.raccords.abandonner();
@@ -455,20 +477,26 @@ impl VueDuDessus {
             self.mettre_au_repos(photo);
             return;
         };
-        if !self.doit_avancer(contexte, &photo.fiche.id) {
+        self.masquable = contour_releve(&photo.fiche)
+            && VoisinesDessus::peuvent_servir_a(&photo.fiche, chargees);
+        let complete = self.doit_tout_lire(contexte, &photo.fiche.id);
+        if !complete && !self.masque_la_photo() {
             self.mettre_au_repos(photo);
             return;
         }
         let fiche = &photo.fiche;
-        preparations.preparer(contexte, client, fiche);
         self.relever_la_lecture();
-        self.lire_le_terrain(contexte, client, fiche);
+        if complete {
+            preparations.preparer(contexte, client, fiche);
+            self.lire_le_terrain(contexte, client, fiche);
+        }
         self.calculer_le_terrain(&fiche.id, cap);
         let de_la_photo = DeLaPhoto {
             fiche,
             cap,
             sd: photo.sd_gardee(),
             resultats,
+            complete,
         };
         let scene = self.composer(
             contexte,
@@ -575,6 +603,7 @@ impl VueDuDessus {
             cap,
             sd,
             resultats,
+            complete,
         } = de_la_photo;
         let calage = preparations.calage().photos.get(&fiche.id);
         let verifiee = preparations.precision(fiche);
@@ -626,7 +655,7 @@ impl VueDuDessus {
             terrain: terrain.map(|t| (&t.valeur, t.version)),
         };
         self.voisines.mettre_a_jour(
-            self.masque_le_vehicule(),
+            self.masque_le_vehicule() || self.masque_la_photo(),
             Some(&affichee),
             chargees,
             limite_texture,
@@ -647,11 +676,16 @@ impl VueDuDessus {
                 .filter(|_| pose.sol_plat.is_none())
                 .map(|t| Arc::clone(&t.maillage)),
         );
-        let raccords = self.raccords.avancer(contexte, Instant::now(), entree);
+        let raccords = if complete {
+            self.raccords.avancer(contexte, Instant::now(), entree)
+        } else {
+            self.raccords.deja_connu(entree)
+        };
         self.voisines.utiliser(&affichee, &raccords, reglage);
         let recalage = raccords.recalage();
         Scene {
             photo: fiche.id.clone(),
+            complete,
             pose: recalage
                 .map_or(pose, |recalage| recalage.affichee)
                 .reglee(reglage),
@@ -687,18 +721,17 @@ impl VueDuDessus {
                 .map(|t| t.version),
             images_hd,
             masque: self.vehicule_masque,
-            voisines: self.voisines.cles(),
+            voisines: if self.vehicule_masque {
+                self.voisines.cles()
+            } else {
+                Vec::new()
+            },
         };
         let derniere = self
             .dernier_rendu
             .as_ref()
             .map(|(cle, quand)| (cle, *quand));
-        match decider(
-            derniere,
-            &cle,
-            maintenant,
-            self.voisines.envois_en_attente(),
-        ) {
+        match decider(derniere, &cle, maintenant) {
             Decision::Inutile => false,
             Decision::Dans(reste) => {
                 contexte.request_repaint_after(reste);
@@ -711,10 +744,23 @@ impl VueDuDessus {
         }
     }
 
-    /// Envois de textures des voisines à appliquer à ce rendu, côté par côté (même budget par image que la visionneuse) : à
-    /// faire avant [`VueDuDessus::entrees`], qui ne dessine que les voisines dont la base est envoyée.
+    /// Envois de textures des voisines à appliquer à cette image, côté par côté (même budget que la visionneuse), vides
+    /// s'il n'en reste pas : à faire avant [`VueDuDessus::doit_rendre`], [`VueDuDessus::entrees`] et
+    /// [`VueDuDessus::entrees_du_masque`], qui ne montrent que ce qui est envoyé.
     pub fn envois_des_voisines(&mut self) -> Vec<(Cote, Vec<Envoi>)> {
+        if !self.voisines.envois_en_attente() {
+            return Vec::new();
+        }
         self.voisines.prendre_les_envois()
+    }
+
+    /// Voisines que la vue du dessus compose : aucune, case décochée, même si la visionneuse s'en sert.
+    fn voisines_composees(&self) -> Vec<Dessinable<'_>> {
+        if self.vehicule_masque {
+            self.voisines.dessinables()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Côtés dont une voisine est tenue : les panoramas graphiques des autres sont à libérer.
@@ -725,9 +771,26 @@ impl VueDuDessus {
     /// Entrées du rendu de la scène courante, avec la table des tuiles HD de la visionneuse ; le terrain du maillage est
     /// absent en sol plat. Les voisines sont celles dont la base est dans la carte graphique.
     pub fn entrees<'a>(&'a self, table: &'a [i32; ENTREES_MAX]) -> Option<Entrees<'a>> {
+        self.entrees_avec(table, self.voisines_composees())
+    }
+
+    /// Les mêmes entrées pour masquer le véhicule dans la visionneuse ; `None` si son bouton est éteint, ou si aucune
+    /// voisine n'est encore dans la carte graphique.
+    pub fn entrees_du_masque<'a>(&'a self, table: &'a [i32; ENTREES_MAX]) -> Option<Entrees<'a>> {
+        let dessinables = self.voisines.dessinables();
+        if !self.masque_la_photo() || dessinables.is_empty() {
+            return None;
+        }
+        self.entrees_avec(table, dessinables)
+    }
+
+    fn entrees_avec<'a>(
+        &'a self,
+        table: &'a [i32; ENTREES_MAX],
+        dessinables: Vec<Dessinable<'a>>,
+    ) -> Option<Entrees<'a>> {
         let scene = self.scene.as_ref()?;
         let sol = self.maillage_de(scene);
-        let dessinables = self.voisines.dessinables();
         let tables_voisines = dessinables.iter().map(|d| (d.cote, d.table)).collect();
         let deformations = dessinables.iter().map(|d| d.deformation).collect();
         Some(Entrees {
@@ -751,32 +814,24 @@ impl VueDuDessus {
             .map_or([0.0; 2], |t| t.valeur.route.montee(t.cap))
     }
 
-    /// Le dernier rendu a composé des voisines pour la photo `id`, et la case est toujours cochée : la visionneuse peut
-    /// garder de quoi masquer le véhicule.
-    pub fn masque_rendu_pour(&self, id: &str) -> bool {
-        let rendue = self
-            .dernier_rendu
-            .as_ref()
-            .is_some_and(|(cle, _)| cle.masque && cle.photo == id);
-        self.masque_le_vehicule() && rendue
+    /// Le véhicule de la photo affichée peut être masqué dans la visionneuse.
+    pub fn masquable(&self) -> bool {
+        self.masquable
     }
 
-    /// La visionneuse masque le véhicule de la photo `id` : les voisines sont rendues, et leurs poses décidées (recalage
-    /// retenu ou refusé), pour que le sol ne bouge pas sous les yeux.
+    /// La visionneuse masque le véhicule de la photo `id` : bouton allumé, et une voisine au moins dans la carte graphique.
+    /// Les poses peuvent encore changer, quand le terrain ou le recalage de la vue du dessus arrivent.
     pub fn masque_pret_pour(&self, id: &str) -> bool {
-        let decidees = self
-            .scene
-            .as_ref()
-            .is_some_and(|scene| scene.photo == id && scene.raccords.decide());
-        decidees && self.masque_rendu_pour(id)
+        let scene = self.scene.as_ref().is_some_and(|scene| scene.photo == id);
+        scene && self.entrees_du_masque(&[-1; ENTREES_MAX]).is_some()
     }
 
     /// La photo de la scène, posée, avec l'état de son calage ; `None` sans scène (photo qui ne se prête pas à la vue,
-    /// calage demandé depuis moins de [`ATTENTE_PREPARATION`]). L'état n'est jamais « en cours » sans fin : le terrain
+    /// calage demandé depuis moins de [`ATTENTE_PREPARATION`]) ou si elle ne sert qu'à masquer le véhicule. L'état n'est jamais « en cours » sans fin : le terrain
     /// est lu ou sa lecture a échoué, et les raccords sont décidés dès qu'il n'y a pas de voisine utilisable, que leur
     /// chargement est fini (ou a échoué) et que le calcul est terminé.
     pub fn photo_calee(&self) -> Option<PhotoCalee> {
-        let scene = self.scene.as_ref()?;
+        let scene = self.scene.as_ref().filter(|scene| scene.complete)?;
         Some(PhotoCalee {
             photo: scene.photo.clone(),
             pose: scene.pose,
@@ -809,8 +864,7 @@ impl VueDuDessus {
         Some(Composition {
             contour: scene.contour,
             voisines: self
-                .voisines
-                .dessinables()
+                .voisines_composees()
                 .into_iter()
                 .map(|d| VoisineAffichee {
                     position: d.photo.position,
@@ -1094,6 +1148,8 @@ fn texte_inclinaison_reglee(pose: &PoseDessus, reglage: Reglage) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::planche_barres::client;
+    use crate::voisines_dessus::essais::{fiche_affichee, fiche_voisine, voisines_pretes};
     use coeur::dessus::pose::{OrigineHauteur, OrigineInclinaison, OrigineSigmaSol};
 
     const POSITION: LonLat = LonLat {
@@ -1190,52 +1246,15 @@ mod tests {
     }
 
     #[test]
-    fn la_visionneuse_masque_le_vehicule_une_fois_les_voisines_rendues_et_leurs_poses_decidees() {
-        let masquee = CleRendu {
-            masque: true,
-            ..cle(0)
-        };
-        let mut vue = VueDuDessus {
-            allumee: true,
-            vehicule_masque: true,
-            scene: Some(scene_d_essai(
-                "photo",
-                Avancement::Calcul,
-                OrigineInclinaison::Route,
-            )),
-            ..VueDuDessus::default()
-        };
-        assert!(!vue.masque_rendu_pour("photo"), "rien n'est rendu");
-        vue.dernier_rendu = Some((masquee, Instant::now()));
-        assert!(vue.masque_rendu_pour("photo"));
-        assert!(!vue.masque_pret_pour("photo"), "poses pas décidées");
-        vue.scene = Some(scene_d_essai(
-            "photo",
-            Avancement::SansVoisine,
-            OrigineInclinaison::Route,
-        ));
-        assert!(vue.masque_pret_pour("photo"));
-        assert!(!vue.masque_pret_pour("autre"), "autre photo affichée");
-        vue.vehicule_masque = false;
-        assert!(!vue.masque_rendu_pour("photo"), "case décochée");
-        vue.vehicule_masque = true;
-        vue.allumee = false;
-        assert!(!vue.masque_rendu_pour("photo"), "vue éteinte");
-    }
-
-    #[test]
     fn le_premier_rendu_se_fait_tout_de_suite() {
-        assert_eq!(
-            decider(None, &cle(0), Instant::now(), false),
-            Decision::Maintenant
-        );
+        assert_eq!(decider(None, &cle(0), Instant::now()), Decision::Maintenant);
     }
 
     #[test]
     fn sans_changement_le_rendu_n_est_pas_refait() {
         let (avant, maintenant) = (cle(3), Instant::now());
         assert_eq!(
-            decider(Some((&avant, maintenant)), &cle(3), maintenant, false),
+            decider(Some((&avant, maintenant)), &cle(3), maintenant),
             Decision::Inutile
         );
         // Même longtemps après
@@ -1243,8 +1262,7 @@ mod tests {
             decider(
                 Some((&avant, maintenant)),
                 &cle(3),
-                maintenant + Duration::from_secs(60),
-                false
+                maintenant + Duration::from_secs(60)
             ),
             Decision::Inutile
         );
@@ -1276,7 +1294,7 @@ mod tests {
             },
         ] {
             assert_eq!(
-                decider(Some((&avant, maintenant)), &changee, maintenant, false),
+                decider(Some((&avant, maintenant)), &changee, maintenant),
                 Decision::Maintenant
             );
         }
@@ -1287,12 +1305,12 @@ mod tests {
         let (avant, depart) = (cle(3), Instant::now());
         let apres_100_ms = depart + Duration::from_millis(100);
         assert_eq!(
-            decider(Some((&avant, depart)), &cle(4), apres_100_ms, false),
+            decider(Some((&avant, depart)), &cle(4), apres_100_ms),
             Decision::Dans(Duration::from_millis(150))
         );
         let apres_250_ms = depart + INTERVALLE_RENDU;
         assert_eq!(
-            decider(Some((&avant, depart)), &cle(4), apres_250_ms, false),
+            decider(Some((&avant, depart)), &cle(4), apres_250_ms),
             Decision::Maintenant
         );
     }
@@ -1332,12 +1350,7 @@ mod tests {
             },
         ] {
             assert_eq!(
-                decider(
-                    Some((&avant, maintenant)),
-                    &cle_avec(regle),
-                    maintenant,
-                    false
-                ),
+                decider(Some((&avant, maintenant)), &cle_avec(regle), maintenant),
                 Decision::Maintenant
             );
         }
@@ -1388,6 +1401,7 @@ mod tests {
                 nord: -5.0,
             },
             deformee: false,
+            prete: true,
             images_hd,
         }
     }
@@ -1405,7 +1419,7 @@ mod tests {
         };
         for changee in [case_cochee, voisine_arrivee] {
             assert_eq!(
-                decider(Some((&avant, maintenant)), &changee, maintenant, false),
+                decider(Some((&avant, maintenant)), &changee, maintenant),
                 Decision::Maintenant
             );
         }
@@ -1427,7 +1441,7 @@ mod tests {
             },
         );
         assert_eq!(
-            decider(Some((&avec, maintenant)), &autre, maintenant, false),
+            decider(Some((&avec, maintenant)), &autre, maintenant),
             Decision::Maintenant
         );
     }
@@ -1440,40 +1454,16 @@ mod tests {
             ..cle(3)
         };
         assert_eq!(
-            decider(Some((&avec(2), depart)), &avec(3), apres_100_ms, false),
+            decider(Some((&avec(2), depart)), &avec(3), apres_100_ms),
             Decision::Dans(Duration::from_millis(250) - apres_100_ms.duration_since(depart))
         );
         assert_eq!(
             decider(
                 Some((&avec(2), depart)),
                 &avec(3),
-                depart + INTERVALLE_RENDU,
-                false
+                depart + INTERVALLE_RENDU
             ),
             Decision::Maintenant
-        );
-    }
-
-    #[test]
-    fn des_envois_en_attente_redemandent_un_rendu_a_la_meme_cadence() {
-        let (avant, depart) = (cle(3), Instant::now());
-        let apres_100_ms = depart + Duration::from_millis(100);
-        assert_eq!(
-            decider(Some((&avant, depart)), &cle(3), apres_100_ms, true),
-            Decision::Dans(Duration::from_millis(150))
-        );
-        assert_eq!(
-            decider(
-                Some((&avant, depart)),
-                &cle(3),
-                depart + INTERVALLE_RENDU,
-                true
-            ),
-            Decision::Maintenant
-        );
-        assert_eq!(
-            decider(Some((&avant, depart)), &cle(3), apres_100_ms, false),
-            Decision::Inutile
         );
     }
 
@@ -1652,6 +1642,7 @@ mod tests {
     fn scene_d_essai(photo: &str, raccords: Avancement, origine: OrigineInclinaison) -> Scene {
         Scene {
             photo: photo.to_owned(),
+            complete: true,
             pose: PoseDessus {
                 origine_inclinaison: origine,
                 ..pose()
@@ -1736,23 +1727,23 @@ mod tests {
         let contexte = Context::default();
         let mut vue = VueDuDessus::default();
         // Ni vue ni demande : rien n'avance
-        assert!(!vue.doit_avancer(&contexte, "a"));
+        assert!(!vue.doit_tout_lire(&contexte, "a"));
         // Demande seule : on attend la durée d'affichage
         vue.demander_le_calage(true);
-        assert!(!vue.doit_avancer(&contexte, "a"));
+        assert!(!vue.doit_tout_lire(&contexte, "a"));
         vue.affichee_depuis = Some((
             "a".to_owned(),
             Instant::now() - ATTENTE_PREPARATION - Duration::from_millis(5),
         ));
-        assert!(vue.doit_avancer(&contexte, "a"));
+        assert!(vue.doit_tout_lire(&contexte, "a"));
         // Une autre photo repart de zéro
-        assert!(!vue.doit_avancer(&contexte, "b"));
+        assert!(!vue.doit_tout_lire(&contexte, "b"));
         // La vue allumée n'attend pas
         vue.allumee = true;
         vue.affichee_depuis = None;
-        assert!(vue.doit_avancer(&contexte, "c"));
+        assert!(vue.doit_tout_lire(&contexte, "c"));
         vue.demander_le_calage(false);
-        assert!(vue.doit_avancer(&contexte, "c"));
+        assert!(vue.doit_tout_lire(&contexte, "c"));
     }
 
     #[test]
@@ -1785,6 +1776,96 @@ mod tests {
         vue.vehicule_masque = false;
         assert!(!vue.masque_le_vehicule());
         assert!(vue.doit_rendre(&contexte, 0, Instant::now()));
+    }
+
+    #[test]
+    fn une_scene_qui_ne_sert_qu_a_masquer_le_vehicule_ne_donne_pas_de_photo_calee() {
+        let vue = VueDuDessus {
+            masque_dans_la_photo: true,
+            scene: Some(Scene {
+                complete: false,
+                ..scene_d_essai("a", Avancement::NonDemande, OrigineInclinaison::Profil)
+            }),
+            ..VueDuDessus::default()
+        };
+        assert!(vue.photo_calee().is_none());
+    }
+
+    /// Photo du CD21 et ses deux voisines à 5 m, fiches et SD déjà en mémoire : la vue avance de quelques images, sans
+    /// réseau tant que la scène n'est pas complète.
+    struct BancDuMasque {
+        vue: VueDuDessus,
+        photo: PhotoOuverte,
+        voisines: Voisines,
+        preparations: Preparations,
+        client: Arc<ClientWeb>,
+    }
+
+    impl BancDuMasque {
+        fn nouveau(fournisseur: &str) -> Self {
+            let fiche = Photo {
+                fournisseurs: vec![fournisseur.to_owned()],
+                ..fiche_affichee()
+            };
+            Self {
+                vue: VueDuDessus::default(),
+                photo: PhotoOuverte::ouvrir(fiche, 1, 2048, None),
+                voisines: voisines_pretes(vec![
+                    fiche_voisine("prec", -5.0),
+                    fiche_voisine("suiv", 5.0),
+                ]),
+                preparations: Preparations::default(),
+                client: client(),
+            }
+        }
+
+        fn avancer(&mut self) {
+            self.vue.avancer(
+                &Context::default(),
+                &self.client,
+                Some(&mut self.photo),
+                &mut self.preparations,
+                &mut self.voisines,
+                2048,
+            );
+        }
+    }
+
+    #[test]
+    fn vue_eteinte_le_vehicule_se_masque_tout_de_suite_sans_rien_lire() {
+        let mut banc = BancDuMasque::nouveau(coeur::dessus::contour::PRODUCTEUR_CD21);
+        let table = [-1; ENTREES_MAX];
+        banc.avancer();
+        assert!(banc.vue.masquable() && banc.vue.scene.is_none(), "éteint");
+        banc.vue.masque_dans_la_photo = true;
+        banc.avancer();
+        let id = banc.photo.fiche.id.clone();
+        assert!(!banc.vue.masque_pret_pour(&id), "textures pas envoyées");
+        assert_eq!(banc.vue.envois_des_voisines().len(), 2);
+        assert!(banc.vue.masque_pret_pour(&id));
+        assert!(!banc.vue.masque_pret_pour("autre"));
+        assert!(!banc.vue.voisines.demandes().is_empty(), "tuiles HD");
+        assert!(banc.vue.lecture.is_none(), "terrain pas demandé");
+        assert!(!banc.vue.doit_rendre(&Context::default(), 0, Instant::now()));
+        // Vue allumée, sa case décochée : elle ne compose pas les voisines, la visionneuse oui
+        banc.vue.allumee = true;
+        assert!(banc.vue.entrees(&table).unwrap().voisines.is_empty());
+        assert_eq!(
+            banc.vue.entrees_du_masque(&table).unwrap().voisines.len(),
+            2
+        );
+        // Et l'inverse : sa case cochée, le bouton éteint
+        (banc.vue.vehicule_masque, banc.vue.masque_dans_la_photo) = (true, false);
+        assert_eq!(banc.vue.entrees(&table).unwrap().voisines.len(), 2);
+        assert!(banc.vue.entrees_du_masque(&table).is_none());
+    }
+
+    #[test]
+    fn sans_contour_releve_le_vehicule_ne_se_masque_pas_dans_la_photo() {
+        let mut banc = BancDuMasque::nouveau("autre");
+        banc.vue.masque_dans_la_photo = true;
+        banc.avancer();
+        assert!(!banc.vue.masquable() && banc.vue.scene.is_none());
     }
 
     #[test]

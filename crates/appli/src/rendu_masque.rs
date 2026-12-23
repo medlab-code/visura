@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! « Véhicule masqué » dans la visionneuse (`masque.wgsl`) : le sol que cache le véhicule, lu dans les photos voisines de la
-//! vue du dessus. Les panoramas, les poses et les contours sont ceux de son dernier rendu : rien n'est chargé ni posé ici.
+//! « Véhicule masqué » dans la visionneuse (`masque.wgsl`) : le sol que cache le véhicule, lu dans les photos voisines que
+//! tient la vue du dessus, allumée ou non (`voisines_dessus`) : rien n'est chargé ni posé ici.
 //! Affichage seulement : aucune mesure ne s'appuie dessus.
 
 use bytemuck::{Pod, Zeroable};
@@ -194,8 +194,10 @@ mod tests {
 
     use super::*;
     use crate::panorama::{FORMAT_TEXTURE, Panorama, creer_disposition};
+    use crate::rendu_dessus::{Entrees, RenduDessus};
     use crate::rendu_photo::hors_ecran::{image, lire_image, peripherique};
     use crate::rendu_photo::{Envoi, Image, Parametres, ProjectionImage, RenduPhoto};
+    use crate::telechargement::Cote;
 
     type Peripherique = (wgpu::Device, wgpu::Queue);
 
@@ -462,6 +464,60 @@ mod tests {
 
     fn proche(a: [u8; 4], b: [u8; 3], tolerance: u8) -> bool {
         a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= tolerance)
+    }
+
+    #[test]
+    fn le_masque_montre_les_tuiles_hd_sans_rendu_de_la_vue_du_dessus() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let (device, queue) = &peripherique;
+        let [rouge, vert, bleu] = COULEURS;
+        let scene = Scene::nouvelle(RELEVE, &[-5.0]);
+        let voisines = scene.voisines();
+        let photos = scene.photos(&voisines);
+        // La voisine : base verte, et une seule tuile HD, bleue, qui couvre tout le panorama
+        let grille = crate::rendu_photo::Grille {
+            largeur_tuile: 64,
+            hauteur_tuile: 32,
+            colonnes: 1,
+            lignes: 1,
+        };
+        let mut dessus = RenduDessus::new(device, &creer_disposition(device), false, queue);
+        let envois_de_la_voisine = vec![
+            Envoi::NouvellePhoto {
+                grille: Some(grille),
+                couches: 1,
+            },
+            Envoi::Base(uni(vert)),
+            Envoi::Tuile {
+                couche: 0,
+                image: uni(bleu),
+            },
+        ];
+        dessus.appliquer_aux_voisines(device, queue, Cote::Precedente, envois_de_la_voisine);
+        let mut table = SANS_TABLE;
+        table[0] = 0;
+        let entrees = Entrees {
+            affichee: photos.affichee,
+            voisines: photos.voisines.to_vec(),
+            sol: photos.sol,
+            cadre: &coeur::dessus::cadre::cadre(photos.affichee.pose.position, 0.0, false, false),
+            table: &SANS_TABLE,
+            tables_voisines: vec![(Cote::Precedente, table)],
+            deformations: vec![None],
+        };
+        let masque = dessus.masque_de_la_visionneuse(queue, &entrees, MONTEE);
+        assert!(masque.is_some(), "masque attendu");
+        let mut rendu = RenduPhoto::new(device, FORMAT_TEXTURE);
+        let debut = parametres(REGARDS[1], false);
+        let affichee = envois(uni(rouge));
+        rendu.preparer_principale(device, queue, affichee, &debut, &SANS_TABLE, TAILLE);
+        rendu.definir_le_masque(device, queue, masque);
+        let pixels = dessiner(&peripherique, &mut rendu, REGARDS[1], true);
+        let compter = |couleur| pixels.iter().filter(|p| proche(**p, couleur, 3)).count();
+        assert!(compter(bleu) > 1_000, "{} pixels en HD", compter(bleu));
+        assert_eq!(compter(vert), 0, "pixels restés en SD");
     }
 
     #[test]

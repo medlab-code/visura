@@ -3,8 +3,8 @@
 
 //! Barre d'outils posée en haut de la photo, sans réserver de hauteur : à gauche les mesures de largeur et de hauteur,
 //! le profil en travers, la vue du dessus, puis annuler, refaire et tout effacer (avec diviseurs verticaux), au centre
-//! un message d'une ligne (consigne de mesure, haute définition en cours), à droite la luminosité et le contraste, la
-//! capture et le plein écran. Même style que la colonne de commandes (`barre_sombre`).
+//! un message d'une ligne (consigne de mesure, haute définition en cours), à droite le véhicule masqué, la luminosité et
+//! le contraste, la capture et le plein écran. Même style que la colonne de commandes (`barre_sombre`).
 //! Dessin et clics seulement : l'état est dans `visionneuse` et `mesure_hauteur`.
 
 use std::sync::Arc;
@@ -34,7 +34,12 @@ const BOUTONS_GAUCHE: [Demande; 7] = [
 /// Indices dans `BOUTONS_GAUCHE` suivis d'un diviseur vertical.
 const SEPARATEURS_GAUCHE: [usize; 3] = [1, 3, 5];
 /// Boutons du groupe de droite.
-const BOUTONS_DROITE: [Demande; 3] = [Demande::Image, Demande::Capture, Demande::PleinEcran];
+const BOUTONS_DROITE: [Demande; 4] = [
+    Demande::VehiculeMasque,
+    Demande::Image,
+    Demande::Capture,
+    Demande::PleinEcran,
+];
 /// Écart minimal entre le message et les groupes de boutons (valeur de départ, à ajuster à l'essai).
 const ECART_MESSAGE: f32 = 12.0;
 /// Largeur du message sous laquelle on ne l'affiche pas (valeur de départ, à ajuster à l'essai).
@@ -53,6 +58,8 @@ pub enum Demande {
     Profil,
     /// Allume ou éteint la vue du dessus.
     VueDuDessus,
+    /// Masque ou montre le véhicule dans la photo.
+    VehiculeMasque,
     /// Ouvre ou ferme le panneau de luminosité et de contraste.
     Image,
     /// Ouvre ou ferme le menu des captures.
@@ -78,6 +85,11 @@ pub struct Etat<'a> {
     /// La vue du dessus est possible (photo à 360° munie de son cap), et allumée.
     pub dessus_possible: bool,
     pub dessus_allume: bool,
+    /// Le véhicule peut être masqué (contour relevé, photo voisine utilisable), et le bouton est allumé.
+    pub masque_possible: bool,
+    pub masque_allume: bool,
+    /// On pointe la photo (mesure, recalage d'un objet SIG) : le véhicule reste visible.
+    pub masque_suspendu: bool,
     /// La luminosité ou le contraste diffère de 100 %.
     pub image_modifiee: bool,
     /// Une photo est affichée : on peut la capturer.
@@ -100,6 +112,7 @@ impl Demande {
             Self::ToutEffacer => Icone::Supprimer,
             Self::Profil => Icone::Profil,
             Self::VueDuDessus => Icone::Faucon,
+            Self::VehiculeMasque => Icone::VehiculeMasque,
             Self::Image => Icone::Luminosite,
             Self::Capture => Icone::Photo,
             Self::PleinEcran if plein_ecran => Icone::QuitterPleinEcran,
@@ -116,6 +129,7 @@ impl Etat<'_> {
             Demande::Largeur => self.largeur_active && self.largeur_possible,
             Demande::Profil => self.profil_ouvert && self.profil_possible,
             Demande::VueDuDessus => self.dessus_allume && self.dessus_possible,
+            Demande::VehiculeMasque => self.masque_allume && !self.masque_suspendu,
             Demande::Image => self.image_modifiee,
             _ => false,
         }
@@ -162,6 +176,16 @@ impl Etat<'_> {
             Demande::VueDuDessus => {
                 Ok("Vue du dessus : le sol autour de la photo, posé sur la carte")
             }
+            Demande::VehiculeMasque if self.masque_suspendu => {
+                Err("Le véhicule reste visible pendant une mesure ou un recalage")
+            }
+            Demande::VehiculeMasque if self.masque_allume => Ok("Montrer le véhicule"),
+            Demande::VehiculeMasque if !self.masque_possible => Err(
+                "Masquer le véhicule demande une photo du Département de la Côte-d'Or, avec une photo précédente ou suivante à 15 m au plus",
+            ),
+            Demande::VehiculeMasque => Ok(
+                "Masquer le véhicule : le sol qu'il cache vient des photos précédente et suivante. Tout est supposé au ras de la route, un objet en hauteur est déformé",
+            ),
             Demande::Image if self.sans_photo => Err("Aucune photo à régler"),
             Demande::Image if self.image_modifiee => {
                 Ok("Luminosité et contraste de la photo (modifiés)")
@@ -453,6 +477,9 @@ mod tests {
             profil_ouvert: false,
             dessus_possible: true,
             dessus_allume: false,
+            masque_possible: true,
+            masque_allume: false,
+            masque_suspendu: false,
             image_modifiee: false,
             capture_possible: true,
             plein_ecran: false,
@@ -540,6 +567,24 @@ mod tests {
     }
 
     #[test]
+    fn le_vehicule_masque_s_eteint_toujours_sauf_pendant_une_mesure() {
+        let impossible = Etat {
+            masque_possible: false,
+            masque_allume: true,
+            ..etat()
+        };
+        assert!(impossible.aide(Demande::VehiculeMasque).is_ok());
+        assert!(impossible.allume(Demande::VehiculeMasque));
+        let mesure = Etat {
+            masque_allume: true,
+            masque_suspendu: true,
+            ..etat()
+        };
+        assert!(mesure.aide(Demande::VehiculeMasque).is_err());
+        assert!(!mesure.allume(Demande::VehiculeMasque));
+    }
+
+    #[test]
     fn les_boutons_sont_grises_quand_ils_ne_peuvent_rien() {
         assert!(etat().aide(Demande::Annuler).is_ok());
         let rien = Etat {
@@ -551,6 +596,7 @@ mod tests {
             capture_possible: false,
             profil_possible: false,
             dessus_possible: false,
+            masque_possible: false,
             ..etat()
         };
         for demande in [
@@ -558,6 +604,7 @@ mod tests {
             Demande::Largeur,
             Demande::Profil,
             Demande::VueDuDessus,
+            Demande::VehiculeMasque,
             Demande::Annuler,
             Demande::Refaire,
             Demande::ToutEffacer,

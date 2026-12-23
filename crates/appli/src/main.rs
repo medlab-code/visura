@@ -1294,7 +1294,7 @@ impl Visura {
         );
         self.rendu_dessus
             .liberer_sauf(&self.vue_dessus.cotes_des_voisines());
-        self.oublier_le_masque_perime(cadre);
+        self.masquer_le_vehicule_de_la_photo(contexte, cadre);
         self.suivre_la_photo_pour_la_largeur();
         if self.vue_dessus.allumee
             && self.vue_dessus.terrain_lu()
@@ -1316,10 +1316,6 @@ impl Visura {
         if !self.vue_dessus.doit_rendre(contexte, images_hd, maintenant) {
             return;
         }
-        for (cote, envois) in self.vue_dessus.envois_des_voisines() {
-            self.rendu_dessus
-                .appliquer_aux_voisines(&wgpu.device, &wgpu.queue, cote, envois);
-        }
         let Some(entrees) = self.vue_dessus.entrees(&table) else {
             return;
         };
@@ -1333,10 +1329,6 @@ impl Visura {
         };
         self.rendu_dessus
             .rendre(&wgpu.device, &wgpu.queue, rendu_photo.panorama(), &entrees);
-        let masque = self
-            .rendu_dessus
-            .masque_de_la_visionneuse(&entrees, self.vue_dessus.montee_de_la_route());
-        rendu_photo.definir_le_masque(&wgpu.device, &wgpu.queue, masque);
         if let Some(chrono) = &mut self.chrono {
             // Durée sur la carte graphique : du `submit` au rappel de la file, qui se relève une fois par image.
             let (fini, contexte) = (chrono.dessus_rendu(px, sol_complet), contexte.clone());
@@ -1350,24 +1342,36 @@ impl Visura {
         contexte.request_repaint();
     }
 
-    /// Rend les panoramas voisins que la visionneuse garde pour masquer le véhicule, quand la case est décochée, la vue
-    /// éteinte ou la photo changée.
-    fn oublier_le_masque_perime(&self, cadre: &eframe::Frame) {
-        let a_jour = self
+    /// Envoie à la carte graphique les photos voisines, pour la vue du dessus comme pour la visionneuse, puis donne à celle-ci
+    /// de quoi masquer le véhicule dès qu'une voisine y est, sans attendre le rendu de la vue du dessus. Bouton éteint ou
+    /// photo changée : elle rend les panoramas qu'elle gardait.
+    fn masquer_le_vehicule_de_la_photo(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        let Some(wgpu) = cadre.wgpu_render_state() else {
+            return;
+        };
+        let table = self
             .photo
             .as_ref()
-            .is_some_and(|photo| self.vue_dessus.masque_rendu_pour(&photo.fiche.id));
-        if a_jour {
-            return;
+            .and_then(|photo| photo.panorama_pret())
+            .map(|(table, _)| table);
+        if table.is_some() {
+            for (cote, envois) in self.vue_dessus.envois_des_voisines() {
+                self.rendu_dessus
+                    .appliquer_aux_voisines(&wgpu.device, &wgpu.queue, cote, envois);
+                contexte.request_repaint();
+            }
         }
-        if let Some(wgpu) = cadre.wgpu_render_state()
-            && let Some(rendu_photo) = wgpu
-                .renderer
-                .write()
-                .callback_resources
-                .get_mut::<RenduPhoto>()
-        {
-            rendu_photo.definir_le_masque(&wgpu.device, &wgpu.queue, None);
+        let masque = table.and_then(|table| {
+            let entrees = self.vue_dessus.entrees_du_masque(&table)?;
+            self.rendu_dessus.masque_de_la_visionneuse(
+                &wgpu.queue,
+                &entrees,
+                self.vue_dessus.montee_de_la_route(),
+            )
+        });
+        let mut renderer = wgpu.renderer.write();
+        if let Some(rendu_photo) = renderer.callback_resources.get_mut::<RenduPhoto>() {
+            rendu_photo.definir_le_masque(&wgpu.device, &wgpu.queue, masque);
         }
     }
 
@@ -1672,6 +1676,8 @@ impl Visura {
             plein_ecran: self.plein_ecran,
             suivre_le_cap: self.suivre_le_cap,
             vue_du_dessus: self.vue_dessus.allumee,
+            masque_allume: self.vue_dessus.masque_dans_la_photo,
+            masque_possible: self.vue_dessus.masquable(),
             vehicule_masque: self
                 .photo
                 .as_ref()
@@ -2059,6 +2065,9 @@ impl Visura {
             ActionVisionneuse::SuivreLeCap => self.suivre_le_cap = !self.suivre_le_cap,
             ActionVisionneuse::Profil => self.basculer_le_profil(),
             ActionVisionneuse::VueDuDessus => self.basculer_la_vue_du_dessus(),
+            ActionVisionneuse::VehiculeMasque => {
+                self.vue_dessus.masque_dans_la_photo = !self.vue_dessus.masque_dans_la_photo;
+            }
         }
     }
 

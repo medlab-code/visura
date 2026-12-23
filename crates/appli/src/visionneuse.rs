@@ -55,6 +55,8 @@ pub enum ActionVisionneuse {
     Profil,
     /// Allumer ou éteindre la vue du dessus.
     VueDuDessus,
+    /// Masquer ou montrer le véhicule dans la photo.
+    VehiculeMasque,
     /// Commande du lecteur de séquence (la barre de lecture).
     Lecteur(Commande),
 }
@@ -66,7 +68,11 @@ pub struct Interrupteurs {
     pub suivre_le_cap: bool,
     /// La vue du dessus est allumée.
     pub vue_du_dessus: bool,
-    /// Les photos voisines sont prêtes à masquer le véhicule (case « Véhicule masqué » de la vue du dessus).
+    /// Bouton « Masquer le véhicule » allumé.
+    pub masque_allume: bool,
+    /// Le véhicule de cette photo peut être masqué.
+    pub masque_possible: bool,
+    /// Le bouton est allumé et les photos voisines sont prêtes à masquer le véhicule.
     pub vehicule_masque: bool,
     /// La fenêtre du profil en travers est ouverte.
     pub profil: bool,
@@ -377,6 +383,8 @@ pub fn afficher(
             plein_ecran: navigation.plein_ecran,
             affichable: affichable(photo),
             vehicule_masque,
+            masque_allume: interrupteurs.masque_allume,
+            masque_possible: interrupteurs.masque_possible,
             vue_du_dessus: interrupteurs.vue_du_dessus,
             profil: interrupteurs.profil,
         };
@@ -608,6 +616,8 @@ struct BarreDuHaut<'a> {
     affichable: bool,
     /// La photo est affichée véhicule masqué : sa capture le dira.
     vehicule_masque: bool,
+    masque_allume: bool,
+    masque_possible: bool,
     /// La vue du dessus est allumée.
     vue_du_dessus: bool,
     /// La fenêtre du profil en travers est ouverte.
@@ -624,6 +634,7 @@ fn barre_du_haut(
     (hauteur, sig): (&mut SessionHauteur, &mut SessionSig),
     (reglage, capture): (&mut ReglageImage, &mut Capture),
 ) -> Option<ActionVisionneuse> {
+    let masque_suspendu = !masquage_permis(hauteur, sig, None);
     let mesures = &mut hauteur.mesures;
     let etat = barre_photo::Etat {
         hauteur_possible: peut_mesurer(photo),
@@ -638,6 +649,9 @@ fn barre_du_haut(
         // Allumée, la vue peut toujours être éteinte, même sur une photo qui ne s'y prête pas.
         dessus_possible: vue_dessus::possible(photo) || barre.vue_du_dessus,
         dessus_allume: barre.vue_du_dessus,
+        masque_possible: barre.masque_possible,
+        masque_allume: barre.masque_allume,
+        masque_suspendu,
         image_modifiee: reglage.modifie(),
         capture_possible: barre.affichable,
         plein_ecran: barre.plein_ecran,
@@ -653,6 +667,7 @@ fn barre_du_haut(
         Some(Demande::ToutEffacer) => mesures.tout_effacer(),
         Some(Demande::Profil) => return Some(ActionVisionneuse::Profil),
         Some(Demande::VueDuDessus) => return Some(ActionVisionneuse::VueDuDessus),
+        Some(Demande::VehiculeMasque) => return Some(ActionVisionneuse::VehiculeMasque),
         Some(Demande::Image) => {
             reglage.ouvert = !reglage.ouvert;
             capture.menu_ouvert = false;

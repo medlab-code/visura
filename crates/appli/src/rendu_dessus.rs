@@ -672,14 +672,21 @@ impl RenduDessus {
         neuve
     }
 
-    /// De quoi masquer le véhicule dans la visionneuse avec les photos que [`RenduDessus::rendre`] vient de dessiner ;
-    /// `montee` : pente de la route vers l'est et vers le nord. Voir [`Masque::nouveau`].
-    pub fn masque_de_la_visionneuse(&self, entrees: &Entrees, montee: [f64; 2]) -> Option<Masque> {
+    /// De quoi masquer le véhicule dans la visionneuse avec les photos de `entrees`, sans rendre la vue du dessus ;
+    /// `montee` : pente de la route vers l'est et vers le nord. Voir [`Masque::nouveau`]. Les tables des tuiles HD des
+    /// voisines sont écrites ici : la visionneuse les lit dès cette image, même vue du dessus éteinte.
+    pub fn masque_de_la_visionneuse(
+        &self,
+        queue: &wgpu::Queue,
+        entrees: &Entrees,
+        montee: [f64; 2],
+    ) -> Option<Masque> {
         let panoramas = entrees
             .tables_voisines
             .iter()
             .map(|(cote, table)| {
                 let panorama = self.panoramas[rang(*cote)].as_ref()?;
+                panorama.ecrire(queue, table);
                 Some(PanoramaVoisin {
                     groupe: panorama.groupe().clone(),
                     table: *table,
