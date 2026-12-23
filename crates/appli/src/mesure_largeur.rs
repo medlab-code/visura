@@ -256,6 +256,20 @@ impl EtatLargeur {
         self.liste = instantane.liste;
         self.courante = instantane.courante;
         self.proposee = instantane.proposee;
+        // L'état rendu peut dater d'une autre photo : sa droite serait hors de vue.
+        if let Some(affichee) = self.affichee.take() {
+            self.liberer_la_largeur_d_une_autre_photo(&affichee.fiche.id);
+            self.affichee = Some(affichee);
+        }
+    }
+
+    /// Libère la largeur courante si elle n'a pas été réglée sur la photo `photo` ; elle reste dans la liste.
+    fn liberer_la_largeur_d_une_autre_photo(&mut self, photo: &str) {
+        self.courante = self.courante.filter(|&i| {
+            self.liste
+                .get(i)
+                .is_some_and(|largeur| largeur.fiche.id == photo)
+        });
     }
 
     /// Vide la liste et la droite proposée (l'outil en proposera une autre devant la photo affichée).
@@ -293,13 +307,14 @@ impl EtatLargeur {
     }
 
     /// Suit la photo affichée à cette image : la retient, libère la largeur courante si on passe sur une autre photo
-    /// (pour proposer une nouvelle droite devant elle tout en gardant la mesure faite dans la liste), et relit les
-    /// largeurs de cette photo dont la pose ou le relief ont changé.
+    /// (pour proposer une nouvelle droite devant elle tout en gardant la mesure faite dans la liste ; même outil arrêté,
+    /// sinon il resterait, une fois relancé, sur une droite hors de vue), et relit les largeurs de cette photo dont la
+    /// pose ou le relief ont changé.
     fn suivre(&mut self, fiche: &Photo, posee: Option<PhotoCalee>, acceleration: f64) {
         let photo_changee = self
             .affichee
             .as_ref()
-            .is_some_and(|a| a.fiche.id != fiche.id);
+            .is_none_or(|a| a.fiche.id != fiche.id);
         let fiche_changee = self.affichee.as_ref().is_none_or(|a| a.fiche != *fiche);
         let fiche_retenue = match self.affichee.take() {
             Some(a) if !fiche_changee => a.fiche,
@@ -310,14 +325,8 @@ impl EtatLargeur {
             posee,
             acceleration,
         });
-        if photo_changee
-            && self.active
-            && self
-                .courante
-                .and_then(|i| self.liste.get(i))
-                .is_some_and(|l| l.fiche.id != fiche.id)
-        {
-            self.courante = None;
+        if photo_changee {
+            self.liberer_la_largeur_d_une_autre_photo(&fiche.id);
         }
         let a_jour = self.proposee.as_ref().is_some_and(|p| p.photo == fiche.id);
         if self.active && self.courante.is_none() && !a_jour {
@@ -595,7 +604,7 @@ impl Mesures {
     /// Plus de photo affichée : la largeur qu'on y réglait est libérée, et reste dans la liste. Appelé à chaque image
     /// sans photo : une largeur choisie ensuite dans la liste reste courante.
     pub fn oublier_la_photo(&mut self) {
-        if self.largeur.affichee.take().is_some() && self.largeur.active {
+        if self.largeur.affichee.take().is_some() {
             self.largeur.courante = None;
         }
     }
@@ -1374,6 +1383,76 @@ mod tests {
         mesures.regler_bord(Bord::Droit, (direction, 0.0), true);
         assert_eq!(mesures.largeurs().len(), 2);
         assert_eq!(mesures.largeurs()[1].nom, "Largeur 2");
+    }
+
+    #[test]
+    fn changer_de_photo_outil_arrete_libere_aussi_la_largeur() {
+        let (a, b) = (fiche("a", 0.0), fiche("b", 500.0));
+        // Photo changée directement, ou fermée avant d'en ouvrir une autre.
+        for fermer_avant in [false, true] {
+            let mut mesures = mesures_sur(&a);
+            mesures.decaler_bord(Bord::Droit, 0.5, true);
+            mesures.definir_largeur_active(false);
+            if fermer_avant {
+                mesures.oublier_la_photo();
+            }
+            mesures.suivre_la_photo(&b, Some(posee(&b, 2.0, EtatCalage::Calee)), 0.0);
+            mesures.definir_largeur_active(true);
+            mesures.suivre_la_photo(&b, Some(posee(&b, 2.0, EtatCalage::Calee)), 0.0);
+            assert_eq!(mesures.largeurs().len(), 1, "la première reste");
+            assert!(mesures.largeur_courante().is_none());
+            let proposee = mesures.droite_en_cours().expect("nouvelle droite");
+            proche(
+                vers_local(proposee.centre, b.position).nord,
+                DISTANCE_DE_DEPART,
+                1e-6,
+                "devant « b »",
+            );
+        }
+    }
+
+    #[test]
+    fn annuler_apres_un_changement_de_photo_laisse_une_droite_devant_la_photo_affichee() {
+        let (a, b) = (fiche("a", 0.0), fiche("b", 500.0));
+        // Annulé sur « b », ou sans photo avant d'ouvrir « b ».
+        for sans_photo in [false, true] {
+            let mut mesures = mesures_sur(&a);
+            mesures.decaler_bord(Bord::Droit, 0.5, true);
+            mesures.decaler_bord(Bord::Droit, 0.5, true);
+            if sans_photo {
+                mesures.oublier_la_photo();
+            } else {
+                mesures.suivre_la_photo(&b, Some(posee(&b, 2.0, EtatCalage::Calee)), 0.0);
+            }
+            mesures.annuler();
+            mesures.suivre_la_photo(&b, Some(posee(&b, 2.0, EtatCalage::Calee)), 0.0);
+            proche(
+                mesures.largeurs()[0].decalages[1],
+                BORD_DROIT_DE_DEPART + 0.5,
+                1e-9,
+                "second geste défait",
+            );
+            assert!(mesures.largeur_courante().is_none());
+            let proposee = mesures.droite_en_cours().expect("nouvelle droite");
+            proche(
+                vers_local(proposee.centre, b.position).nord,
+                DISTANCE_DE_DEPART,
+                1e-6,
+                "devant « b »",
+            );
+        }
+    }
+
+    #[test]
+    fn arreter_puis_relancer_l_outil_sur_la_meme_photo_garde_la_largeur_en_cours() {
+        let a = fiche("a", 0.0);
+        let mut mesures = mesures_sur(&a);
+        mesures.decaler_bord(Bord::Droit, 0.5, true);
+        mesures.definir_largeur_active(false);
+        mesures.suivre_la_photo(&a, Some(posee(&a, 2.0, EtatCalage::Calee)), 0.0);
+        mesures.definir_largeur_active(true);
+        mesures.suivre_la_photo(&a, Some(posee(&a, 2.0, EtatCalage::Calee)), 0.0);
+        assert_eq!(mesures.indice_largeur_courante(), Some(0));
     }
 
     #[test]

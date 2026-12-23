@@ -30,7 +30,9 @@ pour 7 m), GPS RTK (5 cm entre photos), tangage à 0,2°, roulis à 0,94° dont 
 
 1. La mesure entre dans la liste dès le premier bord déplacé, reste réglable et s'annule comme les hauteurs (le site
    demande de la valider).
-2. Au changement de photo, la droite reste à sa place au sol (le site repart de zéro).
+2. Au changement de photo, la largeur en cours reste dans la liste, à sa place au sol, et une nouvelle droite est proposée
+   devant la photo affichée, que l'outil soit actif ou arrêté à ce moment (révisé le 23/12/2026 : la droite restait en
+   cours, hors de vue si la nouvelle photo était loin). « Annuler » suit la même règle.
 3. Incertitude affichée à deux écarts-types, comme la vue du dessus.
 4. Photo non calée : droite rouge, mesure permise.
 5. Une lecture du relief par photo mesurée ; aucune image HD de plus pour les voisines.
