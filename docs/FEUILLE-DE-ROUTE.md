@@ -256,6 +256,11 @@ accotements, remis à zéro par « Bords automatiques »).
 
 Relevé d'objets, couches importées et fiches PDF.
 
+À faire, demande de l'auteur (23/12/2026) : le relevé d'objets réutilisera la vue partagée de la mesure de hauteur
+(étape 2) pour situer un objet en le visant sur deux photos. À reprendre de `appli::seconde_photo` : photo de départ
+grisée, photo voisine tournée vers l'objet, navigation dans la séquence, second rendu. À séparer d'abord de la hauteur :
+la condition d'ouverture (`est_voulue`) et la pose de la seconde visée (`poser_visee_de_droite`).
+
 Fait (20/12/2026) : favoris, portés de `favoris.js` de `web-measures`. Onglet « Favoris » de la boîte
 d'informations : ajout de la photo affichée (nom automatique « hameau – commune – voie – PR », cherché en tâche de
 fond, cap regardé gardé si la fiche connaît l'azimut), renommage en place (titre de 200 caractères au plus, vide =
