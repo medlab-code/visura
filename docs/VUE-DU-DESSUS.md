@@ -472,13 +472,18 @@ un groupe 2 dans `dessus.wgsl`.
   | normale, 1 092 × 2 048 px | 11,65 ms, 11,20 ms | 13,69 ms, 12,49 ms |
   | haute résolution, 2 185 × 4 096 px | 42,16 ms, 41,00 ms | 44,89 ms, 42,85 ms |
 
-**D3d (véhicule masqué dans la visionneuse, 23/12/2026)** : `masque.wgsl` et `rendu_masque.rs` ; le contour, le choix de la voisine
-et la lecture de son panorama sont partagés avec la vue du dessus (`photo_au_sol.wgsl`, `photo_au_sol.rs`).
+**D3d (véhicule masqué dans la visionneuse, 23/12/2026)** : `masque.wgsl` et `rendu_masque.rs`, règles dans
+`coeur::dessus::masque` ; le contour et la lecture d'un panorama sont partagés avec la vue du dessus (`photo_au_sol.wgsl`,
+`photo_au_sol.rs`).
 
 - Quand : bouton « Masquer le véhicule » de la barre de la photo, éteint au lancement, indépendant de la vue du dessus et de sa case.
-  Grisé sans contour relevé, sans voisine utilisable, et pendant une mesure ou un recalage. Le masque s'affiche dès qu'une voisine est
+  Grisé sans contour relevé, sans voisine utilisable, et pendant une mesure de hauteur ou un recalage. Le masque s'affiche dès qu'une voisine est
   dans la carte graphique, d'abord en SD (déjà préchargée), puis en HD ; il n'attend ni le terrain, ni les raccords, ni le rendu de la
   vue du dessus.
+- Changement de photo : les voisines déjà préchargées s'envoient à la carte graphique dans la même image que la photo, couleurs accordées
+  (`VueDuDessus::masque_de_cette_image`). Auparavant elles attendaient la photo, et le véhicule paraissait le temps d'une image à chaque
+  pas (compté dans l'application : 1 image sur chacun des 16 pas à Renève, 0 depuis, 0 aussi à Orches). Il paraît encore à l'ouverture
+  d'une photo dont aucune voisine n'est chargée, et en partie, environ 0,3 s, juste après un demi-tour.
 - Vue éteinte : ni terrain, ni préparation, ni recalage ne sont lancés ; seules les tuiles HD utiles des voisines sont demandées. Ce qui
   est déjà connu de la photo sert (terrain, recalage d'une vue éteinte depuis), sinon le sol est plat. Cette scène ne sert à aucune
   mesure (`Scene::complete`, `photo_calee`).
@@ -487,29 +492,40 @@ et la lecture de son panorama sont partagés avec la vue du dessus (`photo_au_so
 - Délais dans l'application (D30 à Renève, voisines préchargées, dessin par le processeur, 23/12/2026) : véhicule masqué au premier relevé, moins de
   0,2 s après le clic ou le changement de photo ; HD vers 0,5 à 0,7 s ; vue allumée, terrain à 1,3 s et recalage à 2,1 s.
 - Décalage au raccord (28 photos, médiane) : 6,75 cm sur sol plat sans recalage (24 cm au pire), 3 cm recalé.
-- Comment : la photo se dessine comme avant, puis une passe par voisine. Un pixel que cache le véhicule va jusqu'au plan de la route
-  sous la photo (`PlanRoute::montee`, sol horizontal en sol plat) ; la voisine que retiendrait `choisir_source` en donne la couleur.
-  Le choix se fait au centre du pixel, une seule photo par pixel : ni mélange ni trou au raccord. Personne ne voit le point : le
-  véhicule reste, comme dans la vue du dessus.
-- Le véhicule reparaît dès qu'on pointe la photo : mesure de hauteur ou de largeur (donc sous la loupe), recalage d'un objet SIG. Le sol
-  reconstitué vient d'une autre photo, une visée y serait fausse. La droite de largeur commence à 4,5 m et le contour du Captur va
-  jusqu'à 5 m environ devant la caméra : un bord proche de l'axe pourrait y tomber.
+- Comment : la photo se dessine comme avant, puis une passe par voisine, mélangée par son opacité. Un pixel que cache le véhicule, ou
+  qui en est à moins de 6°, va jusqu'au plan de la route sous la photo (`PlanRoute::montee`, sol horizontal en sol plat) ;
+  `SousLeVehicule::parts` dit ce que chaque voisine donne de sa couleur. Personne ne voit le point : le véhicule reste.
+- Choix de la voisine : celle qui est à l'opposé du point (devant le véhicule la photo de derrière, derrière celle de devant), et non la
+  plus proche comme dans la vue du dessus. Vue de la caméra, la règle de la plus proche laissait des taches près des rétroviseurs et deux
+  croissants sous la caméra ; il ne reste qu'un raccord, en travers, sous la caméra.
+- Transitions : fondu de 6° hors du contour, 1 m de part et d'autre du raccord, et 4° à l'approche du véhicule d'une voisine. À 5 m d'écart,
+  les deux voisines ne se recouvrent presque pas sous la caméra : là où l'autre ne voit rien, une voisine déborde de 2° sur les 2,5° de
+  marge de son contour (sans cela, un filet de carrosserie restait à Orches).
+- Couleurs : chaque voisine est accordée à la photo affichée, d'après l'anneau de sol de 1 à 7° hors du contour que les deux voient (médiane
+  du rapport de chaque canal, au raccord et au bout du véhicule ; facteur 2 au plus). Calcul sur les images SD, refait seulement si une
+  pose ou une voisine change.
+- Mesure de largeur : le véhicule reste masqué, et le sol reconstitué s'arrête 0,25 m avant la droite (`Limite`), qui se règle donc toujours
+  sur la photo affichée. Couper à 4,5 m, butée du centre de la droite, ne suffisait pas : tournée de 45°, elle passe à 3,2 m de la
+  caméra. Au-delà de la droite, la carrosserie se voit si la droite la traverse.
+- Mesure de hauteur (donc sous la loupe) et recalage d'un objet SIG : le véhicule reparaît, car une visée sur le sol d'une autre photo
+  serait fausse.
 - Fiche PDF d'un objet SIG : la photo telle quelle. Capture en PNG : le nom du fichier finit par `-vehicule-masque`.
 - La photo gardée porte la version du masque : elle n'est refaite que si le masque montré change. Bouton éteint : ni passe
   ni panorama gardé (reste le pipeline, s'il a servi), image identique.
-- Limites : tout est supposé au ras de la route, un objet en hauteur ou un talus est donc déformé ; voisines à 15 m au plus ; ni
-  teinte ni déformation légère, donc un saut de couleur au contour quand l'exposition change d'une photo à l'autre ; contour relevé
+- Limites : tout est supposé au ras de la route, un objet en hauteur ou un talus est donc déformé ; voisines à 15 m au plus ; pas de
+  déformation légère ; une ombre qui a bougé entre deux photos reste visible, l'accord des couleurs étant global ; contour relevé
   seulement (véhicules du CD21), l'ellipse effacerait ce que la photo montre bien ; texture étirée en long, floue sans la HD.
-- Mesure (AMD Radeon 680M, `--release`, panoramas synthétiques en HD, voisines à 5 m, médiane de 100 dessins, d'autres calculs
-  tournant sur la machine), par image redessinée :
+- Mesure (`cargo test -p appli --release mesure_du_masque -- --ignored --nocapture`, AMD Radeon 680M, panoramas synthétiques de
+  8 192 × 4 096 px, voisines à 5 m, médiane de 100 dessins, d'autres calculs tournant sur la machine), par image redessinée :
 
   | Vue | Sans | Avec |
   |---|---|---|
-  | 1 920 × 1 080, horizon | 1,2 ms | 1,8 ms |
-  | 1 920 × 1 080, 35° vers le bas | 1,4 ms | 3,0 ms |
-  | 1 920 × 1 080, à la verticale | 2,9 ms | 5,3 ms |
-  | 2 560 × 1 440, 35° vers le bas | 2,2 ms | 5,0 ms |
-  | 2 560 × 1 440, à la verticale | 3,1 ms | 7,7 ms |
+  | 1 920 × 1 080, horizon | 0,7 ms | 1,6 ms |
+  | 1 920 × 1 080, 35° vers le bas | 0,9 ms | 3,2 ms |
+  | 1 920 × 1 080, à la verticale | 1,1 ms | 5,1 ms |
+  | 2 560 × 1 440, horizon | 1,3 ms | 2,8 ms |
+  | 2 560 × 1 440, 35° vers le bas | 1,3 ms | 4,8 ms |
+  | 2 560 × 1 440, à la verticale | 1,5 ms | 8,4 ms |
 
 ## 3quinquies. Lot D4 : raccords et recalages (validé le 18/12/2026)
 

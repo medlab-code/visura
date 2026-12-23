@@ -1342,33 +1342,19 @@ impl Visura {
         contexte.request_repaint();
     }
 
-    /// Envoie à la carte graphique les photos voisines, pour la vue du dessus comme pour la visionneuse, puis donne à celle-ci
-    /// de quoi masquer le véhicule dès qu'une voisine y est, sans attendre le rendu de la vue du dessus. Bouton éteint ou
-    /// photo changée : elle rend les panoramas qu'elle gardait.
+    /// Donne à la visionneuse de quoi masquer le véhicule ([`VueDuDessus::masque_de_cette_image`]). Bouton éteint ou photo
+    /// changée : elle rend les panoramas qu'elle gardait.
     fn masquer_le_vehicule_de_la_photo(&mut self, contexte: &Context, cadre: &eframe::Frame) {
         let Some(wgpu) = cadre.wgpu_render_state() else {
             return;
         };
-        let table = self
-            .photo
-            .as_ref()
-            .and_then(|photo| photo.panorama_pret())
-            .map(|(table, _)| table);
-        if table.is_some() {
-            for (cote, envois) in self.vue_dessus.envois_des_voisines() {
-                self.rendu_dessus
-                    .appliquer_aux_voisines(&wgpu.device, &wgpu.queue, cote, envois);
-                contexte.request_repaint();
-            }
-        }
-        let masque = table.and_then(|table| {
-            let entrees = self.vue_dessus.entrees_du_masque(&table)?;
-            self.rendu_dessus.masque_de_la_visionneuse(
-                &wgpu.queue,
-                &entrees,
-                self.vue_dessus.montee_de_la_route(),
-            )
-        });
+        let droite = self.hauteur.mesures.droite_affichee();
+        let masque = self.vue_dessus.masque_de_cette_image(
+            contexte,
+            (&wgpu.device, &wgpu.queue),
+            &mut self.rendu_dessus,
+            droite.as_ref(),
+        );
         let mut renderer = wgpu.renderer.write();
         if let Some(rendu_photo) = renderer.callback_resources.get_mut::<RenduPhoto>() {
             rendu_photo.definir_le_masque(&wgpu.device, &wgpu.queue, masque);

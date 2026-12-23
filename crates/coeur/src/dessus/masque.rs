@@ -1,0 +1,480 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! « Masquer le véhicule » dans la visionneuse : ce que chaque photo voisine donne du sol que cache le véhicule de la photo
+//! affichée. Le shader (`masque.wgsl`) applique les mêmes formules. Affichage seulement : aucune mesure ne s'appuie dessus.
+//!
+//! La vue du dessus prend, en chaque point, la voisine la plus proche ([`crate::dessus::source::choisir_source`]). Vues de
+//! la caméra, les frontières de ce choix font des taches près des rétroviseurs et des croissants sous la caméra. Ici, un
+//! point vient de la voisine située à son opposé : devant le véhicule la photo de derrière, derrière celle de devant. Il
+//! n'y a donc qu'un raccord, sous la caméra. Les transitions sont fondues, et la couleur de chaque voisine est accordée à
+//! celle de la photo affichée autour du véhicule.
+//!
+//! Le sol est le plan de la route sous la photo affichée ; les positions sont en mètres (est, nord) depuis sa caméra.
+
+use geo::geodesie::LonLat;
+
+use crate::dessus::source::{PORTEE_VOISINE, PhotoDessus, Photos, Source};
+use crate::largeur::Droite;
+use crate::points::Vecteur;
+use crate::repere::{PointLocal, vers_local};
+
+/// Voisines au plus : la précédente et la suivante.
+pub const VOISINES_MAX: usize = 2;
+/// Largeur (degrés) du fondu entre la photo affichée et le sol reconstitué, hors du contour du véhicule : dedans, la photo
+/// affichée ne montre que la carrosserie. Choix de Visura, à l'œil.
+pub const FONDU_DU_CONTOUR: f64 = 6.0;
+/// Largeur (degrés) sur laquelle une voisine s'efface à l'approche de son propre véhicule. Choix de Visura, à l'œil.
+pub const FONDU_D_UNE_VOISINE: f64 = 4.0;
+/// Débord (degrés) permis sur le véhicule d'une voisine : son contour a 2,5° de marge, où le sol se voit presque toujours. Il
+/// compte très peu, sauf là où l'autre voisine ne voit rien : sans lui, un filet de carrosserie resterait sous la caméra.
+pub const DEBORD_D_UNE_VOISINE: f64 = 2.0;
+/// Demi-largeur (m) du fondu entre les deux voisines, de part et d'autre de la caméra. Choix de Visura, à l'œil.
+pub const DEMI_RACCORD: f64 = 1.0;
+/// Écart (m) gardé entre une droite de largeur et le sol reconstitué : le trait et le bord de route qu'il croise, et le
+/// relief, que le plan de la route ignore. Choix de Visura.
+pub const MARGE_DE_LA_DROITE: f64 = 0.25;
+/// Distance (m) à la caméra où l'accord des couleurs passe de celui du raccord à celui du bout du véhicule.
+pub const LONGUEUR_DE_L_ACCORD: f64 = 4.0;
+/// Ajouté aux couleurs (0 à 1) avant leur rapport : même valeur que `PLANCHER` de `teinte.wgsl`.
+pub const PLANCHER: f32 = 0.02;
+
+/// Colonnes et marges (degrés hors du contour) des points où les couleurs se comparent.
+const COLONNES_COMPAREES: usize = 128;
+const MARGES_COMPAREES: [f64; 5] = [1.0, 2.5, 4.0, 5.5, 7.0];
+/// Points comparés au moins pour accorder une couleur.
+const POINTS_MIN: usize = 12;
+/// Plus grande correction d'un canal (logarithme) : un facteur 2.
+const CORRECTION_MAX: f32 = std::f32::consts::LN_2;
+
+/// Accord de la couleur d'une voisine à la photo affichée : logarithme du facteur de chaque canal, au raccord (sous la
+/// caméra) et au bout du véhicule. Les photos ont plusieurs objectifs : l'écart n'est pas le même devant et de côté.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Accord {
+    pub au_raccord: [f32; 3],
+    pub au_bout: [f32; 3],
+}
+
+/// Le sol sous le véhicule de la photo affichée, tel que ses voisines le donnent.
+#[derive(Clone, Copy, Debug)]
+pub struct SousLeVehicule<'a> {
+    pub photos: Photos<'a>,
+    /// Montée de la route sous la photo affichée, vers l'est et vers le nord (m/m).
+    pub montee: [f64; 2],
+    /// Pendant une mesure de largeur : là où le sol reconstitué s'arrête.
+    pub limite: Option<Limite>,
+}
+
+/// Limite du sol reconstitué pendant une mesure de largeur : la droite et ses poignées restent sur la photo affichée, même
+/// là où elle montre la carrosserie.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limite {
+    /// Sens (est, nord ; unitaire) de la caméra vers la droite, perpendiculaire à celle-ci.
+    pub sens: [f64; 2],
+    /// Distance (m) à la caméra dans ce sens.
+    pub distance: f64,
+}
+
+impl Limite {
+    /// Limite à [`MARGE_DE_LA_DROITE`] de `droite`, du côté de la photo prise en `camera`.
+    pub fn avant_la_droite(droite: &Droite, camera: LonLat) -> Self {
+        let centre = vers_local(droite.centre, camera);
+        let (sin, cos) = droite.cap.to_radians().sin_cos();
+        let distance = centre.est * sin + centre.nord * cos;
+        Self {
+            sens: [sin, cos].map(|v| v * distance.signum()),
+            distance: distance.abs() - MARGE_DE_LA_DROITE,
+        }
+    }
+
+    fn permet(&self, point: PointLocal) -> bool {
+        self.sens[0] * point.est + self.sens[1] * point.nord < self.distance
+    }
+}
+
+fn smoothstep(bas: f64, haut: f64, x: f64) -> f64 {
+    let t = ((x - bas) / (haut - bas)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn mediane(mut valeurs: Vec<f32>) -> f32 {
+    let milieu = valeurs.len() / 2;
+    *valeurs.select_nth_unstable_by(milieu, f32::total_cmp).1
+}
+
+impl SousLeVehicule<'_> {
+    /// Direction (est, nord, haut) de la caméra de `photo` au point de la route.
+    pub fn rayon(&self, photo: &PhotoDessus, point: PointLocal) -> Vecteur {
+        let [est, nord, haut] = self.photos.camera_dans_les_sommets(photo);
+        let route = self.montee[0] * point.est + self.montee[1] * point.nord;
+        [point.est - est, point.nord - nord, route - haut]
+    }
+
+    /// Sens (est, nord ; unitaire) du sol que la voisine `rang` donne de préférence : à l'opposé d'elle.
+    pub fn cote_de_la_voisine(&self, rang: usize) -> [f64; 2] {
+        let voisines = self.photos.voisines;
+        let position = voisines[rang].position;
+        let autre = match voisines.len() {
+            2 => voisines[1 - rang].position,
+            _ => PointLocal {
+                est: 0.0,
+                nord: 0.0,
+            },
+        };
+        let (est, nord) = (autre.est - position.est, autre.nord - position.nord);
+        let longueur = est.hypot(nord).max(0.01);
+        [est / longueur, nord / longueur]
+    }
+
+    /// Ce que la voisine `rang` voit du point, de 0 (rien : son véhicule le cache, ou il est trop loin) à 1.
+    fn vue_de_la_voisine(&self, rang: usize, point: PointLocal) -> f64 {
+        let voisine = &self.photos.voisines[rang];
+        let rayon = self.rayon(voisine, point);
+        if rayon[0].hypot(rayon[1]) > PORTEE_VOISINE {
+            return 0.0;
+        }
+        let marge = voisine.marge_du_vehicule(rayon) + DEBORD_D_UNE_VOISINE;
+        (marge / (FONDU_D_UNE_VOISINE + DEBORD_D_UNE_VOISINE))
+            .clamp(0.0, 1.0)
+            .powi(2)
+    }
+
+    /// Part de chaque voisine dans la couleur du point ; le reste vient de la photo affichée.
+    pub fn parts(&self, point: PointLocal) -> [f64; VOISINES_MAX] {
+        let mut parts = [0.0; VOISINES_MAX];
+        let marge = self
+            .photos
+            .affichee
+            .marge_du_vehicule(self.rayon(&self.photos.affichee, point));
+        let permis = self.limite.is_none_or(|limite| limite.permet(point));
+        if marge >= FONDU_DU_CONTOUR || !permis {
+            return parts;
+        }
+        let nombre = self.photos.voisines.len();
+        let mut vues = [0.0; VOISINES_MAX];
+        let mut preferences = [0.0; VOISINES_MAX];
+        for rang in 0..nombre {
+            let cote = self.cote_de_la_voisine(rang);
+            let avance = cote[0] * point.est + cote[1] * point.nord;
+            vues[rang] = self.vue_de_la_voisine(rang, point);
+            preferences[rang] = if nombre == 1 {
+                1.0
+            } else {
+                smoothstep(-DEMI_RACCORD, DEMI_RACCORD, avance)
+            };
+        }
+        // Une voisine remplace l'autre dans la mesure où celle-ci ne voit pas le point.
+        for rang in 0..nombre {
+            let autre = 1 - rang;
+            parts[rang] =
+                vues[rang] * (preferences[rang] + preferences[autre] * (1.0 - vues[autre]));
+        }
+        let total: f64 = parts.iter().sum();
+        if total <= 0.0 {
+            return [0.0; VOISINES_MAX];
+        }
+        let opacite = 1.0 - smoothstep(0.0, FONDU_DU_CONTOUR, marge);
+        parts.map(|part| opacite * part / total)
+    }
+
+    /// Accord de la couleur de chaque voisine, d'après le sol que la photo affichée et elle voient toutes deux autour du
+    /// véhicule. `couleur` : couleur (0 à 1) d'une photo à une place normalisée de son panorama. La médiane écarte ce qui
+    /// n'est pas au même endroit dans les deux photos : ombre, trottoir, talus.
+    pub fn accords(&self, couleur: impl Fn(Source, (f64, f64)) -> [f32; 3]) -> Vec<Accord> {
+        let affichee = &self.photos.affichee;
+        let points: Vec<_> = (0..COLONNES_COMPAREES)
+            .flat_map(|colonne| MARGES_COMPAREES.map(|marge| (colonne, marge)))
+            .filter_map(|(colonne, marge)| {
+                let u = (colonne as f64 + 0.5) / COLONNES_COMPAREES as f64;
+                let place = (u, 0.5 - (affichee.contour.elevation(u)? + marge) / 180.0);
+                let point = self
+                    .point_de_la_route(affichee.projection().direction_vraie(place.0, place.1))?;
+                Some((point, couleur(Source::Affichee, place)))
+            })
+            .collect();
+        (0..self.photos.voisines.len())
+            .map(|rang| self.accord_de_la_voisine(rang, &points, &couleur))
+            .collect()
+    }
+
+    fn accord_de_la_voisine(
+        &self,
+        rang: usize,
+        points: &[(PointLocal, [f32; 3])],
+        couleur: &impl Fn(Source, (f64, f64)) -> [f32; 3],
+    ) -> Accord {
+        let voisine = &self.photos.voisines[rang];
+        let cote = self.cote_de_la_voisine(rang);
+        // (distance le long de la route, écart de chaque canal)
+        let ecarts: Vec<(f64, [f32; 3])> = points
+            .iter()
+            .filter(|(point, _)| self.vue_de_la_voisine(rang, *point) > 0.5)
+            .map(|(point, vue)| {
+                let place = voisine.projection().pixel(self.rayon(voisine, *point));
+                let lue = couleur(Source::Voisine(rang), place);
+                let ecart =
+                    std::array::from_fn(|c| ((vue[c] + PLANCHER) / (lue[c] + PLANCHER)).ln());
+                (cote[0] * point.est + cote[1] * point.nord, ecart)
+            })
+            .collect();
+        let median = |garder: &dyn Fn(f64) -> bool| -> Option<[f32; 3]> {
+            let gardes: Vec<[f32; 3]> = ecarts
+                .iter()
+                .filter(|(avance, _)| garder(*avance))
+                .map(|(_, ecart)| *ecart)
+                .collect();
+            (gardes.len() >= POINTS_MIN).then(|| {
+                std::array::from_fn(|c| {
+                    mediane(gardes.iter().map(|ecart| ecart[c]).collect())
+                        .clamp(-CORRECTION_MAX, CORRECTION_MAX)
+                })
+            })
+        };
+        let au_raccord = median(&|avance| avance.abs() < 0.4 * LONGUEUR_DE_L_ACCORD);
+        let au_bout = median(&|avance| avance > 0.6 * LONGUEUR_DE_L_ACCORD);
+        Accord {
+            au_raccord: au_raccord.or(au_bout).unwrap_or_default(),
+            au_bout: au_bout.or(au_raccord).unwrap_or_default(),
+        }
+    }
+
+    /// Point de la route dans la direction `rayon` depuis la photo affichée ; `None` si elle ne descend pas vers la route.
+    fn point_de_la_route(&self, rayon: Vecteur) -> Option<PointLocal> {
+        let [_, _, haut] = self.photos.camera_dans_les_sommets(&self.photos.affichee);
+        let descente = self.montee[0] * rayon[0] + self.montee[1] * rayon[1] - rayon[2];
+        let portee = haut / descente;
+        (descente > 0.0 && portee < PORTEE_VOISINE).then(|| PointLocal {
+            est: portee * rayon[0],
+            nord: portee * rayon[1],
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dessus::contour::{CAPTUR, CLIO_5_BLANCHE, Contour};
+    use crate::dessus::pose::PoseDessus;
+    use crate::dessus::scenes::une_pose;
+    use crate::largeur::{BUTEE_PROCHE, ROTATION_MAX};
+    use crate::repere::vers_geographique;
+
+    const CLIO: (Contour, f64) = (Contour::Releve(&CLIO_5_BLANCHE), 1.9);
+    const RENAULT_CAPTUR: (Contour, f64) = (Contour::Releve(&CAPTUR), 2.04);
+
+    fn point(est: f64, nord: f64) -> PointLocal {
+        PointLocal { est, nord }
+    }
+
+    /// Appelle `essai` sur une route plate vers le nord : photo affichée à l'origine, voisines à `avances` m devant elle.
+    fn sur_la_route<T>(
+        (contour, hauteur): (Contour, f64),
+        avances: &[f64],
+        essai: impl FnOnce(&SousLeVehicule) -> T,
+    ) -> T {
+        let pose: PoseDessus = une_pose(hauteur, 0.0, 0.0, 0.0);
+        let photo = |nord| PhotoDessus::nouvelle(point(0.0, nord), &pose, &contour);
+        let voisines: Vec<_> = avances.iter().map(|&avance| photo(avance)).collect();
+        essai(&SousLeVehicule {
+            photos: Photos {
+                affichee: photo(0.0),
+                voisines: &voisines,
+                sol: None,
+            },
+            montee: [0.0; 2],
+            limite: None,
+        })
+    }
+
+    /// Points d'une grille de 0,1 m à 7 m au plus de la caméra, de part et d'autre.
+    fn points() -> impl Iterator<Item = PointLocal> {
+        (-70..=70)
+            .flat_map(|i| (-70..=70).map(move |j| point(f64::from(j) * 0.1, f64::from(i) * 0.1)))
+    }
+
+    #[test]
+    fn devant_tout_vient_de_la_photo_de_derriere_et_derriere_de_celle_de_devant() {
+        for vehicule in [CLIO, RENAULT_CAPTUR] {
+            for avances in [[-5.0, 5.0], [-7.0, 7.0], [-10.0, 6.0]] {
+                sur_la_route(vehicule, &avances, |sol| {
+                    let mut taches_de_la_vue_du_dessus = 0;
+                    for p in points().filter(|p| p.nord.abs() > 1.5 * DEMI_RACCORD) {
+                        let (loin, pres) = if p.nord > 0.0 { (0, 1) } else { (1, 0) };
+                        if p.est.hypot(p.nord - avances[loin]) > PORTEE_VOISINE {
+                            continue;
+                        }
+                        assert_eq!(sol.parts(p)[pres], 0.0, "{avances:?} {p:?}");
+                        if sol.photos.affichee.cache(p, None) {
+                            assert!((sol.parts(p)[loin] - 1.0).abs() < 1e-9, "{avances:?} {p:?}");
+                            taches_de_la_vue_du_dessus +=
+                                usize::from(sol.photos.source(p) == Source::Voisine(pres));
+                        }
+                    }
+                    assert!(taches_de_la_vue_du_dessus > 20, "le défaut corrigé");
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn le_bord_du_vehicule_est_fondu_vers_l_exterieur_seulement() {
+        sur_la_route(CLIO, &[-5.0, 5.0], |sol| {
+            for sens in [(0.0, 1.0), (1.0, 0.0), (0.6, -0.8), (-0.8, 0.6)] {
+                let mut avant = 1.0;
+                for pas in 100..900 {
+                    let r = f64::from(pas) * 0.01;
+                    let p = point(r * sens.0, r * sens.1);
+                    let opacite: f64 = sol.parts(p).iter().sum();
+                    if sol.photos.affichee.cache(p, None) {
+                        assert!(
+                            (opacite - 1.0).abs() < 1e-9,
+                            "{p:?} : la carrosserie se voit"
+                        );
+                    }
+                    assert!(opacite <= avant + 1e-9, "{p:?}");
+                    assert!(
+                        avant - opacite < 0.06,
+                        "{p:?} : saut de {}",
+                        avant - opacite
+                    );
+                    avant = opacite;
+                }
+                assert_eq!(avant, 0.0);
+            }
+        });
+    }
+
+    #[test]
+    fn sous_la_camera_les_deux_voisines_se_fondent_l_une_dans_l_autre() {
+        // À 7 m, les deux voient tout le sol sous la caméra
+        sur_la_route(CLIO, &[-7.0, 7.0], |sol| {
+            let part = |nord| sol.parts(point(0.3, nord))[0];
+            assert!((part(0.0) - 0.5).abs() < 1e-9);
+            assert_eq!((part(-1.0), part(1.0)), (0.0, 1.0));
+            for pas in -100..100 {
+                let saut = part(f64::from(pas + 1) * 0.01) - part(f64::from(pas) * 0.01);
+                assert!((0.0..0.01).contains(&saut), "{saut}");
+            }
+        });
+    }
+
+    #[test]
+    fn une_voisine_cachee_laisse_la_place_a_l_autre_et_sans_vue_le_vehicule_reste() {
+        // Voisine de derrière à 3 m : son capot cache le sol jusqu'à 1,5 m devant la caméra, celle de devant le voit
+        sur_la_route(CLIO, &[-3.0, 8.0], |sol| {
+            assert_eq!(sol.parts(point(0.0, 0.8)), [0.0, 1.0]);
+            assert_eq!(sol.parts(point(0.0, 3.5))[0], 1.0);
+        });
+        sur_la_route(CLIO, &[-3.0], |sol| {
+            assert_eq!(sol.parts(point(0.0, 0.8)), [0.0, 0.0]);
+            assert_eq!(sol.parts(point(0.0, 3.5)), [1.0, 0.0]);
+        });
+        sur_la_route(CLIO, &[], |sol| {
+            assert_eq!(sol.parts(point(0.0, 1.2)), [0.0, 0.0]);
+        });
+    }
+
+    #[test]
+    fn a_5_m_d_ecart_aucun_filet_de_carrosserie_ne_reste_sous_la_camera() {
+        // Contours avec leur marge : ni l'une ni l'autre ne verrait le sol au milieu
+        sur_la_route(RENAULT_CAPTUR, &[-4.8, 4.8], |sol| {
+            let milieu = point(0.0, 0.0);
+            assert!(sol.photos.voisines.iter().all(|v| v.cache(milieu, None)));
+            for p in points().filter(|p| sol.photos.affichee.cache(*p, None)) {
+                let total: f64 = sol.parts(p).iter().sum();
+                assert!((total - 1.0).abs() < 1e-9, "{p:?} : {total}");
+            }
+        });
+    }
+
+    #[test]
+    fn pendant_une_mesure_la_droite_de_largeur_reste_sur_la_photo_affichee() {
+        const CAMERA: LonLat = LonLat {
+            lon: 5.0,
+            lat: 47.3,
+        };
+        for (contour, hauteur) in [CLIO, RENAULT_CAPTUR] {
+            let pose: PoseDessus = une_pose(hauteur, 0.0, 1.0, 0.0);
+            let photo = |nord| PhotoDessus::nouvelle(point(0.0, nord), &pose, &contour);
+            let voisines = [photo(-5.0), photo(5.0)];
+            let mut sol = SousLeVehicule {
+                photos: Photos {
+                    affichee: photo(0.0),
+                    voisines: &voisines,
+                    sol: None,
+                },
+                montee: [0.0; 2],
+                limite: None,
+            };
+            // Au plus près, une droite tournée passe bien plus près de la caméra que la butée
+            for distance in [BUTEE_PROCHE, 5.0, 8.0] {
+                for angle in [-ROTATION_MAX, -15.0, 0.0, 30.0, ROTATION_MAX] {
+                    let droite = Droite {
+                        centre: vers_geographique(point(0.0, distance), CAMERA),
+                        cap: 0.0,
+                    }
+                    .tournee(angle, 0.0);
+                    let sur_la_droite =
+                        (-120..=120).map(|d| vers_local(droite.point(f64::from(d) * 0.1), CAMERA));
+                    sol.limite = Some(Limite::avant_la_droite(&droite, CAMERA));
+                    for p in sur_la_droite {
+                        assert_eq!(sol.parts(p), [0.0; 2], "{distance} m, {angle}° : {p:?}");
+                    }
+                    // En deçà, le véhicule reste masqué
+                    assert_eq!(sol.parts(point(0.0, 2.5)), [1.0, 0.0]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn une_droite_derriere_la_camera_limite_le_masque_de_ce_cote() {
+        let camera = LonLat {
+            lon: 5.0,
+            lat: 47.3,
+        };
+        let droite = Droite {
+            centre: vers_geographique(point(0.0, -4.0), camera),
+            cap: 0.0,
+        };
+        let limite = Limite::avant_la_droite(&droite, camera);
+        assert!(limite.permet(point(0.0, 5.0)) && limite.permet(point(0.0, -3.0)));
+        assert!(!limite.permet(point(0.0, -4.0)));
+    }
+
+    #[test]
+    fn l_accord_retrouve_l_ecart_d_exposition_devant_et_sous_la_camera() {
+        // La voisine de derrière est plus sombre, d'un facteur qui croît vers l'avant ; un quart du sol est à l'ombre
+        // dans la photo affichée seulement
+        let (au_raccord, au_bout) = (0.9_f32, 0.6_f32);
+        sur_la_route(CLIO, &[-5.0, 5.0], |sol| {
+            let accords = sol.accords(|source, (u, _)| match source {
+                Source::Affichee if u > 0.45 && u < 0.52 => [0.1; 3],
+                Source::Affichee => [0.5, 0.4, 0.3],
+                Source::Voisine(0) => {
+                    // Devant elle, à plus de 7 m : le bout ; plus près, sur les côtés : le raccord
+                    let facteur = if (u - 0.5).abs() < 0.07 {
+                        au_bout
+                    } else {
+                        au_raccord
+                    };
+                    [0.5, 0.4, 0.3].map(|c| (c + PLANCHER) * facteur - PLANCHER)
+                }
+                Source::Voisine(_) => [0.5, 0.4, 0.3],
+            });
+            for c in 0..3 {
+                assert!(
+                    (accords[0].au_raccord[c] + au_raccord.ln()).abs() < 1e-3,
+                    "{accords:?}"
+                );
+                assert!(
+                    (accords[0].au_bout[c] + au_bout.ln()).abs() < 1e-3,
+                    "{accords:?}"
+                );
+                assert!(
+                    accords[1].au_bout[c].abs() < 1e-6 && accords[1].au_raccord[c].abs() < 1e-6
+                );
+            }
+        });
+    }
+}

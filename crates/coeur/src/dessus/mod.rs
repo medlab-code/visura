@@ -19,6 +19,7 @@ pub mod cadre;
 pub mod contour;
 pub mod geotiff;
 pub mod incertitude;
+pub mod masque;
 pub mod pose;
 pub mod profils;
 pub mod projection;

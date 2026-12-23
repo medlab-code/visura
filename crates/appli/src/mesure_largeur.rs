@@ -750,6 +750,12 @@ impl Mesures {
 
     // -- Ce que l'interface montre ---------------------------------------------------------------------------------
 
+    /// La droite que montre [`Mesures::apercu`].
+    pub fn droite_affichee(&self) -> Option<Droite> {
+        self.largeur.prete().filter(|_| self.largeur.active)?;
+        self.largeur.en_cours().map(|(droite, _)| droite)
+    }
+
     /// La droite en cours vue de la photo affichée : l'outil est actif, la photo posée et une droite en cours. `largeur_hd` :
     /// pixels de l'image HD pour 360°.
     pub fn apercu(&self, largeur_hd: f64) -> Option<Apercu> {

@@ -34,6 +34,26 @@ pub struct Image {
     pub rgba: Vec<u8>,
 }
 
+impl Image {
+    /// Couleur moyenne (0 à 1) des 3 × 3 pixels autour de la place normalisée (`x`, `y`) d'un panorama, dont les bords
+    /// gauche et droit se touchent.
+    pub fn couleur_autour(&self, (x, y): (f64, f64)) -> [f32; 3] {
+        let (largeur, hauteur) = (i64::from(self.largeur), i64::from(self.hauteur));
+        let colonne = (x * largeur as f64).floor() as i64;
+        let ligne = (y * hauteur as f64).floor() as i64;
+        let mut somme = [0.0; 3];
+        for (dx, dy) in (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy))) {
+            let place =
+                (ligne + dy).clamp(0, hauteur - 1) * largeur + (colonne + dx).rem_euclid(largeur);
+            let pixel = &self.rgba[4 * place as usize..][..3];
+            for (total, &canal) in somme.iter_mut().zip(pixel) {
+                *total += f32::from(canal);
+            }
+        }
+        somme.map(|total| total / (9.0 * 255.0))
+    }
+}
+
 /// Découpage de la photo en tuiles HD.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grille {

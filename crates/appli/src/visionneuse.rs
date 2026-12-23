@@ -846,12 +846,11 @@ fn affichable(photo: &PhotoOuverte) -> bool {
     !photo.en_chargement() && photo.erreur.is_none()
 }
 
-/// Le véhicule peut être masqué : pas quand on pointe la photo (mesure, recalage d'un objet SIG), car le sol reconstitué vient
-/// d'une autre photo, ni dans une fiche PDF, qui montre la photo telle quelle.
+/// Le véhicule peut être masqué : pas quand on pointe un point quelconque de la photo (mesure de hauteur, recalage d'un objet
+/// SIG), car le sol reconstitué vient d'une autre photo, ni dans une fiche PDF, qui montre la photo telle quelle. Une mesure de
+/// largeur le permet : le masque s'arrête alors avant la droite (`SousLeVehicule::limite`).
 fn masquage_permis(hauteur: &SessionHauteur, sig: &SessionSig, capture: Option<Mode>) -> bool {
-    !hauteur.mesures.outil_de_photo_actif()
-        && !sig.recalage_en_cours()
-        && capture != Some(Mode::Fiche)
+    !hauteur.mesures.active() && !sig.recalage_en_cours() && capture != Some(Mode::Fiche)
 }
 
 fn taille_en_pixels(ui: &Ui, zone: Rect) -> [f32; 2] {
@@ -1371,7 +1370,7 @@ mod tests {
         let permis = |banc: &Banc| masquage_permis(&banc.hauteur, &banc.sig, None);
         assert!(!permis(&banc), "mesure de hauteur");
         banc.hauteur.mesures.definir_largeur_active(true);
-        assert!(!permis(&banc), "mesure de largeur");
+        assert!(permis(&banc), "mesure de largeur");
         banc.hauteur.mesures.definir_largeur_active(false);
         assert!(permis(&banc), "aucun outil");
         assert!(

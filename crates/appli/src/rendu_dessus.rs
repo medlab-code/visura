@@ -21,7 +21,7 @@ use eframe::egui_wgpu::{Renderer, wgpu};
 
 use crate::panorama::Panorama;
 use crate::photo_au_sol::PhotoAuSol;
-use crate::rendu_masque::{Masque, PanoramaVoisin};
+use crate::rendu_masque::{EntreesDuMasque, Masque, PanoramaVoisin};
 use crate::rendu_photo::{Envoi, creer_uniforme, entree_uniforme};
 use crate::table_couches::ENTREES_MAX;
 use crate::teinte::{self, Maillage, PhotoSeule, Teinte};
@@ -672,17 +672,15 @@ impl RenduDessus {
         neuve
     }
 
-    /// De quoi masquer le véhicule dans la visionneuse avec les photos de `entrees`, sans rendre la vue du dessus ;
-    /// `montee` : pente de la route vers l'est et vers le nord. Voir [`Masque::nouveau`]. Les tables des tuiles HD des
-    /// voisines sont écrites ici : la visionneuse les lit dès cette image, même vue du dessus éteinte.
+    /// De quoi masquer le véhicule dans la visionneuse, sans rendre la vue du dessus. Voir [`Masque::nouveau`]. Les
+    /// tables des tuiles HD sont écrites ici : la visionneuse les lit dès cette image, même vue du dessus éteinte.
     pub fn masque_de_la_visionneuse(
         &self,
         queue: &wgpu::Queue,
-        entrees: &Entrees,
-        montee: [f64; 2],
+        entrees: &EntreesDuMasque,
     ) -> Option<Masque> {
         let panoramas = entrees
-            .tables_voisines
+            .tables
             .iter()
             .map(|(cote, table)| {
                 let panorama = self.panoramas[rang(*cote)].as_ref()?;
@@ -693,7 +691,7 @@ impl RenduDessus {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        Masque::nouveau(&entrees.photos(), montee, panoramas)
+        Masque::nouveau(&entrees.sous_le_vehicule(), &entrees.accords, panoramas)
     }
 
     /// Enregistre la texture auprès d'egui (la première fois, ou quand elle a changé de taille) et retourne son

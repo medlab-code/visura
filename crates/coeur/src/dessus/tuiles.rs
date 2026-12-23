@@ -14,12 +14,16 @@
 use std::collections::BTreeSet;
 
 use crate::dessus::cadre::Cadre;
+use crate::dessus::masque::SousLeVehicule;
 use crate::dessus::source::{PORTEE_VOISINE, PhotoDessus, Source, choisir_source};
 use crate::dessus::terrain::Grille;
 use crate::repere::PointLocal;
 
 /// Pas (m) de l'échantillonnage du sol caché : choix de Visura (la finesse des tuiles est de 2 à 9 cm au sol).
 pub const PAS_ECHANTILLON: f64 = 0.10;
+
+/// Demi-côté (m) du carré, autour de la caméra, où le masque de la visionneuse se cherche : il va jusqu'à 7 m, fondu compris.
+const DEMI_COTE_DU_MASQUE: f64 = 7.5;
 
 /// Tuile (colonne, ligne) d'une grille de panorama ; la ligne 0 est en haut.
 pub type Tuile = (u32, u32);
@@ -103,12 +107,44 @@ pub fn tuiles_utiles(
         .collect()
 }
 
+/// Tuiles utiles de chaque voisine pour masquer le véhicule dans la visionneuse : celles du sol dont elle donne une part
+/// ([`SousLeVehicule::parts`]). `grilles` : comme [`tuiles_utiles`].
+pub fn tuiles_du_masque(sol: &SousLeVehicule, grilles: &[Option<(u32, u32)>]) -> Vec<Vec<Tuile>> {
+    let voisines = sol.photos.voisines;
+    debug_assert_eq!(voisines.len(), grilles.len());
+    let mut tuiles = vec![BTreeSet::new(); voisines.len()];
+    let demi_cote = (DEMI_COTE_DU_MASQUE / PAS_ECHANTILLON) as i32;
+    for (i, j) in
+        (-demi_cote..=demi_cote).flat_map(|i| (-demi_cote..=demi_cote).map(move |j| (i, j)))
+    {
+        let point = PointLocal {
+            est: f64::from(j) * PAS_ECHANTILLON,
+            nord: f64::from(i) * PAS_ECHANTILLON,
+        };
+        let parts = sol.parts(point);
+        for (rang, voisine) in voisines.iter().enumerate() {
+            let (true, Some((colonnes, lignes))) = (parts[rang] > 0.0, grilles[rang]) else {
+                continue;
+            };
+            for p in point_et_voisins(point) {
+                let pixel = voisine.projection().pixel(sol.rayon(voisine, p));
+                tuiles[rang].insert(tuile_du_pixel(pixel, colonnes, lignes));
+            }
+        }
+    }
+    tuiles
+        .into_iter()
+        .map(|ensemble| ensemble.into_iter().collect())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dessus::cadre::cadre;
     use crate::dessus::contour::{CAPTUR, CLIO_5_BLANCHE, Contour};
     use crate::dessus::scenes::une_pose;
+    use crate::dessus::source::Photos;
     use geo::geodesie::LonLat;
 
     const POSITION: LonLat = LonLat {
@@ -155,6 +191,42 @@ mod tests {
                     (r..=r + 2).contains(n),
                     "{n} tuiles pour {r} de référence (marge de 2 au plus)"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn les_tuiles_de_la_vue_et_du_masque_reunies_tiennent_dans_les_12_couches_d_une_voisine() {
+        for (contour, hauteur) in [
+            (Contour::Releve(&CLIO_5_BLANCHE), 1.90),
+            (Contour::Releve(&CAPTUR), 2.04),
+        ] {
+            for pas in [4.0, 5.0, 7.0, 10.0] {
+                let pose = une_pose(hauteur, 0.0, 0.0, 0.0);
+                let photo = |nord| PhotoDessus::nouvelle(point(0.0, nord), &pose, &contour);
+                let voisines = [photo(pas), photo(-pas)];
+                let sol = SousLeVehicule {
+                    photos: Photos {
+                        affichee: photo(0.0),
+                        voisines: &voisines,
+                        sol: None,
+                    },
+                    montee: [0.0; 2],
+                    limite: None,
+                };
+                let masque = tuiles_du_masque(&sol, &[Some((16, 8)); 2]);
+                let vue = tuiles_en_ligne_droite(hauteur, &contour, pas);
+                for rang in 0..2 {
+                    let mut ensemble = masque[rang].clone();
+                    ensemble.extend(&vue[rang]);
+                    ensemble.sort_unstable();
+                    ensemble.dedup();
+                    assert!(
+                        (1..=12).contains(&ensemble.len()),
+                        "{pas} m : {}",
+                        ensemble.len()
+                    );
+                }
             }
         }
     }

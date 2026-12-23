@@ -17,12 +17,13 @@ use std::sync::Arc;
 
 use coeur::dessus::cadre::Cadre;
 use coeur::dessus::contour::Contour;
+use coeur::dessus::masque::SousLeVehicule;
 use coeur::dessus::pose::{Connu, PoseDessus, Reglage};
 use coeur::dessus::profils::profil_de;
 use coeur::dessus::raccords::deformation::ChampDeformation;
-use coeur::dessus::source::{PhotoDessus, voisine_utilisable};
+use coeur::dessus::source::{PhotoDessus, Photos, voisine_utilisable};
 use coeur::dessus::terrain::{Grille as Maillage, TerrainDessus};
-use coeur::dessus::tuiles::{Tuile, tuiles_utiles};
+use coeur::dessus::tuiles::{Tuile, tuiles_du_masque, tuiles_utiles};
 use coeur::dessus::voisine::poser_voisine;
 use coeur::repere::{PointLocal, vers_local};
 use services::panoramax::Photo;
@@ -149,6 +150,15 @@ impl Affichee<'_> {
         self.terrain
             .filter(|_| self.pose.sol_plat.is_none())
             .map(|(terrain, _)| &terrain.maillage)
+    }
+
+    /// Montée de la route sous la photo affichée, vers l'est et vers le nord (m/m) ; nulle en sol plat.
+    fn montee(&self) -> [f64; 2] {
+        self.terrain
+            .filter(|_| self.pose.sol_plat.is_none())
+            .map_or([0.0; 2], |(terrain, _)| {
+                terrain.route.montee(self.connu.cap)
+            })
     }
 
     fn version_du_terrain(&self) -> Option<u64> {
@@ -364,6 +374,7 @@ struct ClePoses {
 /// terrain, et les voisines qui ont un dessin (numéro, position, pose).
 #[derive(Clone, Debug, PartialEq)]
 struct CleTuiles {
+    usages: Usages,
     pose: PoseDessus,
     cadre: Cadre,
     terrain: Option<u64>,
@@ -384,9 +395,24 @@ pub struct CleVoisine {
     pub images_hd: usize,
 }
 
+/// Images où le véhicule est masqué : la vue du dessus, la photo de la visionneuse. Chacune a sa règle pour choisir la
+/// voisine d'un point, donc ses tuiles utiles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usages {
+    pub vue: bool,
+    pub photo: bool,
+}
+
+impl Usages {
+    fn aucun(self) -> bool {
+        self == Self::default()
+    }
+}
+
 /// Une voisine prête à dessiner.
 pub struct Dessinable<'a> {
     pub cote: Cote,
+    pub sd: &'a Image,
     pub photo: PhotoDessus<'a>,
     pub table: [i32; ENTREES_MAX],
     pub deformation: Option<&'a ChampDeformation>,
@@ -401,6 +427,7 @@ pub struct VoisinesDessus {
     dernier_numero: u64,
     cle_poses: Option<ClePoses>,
     cle_tuiles: Option<CleTuiles>,
+    usages: Usages,
     /// Photo affichée pour laquelle les voisines sont tenues : si elle change, elles sont reprises de zéro (leur position
     /// est relative à elle, leurs textures ne doivent rien montrer d'une autre photo).
     photo_affichee: String,
@@ -489,6 +516,7 @@ impl VoisinesDessus {
                 let dessin = voisine.dessin.as_ref().filter(|d| d.prete())?;
                 Some(Dessinable {
                     cote,
+                    sd: &voisine.sd,
                     photo: voisine.photo_dessus(),
                     table: dessin.table_visible(),
                     deformation: voisine.deformation.as_deref(),
@@ -520,11 +548,11 @@ impl VoisinesDessus {
     }
 
     /// Met à jour les voisines : leur état, leur création et leur pose d'origine dès que la vue est allumée ; leur partie
-    /// dessin (envois, tuiles) seulement si `voulues` (véhicule masqué dans la vue ou dans la photo). `affichee` est `None` sans vue du dessus
+    /// dessin (envois, tuiles) seulement si le véhicule est masqué quelque part (`usages`). `affichee` est `None` sans vue du dessus
     /// possible. `resultats` : tuiles reçues des voisines. À suivre de [`VoisinesDessus::utiliser`].
     pub fn mettre_a_jour(
         &mut self,
-        voulues: bool,
+        usages: Usages,
         affichee: Option<&Affichee>,
         voisines: &mut Voisines,
         limite_texture: u32,
@@ -545,7 +573,8 @@ impl VoisinesDessus {
         for cote in COTES {
             self.tenir(cote, affichee, voisines);
         }
-        self.dessiner_si_voulu(voulues, limite_texture);
+        self.usages = usages;
+        self.dessiner_si_voulu(!usages.aucun(), limite_texture);
         self.recevoir(resultats);
         self.poser_d_origine(affichee);
     }
@@ -670,6 +699,7 @@ impl VoisinesDessus {
             return;
         }
         let cle = CleTuiles {
+            usages: self.usages,
             pose: *pose,
             cadre: *affichee.cadre,
             terrain: affichee.version_du_terrain(),
@@ -692,13 +722,34 @@ impl VoisinesDessus {
             .iter()
             .map(|v| v.dessin.as_ref().and_then(DessinVoisine::grille_de_tuiles))
             .collect();
-        let utiles = tuiles_utiles(
-            &PhotoDessus::nouvelle(ORIGINE, pose, &affichee.contour),
-            &photos,
-            affichee.maillage(),
-            affichee.cadre,
-            &grilles,
-        );
+        let posee = PhotoDessus::nouvelle(ORIGINE, pose, &affichee.contour);
+        let mut utiles = vec![Vec::new(); photos.len()];
+        if self.usages.photo {
+            let sol = SousLeVehicule {
+                photos: Photos {
+                    affichee: posee,
+                    voisines: &photos,
+                    sol: affichee.maillage(),
+                },
+                montee: affichee.montee(),
+                limite: None,
+            };
+            utiles = tuiles_du_masque(&sol, &grilles);
+        }
+        if self.usages.vue {
+            let de_la_vue = tuiles_utiles(
+                &posee,
+                &photos,
+                affichee.maillage(),
+                affichee.cadre,
+                &grilles,
+            );
+            for (tuiles, autres) in utiles.iter_mut().zip(de_la_vue) {
+                tuiles.extend(autres);
+                tuiles.sort_unstable();
+                tuiles.dedup();
+            }
+        }
         for (voisine, mut tuiles) in tenues.into_iter().zip(utiles) {
             tuiles.truncate(COUCHES_PAR_VOISINE);
             if let Some(dessin) = voisine.dessin.as_mut() {
@@ -854,7 +905,11 @@ mod tests {
             cadre: &cadre,
             terrain: None,
         };
-        etat.mettre_a_jour(voulues, Some(&affichee), voisines, 2048, resultats);
+        let usages = Usages {
+            vue: voulues,
+            photo: false,
+        };
+        etat.mettre_a_jour(usages, Some(&affichee), voisines, 2048, resultats);
         etat.utiliser(&affichee, avancement, Reglage::default());
     }
 
@@ -1040,7 +1095,7 @@ mod tests {
         // L'état des côtés reste connu : la case est grisée ou non même éteinte
         assert!(etat.peut_servir());
         // Sans photo affichée possible : tout est libéré
-        etat.mettre_a_jour(true, None, &mut voisines, 2048, Vec::new());
+        etat.mettre_a_jour(Usages::default(), None, &mut voisines, 2048, Vec::new());
         assert!(etat.cotes_tenus().is_empty() && etat.etats() == [Etat::Absente; 2]);
     }
 

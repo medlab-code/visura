@@ -64,11 +64,16 @@ fn limite_du_releve(k: i32, x: f32) -> f32 {
 // Le point est dans l'ellipse au sol du véhicule (`dans_ellipse` de `coeur::dessus::contour`) ; `depuis_la_camera` en
 // est, nord (m).
 fn dans_l_ellipse(k: i32, depuis_la_camera: vec2<f32>) -> bool {
+    return place_dans_l_ellipse(k, depuis_la_camera) < 1.0;
+}
+
+// Carré de la distance du point au centre de l'ellipse, 1 sur son bord.
+fn place_dans_l_ellipse(k: i32, depuis_la_camera: vec2<f32>) -> f32 {
     let le_long = depuis_la_camera.x * d.photos[k].ellipse.z + depuis_la_camera.y * d.photos[k].ellipse.w;
     let en_travers = depuis_la_camera.x * d.photos[k].ellipse.w - depuis_la_camera.y * d.photos[k].ellipse.z;
     let a = le_long / d.photos[k].ellipse.x;
     let b = en_travers / d.photos[k].ellipse.y;
-    return a * a + b * b < 1.0;
+    return a * a + b * b;
 }
 
 // Le véhicule de la photo cache le point vu dans la direction `rayon` (`Contour::cache_avec`).
@@ -76,10 +81,15 @@ fn cache_par_le_vehicule(k: i32, rayon: vec3<f32>) -> bool {
     if d.photos[k].photo.y == ELLIPSE {
         return dans_l_ellipse(k, rayon.xy);
     }
+    return marge_du_releve(k, rayon) < 0.0;
+}
+
+// Écart (degrés) entre la direction `rayon` et le bord relevé du véhicule, négatif s'il la cache (`Contour::marge`).
+fn marge_du_releve(k: i32, rayon: vec3<f32>) -> f32 {
     let v = dans_la_photo(k, rayon);
     let u = atan2(v.x, v.z) / TAU + 0.5;
     let elevation = degrees(atan2(v.y, length(v.xz)));
-    return elevation < limite_du_releve(k, fract(u) * d.photos[k].photo.z);
+    return elevation - limite_du_releve(k, fract(u) * d.photos[k].photo.z);
 }
 
 // Profondeur d'une voisine : croît avec l'erreur attendue, triplée dans l'ellipse de son véhicule (`erreur_au_point`).

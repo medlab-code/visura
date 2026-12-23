@@ -88,7 +88,7 @@ pub struct Etat<'a> {
     /// Le véhicule peut être masqué (contour relevé, photo voisine utilisable), et le bouton est allumé.
     pub masque_possible: bool,
     pub masque_allume: bool,
-    /// On pointe la photo (mesure, recalage d'un objet SIG) : le véhicule reste visible.
+    /// On pointe la photo (mesure de hauteur, recalage d'un objet SIG) : le véhicule reste visible.
     pub masque_suspendu: bool,
     /// La luminosité ou le contraste diffère de 100 %.
     pub image_modifiee: bool,
@@ -177,7 +177,7 @@ impl Etat<'_> {
                 Ok("Vue du dessus : le sol autour de la photo, posé sur la carte")
             }
             Demande::VehiculeMasque if self.masque_suspendu => {
-                Err("Le véhicule reste visible pendant une mesure ou un recalage")
+                Err("Le véhicule reste visible pendant une mesure de hauteur ou un recalage")
             }
             Demande::VehiculeMasque if self.masque_allume => Ok("Montrer le véhicule"),
             Demande::VehiculeMasque if !self.masque_possible => Err(

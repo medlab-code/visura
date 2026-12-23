@@ -453,9 +453,10 @@ impl PhotoOuverte {
         demandes
     }
 
-    /// Image SD reçue, à garder pour qu'une réouverture ne la retélécharge pas.
+    /// Image SD reçue, ou donnée à l'ouverture et pas encore envoyée : à garder pour qu'une réouverture ne la retélécharge pas.
     pub fn sd_gardee(&self) -> Option<Arc<Image>> {
-        self.sd_gardee.clone()
+        let prete = || self.sd_prete.clone().filter(|image| image_valide(image));
+        self.sd_gardee.clone().or_else(prete)
     }
 
     fn recevoir(&mut self, resultat: Resultat, rapport_ecran: f64) {

@@ -14,15 +14,18 @@ use coeur::dessus::contour::Contour;
 use coeur::dessus::incertitude::{
     erreur_affichee, erreur_affichee_composee, erreur_affichee_recalee,
 };
+use coeur::dessus::masque::{Accord, Limite};
 use coeur::dessus::pose::{
     Connu, OrigineHauteur, OrigineInclinaison, PoseDessus, RaisonSolPlat, Reglage,
     devers_invraisemblable, part_du_devers, poser,
 };
 use coeur::dessus::profils::{Profil, profil_de};
-use coeur::dessus::source::{PhotoDessus, Photos};
+use coeur::dessus::source::{PhotoDessus, Photos, Source};
 use coeur::dessus::terrain::{Grille, PlanRoute, TerrainDessus};
+use coeur::largeur::Droite;
 use coeur::repere::PointLocal;
 use eframe::egui::{Context, TextureId};
+use eframe::egui_wgpu::wgpu;
 use geo::geodesie::LonLat;
 use interface::tache::Tache;
 use interface::theme::{nombre, nombre_signe};
@@ -35,12 +38,13 @@ use crate::photo::PhotoOuverte;
 use crate::preparation::Preparations;
 use crate::raccords_dessus::{self, Avancement, PhotoARecaler, RaccordsDessus};
 use crate::reglage_dessus::Reglages;
-use crate::rendu_dessus::Entrees;
+use crate::rendu_dessus::{Entrees, RenduDessus};
+use crate::rendu_masque::{EntreesDuMasque, Masque};
 use crate::rendu_photo::{Envoi, Image};
 use crate::table_couches::ENTREES_MAX;
 use crate::telechargement::{Cote, Resultat};
 use crate::voisines::Voisines;
-use crate::voisines_dessus::{Affichee, CleVoisine, Dessinable, VoisinesDessus};
+use crate::voisines_dessus::{Affichee, CleVoisine, Dessinable, Usages, VoisinesDessus};
 
 /// Grilles de terrain gardées, une par photo (comme le site : les 8 dernières photos).
 const GRILLES_GARDEES: usize = 8;
@@ -84,6 +88,8 @@ struct TerrainCalcule {
 /// Ce qui est connu de la vue à cette image : pose, cadre et profil retenu.
 struct Scene {
     photo: String,
+    /// Image SD de la photo affichée, si elle est gardée.
+    sd: Option<Arc<Image>>,
     /// La vue du dessus ou une mesure demande cette scène : terrain, préparation et raccords sont lancés. Sinon elle ne sert
     /// qu'à masquer le véhicule dans la photo, avec ce qui est déjà connu.
     complete: bool,
@@ -138,6 +144,16 @@ impl CleRendu {
             ..self.clone()
         } == *autre
     }
+}
+
+/// Ce qui change l'accord des couleurs : la photo affichée (pose, SD présente), la pente de la route, les voisines montrées.
+#[derive(Clone, Debug, PartialEq)]
+struct CleAccords {
+    photo: String,
+    pose: PoseDessus,
+    sd: bool,
+    montee: [f64; 2],
+    voisines: Vec<(Cote, PoseDessus, PointLocal)>,
 }
 
 /// Que faire du rendu : rien, le refaire, ou le refaire plus tard (tuiles HD qui arrivent).
@@ -347,6 +363,8 @@ pub struct VueDuDessus {
     pub masque_dans_la_photo: bool,
     /// Le véhicule de la photo affichée peut être masqué dans la visionneuse : contour relevé et voisine utilisable.
     masquable: bool,
+    /// Accord des couleurs des voisines montrées dans la visionneuse, recalculé seulement si les poses ou elles changent.
+    accords: Option<(CleAccords, Vec<Accord>)>,
     /// Un outil de mesure demande le calage de la photo affichée, vue éteinte : la scène avance (préparation, terrain,
     /// pose, voisines déjà en mémoire, recalage) mais rien n'est rendu, rien n'est posé sur la carte et aucune tuile HD
     /// n'est demandée. Posé à chaque image par l'application.
@@ -655,7 +673,10 @@ impl VueDuDessus {
             terrain: terrain.map(|t| (&t.valeur, t.version)),
         };
         self.voisines.mettre_a_jour(
-            self.masque_le_vehicule() || self.masque_la_photo(),
+            Usages {
+                vue: self.masque_le_vehicule(),
+                photo: self.masque_la_photo(),
+            },
             Some(&affichee),
             chargees,
             limite_texture,
@@ -664,7 +685,7 @@ impl VueDuDessus {
         let entree = raccords_dessus::entree(
             self.terrain_lu_de(&fiche.id),
             self.voisines.en_chargement(),
-            sd.map(|sd| PhotoARecaler {
+            sd.clone().map(|sd| PhotoARecaler {
                 id: fiche.id.clone(),
                 pose,
                 position: ORIGINE,
@@ -685,6 +706,7 @@ impl VueDuDessus {
         let recalage = raccords.recalage();
         Scene {
             photo: fiche.id.clone(),
+            sd,
             complete,
             pose: recalage
                 .map_or(pose, |recalage| recalage.affichee)
@@ -747,11 +769,29 @@ impl VueDuDessus {
     /// Envois de textures des voisines à appliquer à cette image, côté par côté (même budget que la visionneuse), vides
     /// s'il n'en reste pas : à faire avant [`VueDuDessus::doit_rendre`], [`VueDuDessus::entrees`] et
     /// [`VueDuDessus::entrees_du_masque`], qui ne montrent que ce qui est envoyé.
-    pub fn envois_des_voisines(&mut self) -> Vec<(Cote, Vec<Envoi>)> {
+    fn envois_des_voisines(&mut self) -> Vec<(Cote, Vec<Envoi>)> {
         if !self.voisines.envois_en_attente() {
             return Vec::new();
         }
         self.voisines.prendre_les_envois()
+    }
+
+    /// Envoie à la carte graphique les photos voisines, pour la vue du dessus comme pour la visionneuse, puis rend de quoi
+    /// masquer le véhicule dès qu'une voisine y est, sans attendre le rendu de la vue du dessus. Ni la photo affichée : elle
+    /// ne s'envoie qu'au dessin, et montrerait son véhicule le temps d'une image à chaque changement de photo.
+    pub fn masque_de_cette_image(
+        &mut self,
+        contexte: &Context,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        rendu: &mut RenduDessus,
+        droite: Option<&Droite>,
+    ) -> Option<Masque> {
+        for (cote, envois) in self.envois_des_voisines() {
+            rendu.appliquer_aux_voisines(device, queue, cote, envois);
+            contexte.request_repaint();
+        }
+        let entrees = self.entrees_du_masque(droite)?;
+        rendu.masque_de_la_visionneuse(queue, &entrees)
     }
 
     /// Voisines que la vue du dessus compose : aucune, case décochée, même si la visionneuse s'en sert.
@@ -771,26 +811,9 @@ impl VueDuDessus {
     /// Entrées du rendu de la scène courante, avec la table des tuiles HD de la visionneuse ; le terrain du maillage est
     /// absent en sol plat. Les voisines sont celles dont la base est dans la carte graphique.
     pub fn entrees<'a>(&'a self, table: &'a [i32; ENTREES_MAX]) -> Option<Entrees<'a>> {
-        self.entrees_avec(table, self.voisines_composees())
-    }
-
-    /// Les mêmes entrées pour masquer le véhicule dans la visionneuse ; `None` si son bouton est éteint, ou si aucune
-    /// voisine n'est encore dans la carte graphique.
-    pub fn entrees_du_masque<'a>(&'a self, table: &'a [i32; ENTREES_MAX]) -> Option<Entrees<'a>> {
-        let dessinables = self.voisines.dessinables();
-        if !self.masque_la_photo() || dessinables.is_empty() {
-            return None;
-        }
-        self.entrees_avec(table, dessinables)
-    }
-
-    fn entrees_avec<'a>(
-        &'a self,
-        table: &'a [i32; ENTREES_MAX],
-        dessinables: Vec<Dessinable<'a>>,
-    ) -> Option<Entrees<'a>> {
         let scene = self.scene.as_ref()?;
         let sol = self.maillage_de(scene);
+        let dessinables = self.voisines_composees();
         let tables_voisines = dessinables.iter().map(|d| (d.cote, d.table)).collect();
         let deformations = dessinables.iter().map(|d| d.deformation).collect();
         Some(Entrees {
@@ -804,9 +827,75 @@ impl VueDuDessus {
         })
     }
 
+    /// De quoi masquer le véhicule dans la visionneuse ; `None` si son bouton est éteint, ou si aucune voisine n'est encore
+    /// dans la carte graphique. `droite` : la droite de largeur que montre la photo ([`SousLeVehicule::limite`]).
+    pub fn entrees_du_masque(&mut self, droite: Option<&Droite>) -> Option<EntreesDuMasque<'_>> {
+        self.accords = self.accords_a_jour();
+        let camera = self.scene.as_ref()?.pose.position;
+        let (_, accords) = self.accords.as_ref()?;
+        Some(EntreesDuMasque {
+            accords: accords.clone(),
+            limite: droite.map(|droite| Limite::avant_la_droite(droite, camera)),
+            ..self.entrees_du_masque_sans_accord()?
+        })
+    }
+
+    fn entrees_du_masque_sans_accord(&self) -> Option<EntreesDuMasque<'_>> {
+        let dessinables = self.voisines.dessinables();
+        if !self.masque_la_photo() || dessinables.is_empty() {
+            return None;
+        }
+        let scene = self.scene.as_ref()?;
+        Some(EntreesDuMasque {
+            affichee: PhotoDessus::nouvelle(ORIGINE, &scene.pose, &scene.contour),
+            sol: self.maillage_de(scene),
+            montee: self.montee_de_la_route(),
+            limite: None,
+            accords: Vec::new(),
+            tables: dessinables.iter().map(|d| (d.cote, d.table)).collect(),
+            voisines: dessinables.into_iter().map(|d| d.photo).collect(),
+        })
+    }
+
+    /// Accord des couleurs des voisines montrées, repris du dernier calcul si rien n'a changé ; nul sans la SD de la photo
+    /// affichée.
+    fn accords_a_jour(&self) -> Option<(CleAccords, Vec<Accord>)> {
+        let entrees = self.entrees_du_masque_sans_accord()?;
+        let scene = self.scene.as_ref()?;
+        let cle = CleAccords {
+            photo: scene.photo.clone(),
+            pose: scene.pose,
+            sd: scene.sd.is_some(),
+            montee: entrees.montee,
+            voisines: entrees
+                .tables
+                .iter()
+                .zip(&entrees.voisines)
+                .map(|((cote, _), voisine)| (*cote, *voisine.pose, voisine.position))
+                .collect(),
+        };
+        if let Some((ancienne, accords)) = &self.accords
+            && *ancienne == cle
+        {
+            return Some((cle, accords.clone()));
+        }
+        let images: Vec<&Image> = self.voisines.dessinables().iter().map(|d| d.sd).collect();
+        let accords = match &scene.sd {
+            Some(affichee) => entrees.sous_le_vehicule().accords(|source, place| {
+                match source {
+                    Source::Affichee => affichee.as_ref(),
+                    Source::Voisine(rang) => images[rang],
+                }
+                .couleur_autour(place)
+            }),
+            None => vec![Accord::default(); images.len()],
+        };
+        Some((cle, accords))
+    }
+
     /// Montée de la route sous la photo affichée, vers l'est et vers le nord (m/m) : le sol du véhicule masqué dans la
     /// visionneuse. Nulle en sol plat.
-    pub fn montee_de_la_route(&self) -> [f64; 2] {
+    fn montee_de_la_route(&self) -> [f64; 2] {
         self.scene
             .as_ref()
             .filter(|scene| scene.pose.sol_plat.is_none())
@@ -823,7 +912,7 @@ impl VueDuDessus {
     /// Les poses peuvent encore changer, quand le terrain ou le recalage de la vue du dessus arrivent.
     pub fn masque_pret_pour(&self, id: &str) -> bool {
         let scene = self.scene.as_ref().is_some_and(|scene| scene.photo == id);
-        scene && self.entrees_du_masque(&[-1; ENTREES_MAX]).is_some()
+        scene && self.entrees_du_masque_sans_accord().is_some()
     }
 
     /// La photo de la scène, posée, avec l'état de son calage ; `None` sans scène (photo qui ne se prête pas à la vue,
@@ -1148,7 +1237,9 @@ fn texte_inclinaison_reglee(pose: &PoseDessus, reglage: Reglage) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::panorama::creer_disposition;
     use crate::planche_barres::client;
+    use crate::rendu_photo::hors_ecran::{image, peripherique};
     use crate::voisines_dessus::essais::{fiche_affichee, fiche_voisine, voisines_pretes};
     use coeur::dessus::pose::{OrigineHauteur, OrigineInclinaison, OrigineSigmaSol};
 
@@ -1642,6 +1733,7 @@ mod tests {
     fn scene_d_essai(photo: &str, raccords: Avancement, origine: OrigineInclinaison) -> Scene {
         Scene {
             photo: photo.to_owned(),
+            sd: None,
             complete: true,
             pose: PoseDessus {
                 origine_inclinaison: origine,
@@ -1850,14 +1942,42 @@ mod tests {
         // Vue allumée, sa case décochée : elle ne compose pas les voisines, la visionneuse oui
         banc.vue.allumee = true;
         assert!(banc.vue.entrees(&table).unwrap().voisines.is_empty());
-        assert_eq!(
-            banc.vue.entrees_du_masque(&table).unwrap().voisines.len(),
-            2
-        );
+        assert_eq!(banc.vue.entrees_du_masque(None).unwrap().voisines.len(), 2);
         // Et l'inverse : sa case cochée, le bouton éteint
         (banc.vue.vehicule_masque, banc.vue.masque_dans_la_photo) = (true, false);
         assert_eq!(banc.vue.entrees(&table).unwrap().voisines.len(), 2);
-        assert!(banc.vue.entrees_du_masque(&table).is_none());
+        assert!(banc.vue.entrees_du_masque(None).is_none());
+    }
+
+    #[test]
+    fn au_changement_de_photo_le_vehicule_est_masque_des_la_premiere_image() {
+        let Some((device, queue)) = peripherique() else {
+            println!("aucun adaptateur graphique : essai non exécuté");
+            return;
+        };
+        let mut banc = BancDuMasque::nouveau(coeur::dessus::contour::PRODUCTEUR_CD21);
+        banc.photo = banc
+            .photo
+            .avec_sd(Some(image(64, 32, |_, _| [200, 150, 100])));
+        banc.vue.masque_dans_la_photo = true;
+        banc.avancer();
+        assert!(
+            banc.photo.panorama_pret().is_none(),
+            "la photo s'envoie au dessin, après"
+        );
+        let mut rendu = RenduDessus::new(&device, &creer_disposition(&device), false, &queue);
+        let masque = banc.vue.masque_de_cette_image(
+            &Context::default(),
+            (&device, &queue),
+            &mut rendu,
+            None,
+        );
+        assert!(masque.is_some());
+        let (_, accords) = banc.vue.accords.expect("accords");
+        assert!(
+            accords.iter().all(|accord| *accord != Accord::default()),
+            "couleurs accordées dès cette image : {accords:?}"
+        );
     }
 
     #[test]

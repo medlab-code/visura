@@ -15,6 +15,7 @@ use crate::dessus::contour::{Contour, dans_ellipse};
 use crate::dessus::pose::PoseDessus;
 use crate::dessus::projection::Projection;
 use crate::dessus::terrain::Grille;
+use crate::points::Vecteur;
 use crate::repere::PointLocal;
 
 /// Distance (m) au-delà de laquelle une voisine ne fournit rien, ni à la photo affichée ni à un point : `REACH`,
@@ -122,6 +123,12 @@ impl<'a> PhotoDessus<'a> {
         let denivele = z + self.pose.hauteur;
         self.contour
             .cache_avec(depuis_la_camera, denivele, self.pose, &self.projection)
+    }
+
+    /// Écart (degrés) entre la direction `rayon` (est, nord, haut) depuis la caméra et le véhicule de cette photo, négatif si
+    /// le véhicule la cache : [`Contour::marge`].
+    pub fn marge_du_vehicule(&self, rayon: Vecteur) -> f64 {
+        self.contour.marge(rayon, self.pose.cap, &self.projection)
     }
 
     /// Distance horizontale (m) de la caméra au point.

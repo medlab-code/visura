@@ -16,6 +16,7 @@
 use crate::dessus::pose::PoseDessus;
 use crate::dessus::profils::Profil;
 use crate::dessus::projection::Projection;
+use crate::points::Vecteur;
 use crate::repere::PointLocal;
 
 /// Nombre de colonnes d'un contour relevé : `outline[128]`, `src/dessus-webgl.js:34`.
@@ -29,6 +30,8 @@ pub const PRODUCTEUR_CD21: &str = "8f943f10-a781-4e03-a18c-de035be6f6f8";
 pub const ELLIPSE_DEMI_LONG: f64 = 5.8;
 /// Demi-largeur de l'ellipse au sol (m) : `CAR.wide`, `src/dessus-terrain.js:49`.
 pub const ELLIPSE_DEMI_LARGE: f64 = 2.9;
+/// Écart (degrés) compté à une fois la taille de l'ellipse au-delà d'elle ([`Contour::marge`]) : choix de Visura.
+pub const DEGRES_PAR_ELLIPSE: f64 = 20.0;
 /// Marge supplémentaire (degrés) sur les contours relevés pour couvrir les variations de montage de la caméra entre
 /// séquences (jusqu'à ±1,5° à 2° en roulis, tangage ou lacet ; vérifié sur 7a0cd04b-65be-46a3-8f64-20fddeb7d149,
 /// Captur bleu). Visura ne relisant pas le contour par séquence, cette marge évite que la carrosserie ne dépasse.
@@ -130,12 +133,34 @@ impl Contour {
     ) -> bool {
         match self {
             Self::Ellipse => dans_ellipse(point, pose.cap),
-            Self::Releve(releve) => {
+            Self::Releve(_) => {
                 let vers_le_sol = [point.est, point.nord, denivele_sol - pose.hauteur];
-                let (u, y) = projection.pixel(vers_le_sol);
-                let elevation = (0.5 - y) * 180.0;
-                elevation < limite_avec_plancher(releve, u)
+                self.marge(vers_le_sol, pose.cap, projection) < 0.0
             }
+        }
+    }
+
+    /// Écart (degrés) entre la direction `vers_le_sol` (est, nord, haut, depuis la caméra) et le bord du véhicule : négatif
+    /// si le véhicule la cache. Pour l'ellipse, un équivalent : [`DEGRES_PAR_ELLIPSE`] à une fois sa taille au-delà d'elle.
+    pub fn marge(&self, vers_le_sol: Vecteur, cap: f64, projection: &Projection) -> f64 {
+        match self {
+            Self::Ellipse => {
+                let [est, nord, _] = vers_le_sol;
+                DEGRES_PAR_ELLIPSE
+                    * (place_dans_l_ellipse(PointLocal { est, nord }, cap).sqrt() - 1.0)
+            }
+            Self::Releve(releve) => {
+                let (u, y) = projection.pixel(vers_le_sol);
+                (0.5 - y) * 180.0 - limite_avec_plancher(releve, u)
+            }
+        }
+    }
+
+    /// Élévation (degrés) du bord du véhicule à la place `u` de la largeur du panorama ; `None` pour l'ellipse.
+    pub fn elevation(&self, u: f64) -> Option<f64> {
+        match self {
+            Self::Releve(releve) => Some(limite_avec_plancher(releve, u)),
+            Self::Ellipse => None,
         }
     }
 
@@ -174,10 +199,15 @@ fn interpoler(releve: &[f32; COLONNES], u: f64, transformer: impl Fn(f32) -> f64
 /// Le point (est, nord depuis la caméra) est-il dans l'ellipse au sol d'un véhicule de cap `cap` (degrés) ? `inCar` < 1,
 /// `src/dessus-terrain.js:126`.
 pub fn dans_ellipse(point: PointLocal, cap: f64) -> bool {
+    place_dans_l_ellipse(point, cap) < 1.0
+}
+
+/// Carré de la distance du point au centre de l'ellipse, 1 sur son bord.
+fn place_dans_l_ellipse(point: PointLocal, cap: f64) -> f64 {
     let (sin, cos) = cap.to_radians().sin_cos();
     let le_long = point.est * sin + point.nord * cos;
     let en_travers = point.est * cos - point.nord * sin;
-    (le_long / ELLIPSE_DEMI_LONG).powi(2) + (en_travers / ELLIPSE_DEMI_LARGE).powi(2) < 1.0
+    (le_long / ELLIPSE_DEMI_LONG).powi(2) + (en_travers / ELLIPSE_DEMI_LARGE).powi(2)
 }
 
 #[cfg(test)]
