@@ -245,7 +245,12 @@ l'identique, sans réseau. Une largeur garde sa valeur jusqu'à ce que l'outil s
 relief et le calage. Photos désignées par leur UUID, sans adresse. Un fichier illisible ou d'une version plus récente est mis
 de côté, jamais écrasé ; `seance-v1.json` sert de témoin de la première version.
 
-À faire, dans l'ordre : exports CSV et GeoJSON des mesures ; dossier de travail à enregistrer et à ouvrir, avec le choix des
+Fait (24/12/2026), reste à valider à l'écran : export des mesures en CSV (tableur français) ou en GeoJSON (`mesures::export`,
+bouton de l'onglet « Mesures »), écrits comme les couches SIG. Une ligne par mesure, et par sommet ou écart d'une hauteur à
+plusieurs sommets : valeur, incertitude (deux écarts-types), remarque, jour de prise de vue, photos en UUID entier, lien
+Panoramax, position. Une mesure sans valeur est laissée de côté, et le message de fin le dit.
+
+À faire, dans l'ordre : dossier de travail à enregistrer et à ouvrir, avec le choix des
 parties à reprendre, qui lit aussi ceux du site (sans mesures) ; capture HD tirée de la photo HD.
 
 ### 4. Vue du dessus et largeur — faites (20/12/2026), sauf contrôle des largeurs

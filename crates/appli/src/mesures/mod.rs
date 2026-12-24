@@ -8,6 +8,7 @@ pub mod dessin_hauteur;
 pub mod dessin_largeur;
 pub mod dessin_mesures_carte;
 pub mod etiquettes;
+pub mod export;
 pub mod lectures;
 pub mod ligne_de_mesure;
 pub mod loupe;

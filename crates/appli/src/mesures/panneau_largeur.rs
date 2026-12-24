@@ -17,6 +17,9 @@ use crate::mesures::mesure_carte::INFOBULLE_INCERTITUDE;
 use crate::mesures::mesure_hauteur::Mesures;
 use crate::mesures::mesure_largeur::{Bilan, ROTATION_NEGLIGEABLE};
 
+/// Alerte d'une largeur de la liste mesurée sur une photo non calée.
+pub const ALERTE_NON_CALEE: &str = "Photo non calée : largeur peu sûre";
+
 /// Message en haut de la photo : le calage en cours, sinon ce qu'il reste à faire.
 pub fn consigne(mesures: &Mesures) -> &'static str {
     if mesures.calage_en_cours() {
@@ -199,7 +202,7 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
         let clic = ligne.afficher(ui, |ui| {
             if !largeur.calee && !en_cours {
                 let couleur = theme::texte_colore(ui, COULEUR_VIGILANCE);
-                theme::alerte(ui, couleur, "Photo non calée : largeur peu sûre");
+                theme::alerte(ui, couleur, ALERTE_NON_CALEE);
             }
         });
         match clic.action {

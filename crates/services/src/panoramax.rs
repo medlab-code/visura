@@ -389,6 +389,12 @@ pub fn parser_photo(fiche: &Value) -> Result<Photo, String> {
     })
 }
 
+/// Lien qui ouvre une photo dans le méta-catalogue, quelle que soit son instance.
+pub fn lien_photo(id: &str) -> String {
+    let site = URL_API.trim_end_matches("/api");
+    format!("{site}/#focus=pic&pic={id}")
+}
+
 /// Photos d'une réponse `/search`, dans l'ordre ; une fiche inutilisable est ignorée.
 pub fn parser_recherche(json: &str) -> Result<Vec<Photo>, String> {
     let valeur: Value =

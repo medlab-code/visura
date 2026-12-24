@@ -10,17 +10,15 @@ mod pdf;
 mod png;
 pub(crate) mod polices;
 
-use std::path::{Path, PathBuf};
-
 use eframe::egui::Context;
 use interface::tache::Tache;
 use rfd::FileDialog;
-use services::fichier::ecrire_atomique;
-use services::panoramax;
+use services::panoramax::lien_photo;
 
 use self::pdf::{DonneesPdf, encoder_pdf};
 use self::png::{DonneesPng, encoder_png, hauteur_scene_cible, largeur_logique};
 use self::polices::Polices;
+use crate::enregistrer_sous::enregistrer_sous;
 use crate::horloge;
 use crate::profil::fenetre::titre_du_lieu;
 use crate::profil::scene::Sujet;
@@ -107,7 +105,7 @@ impl ExportProfil {
         let dialogue = dialogue_enregistrer(&nom, "Image PNG", &["png"], fenetre);
         self.message = None;
         self.tache = Some(Tache::lancer(contexte, move || {
-            exporter(dialogue, "png", || encoder_png(&donnees))
+            enregistrer_sous(dialogue, "png", || encoder_png(&donnees))
         }));
     }
 
@@ -164,7 +162,7 @@ impl ExportProfil {
         );
         self.message = None;
         self.tache = Some(Tache::lancer(contexte, move || {
-            exporter(dialogue, "pdf", || encoder_pdf(&donnees))
+            enregistrer_sous(dialogue, "pdf", || encoder_pdf(&donnees))
         }));
     }
 }
@@ -180,11 +178,6 @@ fn nom_propose(titre: &str, extension: &str) -> String {
         .filter(|mot| !matches!(*mot, "·" | "–" | "—" | "-"))
         .collect();
     format!("{}.{extension}", mots.join("_"))
-}
-
-fn lien_photo(photo_id: &str) -> String {
-    let base = panoramax::URL_API.trim_end_matches("/api");
-    format!("{base}/#focus=pic&pic={photo_id}")
 }
 
 fn dialogue_enregistrer(
@@ -203,38 +196,6 @@ fn dialogue_enregistrer(
     }
 }
 
-fn exporter(
-    dialogue: FileDialog,
-    extension: &str,
-    encoder: impl FnOnce() -> Result<Vec<u8>, String>,
-) -> Fin {
-    let Some(chemin) = dialogue.save_file() else {
-        return Ok(None);
-    };
-    let chemin = avec_extension(chemin, extension)?;
-    let octets = encoder()?;
-    ecrire_atomique(&chemin, &octets)?;
-    Ok(Some(nom_du_fichier(&chemin)))
-}
-
-fn avec_extension(chemin: PathBuf, extension: &str) -> Result<PathBuf, String> {
-    if chemin.extension().is_some() {
-        return Ok(chemin);
-    }
-    let complet = chemin.with_extension(extension);
-    if complet.exists() {
-        return Err(format!("{} existe déjà", nom_du_fichier(&complet)));
-    }
-    Ok(complet)
-}
-
-fn nom_du_fichier(chemin: &Path) -> String {
-    chemin.file_name().map_or_else(
-        || chemin.display().to_string(),
-        |nom| nom.to_string_lossy().into_owned(),
-    )
-}
-
 /// Date du jour en `JJ/MM/AAAA`.
 fn date_du_jour() -> String {
     let [annee, mois, jour, ..] = horloge::maintenant();
@@ -243,8 +204,6 @@ fn date_du_jour() -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
 
     const UUID: &str = "7af95369-e007-4f15-b189-a908a82a78c7";
@@ -269,19 +228,5 @@ mod tests {
             lien_photo(UUID),
             format!("https://api.panoramax.xyz/#focus=pic&pic={UUID}")
         );
-    }
-
-    #[test]
-    fn l_extension_est_ajoutee_sans_ecraser_un_fichier_existant() {
-        let dossier =
-            std::env::temp_dir().join(format!("visura-profil-export-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dossier);
-        fs::create_dir_all(&dossier).unwrap();
-        let existant = dossier.join("profil.pdf");
-        fs::write(&existant, b"ancien").unwrap();
-        let err = avec_extension(dossier.join("profil"), "pdf").unwrap_err();
-        assert_eq!(err, "profil.pdf existe déjà");
-        assert_eq!(avec_extension(existant.clone(), "pdf"), Ok(existant));
-        fs::remove_dir_all(&dossier).unwrap();
     }
 }

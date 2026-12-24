@@ -439,18 +439,40 @@ fn retirer(chemin: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod essais {
     use std::sync::Arc;
 
+    use eframe::egui::Context;
+    use services::ClientWeb;
+
+    use super::*;
+
+    pub fn avancer(session: &mut SessionHauteur) {
+        let client = Arc::new(ClientWeb::new(crate::APPLICATION, None));
+        session.avancer(&Context::default(), &client, None);
+    }
+
+    /// Séance du fichier témoin `seance-v1.json` : une hauteur, une largeur et une longueur.
+    pub fn session_de_la_version_1() -> SessionHauteur {
+        let (etat, preparations) = lire(include_str!("seance-v1.json")).unwrap();
+        let mut session = SessionHauteur::default();
+        session.preparations = preparations;
+        session.mesures.restaurer(etat);
+        avancer(&mut session);
+        session
+    }
+}
+
+#[cfg(test)]
+mod tests {
     use coeur::calage::PhotoCalage;
     use coeur::inclinaison::verticale_depuis_composantes;
     use coeur::precision::{Resultat, Terrain};
     use coeur::sol_vehicule::{SolVehicule, SourceSol};
     use coeur::triangulation::AltitudeSol;
     use coeur::verticales::Verticales;
-    use eframe::egui::Context;
-    use services::ClientWeb;
 
+    use super::essais::{avancer, session_de_la_version_1};
     use super::*;
     use crate::mesures::mesure_carte::Resultat as ResultatCarte;
     use crate::mesures::mesure_largeur::Bord;
@@ -558,11 +580,6 @@ mod tests {
         session.seance.chemin = Some(chemin.to_owned());
         avancer(&mut session);
         session
-    }
-
-    fn avancer(session: &mut SessionHauteur) {
-        let client = Arc::new(ClientWeb::new(crate::APPLICATION, None));
-        session.avancer(&Context::default(), &client, None);
     }
 
     /// Tout ce que la liste des mesures affiche.
@@ -717,11 +734,7 @@ mod tests {
     /// [`VERSION`] et savoir lire l'ancienne forme, sans toucher à ce fichier.
     #[test]
     fn le_fichier_de_la_version_1_reste_lisible() {
-        let (etat, preparations) = lire(include_str!("seance-v1.json")).unwrap();
-        let mut session = SessionHauteur::default();
-        session.preparations = preparations;
-        session.mesures.restaurer(etat);
-        avancer(&mut session);
+        let session = session_de_la_version_1();
         assert_eq!(session.mesures.nombre_total(), 3);
         let hauteur = session.mesures.liste()[0].calcul.hauteurs_acceptees()[0];
         let largeur = session.mesures.largeurs()[0].valeur();

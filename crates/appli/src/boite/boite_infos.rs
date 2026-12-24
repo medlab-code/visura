@@ -5,11 +5,13 @@
 //! « SIG »), en bas les réglages (« Dessus », « Filtres », « Application ») (`barre_onglets`). La mesure qui démarre
 //! ouvre « Mesures ».
 
-use eframe::egui::{Frame, Label, Margin, RichText, ScrollArea, Ui};
+use eframe::egui::{Align, Frame, Label, Layout, Margin, Popup, RichText, ScrollArea, Ui, vec2};
 use interface::theme::{COULEUR_DANGER, alerte};
 
 use crate::boite::barre_onglets::{Clic, HAUTEUR_BAS, Repli, Signaux, barre_du_bas, barre_du_haut};
-use crate::boite::fiche::{ESPACE_FICHES, MARGE_CONTENU, fiche_selon, fiche_vide, intertitre};
+use crate::boite::fiche::{
+    ESPACE_FICHES, MARGE_CONTENU, bouton_icone_ou_raison, fiche_selon, fiche_vide, intertitre,
+};
 use crate::boite::onglet_application::{CarteGraphique, onglet_application};
 use crate::boite::onglet_dessus::onglet_dessus;
 use crate::boite::onglet_favoris::{Renommage, onglet_favoris};
@@ -20,6 +22,7 @@ use crate::dessus::vue_dessus::VueDuDessus;
 use crate::favoris::Favoris;
 use crate::filtres::{Filtres, formater_date_fr};
 use crate::icones::Icone;
+use crate::mesures::export::{ExportMesures, Format};
 use crate::mesures::mesure_hauteur::Mesures;
 use crate::mesures::panneau_hauteur;
 use crate::mesures::panneau_largeur;
@@ -120,6 +123,8 @@ pub struct ReponseBoite {
     pub exporter_favoris: bool,
     /// La lecture des favoris d'un fichier est demandée.
     pub importer_favoris: bool,
+    /// L'export des mesures est demandé, dans ce format.
+    pub exporter_mesures: Option<Format>,
     /// Une nouvelle vérification des services web est demandée.
     pub verifier_services: bool,
     /// Le vidage du cache disque est demandé.
@@ -233,7 +238,7 @@ impl Boite {
     pub fn afficher(
         &mut self,
         ui: &mut Ui,
-        mesures: &mut Mesures,
+        (mesures, export_mesures): (&mut Mesures, &ExportMesures),
         preparations: &mut Preparations,
         photo: Option<&PhotoOuverte>,
         legende: Legende,
@@ -271,7 +276,9 @@ impl Boite {
         if !repliee {
             let onglet = self.onglet;
             reponse = zone_du_contenu(ui, hauteur, espacement, onglet, |ui| match onglet {
-                Onglet::Mesures => onglet_mesures(ui, mesures, preparations, photo),
+                Onglet::Mesures => {
+                    onglet_mesures(ui, (mesures, export_mesures), preparations, photo)
+                }
                 Onglet::Photo => onglet_photo(ui, &mut self.id_saisi, photo, legende, filtres),
                 Onglet::Favoris => onglet_favoris(
                     ui,
@@ -363,10 +370,33 @@ pub fn texte_grise(ui: &mut Ui, texte: &str) {
     ui.add(Label::new(RichText::new(texte).weak()).wrap());
 }
 
+/// « Toutes les mesures », et à droite le bouton d'export ; rend le format choisi dans son menu.
+fn titre_et_export(ui: &mut Ui, mesures: &Mesures, export: &ExportMesures) -> Option<Format> {
+    let taille = vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(taille, Layout::right_to_left(Align::Center), |ui| {
+        let raison = export.raison_de_l_interdiction(mesures);
+        let bouton = bouton_icone_ou_raison(ui, Icone::Exporter, "Exporter les mesures", raison);
+        let mut format = None;
+        Popup::menu(&bouton).show(|ui| {
+            if ui.button("CSV (tableur français)").clicked() {
+                format = Some(Format::Csv);
+            }
+            if ui.button("GeoJSON (QGIS)").clicked() {
+                format = Some(Format::GeoJson);
+            }
+        });
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            intertitre(ui, "Toutes les mesures");
+        });
+        format
+    })
+    .inner
+}
+
 /// Mesure en cours, puis toutes les mesures.
 fn onglet_mesures(
     ui: &mut Ui,
-    mesures: &mut Mesures,
+    (mesures, export): (&mut Mesures, &ExportMesures),
     preparations: &mut Preparations,
     photo: Option<&PhotoOuverte>,
 ) -> ReponseBoite {
@@ -384,11 +414,14 @@ fn onglet_mesures(
             }
         });
     }
-    let mut reponse = ReponseBoite::default();
+    let mut reponse = ReponseBoite {
+        exporter_mesures: titre_et_export(ui, mesures, export),
+        ..ReponseBoite::default()
+    };
+    if let Some(message) = export.message() {
+        texte_grise(ui, message);
+    }
     if mesures.nombre_total() > 0 {
-        if en_cours.is_some() {
-            intertitre(ui, "Toutes les mesures");
-        }
         reponse.a_ouvrir = panneau_hauteur::liste(ui, mesures).map(ChoixPhoto::seule);
     } else if en_cours.is_none() {
         fiche_vide(

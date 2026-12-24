@@ -220,7 +220,7 @@ fn resultat(ui: &mut Ui, mesures: &Mesures) {
 }
 
 /// Ce que veut dire une droite inclinée de `axe` degrés pour la mesure.
-fn information_inclinaison(axe: f64) -> String {
+pub fn information_inclinaison(axe: f64) -> String {
     format!(
         "Droite inclinée de {}° : la mesure est la longueur entre les curseurs, le long de la droite. \
          L'objet est supposé pencher de côté seulement : vers la photo ou en arrière, cela ne se voit pas.",

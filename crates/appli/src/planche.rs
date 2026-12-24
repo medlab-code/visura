@@ -23,6 +23,7 @@ use crate::dessus::export_dessus::ExportDessus;
 use crate::dessus::vue_dessus::{EtatCalage, VueDuDessus};
 use crate::favoris::{Favori, Favoris};
 use crate::filtres::Filtres;
+use crate::mesures::export::ExportMesures;
 use crate::mesures::mesure_carte::{MesureCarte, Resultat};
 use crate::mesures::mesure_hauteur::Mesures;
 use crate::mesures::mesure_largeur::Bord;
@@ -260,7 +261,7 @@ fn afficher(contexte: &Context, decor: &mut Decor, boite: &mut Boite, taille: Ve
         CentralPanel::default().frame(cadre).show(ui, |ui| {
             boite.afficher(
                 ui,
-                &mut decor.mesures,
+                (&mut decor.mesures, &ExportMesures::default()),
                 &mut decor.preparations,
                 Some(&decor.photo),
                 Legende {

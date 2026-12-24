@@ -11,6 +11,7 @@ mod boite;
 mod carte;
 mod chrono;
 mod dessus;
+mod enregistrer_sous;
 mod favoris;
 mod fenetre;
 mod filtres;
@@ -64,6 +65,7 @@ use fenetre::cadence::Cadence;
 use fenetre::vues::Vues;
 use fenetre::{a_propos, accueil, partage};
 use filtres::Filtres;
+use mesures::export::ExportMesures;
 use mesures::mesure_carte;
 use mesures::mesure_carte::{Clic, Issue, Outil, OutilsCarte};
 use mesures::mesure_hauteur::{SessionHauteur, hauteur_camera};
@@ -182,6 +184,8 @@ struct Visura {
     vidage_cache: Option<Tache<Result<(), String>>>,
     /// Export de la vue du dessus en GeoTIFF.
     export_dessus: ExportDessus,
+    /// Export des mesures en CSV ou en GeoJSON.
+    export_mesures: ExportMesures,
     message_cache: Option<(String, Instant)>,
     /// Chronomètre, présent seulement si `VISURA_CHRONO` est défini et non vide.
     chrono: Option<Chrono>,
@@ -362,6 +366,7 @@ impl Visura {
             ),
             vidage_cache: None,
             export_dessus: ExportDessus::default(),
+            export_mesures: ExportMesures::default(),
             message_cache: None,
             chrono: std::env::var_os("VISURA_CHRONO")
                 .is_some_and(|v| !v.is_empty())
@@ -1033,7 +1038,7 @@ impl Visura {
         let etat_favoris = self.favoris.etat();
         self.boite.afficher(
             ui,
-            &mut self.hauteur.mesures,
+            (&mut self.hauteur.mesures, &self.export_mesures),
             &mut self.hauteur.preparations,
             self.photo.as_ref(),
             Legende { lieu, pont },
@@ -1349,6 +1354,7 @@ impl Visura {
         self.services.relever();
         self.relever_vidage_cache(contexte);
         self.export_dessus.relever();
+        self.export_mesures.relever();
         self.sig.relever();
         if let Some(emprise) = self.sig.prendre_emprise_a_cadrer() {
             self.carte.cadrer_emprise(emprise);
@@ -1466,6 +1472,10 @@ impl Visura {
         }
         if reponse.importer_favoris {
             self.favoris.importer(contexte, cadre);
+        }
+        if let Some(format) = reponse.exporter_mesures {
+            self.export_mesures
+                .lancer(contexte, cadre, &self.hauteur.mesures, format);
         }
         if reponse.verifier_services {
             self.services.lancer(contexte, &self.client);
