@@ -45,9 +45,10 @@ const FOND_BATIMENT: Color32 = Color32::from_rgba_unmultiplied_const(0xc1, 0x7d,
 const CONTOUR_BATIMENT: Color32 = Color32::from_rgba_unmultiplied_const(0xb5, 0x80, 0xff, 115);
 const CONTOUR_BORNE: Color32 = Color32::from_rgb(0xff, 0x4f, 0xd8);
 const VIOLET_NUMERO: Color32 = Color32::from_rgb(0x6a, 0x00, 0xff);
-/// Parcelle où se tient la caméra, et parcelle visée.
+/// Parcelle où se tient la caméra.
 const JAUNE_CAMERA: [u8; 3] = [0xf2, 0xc2, 0x00];
-const VERT_VISEE: [u8; 3] = [0x1b, 0x9e, 0x3e];
+/// Parcelle visée ; aussi le cône de vue et la ligne de cap, qui mènent à elle.
+pub const VERT_VISEE: [u8; 3] = [0x1b, 0x9e, 0x3e];
 /// Opacité (sur 255) du fond d'une parcelle mise en évidence.
 const OPACITE_EVIDENCE: u8 = 77;
 const RAYON_BORNE: f32 = 3.0;

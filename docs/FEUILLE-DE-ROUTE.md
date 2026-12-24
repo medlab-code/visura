@@ -361,8 +361,8 @@ Découpage proposé, un lot validé à l'écran par l'auteur avant le suivant :
 - U10, carte et photo affichée. Fait (22/12/2026), reste à valider à l'écran : au lancement, le département reste centré,
   avec la dernière photo repérée dessus. La carte suit la photo à partir du zoom 15, où les points des photos se
   voient ; de plus loin, elle reste en place, sauf si la photo sort de la partie visible.
-  Cône et point du véhicule en bleu, un peu plus foncé que la route sélectionnée ; ligne de cap dans l'axe de la vue,
-  jusqu'au bord de la carte ou aux limites du département.
+  Point du véhicule en bleu, un peu plus foncé que la route sélectionnée ; cône et ligne de cap du vert de la parcelle
+  visée (24/12/2026) ; ligne de cap dans l'axe de la vue, jusqu'au bord de la carte ou aux limites du département.
 - U11, netteté sous Windows. Fait (22/12/2026), reste à valider sous Windows : caractères calés sur un pixel entier
   (Windows seulement) ; tuiles de la carte prises au niveau plus fin dès qu'elles seraient agrandies de plus de 1,2 fois,
   échelle de l'écran comprise, sans dépasser ce que `walkers` garde en mémoire sur un très grand écran.

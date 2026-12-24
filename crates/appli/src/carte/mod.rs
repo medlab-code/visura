@@ -42,7 +42,7 @@ use walkers::{
 
 use crate::APPLICATION;
 use crate::barre_sombre;
-use crate::carte::cadastre_carte::{CadastreCarte, ParcellesEnEvidence};
+use crate::carte::cadastre_carte::{CadastreCarte, ParcellesEnEvidence, VERT_VISEE};
 use crate::carte::couches_fixes::{
     CacheCouches, CleCouches, Donnees, Ecran, FormesDecoupees, VueCarte, contour_ferme, peindre,
     trianguler,
@@ -71,7 +71,7 @@ const RAYON_CLIC_MAX_M: f64 = 150.0;
 /// Rayon du cône de vue sur la carte, en points d'écran.
 const RAYON_CONE: f32 = 46.0;
 const SEGMENTS_CONE: usize = 16;
-/// Bleu du cône, du véhicule et de la ligne de cap : un peu plus foncé que la route sélectionnée, qu'ils recouvrent.
+/// Bleu du véhicule : un peu plus foncé que la route sélectionnée, qu'il recouvre.
 const BLEU_VEHICULE: Color32 = Color32::from_rgb(0x19, 0x76, 0xd2);
 /// Constante de temps du glissement doux de la carte au zoom courant (<= 17), en secondes.
 const CONSTANTE_SUIVI_BASE_S: f64 = 0.18;
@@ -489,7 +489,8 @@ fn arreter_aux_limites(centre: Pos2, bout: Pos2, anneaux: &[Vec<Pos2>]) -> Pos2 
     centre + part * (bout - centre)
 }
 
-/// Le véhicule, son cône de vue et sa ligne de cap, qui ne sort pas du département.
+/// Le véhicule, avec son cône de vue et sa ligne de cap, du vert de la parcelle visée. La ligne ne sort pas du
+/// département.
 fn dessiner_marqueur(
     peintre: &Painter,
     projector: &Projector,
@@ -498,11 +499,12 @@ fn dessiner_marqueur(
 ) {
     let centre = projeter(projector, marqueur.position);
     let contour = contour_du_cone(centre, marqueur.cap, marqueur.champ_horizontal);
-    let [r, g, b, _] = BLEU_VEHICULE.to_array();
+    let [r, g, b] = VERT_VISEE;
+    let vert = Color32::from_rgb(r, g, b);
     peintre.add(Shape::convex_polygon(
         contour,
         Color32::from_rgba_unmultiplied(r, g, b, 90),
-        Stroke::new(1.5, BLEU_VEHICULE),
+        Stroke::new(1.5, vert),
     ));
     if territoire.contient(marqueur.position) {
         let limites: Vec<Vec<Pos2>> = territoire
@@ -513,7 +515,7 @@ fn dessiner_marqueur(
             .collect();
         let bord = bout_de_la_ligne_de_cap(centre, marqueur.cap, peintre.clip_rect());
         let bout = arreter_aux_limites(centre, bord, &limites);
-        peintre.line_segment([centre, bout], Stroke::new(2.0, BLEU_VEHICULE));
+        peintre.line_segment([centre, bout], Stroke::new(2.0, vert));
     }
     peintre.circle_filled(centre, 6.0, BLEU_VEHICULE);
     peintre.circle_stroke(centre, 6.0, Stroke::new(2.0, Color32::WHITE));
