@@ -13,27 +13,29 @@ use eframe::egui::{
 };
 use services::{Application, ClientWeb};
 
-use crate::barre_photo::Demande;
-use crate::capture::Capture;
 use crate::carte::Fond;
-use crate::carte_dates::Legende;
-use crate::dates::{Dates, Passage};
-use crate::disposition::Disposition;
-use crate::etiquette_instance;
-use crate::lecteur::Lecteur;
-use crate::mesure_carte::Outil;
-use crate::mesure_hauteur::Mesures;
+use crate::carte::{barre_outils_carte, menu_carte, selecteur_fond};
+use crate::fenetre::disposition::Disposition;
+use crate::fenetre::{a_propos, disposition};
+use crate::mesures::mesure_carte::Outil;
+use crate::mesures::mesure_hauteur::Mesures;
+use crate::photo::barre_photo::Demande;
+use crate::photo::capture::Capture;
+use crate::photo::carte_dates::Legende;
+use crate::photo::dates::{Dates, Passage};
+use crate::photo::etiquette_instance;
+use crate::photo::lecteur::Lecteur;
+use crate::photo::reglage_image::ReglageImage;
+use crate::photo::vignettes::Vignettes;
+use crate::photo::voisines::Sens;
+use crate::photo::{
+    barre_lecture, barre_photo, capture, carte_dates, commandes_photo, reglage_image,
+};
 use crate::planche::{ecrire, rendre};
 use crate::ponts::essais::pont_joly;
 use crate::profil::{self, PhotoDuProfil, Preferences, ProfilEnTravers};
-use crate::reglage_image::ReglageImage;
 use crate::sig::ActionSensible;
-use crate::vignettes::Vignettes;
-use crate::voisines::Sens;
-use crate::{
-    a_propos, barre_lecture, barre_outils_carte, barre_photo, capture, carte_dates,
-    commandes_photo, confirmation_sig, disposition, menu_carte, reglage_image, selecteur_fond,
-};
+use crate::sig::confirmation_sig;
 
 pub fn client() -> Arc<ClientWeb> {
     let application = Application {

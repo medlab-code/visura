@@ -10,11 +10,11 @@ use super::recalage::{Curseur, Poignee};
 use super::saisie::{Geste, Saisie, Vue};
 use super::trace::{SurLaCarte, Trace};
 use crate::carte::projeter;
-use crate::dessin_hauteur::{
+use crate::mesures::dessin_hauteur::{
     EPAISSEUR_CURSEUR, EPAISSEUR_CURSEUR_SURVOL, LONGUEUR_CURSEUR, POLICE_ETIQUETTE, SAISIE_PX,
     projeter_sur_segment, trait_de_curseur,
 };
-use crate::etiquettes::Etiquettes;
+use crate::mesures::etiquettes::Etiquettes;
 
 /// Couleurs communes à la carte et au graphique. Bord : celle du site (`src/style.css`).
 pub const BORD: Color32 = Color32::from_rgb(0x00, 0xb8, 0xd4);

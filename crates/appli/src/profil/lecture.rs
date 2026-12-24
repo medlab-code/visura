@@ -18,7 +18,7 @@ use services::eau::{self as services_eau};
 use services::panoramax::Photo;
 use services::voirie::{TronconRoute, troncons_autour};
 
-use crate::lectures::verifier_position;
+use crate::mesures::lectures::verifier_position;
 
 /// Rayon où les tronçons de route sont lus (m) : les 60 m de route suivis de chaque côté, et la fin de leurs tronçons.
 const RAYON_TRONCONS: f64 = 120.0;

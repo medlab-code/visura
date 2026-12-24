@@ -23,8 +23,8 @@ use super::recalage::{Curseur, Recalage, Recalages, Reperes, curseurs};
 use super::saisie::{Geste, Saisie};
 use super::scene::{Resultat, Sujet};
 use super::trace::{SurLaCarte, Trace};
-use crate::mesure_hauteur::{Mesures, hauteur_camera};
-use crate::preparation::Preparations;
+use crate::mesures::mesure_hauteur::{Mesures, hauteur_camera};
+use crate::mesures::preparation::Preparations;
 
 /// Temps pendant lequel une nouvelle photo doit rester affichée avant la lecture de son terrain, fenêtre ouverte : une
 /// navigation rapide ne lance aucune requête.

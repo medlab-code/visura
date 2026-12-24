@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use eframe::egui::{Context, CursorIcon, Event, Key, Ui, Vec2};
 
 use super::recalage::{Curseur, Poignee};
-use crate::dessin_hauteur::{DUREE_LOUPE_MOLETTE, crans_de_l_image};
+use crate::mesures::dessin_hauteur::{DUREE_LOUPE_MOLETTE, crans_de_l_image};
 
 /// Pas de la molette et des flèches (m), et avec Maj.
 const PAS: f64 = 0.01;

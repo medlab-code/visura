@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use eframe::egui::{Key, Modifiers, Ui};
 
-use crate::mesure_hauteur::Mesures;
+use crate::mesures::mesure_hauteur::Mesures;
 use crate::sig::SessionSig;
 
 /// Nombre de gestes gardés par domaine.
@@ -157,7 +157,7 @@ mod tests {
     use geo::geodesie::LonLat;
 
     use super::*;
-    use crate::mesure_carte::{MesureCarte, Resultat};
+    use crate::mesures::mesure_carte::{MesureCarte, Resultat};
     use crate::sig::essais;
 
     fn mesurer(mesures: &mut Mesures) {

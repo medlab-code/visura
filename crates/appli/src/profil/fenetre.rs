@@ -19,10 +19,10 @@ use super::preferences::{COUPES_VOISINES, Element, PAS_ZONE, ZONES};
 use super::recalage::Recalage;
 use super::saisie::{Saisie, nouveau_geste};
 use super::scene::Sujet;
-use crate::barre_outils_carte::{self, bouton_de_barre};
-use crate::fiche::{interrupteur, intertitre};
+use crate::boite::fiche::{interrupteur, intertitre};
+use crate::carte::barre_outils_carte::{self, bouton_de_barre};
 use crate::icones::Icone;
-use crate::mesure_hauteur::Mesures;
+use crate::mesures::mesure_hauteur::Mesures;
 
 /// Taille à la première ouverture (valeur de départ, à ajuster à l'essai) : egui retient ensuite taille et place.
 const TAILLE: Vec2 = vec2(780.0, 460.0);
@@ -542,7 +542,7 @@ mod tests {
     use eframe::egui::{Pos2, RawInput, Rect, TextStyle};
 
     use super::*;
-    use crate::fiche::TAILLE_INTERRUPTEUR;
+    use crate::boite::fiche::TAILLE_INTERRUPTEUR;
     use crate::profil::etat::ProfilEnTravers;
     use crate::profil::preferences::Preferences;
 

@@ -1,0 +1,491 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Boîte d'informations sous la carte, repliable : en haut ce sur quoi on travaille (« Mesures », « Photo », « Favoris »,
+//! « SIG »), en bas les réglages (« Dessus », « Filtres », « Application ») (`barre_onglets`). La mesure qui démarre
+//! ouvre « Mesures ».
+
+use eframe::egui::{Frame, Label, Margin, RichText, ScrollArea, Ui};
+
+use crate::boite::barre_onglets::{Clic, HAUTEUR_BAS, Repli, Signaux, barre_du_bas, barre_du_haut};
+use crate::boite::fiche::{ESPACE_FICHES, MARGE_CONTENU, fiche_selon, fiche_vide, intertitre};
+use crate::boite::onglet_application::{CarteGraphique, onglet_application};
+use crate::boite::onglet_dessus::onglet_dessus;
+use crate::boite::onglet_favoris::{Renommage, onglet_favoris};
+use crate::boite::onglet_filtres::onglet_filtres;
+use crate::boite::onglet_photo::onglet_photo;
+use crate::dessus::export_dessus::ExportDessus;
+use crate::dessus::vue_dessus::VueDuDessus;
+use crate::favoris::Favoris;
+use crate::filtres::{Filtres, formater_date_fr};
+use crate::icones::Icone;
+use crate::mesures::mesure_hauteur::Mesures;
+use crate::mesures::panneau_hauteur;
+use crate::mesures::panneau_largeur;
+use crate::mesures::preparation::Preparations;
+use crate::photo::PhotoOuverte;
+use crate::photo::carte_dates::Legende;
+use crate::services_reseau::VerificationServices;
+use crate::sig::SessionSig;
+use crate::sig::panneau_sig::{self, ActionSig};
+
+/// Onglet de la boîte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Onglet {
+    Mesures,
+    Photo,
+    Favoris,
+    Sig,
+    Dessus,
+    Filtres,
+    Application,
+}
+
+impl Onglet {
+    /// Barre du haut : ce sur quoi on travaille.
+    pub const HAUT: [Onglet; 4] = [Onglet::Mesures, Onglet::Photo, Onglet::Favoris, Onglet::Sig];
+    /// Barre du bas : les réglages.
+    pub const BAS: [Onglet; 3] = [Onglet::Dessus, Onglet::Filtres, Onglet::Application];
+
+    /// Chaîne courte du stockage de l'application.
+    pub fn en_chaine(self) -> &'static str {
+        match self {
+            Onglet::Mesures => "mesures",
+            Onglet::Photo => "photo",
+            Onglet::Favoris => "favoris",
+            Onglet::Dessus => "dessus",
+            Onglet::Sig => "sig",
+            Onglet::Filtres => "filtres",
+            Onglet::Application => "application",
+        }
+    }
+
+    /// Onglet de la chaîne du stockage ; « Photo » si elle est inconnue.
+    pub fn depuis_chaine(chaine: &str) -> Self {
+        match chaine {
+            "mesures" => Onglet::Mesures,
+            "favoris" => Onglet::Favoris,
+            "dessus" => Onglet::Dessus,
+            "sig" => Onglet::Sig,
+            "filtres" => Onglet::Filtres,
+            // « services » : son nom jusqu'au 22/12/2026.
+            "application" | "services" => Onglet::Application,
+            _ => Onglet::Photo,
+        }
+    }
+
+    /// Nom affiché dans la barre d'onglets.
+    pub fn nom(self) -> &'static str {
+        match self {
+            Onglet::Mesures => "Mesures",
+            Onglet::Photo => "Photo",
+            Onglet::Favoris => "Favoris",
+            Onglet::Dessus => "Dessus",
+            Onglet::Sig => "SIG",
+            Onglet::Filtres => "Filtres",
+            Onglet::Application => "Application",
+        }
+    }
+
+    /// Nom en toutes lettres, pour l'infobulle.
+    pub fn nom_complet(self) -> &'static str {
+        match self {
+            Onglet::Dessus => "Vue du dessus",
+            autre => autre.nom(),
+        }
+    }
+
+    pub fn icone(self) -> Icone {
+        match self {
+            Onglet::Mesures => Icone::Mesures,
+            Onglet::Photo => Icone::Photo,
+            Onglet::Favoris => Icone::Favoris,
+            Onglet::Dessus => Icone::Dessus,
+            Onglet::Sig => Icone::Sig,
+            Onglet::Filtres => Icone::Filtres,
+            Onglet::Application => Icone::Informations,
+        }
+    }
+}
+
+/// Ce que la boîte demande à l'application après une image.
+#[derive(Default)]
+pub struct ReponseBoite {
+    /// Photo à ouvrir : un favori cliqué (avec le cap demandé) ou une mesure de la liste.
+    pub a_ouvrir: Option<ChoixPhoto>,
+    /// La photo affichée est demandée aux favoris.
+    pub ajouter_favori: bool,
+    /// L'enregistrement des favoris dans un fichier est demandé.
+    pub exporter_favoris: bool,
+    /// La lecture des favoris d'un fichier est demandée.
+    pub importer_favoris: bool,
+    /// Une nouvelle vérification des services web est demandée.
+    pub verifier_services: bool,
+    /// Le vidage du cache disque est demandé.
+    pub vider_cache: bool,
+    /// La limite à 30 images par seconde doit être mise ou retirée.
+    pub basculer_cadence: bool,
+    /// La fenêtre « À propos » est demandée.
+    pub ouvrir_a_propos: bool,
+    /// Au moins un critère de filtrage des photos a changé.
+    pub filtres_modifies: bool,
+    /// L'instance Panoramax sélectionnée a changé.
+    pub instance_modifiee: bool,
+    /// Le département choisi a changé.
+    pub departement_modifie: bool,
+    /// Identifiant (UUID) saisi pour le filtre par séquence.
+    pub appliquer_sequence: Option<String>,
+    /// Le filtre par séquence doit être retiré.
+    pub retirer_sequence: bool,
+    /// La vue du dessus doit être allumée ou éteinte.
+    pub basculer_dessus: bool,
+    /// Action demandée dans l'onglet « SIG ».
+    pub action_sig: Option<ActionSig>,
+}
+
+/// Photo à ouvrir depuis la boîte : son identifiant et, pour un favori, le cap de vision demandé (degrés).
+pub struct ChoixPhoto {
+    pub id: String,
+    pub cap: Option<f64>,
+}
+
+impl ChoixPhoto {
+    pub fn seule(id: String) -> Self {
+        Self { id, cap: None }
+    }
+}
+
+/// État de la boîte : onglet choisi, repliée ou non.
+pub struct Boite {
+    pub onglet: Onglet,
+    pub repliee: bool,
+    /// Seule dans la colonne : elle reste ouverte.
+    pub seule: bool,
+    /// Contenu du champ « Aller à une photo » de l'onglet « Photo ».
+    id_saisi: String,
+    /// Contenu du champ « Depuis le » de l'onglet « Filtres ».
+    date_saisie: String,
+    /// Contenu du champ « Séquence » de l'onglet « Filtres ».
+    sequence_saisie: String,
+    /// Favori en cours de renommage.
+    renommage: Option<Renommage>,
+    /// Message du dernier export ou import de favoris, tant qu'une autre opération n'a pas commencé.
+    message_favoris: Option<String>,
+    /// La mesure de hauteur était active à l'image précédente.
+    mesure_active_avant: bool,
+}
+
+impl Boite {
+    pub fn new(onglet: Onglet, repliee: bool) -> Self {
+        Self {
+            onglet,
+            repliee,
+            seule: false,
+            id_saisi: String::new(),
+            date_saisie: String::new(),
+            sequence_saisie: String::new(),
+            renommage: None,
+            message_favoris: None,
+            mesure_active_avant: false,
+        }
+    }
+
+    /// Initialise le champ date depuis la configuration chargée.
+    pub fn initialiser_filtres(&mut self, filtres: &Filtres) {
+        self.date_saisie = filtres
+            .criteres
+            .depuis
+            .as_deref()
+            .map(formater_date_fr)
+            .unwrap_or_default();
+    }
+
+    /// Met à jour le champ séquence avec l'UUID résolu.
+    pub fn synchroniser_sequence(&mut self, id: &str) {
+        self.sequence_saisie = id.to_owned();
+    }
+
+    /// Message du dernier export ou import de favoris, affiché dans l'onglet « Favoris ».
+    pub fn noter_le_message_de_favoris(&mut self, message: String) {
+        self.message_favoris = Some(message);
+    }
+
+    /// À appeler à chaque image : la mesure qui démarre ouvre « Mesures », boîte dépliée ; ensuite, l'onglet choisi reste.
+    pub fn suivre_la_mesure(&mut self, active: bool) {
+        if active && !self.mesure_active_avant {
+            self.ouvrir(Onglet::Mesures);
+        }
+        self.mesure_active_avant = active;
+    }
+
+    /// Ouvre l'onglet, boîte dépliée.
+    pub fn ouvrir(&mut self, onglet: Onglet) {
+        self.onglet = onglet;
+        self.repliee = false;
+    }
+
+    /// Barre du haut, contenu de l'onglet, barre du bas (les deux barres seules si la boîte est repliée). `favoris` : la liste, que l'onglet
+    /// « Favoris » modifie (renommage, suppression, réorganisation). `(ajout_en_cours, fichier_en_cours)` : l'état
+    /// des opérations de favoris lancées par l'application. `(services, vidage_cache_en_cours, carte_graphique,
+    /// cadence_limitee)` : ce que montre l'onglet « Application ».
+    #[allow(clippy::too_many_arguments)]
+    pub fn afficher(
+        &mut self,
+        ui: &mut Ui,
+        mesures: &mut Mesures,
+        preparations: &mut Preparations,
+        photo: Option<&PhotoOuverte>,
+        legende: Legende,
+        (dessus, limite_texture, export): (&mut VueDuDessus, u32, &mut ExportDessus),
+        favoris: &mut Favoris,
+        (ajout_en_cours, fichier_en_cours): (bool, bool),
+        (services, vidage_cache_en_cours, carte_graphique, cadence_limitee): (
+            &VerificationServices,
+            bool,
+            &CarteGraphique,
+            bool,
+        ),
+        filtres: &mut Filtres,
+        (sig, fiche_en_cours, message_fiche): (&mut SessionSig, bool, Option<&str>),
+    ) -> ReponseBoite {
+        let resume_filtres = filtres
+            .criteres
+            .est_actif()
+            .then(|| filtres.criteres.resume());
+        let signaux = Signaux {
+            mesures: mesures.nombre_total(),
+            favoris: favoris.nombre(),
+            objets_sig: sig.nombre_objets(),
+            alerte_services: services.a_un_echec(),
+            filtres: resume_filtres.as_deref(),
+        };
+        let espacement = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
+        let repli = self.repli();
+        let repliee = repli == Repli::Repliee;
+        let choisi = (!repliee).then_some(self.onglet);
+        let largeur = ui.available_width();
+        let mut clic = barre_du_haut(ui, choisi, &signaux, repli);
+        let hauteur = ui.available_height() - HAUTEUR_BAS;
+        let mut reponse = ReponseBoite::default();
+        if !repliee {
+            let onglet = self.onglet;
+            reponse = zone_du_contenu(ui, hauteur, espacement, onglet, |ui| match onglet {
+                Onglet::Mesures => onglet_mesures(ui, mesures, preparations, photo),
+                Onglet::Photo => onglet_photo(ui, &mut self.id_saisi, photo, legende, filtres),
+                Onglet::Favoris => onglet_favoris(
+                    ui,
+                    favoris,
+                    photo,
+                    &mut self.renommage,
+                    &mut self.message_favoris,
+                    (ajout_en_cours, fichier_en_cours),
+                ),
+                Onglet::Dessus => {
+                    onglet_dessus(ui, (dessus, export), preparations, photo, limite_texture)
+                }
+                Onglet::Sig => ReponseBoite {
+                    action_sig: panneau_sig::afficher(ui, sig, fiche_en_cours, message_fiche),
+                    ..ReponseBoite::default()
+                },
+                Onglet::Filtres => onglet_filtres(
+                    ui,
+                    filtres,
+                    &mut self.date_saisie,
+                    &mut self.sequence_saisie,
+                ),
+                Onglet::Application => onglet_application(
+                    ui,
+                    services,
+                    vidage_cache_en_cours,
+                    carte_graphique,
+                    cadence_limitee,
+                ),
+            });
+            if reponse.retirer_sequence {
+                self.sequence_saisie.clear();
+            }
+        }
+        clic = barre_du_bas(ui, largeur, choisi, &signaux).or(clic);
+        self.suivre_le_clic(clic);
+        if repliee || self.onglet != Onglet::Favoris {
+            self.renommage = None;
+        }
+        reponse
+    }
+
+    fn repli(&self) -> Repli {
+        if self.seule {
+            Repli::Impossible
+        } else if self.repliee {
+            Repli::Repliee
+        } else {
+            Repli::Depliee
+        }
+    }
+
+    /// Un clic sur un onglet le choisit et déplie la boîte.
+    fn suivre_le_clic(&mut self, clic: Option<Clic>) {
+        match clic {
+            Some(Clic::Onglet(onglet)) => self.ouvrir(onglet),
+            Some(Clic::Replier) => self.repliee = !self.repliee,
+            None => {}
+        }
+    }
+}
+
+/// Contenu d'un onglet, entre les deux barres : il défile seul, et chaque onglet garde sa position.
+fn zone_du_contenu<R>(
+    ui: &mut Ui,
+    hauteur: f32,
+    espacement: f32,
+    onglet: Onglet,
+    contenu: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    ScrollArea::vertical()
+        .id_salt(onglet.en_chaine())
+        .max_height(hauteur)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            Frame::NONE
+                .inner_margin(Margin::same(MARGE_CONTENU))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = espacement;
+                    contenu(ui)
+                })
+                .inner
+        })
+        .inner
+}
+
+/// Texte grisé qui renvoie à l'action utile.
+pub fn texte_grise(ui: &mut Ui, texte: &str) {
+    ui.add(Label::new(RichText::new(texte).weak()).wrap());
+}
+
+/// Mesure en cours, puis toutes les mesures.
+fn onglet_mesures(
+    ui: &mut Ui,
+    mesures: &mut Mesures,
+    preparations: &mut Preparations,
+    photo: Option<&PhotoOuverte>,
+) -> ReponseBoite {
+    ui.spacing_mut().item_spacing.y = ESPACE_FICHES;
+    let en_cours = photo.filter(|_| mesures.outil_de_photo_actif());
+    if let Some(photo) = en_cours {
+        fiche_selon(ui, true, |ui| {
+            if mesures.largeur_active() {
+                panneau_largeur::commandes_et_bilan(ui, mesures);
+            } else {
+                panneau_hauteur::commandes_et_alertes(ui, mesures, preparations, photo);
+            }
+        });
+    }
+    let mut reponse = ReponseBoite::default();
+    if mesures.nombre_total() > 0 {
+        if en_cours.is_some() {
+            intertitre(ui, "Toutes les mesures");
+        }
+        reponse.a_ouvrir = panneau_hauteur::liste(ui, mesures).map(ChoixPhoto::seule);
+    } else if en_cours.is_none() {
+        fiche_vide(
+            ui,
+            Icone::Mesures,
+            "Aucune mesure pour l'instant",
+            "Hauteur et largeur se lancent depuis la photo ; longueur et surface, depuis la carte.",
+        );
+    }
+    reponse
+}
+
+#[cfg(test)]
+pub mod essais {
+    use eframe::egui::epaint::ClippedShape;
+    use eframe::egui::{Event, Modifiers, PointerButton, Pos2, Rect, Shape};
+
+    /// Centre du texte `cible` parmi les formes dessinées.
+    pub fn centre_du_texte(shapes: &[ClippedShape], cible: &str) -> Pos2 {
+        fn chercher(shape: &Shape, cible: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(texte) if texte.galley.text() == cible => {
+                    Some(Rect::from_min_size(texte.pos, texte.galley.size()).center())
+                }
+                Shape::Vec(liste) => liste.iter().find_map(|s| chercher(s, cible)),
+                _ => None,
+            }
+        }
+        shapes
+            .iter()
+            .find_map(|clipped| chercher(&clipped.shape, cible))
+            .unwrap_or_else(|| panic!("texte « {cible} » introuvable"))
+    }
+
+    /// Appui ou relâchement du bouton principal.
+    pub fn clic(pos: Pos2, presse: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: presse,
+            modifiers: Modifiers::NONE,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_mesure_qui_demarre_ouvre_les_mesures_et_deplie() {
+        let mut boite = Boite::new(Onglet::Photo, true);
+        boite.suivre_la_mesure(true);
+        assert_eq!(boite.onglet, Onglet::Mesures);
+        assert!(!boite.repliee);
+    }
+
+    #[test]
+    fn pendant_et_apres_la_mesure_l_onglet_choisi_reste() {
+        let mut boite = Boite::new(Onglet::Photo, false);
+        boite.suivre_la_mesure(true);
+        boite.onglet = Onglet::Sig;
+        for active in [true, false, false] {
+            boite.suivre_la_mesure(active);
+            assert_eq!(boite.onglet, Onglet::Sig);
+        }
+    }
+
+    #[test]
+    fn l_onglet_fait_l_aller_retour_par_sa_chaine() {
+        for onglet in Onglet::HAUT.into_iter().chain(Onglet::BAS) {
+            assert_eq!(Onglet::depuis_chaine(onglet.en_chaine()), onglet);
+        }
+        assert_eq!(Onglet::depuis_chaine("inconnu"), Onglet::Photo);
+        // Onglets supprimés ou renommés, encore dans les réglages enregistrés.
+        assert_eq!(Onglet::depuis_chaine("informations"), Onglet::Photo);
+        assert_eq!(Onglet::depuis_chaine("services"), Onglet::Application);
+        // Chaîne enregistrée par l'application pour cet onglet
+        assert_eq!(Onglet::Dessus.en_chaine(), "dessus");
+        assert_eq!(Onglet::depuis_chaine("dessus"), Onglet::Dessus);
+        assert_eq!(Onglet::Filtres.en_chaine(), "filtres");
+        assert_eq!(Onglet::depuis_chaine("filtres"), Onglet::Filtres);
+    }
+
+    #[test]
+    fn l_onglet_de_la_vue_du_dessus_s_ouvre_boite_depliee() {
+        let mut boite = Boite::new(Onglet::Photo, true);
+        boite.ouvrir(Onglet::Dessus);
+        assert_eq!(boite.onglet, Onglet::Dessus);
+        assert!(!boite.repliee);
+    }
+
+    #[test]
+    fn un_clic_sur_un_onglet_deplie_la_boite() {
+        let mut boite = Boite::new(Onglet::Photo, false);
+        boite.suivre_le_clic(Some(Clic::Replier));
+        assert!(boite.repliee);
+        boite.suivre_le_clic(None);
+        assert!(boite.repliee);
+        boite.suivre_le_clic(Some(Clic::Onglet(Onglet::Filtres)));
+        assert!(!boite.repliee);
+        assert_eq!(boite.onglet, Onglet::Filtres);
+    }
+}

@@ -15,26 +15,27 @@ use eframe::egui::{
 };
 use interface::theme;
 
-use crate::boite_infos::essais::centre_du_texte;
-use crate::boite_infos::{Boite, Onglet};
-use crate::carte_dates::Legende;
-use crate::export_dessus::ExportDessus;
+use crate::boite::boite_infos::essais::centre_du_texte;
+use crate::boite::boite_infos::{Boite, Onglet};
+use crate::boite::fiche::deplier_pour_essai;
+use crate::boite::{onglet_application, onglet_dessus, onglet_photo};
+use crate::dessus::export_dessus::ExportDessus;
+use crate::dessus::vue_dessus::{EtatCalage, VueDuDessus};
 use crate::favoris::{Favori, Favoris};
-use crate::fiche::deplier_pour_essai;
 use crate::filtres::Filtres;
-use crate::mesure_carte::{MesureCarte, Resultat};
-use crate::mesure_hauteur::Mesures;
-use crate::mesure_largeur::Bord;
-use crate::mesure_largeur::essais::posee;
-use crate::panneau_hauteur::essais::mesures_a_deux_visees;
+use crate::mesures::mesure_carte::{MesureCarte, Resultat};
+use crate::mesures::mesure_hauteur::Mesures;
+use crate::mesures::mesure_largeur::Bord;
+use crate::mesures::mesure_largeur::essais::posee;
+use crate::mesures::panneau_hauteur::essais::mesures_a_deux_visees;
+use crate::mesures::panneau_largeur;
+use crate::mesures::preparation::Preparations;
 use crate::photo::PhotoOuverte;
+use crate::photo::carte_dates::Legende;
 use crate::photo::essais::photo_pour_essai;
 use crate::ponts::essais::pont_joly;
-use crate::preparation::Preparations;
 use crate::services_reseau::VerificationServices;
 use crate::sig::SessionSig;
-use crate::vue_dessus::{EtatCalage, VueDuDessus};
-use crate::{onglet_application, onglet_dessus, onglet_photo, panneau_largeur};
 
 /// Pixels par point des images.
 const ECHELLE: f32 = 2.0;
@@ -272,7 +273,7 @@ fn afficher(contexte: &Context, decor: &mut Decor, boite: &mut Boite, taille: Ve
                 (
                     &decor.services,
                     false,
-                    &crate::onglet_application::decrire_la_carte(
+                    &crate::boite::onglet_application::decrire_la_carte(
                         "Intel UHD Graphics",
                         eframe::egui_wgpu::wgpu::Backend::Dx12,
                         eframe::egui_wgpu::wgpu::DeviceType::IntegratedGpu,

@@ -23,8 +23,8 @@ découpage en lots, organisation du code, puis le détail du lot en cours.
   `pose` (hauteur et inclinaison retenues), `terrain` (grille, lissage, plan de la route sous le véhicule), `projection`
   (point du sol → pixel du panorama), `cadre` (emprise et orientation de l'image), `profils` (profils de campagne).
   Le véhicule masqué (D3) ajoute `contour`, `source`, `voisine`, `tuiles` ; D4 ajoute `raccords` (dossier : un fichier par rôle).
-- `appli` : `vue_dessus.rs` (état, tâches de fond, cache), `voisines_dessus.rs` (précédente et suivante du véhicule
-  masqué), `panorama.rs` (textures et table d'un panorama, une par photo dessinée), `rendu_dessus.rs` et `dessus.wgsl`
+- `appli`, dossier `dessus/` : `vue_dessus.rs` (état, tâches de fond, cache), `voisines_dessus.rs` (précédente et suivante du véhicule
+  masqué), `panorama.rs` (dans `photo/` : textures et table d'un panorama, une par photo dessinée), `rendu_dessus.rs` et `dessus.wgsl`
   (rendu wgpu hors écran), `rendu_masque.rs` et `masque.wgsl` (véhicule masqué dans la visionneuse), `photo_au_sol.rs` et
   `photo_au_sol.wgsl` (ce que ces deux rendus partagent), le dessin sur la carte dans `carte.rs`, l'onglet dans `boite_infos.rs`. Aucun calcul dans
   ces fichiers.
@@ -154,7 +154,7 @@ est donnée dans l'onglet.
 - Taille : 2 048 px pour 30 m (environ 1,5 cm par pixel), 4 096 px en « Haute résolution » ; arrondie au pixel.
 - Les quatre coins en longitude et latitude (`repere::vers_geographique`) pour la carte.
 
-### 3.6 Rendu (`appli::rendu_dessus`, `dessus.wgsl`)
+### 3.6 Rendu (`appli::dessus::rendu_dessus`, `dessus.wgsl`)
 
 - Textures de la photo partagées avec la visionneuse : la lecture du panorama (base, tuiles, table des tuiles, grille)
   passe dans un groupe de liaison à part (`panorama.wgsl`), commun aux deux shaders ; le groupe de `RenduPhoto` sert tel
