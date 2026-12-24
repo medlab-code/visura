@@ -20,6 +20,7 @@ pub const DETAILS: &str = "Détail des services";
 
 const ENREGISTRER_LE_DOSSIER: &str = "Enregistrer…";
 const OUVRIR_UN_DOSSIER: &str = "Ouvrir…";
+const PAR_DOUBLE_CLIC: &str = "Ouvrir les fichiers .visura par double-clic";
 
 /// Case de la limite de cadence.
 const CADENCE_LIMITEE: &str = "Limiter à 30 images par seconde";
@@ -140,6 +141,12 @@ fn fiche_du_dossier(ui: &mut Ui, dossier: EtatDuDossier<'_>, reponse: &mut Repon
             dossier.ouverture_interdite,
         );
     });
+    if let Some(mut associe) = dossier.associe {
+        let case = ui.checkbox(&mut associe, PAR_DOUBLE_CLIC).on_hover_text(
+            "Associe ces fichiers, et leur icône, à ce programme pour votre compte Windows",
+        );
+        reponse.associer_les_dossiers = case.changed().then_some(associe);
+    }
     if let Some(message) = dossier.message {
         theme::note(ui, message);
     }
@@ -274,6 +281,7 @@ mod tests {
                 let carte = carte_d_essai(wgpu::DeviceType::IntegratedGpu);
                 let dossier = EtatDuDossier {
                     enregistrement_interdit: Some("Rien à enregistrer"),
+                    associe: Some(false),
                     ..EtatDuDossier::default()
                 };
                 reponse =
@@ -384,6 +392,19 @@ mod tests {
             assert_eq!(reponse.enregistrer_dossier, enregistre);
             assert_eq!(reponse.ouvrir_dossier, ouvre);
         }
+    }
+
+    #[test]
+    fn la_case_du_double_clic_demande_l_association() {
+        let contexte = Context::default();
+        let services = VerificationServices::avec_etats_pour_essai();
+        let (repos, formes) = image(&contexte, &services, false, Vec::new());
+        assert_eq!(repos.associer_les_dossiers, None);
+        let case = centre_du_texte(&formes, PAR_DOUBLE_CLIC);
+        let appui = vec![Event::PointerMoved(case), clic(case, true)];
+        image(&contexte, &services, false, appui);
+        let (reponse, _) = image(&contexte, &services, false, vec![clic(case, false)]);
+        assert_eq!(reponse.associer_les_dossiers, Some(true));
     }
 
     #[test]

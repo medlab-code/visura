@@ -44,6 +44,11 @@ ab_glyph = "=0.2.33"
 krilla = { version = "=0.8.2", default-features = false, features = ["raster-images", "simple-text"] }
 qrcode = { version = "=0.14.1", default-features = false }
 
+# Association des fichiers « .visura » (déjà compilés par reqwest et eframe, mêmes versions).
+[target.'cfg(windows)'.dependencies]
+windows-registry = "=0.101.0"
+windows-sys = { version = "=0.61.2", features = ["Win32_UI_Shell"] }
+
 [build-dependencies]
 # Icône, métadonnées et manifeste Windows 10/11 intégrés dans visura.exe.
 winresource = "=0.1.34"

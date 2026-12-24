@@ -130,6 +130,9 @@ pub struct ReponseBoite {
     pub enregistrer_dossier: bool,
     /// L'ouverture d'un dossier de travail est demandée.
     pub ouvrir_dossier: bool,
+    /// Les fichiers `.visura` doivent s'ouvrir ici par double-clic, ou ne plus le faire.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub associer_les_dossiers: Option<bool>,
     /// Une nouvelle vérification des services web est demandée.
     pub verifier_services: bool,
     /// Le vidage du cache disque est demandé.

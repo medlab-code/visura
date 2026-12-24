@@ -255,7 +255,9 @@ Fait (24/12/2026), reste à valider à l'écran : dossier de travail (`dossier`,
 instance). Il s'ouvre par l'onglet, par un dépôt sur la fenêtre ou depuis le gestionnaire de fichiers. Une case par partie dit
 ce qu'elle fera : mesures et favoris s'ajoutent, sans doublon (Ctrl+Z retire les mesures) ; la couche remplace celle en cours,
 et n'est alors pas cochée d'avance. Le chemin du fichier de la couche n'est pas gardé. Icône des fichiers :
-`assets/icone-dossier.svg`, associée sous Linux par `tools/installer-bureau.sh` ; association sous Windows à faire.
+`assets/icone-dossier.svg`. Double-clic : associé sous Linux par `tools/installer-bureau.sh`, sous Windows par une case de la
+fiche (`dossier::association`, registre de l'utilisateur, sans droits d'administrateur ; à essayer sur un poste Windows). Si
+Visura est déjà ouvert, il reçoit le dossier (`dossier::passage`) : deux Visura s'écraseraient leurs fichiers de séance.
 Indépendant de `web-measures`, qui sera supprimé une fois le portage terminé (décision de l'auteur, 24/12/2026).
 
 À faire : capture HD tirée de la photo HD.

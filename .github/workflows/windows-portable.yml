@@ -49,6 +49,8 @@ jobs:
           Aucune installation ni droits administrateur requis :
           1. Extraire l'ensemble de l'archive dans le dossier de votre choix (ou sur une clé USB).
           2. Double-cliquer sur visura.exe pour lancer l'application.
+          3. Pour ouvrir les dossiers de travail (.visura) par double-clic : onglet « Application », case
+             « Ouvrir les fichiers .visura par double-clic ». La décocher avant de supprimer Visura.
 
           Remarques :
           - Un accès Internet est nécessaire pour afficher les fonds IGN et les photos Panoramax.

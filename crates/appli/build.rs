@@ -3,10 +3,12 @@
 
 //! Vérifie que l'écran d'accueil affiche la version de `Cargo.toml` : à chaque montée en version, la compilation
 //! échoue tant que `assets/composer-accueil.py` n'a pas été relancé.
-//! Sous Windows, intègre également l'icône (`assets/icone.ico`), les métadonnées et le manifeste Windows 10/11.
+//! Sous Windows, intègre également les icônes du programme et de ses fichiers, les métadonnées et le manifeste Windows 10/11.
 
 const ACCUEIL: &str = "../../assets/planche-accueil-nuit.svg";
 const ICONE_WINDOWS: &str = "../../assets/icone.ico";
+/// Icône des fichiers « .visura », numéro 2 dans l'exécutable (`src/dossier/association.rs`).
+const ICONE_DOSSIER: &str = "../../assets/icone-dossier.ico";
 
 const MANIFESTE_WINDOWS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
@@ -45,8 +47,10 @@ fn main() {
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo::rerun-if-changed={ICONE_WINDOWS}");
+        println!("cargo::rerun-if-changed={ICONE_DOSSIER}");
         let mut res = winresource::WindowsResource::new();
         res.set_icon(ICONE_WINDOWS)
+            .set_icon_with_id(ICONE_DOSSIER, "2")
             .set("ProductName", "Visura")
             .set(
                 "FileDescription",

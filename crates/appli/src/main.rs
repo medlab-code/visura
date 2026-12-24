@@ -60,6 +60,7 @@ use dessus::reglage_dessus::{CLE_REGLAGES_DESSUS, Reglages};
 use dessus::rendu_dessus::RenduDessus;
 use dessus::vue_dessus::{VueAffichee, VueDuDessus};
 use dessus::{teinte, vue_dessus};
+use dossier::passage::passer_au_visura_ouvert;
 use dossier::{DossierDeTravail, est_un_dossier};
 use favoris::SessionFavoris;
 use fenetre::affichage::Affichage;
@@ -370,7 +371,7 @@ impl Visura {
             vidage_cache: None,
             export_dessus: ExportDessus::default(),
             export_mesures: ExportMesures::default(),
-            dossier: DossierDeTravail::default(),
+            dossier: DossierDeTravail::new(eframe::storage_dir("Visura").as_deref(), contexte),
             message_cache: None,
             chrono: std::env::var_os("VISURA_CHRONO")
                 .is_some_and(|v| !v.is_empty())
@@ -1363,7 +1364,7 @@ impl Visura {
         self.relever_vidage_cache(contexte);
         self.export_dessus.relever();
         self.export_mesures.relever();
-        self.relever_le_dossier();
+        self.relever_le_dossier(contexte);
         self.sig.relever();
         if let Some(emprise) = self.sig.prendre_emprise_a_cadrer() {
             self.carte.cadrer_emprise(emprise);
@@ -1504,6 +1505,10 @@ impl Visura {
         }
         if reponse.ouvrir_dossier {
             self.ouvrir_un_dossier(contexte, cadre);
+        }
+        #[cfg(windows)]
+        if let Some(associer) = reponse.associer_les_dossiers {
+            self.associer_les_dossiers(associer);
         }
         if reponse.verifier_services {
             self.services.lancer(contexte, &self.client);
@@ -1908,12 +1913,18 @@ fn options_fenetre() -> eframe::NativeOptions {
 }
 
 fn main() -> eframe::Result {
+    let dossier = dossier_du_lancement();
+    if let (Some(donnees), Some(dossier)) = (eframe::storage_dir("Visura"), &dossier)
+        && passer_au_visura_ouvert(&donnees, dossier)
+    {
+        return Ok(());
+    }
     eframe::run_native(
         "Visura",
         options_fenetre(),
-        Box::new(|creation| {
+        Box::new(move |creation| {
             let mut visura = Visura::new(creation);
-            if let Some(chemin) = dossier_du_lancement() {
+            if let Some(chemin) = dossier {
                 visura.lire_le_dossier(&creation.egui_ctx, chemin);
             }
             Ok(Box::new(visura))

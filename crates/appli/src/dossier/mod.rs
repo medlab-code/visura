@@ -4,8 +4,11 @@
 //! Dossier de travail : mesures, couche SIG, favoris et photo ouverte dans un seul fichier `.visura`, à enregistrer puis à
 //! rouvrir, sur ce poste ou sur un autre, en choisissant ce qui est repris.
 
+#[cfg(windows)]
+mod association;
 pub mod fenetre;
 pub mod format;
+pub mod passage;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,6 +26,7 @@ use crate::horloge::DateHeure;
 use crate::{Visura, horloge};
 use fenetre::{Choix, Partie, Reponse, TravailEnCours};
 use format::{AEnregistrer, Dossier, Vue};
+use passage::Reception;
 
 pub const EXTENSION: &str = "visura";
 
@@ -39,6 +43,8 @@ pub struct EtatDuDossier<'a> {
     pub enregistrement_interdit: Option<&'static str>,
     pub ouverture_interdite: Option<&'static str>,
     pub message: Option<&'a str>,
+    /// Un double-clic sur un dossier ouvre ce programme ; `None` si cela ne se règle pas ici.
+    pub associe: Option<bool>,
 }
 
 /// Opération en cours, choix proposé et dernier message.
@@ -50,9 +56,39 @@ pub struct DossierDeTravail {
     message: Option<String>,
     /// Dernier dossier enregistré, ou repris en entier : le prochain enregistrement propose de le remplacer.
     dernier: Option<PathBuf>,
+    /// Dossiers passés par d'autres lancements ; `None` si un autre Visura les reçoit.
+    reception: Option<Reception>,
+    associe: Option<bool>,
 }
 
 impl DossierDeTravail {
+    /// `donnees` : dossier de données de l'application.
+    pub fn new(donnees: Option<&Path>, contexte: &Context) -> Self {
+        Self {
+            reception: donnees.and_then(|donnees| Reception::commencer(donnees, contexte)),
+            #[cfg(windows)]
+            associe: Some(association::retrouver()),
+            ..Self::default()
+        }
+    }
+
+    /// Associe les fichiers `.visura` à ce programme, ou retire l'association.
+    #[cfg(windows)]
+    fn changer_l_association(&mut self, associer: bool) {
+        match association::changer(associer) {
+            Ok(()) => self.associe = Some(associer),
+            Err(erreur) => self.message = Some(format!("Association impossible : {erreur}")),
+        }
+    }
+
+    /// Prochain dossier passé par un autre lancement, quand plus rien n'est en cours.
+    fn dossier_recu(&self) -> Option<PathBuf> {
+        if self.tache.is_some() || self.choix_ouvert() {
+            return None;
+        }
+        self.reception.as_ref()?.prendre()
+    }
+
     pub fn choix_ouvert(&self) -> bool {
         self.choix.is_some()
     }
@@ -68,6 +104,7 @@ impl DossierDeTravail {
             )),
             ouverture_interdite: occupe,
             message: self.message.as_deref(),
+            associe: self.associe,
         }
     }
 
@@ -197,6 +234,11 @@ impl Visura {
         self.dossier.enregistrer(contexte, cadre, contenu);
     }
 
+    #[cfg(windows)]
+    pub(crate) fn associer_les_dossiers(&mut self, associer: bool) {
+        self.dossier.changer_l_association(associer);
+    }
+
     pub(crate) fn ouvrir_un_dossier(&mut self, contexte: &Context, cadre: &eframe::Frame) {
         self.dossier.ouvrir(contexte, cadre);
     }
@@ -208,7 +250,10 @@ impl Visura {
     }
 
     /// Relève les opérations sur les dossiers ; un dossier lu ouvre la fenêtre de choix.
-    pub(crate) fn relever_le_dossier(&mut self) {
+    pub(crate) fn relever_le_dossier(&mut self, contexte: &Context) {
+        if let Some(chemin) = self.dossier.dossier_recu() {
+            self.lire_le_dossier(contexte, chemin);
+        }
         let Some((chemin, dossier)) = self.dossier.relever() else {
             return;
         };
