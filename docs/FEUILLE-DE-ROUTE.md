@@ -316,8 +316,8 @@ vaut aussi validation.
 Fait (24/12/2026) : une couche de relevé neuve reprend les champs de la précédente, d'une séance à l'autre. Un champ ajouté
 est repris d'office ; une case, sous la liste de ses valeurs, permet de ne plus le reprendre.
 
-Reste : relancer une lecture de voie, PR ou commune qui a échoué ; la question de
-la couche revient après un redémarrage.
+Fait (24/12/2026) : une lecture de voie, PR, commune ou altitude restée sans réponse est relancée jusqu'à six fois en dix
+minutes, sans toucher aux colonnes remplies entre-temps ; le choix de la couche est gardé d'une séance à l'autre.
 
 Fait (20/12/2026) : favoris, portés de `favoris.js` de `web-measures`. Onglet « Favoris » de la boîte
 d'informations : ajout de la photo affichée (nom automatique « hameau – commune – voie – PR », cherché en tâche de

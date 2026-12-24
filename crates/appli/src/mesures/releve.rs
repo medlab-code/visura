@@ -37,6 +37,9 @@ const ERREUR_HAUTEUR_SUPPOSEE: f64 = 0.30;
 /// Durée pendant laquelle un objet s'affine encore une fois le suivant commencé : ses lectures (position GPS vérifiée,
 /// inclinaison, sol) arrivent en quelques secondes (valeur de départ, à ajuster à l'essai).
 const DUREE_DE_SUIVI: Duration = Duration::from_secs(60);
+/// Attente avant de relire ce qu'un service n'a pas donné, doublée à chaque échec, et nombre de relances (10 min en tout).
+const ATTENTE_RELANCE: Duration = Duration::from_secs(10);
+const RELANCES_MAX: u32 = 6;
 
 /// Les outils qui pointent dans la photo : un seul à la fois.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,9 +138,12 @@ struct Precedent {
 }
 
 /// Ce qui se lit autour d'un objet placé.
+#[derive(Default)]
 struct AutourDeLObjet {
     altitude: Option<f64>,
     lieu: Lieu,
+    /// Tous les services ont répondu ; ce qui manque n'existe pas.
+    complet: bool,
 }
 
 /// Numéros, dans l'historique, d'une visée et du placement qu'elle a produit.
@@ -150,7 +156,68 @@ struct GestesLies {
 struct Lecture {
     objet: usize,
     position: LonLat,
-    tache: Tache<AutourDeLObjet>,
+    /// Séquence de la première photo visée, pour départager les routes d'un croisement.
+    sequence: Option<String>,
+    etape: EtapeLecture,
+    relances: u32,
+}
+
+enum EtapeLecture {
+    ALancer,
+    EnCours(Tache<AutourDeLObjet>),
+    /// Un service n'a pas répondu : à relire à cet instant.
+    ARelancer(Instant),
+}
+
+impl Lecture {
+    /// Fait avancer la lecture et remplit l'objet de ce qui est lu ; faux quand elle est finie ou abandonnée.
+    fn avancer(
+        &mut self,
+        contexte: &Context,
+        sig: &mut SessionSig,
+        lancer: &impl Fn(&Self) -> Tache<AutourDeLObjet>,
+    ) -> bool {
+        let tache = match &mut self.etape {
+            EtapeLecture::EnCours(tache) => tache,
+            EtapeLecture::ALancer => {
+                self.etape = EtapeLecture::EnCours(lancer(self));
+                return true;
+            }
+            EtapeLecture::ARelancer(instant) => {
+                let attente = instant.saturating_duration_since(Instant::now());
+                if !attente.is_zero() {
+                    contexte.request_repaint_after(attente);
+                    return true;
+                }
+                if !sig.a_l_objet(self.objet) {
+                    return false;
+                }
+                self.relances += 1;
+                self.etape = EtapeLecture::EnCours(lancer(self));
+                return true;
+            }
+        };
+        let autour = match tache.relever() {
+            Some(autour) => autour,
+            None if tache.en_cours() => return true,
+            None => AutourDeLObjet::default(),
+        };
+        let mut valeurs = valeurs_autour(&autour);
+        if self.relances > 0 {
+            // L'utilisateur a pu remplir ces colonnes en attendant.
+            valeurs.retain(|(colonne, _)| sig.est_a_remplir(self.objet, colonne));
+        }
+        if !valeurs.is_empty() {
+            sig.completer_du_releve(self.objet, self.position, &valeurs);
+        }
+        if autour.complet || self.relances == RELANCES_MAX {
+            return false;
+        }
+        let attente = ATTENTE_RELANCE * 2_u32.pow(self.relances);
+        self.etape = EtapeLecture::ARelancer(Instant::now() + attente);
+        contexte.request_repaint_after(attente);
+        true
+    }
 }
 
 /// Le relevé d'objets : le pointage de l'objet en cours et l'objet de la couche qu'il a placé.
@@ -254,15 +321,14 @@ impl Releve {
             .any(|lecture| Some(lecture.objet) == objet)
     }
 
-    fn relever_les_lectures(&mut self, sig: &mut SessionSig) {
-        self.lectures.retain_mut(|lecture| {
-            let Some(autour) = lecture.tache.relever() else {
-                return lecture.tache.en_cours();
-            };
-            let valeurs = valeurs_autour(&autour);
-            sig.completer_du_releve(lecture.objet, lecture.position, &valeurs);
-            false
-        });
+    fn relever_les_lectures(
+        &mut self,
+        contexte: &Context,
+        sig: &mut SessionSig,
+        lancer: impl Fn(&Lecture) -> Tache<AutourDeLObjet>,
+    ) {
+        self.lectures
+            .retain_mut(|lecture| lecture.avancer(contexte, sig, &lancer));
     }
 
     /// Suit le sort de l'objet placé : supprimé de la couche, il emporte son pointage.
@@ -556,9 +622,10 @@ impl SessionHauteur {
         client: &Arc<ClientWeb>,
         sig: &mut SessionSig,
     ) {
-        self.releve.relever_les_lectures(sig);
+        let lancer = |lecture: &Lecture| lire_autour(contexte, client, lecture);
+        self.releve.relever_les_lectures(contexte, sig, lancer);
         if let Some(position) = self.tenir_la_couche_a_jour(sig) {
-            self.lire_autour(contexte, client, position);
+            self.demander_la_lecture(position);
             contexte.request_repaint();
         }
     }
@@ -616,33 +683,46 @@ impl SessionHauteur {
         });
     }
 
-    /// Lit la voie, le PR, la commune et l'altitude du sol à la place de l'objet.
-    fn lire_autour(&mut self, contexte: &Context, client: &Arc<ClientWeb>, position: LonLat) {
+    /// Demande ce qui se lit autour de l'objet, à la prochaine image ; une lecture à son ancienne place est abandonnée.
+    fn demander_la_lecture(&mut self, position: LonLat) {
         let Some(objet) = self.releve.objet() else {
             return;
         };
-        let sequence = self
-            .releve
-            .pointage
-            .courante()
-            .and_then(|mesure| mesure.saisie.visees.first())
-            .and_then(|visee| visee.fiche.sequence.clone());
-        let client = Arc::clone(client);
-        let tache = Tache::lancer(contexte, move || {
-            let sol = lire_sol_au_point(&client, position).ok().flatten();
-            let LonLat { lon, lat } = position;
-            let lieu = decrire_lieu(&client, lon, lat, None, sequence.as_deref());
-            AutourDeLObjet {
-                altitude: sol.map(|sol| sol.sol.altitude),
-                lieu: lieu.unwrap_or_default(),
-            }
-        });
+        let pointage = self.releve.pointage.courante();
+        let premiere = pointage.and_then(|mesure| mesure.saisie.visees.first());
+        let sequence = premiere.and_then(|visee| visee.fiche.sequence.clone());
+        self.releve
+            .lectures
+            .retain(|lecture| lecture.objet != objet);
         self.releve.lectures.push(Lecture {
             objet,
             position,
-            tache,
+            sequence,
+            etape: EtapeLecture::ALancer,
+            relances: 0,
         });
     }
+}
+
+/// Lit la voie, le PR, la commune et l'altitude du sol à la place de l'objet.
+fn lire_autour(
+    contexte: &Context,
+    client: &Arc<ClientWeb>,
+    lecture: &Lecture,
+) -> Tache<AutourDeLObjet> {
+    let client = Arc::clone(client);
+    let position = lecture.position;
+    let sequence = lecture.sequence.clone();
+    Tache::lancer(contexte, move || {
+        let sol = lire_sol_au_point(&client, position);
+        let LonLat { lon, lat } = position;
+        let lieu = decrire_lieu(&client, lon, lat, None, sequence.as_deref());
+        AutourDeLObjet {
+            complet: sol.is_ok() && lieu.as_ref().is_ok_and(|lieu| lieu.complet),
+            altitude: sol.ok().flatten().map(|sol| sol.sol.altitude),
+            lieu: lieu.unwrap_or_default(),
+        }
+    })
 }
 
 #[cfg(test)]
@@ -990,6 +1070,48 @@ mod tests {
     }
 
     #[test]
+    fn une_lecture_sans_reponse_est_relancee_sans_ecraser_la_saisie() {
+        let contexte = Context::default();
+        let mut banc = Banc::nouveau(SessionSig::default());
+        let objet = lieu(6.0, 12.0);
+        banc.relever(objet);
+        banc.hauteur.demander_la_lecture(objet);
+        let avancer = |banc: &mut Banc, autour: fn() -> AutourDeLObjet| {
+            let lancer = |_: &Lecture| Tache::lancer(&contexte, autour);
+            let releve = &mut banc.hauteur.releve;
+            releve.relever_les_lectures(&contexte, &mut banc.sig, lancer);
+            let limite = Instant::now() + Duration::from_secs(5);
+            while let Some(EtapeLecture::EnCours(_)) = releve.lectures.first().map(|l| &l.etape) {
+                assert!(Instant::now() < limite, "lecture sans fin");
+                std::thread::sleep(Duration::from_millis(2));
+                releve.relever_les_lectures(&contexte, &mut banc.sig, lancer);
+            }
+        };
+        avancer(&mut banc, AutourDeLObjet::default);
+        let lecture = &mut banc.hauteur.releve.lectures[0];
+        let EtapeLecture::ARelancer(instant) = &mut lecture.etape else {
+            panic!("à relancer");
+        };
+        assert!(*instant > Instant::now() + Duration::from_secs(5));
+        *instant = Instant::now();
+        let saisie = Valeur::Texte("Dijon".to_owned());
+        banc.sig
+            .completer_du_releve(0, objet, &[("commune", saisie.clone())]);
+        avancer(&mut banc, || AutourDeLObjet {
+            altitude: None,
+            lieu: Lieu {
+                voie: Some("D70".to_owned()),
+                commune: Some("Saulieu".to_owned()),
+                ..Lieu::default()
+            },
+            complet: true,
+        });
+        assert_eq!(banc.valeur(0, "voie"), Valeur::Texte("D70".to_owned()));
+        assert_eq!(banc.valeur(0, "commune"), saisie);
+        assert!(banc.hauteur.releve.lectures.is_empty(), "lecture finie");
+    }
+
+    #[test]
     fn les_valeurs_lues_vont_au_bon_objet() {
         let mut banc = Banc::nouveau(SessionSig::default());
         let objet = lieu(6.0, 12.0);
@@ -1001,6 +1123,7 @@ mod tests {
                 pr: Some((2, 652.0)),
                 ..Lieu::default()
             },
+            complet: true,
         };
         let valeurs = valeurs_autour(&autour);
         banc.sig.completer_du_releve(0, lieu(60.0, 12.0), &valeurs);

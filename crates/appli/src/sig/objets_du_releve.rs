@@ -205,6 +205,15 @@ impl SessionSig {
         }
     }
 
+    /// La colonne de l'objet `id` n'a pas encore de valeur.
+    pub fn est_a_remplir(&self, id: usize, colonne: &str) -> bool {
+        self.couche.as_ref().is_some_and(|couche| {
+            let index = couche.indice_de(id);
+            let objet = index.map(|index| &couche.couche.objets[index]);
+            objet.is_some_and(|o| o.attributs.get(colonne).is_none_or(Valeur::est_vide))
+        })
+    }
+
     /// Remplit les colonnes `valeurs` de l'objet `id` s'il est toujours à `position`, sans geste à annuler.
     pub fn completer_du_releve(&mut self, id: usize, position: LonLat, valeurs: &[(&str, Valeur)]) {
         let Some(couche) = &mut self.couche else {

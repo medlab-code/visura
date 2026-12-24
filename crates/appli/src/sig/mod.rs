@@ -1747,6 +1747,7 @@ struct EtatSigSauve {
     style: StyleSauve,
     filtre: FiltreSauve,
     champs_fiche: Vec<(String, bool)>,
+    recoit_le_releve: bool,
 }
 
 impl EtatSigSauve {
@@ -1761,6 +1762,7 @@ impl EtatSigSauve {
             style: StyleSauve::depuis_coeur(&chargee.style),
             filtre: FiltreSauve::depuis_coeur(&chargee.filtre),
             champs_fiche: chargee.champs_fiche.clone(),
+            recoit_le_releve: chargee.recoit_le_releve,
         }
     }
 }
@@ -1795,6 +1797,7 @@ impl CoucheChargee {
             style: etat.style.vers_coeur(),
             filtre: etat.filtre.vers_coeur(),
             champs_fiche: etat.champs_fiche,
+            recoit_le_releve: etat.recoit_le_releve,
             ..Self::nouvelle(couche, nom, etat.chemin_geojson)
         };
         chargee.recalculer();
@@ -1994,6 +1997,7 @@ mod tests {
             valeur: "10".to_owned(),
         };
         chargee.champs_fiche = vec![("A_col".to_owned(), true), ("Z_col".to_owned(), false)];
+        chargee.recoit_le_releve = true;
         chargee.recalculer();
 
         let mut session = SessionSig {
@@ -2013,6 +2017,7 @@ mod tests {
 
         let c = restauree.couche().expect("couche restaurée");
         assert_eq!(c.nom, "panneaux.geojson");
+        assert!(c.recoit_le_releve, "la question n'est pas reposée");
         assert_eq!(
             c.chemin_geojson,
             Some(PathBuf::from("/tmp/origine/panneaux.geojson"))
