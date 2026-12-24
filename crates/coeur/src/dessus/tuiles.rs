@@ -5,9 +5,9 @@
 //! et que [`crate::dessus::source`] attribue à cette voisine.
 //!
 //! Le sol caché est échantillonné au pas de [`PAS_ECHANTILLON`] sur l'emprise du cadre, avec le relief si la grille est
-//! disponible. Chaque point attribué à une voisine est projeté dans son panorama par la même [`Projection`] que le rendu.
-//! Pour que l'interpolation au bord d'une tuile ne manque pas, les tuiles touchées par les points voisins à ±1 pas
-//! (est, nord) sont ajoutées, sans anneau entier de tuiles.
+//! disponible. Chaque point attribué à une voisine est projeté dans son panorama par la même
+//! [`crate::dessus::projection::Projection`] que le rendu. Pour que l'interpolation au bord d'une tuile ne manque pas, les
+//! tuiles touchées par les points voisins à ±1 pas (est, nord) sont ajoutées, sans anneau entier de tuiles.
 //!
 //! Étude de référence : `docs/VUE-DU-DESSUS.md` § 3quater (calcul indépendant en Python, pas de 0,05 m).
 

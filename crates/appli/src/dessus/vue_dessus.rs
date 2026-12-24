@@ -846,7 +846,7 @@ impl VueDuDessus {
     }
 
     /// De quoi masquer le véhicule dans la visionneuse ; `None` si son bouton est éteint, ou si aucune voisine n'est encore
-    /// dans la carte graphique. `droite` : la droite de largeur que montre la photo ([`SousLeVehicule::limite`]).
+    /// dans la carte graphique. `droite` : la droite de largeur que montre la photo ([`EntreesDuMasque::limite`]).
     pub fn entrees_du_masque(&mut self, droite: Option<&Droite>) -> Option<EntreesDuMasque<'_>> {
         self.accords = self.accords_a_jour();
         let camera = self.scene.as_ref()?.pose.position;
