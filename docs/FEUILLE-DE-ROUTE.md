@@ -204,6 +204,7 @@ Gestes de la hauteur, décidés avec l'auteur (17/12/2026) :
 - Plusieurs sommets : « Ajouter un sommet » fait attendre un curseur à mi-hauteur du sommet le plus bas ; ce curseur en
   attente peut passer par-dessus les autres. Les sommets posés s'arrêtent à 5 cm de leurs voisins (et le pied à 5 cm du
   plus bas) ; la croix « × » de la liste supprime un sommet, ou le curseur en attente.
+- Outil arrêté : la hauteur garde sa droite et ses valeurs, en trait fin et atténué sans curseur, comme une largeur faite.
 - Navigation au sol (disque sous le pointeur) coupée pendant la mesure : elle est sur la chaussée, là où l'on vise.
 - Vue partagée (23/12/2026), essayée et validée par l'auteur : après la première visée, la visionneuse se coupe en deux,
   la photo de départ, grisée, à gauche et la suivante à droite, tournée vers l'objet (deux boutons avancent ou reculent

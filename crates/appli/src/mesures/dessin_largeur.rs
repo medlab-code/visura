@@ -22,7 +22,8 @@ use eframe::egui::{
 use crate::mesures::dessin_hauteur::{
     ATTENTE_MOLETTE, Cadre, DUREE_LOUPE_MOLETTE, EPAISSEUR_CURSEUR, EPAISSEUR_CURSEUR_SURVOL,
     EPAISSEUR_DROITE, EPAISSEUR_DROITE_SURVOL, POLICE_ETIQUETTE, RAYON_POINT, ROUGE, SAISIE_PX,
-    VERT, crans_de_l_image, morceaux_visibles, projeter_sur_segment, tracer_morceau_en,
+    VERT, crans_de_l_image, morceaux_visibles, projeter_sur_segment, tracer_fixe,
+    tracer_morceau_en,
 };
 use crate::mesures::etiquettes::{Etiquettes, LE_LONG_DU_TRAIT};
 use crate::mesures::loupe::{LONGUEUR_TRAIT, Loupe, Place, Traits, Visee};
@@ -41,9 +42,6 @@ const PORTEE_MOLETTE: f32 = 40.0;
 const ECART_ETIQUETTE: f32 = 14.0;
 /// Longueur (points) du trait rouge de la poignée, uniquement au-dessus du sol.
 const LONGUEUR_POIGNEE: f32 = 18.0;
-const EPAISSEUR_FIXE: f32 = 1.5;
-/// Atténuation d'une largeur déjà faite.
-const ATTENUATION_FIXE: f32 = 0.6;
 
 /// Droite en cours à l'écran, avec ce qu'il faut pour la saisir.
 pub struct TraceLargeur {
@@ -561,11 +559,9 @@ fn etiquette_au_dessus(
 /// ([`etiqueter_les_fixes`]) : la mesure en cours choisit sa place avant elles.
 pub fn dessiner_fixes(painter: &Painter, cadre: &Cadre, fixes: &[Fixe]) {
     for fixe in fixes {
-        let couleur = if fixe.calee { VERT } else { ROUGE }.gamma_multiply(ATTENUATION_FIXE);
+        let couleur = if fixe.calee { VERT } else { ROUGE };
         let points = fixe.directions.iter().map(|d| cadre.vers_ecran(*d));
-        for morceau in morceaux_visibles(points) {
-            tracer_morceau_en(painter, morceau, EPAISSEUR_FIXE, couleur);
-        }
+        tracer_fixe(painter, points, couleur);
     }
 }
 

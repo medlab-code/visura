@@ -32,6 +32,9 @@ pub(crate) const ROUGE: Color32 = Color32::from_rgb(0xff, 0x1f, 0x3d);
 pub(crate) const EPAISSEUR_DROITE: f32 = 2.5;
 /// Épaisseur de la droite survolée ou en cours de pivot.
 pub(crate) const EPAISSEUR_DROITE_SURVOL: f32 = 4.0;
+/// Trait d'une mesure faite ou à l'arrêt, hauteur ou largeur : plus fin et atténué, sans curseur.
+const EPAISSEUR_FIXE: f32 = 1.5;
+const ATTENUATION_FIXE: f32 = 0.6;
 /// Degrés dont la droite s'incline par point de glissement horizontal : la même douceur où qu'on la saisisse, car on ne
 /// l'incline que de quelques degrés (100 points pour 1°).
 const DEGRES_PAR_POINT: f64 = 0.01;
@@ -792,6 +795,18 @@ pub(crate) fn tracer_morceau_en(
     painter.add(Shape::line(morceau, Stroke::new(epaisseur, couleur)));
 }
 
+/// Trait d'une mesure faite ou à l'arrêt, de la couleur `couleur` atténuée.
+pub(crate) fn tracer_fixe(
+    painter: &Painter,
+    points: impl Iterator<Item = Option<Pos2>>,
+    couleur: Color32,
+) {
+    let couleur = couleur.gamma_multiply(ATTENUATION_FIXE);
+    for morceau in morceaux_visibles(points) {
+        tracer_morceau_en(painter, morceau, EPAISSEUR_FIXE, couleur);
+    }
+}
+
 /// Suites de points consécutifs visibles.
 pub(crate) fn morceaux_visibles(points: impl Iterator<Item = Option<Pos2>>) -> Vec<Vec<Pos2>> {
     let mut morceaux: Vec<Vec<Pos2>> = Vec::new();
@@ -906,7 +921,8 @@ impl<'a> DroiteFixe<'a> {
             .vers_ecran(direction_brute_a(self.calage, self.verticale, h))
     }
 
-    /// Bouts du curseur à la hauteur `h`, le premier à gauche de la droite, le second à droite.
+    /// Bouts qu'aurait le curseur à la hauteur `h`, le premier à gauche de la droite, le second à droite : l'étiquette garde
+    /// ainsi sa place quand l'outil s'arrête.
     fn curseur_a(&self, h: f64) -> Option<[Pos2; 2]> {
         // Le voisin donne le sens de la droite ; au bout, on regarde vers le bas.
         let signe = if h + DROITE_PAS <= self.haut {
@@ -924,19 +940,12 @@ impl<'a> DroiteFixe<'a> {
         Some([centre - normale, centre + normale])
     }
 
-    /// La droite, et un curseur au pied et à chaque sommet. Les valeurs s'écrivent ensuite ([`Self::etiqueter`]) : la
-    /// mesure en cours choisit sa place avant elles.
+    /// La droite, sans curseur. Les valeurs s'écrivent ensuite ([`Self::etiqueter`]) : la mesure en cours choisit sa place
+    /// avant elles.
     pub fn dessiner(&self, painter: &Painter) {
         let pas = (self.haut / DROITE_PAS).ceil().max(1.0) as usize;
-        let points: Vec<Option<Pos2>> = (0..=pas)
-            .map(|i| self.position_a((i as f64 * DROITE_PAS).min(self.haut)))
-            .collect();
-        trace_de_la_droite(painter, &points, EPAISSEUR_DROITE);
-        for h in std::iter::once(0.0).chain(self.hauteurs.iter().copied()) {
-            if let Some(bouts) = self.curseur_a(h) {
-                trait_de_curseur(painter, bouts, EPAISSEUR_CURSEUR, ROUGE);
-            }
-        }
+        let points = (0..=pas).map(|i| self.position_a((i as f64 * DROITE_PAS).min(self.haut)));
+        tracer_fixe(painter, points, VERT);
     }
 
     /// La hauteur de chaque sommet.
@@ -1753,6 +1762,32 @@ mod tests {
             self.mesures.actualiser(&self.preparations);
             pris
         }
+    }
+
+    #[test]
+    fn a_l_arret_la_droite_est_fine_et_attenuee_sans_curseur() {
+        let essai = Essai::nouveau();
+        let calcul = &essai.mesures.courante().expect("mesure").calcul;
+        let verticale = calcul.verticale("a").expect("droite sur la photo « a »");
+        let (cadre, calage) = (cadre(), essai.preparations.calage());
+        let droite = DroiteFixe::nouvelle(&cadre, calage, verticale, vec![10.0]).expect("sommet");
+        let mut sortie = Context::default().run_ui(RawInput::default(), |ui| {
+            droite.dessiner(ui.painter());
+        });
+        sortie.textures_delta.clear();
+        // L'ombre, puis le trait : rien d'autre.
+        let traits: Vec<_> = sortie
+            .shapes
+            .iter()
+            .filter(|forme| !matches!(forme.shape, Shape::Noop))
+            .map(|forme| match &forme.shape {
+                Shape::Path(trait_) => trait_.stroke.clone(),
+                autre => panic!("ni curseur ni point : {autre:?}"),
+            })
+            .collect();
+        let vert = Stroke::new(EPAISSEUR_FIXE, VERT.gamma_multiply(ATTENUATION_FIXE));
+        assert_eq!(traits.len(), 2);
+        assert_eq!(traits[1], vert.into());
     }
 
     /// Glisse la droite saisie à la longueur `h` de `points` vers la droite ; l'appui est à 5 points de la droite.
