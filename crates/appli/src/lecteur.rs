@@ -7,7 +7,9 @@
 
 use std::time::{Duration, Instant};
 
-use crate::voisines::{PHOTOS_DEVANT, Sens};
+use services::panoramax::Photo;
+
+use crate::voisines::{PHOTOS_DEVANT, Sens, voisine_dans_le_sens};
 
 /// Vitesses de lecture demandées, en photos par seconde. Aux grandes vitesses, les photos pas encore prêtes sont
 /// sautées (`choisir_pas`) : la charge du réseau reste bornée par la préparation des voisines, pas par la vitesse.
@@ -136,6 +138,118 @@ impl Lecteur {
     }
 }
 
+/// Marche dans la séquence : son sens, la lecture éventuelle et sa vitesse.
+pub struct Lecture {
+    /// Sens de la dernière ouverture de la photo suivante ou précédente.
+    sens: Sens,
+    /// Lecture de la séquence, en cours ou en pause ; `None` si elle est arrêtée.
+    lecteur: Option<Lecteur>,
+    /// Vitesse choisie, en photos par seconde : gardée le temps de la séance.
+    vitesse: u32,
+}
+
+impl Default for Lecture {
+    fn default() -> Self {
+        Self {
+            sens: Sens::default(),
+            lecteur: None,
+            vitesse: VITESSES[0],
+        }
+    }
+}
+
+impl Lecture {
+    pub fn sens(&self) -> Sens {
+        self.sens
+    }
+
+    pub fn lecteur(&self) -> Option<Lecteur> {
+        self.lecteur
+    }
+
+    pub fn vitesse(&self) -> u32 {
+        self.vitesse
+    }
+
+    /// La lecture tourne : ni arrêtée, ni en pause.
+    pub fn en_cours(&self) -> bool {
+        self.lecteur.is_some_and(|lecteur| !lecteur.en_pause)
+    }
+
+    /// La lecture tourne trop vite pour la haute définition.
+    pub fn sans_hd(&self) -> bool {
+        self.lecteur.is_some_and(|lecteur| lecteur.sans_hd())
+    }
+
+    pub fn arreter(&mut self) {
+        self.lecteur = None;
+    }
+
+    pub fn mettre_en_pause(&mut self) {
+        if let Some(lecteur) = &mut self.lecteur {
+            lecteur.mettre_en_pause();
+        }
+    }
+
+    /// Note qu'un pas vient d'avoir lieu.
+    pub fn marquer_pas(&mut self, maintenant: Instant) {
+        if let Some(lecteur) = &mut self.lecteur {
+            lecteur.marquer_pas(maintenant);
+        }
+    }
+
+    /// Suit l'ouverture de la photo `id`, demandée par l'utilisateur depuis `affichee`. Une voisine immédiate (flèches,
+    /// boutons) change seulement le sens et compte comme un pas ; toute autre photo arrête la lecture.
+    pub fn suivre_la_demande(&mut self, affichee: Option<&Photo>, id: &str, maintenant: Instant) {
+        let sens = affichee.and_then(|photo| {
+            [Sens::Avant, Sens::Arriere]
+                .into_iter()
+                .find(|sens| voisine_dans_le_sens(photo, *sens) == Some(id))
+        });
+        let Some(sens) = sens else {
+            self.arreter();
+            return;
+        };
+        self.sens = sens;
+        if let Some(lecteur) = &mut self.lecteur {
+            lecteur.sens = sens;
+            lecteur.marquer_pas(maintenant);
+        }
+    }
+
+    /// Exécute une commande de la barre de lecture.
+    pub fn commander(&mut self, commande: Commande, affichee: Option<&Photo>, maintenant: Instant) {
+        match commande {
+            Commande::Lecture => match &mut self.lecteur {
+                Some(lecteur) => lecteur.basculer_pause(maintenant),
+                None => self.demarrer(affichee, maintenant),
+            },
+            Commande::Sens(sens) => {
+                self.sens = sens;
+                self.lecteur
+                    .get_or_insert_with(|| Lecteur::nouveau(sens, self.vitesse, maintenant))
+                    .lire_dans_le_sens(sens, maintenant);
+            }
+            Commande::ChoisirVitesse(vitesse) => {
+                self.vitesse = vitesse;
+                if let Some(lecteur) = &mut self.lecteur {
+                    lecteur.choisir_vitesse(vitesse);
+                }
+            }
+            Commande::Vitesse => {}
+        }
+    }
+
+    /// Lance la lecture dans le sens de la marche ; au bout de la séquence, dans l'autre sens.
+    fn demarrer(&mut self, affichee: Option<&Photo>, maintenant: Instant) {
+        let voisine = |sens| affichee.and_then(|photo| voisine_dans_le_sens(photo, sens));
+        if voisine(self.sens).is_none() && voisine(self.sens.inverse()).is_some() {
+            self.sens = self.sens.inverse();
+        }
+        self.lecteur = Some(Lecteur::nouveau(self.sens, self.vitesse, maintenant));
+    }
+}
+
 /// Attente au-delà de laquelle la voisine immédiate est ouverte même si elle n'est pas prête, en secondes
 /// (valeur de départ, à ajuster à l'essai).
 const ATTENTE_MAX_S: f64 = 1.0;
@@ -155,7 +269,88 @@ pub fn choisir_pas(dus: usize, pretes: &[bool], attente_s: f64) -> Option<usize>
 
 #[cfg(test)]
 mod tests {
+    use geo::geodesie::LonLat;
+    use services::panoramax::Voisine;
+
     use super::*;
+    use crate::photo::essais::photo_pour_essai;
+
+    /// Photo « b », entre « a » et « c » si elles sont demandées.
+    fn photo(precedente: bool, suivante: bool) -> Photo {
+        let voisine = |presente: bool, id: &str| {
+            presente.then(|| Voisine {
+                id: id.to_owned(),
+                position: LonLat {
+                    lon: 5.04,
+                    lat: 47.32,
+                },
+            })
+        };
+        Photo {
+            id: "b".to_owned(),
+            precedente: voisine(precedente, "a"),
+            suivante: voisine(suivante, "c"),
+            ..photo_pour_essai(None).fiche
+        }
+    }
+
+    #[test]
+    fn une_voisine_change_le_sens_et_une_autre_photo_arrete_la_lecture() {
+        let depart = Instant::now();
+        let affichee = photo(true, true);
+        let mut lecture = Lecture::default();
+        lecture.commander(Commande::Lecture, Some(&affichee), depart);
+        lecture.suivre_la_demande(Some(&affichee), "a", depart);
+        assert_eq!(lecture.sens(), Sens::Arriere);
+        let lecteur = lecture.lecteur().expect("lecture en cours");
+        assert_eq!(lecteur.sens, Sens::Arriere);
+        assert_eq!(lecteur.intervalles_dus(depart), 0, "la flèche est un pas");
+
+        lecture.suivre_la_demande(Some(&affichee), "ailleurs", depart);
+        assert!(lecture.lecteur().is_none());
+        assert_eq!(lecture.sens(), Sens::Arriere, "le sens est gardé");
+    }
+
+    #[test]
+    fn une_voisine_ne_lance_pas_la_lecture() {
+        let mut lecture = Lecture::default();
+        lecture.suivre_la_demande(Some(&photo(true, true)), "a", Instant::now());
+        assert_eq!(lecture.sens(), Sens::Arriere);
+        assert!(lecture.lecteur().is_none());
+    }
+
+    #[test]
+    fn la_lecture_part_dans_l_autre_sens_au_bout_de_la_sequence() {
+        for (precedente, suivante, attendu) in [
+            (true, true, Sens::Avant),
+            (true, false, Sens::Arriere),
+            (false, true, Sens::Avant),
+            (false, false, Sens::Avant),
+        ] {
+            let mut lecture = Lecture::default();
+            let affichee = photo(precedente, suivante);
+            lecture.commander(Commande::Lecture, Some(&affichee), Instant::now());
+            assert_eq!(lecture.sens(), attendu, "{precedente} {suivante}");
+            assert_eq!(lecture.lecteur().map(|l| l.sens), Some(attendu));
+        }
+    }
+
+    #[test]
+    fn la_vitesse_choisie_sert_a_la_lecture_suivante() {
+        let maintenant = Instant::now();
+        let mut lecture = Lecture::default();
+        assert_eq!(lecture.vitesse(), 1);
+        lecture.commander(Commande::ChoisirVitesse(8), None, maintenant);
+        assert!(!lecture.en_cours());
+        lecture.commander(Commande::Sens(Sens::Arriere), None, maintenant);
+        assert!(lecture.en_cours() && lecture.sans_hd());
+        assert_eq!(lecture.sens(), Sens::Arriere);
+        assert_eq!(lecture.lecteur().map(|l| l.vitesse()), Some(8));
+        lecture.commander(Commande::Lecture, None, maintenant);
+        assert!(!lecture.en_cours() && lecture.lecteur().is_some());
+        lecture.arreter();
+        assert_eq!(lecture.vitesse(), 8);
+    }
 
     fn apres(depart: Instant, millisecondes: u64) -> Instant {
         depart + Duration::from_millis(millisecondes)

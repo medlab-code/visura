@@ -89,7 +89,7 @@ pub enum Sens {
 }
 
 impl Sens {
-    fn inverse(self) -> Self {
+    pub fn inverse(self) -> Self {
         match self {
             Self::Avant => Self::Arriere,
             Self::Arriere => Self::Avant,

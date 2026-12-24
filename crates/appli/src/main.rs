@@ -134,7 +134,7 @@ use favoris::SessionFavoris;
 use fenetre_carte::{CLE_FORMAT, FenetreCarte, Format};
 use fiche_sig::{ActionFiches, ContexteFiches, SessionFichesSig};
 use filtres::Filtres;
-use lecteur::{Commande, Lecteur, choisir_pas};
+use lecteur::{Lecture, choisir_pas};
 use lieu_photo::LieuxPhoto;
 use mesure_carte::{Clic, Issue, Outil, OutilsCarte};
 use mesure_hauteur::{SessionHauteur, hauteur_camera};
@@ -157,9 +157,7 @@ use telechargement::Telechargeur;
 use territoire::Territoire;
 use vignettes::Vignettes;
 use visionneuse::{ActionVisionneuse, Interrupteurs, Outils};
-use voisines::{
-    FichesConnues, PhotoPrete, Sens, Voisine, Voisines, chaine_devant, photos_a_preparer,
-};
+use voisines::{FichesConnues, PhotoPrete, Voisine, Voisines, chaine_devant, photos_a_preparer};
 use vue_dessus::{VueAffichee, VueDuDessus};
 use vues::Vues;
 
@@ -240,12 +238,8 @@ struct Visura {
     derniere_zone_photo: Option<Rect>,
     /// Photos précédente et suivante, préparées à l'avance.
     voisines: Voisines,
-    /// Sens de la marche : celui de la dernière ouverture de la photo suivante ou précédente.
-    sens: Sens,
-    /// Lecture de la séquence, en cours ou en pause ; `None` si elle est arrêtée.
-    lecteur: Option<Lecteur>,
-    /// Vitesse de lecture choisie, en photos par seconde : gardée le temps de la séance.
-    vitesse_lecture: u32,
+    /// Marche dans la séquence : son sens, la lecture éventuelle et sa vitesse.
+    lecture: Lecture,
     /// Vrai sur l'image courante quand une saisie de texte, une modale ou un popup bloque les raccourcis photo.
     clavier_photo_bloque: bool,
     /// Fiches rendues par les recherches de séquence, pour ne pas les redemander au serveur.
@@ -446,9 +440,7 @@ impl Visura {
             fiches_sig: SessionFichesSig::default(),
             derniere_zone_photo: None,
             voisines: Voisines::default(),
-            sens: Sens::default(),
-            lecteur: None,
-            vitesse_lecture: 1,
+            lecture: Lecture::default(),
             clavier_photo_bloque: false,
             fiches_connues: FichesConnues::default(),
             message: None,
@@ -497,7 +489,7 @@ impl Visura {
 
     /// Une photo demandée par l'utilisateur arrête la lecture et efface le message affiché.
     fn noter_la_recherche(&mut self) {
-        self.lecteur = None;
+        self.lecture.arreter();
         if let Some(chrono) = &mut self.chrono {
             chrono.demander_ouverture(PRECHARGEE_A_DEMANDER);
         }
@@ -540,80 +532,13 @@ impl Visura {
         }
     }
 
-    /// Retient le sens de la marche quand `id` est la suivante ou la précédente de la photo affichée ; vrai dans ce cas.
-    fn noter_sens(&mut self, id: &str) -> bool {
-        let Some(photo) = &self.photo else {
-            return false;
-        };
-        let est = |voisine: &Option<services::panoramax::Voisine>| {
-            voisine.as_ref().is_some_and(|voisine| voisine.id == id)
-        };
-        if est(&photo.fiche.suivante) {
-            self.sens = Sens::Avant;
-        } else if est(&photo.fiche.precedente) {
-            self.sens = Sens::Arriere;
-        } else {
-            return false;
-        }
-        true
-    }
-
-    /// Ouverture demandée par l'utilisateur. Une voisine immédiate (flèches, boutons) change seulement le sens de la
-    /// lecture et compte comme un pas ; toute autre photo arrête la lecture. `cap_demande` : cap de vision demandé par
-    /// un favori (degrés) ; sa photo s'ouvrira tournée vers lui.
+    /// Ouverture demandée par l'utilisateur. `cap_demande` : cap de vision demandé par un favori (degrés) ; sa photo
+    /// s'ouvrira tournée vers lui.
     fn aller_a(&mut self, contexte: &Context, id: &str, cap_demande: Option<f64>) {
         self.recherches.cap_demande = cap_demande.map(|cap| (id.to_owned(), cap));
-        let voisine = self.noter_sens(id);
-        match &mut self.lecteur {
-            Some(lecteur) if voisine => {
-                lecteur.sens = self.sens;
-                lecteur.marquer_pas(Instant::now());
-            }
-            _ => self.lecteur = None,
-        }
+        let affichee = self.photo.as_ref().map(|photo| &photo.fiche);
+        self.lecture.suivre_la_demande(affichee, id, Instant::now());
         self.ouvrir_par_id(contexte, id);
-    }
-
-    /// Exécute une commande de la barre de lecture.
-    fn commander_lecteur(&mut self, commande: Commande) {
-        match (commande, &mut self.lecteur) {
-            (Commande::Lecture, Some(lecteur)) => lecteur.basculer_pause(Instant::now()),
-            (Commande::Lecture, None) => {
-                if let Some(photo) = &self.photo {
-                    let a_devant = match self.sens {
-                        Sens::Avant => photo.fiche.suivante.is_some(),
-                        Sens::Arriere => photo.fiche.precedente.is_some(),
-                    };
-                    let a_oppose = match self.sens {
-                        Sens::Avant => photo.fiche.precedente.is_some(),
-                        Sens::Arriere => photo.fiche.suivante.is_some(),
-                    };
-                    if !a_devant && a_oppose {
-                        self.sens = match self.sens {
-                            Sens::Avant => Sens::Arriere,
-                            Sens::Arriere => Sens::Avant,
-                        };
-                    }
-                }
-                let lecteur = Lecteur::nouveau(self.sens, self.vitesse_lecture, Instant::now());
-                self.lecteur = Some(lecteur);
-            }
-            (Commande::Sens(sens), lecteur) => {
-                lecteur
-                    .get_or_insert_with(|| {
-                        Lecteur::nouveau(sens, self.vitesse_lecture, Instant::now())
-                    })
-                    .lire_dans_le_sens(sens, Instant::now());
-                self.sens = sens;
-            }
-            (Commande::ChoisirVitesse(vitesse), lecteur) => {
-                self.vitesse_lecture = vitesse;
-                if let Some(lecteur) = lecteur {
-                    lecteur.choisir_vitesse(vitesse);
-                }
-            }
-            (Commande::Vitesse, _) => {}
-        }
     }
 
     /// Suit l'état réel de la fenêtre (plein écran rouvert par eframe, ou quitté par le gestionnaire de fenêtres). Une
@@ -641,11 +566,11 @@ impl Visura {
     /// est déjà celui du lecteur, donc rien à noter. Aucun pas pendant une ouverture ni tant que l'image SD manque.
     /// Arrête la lecture en fin de séquence.
     fn avancer_lecteur(&mut self, contexte: &Context) {
-        let Some(mut lecteur) = self.lecteur else {
+        let Some(lecteur) = self.lecture.lecteur() else {
             return;
         };
         let Some(photo) = &self.photo else {
-            self.lecteur = None;
+            self.lecture.arreter();
             return;
         };
         if self.recherches.photo_attendue() || photo.en_chargement() {
@@ -659,7 +584,7 @@ impl Visura {
                 .or_else(|| self.fiches_connues.trouver(id))
         });
         if devant.is_empty() {
-            self.lecteur = None;
+            self.lecture.arreter();
             // La lecture finie, la haute définition suspendue peut être demandée : à l'image suivante.
             contexte.request_repaint();
             return;
@@ -672,8 +597,7 @@ impl Visura {
         let dus = lecteur.intervalles_dus(maintenant);
         let attente_s = lecteur.attente(maintenant).as_secs_f64();
         if let Some(rang) = choisir_pas(dus, &pretes, attente_s) {
-            lecteur.marquer_pas(maintenant);
-            self.lecteur = Some(lecteur);
+            self.lecture.marquer_pas(maintenant);
             self.ouvrir_par_id(contexte, &devant[rang]);
             // Le pas a lieu après le dessin : sans nouvelle image demandée, la photo ouverte n'est montrée qu'au
             // prochain événement (souris, tuile reçue), parfois des secondes plus tard.
@@ -697,7 +621,7 @@ impl Visura {
         else {
             return;
         };
-        let a_preparer = photos_a_preparer(&courante, self.sens, |id| {
+        let a_preparer = photos_a_preparer(&courante, self.lecture.sens(), |id| {
             self.voisines
                 .fiche(id)
                 .cloned()
@@ -712,7 +636,7 @@ impl Visura {
         if a_preparer.fiche_manquante.is_some() && self.recherches.paquet_a_demander(&courante) {
             let source = self.source();
             self.recherches
-                .demander_paquet(contexte, source, self.sens, courante);
+                .demander_paquet(contexte, source, self.lecture.sens(), courante);
         }
     }
 
@@ -817,7 +741,7 @@ impl Visura {
             match resultat {
                 Ok(photo) => self.ouvrir_photo(photo),
                 Err(erreur) => {
-                    self.lecteur = None;
+                    self.lecture.arreter();
                     self.message = Some(erreur);
                 }
             }
@@ -847,7 +771,7 @@ impl Visura {
         orientation: Orientation,
     ) {
         if !self.territoire.contient(fiche.position) {
-            self.lecteur = None;
+            self.lecture.arreter();
             self.message = Some(self.territoire.message_hors_territoire("Cette photo"));
             return;
         }
@@ -1181,7 +1105,7 @@ impl Visura {
                 position: photo.fiche.position,
                 cap: photo.fiche.cap.map(|_| photo.cap_regarde().to_degrees()),
             });
-        let en_lecture = self.lecteur.is_some_and(|lecteur| !lecteur.en_pause);
+        let en_lecture = self.lecture.en_cours();
         let avec_denivele = self.numero_de_parcelle && !en_lecture;
         self.parcelle_visee.suivre(contexte, photo, avec_denivele);
     }
@@ -1328,7 +1252,7 @@ impl Visura {
         };
         self.photo = None;
         self.derniere_photo.clear();
-        self.lecteur = None;
+        self.lecture.arreter();
         self.message = Some(format!("Photo fermée : {raison}."));
     }
 
@@ -1363,7 +1287,7 @@ impl Visura {
         }
         self.photo = None;
         self.derniere_photo.clear();
-        self.lecteur = None;
+        self.lecture.arreter();
         self.message = Some(format!(
             "Photo fermée : hors du département choisi ({}).",
             self.filtres.departement.nom
@@ -1382,8 +1306,8 @@ impl Visura {
                 .as_ref()
                 .is_some_and(|photo| self.vue_dessus.masque_pret_pour(&photo.fiche.id)),
             profil: self.profil.ouvert(),
-            lecteur: self.lecteur,
-            vitesse_lecture: self.vitesse_lecture,
+            lecteur: self.lecture.lecteur(),
+            vitesse_lecture: self.lecture.vitesse(),
             reduite: self.vues_echangees(),
             rotation_de_la_carte: 0.0,
             saisie_texte: self.clavier_photo_bloque,
@@ -1775,7 +1699,8 @@ impl Visura {
         match action {
             ActionVisionneuse::Aller(id) => self.aller_a(contexte, &id, None),
             ActionVisionneuse::Lecteur(commande) => {
-                self.commander_lecteur(commande);
+                let affichee = self.photo.as_ref().map(|photo| &photo.fiche);
+                self.lecture.commander(commande, affichee, Instant::now());
                 contexte.request_repaint();
             }
             ActionVisionneuse::PleinEcran => {
@@ -1795,7 +1720,7 @@ impl Visura {
     fn avancer_les_fiches(&mut self, contexte: &Context, cadre: &eframe::Frame) {
         if self.fiches_sig.est_occupee() {
             // La lecture changerait la photo pendant la capture des fiches.
-            self.lecteur = None;
+            self.lecture.arreter();
         }
         let api_filtres = self.filtres.api();
         let action_fiches = self.fiches_sig.avancer(ContexteFiches {
@@ -1926,7 +1851,7 @@ impl eframe::App for Visura {
         self.ponts.avancer(
             &contexte,
             self.photo.as_ref().map(|photo| &photo.fiche),
-            self.lecteur.is_some_and(|lecteur| !lecteur.en_pause),
+            self.lecture.en_cours(),
         );
         self.poser_la_photo_sur_un_pont();
         self.hauteur.avancer(
@@ -1947,7 +1872,7 @@ impl eframe::App for Visura {
                 &mut self.hauteur.preparations,
                 self.hauteur.mesures.recalages(),
             ),
-            self.lecteur.is_some_and(|lecteur| !lecteur.en_pause),
+            self.lecture.en_cours(),
         );
         self.suivre_la_parcelle_visee(&contexte);
         self.boite
@@ -1955,7 +1880,7 @@ impl eframe::App for Visura {
         // La liste des mesures, si elle est affichée, dit quelle mesure de la carte est survolée.
         self.hauteur.mesures.survoler_carte(None);
         if let Some(photo) = &mut self.photo {
-            photo.suspendre_la_hd(self.lecteur.is_some_and(|lecteur| lecteur.sans_hd()));
+            photo.suspendre_la_hd(self.lecture.sans_hd());
         }
         self.avancer_la_vue_partagee(&contexte, cadre);
         let Vues {
@@ -1989,7 +1914,7 @@ impl eframe::App for Visura {
             .as_ref()
             .filter(|photo| !photo.en_chargement())
             .map(|photo| &photo.fiche);
-        let lecture_en_cours = self.lecteur.is_some_and(|lecteur| !lecteur.en_pause);
+        let lecture_en_cours = self.lecture.en_cours();
         self.lieux.avancer(&contexte, fiche, lecture_en_cours);
         if self.profil.ouvert() && !self.plein_ecran {
             self.fenetre_du_profil(&contexte, cadre);

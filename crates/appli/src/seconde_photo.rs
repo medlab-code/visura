@@ -477,7 +477,7 @@ impl Visura {
         let Some(depart) = self.photo.as_ref().map(|photo| photo.fiche.clone()) else {
             return;
         };
-        self.lecteur = None;
+        self.lecture.arreter();
         self.garder_le_pied_a_l_ecran();
         let telechargeur = Telechargeur::new(Arc::clone(&self.client), contexte.clone());
         let premiere = photo_a_l_ouverture(&depart, &self.hauteur.mesures);
