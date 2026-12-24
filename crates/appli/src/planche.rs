@@ -21,6 +21,7 @@ use crate::boite::fiche::deplier_pour_essai;
 use crate::boite::{onglet_application, onglet_dessus, onglet_photo};
 use crate::dessus::export_dessus::ExportDessus;
 use crate::dessus::vue_dessus::{EtatCalage, VueDuDessus};
+use crate::dossier::EtatDuDossier;
 use crate::favoris::{Favori, Favoris};
 use crate::filtres::Filtres;
 use crate::mesures::export::ExportMesures;
@@ -280,6 +281,7 @@ fn afficher(contexte: &Context, decor: &mut Decor, boite: &mut Boite, taille: Ve
                         eframe::egui_wgpu::wgpu::DeviceType::IntegratedGpu,
                     ),
                     false,
+                    EtatDuDossier::default(),
                 ),
                 &mut decor.filtres,
                 (&mut decor.sig, false, None),

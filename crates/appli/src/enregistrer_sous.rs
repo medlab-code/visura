@@ -13,19 +13,19 @@ pub fn dossier_propose() -> Option<PathBuf> {
     dirs::download_dir().or_else(dirs::home_dir)
 }
 
-/// Demande où enregistrer, puis écrit ce que rend `encoder`. Nom du fichier écrit ; `None` si c'est annulé.
+/// Demande où enregistrer, puis écrit ce que rend `encoder`. Chemin du fichier écrit ; `None` si c'est annulé.
 pub fn enregistrer_sous(
     dialogue: FileDialog,
     extension: &str,
     encoder: impl FnOnce() -> Result<Vec<u8>, String>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<PathBuf>, String> {
     // `rfd` ne distingue pas l'annulation d'un portail absent ou en échec : les deux rendent `None`.
     let Some(chemin) = dialogue.save_file() else {
         return Ok(None);
     };
     let chemin = avec_extension(chemin, extension)?;
     ecrire_atomique(&chemin, &encoder()?)?;
-    Ok(Some(nom_du_fichier(&chemin)))
+    Ok(Some(chemin))
 }
 
 /// Chemin choisi, avec `extension` ajoutée si le nom n'en a pas. Erreur si ce nom complété existe déjà : la fenêtre n'a
@@ -41,7 +41,7 @@ fn avec_extension(choisi: PathBuf, extension: &str) -> Result<PathBuf, String> {
     Ok(complet)
 }
 
-fn nom_du_fichier(chemin: &Path) -> String {
+pub fn nom_du_fichier(chemin: &Path) -> String {
     chemin.file_name().map_or_else(
         || chemin.display().to_string(),
         |nom| nom.to_string_lossy().into_owned(),

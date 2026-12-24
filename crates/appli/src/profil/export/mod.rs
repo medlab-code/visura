@@ -18,7 +18,7 @@ use services::panoramax::lien_photo;
 use self::pdf::{DonneesPdf, encoder_pdf};
 use self::png::{DonneesPng, encoder_png, hauteur_scene_cible, largeur_logique};
 use self::polices::Polices;
-use crate::enregistrer_sous::enregistrer_sous;
+use crate::enregistrer_sous::{enregistrer_sous, nom_du_fichier};
 use crate::horloge;
 use crate::profil::fenetre::titre_du_lieu;
 use crate::profil::scene::Sujet;
@@ -106,6 +106,7 @@ impl ExportProfil {
         self.message = None;
         self.tache = Some(Tache::lancer(contexte, move || {
             enregistrer_sous(dialogue, "png", || encoder_png(&donnees))
+                .map(|chemin| chemin.map(|chemin| nom_du_fichier(&chemin)))
         }));
     }
 
@@ -163,6 +164,7 @@ impl ExportProfil {
         self.message = None;
         self.tache = Some(Tache::lancer(contexte, move || {
             enregistrer_sous(dialogue, "pdf", || encoder_pdf(&donnees))
+                .map(|chemin| chemin.map(|chemin| nom_du_fichier(&chemin)))
         }));
     }
 }

@@ -547,6 +547,17 @@ impl Filtres {
     }
 
     /// Libellé lisible de l'instance sélectionnée.
+    /// Instance d'un dossier de travail, telle qu'elle sera choisie : une adresse inconnue venue d'un fichier n'est jamais
+    /// interrogée, toutes les instances la remplacent.
+    pub fn instance_sure(&self, site: Option<&str>) -> Option<String> {
+        site.filter(|site| {
+            site.trim_end_matches('/') == SITE_IGN
+                || self.instance.as_deref() == Some(site)
+                || self.instance_connue(site).is_some()
+        })
+        .map(str::to_owned)
+    }
+
     pub fn nom_instance_courante(&self) -> String {
         let Some(url) = &self.instance else {
             return "Toutes les instances (méta-catalogue)".to_owned();

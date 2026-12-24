@@ -414,6 +414,29 @@ impl Preparations {
         preparations
     }
 
+    /// Ajoute ce qui cale les photos d'un dossier de travail : ses mesures se recalculent à l'identique. Les photos
+    /// `mesurees` ici gardent leur calage : leurs mesures ne changent pas.
+    pub fn completer(&mut self, dossier: Self, mesurees: &BTreeSet<String>) {
+        let nouvelle = |id: &String| !mesurees.contains(id);
+        let calages = dossier.calage.photos.into_iter();
+        self.calage
+            .photos
+            .extend(calages.filter(|(id, _)| nouvelle(id)));
+        let photos = dossier.photos.into_iter();
+        self.photos.extend(photos.filter(|(id, _)| nouvelle(id)));
+        for (sequence, resultat) in dossier.sequences {
+            if self.sequences.iter().all(|(connue, _)| *connue != sequence) {
+                self.sequences.push((sequence, resultat));
+            }
+        }
+        for (id, pont) in dossier.ponts_detectes {
+            self.ponts_detectes.entry(id).or_insert(pont);
+        }
+        for (id, pont) in dossier.ponts_a_la_main {
+            self.ponts_a_la_main.entry(id).or_insert(pont);
+        }
+    }
+
     /// Essais : range les verticales d'une photo, comme si la lecture de son image était arrivée.
     #[cfg(test)]
     pub fn donner_verticales(

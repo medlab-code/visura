@@ -5,6 +5,7 @@
 //! dessin sur la carte, projection et recalage interactif dans la photo Panoramax.
 
 pub mod confirmation_sig;
+pub mod couche_de_dossier;
 pub mod fiche_sig;
 pub mod panneau_sig;
 pub mod sig_gestes;
@@ -543,14 +544,11 @@ impl SessionSig {
                         let nb = couche.objets.len();
                         let nb_ignores = couche.nb_ignores;
                         let crs = couche.crs_origine.nom();
-                        self.couche =
-                            Some(CoucheChargee::nouvelle(couche, nom.clone(), chemin_geojson));
-                        self.cles_altitudes_en_vol.clear();
-                        self.prochain_essai_altitudes = None;
-                        self.recalage_photo = None;
-                        // Ils désignaient un objet de l'ancienne couche.
-                        self.a_confirmer = None;
-                        self.demande_fiche_objet = None;
+                        self.remplacer_la_couche(CoucheChargee::nouvelle(
+                            couche,
+                            nom.clone(),
+                            chemin_geojson,
+                        ));
                         self.emprise_a_cadrer = emprise;
                         let ignores = match nb_ignores {
                             0 => String::new(),
@@ -816,6 +814,16 @@ impl SessionSig {
                 nom_fichier(&chemin)
             ))))
         }));
+    }
+
+    /// Pose une autre couche, et oublie ce qui désignait un objet de l'ancienne.
+    fn remplacer_la_couche(&mut self, chargee: CoucheChargee) {
+        self.couche = Some(chargee);
+        self.cles_altitudes_en_vol.clear();
+        self.prochain_essai_altitudes = None;
+        self.recalage_photo = None;
+        self.a_confirmer = None;
+        self.demande_fiche_objet = None;
     }
 
     /// Retire la couche chargée.
@@ -1735,14 +1743,70 @@ struct EtatSigSauve {
     champs_fiche: Vec<(String, bool)>,
 }
 
+impl EtatSigSauve {
+    fn de(chargee: &CoucheChargee) -> Self {
+        Self {
+            nom: chargee.nom.clone(),
+            chemin_geojson: chargee.chemin_geojson.clone(),
+            modifiee: chargee.modifiee,
+            visible: chargee.visible,
+            crs_origine: CrsSauve::depuis_coeur(chargee.couche.crs_origine),
+            colonnes: chargee.couche.colonnes.clone(),
+            style: StyleSauve::depuis_coeur(&chargee.style),
+            filtre: FiltreSauve::depuis_coeur(&chargee.filtre),
+            champs_fiche: chargee.champs_fiche.clone(),
+        }
+    }
+}
+
+impl CoucheChargee {
+    /// Couche gardée, remise avec ses réglages et l'ordre de ses colonnes ; `nom_de_repli` si elle n'a pas de nom.
+    fn reprise(
+        etat: EtatSigSauve,
+        mut couche: CoucheSig,
+        nom_de_repli: impl FnOnce() -> String,
+    ) -> Self {
+        couche.crs_origine = etat.crs_origine.vers_coeur();
+        let mut colonnes_ordonnees: Vec<String> = etat
+            .colonnes
+            .into_iter()
+            .filter(|col| couche.colonnes.iter().any(|c| c == col))
+            .collect();
+        for col in &couche.colonnes {
+            if !colonnes_ordonnees.iter().any(|c| c == col) {
+                colonnes_ordonnees.push(col.clone());
+            }
+        }
+        couche.colonnes = colonnes_ordonnees;
+        let nom = if etat.nom.is_empty() {
+            nom_de_repli()
+        } else {
+            etat.nom
+        };
+        let mut chargee = Self {
+            modifiee: etat.modifiee,
+            visible: etat.visible,
+            style: etat.style.vers_coeur(),
+            filtre: etat.filtre.vers_coeur(),
+            champs_fiche: etat.champs_fiche,
+            ..Self::nouvelle(couche, nom, etat.chemin_geojson)
+        };
+        chargee.recalculer();
+        chargee
+    }
+}
+
 /// Réglages et couche de la séance précédente ; `None` si l'un des deux est illisible.
 fn relire_seance(texte_reglages: &str, chemin_couche: &Path) -> Option<(EtatSigSauve, CoucheSig)> {
     let etat: EtatSigSauve = serde_json::from_str(texte_reglages).ok()?;
     let contenu = fs::read_to_string(chemin_couche).ok()?;
-    let couche = lire_geojson(&contenu)
-        .ok()
-        .or_else(|| couche_sans_objet(&contenu, &etat.colonnes))?;
+    let couche = lire_couche_gardee(&contenu, &etat.colonnes).ok()?;
     Some((etat, couche))
+}
+
+/// Couche écrite par Visura, même si elle n'a plus aucun objet.
+fn lire_couche_gardee(geojson: &str, colonnes: &[String]) -> Result<CoucheSig, String> {
+    lire_geojson(geojson).or_else(|erreur| couche_sans_objet(geojson, colonnes).ok_or(erreur))
 }
 
 /// Couche dont tous les objets affichables ont été supprimés : `lire_geojson` la refuse, comme tout import vide.
@@ -1798,18 +1862,7 @@ impl SessionSig {
                 ecrire_couche_de_seance(&couche, &chemin)
             }));
         }
-        let etat = EtatSigSauve {
-            nom: c.nom.clone(),
-            chemin_geojson: c.chemin_geojson.clone(),
-            modifiee: c.modifiee,
-            visible: c.visible,
-            crs_origine: CrsSauve::depuis_coeur(c.couche.crs_origine),
-            colonnes: c.couche.colonnes.clone(),
-            style: StyleSauve::depuis_coeur(&c.style),
-            filtre: FiltreSauve::depuis_coeur(&c.filtre),
-            champs_fiche: c.champs_fiche.clone(),
-        };
-        serde_json::to_string(&etat).unwrap_or_default()
+        serde_json::to_string(&EtatSigSauve::de(c)).unwrap_or_default()
     }
 
     /// Attend la fin de l'écriture de la couche ; si elle a échoué, la prochaine sauvegarde la refera.
@@ -1831,7 +1884,7 @@ impl SessionSig {
         if !chemin_couche.exists() {
             return;
         }
-        let Some((etat, mut couche)) = relire_seance(texte_reglages, chemin_couche) else {
+        let Some((etat, couche)) = relire_seance(texte_reglages, chemin_couche) else {
             self.reglages_non_restaures = Some(texte_reglages.to_owned());
             self.message = Some(format!(
                 "La couche de la séance précédente est illisible ; son fichier est gardé : {}",
@@ -1839,35 +1892,10 @@ impl SessionSig {
             ));
             return;
         };
-        couche.crs_origine = etat.crs_origine.vers_coeur();
-        let mut colonnes_ordonnees: Vec<String> = etat
-            .colonnes
-            .into_iter()
-            .filter(|col| couche.colonnes.iter().any(|c| c == col))
-            .collect();
-        for col in &couche.colonnes {
-            if !colonnes_ordonnees.iter().any(|c| c == col) {
-                colonnes_ordonnees.push(col.clone());
-            }
-        }
-        couche.colonnes = colonnes_ordonnees;
-
-        let nom = if etat.nom.is_empty() {
-            nom_fichier(chemin_couche)
-        } else {
-            etat.nom
-        };
-        let mut chargee = CoucheChargee {
-            modifiee: etat.modifiee,
-            visible: etat.visible,
-            style: etat.style.vers_coeur(),
-            filtre: etat.filtre.vers_coeur(),
-            champs_fiche: etat.champs_fiche,
+        self.couche = Some(CoucheChargee {
             donnees_a_sauver: false,
-            ..CoucheChargee::nouvelle(couche, nom, etat.chemin_geojson)
-        };
-        chargee.recalculer();
-        self.couche = Some(chargee);
+            ..CoucheChargee::reprise(etat, couche, || nom_fichier(chemin_couche))
+        });
     }
 }
 

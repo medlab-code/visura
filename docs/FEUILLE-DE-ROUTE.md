@@ -21,8 +21,8 @@ Cibles : Linux et Windows.
 - **Territoire** (22/12/2026) : un département au choix dans les filtres, la Côte-d'Or par défaut ; une photo prise
   ailleurs est refusée avec un message clair. France continentale seulement : la grille RAF20 ne couvre pas la Corse.
 - **Dépôt** : privé au début ; passage en public à décider plus tard.
-- **Site `web-measures`** : gelé (corrections graves seulement) et laissé en ligne. Il sert hors Côte-d'Or, et son code
-  Python est la référence des calculs pendant le portage.
+- **Site `web-measures`** : gelé, puis supprimé une fois le portage terminé (24/12/2026) ; aucune compatibilité à prévoir.
+  D'ici là, son code Python reste la référence des calculs.
 - **Abandonné** : le fond OpenFreeMap. Les fonds de carte sont ceux de l'IGN.
 - **Reporté** : calage manuel sur l'orthophoto, import GeoPackage (SQLite est en C : compilation sous
   Windows à vérifier avant).
@@ -250,8 +250,15 @@ bouton de l'onglet « Mesures »), écrits comme les couches SIG. Une ligne par 
 plusieurs sommets : valeur, incertitude (deux écarts-types), remarque, jour de prise de vue, photos en UUID entier, lien
 Panoramax, position. Une mesure sans valeur est laissée de côté, et le message de fin le dit.
 
-À faire, dans l'ordre : dossier de travail à enregistrer et à ouvrir, avec le choix des
-parties à reprendre, qui lit aussi ceux du site (sans mesures) ; capture HD tirée de la photo HD.
+Fait (24/12/2026), reste à valider à l'écran : dossier de travail (`dossier`, onglet « Application »), un seul fichier
+« .visura » (JSON) avec les mesures, la couche SIG et ses réglages, les favoris et la vue (photo, direction, département,
+instance). Il s'ouvre par l'onglet, par un dépôt sur la fenêtre ou depuis le gestionnaire de fichiers. Une case par partie dit
+ce qu'elle fera : mesures et favoris s'ajoutent, sans doublon (Ctrl+Z retire les mesures) ; la couche remplace celle en cours,
+et n'est alors pas cochée d'avance. Le chemin du fichier de la couche n'est pas gardé. Icône des fichiers :
+`assets/icone-dossier.svg`, associée sous Linux par `tools/installer-bureau.sh` ; association sous Windows à faire.
+Indépendant de `web-measures`, qui sera supprimé une fois le portage terminé (décision de l'auteur, 24/12/2026).
+
+À faire : capture HD tirée de la photo HD.
 
 ### 4. Vue du dessus et largeur — faites (20/12/2026), sauf contrôle des largeurs
 

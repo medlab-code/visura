@@ -90,6 +90,13 @@ impl Recalages {
         self.0.get(photo).copied().unwrap_or_default()
     }
 
+    /// Ajoute les réglages des photos qui n'en ont pas encore.
+    pub fn completer(&mut self, autres: Self) {
+        for (photo, recalage) in autres.0 {
+            self.0.entry(photo).or_insert(recalage);
+        }
+    }
+
     pub fn garder(&mut self, photo: &str, recalage: Recalage) {
         if recalage.est_automatique() {
             self.0.remove(photo);

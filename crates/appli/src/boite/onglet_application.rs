@@ -1,19 +1,25 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Onglet « Application » : accès aux services web, cache disque, version et sources.
+//! Onglet « Application » : dossier de travail, accès aux services web, cache disque, version et sources.
 
 use eframe::egui::{Align, Button, Label, Layout, RichText, Sense, Ui, vec2};
 use eframe::egui_wgpu::wgpu;
 use interface::theme;
 
 use crate::boite::boite_infos::ReponseBoite;
-use crate::boite::fiche::{ESPACE_FICHES, en_tete, fiche, fiche_titree, repliable};
+use crate::boite::fiche::{
+    ESPACE_FICHES, en_tete, fiche, fiche_titree, largeur_de_bouton, repliable,
+};
+use crate::dossier::EtatDuDossier;
 use crate::icones::Icone;
 use crate::services_reseau::{EtatService, VerificationServices};
 
 /// Titre de la liste repliée des services.
 pub const DETAILS: &str = "Détail des services";
+
+const ENREGISTRER_LE_DOSSIER: &str = "Enregistrer…";
+const OUVRIR_UN_DOSSIER: &str = "Ouvrir…";
 
 /// Case de la limite de cadence.
 const CADENCE_LIMITEE: &str = "Limiter à 30 images par seconde";
@@ -66,9 +72,11 @@ pub fn onglet_application(
     vidage_cache_en_cours: bool,
     carte_graphique: &CarteGraphique,
     cadence_limitee: bool,
+    dossier: EtatDuDossier<'_>,
 ) -> ReponseBoite {
     let mut reponse = ReponseBoite::default();
     ui.spacing_mut().item_spacing.y = ESPACE_FICHES;
+    fiche(ui, |ui| fiche_du_dossier(ui, dossier, &mut reponse));
     reponse.verifier_services = fiche(ui, |ui| fiche_des_services(ui, services));
     reponse.vider_cache = fiche_titree(
         ui,
@@ -101,6 +109,40 @@ pub fn onglet_application(
         ui.hyperlink_to(RichText::new("Panoramax").small(), "https://panoramax.fr");
     });
     reponse
+}
+
+/// Enregistrement et ouverture d'un dossier de travail, avec le message de la dernière opération.
+fn fiche_du_dossier(ui: &mut Ui, dossier: EtatDuDossier<'_>, reponse: &mut ReponseBoite) {
+    let sous_titre = "Mesures, couche SIG, favoris et photo ouverte";
+    en_tete(
+        ui,
+        Icone::Enregistrer,
+        "Dossier de travail",
+        sous_titre,
+        |_| {},
+    );
+    ui.horizontal_wrapped(|ui| {
+        let taille = vec2(largeur_de_bouton(ui), ui.spacing().interact_size.y);
+        let mut bouton = |texte: &str, aide: &str, interdit: Option<&str>| {
+            ui.add_enabled(interdit.is_none(), Button::new(texte).min_size(taille))
+                .on_hover_text(aide)
+                .on_disabled_hover_text(interdit.unwrap_or_default())
+                .clicked()
+        };
+        reponse.enregistrer_dossier = bouton(
+            ENREGISTRER_LE_DOSSIER,
+            "Tout garder dans un fichier, à rouvrir ici ou sur un autre poste",
+            dossier.enregistrement_interdit,
+        );
+        reponse.ouvrir_dossier = bouton(
+            OUVRIR_UN_DOSSIER,
+            "Rouvrir un dossier enregistré : vous choisirez ce qui est repris",
+            dossier.ouverture_interdite,
+        );
+    });
+    if let Some(message) = dossier.message {
+        theme::note(ui, message);
+    }
 }
 
 /// Nom de la carte graphique, mode de dessin, avertissement s'il y a lieu, et la limite à 30 images par seconde ;
@@ -230,7 +272,12 @@ mod tests {
         let mut sortie = contexte.run_ui(entree, |ui| {
             CentralPanel::default().show(ui, |ui| {
                 let carte = carte_d_essai(wgpu::DeviceType::IntegratedGpu);
-                reponse = onglet_application(ui, services, vidage_cache_en_cours, &carte, false);
+                let dossier = EtatDuDossier {
+                    enregistrement_interdit: Some("Rien à enregistrer"),
+                    ..EtatDuDossier::default()
+                };
+                reponse =
+                    onglet_application(ui, services, vidage_cache_en_cours, &carte, false, dossier);
             });
         });
         sortie.textures_delta.clear();
@@ -319,6 +366,24 @@ mod tests {
         image(&contexte, &services, false, appui);
         let (reponse, _) = image(&contexte, &services, false, vec![clic(case, false)]);
         assert!(reponse.basculer_cadence);
+    }
+
+    #[test]
+    fn l_onglet_ouvre_un_dossier_mais_n_enregistre_pas_un_dossier_vide() {
+        let contexte = Context::default();
+        let services = VerificationServices::avec_etats_pour_essai();
+        for (texte, enregistre, ouvre) in [
+            (ENREGISTRER_LE_DOSSIER, false, false),
+            (OUVRIR_UN_DOSSIER, false, true),
+        ] {
+            let (_, formes) = image(&contexte, &services, false, Vec::new());
+            let bouton = centre_du_texte(&formes, texte);
+            let appui = vec![Event::PointerMoved(bouton), clic(bouton, true)];
+            image(&contexte, &services, false, appui);
+            let (reponse, _) = image(&contexte, &services, false, vec![clic(bouton, false)]);
+            assert_eq!(reponse.enregistrer_dossier, enregistre);
+            assert_eq!(reponse.ouvrir_dossier, ouvre);
+        }
     }
 
     #[test]

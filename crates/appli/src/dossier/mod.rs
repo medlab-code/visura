@@ -1,0 +1,345 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Dossier de travail : mesures, couche SIG, favoris et photo ouverte dans un seul fichier `.visura`, à enregistrer puis à
+//! rouvrir, sur ce poste ou sur un autre, en choisissant ce qui est repris.
+
+pub mod fenetre;
+pub mod format;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use eframe::egui::Context;
+use geo::departements::Departement;
+use interface::tache::Tache;
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use rfd::FileDialog;
+
+use crate::boite::boite_infos::Onglet;
+use crate::enregistrer_sous::{dossier_propose, enregistrer_sous, nom_du_fichier};
+use crate::favoris::cap_de_la_vision;
+use crate::horloge::DateHeure;
+use crate::{Visura, horloge};
+use fenetre::{Choix, Partie, Reponse, TravailEnCours};
+use format::{AEnregistrer, Dossier, Vue};
+
+pub const EXTENSION: &str = "visura";
+
+/// Fin d'une opération sur un fichier.
+enum Fin {
+    Enregistre(PathBuf),
+    Lu(PathBuf, Box<Dossier>),
+}
+
+/// Ce que l'onglet « Application » montre du dossier de travail.
+#[derive(Clone, Copy, Default)]
+pub struct EtatDuDossier<'a> {
+    /// Pourquoi chaque bouton est grisé ; `None` s'il peut servir.
+    pub enregistrement_interdit: Option<&'static str>,
+    pub ouverture_interdite: Option<&'static str>,
+    pub message: Option<&'a str>,
+}
+
+/// Opération en cours, choix proposé et dernier message.
+#[derive(Default)]
+pub struct DossierDeTravail {
+    /// Rend `None` si l'utilisateur a annulé.
+    tache: Option<Tache<Result<Option<Fin>, String>>>,
+    choix: Option<Choix>,
+    message: Option<String>,
+    /// Dernier dossier enregistré, ou repris en entier : le prochain enregistrement propose de le remplacer.
+    dernier: Option<PathBuf>,
+}
+
+impl DossierDeTravail {
+    pub fn choix_ouvert(&self) -> bool {
+        self.choix.is_some()
+    }
+
+    pub fn etat(&self, rien_a_enregistrer: bool) -> EtatDuDossier<'_> {
+        let occupe = self
+            .tache
+            .is_some()
+            .then_some("Un dossier est déjà en cours d'enregistrement ou de lecture");
+        EtatDuDossier {
+            enregistrement_interdit: occupe.or(rien_a_enregistrer.then_some(
+                "Rien à enregistrer : ni mesure, ni couche SIG, ni favori, ni photo ouverte",
+            )),
+            ouverture_interdite: occupe,
+            message: self.message.as_deref(),
+        }
+    }
+
+    fn lancer(
+        &mut self,
+        contexte: &Context,
+        operation: impl FnOnce() -> Result<Option<Fin>, String> + Send + 'static,
+    ) {
+        if self.tache.is_none() {
+            self.message = None;
+            self.tache = Some(Tache::lancer(contexte, operation));
+        }
+    }
+
+    /// Demande où enregistrer le dossier, puis l'écrit, sur un fil de fond.
+    fn enregistrer(
+        &mut self,
+        contexte: &Context,
+        fenetre: &(impl HasWindowHandle + HasDisplayHandle),
+        contenu: AEnregistrer,
+    ) {
+        let date = horloge::maintenant();
+        let mut dialogue = dialogue(fenetre)
+            .set_title("Enregistrer le dossier de travail")
+            .set_file_name(self.nom_propose(date));
+        if let Some(dossier) = self.dernier.as_deref().and_then(Path::parent) {
+            dialogue = dialogue.set_directory(dossier);
+        }
+        self.lancer(contexte, move || {
+            enregistrer_sous(dialogue, EXTENSION, || contenu.ecrire(date))
+                .map(|chemin| chemin.map(Fin::Enregistre))
+                .map_err(|erreur| format!("Enregistrement impossible : {erreur}"))
+        });
+    }
+
+    /// Nom du dernier dossier ; sans lui, `dossier-AAAA-MM-JJ.visura`.
+    fn nom_propose(&self, [annee, mois, jour, ..]: DateHeure) -> String {
+        match &self.dernier {
+            Some(chemin) => nom_du_fichier(chemin),
+            None => format!("dossier-{annee:04}-{mois:02}-{jour:02}.{EXTENSION}"),
+        }
+    }
+
+    /// Demande quel dossier ouvrir, puis le lit, sur un fil de fond.
+    fn ouvrir(&mut self, contexte: &Context, fenetre: &(impl HasWindowHandle + HasDisplayHandle)) {
+        let dialogue = dialogue(fenetre).set_title("Ouvrir un dossier de travail");
+        self.lancer(contexte, move || {
+            dialogue.pick_file().map(lire_le_fichier).transpose()
+        });
+    }
+
+    fn lire(&mut self, contexte: &Context, chemin: PathBuf) {
+        self.lancer(contexte, move || lire_le_fichier(chemin).map(Some));
+    }
+
+    /// Relève la fin de l'opération ; rend le dossier lu et son chemin.
+    fn relever(&mut self) -> Option<(PathBuf, Dossier)> {
+        let tache = self.tache.as_mut()?;
+        let fin = match tache.relever() {
+            Some(fin) => fin,
+            None if tache.en_cours() => return None,
+            // Le fil a paniqué avant de répondre : plus rien à attendre.
+            None => Err("L'opération sur le dossier s'est interrompue".to_owned()),
+        };
+        self.tache = None;
+        match fin {
+            Ok(Some(Fin::Lu(chemin, dossier))) => return Some((chemin, *dossier)),
+            Ok(Some(Fin::Enregistre(chemin))) => {
+                self.message = Some(format!("Dossier enregistré : {}", nom_du_fichier(&chemin)));
+                self.dernier = Some(chemin);
+            }
+            Ok(None) => {}
+            Err(erreur) => self.message = Some(erreur),
+        }
+        None
+    }
+}
+
+fn dialogue(fenetre: &(impl HasWindowHandle + HasDisplayHandle)) -> FileDialog {
+    let dialogue = FileDialog::new()
+        .add_filter("Dossier de travail", &[EXTENSION])
+        .set_parent(fenetre);
+    match dossier_propose() {
+        Some(dossier) => dialogue.set_directory(dossier),
+        None => dialogue,
+    }
+}
+
+fn lire_le_fichier(chemin: PathBuf) -> Result<Fin, String> {
+    fs::read_to_string(&chemin)
+        .map_err(|erreur| erreur.to_string())
+        .and_then(|texte| Dossier::lire(&texte))
+        .map_err(|erreur| format!("« {} » ne s'ouvre pas : {erreur}", nom_du_fichier(&chemin)))
+        .map(|dossier| Fin::Lu(chemin, Box::new(dossier)))
+}
+
+pub fn est_un_dossier(chemin: &Path) -> bool {
+    chemin
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(EXTENSION))
+}
+
+impl Visura {
+    pub(crate) fn rien_a_enregistrer(&self) -> bool {
+        self.photo.is_none()
+            && self.favoris.liste.vide()
+            && self.sig.couche().is_none()
+            && self.hauteur.mesures.nombre_total() == 0
+            && self.hauteur.mesures.recalages().est_vide()
+    }
+
+    pub(crate) fn enregistrer_le_dossier(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        self.sig.appliquer_saisie();
+        let mesures = match self.hauteur.a_garder() {
+            Ok(mesures) => mesures,
+            Err(erreur) => {
+                self.dossier.message = Some(format!("Enregistrement impossible : {erreur}"));
+                return;
+            }
+        };
+        let contenu = AEnregistrer {
+            vue: self.vue_a_garder(),
+            favoris: self.favoris.liste.clone(),
+            mesures,
+            couche: self.sig.couche_a_garder(),
+        };
+        self.dossier.enregistrer(contexte, cadre, contenu);
+    }
+
+    pub(crate) fn ouvrir_un_dossier(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        self.dossier.ouvrir(contexte, cadre);
+    }
+
+    /// Lit un dossier déposé sur la fenêtre ou donné au lancement.
+    pub(crate) fn lire_le_dossier(&mut self, contexte: &Context, chemin: PathBuf) {
+        self.dossier.lire(contexte, chemin);
+        self.boite.ouvrir(Onglet::Application);
+    }
+
+    /// Relève les opérations sur les dossiers ; un dossier lu ouvre la fenêtre de choix.
+    pub(crate) fn relever_le_dossier(&mut self) {
+        let Some((chemin, dossier)) = self.dossier.relever() else {
+            return;
+        };
+        let en_cours = TravailEnCours {
+            mesures: &self.hauteur,
+            sig: &self.sig,
+            couche_occupee: self.sig.en_cours_fichier() || self.fiches_sig.est_occupee(),
+            favoris: &self.favoris.liste,
+            filtres: &self.filtres,
+        };
+        match Choix::new(chemin, dossier, &en_cours) {
+            Ok(choix) => self.dossier.choix = Some(choix),
+            Err(message) => self.dossier.message = Some(message),
+        }
+    }
+
+    /// Affiche la fenêtre de choix et reprend les parties cochées.
+    pub(crate) fn proposer_le_dossier(&mut self, contexte: &Context) {
+        let Some(choix) = &mut self.dossier.choix else {
+            return;
+        };
+        match choix.afficher(contexte) {
+            Reponse::EnAttente => {}
+            Reponse::Annulee => self.dossier.choix = None,
+            Reponse::Reprendre => {
+                if let Some(choix) = self.dossier.choix.take() {
+                    self.reprendre_le_dossier(contexte, choix);
+                }
+            }
+        }
+    }
+
+    fn reprendre_le_dossier(&mut self, contexte: &Context, choix: Choix) {
+        self.dossier.message = Some(choix.bilan());
+        if choix.tout_est_repris() {
+            self.dossier.dernier = Some(choix.chemin.clone());
+        }
+        let [mesures, couche, favoris, vue] = [
+            Partie::Mesures,
+            Partie::Couche,
+            Partie::Favoris,
+            Partie::Vue,
+        ]
+        .map(|partie| choix.est_reprise(partie));
+        let dossier = choix.dossier;
+        if let Some(Ok(gardees)) = dossier.mesures.filter(|_| mesures) {
+            self.hauteur.ajouter_du_dossier(gardees);
+        }
+        if let Some(Ok(gardee)) = dossier.couche.filter(|_| couche) {
+            self.sig.reprendre_du_dossier(gardee);
+        }
+        if let Some(Ok(gardes)) = dossier.favoris.filter(|_| favoris) {
+            self.favoris.liste.completer(gardes.liste().iter().cloned());
+        }
+        if let Some(vue) = dossier.vue.filter(|_| vue) {
+            // La carte suit la photo rouverte, elle ne se cadre pas sur la couche.
+            self.sig.prendre_emprise_a_cadrer();
+            self.rouvrir_la_vue(contexte, &vue);
+        }
+    }
+
+    fn vue_a_garder(&self) -> Option<Vue> {
+        self.photo.as_ref().map(|photo| Vue {
+            photo: photo.fiche.id.clone(),
+            cap: photo
+                .fiche
+                .cap
+                .map(|_| cap_de_la_vision(photo.cap_regarde())),
+            departement: self.filtres.departement.code.to_owned(),
+            instance: self.filtres.instance.clone(),
+        })
+    }
+
+    /// Rouvre la photo dans sa direction, après avoir rejoint son département et son instance.
+    fn rouvrir_la_vue(&mut self, contexte: &Context, vue: &Vue) {
+        if let Some(departement) = Departement::trouver(&vue.departement)
+            && departement != self.filtres.departement
+        {
+            self.filtres.choisir_departement(departement);
+            self.changer_de_departement(contexte);
+        }
+        let instance = self.filtres.instance_sure(vue.instance.as_deref());
+        if instance != self.filtres.instance {
+            self.filtres.instance = instance;
+            self.appliquer_filtres(true);
+        }
+        self.aller_a(contexte, &vue.photo, vue.cap);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn les_boutons_sont_grises_pendant_une_operation_ou_sans_rien_a_enregistrer() {
+        let mut dossier = DossierDeTravail::default();
+        assert!(dossier.etat(false).enregistrement_interdit.is_none());
+        let vide = dossier.etat(true);
+        assert!(vide.enregistrement_interdit.is_some() && vide.ouverture_interdite.is_none());
+        dossier.lancer(&Context::default(), || Ok(None));
+        let occupe = dossier.etat(false);
+        assert!(occupe.enregistrement_interdit.is_some() && occupe.ouverture_interdite.is_some());
+    }
+
+    #[test]
+    fn le_nom_propose_est_celui_du_dernier_dossier() {
+        let date = [2026, 1, 2, 3, 4, 5];
+        let mut dossier = DossierDeTravail::default();
+        assert_eq!(dossier.nom_propose(date), "dossier-2026-01-02.visura");
+        dossier.dernier = Some("/a/ponts.visura".into());
+        assert_eq!(dossier.nom_propose(date), "ponts.visura");
+    }
+
+    /// Un fichier `.visura` déposé n'est pas une couche SIG.
+    #[test]
+    fn un_dossier_se_reconnait_a_son_extension() {
+        assert!(est_un_dossier(Path::new("/a/ponts.VISURA")));
+        assert!(!est_un_dossier(Path::new("/a/ponts.json")));
+    }
+
+    #[test]
+    fn un_fichier_illisible_donne_un_message() {
+        let chemin = std::env::temp_dir().join("visura-essai-dossier-absent.visura");
+        let mut dossier = DossierDeTravail::default();
+        dossier.lire(&Context::default(), chemin);
+        while dossier.tache.is_some() {
+            assert!(dossier.relever().is_none());
+            std::thread::yield_now();
+        }
+        let message = dossier.message.unwrap();
+        assert!(message.starts_with("« visura-essai-dossier-absent.visura » ne s'ouvre pas : "));
+    }
+}

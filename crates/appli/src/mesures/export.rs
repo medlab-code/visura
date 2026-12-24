@@ -18,7 +18,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use rfd::FileDialog;
 use services::panoramax::{Photo, lien_photo};
 
-use crate::enregistrer_sous::{dossier_propose, enregistrer_sous};
+use crate::enregistrer_sous::{dossier_propose, enregistrer_sous, nom_du_fichier};
 use crate::horloge;
 use crate::mesures::mesure_carte::{MesureCarte, Resultat};
 use crate::mesures::mesure_hauteur::{Mesure, Mesures, est_inclinee};
@@ -384,8 +384,9 @@ impl ExportMesures {
         }
         self.message = None;
         self.tache = Some(Tache::lancer(contexte, move || {
-            let nom = enregistrer_sous(dialogue, extension, || format.encoder(&couche))?;
-            Ok(nom.map(|nom| message_de_fin(&nom, exportees, sans_valeur)))
+            let chemin = enregistrer_sous(dialogue, extension, || format.encoder(&couche))?;
+            Ok(chemin
+                .map(|chemin| message_de_fin(&nom_du_fichier(&chemin), exportees, sans_valeur)))
         }));
     }
 

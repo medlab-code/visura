@@ -19,6 +19,7 @@ use crate::boite::onglet_filtres::onglet_filtres;
 use crate::boite::onglet_photo::onglet_photo;
 use crate::dessus::export_dessus::ExportDessus;
 use crate::dessus::vue_dessus::VueDuDessus;
+use crate::dossier::EtatDuDossier;
 use crate::favoris::Favoris;
 use crate::filtres::{Filtres, formater_date_fr};
 use crate::icones::Icone;
@@ -125,6 +126,10 @@ pub struct ReponseBoite {
     pub importer_favoris: bool,
     /// L'export des mesures est demandé, dans ce format.
     pub exporter_mesures: Option<Format>,
+    /// L'enregistrement du dossier de travail est demandé.
+    pub enregistrer_dossier: bool,
+    /// L'ouverture d'un dossier de travail est demandée.
+    pub ouvrir_dossier: bool,
     /// Une nouvelle vérification des services web est demandée.
     pub verifier_services: bool,
     /// Le vidage du cache disque est demandé.
@@ -233,7 +238,7 @@ impl Boite {
     /// Barre du haut, contenu de l'onglet, barre du bas (les deux barres seules si la boîte est repliée). `favoris` : la liste, que l'onglet
     /// « Favoris » modifie (renommage, suppression, réorganisation). `(ajout_en_cours, fichier_en_cours)` : l'état
     /// des opérations de favoris lancées par l'application. `(services, vidage_cache_en_cours, carte_graphique,
-    /// cadence_limitee)` : ce que montre l'onglet « Application ».
+    /// cadence_limitee, dossier)` : ce que montre l'onglet « Application ».
     #[allow(clippy::too_many_arguments)]
     pub fn afficher(
         &mut self,
@@ -245,11 +250,12 @@ impl Boite {
         (dessus, limite_texture, export): (&mut VueDuDessus, u32, &mut ExportDessus),
         favoris: &mut Favoris,
         (ajout_en_cours, fichier_en_cours): (bool, bool),
-        (services, vidage_cache_en_cours, carte_graphique, cadence_limitee): (
+        (services, vidage_cache_en_cours, carte_graphique, cadence_limitee, dossier): (
             &VerificationServices,
             bool,
             &CarteGraphique,
             bool,
+            EtatDuDossier<'_>,
         ),
         filtres: &mut Filtres,
         (sig, fiche_en_cours, message_fiche): (&mut SessionSig, bool, Option<&str>),
@@ -307,6 +313,7 @@ impl Boite {
                     vidage_cache_en_cours,
                     carte_graphique,
                     cadence_limitee,
+                    dossier,
                 ),
             });
             if reponse.retirer_sequence {

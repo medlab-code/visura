@@ -10,7 +10,7 @@
 //! Un fichier qu'on ne sait pas lire (abîmé, ou d'une version plus récente) est mis de côté sous un autre nom, jamais
 //! écrasé.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -337,6 +337,113 @@ fn lire(texte: &str) -> Result<(Instantane, Preparations), String> {
     Ok((etat, Preparations::reprendre(contenu.lectures)))
 }
 
+/// Mesures lues d'un dossier de travail, avec ce qui les cale.
+pub struct MesuresGardees {
+    etat: Instantane,
+    preparations: Preparations,
+}
+
+impl MesuresGardees {
+    pub fn lire(texte: &str) -> Result<Self, String> {
+        let (etat, preparations) = lire(texte)?;
+        Ok(Self { etat, preparations })
+    }
+
+    /// Nombre de mesures ; les réglages des profils n'en sont pas.
+    pub fn nombre(&self) -> usize {
+        self.etat.saisies.len() + self.etat.largeur.liste.len() + self.etat.cartes.len()
+    }
+
+    /// Retire les mesures déjà présentes dans `etat`, quel que soit leur nom.
+    fn retirer_les_connues(&mut self, etat: &Instantane) {
+        let connues = empreintes(etat);
+        let nouvelle = |empreinte: String| !connues.contains(&empreinte);
+        self.etat
+            .saisies
+            .retain(|(saisie, _)| nouvelle(empreinte_hauteur(saisie)));
+        self.etat
+            .largeur
+            .liste
+            .retain(|largeur| nouvelle(empreinte_largeur(largeur)));
+        self.etat
+            .cartes
+            .retain(|carte| nouvelle(empreinte_carte(carte)));
+    }
+
+    /// Renomme les mesures dont le nom est déjà pris dans `etat`.
+    fn eviter_les_noms_pris(&mut self, etat: &Instantane) {
+        let mut pris: BTreeSet<String> = etat
+            .saisies
+            .iter()
+            .map(|(saisie, _)| &saisie.nom)
+            .chain(etat.largeur.liste.iter().map(|largeur| &largeur.nom))
+            .chain(etat.cartes.iter().map(|carte| &carte.nom))
+            .cloned()
+            .collect();
+        let noms = self
+            .etat
+            .saisies
+            .iter_mut()
+            .map(|(saisie, _)| &mut saisie.nom)
+            .chain(self.etat.largeur.liste.iter_mut().map(|l| &mut l.nom))
+            .chain(self.etat.cartes.iter_mut().map(|carte| &mut carte.nom));
+        for nom in noms {
+            *nom = nom_libre(nom, &pris);
+            pris.insert(nom.clone());
+        }
+    }
+}
+
+/// `nom`, ou le premier numéro libre de la même suite : « Hauteur 3 » si « Hauteur 1 » et « Hauteur 2 » sont pris.
+fn nom_libre(nom: &str, pris: &BTreeSet<String>) -> String {
+    if !pris.contains(nom) {
+        return nom.to_owned();
+    }
+    let genre = nom
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .trim_end();
+    (2..)
+        .map(|numero| format!("{genre} {numero}"))
+        .find(|candidat| !pris.contains(candidat))
+        .expect("les numéros sont sans fin")
+}
+
+fn empreintes(etat: &Instantane) -> BTreeSet<String> {
+    etat.saisies
+        .iter()
+        .map(|(saisie, _)| empreinte_hauteur(saisie))
+        .chain(etat.largeur.liste.iter().map(empreinte_largeur))
+        .chain(etat.cartes.iter().map(empreinte_carte))
+        .collect()
+}
+
+/// Ce qui distingue une hauteur d'une autre : ce qui a été pointé, sans le nom ni le sol lu ensuite.
+fn empreinte_hauteur(saisie: &Saisie) -> String {
+    empreinte(&HauteurGardee {
+        nom: String::new(),
+        ajout: false,
+        ..HauteurGardee::de(saisie, None)
+    })
+}
+
+fn empreinte_largeur(largeur: &Largeur) -> String {
+    empreinte(&LargeurGardee {
+        nom: String::new(),
+        ..LargeurGardee::de(largeur)
+    })
+}
+
+fn empreinte_carte(carte: &MesureCarte) -> String {
+    empreinte(&MesureCarte {
+        nom: String::new(),
+        ..carte.clone()
+    })
+}
+
+fn empreinte(mesure: &impl Serialize) -> String {
+    serde_json::to_string(mesure).unwrap_or_default()
+}
+
 /// Renomme un fichier illisible pour qu'il ne soit pas écrasé, et donne son nouveau chemin.
 fn mettre_de_cote(chemin: &Path) -> Result<PathBuf, String> {
     let libre = (1..)
@@ -392,6 +499,39 @@ impl SessionHauteur {
         session
     }
 
+    /// Texte des mesures pour un dossier de travail ; `None` s'il n'y en a pas.
+    pub fn a_garder(&self) -> Result<Option<String>, String> {
+        ecrire(&self.mesures, &self.preparations)
+    }
+
+    /// Nombre de mesures d'un dossier de travail qui ne sont pas encore ici.
+    pub fn nombre_de_nouvelles(&self, gardees: &MesuresGardees) -> usize {
+        let connues = empreintes(&self.mesures.instantane());
+        empreintes(&gardees.etat).difference(&connues).count()
+    }
+
+    /// Ajoute les mesures d'un dossier de travail, sauf celles déjà présentes ; Ctrl+Z annule l'ajout.
+    pub fn ajouter_du_dossier(&mut self, mut gardees: MesuresGardees) {
+        let mut etat = self.mesures.instantane();
+        gardees.retirer_les_connues(&etat);
+        gardees.eviter_les_noms_pris(&etat);
+        let mesurees = etat
+            .saisies
+            .iter()
+            .flat_map(|(saisie, _)| saisie.visees.iter().map(|visee| &visee.fiche.id))
+            .chain(etat.largeur.liste.iter().map(|largeur| &largeur.fiche.id))
+            .cloned()
+            .collect();
+        self.preparations.completer(gardees.preparations, &mesurees);
+
+        etat.saisies.extend(gardees.etat.saisies);
+        etat.largeur.liste.extend(gardees.etat.largeur.liste);
+        etat.cartes.extend(gardees.etat.cartes);
+        etat.profils.completer(gardees.etat.profils);
+        self.mesures.memoriser();
+        self.mesures.restaurer(etat);
+    }
+
     /// Écrit les mesures si elles ont changé depuis la dernière fois ; sans mesure, retire le fichier.
     pub fn enregistrer(&mut self) {
         let Some(chemin) = &self.seance.chemin else {
@@ -439,7 +579,7 @@ fn retirer(chemin: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-pub(super) mod essais {
+pub(crate) mod essais {
     use std::sync::Arc;
 
     use eframe::egui::Context;
@@ -633,6 +773,69 @@ mod tests {
             assert!(!apres.preparations.reste_a_lire(id), "{id}");
         }
         nettoyer(&chemin);
+    }
+
+    fn mesures_du_dossier() -> MesuresGardees {
+        let texte = session_de_la_version_1().a_garder().unwrap().unwrap();
+        MesuresGardees::lire(&texte).unwrap()
+    }
+
+    #[test]
+    fn un_dossier_ajoute_ses_mesures_a_l_identique_et_ctrl_z_annule_l_ajout() {
+        let source = session_de_la_version_1();
+        let mut session = SessionHauteur::default();
+        let mut mienne = source.mesures.cartes()[0].clone();
+        mienne.points[0].lon += 0.001;
+        session.mesures.ajouter_carte(mienne);
+        let avant = affichage(&session);
+
+        assert_eq!(session.nombre_de_nouvelles(&mesures_du_dossier()), 3);
+        session.ajouter_du_dossier(mesures_du_dossier());
+        avancer(&mut session);
+        assert_eq!(session.mesures.nombre_total(), 4);
+        let apres = affichage(&session);
+        for ligne in avant[..1].iter().chain(&affichage(&source)[..2]) {
+            assert!(apres.contains(ligne), "{ligne}");
+        }
+        let noms: Vec<&str> = session
+            .mesures
+            .cartes()
+            .iter()
+            .map(|c| c.nom.as_str())
+            .collect();
+        assert_eq!(noms, ["Longueur 1", "Longueur 2"]);
+        for id in ["a", "b"] {
+            assert!(!session.preparations.reste_a_lire(id), "{id}");
+        }
+
+        session.mesures.annuler();
+        avancer(&mut session);
+        assert_eq!(affichage(&session), avant);
+    }
+
+    #[test]
+    fn rouvrir_le_meme_dossier_ne_double_rien_meme_apres_un_changement_de_nom() {
+        let mut session = SessionHauteur::default();
+        let mut mienne = session_de_la_version_1().mesures.cartes()[0].clone();
+        mienne.points[0].lon += 0.001;
+        session.mesures.ajouter_carte(mienne);
+        session.ajouter_du_dossier(mesures_du_dossier());
+        avancer(&mut session);
+        assert_eq!(session.nombre_de_nouvelles(&mesures_du_dossier()), 0);
+        session.ajouter_du_dossier(mesures_du_dossier());
+        assert_eq!(session.mesures.nombre_total(), 4);
+    }
+
+    #[test]
+    fn un_nom_pris_recoit_le_premier_numero_libre() {
+        let pris = ["Hauteur 1", "Hauteur 2", "Pont"].map(str::to_owned).into();
+        for (nom, attendu) in [
+            ("Hauteur 1", "Hauteur 3"),
+            ("Hauteur 7", "Hauteur 7"),
+            ("Pont", "Pont 2"),
+        ] {
+            assert_eq!(nom_libre(nom, &pris), attendu);
+        }
     }
 
     /// Le trait d'une largeur reprise rejoint les deux bords pointés, sans le relief qui n'est pas enregistré.

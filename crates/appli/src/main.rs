@@ -11,6 +11,7 @@ mod boite;
 mod carte;
 mod chrono;
 mod dessus;
+mod dossier;
 mod enregistrer_sous;
 mod favoris;
 mod fenetre;
@@ -59,6 +60,7 @@ use dessus::reglage_dessus::{CLE_REGLAGES_DESSUS, Reglages};
 use dessus::rendu_dessus::RenduDessus;
 use dessus::vue_dessus::{VueAffichee, VueDuDessus};
 use dessus::{teinte, vue_dessus};
+use dossier::{DossierDeTravail, est_un_dossier};
 use favoris::SessionFavoris;
 use fenetre::affichage::Affichage;
 use fenetre::cadence::Cadence;
@@ -186,6 +188,7 @@ struct Visura {
     export_dessus: ExportDessus,
     /// Export des mesures en CSV ou en GeoJSON.
     export_mesures: ExportMesures,
+    dossier: DossierDeTravail,
     message_cache: Option<(String, Instant)>,
     /// Chronomètre, présent seulement si `VISURA_CHRONO` est défini et non vide.
     chrono: Option<Chrono>,
@@ -367,6 +370,7 @@ impl Visura {
             vidage_cache: None,
             export_dessus: ExportDessus::default(),
             export_mesures: ExportMesures::default(),
+            dossier: DossierDeTravail::default(),
             message_cache: None,
             chrono: std::env::var_os("VISURA_CHRONO")
                 .is_some_and(|v| !v.is_empty())
@@ -1037,6 +1041,7 @@ impl Visura {
             .as_ref()
             .and_then(|photo| self.ponts.sous(&photo.fiche.id));
         let etat_favoris = self.favoris.etat();
+        let etat_du_dossier = self.dossier.etat(self.rien_a_enregistrer());
         self.boite.afficher(
             ui,
             (&mut self.hauteur.mesures, &self.export_mesures),
@@ -1055,6 +1060,7 @@ impl Visura {
                 self.vidage_cache.is_some(),
                 &self.carte_graphique,
                 self.cadence.limitee,
+                etat_du_dossier,
             ),
             &mut self.filtres,
             (
@@ -1357,14 +1363,28 @@ impl Visura {
         self.relever_vidage_cache(contexte);
         self.export_dessus.relever();
         self.export_mesures.relever();
+        self.relever_le_dossier();
         self.sig.relever();
         if let Some(emprise) = self.sig.prendre_emprise_a_cadrer() {
             self.carte.cadrer_emprise(emprise);
         }
     }
 
-    /// Importe dans la couche SIG les fichiers déposés sur la fenêtre.
+    /// Ouvre le dossier de travail déposé sur la fenêtre ; d'autres fichiers sont importés dans la couche SIG.
     fn importer_les_fichiers_deposes(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        if self.dossier.choix_ouvert() {
+            return;
+        }
+        let dossier = contexte.input(|i| {
+            let mut chemins = i.raw.dropped_files.iter().map(|f| f.path());
+            chemins
+                .find(|chemin| est_un_dossier(chemin))
+                .map(|chemin| chemin.to_path_buf())
+        });
+        if let Some(chemin) = dossier {
+            self.lire_le_dossier(contexte, chemin);
+            return;
+        }
         let fichiers_deposes: Vec<_> = contexte.input(|i| {
             i.raw
                 .dropped_files
@@ -1478,6 +1498,12 @@ impl Visura {
         if let Some(format) = reponse.exporter_mesures {
             self.export_mesures
                 .lancer(contexte, cadre, &self.hauteur.mesures, format);
+        }
+        if reponse.enregistrer_dossier {
+            self.enregistrer_le_dossier(contexte, cadre);
+        }
+        if reponse.ouvrir_dossier {
+            self.ouvrir_un_dossier(contexte, cadre);
         }
         if reponse.verifier_services {
             self.services.lancer(contexte, &self.client);
@@ -1721,6 +1747,7 @@ impl eframe::App for Visura {
             || self.a_propos
             || self.fiches_sig.est_occupee()
             || self.sig.a_confirmer().is_some()
+            || self.dossier.choix_ouvert()
             || Popup::is_any_open(&contexte);
         self.fermer_la_vue_partagee_si_echap(&contexte);
         self.liberer_la_touche_entree(&contexte);
@@ -1814,6 +1841,7 @@ impl eframe::App for Visura {
         if self.profil.ouvert() && !self.affichage.plein_ecran() {
             self.fenetre_du_profil(&contexte, cadre);
         }
+        self.proposer_le_dossier(&contexte);
         a_propos::fenetre(&contexte, &mut self.a_propos);
         accueil::afficher(&contexte, &mut self.accueil_ouvert);
         self.avancer_les_fiches(&contexte, cadre);
@@ -1883,6 +1911,18 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Visura",
         options_fenetre(),
-        Box::new(|creation| Ok(Box::new(Visura::new(creation)))),
+        Box::new(|creation| {
+            let mut visura = Visura::new(creation);
+            if let Some(chemin) = dossier_du_lancement() {
+                visura.lire_le_dossier(&creation.egui_ctx, chemin);
+            }
+            Ok(Box::new(visura))
+        }),
     )
+}
+
+/// Dossier de travail ouvert depuis le gestionnaire de fichiers : son chemin est le premier argument.
+fn dossier_du_lancement() -> Option<std::path::PathBuf> {
+    let chemin = std::path::PathBuf::from(std::env::args_os().nth(1)?);
+    est_un_dossier(&chemin).then_some(chemin)
 }

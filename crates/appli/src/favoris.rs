@@ -122,7 +122,7 @@ impl Favori {
 }
 
 /// Un identifiant de photo : 36 caractères hexadécimaux et tirets, en 8-4-4-4-12.
-fn est_un_identifiant(texte: &str) -> bool {
+pub fn est_un_identifiant(texte: &str) -> bool {
     let octets = texte.as_bytes();
     octets.len() == 36
         && octets.iter().enumerate().all(|(position, &octet)| {
@@ -223,23 +223,23 @@ impl Favoris {
         let Ok(Value::Array(elements)) = serde_json::from_str::<Value>(texte) else {
             return Err("Fichier de favoris illisible.".to_owned());
         };
+        Ok(self.completer(elements.iter().filter_map(Favori::du_json)))
+    }
+
+    /// Ajoute les favoris des photos qui n'en ont pas encore ; rend leur nombre.
+    pub fn completer(&mut self, favoris: impl IntoIterator<Item = Favori>) -> usize {
         let mut connus: HashSet<String> = self
             .favoris
             .iter()
             .map(|favori| favori.id.clone())
             .collect();
-        let mut nombre = 0;
-        for element in &elements {
-            let Some(favori) = Favori::du_json(element) else {
-                continue;
-            };
-            if !connus.insert(favori.id.clone()) {
-                continue;
-            }
-            self.favoris.push(favori);
-            nombre += 1;
-        }
-        Ok(nombre)
+        let avant = self.favoris.len();
+        self.favoris.extend(
+            favoris
+                .into_iter()
+                .filter(|favori| connus.insert(favori.id.clone())),
+        );
+        self.favoris.len() - avant
     }
 }
 
