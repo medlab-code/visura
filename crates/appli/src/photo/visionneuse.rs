@@ -262,9 +262,12 @@ pub fn afficher(
         .message()
         .map(str::to_owned)
         .or_else(|| outils.sig.consigne_recalage().map(str::to_owned))
-        .or_else(|| message_du_haut(photo, hauteur, interrupteurs.vue_partagee));
-    // L'instance occupe la place du message quand il n'y en a pas.
-    let instance = outils.instance.filter(|_| message.is_none());
+        .or_else(|| message_du_haut(photo, hauteur).filter(|_| !interrupteurs.vue_partagee));
+    // L'instance occupe la place du message quand il n'y en a pas. En vue partagée, la photo de départ reste muette : c'est
+    // sur celle de droite que l'on vise.
+    let instance = outils
+        .instance
+        .filter(|_| message.is_none() && !interrupteurs.vue_partagee);
     let sur_barre = !interrupteurs.vue_partagee
         && barre_lecture::pointeur_dessus(ui, zone, largeur_encart)
         || instance.is_some_and(|instance| {
@@ -349,14 +352,18 @@ pub fn afficher(
             outils
                 .sig
                 .afficher_dans_photo(ui, &vue_sig, &reponse, interactif_sig, clavier_libre);
+        let mut etiquettes = Etiquettes::default();
+        if interrupteurs.vue_partagee {
+            etiquettes.masquer(Some(zone));
+        }
         let etiquettes = dessiner_mesures(
             ui,
             photo,
             &cadre,
             trace.as_ref(),
             hauteur,
-            facteurs,
-            en_visee,
+            (facteurs, en_visee),
+            etiquettes,
         );
         dessiner_largeurs(
             ui,
@@ -544,18 +551,17 @@ fn viser_au_clic(
 
 /// Dessins de la mesure sur la photo : droite et curseurs, pointillés et croix de la mesure courante ; mesures faites, avec
 /// leurs valeurs, même outil arrêté.
-/// Rend les étiquettes posées, que celles des largeurs éviteront.
+/// Rend les étiquettes posées, ajoutées à `etiquettes`, que celles des largeurs éviteront.
 pub(crate) fn dessiner_mesures(
     ui: &Ui,
     photo: &PhotoOuverte,
     cadre: &Cadre,
     trace: Option<&dessin_hauteur::Trace>,
     hauteur: &SessionHauteur,
-    reglage: [f32; 2],
-    en_visee: bool,
+    (reglage, en_visee): ([f32; 2], bool),
+    mut etiquettes: Etiquettes,
 ) -> Etiquettes {
     let peintre = ui.painter_at(cadre.zone);
-    let mut etiquettes = Etiquettes::default();
     let calage = hauteur.preparations.calage();
     let courante = hauteur
         .mesures
@@ -664,14 +670,7 @@ fn dessiner_largeurs(
 }
 
 /// Message d'une ligne en haut de la photo : la consigne de la mesure en cours.
-fn message_du_haut(
-    photo: &PhotoOuverte,
-    hauteur: &SessionHauteur,
-    vue_partagee: bool,
-) -> Option<String> {
-    if vue_partagee {
-        return Some("Pied visé : cliquez pour le corriger".to_owned());
-    }
+fn message_du_haut(photo: &PhotoOuverte, hauteur: &SessionHauteur) -> Option<String> {
     if hauteur.mesures.active() {
         return Some(panneau_hauteur::consigne(&hauteur.mesures).to_owned());
     }
@@ -2355,6 +2354,31 @@ mod tests {
         assert!(affichee(&mut banc), "de retour sur la photo");
         banc.hauteur.mesures.supprimer(0);
         assert!(!affichee(&mut banc), "mesure effacée");
+    }
+
+    #[test]
+    fn en_vue_partagee_la_photo_de_depart_n_a_aucun_texte() {
+        let mut banc = Banc::nouveau();
+        banc.image(Vec::new());
+        let etiquette = mesurer_une_hauteur(&mut banc);
+        let ici = banc.photo.fiche.clone();
+        banc.hauteur.mesures.nouvelle_mesure();
+        let pied = Direction {
+            cap: 20.0,
+            elevation: -10.0,
+        };
+        banc.hauteur.mesures.poser_visee(&ici, pied);
+        // Les polices ne servent qu'à partir de la seconde image.
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        let consigne = panneau_hauteur::consigne(&banc.hauteur.mesures).to_owned();
+        assert!(banc.textes.contains(&consigne), "{:?}", banc.textes);
+        assert!(banc.textes.contains(&etiquette), "{:?}", banc.textes);
+        banc.interrupteurs.vue_partagee = true;
+        banc.image(Vec::new());
+        // Sans chargeur d'images dans les essais, egui met ce signe à la place des icônes des boutons.
+        banc.textes.retain(|texte| texte != "⚠\u{fe0f}");
+        assert!(banc.textes.is_empty(), "{:?}", banc.textes);
     }
 
     #[test]

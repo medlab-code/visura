@@ -209,7 +209,8 @@ Gestes de la hauteur, décidés avec l'auteur (17/12/2026) :
 - Vue partagée (23/12/2026), essayée et validée par l'auteur : après la première visée, la visionneuse se coupe en deux,
   la photo de départ, grisée, à gauche et la suivante à droite, tournée vers l'objet (deux boutons avancent ou reculent
   d'une photo dans la séquence, aussi loin que voulu, en sautant celle de départ) ; on y vise le même pied, et le
-  panneau se ferme dès que la triangulation réussit. « × » ou Échap l'écarte jusqu'à une nouvelle visée à gauche et
+  panneau se ferme dès que la triangulation réussit. La photo de gauche reste muette (ni consigne, ni instance, ni valeurs
+  de mesures, 24/12/2026) : la seule consigne est à droite. « × » ou Échap l'écarte jusqu'à une nouvelle visée à gauche et
   retire une visée refusée. Si le pied sort de la moitié de gauche, plus étroite, la vue tourne pour le garder à
   l'écran.
 

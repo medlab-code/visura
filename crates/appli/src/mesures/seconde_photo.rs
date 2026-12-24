@@ -18,6 +18,7 @@ use services::panoramax::Photo;
 use crate::Visura;
 use crate::boite::fiche::filet;
 use crate::mesures::dessin_hauteur::Cadre;
+use crate::mesures::etiquettes::Etiquettes;
 use crate::mesures::mesure_hauteur::{Mesures, SessionHauteur};
 use crate::photo::PhotoOuverte;
 use crate::photo::capture::Capture;
@@ -286,7 +287,15 @@ impl SecondePhoto {
         visionneuse::dessiner_photo(ui, photo, zone, parametres);
         if let Some(cadre) = cadre {
             let en_visee = reponse.hovered() && !reponse.dragged();
-            visionneuse::dessiner_mesures(ui, photo, &cadre, None, hauteur, reglage, en_visee);
+            visionneuse::dessiner_mesures(
+                ui,
+                photo,
+                &cadre,
+                None,
+                hauteur,
+                (reglage, en_visee),
+                Etiquettes::default(),
+            );
         }
         if self.mouvement.en_cours() || (affichable && photo.envois_en_attente()) {
             ui.ctx().request_repaint();

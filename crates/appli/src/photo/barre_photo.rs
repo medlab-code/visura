@@ -581,7 +581,7 @@ mod tests {
 
     #[test]
     fn le_message_passe_sous_les_boutons_quand_ils_ne_lui_laissent_pas_la_place() {
-        let texte = "Pied visé : cliquez pour le corriger";
+        let texte = "Cliquez au pied, puis sur la photo voisine";
         // 718 : une moitié de la vue partagée, écran de 1920 points et colonne par défaut
         for (largeur, dessous) in [(400.0, true), (718.0, true), (1200.0, false)] {
             let zone = zone(largeur);
