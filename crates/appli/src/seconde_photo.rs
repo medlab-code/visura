@@ -441,7 +441,7 @@ impl Visura {
         est_voulue(
             &self.hauteur.mesures,
             self.photo.as_ref().map(|photo| &photo.fiche),
-            self.vues_echangees(),
+            self.affichage.vues_echangees(),
             self.fiches_sig.est_occupee(),
             self.vue_partagee.ecartee.as_ref(),
         )

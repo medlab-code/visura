@@ -8,6 +8,7 @@
 
 mod a_propos;
 mod accueil;
+mod affichage;
 mod barre_lecture;
 mod barre_onglets;
 mod barre_outils_carte;
@@ -106,12 +107,13 @@ mod vues;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use affichage::Affichage;
 use boite_infos::{Boite, Onglet, ReponseBoite};
 use cadence::Cadence;
 use coeur::dessus::cadre::DEMI_LONG;
 use eframe::egui::{
     Align2, Area, Color32, Context, Frame, Id, Key, Margin, Modifiers, Order, Popup, RawInput,
-    Rect, RichText, Ui, Vec2, ViewportCommand,
+    Rect, RichText, Ui, Vec2,
 };
 use geo::geodesie::LonLat;
 use interface::requeteur::RequeteurGeo;
@@ -127,11 +129,9 @@ use capture::Capture;
 use carte::{ActionCarte, Carte, Fond};
 use carte_dates::Legende;
 use chrono::{Chrono, FinImage};
-use disposition::{CLE_DISPOSITION, Disposition};
 use espace_carte::CarteAffichee;
 use export_dessus::ExportDessus;
 use favoris::SessionFavoris;
-use fenetre_carte::{CLE_FORMAT, FenetreCarte, Format};
 use fiche_sig::{ActionFiches, ContexteFiches, SessionFichesSig};
 use filtres::Filtres;
 use lecteur::{Lecture, choisir_pas};
@@ -141,7 +141,6 @@ use mesure_hauteur::{SessionHauteur, hauteur_camera};
 use mouvement::{Dosage, Mouvement};
 use panneau_sig::ActionSig;
 use parcelle_visee::{ParcelleVisee, PhotoRegardee};
-use partage::{CLE_PARTAGE, Partage};
 use photo::{Alentours, CHAMP_OUVERTURE_DEG, PhotoOuverte, Regard};
 use ponts::Ponts;
 use profil::{CLE_PROFIL, PhotoDuProfil, Preferences, ProfilEnTravers};
@@ -194,14 +193,8 @@ struct Visura {
     mouvement: Mouvement,
     /// Vue coupée en deux pour viser le même pied depuis une seconde photo.
     vue_partagee: VuePartagee,
-    /// La photo occupe toute la fenêtre : ni carte, ni barre flottante.
-    plein_ecran: bool,
-    /// Fermeture demandée en plein écran : Visura repasse d'abord en fenêtre, puis se ferme.
-    fermer_hors_plein_ecran: bool,
-    /// Place de la carte et de la photo : préférence gardée d'une séance à l'autre.
-    disposition: Disposition,
-    partage: Partage,
-    fenetre_carte: FenetreCarte,
+    /// Plein écran, place de la carte et de la photo, partage de la fenêtre.
+    affichage: Affichage,
     /// Boîte d'informations, en bas de la colonne.
     boite: Boite,
     /// Instance Panoramax et filtres des photos, gardés d'une séance à l'autre (sauf la séquence).
@@ -371,26 +364,7 @@ impl Visura {
             outils_carte: OutilsCarte::default(),
             mouvement: Mouvement::default(),
             vue_partagee: VuePartagee::default(),
-            plein_ecran: false,
-            fermer_hors_plein_ecran: false,
-            disposition: creation
-                .storage
-                .and_then(|s| s.get_string(CLE_DISPOSITION))
-                .map_or(Disposition::default(), |chaine| {
-                    Disposition::depuis_chaine(&chaine)
-                }),
-            partage: creation
-                .storage
-                .and_then(|s| s.get_string(CLE_PARTAGE))
-                .and_then(|texte| Partage::lire(&texte))
-                .unwrap_or_default(),
-            fenetre_carte: FenetreCarte::new(
-                creation
-                    .storage
-                    .and_then(|s| s.get_string(CLE_FORMAT))
-                    .and_then(|texte| Format::lire(&texte))
-                    .unwrap_or_default(),
-            ),
+            affichage: Affichage::lire(creation.storage),
             boite,
             filtres,
             favoris: creation
@@ -539,26 +513,6 @@ impl Visura {
         let affichee = self.photo.as_ref().map(|photo| &photo.fiche);
         self.lecture.suivre_la_demande(affichee, id, Instant::now());
         self.ouvrir_par_id(contexte, id);
-    }
-
-    /// Suit l'état réel de la fenêtre (plein écran rouvert par eframe, ou quitté par le gestionnaire de fenêtres). Une
-    /// fermeture en plein écran (Alt+F4) repasse d'abord en fenêtre : eframe retient l'état de la fenêtre à la
-    /// fermeture, et Visura se rouvre ainsi en fenêtre, avec sa barre de titre.
-    fn suivre_plein_ecran(&mut self, contexte: &Context) {
-        let (reel, fermeture) =
-            contexte.input(|i| (i.viewport().fullscreen, i.viewport().close_requested()));
-        if let Some(reel) = reel {
-            self.plein_ecran = reel;
-        }
-        if fermeture && reel == Some(true) {
-            contexte.send_viewport_cmd(ViewportCommand::CancelClose);
-            contexte.send_viewport_cmd(ViewportCommand::Fullscreen(false));
-            self.fermer_hors_plein_ecran = true;
-        } else if self.fermer_hors_plein_ecran && reel != Some(true) {
-            contexte.send_viewport_cmd(ViewportCommand::Close);
-        } else if self.fermer_hors_plein_ecran {
-            contexte.request_repaint();
-        }
     }
 
     /// Fait avancer la lecture : quand l'intervalle est écoulé, ouvre la plus lointaine des photos devant (trois au plus,
@@ -1037,8 +991,7 @@ impl Visura {
     /// consommée : elle ne quitte alors pas le plein écran ni ne ferme un panneau. Ni quand le plein écran masque la carte,
     /// ni pendant une saisie de texte. `contexte` : celui de la fenêtre dont on lit les touches.
     fn abandonner_la_mesure_de_la_carte_si_echap(&mut self, contexte: &Context) {
-        let carte_masquee = self.plein_ecran && self.disposition != Disposition::Detachee;
-        if carte_masquee
+        if self.affichage.carte_masquee()
             || self.outils_carte.outil().is_none()
             || contexte.text_edit_focused()
             || !contexte.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
@@ -1134,11 +1087,6 @@ impl Visura {
                 }
             }
         }
-    }
-
-    /// La carte est en grand et la photo dans la colonne ; jamais en plein écran, réservé à la photo.
-    fn vues_echangees(&self) -> bool {
-        !self.plein_ecran && self.disposition == Disposition::Echangee
     }
 
     fn contenu_de_la_boite(&mut self, ui: &mut Ui) -> ReponseBoite {
@@ -1296,7 +1244,7 @@ impl Visura {
 
     fn interrupteurs(&self) -> Interrupteurs {
         Interrupteurs {
-            plein_ecran: self.plein_ecran,
+            plein_ecran: self.affichage.plein_ecran(),
             suivre_le_cap: self.suivre_le_cap,
             vue_du_dessus: self.vue_dessus.allumee,
             masque_allume: self.vue_dessus.masque_dans_la_photo,
@@ -1308,7 +1256,7 @@ impl Visura {
             profil: self.profil.ouvert(),
             lecteur: self.lecture.lecteur(),
             vitesse_lecture: self.lecture.vitesse(),
-            reduite: self.vues_echangees(),
+            reduite: self.affichage.vues_echangees(),
             rotation_de_la_carte: 0.0,
             saisie_texte: self.clavier_photo_bloque,
             vue_partagee: self.vue_partagee.ouverte(),
@@ -1704,8 +1652,7 @@ impl Visura {
                 contexte.request_repaint();
             }
             ActionVisionneuse::PleinEcran => {
-                self.plein_ecran = !self.plein_ecran;
-                contexte.send_viewport_cmd(ViewportCommand::Fullscreen(self.plein_ecran));
+                self.affichage.basculer_le_plein_ecran(contexte);
             }
             ActionVisionneuse::SuivreLeCap => self.suivre_le_cap = !self.suivre_le_cap,
             ActionVisionneuse::Profil => self.basculer_le_profil(),
@@ -1732,7 +1679,7 @@ impl Visura {
             sig: &mut self.sig,
             carte: &mut self.carte,
             fond: self.fond,
-            disposition: self.disposition,
+            disposition: self.affichage.disposition,
             photo: self.photo.as_mut(),
             preparations: &self.hauteur.preparations,
             zone_photo: self.derniere_zone_photo,
@@ -1778,9 +1725,7 @@ impl eframe::App for Visura {
             CLE_SUIVRE_LE_CAP,
             if self.suivre_le_cap { "1" } else { "0" }.to_owned(),
         );
-        stockage.set_string(CLE_DISPOSITION, self.disposition.en_chaine().to_owned());
-        stockage.set_string(CLE_PARTAGE, self.partage.texte());
-        stockage.set_string(CLE_FORMAT, self.fenetre_carte.format.texte());
+        self.affichage.enregistrer(stockage);
         stockage.set_string(CLE_ONGLET, self.boite.onglet.en_chaine().to_owned());
         stockage.set_string(
             CLE_BOITE_REPLIEE,
@@ -1833,9 +1778,9 @@ impl eframe::App for Visura {
         if let Some(chrono) = &mut self.chrono {
             chrono.ajouter(Instant::now(), cadre.info().cpu_usage);
         }
-        self.suivre_plein_ecran(&contexte);
+        self.affichage.suivre_la_fenetre(&contexte);
         self.abandonner_la_mesure_de_la_carte_si_echap(&contexte);
-        if self.profil.ouvert() && !self.plein_ecran {
+        if self.profil.ouvert() && !self.affichage.plein_ecran() {
             // Avant la photo, que ces touches tournent
             self.profil.saisie.prendre_les_fleches(&contexte);
             self.carte.saisie_du_profil.prendre_les_fleches(&contexte);
@@ -1916,7 +1861,7 @@ impl eframe::App for Visura {
             .map(|photo| &photo.fiche);
         let lecture_en_cours = self.lecture.en_cours();
         self.lieux.avancer(&contexte, fiche, lecture_en_cours);
-        if self.profil.ouvert() && !self.plein_ecran {
+        if self.profil.ouvert() && !self.affichage.plein_ecran() {
             self.fenetre_du_profil(&contexte, cadre);
         }
         a_propos::fenetre(&contexte, &mut self.a_propos);

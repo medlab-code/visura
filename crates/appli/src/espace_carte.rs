@@ -106,7 +106,7 @@ impl Visura {
             .unwrap_or_else(|| ui.ctx().content_rect());
         let (barre, requeteur) = if !self.fiches_sig.capture_en_cours() {
             let barre = self.barre_flottante(ui, zone);
-            if self.disposition == Disposition::Normale {
+            if self.affichage.disposition == Disposition::Normale {
                 self.barre_etat(ui, zone);
             }
             (Some(barre), true)
@@ -163,7 +163,7 @@ impl Visura {
         let cadre = Frame::window(ui.style());
         let largeur_contenu =
             (zone_carte.width() - 2.0 * marge - cadre.total_margin().sum().x).max(0.0);
-        let forme = FormeBarre::choisir(self.disposition, zone_carte.width());
+        let forme = FormeBarre::choisir(self.affichage.disposition, zone_carte.width());
         // Couchée, elle commence au même bord que la recherche, en dessous.
         let gauche = if forme == FormeBarre::EnLigne {
             zone_carte.right() - marge - requeteur::LARGEUR_CADRE
@@ -192,14 +192,14 @@ impl Visura {
         ui.spacing_mut().item_spacing = Vec2::splat(ECART_BOUTONS);
         selecteur_fond::afficher(ui, &mut self.fond, forme == FormeBarre::Verticale);
         self.menu(ui);
-        if disposition::bouton_echange(ui, self.disposition) {
-            self.disposition = self.disposition.echangee();
+        if disposition::bouton_echange(ui, self.affichage.disposition) {
+            self.affichage.disposition = self.affichage.disposition.echangee();
             // La petite photo n'a pas de barre de lecture : rien n'y arrêterait la séquence.
             self.lecture.mettre_en_pause();
             ui.ctx().request_repaint();
         }
-        if disposition::bouton_detacher(ui, self.disposition) {
-            self.disposition = self.disposition.detachee();
+        if disposition::bouton_detacher(ui, self.affichage.disposition) {
+            self.affichage.disposition = self.affichage.disposition.detachee();
             ui.ctx().request_repaint();
         }
         ui.separator();

@@ -40,11 +40,12 @@ impl Visura {
     /// seule.
     pub fn afficher_les_vues(&mut self, ui: &mut Ui) -> Vues {
         // Choix figés pour l'image : un clic sur un bouton de disposition ne compte qu'à la suivante.
-        let echangees = self.vues_echangees();
-        let detachee = self.disposition == Disposition::Detachee;
+        let echangees = self.affichage.vues_echangees();
+        let detachee = self.affichage.carte_detachee();
         let place_boite = self.place_de_la_boite();
         let fenetre = ui.available_rect_before_wrap();
-        let zones = (!self.plein_ecran).then(|| self.partage.zones(fenetre, place_boite));
+        let zones = (!self.affichage.plein_ecran())
+            .then(|| self.affichage.partage.zones(fenetre, place_boite));
 
         let mut reponse_boite = ReponseBoite::default();
         let (mut action_photo, mut carte) = (None, None);
@@ -73,7 +74,7 @@ impl Visura {
             carte = Some(affichee);
             clavier = touches;
         } else {
-            self.fenetre_carte.fermer();
+            self.affichage.fenetre_carte.fermer();
         }
         let principale = zones.map_or(fenetre, |zones| zones.principale);
         zone(ui, "vue_principale", principale, |ui| {
@@ -84,7 +85,9 @@ impl Visura {
             }
         });
         if let Some(zones) = &zones {
-            self.partage.regler(ui, fenetre, zones, place_boite);
+            self.affichage
+                .partage
+                .regler(ui, fenetre, zones, place_boite);
         }
         Vues {
             reponse_boite,
@@ -94,7 +97,7 @@ impl Visura {
     }
 
     fn place_de_la_boite(&mut self) -> partage::Boite {
-        self.boite.seule = self.disposition == Disposition::Detachee;
+        self.boite.seule = self.affichage.carte_detachee();
         if self.boite.seule {
             partage::Boite::Seule
         } else if self.boite.repliee {
@@ -119,7 +122,7 @@ impl Visura {
             .layout(Layout::right_to_left(Align::Center));
         ui.scope_builder(contenu, |ui| {
             if ui.button("Remettre ici").clicked() {
-                self.disposition = Disposition::Normale;
+                self.affichage.disposition = Disposition::Normale;
                 ui.ctx().request_repaint();
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {

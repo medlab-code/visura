@@ -118,11 +118,11 @@ impl Visura {
         &mut self,
         contexte: &Context,
     ) -> (CarteAffichee, ClavierDeLaCarte) {
-        let demande = self.fenetre_carte.demande();
+        let demande = self.affichage.fenetre_carte.demande();
         let id = ViewportId::from_hash_of("fenetre_carte");
         contexte.show_viewport_immediate(id, demande, |ui, _| {
             let contexte = ui.ctx().clone();
-            self.fenetre_carte.suivre_le_format(&contexte);
+            self.affichage.fenetre_carte.suivre_le_format(&contexte);
             // Avant la carte et ses touches, comme dans la fenêtre principale.
             self.fermer_la_vue_partagee_si_echap(&contexte);
             self.abandonner_la_mesure_de_la_carte_si_echap(&contexte);
@@ -146,7 +146,7 @@ impl Visura {
                     )
                 });
             if contexte.input(|i| i.viewport().close_requested()) {
-                self.disposition = Disposition::Normale;
+                self.affichage.disposition = Disposition::Normale;
                 contexte.request_repaint();
             }
             (carte, clavier)
