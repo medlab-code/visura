@@ -259,8 +259,8 @@ fn commandes(ui: &mut Ui, mesures: &mut Mesures, preparations: &mut Preparations
             mesures.incliner_droite(preparations.calage(), photo, 0.0, true);
         }
         // La détection (photo posée sur un tablier) allume l'interrupteur et le grise : l'éteindre n'aurait pas d'effet.
-        let automatique = preparations.sur_un_pont_automatique();
-        let mut pont = preparations.sur_un_pont();
+        let automatique = preparations.sur_un_pont_automatique(photo);
+        let mut pont = preparations.sur_un_pont(photo);
         let case = ui
             .add_enabled(!automatique, interrupteur(taille.x, &mut pont, "Sur un pont"))
             .on_hover_text(
@@ -274,7 +274,9 @@ fn commandes(ui: &mut Ui, mesures: &mut Mesures, preparations: &mut Preparations
             case
         };
         if case.changed() {
-            preparations.definir_sur_un_pont(pont);
+            let mut photos = mesures.courante().map_or(Vec::new(), |m| m.saisie.photos());
+            photos.push(photo);
+            preparations.definir_sur_un_pont(pont, &photos);
             mesures.marquer_a_recalculer();
         }
     });

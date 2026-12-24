@@ -140,6 +140,18 @@ impl Saisie {
     pub fn curseur_en_attente(&self) -> bool {
         self.sommets.is_empty() || self.ajout
     }
+
+    /// Identifiants des photos visées.
+    pub fn photos(&self) -> Vec<&str> {
+        self.visees.iter().map(|v| v.fiche.id.as_str()).collect()
+    }
+
+    /// Une des photos visées est posée sur un pont : le sol lu au point serait celui d'en dessous.
+    fn sur_un_pont(&self, calage: &Calage) -> bool {
+        self.visees
+            .iter()
+            .any(|v| calage.est_sur_un_pont(&v.fiche.id))
+    }
 }
 
 /// Droite de mesure du pied vue d'une photo visée : la verticale vraie du pied, ou une droite inclinée autour de lui.
@@ -968,7 +980,8 @@ impl Mesures {
             return;
         }
         for mesure in &mut self.mesures {
-            let sol_lu = mesure.sol_lu.filter(|_| !preparations.sur_un_pont());
+            let sur_un_pont = mesure.saisie.sur_un_pont(preparations.calage());
+            let sol_lu = mesure.sol_lu.filter(|_| !sur_un_pont);
             mesure.calcul = calculer(&mesure.saisie, preparations, sol_lu.as_ref());
         }
     }
@@ -976,18 +989,18 @@ impl Mesures {
     // -- Lecture du sol au point ---------------------------------------------------------------------------------
 
     /// Lance, pour chaque mesure qui en a besoin, la lecture de l'altitude du sol au point trouvé : au plus
-    /// [`LECTURES_SOL_MAX`] pour un même jeu de visées, jamais sur un pont, une à la fois.
+    /// [`LECTURES_SOL_MAX`] pour un même jeu de visées, une à la fois, jamais pour une mesure prise sur un pont.
     pub fn lancer_lectures_sol(
         &mut self,
         contexte: &Context,
         client: &Arc<ClientWeb>,
-        sur_un_pont: bool,
+        calage: &Calage,
     ) {
-        if sur_un_pont {
-            return;
-        }
         for mesure in &mut self.mesures {
-            if mesure.lecture.is_some() || mesure.lectures_sol >= LECTURES_SOL_MAX {
+            if mesure.lecture.is_some()
+                || mesure.lectures_sol >= LECTURES_SOL_MAX
+                || mesure.saisie.sur_un_pont(calage)
+            {
                 continue;
             }
             let Ok(triangulation) = &mesure.calcul.triangulation else {
@@ -1147,7 +1160,9 @@ impl SessionHauteur {
         client: &Arc<ClientWeb>,
         affichee: Option<&Photo>,
     ) {
-        let change = self.preparations.relever() | self.mesures.relever_lectures_sol();
+        let change = self.preparations.relever()
+            | self.mesures.relever_lectures_sol()
+            | self.suivre_les_ponts();
         if change {
             self.mesures.marquer_a_recalculer();
         }
@@ -1164,7 +1179,12 @@ impl SessionHauteur {
             }
         }
         self.mesures
-            .lancer_lectures_sol(contexte, client, self.preparations.sur_un_pont());
+            .lancer_lectures_sol(contexte, client, self.preparations.calage());
+    }
+
+    fn suivre_les_ponts(&mut self) -> bool {
+        let photos = self.mesures.liste().iter().map(|m| m.saisie.photos());
+        self.preparations.suivre_les_photos_mesurees(photos)
     }
 
     fn preparer_l_affichee(&mut self, contexte: &Context, client: &Arc<ClientWeb>, fiche: &Photo) {
@@ -1465,9 +1485,10 @@ fn ecart_entre_photos(
 
 #[cfg(test)]
 mod tests {
+    use coeur::calage::PhotoCalage;
     use coeur::inclinaison::verticale_depuis_composantes;
     use coeur::precision::{Resultat, Terrain};
-    use coeur::sol_vehicule::SourceSol;
+    use coeur::sol_vehicule::{SolVehicule, SourceSol};
     use coeur::triangulation::{AltitudeSol, Methode};
     use coeur::verticales::Verticales;
 
@@ -2005,6 +2026,90 @@ mod tests {
         );
         // Le sommet est resté tel que pointé dans l'image.
         assert_eq!(mesures.courante().unwrap().saisie.sommets.len(), 1);
+    }
+
+    /// Photo de la séquence « seq » au cap 0, roulant sur un sol LiDAR HD de pente `pente` ; `avec_verticales` : calée par
+    /// ses verticales, qui montrent une caméra penchée de 1° de plus que le sol.
+    fn calage_de_la_sequence(pente: f64, avec_verticales: bool) -> PhotoCalage {
+        PhotoCalage {
+            sequence: Some("seq".to_owned()),
+            cap: 0.0,
+            verticales: avec_verticales.then(|| Verticales {
+                verticale_vraie: verticale_depuis_composantes(pente + 1.0, 0.0, 0.0),
+                inclinaison: pente + 1.0,
+                vers_cap: 0.0,
+                dispersion: 0.1,
+                nombre_segments: 80,
+                sigma: 0.12,
+                aretes: 12,
+                plus_grand_vide: 90.0,
+                sigma_tangage: 0.1,
+                sigma_roulis: 0.1,
+                raison_fragile: None,
+            }),
+            verticales_elargies: None,
+            sol: Some(SolVehicule {
+                pente,
+                devers: 0.0,
+                source: SourceSol::LidarHd,
+            }),
+            relief: None,
+        }
+    }
+
+    /// Hauteur mesurée hors d'un pont sur deux photos calées par le LiDAR : elle ne change pas quand on affiche ensuite
+    /// une photo posée sur un tablier, ni quand on coche « Sur un pont » pour une autre mesure.
+    #[test]
+    fn une_hauteur_ne_depend_pas_du_pont_de_la_photo_affichee() {
+        let contexte = Context::default();
+        let client = Arc::new(ClientWeb::new(crate::APPLICATION, None));
+        let (mesures, mut preparations, [a, b, c]) = mesures_avec_sommet();
+        for (id, pente) in [("p0", 2.0), ("p1", -1.0), ("p2", 4.0), ("p3", 0.0)] {
+            preparations.donner_calage(id, calage_de_la_sequence(pente, true));
+        }
+        for id in ["a", "b"] {
+            preparations.donner_calage(id, calage_de_la_sequence(3.0, false));
+        }
+        let mut session = SessionHauteur {
+            mesures,
+            preparations,
+            ..SessionHauteur::default()
+        };
+        let valeur_apres = |session: &mut SessionHauteur| {
+            session.mesures.marquer_a_recalculer();
+            session.avancer(&contexte, &client, None);
+            valeur(&session.mesures)
+        };
+        session
+            .preparations
+            .poser_sur_un_pont_automatique("a", Some(false));
+        let hors_du_pont = valeur_apres(&mut session);
+
+        session
+            .preparations
+            .poser_sur_un_pont_automatique("ailleurs", Some(true));
+        assert!(session.preparations.sur_un_pont("ailleurs"));
+        assert_eq!(valeur_apres(&mut session), hors_du_pont);
+
+        session
+            .preparations
+            .poser_sur_un_pont_automatique("ailleurs", Some(false));
+        session.mesures.nouvelle_mesure();
+        session.preparations.definir_sur_un_pont(true, &[&c.id]);
+        session.mesures.poser_visee(&c, viser_objet(&c, 0.0));
+        session.mesures.choisir(0);
+        assert_eq!(valeur_apres(&mut session), hors_du_pont);
+        assert!(session.preparations.sur_un_pont(&c.id));
+
+        // Le cas compte bien : cochée pour cette mesure, la case écarte le LiDAR et change la valeur.
+        session
+            .preparations
+            .definir_sur_un_pont(true, &[&a.id, &b.id]);
+        let sur_le_pont = valeur_apres(&mut session);
+        assert!(
+            (sur_le_pont - hors_du_pont).abs() > 0.01,
+            "{hors_du_pont} {sur_le_pont}"
+        );
     }
 
     #[test]

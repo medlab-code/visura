@@ -657,7 +657,7 @@ impl VueDuDessus {
             hauteur_photo,
             route: terrain.map(|t| &t.valeur.route),
             case_sol_plat: self.sol_plat,
-            sur_un_pont: preparations.sur_un_pont(),
+            sur_un_pont: preparations.sur_un_pont(&fiche.id),
         };
         let reglage = self.reglages.de(&fiche.id, fiche.sequence.as_deref());
         let pose = poser(&connu);

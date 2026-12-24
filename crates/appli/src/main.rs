@@ -1434,7 +1434,7 @@ impl Visura {
             if self
                 .hauteur
                 .preparations
-                .poser_sur_un_pont_automatique(pont)
+                .poser_sur_un_pont_automatique(&photo.fiche.id, pont)
             {
                 self.hauteur.mesures.marquer_a_recalculer();
             }

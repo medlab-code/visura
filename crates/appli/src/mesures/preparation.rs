@@ -18,7 +18,7 @@
 //! Un échec dû au réseau est relancé par un nouvel appel de `preparer` au bout de [`ATTENTE_RELANCE`], jamais plus tôt ;
 //! une tâche qui a paniqué, ou une image sans arêtes, n'est pas relancée.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -159,6 +159,10 @@ pub struct Preparations {
     /// La photo affichée est posée sur un tablier, d'après le profil en travers : posée à chaque image,
     /// elle sort toute seule en quittant le pont.
     sur_un_pont_automatique: bool,
+    /// Photos dont une lecture a tranché : posées sur un tablier, ou non.
+    ponts_detectes: BTreeMap<String, bool>,
+    /// Case « Sur un pont » des photos qui portent ou ont porté une mesure, retenue avec la première visée.
+    ponts_a_la_main: BTreeMap<String, bool>,
 }
 
 impl Default for Preparations {
@@ -170,6 +174,8 @@ impl Default for Preparations {
             delai_relance: ATTENTE_RELANCE,
             sur_un_pont_manuel: false,
             sur_un_pont_automatique: false,
+            ponts_detectes: BTreeMap::new(),
+            ponts_a_la_main: BTreeMap::new(),
         }
     }
 }
@@ -292,6 +298,12 @@ impl Preparations {
         entree(&mut self.calage, id, &None, cap).verticales = Some(verticales);
     }
 
+    /// Essais : range tout ce qui cale une photo.
+    #[cfg(test)]
+    pub fn donner_calage(&mut self, id: &str, photo: PhotoCalage) {
+        self.calage.photos.insert(id.to_owned(), photo);
+    }
+
     /// Essais : range la position vérifiée d'une séquence.
     #[cfg(test)]
     pub fn donner_position(&mut self, sequence: &str, resultat: Resultat) {
@@ -304,29 +316,91 @@ impl Preparations {
 
     /// Sur un pont, la case du panneau hauteur ou la détection du profil : le LiDAR décrit alors le sol sous
     /// l'ouvrage, jamais retenu pour l'inclinaison. L'appelant recalcule ses mesures après un changement.
-    pub fn sur_un_pont(&self) -> bool {
-        self.calage.sur_un_pont
+    ///
+    /// `photo` : la photo affichée, ou une photo qui porte une mesure (elle a alors son propre état).
+    pub fn sur_un_pont(&self, photo: &str) -> bool {
+        self.calage.est_sur_un_pont(photo)
     }
 
-    /// La photo affichée est posée sur un tablier, d'après la détection (profil en travers, ou vue du dessus).
-    pub fn sur_un_pont_automatique(&self) -> bool {
-        self.sur_un_pont_automatique
+    /// La photo est posée sur un tablier sans que la case le dise, d'après la détection (profil en travers, ou vue du
+    /// dessus) : décocher la case n'aurait pas d'effet.
+    pub fn sur_un_pont_automatique(&self, photo: &str) -> bool {
+        let detectee = self.ponts_detectes.get(photo) == Some(&true);
+        let cochee = self
+            .ponts_a_la_main
+            .get(photo)
+            .copied()
+            .unwrap_or(self.sur_un_pont_manuel);
+        detectee || (self.sur_un_pont(photo) && !cochee)
     }
 
-    /// Case « Sur un pont » du panneau hauteur : même effet que la détection du profil, retenue tant qu'on ne
-    /// la décoche pas.
-    pub fn definir_sur_un_pont(&mut self, sur_un_pont: bool) {
+    /// Case « Sur un pont » du panneau hauteur : même effet que la détection du profil, retenue pour les prochaines
+    /// mesures tant qu'on ne la décoche pas. `photos` : la photo affichée et celles de la mesure en cours ; les autres
+    /// mesures gardent leur état.
+    pub fn definir_sur_un_pont(&mut self, sur_un_pont: bool, photos: &[&str]) {
         self.sur_un_pont_manuel = sur_un_pont;
+        for photo in photos {
+            if let Some(cochee) = self.ponts_a_la_main.get_mut(*photo) {
+                *cochee = sur_un_pont;
+            }
+        }
         self.retenir_sur_un_pont();
+    }
+
+    /// Donne leur propre état aux photos des mesures (`mesures` : les photos de chacune), pour qu'un résultat ne dépende
+    /// pas de la photo affichée : la case telle qu'elle était à la première visée, ou la détection. Une photo pour
+    /// laquelle rien n'a tranché (celle de droite de la vue partagée n'est jamais détectée) suit les autres photos de sa
+    /// mesure. Vrai si un état a changé : l'appelant recalcule alors ses mesures.
+    pub fn suivre_les_photos_mesurees<'a>(
+        &mut self,
+        mesures: impl Iterator<Item = Vec<&'a str>>,
+    ) -> bool {
+        let mut par_les_autres = BTreeSet::new();
+        for photos in mesures {
+            let detectee = photos
+                .iter()
+                .any(|photo| self.ponts_detectes.get(*photo) == Some(&true));
+            for photo in photos {
+                if !self.ponts_a_la_main.contains_key(photo) {
+                    self.ponts_a_la_main
+                        .insert(photo.to_owned(), self.sur_un_pont_manuel);
+                }
+                if detectee {
+                    par_les_autres.insert(photo);
+                }
+            }
+        }
+        let ponts = self
+            .ponts_a_la_main
+            .iter()
+            .map(|(photo, &cochee)| {
+                let detectee = self
+                    .ponts_detectes
+                    .get(photo)
+                    .copied()
+                    .unwrap_or_else(|| par_les_autres.contains(photo.as_str()));
+                (photo.clone(), cochee || detectee)
+            })
+            .collect();
+        let change = self.calage.ponts_par_photo != ponts;
+        self.calage.ponts_par_photo = ponts;
+        change
     }
 
     /// Pose la détection du tablier sous la photo affichée : `None` tant que rien ne le sait, l'état reste alors
     /// ce qu'il est — un pont reste retenu jusqu'à ce qu'une lecture tranche, sans basculer entre deux photos du
     /// même pont. Rend vrai si l'état effectif a changé, pour que l'appelant recalcule ses mesures.
-    pub fn poser_sur_un_pont_automatique(&mut self, sur_un_pont: Option<bool>) -> bool {
+    pub fn poser_sur_un_pont_automatique(
+        &mut self,
+        photo: &str,
+        sur_un_pont: Option<bool>,
+    ) -> bool {
         let Some(sur_un_pont) = sur_un_pont else {
             return false;
         };
+        if self.ponts_detectes.get(photo) != Some(&sur_un_pont) {
+            self.ponts_detectes.insert(photo.to_owned(), sur_un_pont);
+        }
         let change = self.sur_un_pont_automatique != sur_un_pont;
         self.sur_un_pont_automatique = sur_un_pont;
         self.retenir_sur_un_pont();
@@ -831,8 +905,8 @@ mod tests {
     #[test]
     fn pont_et_precision_visee() {
         let mut preparations = Preparations::default();
-        assert!(!preparations.sur_un_pont());
-        preparations.definir_sur_un_pont(true);
+        assert!(!preparations.sur_un_pont("a"));
+        preparations.definir_sur_un_pont(true, &[]);
         assert!(preparations.calage().sur_un_pont);
         let p = Photo {
             precision_horizontale: Some(2.0),
@@ -872,40 +946,78 @@ mod tests {
     #[test]
     fn la_detection_du_profil_vaut_la_case_sur_un_pont() {
         let mut preparations = Preparations::default();
-        assert!(!preparations.sur_un_pont());
-        assert!(!preparations.sur_un_pont_automatique());
+        assert!(!preparations.sur_un_pont("a"));
+        assert!(!preparations.sur_un_pont_automatique("a"));
         assert!(
-            !preparations.poser_sur_un_pont_automatique(None),
+            !preparations.poser_sur_un_pont_automatique("a", None),
             "rien de connu : pas de changement"
         );
         assert!(
-            preparations.poser_sur_un_pont_automatique(Some(true)),
+            preparations.poser_sur_un_pont_automatique("a", Some(true)),
             "première détection : changement"
         );
-        assert!(preparations.sur_un_pont());
+        assert!(preparations.sur_un_pont("a"));
         assert!(preparations.calage().sur_un_pont);
         assert!(
-            !preparations.poser_sur_un_pont_automatique(Some(true)),
+            !preparations.poser_sur_un_pont_automatique("a", Some(true)),
             "détection inchangée : pas de recalcul à demander"
         );
         // Détection en cours pour la photo suivante : le pont reste retenu, sans basculer
-        assert!(!preparations.poser_sur_un_pont_automatique(None));
-        assert!(preparations.sur_un_pont());
+        assert!(!preparations.poser_sur_un_pont_automatique("a", None));
+        assert!(preparations.sur_un_pont("a"));
         // En quittant le pont, la détection s'efface toute seule
-        assert!(preparations.poser_sur_un_pont_automatique(Some(false)));
-        assert!(!preparations.sur_un_pont());
+        assert!(preparations.poser_sur_un_pont_automatique("a", Some(false)));
+        assert!(!preparations.sur_un_pont("a"));
         // La case cochée à la main tient même sans détection, et l'état suit les deux à la fois
-        preparations.definir_sur_un_pont(true);
-        assert!(preparations.sur_un_pont());
-        assert!(!preparations.sur_un_pont_automatique());
-        preparations.poser_sur_un_pont_automatique(Some(true));
-        preparations.definir_sur_un_pont(false);
+        preparations.definir_sur_un_pont(true, &[]);
+        assert!(preparations.sur_un_pont("a"));
+        assert!(!preparations.sur_un_pont_automatique("a"));
+        preparations.poser_sur_un_pont_automatique("a", Some(true));
+        preparations.definir_sur_un_pont(false, &[]);
         assert!(
-            preparations.sur_un_pont(),
+            preparations.sur_un_pont("a"),
             "la détection tient seule, la case décochée ne l'emporte pas"
         );
-        preparations.poser_sur_un_pont_automatique(Some(false));
-        assert!(!preparations.sur_un_pont());
+        preparations.poser_sur_un_pont_automatique("a", Some(false));
+        assert!(!preparations.sur_un_pont("a"));
+    }
+
+    /// La case cochée ensuite pour une autre mesure ne touche pas la photo « a », qui porte la sienne ; la case cochée
+    /// pour « a » ne touche pas l'autre mesure.
+    #[test]
+    fn la_case_sur_un_pont_ne_vaut_que_pour_la_mesure_en_cours() {
+        let mut preparations = Preparations::default();
+        let mesures = || [vec!["a", "b"], vec!["c", "d"]].into_iter();
+        preparations.suivre_les_photos_mesurees(mesures().take(1));
+        preparations.definir_sur_un_pont(true, &["c"]);
+        assert!(preparations.suivre_les_photos_mesurees(mesures()));
+        let etats = |p: &Preparations| ["a", "b", "c", "d"].map(|id| p.sur_un_pont(id));
+        assert_eq!(etats(&preparations), [false, false, true, true]);
+        assert!(
+            !preparations.suivre_les_photos_mesurees(mesures()),
+            "rien de neuf : pas de recalcul"
+        );
+        preparations.definir_sur_un_pont(false, &["c", "d"]);
+        preparations.definir_sur_un_pont(true, &["a", "b"]);
+        preparations.suivre_les_photos_mesurees(mesures());
+        assert_eq!(etats(&preparations), [true, true, false, false]);
+        assert!(!preparations.sur_un_pont_automatique("a"));
+    }
+
+    /// Vue partagée : la photo de droite, jamais affichée seule, suit celle de gauche, détectée sur le tablier ; une
+    /// lecture qui tranche pour elle l'emporte.
+    #[test]
+    fn une_photo_mesuree_sans_detection_suit_les_autres_photos_de_sa_mesure() {
+        let mut preparations = Preparations::default();
+        let mesures = || std::iter::once(vec!["gauche", "droite"]);
+        preparations.poser_sur_un_pont_automatique("gauche", Some(true));
+        preparations.suivre_les_photos_mesurees(mesures());
+        assert!(preparations.sur_un_pont("droite"));
+        assert!(preparations.sur_un_pont_automatique("droite"));
+        preparations.poser_sur_un_pont_automatique("droite", Some(false));
+        preparations.suivre_les_photos_mesurees(mesures());
+        assert!(!preparations.sur_un_pont("droite"));
+        assert!(preparations.sur_un_pont("gauche"));
     }
 
     /// Essai réel : photo à 360° imajbox de Côte-d'Or (position RTK, séquence imajbox). Lecture par lecture avec leur

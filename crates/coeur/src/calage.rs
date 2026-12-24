@@ -120,14 +120,29 @@ pub struct Calage {
     pub photos: BTreeMap<String, PhotoCalage>,
     /// Case « Sur un pont » : le LiDAR décrit le sol sous l'ouvrage, jamais retenu.
     pub sur_un_pont: bool,
+    /// Photos qui ont leur propre état, quel que soit [`Calage::sur_un_pont`] : celles qui portent une mesure, dont le
+    /// résultat ne doit pas dépendre de la photo affichée.
+    pub ponts_par_photo: BTreeMap<String, bool>,
 }
 
 impl Calage {
+    /// La photo est-elle posée sur un pont ? Son propre état, sinon l'état commun.
+    pub fn est_sur_un_pont(&self, photo: &str) -> bool {
+        self.ponts_par_photo
+            .get(photo)
+            .copied()
+            .unwrap_or(self.sur_un_pont)
+    }
+
     /// Inclinaison retenue pour la photo, ou `None` : photo inconnue ou non calée (voir [`NON_CALEE`]).
     pub fn inclinaison(&self, photo: &str) -> Option<Inclinaison> {
         let donnees = self.photos.get(photo)?;
         self.par_verticales(donnees)
-            .or_else(|| self.par_lidar(donnees))
+            .or_else(|| {
+                (!self.est_sur_un_pont(photo))
+                    .then(|| self.par_lidar(donnees))
+                    .flatten()
+            })
             .or_else(|| par_verticales_elargies(donnees))
     }
 
@@ -157,11 +172,8 @@ impl Calage {
         ))
     }
 
-    /// Pente et dévers du LiDAR HD, décalés comme le montre la séquence.
+    /// Pente et dévers du LiDAR HD, décalés comme le montre la séquence. Jamais pour une photo posée sur un pont.
     fn par_lidar(&self, donnees: &PhotoCalage) -> Option<Inclinaison> {
-        if self.sur_un_pont {
-            return None;
-        }
         let modele = self.modele_de_la_sequence(donnees.sequence.as_deref()?)?;
         let sol = donnees.sol_utilisable()?;
         let avant = sol.pente + modele.decalage_tangage;
@@ -288,6 +300,17 @@ mod tests {
             calage.inclinaison("p0").unwrap().source,
             SourceInclinaison::Verticales
         );
+    }
+
+    #[test]
+    fn l_etat_propre_d_une_photo_l_emporte_sur_l_etat_commun() {
+        let mut calage = sequence_calee();
+        calage.ponts_par_photo.insert("sans".into(), false);
+        calage.sur_un_pont = true;
+        assert!(calage.inclinaison("sans").is_some());
+        calage.ponts_par_photo.insert("sans".into(), true);
+        calage.sur_un_pont = false;
+        assert_eq!(calage.inclinaison("sans"), None);
     }
 
     #[test]

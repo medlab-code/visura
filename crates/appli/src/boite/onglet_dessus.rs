@@ -40,7 +40,8 @@ pub fn onglet_dessus(
                 texte_grise(ui, "Aucune photo à 360° munie de son cap.");
             }
             ui.separator();
-            options_du_dessus(ui, dessus, preparations, limite_texture);
+            let sur_un_pont = photo.is_some_and(|p| preparations.sur_un_pont(&p.fiche.id));
+            options_du_dessus(ui, dessus, sur_un_pont, limite_texture);
         } else {
             texte_grise(
                 ui,
@@ -111,7 +112,7 @@ fn ce_que_vaut_le_calcul(ui: &mut Ui, calcul: Lignes) {
 fn options_du_dessus(
     ui: &mut Ui,
     dessus: &mut VueDuDessus,
-    preparations: &Preparations,
+    sur_un_pont: bool,
     limite_texture: u32,
 ) {
     let largeur = ui.available_width();
@@ -129,7 +130,6 @@ fn options_du_dessus(
     .on_hover_text("4 096 px pour 30 m au lieu de 2 048")
     .on_disabled_hover_text("La carte graphique n'accepte pas les images de 4 096 px");
     // « Sur un pont » impose le sol plat : l'interrupteur est alors allumé et grisé.
-    let sur_un_pont = preparations.sur_un_pont();
     let mut sol_plat = dessus.sol_plat || sur_un_pont;
     let reponse = ui
         .add_enabled(

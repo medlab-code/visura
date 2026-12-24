@@ -230,6 +230,8 @@ Découpage du calage et de la précision (17/12/2026) :
   raccords et confiance de l'inclinaison, avec la vue du dessus (étape 4). D'ici là, une photo de rase campagne sans
   verticales reste non calée dans Visura, alors que `web-measures` lui donne l'inclinaison de la route ; sur un pont,
   la détection de la BD TOPO impose « Sur un pont » toute seule (profil en travers, vue du dessus).
+  Chaque photo qui porte une mesure garde son propre état « Sur un pont » (24/12/2026) : la hauteur ne dépend plus de la
+  photo affichée ensuite, et la case ne vaut que pour la mesure en cours et les prochaines.
 
 ### 3. Enregistrement — à faire
 
