@@ -530,7 +530,7 @@ fn statut_et_commentaire(ui: &mut Ui, couche: &mut CoucheChargee) {
                 });
         });
         reglage(ui, "Commentaire", |ui| {
-            champ_attribut(ui, couche, sel_idx, "verif_note");
+            champ_attribut(ui, couche, sel_idx, "verif_note", None);
         });
         if statut_modifie && let Some(idx) = sel_idx {
             couche.poser_attribut(idx, "verif", Valeur::depuis_texte_saisi(&statut_courant));
@@ -548,7 +548,7 @@ fn attributs_de_l_objet(ui: &mut Ui, couche: &mut CoucheChargee, index: usize) {
             for colonne in &colonnes {
                 if colonne != "verif" && colonne != "verif_note" {
                     reglage(ui, colonne, |ui| {
-                        champ_attribut(ui, couche, Some(index), colonne);
+                        champ_attribut(ui, couche, Some(index), colonne, None);
                     })
                     .response
                     .on_hover_text(colonne);
@@ -681,11 +681,13 @@ fn reglage_des_etiquettes(ui: &mut Ui, couche: &mut CoucheChargee) -> bool {
 
 /// Champ de saisie d'un attribut, avec la liste des valeurs déjà saisies dans sa colonne. La valeur n'est interprétée qu'à
 /// la sortie du champ, jamais à chaque frappe. Vrai si l'utilisateur en sort par la touche Entrée.
+/// `repris` : le champ revient-il dans les prochaines couches de relevé, réglable sous la liste.
 pub fn champ_attribut(
     ui: &mut Ui,
     couche: &mut CoucheChargee,
     index_objet: Option<usize>,
     colonne: &str,
+    repris: Option<&mut bool>,
 ) -> bool {
     let mut texte = index_objet.map_or_else(String::new, |i| couche.texte_attribut(i, colonne));
     // Un champ par objet et par colonne : le curseur ne passe pas d'un objet à l'autre.
@@ -703,7 +705,7 @@ pub fn champ_attribut(
         couche.terminer_saisie();
     }
     if let Some(index) = index_objet
-        && let Some(valeur) = choix_d_une_valeur(ui, couche, colonne)
+        && let Some(valeur) = choix_d_une_valeur(ui, couche, colonne, repris)
     {
         couche.terminer_saisie();
         couche.poser_attribut(index, colonne, valeur);
@@ -712,7 +714,12 @@ pub fn champ_attribut(
 }
 
 /// Bouton qui déroule les valeurs déjà saisies dans la colonne ; rend celle que l'utilisateur choisit.
-fn choix_d_une_valeur(ui: &mut Ui, couche: &CoucheChargee, colonne: &str) -> Option<Valeur> {
+fn choix_d_une_valeur(
+    ui: &mut Ui,
+    couche: &CoucheChargee,
+    colonne: &str,
+    repris: Option<&mut bool>,
+) -> Option<Valeur> {
     let bouton = bouton_icone(ui, Icone::Replier, "Valeurs déjà saisies");
     let menu = Popup::menu(&bouton)
         .id(bouton.id.with(("valeurs", colonne)))
@@ -728,7 +735,12 @@ fn choix_d_une_valeur(ui: &mut Ui, couche: &CoucheChargee, colonne: &str) -> Opt
                     .take(VALEURS_MAX)
                     .find(|valeur| ui.button(valeur.texte_saisie()).clicked())
             };
-            defilement.show(ui, choisir).inner
+            let choix = defilement.show(ui, choisir).inner;
+            if let Some(repris) = repris {
+                ui.separator();
+                ui.checkbox(repris, "Reprendre ce champ dans les prochaines couches");
+            }
+            choix
         });
     menu.and_then(|menu| menu.inner)
 }
@@ -863,7 +875,7 @@ mod tests {
                 let mut sortie = contexte.run_ui(entree, |ui| {
                     CentralPanel::default().show(ui, |ui| {
                         let couche = sig.couche_mut().unwrap();
-                        champ_attribut(ui, couche, Some(0), "verif_note");
+                        champ_attribut(ui, couche, Some(0), "verif_note", None);
                     });
                 });
                 sortie.textures_delta.clear();

@@ -313,7 +313,10 @@ numéro plus un, modifiable ; un champ « id » ajouté pendant le relevé numé
 Bouton « Valider » de la fiche (ou Entrée depuis un champ) : passe à l'objet suivant ; cliquer directement sur celui-ci
 vaut aussi validation.
 
-Reste : modèles de champs d'un relevé à l'autre ; relancer une lecture de voie, PR ou commune qui a échoué ; la question de
+Fait (24/12/2026) : une couche de relevé neuve reprend les champs de la précédente, d'une séance à l'autre. Un champ ajouté
+est repris d'office ; une case, sous la liste de ses valeurs, permet de ne plus le reprendre.
+
+Reste : relancer une lecture de voie, PR ou commune qui a échoué ; la question de
 la couche revient après un redémarrage.
 
 Fait (20/12/2026) : favoris, portés de `favoris.js` de `web-measures`. Onglet « Favoris » de la boîte

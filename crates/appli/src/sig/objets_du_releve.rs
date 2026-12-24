@@ -16,8 +16,39 @@ use services::panoramax::{Photo, distance_m};
 use super::sig_gestes::GesteSig;
 use super::{CoucheChargee, SessionSig};
 
-/// Champs proposés dans une couche de relevé neuve, à remplir par l'utilisateur.
-const CHAMPS_DE_DEPART: [&str; 2] = ["type", "commentaire"];
+/// Champs à remplir par l'utilisateur dans une couche de relevé neuve, gardés d'une couche et d'une séance à l'autre.
+pub struct ChampsDuReleve(Vec<String>);
+
+impl Default for ChampsDuReleve {
+    fn default() -> Self {
+        Self(["type", "commentaire"].map(str::to_owned).to_vec())
+    }
+}
+
+impl ChampsDuReleve {
+    /// Champs enregistrés par [`Self::en_json`] ; ceux de départ s'ils sont illisibles.
+    pub fn depuis_json(texte: &str) -> Self {
+        serde_json::from_str(texte).map(Self).unwrap_or_default()
+    }
+
+    pub fn en_json(&self) -> String {
+        serde_json::to_string(&self.0).unwrap_or_default()
+    }
+
+    pub fn contient(&self, nom: &str) -> bool {
+        self.0.iter().any(|champ| champ.eq_ignore_ascii_case(nom))
+    }
+
+    /// Reprend ou non le champ `nom` dans les prochaines couches.
+    pub fn reprendre(&mut self, nom: &str, repris: bool) {
+        if !repris {
+            self.0.retain(|champ| !champ.eq_ignore_ascii_case(nom));
+        } else if !self.contient(nom) && !est_remplie_par_le_releve(nom) {
+            self.0.push(nom.to_owned());
+        }
+    }
+}
+
 /// Colonnes que le relevé remplit seul.
 const COLONNES_REMPLIES: [&str; 9] = [
     "voie",
@@ -110,16 +141,18 @@ impl SessionSig {
 
     /// Remplace la couche chargée par une couche de relevé vide.
     pub fn creer_la_couche_du_releve(&mut self, nom: String) {
-        let colonnes = CHAMPS_DE_DEPART.iter().chain(&COLONNES_REMPLIES);
+        let champs = self.champs_du_releve.0.clone();
+        let etiquette = champs.first().cloned().unwrap_or_default();
+        let remplies = COLONNES_REMPLIES.map(str::to_owned);
         let couche = CoucheSig {
             objets: Vec::new(),
-            colonnes: colonnes.map(|&nom| nom.to_owned()).collect(),
+            colonnes: champs.into_iter().chain(remplies).collect(),
             crs_origine: Crs::Wgs84,
             entites_gardees: Vec::new(),
             nb_ignores: 0,
         };
         let mut chargee = CoucheChargee::nouvelle(couche, nom, None);
-        chargee.style.etiquette_carte = CHAMPS_DE_DEPART[0].to_owned();
+        chargee.style.etiquette_carte = etiquette;
         chargee.recalculer();
         self.remplacer_la_couche(chargee);
         self.message = None;
@@ -250,7 +283,7 @@ impl SessionSig {
         }
     }
 
-    /// Ajoute un champ à la couche ; faux si son nom est vide ou déjà pris.
+    /// Ajoute un champ à la couche et aux prochaines couches de relevé ; faux si son nom est vide ou déjà pris.
     pub fn ajouter_un_champ(&mut self, nom: &str) -> bool {
         let nom = nom.trim();
         let Some(couche) = &mut self.couche else {
@@ -263,6 +296,7 @@ impl SessionSig {
         couche.couche.ajouter_un_champ(nom);
         couche.marquer_modifiee();
         couche.recalculer();
+        self.champs_du_releve.reprendre(nom, true);
         true
     }
 }

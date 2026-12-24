@@ -52,6 +52,7 @@ use crate::carte::projeter;
 use crate::carte::remplissage::maillage_du_polygone;
 use crate::historique::Historique;
 use crate::mesures::dessin_hauteur::{Cadre, projeter_sur_segment};
+use crate::sig::objets_du_releve::ChampsDuReleve;
 use crate::sig::sig_gestes::GesteSig;
 
 const RAYON_CLIC_MARQUE_PX: f32 = 12.0;
@@ -363,6 +364,7 @@ pub struct SessionSig {
     a_confirmer: Option<ActionSensible>,
     /// Réglages d'une couche de la séance précédente restée illisible : gardés avec son fichier.
     reglages_non_restaures: Option<String>,
+    pub champs_du_releve: ChampsDuReleve,
     gestes_bloques: bool,
 }
 

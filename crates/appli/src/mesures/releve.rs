@@ -656,6 +656,7 @@ mod tests {
     use crate::mesures::panneau_releve;
     use crate::photo::essais::fiche_a_360;
     use crate::sig::essais;
+    use crate::sig::objets_du_releve::ChampsDuReleve;
 
     const ORIGINE: LonLat = LonLat {
         lon: 4.8,
@@ -830,6 +831,23 @@ mod tests {
         assert!(banc.ecart_m(0, objet) < 0.05);
         banc.annuler();
         assert_eq!(banc.sig.nombre_objets(), 0, "aucun geste de trop");
+    }
+
+    #[test]
+    fn une_couche_neuve_reprend_les_champs_de_la_precedente() {
+        let mut banc = Banc::nouveau(SessionSig::default());
+        banc.relever(lieu(6.0, 12.0));
+        assert!(banc.sig.ajouter_un_champ("Hauteur"));
+        assert!(banc.sig.ajouter_un_champ("id"));
+        banc.sig.champs_du_releve.reprendre("commentaire", false);
+        // Séance suivante, sans couche chargée.
+        let garde = banc.sig.champs_du_releve.en_json();
+        let mut banc = Banc::nouveau(SessionSig::default());
+        banc.sig.champs_du_releve = ChampsDuReleve::depuis_json(&garde);
+        banc.relever(lieu(6.0, 12.0));
+        let colonnes = &banc.sig.couche().unwrap().couche.colonnes;
+        assert_eq!(colonnes[..4], ["type", "Hauteur", "id", "voie"]);
+        assert_eq!(banc.valeur(0, "id"), Valeur::Nombre(1.0));
     }
 
     #[test]

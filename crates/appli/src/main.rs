@@ -95,6 +95,7 @@ use profil::{CLE_PROFIL, PhotoDuProfil, Preferences, ProfilEnTravers};
 use services_reseau::VerificationServices;
 use sig::confirmation_sig;
 use sig::fiche_sig::{ActionFiches, ContexteFiches, SessionFichesSig};
+use sig::objets_du_releve::ChampsDuReleve;
 use sig::panneau_sig::ActionSig;
 use sig::{ActionSensible, SessionSig};
 
@@ -353,6 +354,12 @@ impl Visura {
                     && let Some(chemin) = chemin_couche_sig()
                 {
                     sig.restaurer_depuis_session(&texte, &chemin);
+                }
+                if let Some(texte) = creation
+                    .storage
+                    .and_then(|stockage| stockage.get_string(CLE_CHAMPS_DU_RELEVE))
+                {
+                    sig.champs_du_releve = ChampsDuReleve::depuis_json(&texte);
                 }
                 sig
             },
@@ -1326,6 +1333,9 @@ const CLE_NUMERO_DE_PARCELLE: &str = "numero_de_parcelle";
 /// Réglages et métadonnées de la couche SIG chargée (JSON) dans le stockage de l'application.
 const CLE_SIG: &str = "couche_sig";
 
+/// Champs d'une couche de relevé neuve (JSON) dans le stockage de l'application.
+const CLE_CHAMPS_DU_RELEVE: &str = "champs_du_releve";
+
 /// Fichier JSON où les mesures sont conservées entre séances (dans le dossier de données d'eframe).
 fn chemin_des_mesures() -> Option<std::path::PathBuf> {
     eframe::storage_dir("Visura").map(|dossier| dossier.join("mesures.json"))
@@ -1770,6 +1780,7 @@ impl eframe::App for Visura {
         );
         stockage.set_string(CLE_DERNIERE_PHOTO, self.derniere_photo.clone());
         self.hauteur.enregistrer();
+        stockage.set_string(CLE_CHAMPS_DU_RELEVE, self.sig.champs_du_releve.en_json());
         if let Some(chemin) = chemin_couche_sig() {
             stockage.set_string(CLE_SIG, self.sig.sauvegarder_session(&chemin));
         }
