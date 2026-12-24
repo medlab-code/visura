@@ -12,7 +12,7 @@ use geo::departements::Departement;
 use crate::boite::fiche::{bouton_bleu, gras};
 use crate::dossier::format::Dossier;
 use crate::enregistrer_sous::nom_du_fichier;
-use crate::favoris::Favoris;
+use crate::favoris::{Favori, Favoris};
 use crate::filtres::Filtres;
 use crate::mesures::mesure_hauteur::SessionHauteur;
 use crate::sig::SessionSig;
@@ -54,6 +54,8 @@ struct Proposition {
     effet: String,
     cochee: bool,
     etat: Etat,
+    /// Une part du dossier est laissée de côté au profit de ce qui est déjà là.
+    incomplete: bool,
 }
 
 impl Proposition {
@@ -64,6 +66,7 @@ impl Proposition {
             effet,
             cochee,
             etat: Etat::AuChoix,
+            incomplete: false,
         }
     }
 
@@ -142,7 +145,7 @@ impl Choix {
     pub fn tout_est_repris(&self) -> bool {
         self.propositions
             .iter()
-            .all(|p| p.etat == Etat::DejaLa || p.est_reprise())
+            .all(|p| !p.incomplete && (p.etat == Etat::DejaLa || p.est_reprise()))
     }
 
     /// Message de fin : ce qui a été repris.
@@ -238,15 +241,22 @@ fn proposer_les_mesures(dossier: &Dossier, en_cours: &TravailEnCours<'_>) -> Opt
         n => compter(n, "mesure"),
     };
     let nouvelles = en_cours.mesures.nombre_de_nouvelles(mesures);
-    if nombre > 0 && nouvelles == 0 {
-        return Some(Proposition::deja_la(PARTIE, texte, "Déjà dans vos mesures"));
-    }
-    Some(Proposition::new(
-        PARTIE,
-        texte,
-        ajout("vos mesures", nombre - nouvelles),
-        true,
-    ))
+    let proposition = match (nouvelles, en_cours.mesures.manque_de_reglages(mesures)) {
+        (0, false) if nombre == 0 => Proposition::deja_la(PARTIE, texte, "Profils déjà réglés ici"),
+        (0, false) => Proposition::deja_la(PARTIE, texte, "Déjà dans vos mesures"),
+        (0, true) if nombre > 0 => {
+            let effet = "Seuls les réglages des profils s'ajouteront".to_owned();
+            Proposition::new(PARTIE, texte, effet, true)
+        }
+        _ => {
+            let effet = ajout("vos mesures", nombre - nouvelles);
+            Proposition::new(PARTIE, texte, effet, true)
+        }
+    };
+    Some(Proposition {
+        incomplete: en_cours.mesures.contredit_des_reglages(mesures),
+        ..proposition
+    })
 }
 
 fn proposer_la_couche(dossier: &Dossier, en_cours: &TravailEnCours<'_>) -> Option<Proposition> {
@@ -284,15 +294,20 @@ fn proposer_les_favoris(dossier: &Dossier, en_cours: &TravailEnCours<'_>) -> Opt
         .iter()
         .filter(|favori| en_cours.favoris.contient(&favori.id))
         .count();
-    if connus == favoris.nombre() {
-        return Some(Proposition::deja_la(PARTIE, texte, "Déjà dans vos favoris"));
-    }
-    Some(Proposition::new(
-        PARTIE,
-        texte,
-        ajout("vos favoris", connus),
-        true,
-    ))
+    let proposition = if connus == favoris.nombre() {
+        Proposition::deja_la(PARTIE, texte, "Déjà dans vos favoris")
+    } else {
+        Proposition::new(PARTIE, texte, ajout("vos favoris", connus), true)
+    };
+    // Un favori connu garde son titre d'ici.
+    let autre_titre = |favori: &Favori| {
+        let mut miens = en_cours.favoris.liste().iter();
+        miens.any(|mien| mien.id == favori.id && mien.titre != favori.titre)
+    };
+    Some(Proposition {
+        incomplete: favoris.liste().iter().any(autre_titre),
+        ..proposition
+    })
 }
 
 /// La photo se rouvre dans son département et son instance : ailleurs, elle serait refusée.
@@ -338,6 +353,7 @@ mod tests {
     use crate::boite::boite_infos::essais::{centre_du_texte, clic};
     use crate::dossier::format::essais::{PHOTO, dossier_complet, favoris};
     use crate::mesures::seance::essais::session_de_la_version_1;
+    use crate::profil::Recalage;
     use crate::sig::couche_de_dossier::essais::session_avec_reglages;
 
     #[derive(Default)]
@@ -430,6 +446,49 @@ mod tests {
         let choix = travail.choix(&dossier_complet()).unwrap();
         assert_eq!(reprises(&choix), [Partie::Couche, Partie::Vue]);
         assert!(choix.tout_est_repris());
+    }
+
+    #[test]
+    fn des_reglages_de_profils_absents_d_ici_se_reprennent_meme_sans_mesure_nouvelle() {
+        let mut travail = Travail {
+            mesures: session_de_la_version_1(),
+            ..Travail::default()
+        };
+        let mesures = &mut travail.mesures.mesures;
+        let reglage = mesures.recalages().de("a");
+        assert!(!reglage.est_automatique());
+        mesures.recaler_le_profil("a", Recalage::default(), 1);
+        let choix = travail.choix(&dossier_complet()).unwrap();
+        assert!(choix.est_reprise(Partie::Mesures));
+        assert_eq!(
+            effets(&choix)[0],
+            "Seuls les réglages des profils s'ajouteront"
+        );
+        let Some(Ok(gardees)) = choix.dossier.mesures else {
+            panic!("mesures illisibles");
+        };
+        travail.mesures.ajouter_du_dossier(gardees);
+        assert_eq!(travail.mesures.mesures.recalages().de("a"), reglage);
+    }
+
+    /// Le dossier garde alors un réglage ou un titre que rien ici ne contient : ne pas proposer de le remplacer.
+    #[test]
+    fn un_reglage_ou_un_titre_different_n_est_pas_tout_repris() {
+        let mut regle = Travail {
+            mesures: session_de_la_version_1(),
+            ..Travail::default()
+        };
+        let mut reglage = regle.mesures.mesures.recalages().de("a");
+        reglage.bords.gauche = Some(-4.5);
+        regle.mesures.mesures.recaler_le_profil("a", reglage, 1);
+        assert!(!regle.choix(&dossier_complet()).unwrap().tout_est_repris());
+
+        let mut renomme = Travail {
+            favoris: favoris(&[PHOTO]),
+            ..Travail::default()
+        };
+        renomme.favoris.renommer(PHOTO, "Mon pont");
+        assert!(!renomme.choix(&dossier_complet()).unwrap().tout_est_repris());
     }
 
     #[test]

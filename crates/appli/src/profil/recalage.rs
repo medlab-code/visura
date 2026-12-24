@@ -90,6 +90,19 @@ impl Recalages {
         self.0.get(photo).copied().unwrap_or_default()
     }
 
+    /// Vrai si `autres` règle une photo qui ne l'est pas encore ici.
+    pub fn manque_de(&self, autres: &Self) -> bool {
+        autres.0.keys().any(|photo| !self.0.contains_key(photo))
+    }
+
+    /// Vrai si les deux règlent une même photo différemment.
+    pub fn contredit(&self, autres: &Self) -> bool {
+        autres
+            .0
+            .iter()
+            .any(|(photo, reglage)| self.0.get(photo).is_some_and(|mien| mien != reglage))
+    }
+
     /// Ajoute les réglages des photos qui n'en ont pas encore.
     pub fn completer(&mut self, autres: Self) {
         for (photo, recalage) in autres.0 {

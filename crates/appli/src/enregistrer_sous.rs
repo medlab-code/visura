@@ -28,13 +28,18 @@ pub fn enregistrer_sous(
     Ok(Some(chemin))
 }
 
-/// Chemin choisi, avec `extension` ajoutée si le nom n'en a pas. Erreur si ce nom complété existe déjà : la fenêtre n'a
-/// demandé de confirmer le remplacement que pour le nom saisi.
+/// Chemin choisi, avec `extension` ajoutée s'il ne finit pas par elle : « PR 12.5 » n'a pas d'extension. Erreur si ce nom
+/// complété existe déjà : la fenêtre n'a demandé de confirmer le remplacement que pour le nom saisi.
 fn avec_extension(choisi: PathBuf, extension: &str) -> Result<PathBuf, String> {
-    if choisi.extension().is_some() {
+    let presente = choisi
+        .extension()
+        .is_some_and(|saisie| saisie.eq_ignore_ascii_case(extension));
+    if presente {
         return Ok(choisi);
     }
-    let complet = choisi.with_extension(extension);
+    let mut complet = choisi.into_os_string();
+    complet.push(format!(".{extension}"));
+    let complet = PathBuf::from(complet);
     if complet.exists() {
         return Err(format!("{} existe déjà", nom_du_fichier(&complet)));
     }
@@ -55,14 +60,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn un_nom_sans_extension_la_recoit_les_autres_restent() {
+    fn un_nom_sans_l_extension_attendue_la_recoit() {
         for (choisi, attendu) in [
-            ("/a/b/vue", "/a/b/vue.tif"),
-            ("/a/b/vue.tiff", "/a/b/vue.tiff"),
-            ("/a/b/vue.TIF", "/a/b/vue.TIF"),
-            ("/a/b/v2.0", "/a/b/v2.0"),
+            ("/a/b/vue", "/a/b/vue.visura"),
+            ("/a/b/vue.VISURA", "/a/b/vue.VISURA"),
+            ("/a/b/D974 PR 12.5", "/a/b/D974 PR 12.5.visura"),
+            ("/a/b/releve 24.12.2026", "/a/b/releve 24.12.2026.visura"),
         ] {
-            assert_eq!(avec_extension(choisi.into(), "tif"), Ok(attendu.into()));
+            assert_eq!(avec_extension(choisi.into(), "visura"), Ok(attendu.into()));
         }
     }
 

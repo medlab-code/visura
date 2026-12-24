@@ -60,7 +60,7 @@ use dessus::reglage_dessus::{CLE_REGLAGES_DESSUS, Reglages};
 use dessus::rendu_dessus::RenduDessus;
 use dessus::vue_dessus::{VueAffichee, VueDuDessus};
 use dessus::{teinte, vue_dessus};
-use dossier::passage::passer_au_visura_ouvert;
+use dossier::passage::{self, Lancement, Reception};
 use dossier::{DossierDeTravail, est_un_dossier};
 use favoris::SessionFavoris;
 use fenetre::affichage::Affichage;
@@ -203,7 +203,11 @@ fn dossiers_du_cache() -> impl Iterator<Item = std::path::PathBuf> {
 }
 
 impl Visura {
-    fn new(creation: &eframe::CreationContext<'_>) -> Self {
+    fn new(
+        creation: &eframe::CreationContext<'_>,
+        reception: Option<Reception>,
+        premier_dossier: Option<std::path::PathBuf>,
+    ) -> Self {
         let contexte = &creation.egui_ctx;
         theme::appliquer(contexte);
         egui_extras::install_image_loaders(contexte);
@@ -371,7 +375,7 @@ impl Visura {
             vidage_cache: None,
             export_dessus: ExportDessus::default(),
             export_mesures: ExportMesures::default(),
-            dossier: DossierDeTravail::new(eframe::storage_dir("Visura").as_deref(), contexte),
+            dossier: DossierDeTravail::new(reception, premier_dossier, contexte),
             message_cache: None,
             chrono: std::env::var_os("VISURA_CHRONO")
                 .is_some_and(|v| !v.is_empty())
@@ -1042,7 +1046,9 @@ impl Visura {
             .as_ref()
             .and_then(|photo| self.ponts.sous(&photo.fiche.id));
         let etat_favoris = self.favoris.etat();
-        let etat_du_dossier = self.dossier.etat(self.rien_a_enregistrer());
+        let etat_du_dossier = self
+            .dossier
+            .etat(self.rien_a_enregistrer(), self.fiches_sig.est_occupee());
         self.boite.afficher(
             ui,
             (&mut self.hauteur.mesures, &self.export_mesures),
@@ -1376,15 +1382,15 @@ impl Visura {
         if self.dossier.choix_ouvert() {
             return;
         }
-        let dossier = contexte.input(|i| {
-            let mut chemins = i.raw.dropped_files.iter().map(|f| f.path());
+        let dossiers: Vec<_> = contexte.input(|i| {
+            let chemins = i.raw.dropped_files.iter().map(|f| f.path());
             chemins
-                .find(|chemin| est_un_dossier(chemin))
+                .filter(|chemin| est_un_dossier(chemin))
                 .map(|chemin| chemin.to_path_buf())
+                .collect()
         });
-        if let Some(chemin) = dossier {
-            self.lire_le_dossier(contexte, chemin);
-            return;
+        for chemin in dossiers {
+            self.dossier.ajouter(chemin);
         }
         let fichiers_deposes: Vec<_> = contexte.input(|i| {
             i.raw
@@ -1914,22 +1920,31 @@ fn options_fenetre() -> eframe::NativeOptions {
 
 fn main() -> eframe::Result {
     let dossier = dossier_du_lancement();
-    if let (Some(donnees), Some(dossier)) = (eframe::storage_dir("Visura"), &dossier)
-        && passer_au_visura_ouvert(&donnees, dossier)
-    {
-        return Ok(());
-    }
+    let lancement = eframe::storage_dir("Visura").map_or(Lancement::Ouvrir(None), |donnees| {
+        passage::lancer(&donnees, dossier.as_deref())
+    });
+    let reception = match lancement {
+        Lancement::Ouvrir(reception) => reception,
+        Lancement::Transmis => return Ok(()),
+        Lancement::SansReponse => {
+            signaler_le_visura_muet();
+            return Ok(());
+        }
+    };
     eframe::run_native(
         "Visura",
         options_fenetre(),
-        Box::new(move |creation| {
-            let mut visura = Visura::new(creation);
-            if let Some(chemin) = dossier {
-                visura.lire_le_dossier(&creation.egui_ctx, chemin);
-            }
-            Ok(Box::new(visura))
-        }),
+        Box::new(move |creation| Ok(Box::new(Visura::new(creation, reception, dossier)))),
     )
+}
+
+/// Un second Visura écraserait les fichiers de séance de celui qui est ouvert.
+fn signaler_le_visura_muet() {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title("Visura")
+        .set_description("Visura est déjà ouvert, mais ne répond pas. Fermez-le, puis relancez-le.")
+        .show();
 }
 
 /// Dossier de travail ouvert depuis le gestionnaire de fichiers : son chemin est le premier argument.

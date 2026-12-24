@@ -249,6 +249,7 @@ Fait (24/12/2026), reste à valider à l'écran : export des mesures en CSV (tab
 bouton de l'onglet « Mesures »), écrits comme les couches SIG. Une ligne par mesure, et par sommet ou écart d'une hauteur à
 plusieurs sommets : valeur, incertitude (deux écarts-types), remarque, jour de prise de vue, photos en UUID entier, lien
 Panoramax, position. Une mesure sans valeur est laissée de côté, et le message de fin le dit.
+L'incertitude des hauteurs, à un écart-type jusque-là, est passée à deux, à l'écran comme à l'export.
 
 Fait (24/12/2026), reste à valider à l'écran : dossier de travail (`dossier`, onglet « Application »), un seul fichier
 « .visura » (JSON) avec les mesures, la couche SIG et ses réglages, les favoris et la vue (photo, direction, département,
@@ -256,8 +257,9 @@ instance). Il s'ouvre par l'onglet, par un dépôt sur la fenêtre ou depuis le 
 ce qu'elle fera : mesures et favoris s'ajoutent, sans doublon (Ctrl+Z retire les mesures) ; la couche remplace celle en cours,
 et n'est alors pas cochée d'avance. Le chemin du fichier de la couche n'est pas gardé. Icône des fichiers :
 `assets/icone-dossier.svg`. Double-clic : associé sous Linux par `tools/installer-bureau.sh`, sous Windows par une case de la
-fiche (`dossier::association`, registre de l'utilisateur, sans droits d'administrateur ; à essayer sur un poste Windows). Si
-Visura est déjà ouvert, il reçoit le dossier (`dossier::passage`) : deux Visura s'écraseraient leurs fichiers de séance.
+fiche (`dossier::association`, registre de l'utilisateur, sans droits d'administrateur ; à essayer sur un poste Windows). Un
+seul Visura à la fois (`dossier::passage`) : deux s'écraseraient leurs fichiers de séance. Un lancement de plus passe son
+dossier à celui qui est ouvert, ramène sa fenêtre devant et s'arrête.
 Indépendant de `web-measures`, qui sera supprimé une fois le portage terminé (décision de l'auteur, 24/12/2026).
 
 Abandonné (décision de l'auteur, 24/12/2026) : capture HD tirée de la photo HD.

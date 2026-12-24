@@ -20,6 +20,7 @@ use std::fmt;
 
 use geo::geodesie::LonLat;
 
+use crate::dessus::incertitude::ECARTS_TYPES_AFFICHES;
 use crate::inclinaison::{redresser, verticale_depuis_composantes};
 use crate::points::{ErreurPoints, Vecteur, direction, plan_face_camera, sur_le_plan};
 use crate::repere::{PointLocal, vers_geographique, vers_local};
@@ -53,10 +54,19 @@ pub struct Direction {
 pub struct Hauteur {
     /// Hauteur du sommet au-dessus du pied (m).
     pub valeur: f64,
-    /// Incertitude (m), `None` si elle n'est pas calculable.
+    /// Incertitude (m, un écart-type), `None` si elle n'est pas calculable. À l'écran et à l'export :
+    /// [`Hauteur::incertitude_affichee`].
     pub incertitude: Option<f64>,
     /// Distance horizontale de la photo au pied (m).
     pub distance: f64,
+}
+
+impl Hauteur {
+    /// Incertitude à montrer (m) : [`ECARTS_TYPES_AFFICHES`] écarts-types, comme les largeurs et les longueurs.
+    pub fn incertitude_affichee(&self) -> Option<f64> {
+        self.incertitude
+            .map(|incertitude| ECARTS_TYPES_AFFICHES * incertitude)
+    }
 }
 
 /// Mesure refusée.
@@ -65,6 +75,7 @@ pub enum ErreurHauteur {
     SommetSousLePied,
     SommetTropHaut,
     TropImprecise {
+        /// Un écart-type (m) ; le message en montre [`ECARTS_TYPES_AFFICHES`].
         incertitude: f64,
         valeur: f64,
     },
@@ -94,7 +105,7 @@ impl fmt::Display for ErreurHauteur {
             } => write!(
                 f,
                 "Mesure trop imprécise (±{} m pour {} m) : visez depuis une photo plus proche ou mieux placée.",
-                francais(*incertitude),
+                francais(ECARTS_TYPES_AFFICHES * incertitude),
                 francais(*valeur)
             ),
             Self::Plan(erreur) => erreur.fmt(f),
@@ -512,6 +523,15 @@ mod tests {
         let (pied, sommet) = pied_et_sommet(0.0, 10.0, 2.0, 4.0);
         let h = mesurer(PHOTO, pied, sommet, point_a(0.0, 10.0), None, 0.3, 0.0).unwrap();
         assert_eq!(h.incertitude, None);
+        assert_eq!(h.incertitude_affichee(), None);
+    }
+
+    #[test]
+    fn l_incertitude_affichee_vaut_deux_ecarts_types() {
+        let (pied, sommet) = pied_et_sommet(0.0, 10.0, 2.0, 4.0);
+        let point = point_a(0.0, 10.0);
+        let h = mesurer(PHOTO, pied, sommet, point, Some(0.1), 0.3, 0.0).unwrap();
+        assert_eq!(h.incertitude_affichee(), h.incertitude.map(|u| 2.0 * u));
     }
 
     #[test]
@@ -636,7 +656,7 @@ mod tests {
         };
         assert_eq!(
             e.to_string(),
-            "Mesure trop imprécise (±1,23 m pour 0,50 m) : visez depuis une photo plus proche ou mieux placée."
+            "Mesure trop imprécise (±2,47 m pour 0,50 m) : visez depuis une photo plus proche ou mieux placée."
         );
     }
 }

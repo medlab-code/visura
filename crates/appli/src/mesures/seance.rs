@@ -426,11 +426,9 @@ fn empreinte_hauteur(saisie: &Saisie) -> String {
     })
 }
 
+/// La photo et ce qui y a été pointé : le reste est recalculé quand elle est affichée.
 fn empreinte_largeur(largeur: &Largeur) -> String {
-    empreinte(&LargeurGardee {
-        nom: String::new(),
-        ..LargeurGardee::de(largeur)
-    })
+    empreinte(&(&largeur.fiche.id, largeur.droite, largeur.directions))
 }
 
 fn empreinte_carte(carte: &MesureCarte) -> String {
@@ -510,17 +508,26 @@ impl SessionHauteur {
         empreintes(&gardees.etat).difference(&connues).count()
     }
 
+    /// Vrai si le dossier règle le profil d'une photo qui ne l'est pas ici.
+    pub fn manque_de_reglages(&self, gardees: &MesuresGardees) -> bool {
+        self.mesures.recalages().manque_de(&gardees.etat.profils)
+    }
+
+    /// Vrai si le profil d'une photo est réglé autrement dans le dossier ; les réglages d'ici restent.
+    pub fn contredit_des_reglages(&self, gardees: &MesuresGardees) -> bool {
+        self.mesures.recalages().contredit(&gardees.etat.profils)
+    }
+
     /// Ajoute les mesures d'un dossier de travail, sauf celles déjà présentes ; Ctrl+Z annule l'ajout.
     pub fn ajouter_du_dossier(&mut self, mut gardees: MesuresGardees) {
         let mut etat = self.mesures.instantane();
         gardees.retirer_les_connues(&etat);
         gardees.eviter_les_noms_pris(&etat);
-        let mesurees = etat
+        let mesurees: Vec<&Photo> = etat
             .saisies
             .iter()
-            .flat_map(|(saisie, _)| saisie.visees.iter().map(|visee| &visee.fiche.id))
-            .chain(etat.largeur.liste.iter().map(|largeur| &largeur.fiche.id))
-            .cloned()
+            .flat_map(|(saisie, _)| saisie.visees.iter().map(|visee| &visee.fiche))
+            .chain(etat.largeur.liste.iter().map(|largeur| &largeur.fiche))
             .collect();
         self.preparations.completer(gardees.preparations, &mesurees);
 
@@ -824,6 +831,24 @@ mod tests {
         assert_eq!(session.nombre_de_nouvelles(&mesures_du_dossier()), 0);
         session.ajouter_du_dossier(mesures_du_dossier());
         assert_eq!(session.mesures.nombre_total(), 4);
+    }
+
+    /// À l'affichage de sa photo, une largeur est relue avec la pose et le relief du moment.
+    #[test]
+    fn une_largeur_recalculee_reste_reconnue_dans_son_dossier() {
+        let mut session = session_de_la_version_1();
+        let mut etat = session.mesures.instantane();
+        let largeur = &mut etat.largeur.liste[0];
+        largeur.decalages[0] += 0.02;
+        largeur.incertitude += 0.01;
+        largeur.calee = !largeur.calee;
+        session.mesures.restaurer(etat);
+        assert_eq!(session.nombre_de_nouvelles(&mesures_du_dossier()), 0);
+        // Un autre bord pointé en fait une autre largeur
+        let mut etat = session.mesures.instantane();
+        etat.largeur.liste[0].directions[0].cap += 0.5;
+        session.mesures.restaurer(etat);
+        assert_eq!(session.nombre_de_nouvelles(&mesures_du_dossier()), 1);
     }
 
     #[test]

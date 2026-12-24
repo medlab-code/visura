@@ -210,7 +210,7 @@ pub struct Detail {
 }
 
 fn valeur_de(hauteur: &Hauteur) -> ValeurMesuree {
-    match hauteur.incertitude {
+    match hauteur.incertitude_affichee() {
         Some(incertitude) => ValeurMesuree::en_metres(hauteur.valeur, incertitude),
         None => ValeurMesuree::sans_incertitude(hauteur.valeur, "incertitude non calculable"),
     }

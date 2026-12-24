@@ -180,7 +180,7 @@ fn lignes_de_la_hauteur(mesure: &Mesure) -> Vec<Ligne> {
                 genre,
                 valeur: hauteur.valeur,
                 unite: "m",
-                incertitude: hauteur.incertitude,
+                incertitude: hauteur.incertitude_affichee(),
                 perimetre: None,
                 remarques: remarques_de_la_hauteur(mesure, hauteur.incertitude),
                 jours: jours(mesure.saisie.visees.iter().map(|visee| &visee.fiche)),
@@ -501,6 +501,19 @@ mod tests {
                 assert_eq!(apres.attributs["photos"], avant.attributs["photos"]);
             }
         }
+    }
+
+    #[test]
+    fn l_incertitude_d_une_hauteur_vaut_deux_ecarts_types_comme_a_l_ecran() {
+        let mesures = mesures();
+        let mesure = &mesures.liste()[0];
+        let hauteur = mesure.calcul.sommets[0].hauteur.as_ref().unwrap();
+        let attendue = 2.0 * hauteur.incertitude.unwrap();
+        let exportee = lignes_de_la_hauteur(mesure)[0].incertitude.unwrap();
+        assert!((exportee - attendue).abs() < 1e-9);
+        let precision = format!("± {} m", format!("{attendue:.2}").replace('.', ","));
+        let texte = mesure.resume();
+        assert!(texte.contains(&precision), "{texte} : {precision}");
     }
 
     #[test]

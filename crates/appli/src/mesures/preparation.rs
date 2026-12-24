@@ -414,27 +414,37 @@ impl Preparations {
         preparations
     }
 
-    /// Ajoute ce qui cale les photos d'un dossier de travail : ses mesures se recalculent à l'identique. Les photos
-    /// `mesurees` ici gardent leur calage : leurs mesures ne changent pas.
-    pub fn completer(&mut self, dossier: Self, mesurees: &BTreeSet<String>) {
-        let nouvelle = |id: &String| !mesurees.contains(id);
-        let calages = dossier.calage.photos.into_iter();
-        self.calage
-            .photos
-            .extend(calages.filter(|(id, _)| nouvelle(id)));
-        let photos = dossier.photos.into_iter();
-        self.photos.extend(photos.filter(|(id, _)| nouvelle(id)));
+    /// Ajoute ce qui cale les photos d'un dossier de travail, pour que ses mesures se recalculent sans réseau. Rien de ce
+    /// qui cale une photo mesurée ici (`mesurees`) n'est remplacé : ni son propre calage, ni celui des photos déjà lues de
+    /// sa séquence. Une photo de plus dans cette séquence s'ajoute au modèle du LiDAR, comme lorsqu'on la visite.
+    pub fn completer(&mut self, dossier: Self, mesurees: &[&Photo]) {
+        let mesuree = |id: &str| mesurees.iter().any(|photo| photo.id == id);
+        let de_leur_sequence = |sequence: &Option<String>| {
+            sequence.is_some() && mesurees.iter().any(|photo| photo.sequence == *sequence)
+        };
+        for (id, calage) in dossier.calage.photos {
+            let connue = self.calage.photos.contains_key(&id);
+            if !mesuree(&id) && !(connue && de_leur_sequence(&calage.sequence)) {
+                self.calage.photos.insert(id, calage);
+            }
+        }
+        for (id, photo) in dossier.photos {
+            let connue = self.photos.contains_key(&id);
+            if !mesuree(&id) && !(connue && de_leur_sequence(&photo.sequence)) {
+                self.photos.insert(id, photo);
+            }
+        }
         for (sequence, resultat) in dossier.sequences {
             if self.sequences.iter().all(|(connue, _)| *connue != sequence) {
                 self.sequences.push((sequence, resultat));
             }
         }
-        for (id, pont) in dossier.ponts_detectes {
-            self.ponts_detectes.entry(id).or_insert(pont);
-        }
-        for (id, pont) in dossier.ponts_a_la_main {
-            self.ponts_a_la_main.entry(id).or_insert(pont);
-        }
+        // Une mesure effacée depuis laisse l'état de sa photo : il ne vaut pas pour celles du dossier.
+        let nouvelle = |(id, _): &(String, bool)| !mesuree(id);
+        self.ponts_detectes
+            .extend(dossier.ponts_detectes.into_iter().filter(nouvelle));
+        self.ponts_a_la_main
+            .extend(dossier.ponts_a_la_main.into_iter().filter(nouvelle));
     }
 
     /// Essais : range les verticales d'une photo, comme si la lecture de son image était arrivée.
@@ -953,6 +963,63 @@ mod tests {
             [0, 0, 0],
             "ni l'image, ni le reste relancés"
         );
+    }
+
+    fn calage_de(sequence: &str, cap: f64) -> PhotoCalage {
+        PhotoCalage {
+            sequence: Some(sequence.to_owned()),
+            cap,
+            verticales: None,
+            verticales_elargies: None,
+            sol: None,
+            relief: None,
+        }
+    }
+
+    /// Les photos d'une séquence calent ensemble celles qui y sont mesurées.
+    #[test]
+    fn un_dossier_ne_change_pas_les_photos_deja_lues_d_une_sequence_mesuree_ici() {
+        let preparations = |cap: f64, photos: &[(&str, &str)]| {
+            let mut preparations = Preparations::default();
+            for (id, sequence) in photos {
+                preparations.donner_lectures(id, sequence, calage_de(sequence, cap));
+            }
+            preparations
+        };
+        let mut ici = preparations(1.0, &[("mesuree", "s"), ("voisine", "s"), ("autre", "t")]);
+        let dossier = preparations(
+            2.0,
+            &[
+                ("mesuree", "s"),
+                ("voisine", "s"),
+                ("autre", "t"),
+                ("nouvelle", "s"),
+            ],
+        );
+        ici.completer(dossier, &[&photo("mesuree", Some("s"))]);
+        for (id, cap) in [
+            ("mesuree", 1.0),
+            ("voisine", 1.0),
+            ("autre", 2.0),
+            ("nouvelle", 2.0),
+        ] {
+            assert_eq!(ici.calage.photos[id].cap, cap, "calage de {id}");
+            assert_eq!(ici.photos[id].cap, cap, "lectures de {id}");
+        }
+    }
+
+    #[test]
+    fn l_etat_de_pont_d_une_mesure_effacee_cede_a_celui_du_dossier() {
+        let mut ici = Preparations::default();
+        ici.definir_sur_un_pont(true, &[]);
+        ici.suivre_les_photos_mesurees([vec!["effacee", "gardee"]].into_iter());
+        let mut dossier = Preparations::default();
+        dossier.suivre_les_photos_mesurees([vec!["effacee", "gardee"]].into_iter());
+
+        ici.completer(dossier, &[&photo("gardee", None)]);
+        ici.suivre_les_photos_mesurees([vec!["effacee"], vec!["gardee"]].into_iter());
+        assert!(!ici.sur_un_pont("effacee"));
+        assert!(ici.sur_un_pont("gardee"));
     }
 
     #[test]

@@ -10,8 +10,10 @@ pub mod fenetre;
 pub mod format;
 pub mod passage;
 
+use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use eframe::egui::Context;
 use geo::departements::Departement;
@@ -29,6 +31,8 @@ use format::{AEnregistrer, Dossier, Vue};
 use passage::Reception;
 
 pub const EXTENSION: &str = "visura";
+/// Délai avant de regarder à nouveau si le dossier suivant peut s'ouvrir.
+const ATTENTE: Duration = Duration::from_millis(500);
 
 /// Fin d'une opération sur un fichier.
 enum Fin {
@@ -56,16 +60,22 @@ pub struct DossierDeTravail {
     message: Option<String>,
     /// Dernier dossier enregistré, ou repris en entier : le prochain enregistrement propose de le remplacer.
     dernier: Option<PathBuf>,
-    /// Dossiers passés par d'autres lancements ; `None` si un autre Visura les reçoit.
+    /// Dossiers passés par d'autres lancements.
     reception: Option<Reception>,
+    /// Dossiers à ouvrir l'un après l'autre : déposés sur la fenêtre, donnés au lancement ou reçus.
+    en_attente: VecDeque<PathBuf>,
     associe: Option<bool>,
 }
 
 impl DossierDeTravail {
-    /// `donnees` : dossier de données de l'application.
-    pub fn new(donnees: Option<&Path>, contexte: &Context) -> Self {
+    /// `premier` : dossier donné au lancement.
+    pub fn new(reception: Option<Reception>, premier: Option<PathBuf>, contexte: &Context) -> Self {
+        if let Some(reception) = &reception {
+            reception.suivre(contexte);
+        }
         Self {
-            reception: donnees.and_then(|donnees| Reception::commencer(donnees, contexte)),
+            reception,
+            en_attente: premier.into_iter().collect(),
             #[cfg(windows)]
             associe: Some(association::retrouver()),
             ..Self::default()
@@ -81,23 +91,34 @@ impl DossierDeTravail {
         }
     }
 
-    /// Prochain dossier passé par un autre lancement, quand plus rien n'est en cours.
-    fn dossier_recu(&self) -> Option<PathBuf> {
-        if self.tache.is_some() || self.choix_ouvert() {
+    /// Met un dossier en attente ; il s'ouvre dès que rien d'autre n'est en cours.
+    pub fn ajouter(&mut self, chemin: PathBuf) {
+        self.en_attente.push_back(chemin);
+    }
+
+    /// Prochain dossier à lire, quand rien n'est en cours, pas même des fiches PDF : la fenêtre de choix entrerait dans
+    /// leurs captures.
+    fn prochain(&mut self, fiches_occupees: bool) -> Option<PathBuf> {
+        while let Some(chemin) = self.reception.as_ref().and_then(Reception::prendre) {
+            self.ajouter(chemin);
+        }
+        if fiches_occupees || self.tache.is_some() || self.choix_ouvert() {
             return None;
         }
-        self.reception.as_ref()?.prendre()
+        self.en_attente.pop_front()
     }
 
     pub fn choix_ouvert(&self) -> bool {
         self.choix.is_some()
     }
 
-    pub fn etat(&self, rien_a_enregistrer: bool) -> EtatDuDossier<'_> {
-        let occupe = self
-            .tache
-            .is_some()
-            .then_some("Un dossier est déjà en cours d'enregistrement ou de lecture");
+    /// `fiches_occupees` : des fiches PDF capturent la fenêtre, qui ne doit pas changer.
+    pub fn etat(&self, rien_a_enregistrer: bool, fiches_occupees: bool) -> EtatDuDossier<'_> {
+        let occupe = if self.tache.is_some() {
+            Some("Un dossier est déjà en cours d'enregistrement ou de lecture")
+        } else {
+            fiches_occupees.then_some("Des fiches PDF sont en préparation")
+        };
         EtatDuDossier {
             enregistrement_interdit: occupe.or(rien_a_enregistrer.then_some(
                 "Rien à enregistrer : ni mesure, ni couche SIG, ni favori, ni photo ouverte",
@@ -243,16 +264,20 @@ impl Visura {
         self.dossier.ouvrir(contexte, cadre);
     }
 
-    /// Lit un dossier déposé sur la fenêtre ou donné au lancement.
-    pub(crate) fn lire_le_dossier(&mut self, contexte: &Context, chemin: PathBuf) {
-        self.dossier.lire(contexte, chemin);
-        self.boite.ouvrir(Onglet::Application);
-    }
-
-    /// Relève les opérations sur les dossiers ; un dossier lu ouvre la fenêtre de choix.
+    /// Relève les opérations sur les dossiers ; un dossier lu ouvre la fenêtre de choix, après les fiches PDF
+    /// en préparation.
     pub(crate) fn relever_le_dossier(&mut self, contexte: &Context) {
-        if let Some(chemin) = self.dossier.dossier_recu() {
-            self.lire_le_dossier(contexte, chemin);
+        let fiches_occupees = self.fiches_sig.est_occupee();
+        if let Some(chemin) = self.dossier.prochain(fiches_occupees) {
+            self.dossier.lire(contexte, chemin);
+            self.boite.ouvrir(Onglet::Application);
+        }
+        if fiches_occupees || !self.dossier.en_attente.is_empty() {
+            // Sans geste de l'utilisateur, rien d'autre ne ferait reprendre la suite.
+            contexte.request_repaint_after(ATTENTE);
+        }
+        if fiches_occupees {
+            return;
         }
         let Some((chemin, dossier)) = self.dossier.relever() else {
             return;
@@ -260,7 +285,7 @@ impl Visura {
         let en_cours = TravailEnCours {
             mesures: &self.hauteur,
             sig: &self.sig,
-            couche_occupee: self.sig.en_cours_fichier() || self.fiches_sig.est_occupee(),
+            couche_occupee: self.sig.en_cours_fichier(),
             favoris: &self.favoris.liste,
             filtres: &self.filtres,
         };
@@ -351,11 +376,13 @@ mod tests {
     #[test]
     fn les_boutons_sont_grises_pendant_une_operation_ou_sans_rien_a_enregistrer() {
         let mut dossier = DossierDeTravail::default();
-        assert!(dossier.etat(false).enregistrement_interdit.is_none());
-        let vide = dossier.etat(true);
+        assert!(dossier.etat(false, false).enregistrement_interdit.is_none());
+        let vide = dossier.etat(true, false);
         assert!(vide.enregistrement_interdit.is_some() && vide.ouverture_interdite.is_none());
+        let fiches = dossier.etat(false, true);
+        assert!(fiches.enregistrement_interdit.is_some() && fiches.ouverture_interdite.is_some());
         dossier.lancer(&Context::default(), || Ok(None));
-        let occupe = dossier.etat(false);
+        let occupe = dossier.etat(false, false);
         assert!(occupe.enregistrement_interdit.is_some() && occupe.ouverture_interdite.is_some());
     }
 
@@ -366,6 +393,20 @@ mod tests {
         assert_eq!(dossier.nom_propose(date), "dossier-2026-01-02.visura");
         dossier.dernier = Some("/a/ponts.visura".into());
         assert_eq!(dossier.nom_propose(date), "ponts.visura");
+    }
+
+    #[test]
+    fn plusieurs_dossiers_s_ouvrent_l_un_apres_l_autre() {
+        let mut dossier = DossierDeTravail::default();
+        for chemin in ["/a.visura", "/b.visura"] {
+            dossier.ajouter(chemin.into());
+        }
+        assert_eq!(dossier.prochain(true), None, "des fiches PDF en cours");
+        assert_eq!(dossier.prochain(false), Some("/a.visura".into()));
+        dossier.lancer(&Context::default(), || Ok(None));
+        assert_eq!(dossier.prochain(false), None, "une lecture est en cours");
+        dossier.tache = None;
+        assert_eq!(dossier.prochain(false), Some("/b.visura".into()));
     }
 
     /// Un fichier `.visura` déposé n'est pas une couche SIG.
