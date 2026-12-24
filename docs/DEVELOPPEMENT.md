@@ -26,7 +26,7 @@ Trajecta (logiciel de bureau d'analyse de virages routiers) utilise `geo`, `serv
 - `ponts/` : pont sous la photo.
 - `sig/` : couche importée, ses gestes, son onglet, et les fiches PDF (`sig/fiche_sig/`).
 - `boite/` : boîte d'informations et ses onglets.
-- `fenetre/` : accueil, « À propos », plein écran, disposition et partage de la fenêtre.
+- `fenetre/` : accueil, « À propos », présentation commune aux deux, plein écran, disposition et partage de la fenêtre.
 
 À la racine, ce qui sert à plusieurs dossiers : favoris, filtres, annulation, icônes, style des barres, chronomètre. Les
 `planche*.rs` dessinent l'interface en images, pour les essais.

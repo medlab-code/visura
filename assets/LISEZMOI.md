@@ -27,3 +27,14 @@ graduée entre deux repères rouges. Texte converti en tracés : aucune police n
   `~/.cache/trajecta-logo-venv/bin/python -I composer-accueil.py`
   (Python avec `uharfbuzz` et `fonttools` ; polices OFL : Outfit, de Google Fonts, dans
   `~/.local/share/fonts/trajecta-essais/`, et Inter Medium du paquet Fedora `rsms-inter-fonts`).
+
+## Logos de Rust, d'egui et de wgpu
+
+`logos/`, affichés sur l'écran d'accueil et dans la fenêtre « À propos ». Rust et egui sont en blanc : Visura les teinte comme le texte.
+
+- `rust.svg` : `logo/rust-logo-single-path.svg` du dépôt `rust-lang/rust-artwork`, noir changé en blanc. Licence CC BY 4.0
+  (<https://creativecommons.org/licenses/by/4.0/>), citée dans la fenêtre « À propos ». Marque déposée de la Rust Foundation : usage non
+  commercial permis, sans laisser croire à une approbation du projet Rust.
+- `egui.svg` : `crates/egui_demo_lib/data/egui-logo.svg` du dépôt `emilk/egui`, inchangé. Licence MIT ou Apache 2.0.
+- `wgpu-clair.svg`, `wgpu-sombre.svg` : `logo.min.svg` du site <https://wgpu.rs>, lettres converties en tracés, noires ou
+  blanches selon le thème. wgpu est sous licence MIT ou Apache 2.0.

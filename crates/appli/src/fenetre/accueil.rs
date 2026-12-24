@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Écran d'accueil : planche de Visura et avertissement de pré-version, à valider pour accéder à l'interface.
+//! Écran d'accueil : planche de Visura, présentation et avertissement de pré-version, à valider pour accéder à l'interface.
 
 use eframe::egui::{
     Area, Color32, Context, Frame, Id, Image, Label, Margin, Order, Rect, RichText, Sense, Shadow,
@@ -10,24 +10,31 @@ use eframe::egui::{
 use interface::theme;
 
 use crate::fenetre::partage::FENETRE_MIN;
+use crate::fenetre::presentation;
 
 /// Fond de `assets/planche-accueil-nuit.svg`, pour que l'image se fonde dans la fenêtre.
 const FOND: Color32 = Color32::from_rgb(0x1f, 0x1f, 0x1f);
 const TAILLE_PLANCHE: Vec2 = vec2(720.0, 460.0);
-/// Espace entre la planche et l'avertissement.
-const ESPACE: f32 = 12.0;
+/// Part de la planche dans la plus petite fenêtre d'ouverture : la fenêtre tient sur un écran de portable.
+const ECHELLE_A_L_OUVERTURE: f32 = 0.8;
+/// Présentation, sous la planche : elle sert à centrer l'ensemble.
+const TAILLE_PRESENTATION: Vec2 = vec2(450.0, 98.0);
+/// Espace entre la présentation et l'avertissement.
+const ESPACE: f32 = 20.0;
 const LARGEUR_AVERTISSEMENT: f32 = 360.0;
 /// Hauteur de l'avertissement, marges comprises : elle sert à centrer l'ensemble.
 const HAUTEUR_AVERTISSEMENT: f32 = 206.0;
 const MARGE: i8 = 20;
 const COTE_ICONE: f32 = 36.0;
-/// Marge autour de l'accueil dans la plus petite fenêtre d'ouverture.
+/// Marge autour de l'accueil.
 const MARGE_FENETRE: f32 = 24.0;
-/// Plus petite fenêtre à l'ouverture : la planche entière et l'avertissement, avec une marge, sans être plus étroite que la
+/// Hauteur de ce qui suit la planche.
+const HAUTEUR_SOUS_LA_PLANCHE: f32 = TAILLE_PRESENTATION.y + ESPACE + HAUTEUR_AVERTISSEMENT;
+/// Plus petite fenêtre à l'ouverture : la planche un peu réduite et ce qui la suit, avec une marge, sans être plus étroite que la
 /// plus petite fenêtre permise ensuite ([`FENETRE_MIN`]).
 pub const TAILLE_MIN_OUVERTURE: Vec2 = vec2(
     (TAILLE_PLANCHE.x + 2.0 * MARGE_FENETRE).max(FENETRE_MIN.x),
-    TAILLE_PLANCHE.y + ESPACE + HAUTEUR_AVERTISSEMENT + 2.0 * MARGE_FENETRE,
+    ECHELLE_A_L_OUVERTURE * TAILLE_PLANCHE.y + HAUTEUR_SOUS_LA_PLANCHE + 2.0 * MARGE_FENETRE,
 );
 /// Hauteur laissée à la barre de titre et à la barre des tâches, qui cacheraient sinon le bouton sur un petit écran.
 const HAUTEUR_BARRES: f32 = 96.0;
@@ -58,12 +65,19 @@ pub fn afficher(contexte: &Context, ouvert: &mut bool) {
                     "../../../../assets/planche-accueil-nuit.svg"
                 )),
             );
+            let zone = Rect::from_min_size(
+                pos2(
+                    fenetre.center().x - 0.5 * TAILLE_PRESENTATION.x,
+                    planche.bottom(),
+                ),
+                TAILLE_PRESENTATION,
+            );
+            ui.scope_builder(UiBuilder::new().max_rect(zone), |ui| {
+                ui.vertical_centered(presentation::afficher)
+            });
             let largeur = LARGEUR_AVERTISSEMENT + 2.0 * f32::from(MARGE);
             let avertissement = Rect::from_min_size(
-                pos2(
-                    fenetre.center().x - 0.5 * largeur,
-                    planche.bottom() + ESPACE,
-                ),
+                pos2(fenetre.center().x - 0.5 * largeur, zone.bottom() + ESPACE),
                 vec2(largeur, HAUTEUR_AVERTISSEMENT),
             );
             let compris = ui
@@ -94,11 +108,12 @@ fn taille_a_l_ouverture(fenetre: Vec2, ecran: Option<Vec2>) -> Vec2 {
     fenetre.max(TAILLE_MIN_OUVERTURE.min(place))
 }
 
-/// Planche réduite au besoin pour laisser la place de l'avertissement, l'ensemble centré dans la fenêtre.
+/// Planche réduite au besoin pour laisser la place de ce qui la suit, l'ensemble centré dans la fenêtre.
 fn rect_planche(fenetre: Rect) -> Rect {
-    let reste = ESPACE + HAUTEUR_AVERTISSEMENT;
+    let reste = HAUTEUR_SOUS_LA_PLANCHE;
+    let place = fenetre.height() - reste - 2.0 * MARGE_FENETRE;
     let echelle = (fenetre.width() / TAILLE_PLANCHE.x)
-        .min((fenetre.height() - reste).max(160.0) / TAILLE_PLANCHE.y)
+        .min(place.max(160.0) / TAILLE_PLANCHE.y)
         .min(1.0);
     let taille = TAILLE_PLANCHE * echelle;
     let haut = fenetre.top() + (0.5 * (fenetre.height() - taille.y - reste)).max(0.0);
@@ -136,11 +151,12 @@ mod tests {
     const GRAND_ECRAN: Option<Vec2> = Some(vec2(1920.0, 1080.0));
 
     #[test]
-    fn la_plus_petite_fenetre_contient_la_planche_entiere_et_l_avertissement() {
+    fn la_plus_petite_fenetre_contient_la_planche_reduite_et_ce_qui_la_suit() {
         let fenetre = Rect::from_min_size(pos2(0.0, 0.0), TAILLE_MIN_OUVERTURE);
         let planche = rect_planche(fenetre);
-        assert_eq!(planche.size(), TAILLE_PLANCHE);
-        let bas = planche.bottom() + ESPACE + HAUTEUR_AVERTISSEMENT;
+        let voulue = ECHELLE_A_L_OUVERTURE * TAILLE_PLANCHE;
+        assert!((planche.size() - voulue).length() < 1e-3);
+        let bas = planche.bottom() + HAUTEUR_SOUS_LA_PLANCHE;
         assert!((planche.top() - MARGE_FENETRE).abs() < 1e-3);
         assert!((fenetre.bottom() - bas - MARGE_FENETRE).abs() < 1e-3);
     }

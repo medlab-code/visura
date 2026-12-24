@@ -9,4 +9,5 @@ pub mod affichage;
 pub mod cadence;
 pub mod disposition;
 pub mod partage;
+pub mod presentation;
 pub mod vues;

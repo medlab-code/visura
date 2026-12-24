@@ -12,21 +12,19 @@ use eframe::egui::{
 use interface::theme;
 
 use crate::boite::fiche::{Ligne, fiche, lignes};
+use crate::fenetre::presentation;
 
 /// Bibliothèques intégrées (Linux et Windows) : nom, version, licence ; produite par `tools/licences.sh`.
 const BIBLIOTHEQUES: &str = include_str!("../../licences.tsv");
 
-/// À quoi sert le logiciel.
-const BUT: &str = "Affiche les photos Panoramax du département choisi (la Côte-d'Or par défaut) sur la carte de \
-    l'IGN, en 360° ou en vue classique, et en suit les séquences.";
-
-const LARGEUR: f32 = 420.0;
+/// La plus longue ligne de la présentation y tient.
+const LARGEUR: f32 = 450.0;
 const LARGEUR_BANDEAU: f32 = 360.0;
 const MARGE: i8 = 24;
 /// Hauteur de la liste des bibliothèques, réduite si la fenêtre de l'application est basse.
 const HAUTEUR_BIBLIOTHEQUES: RangeInclusive<f32> = 60.0..=240.0;
 /// Hauteur du reste de la fenêtre, marges comprises.
-const HAUTEUR_HORS_LISTE: f32 = 552.0;
+const HAUTEUR_HORS_LISTE: f32 = 592.0;
 /// Espace entre deux blocs de la fenêtre.
 const ESPACE: f32 = 14.0;
 
@@ -60,7 +58,7 @@ fn afficher_presentation(ui: &mut Ui) {
     ui.add(Image::new(include_image!("../../../../assets/bandeau.svg")).max_width(LARGEUR_BANDEAU));
     theme::note(ui, &format!("Version {}", env!("CARGO_PKG_VERSION")));
     ui.add_space(ESPACE);
-    ui.add(Label::new(BUT).wrap());
+    presentation::afficher(ui);
 }
 
 fn afficher_mentions(ui: &mut Ui) {
@@ -71,9 +69,10 @@ fn afficher_mentions(ui: &mut Ui) {
             Ligne::new("Auteur", auteur),
             Ligne::new("Licence", "GNU GPL version 2 ou ultérieure"),
             Ligne::new("Fonds de carte", "© IGN"),
-            Ligne::new("Photos", "Panoramax, selon la licence de chaque photo"),
+            Ligne::new("Photos", "Panoramax, licence de chaque photo"),
             Ligne::new("Police", "Inter, © The Inter Project Authors"),
             Ligne::new("Licence de la police", "SIL Open Font License 1.1"),
+            Ligne::new("Logo Rust", "Rust Foundation, CC BY 4.0, recoloré"),
         ],
     );
 }
