@@ -2,8 +2,9 @@
 Type=Application
 Name=Visura
 Comment=Photos Panoramax de la Côte-d'Or sur la carte de l'IGN
-Exec=EXECUTABLE
+Exec=EXECUTABLE %f
 Icon=visura
 Terminal=false
 Categories=Science;Geography;
+MimeType=application/x-visura;
 StartupWMClass=visura

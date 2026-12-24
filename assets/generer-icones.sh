@@ -4,7 +4,8 @@
 # Produit, à partir du logo (icone.svg) et de sa version pour 40 pixels et moins (icone-petite.svg) :
 # - icone.ico : visura.exe et ses raccourcis ;
 # - icone-fenetre.png : fenêtres (Windows la réduit à 16 et 32 pixels, d'où la version renforcée) ;
-# - linux/ : icônes du lanceur, installées par tools/installer-bureau.sh.
+# - linux/ : icônes du lanceur et des dossiers de travail « .visura » (icone-dossier.svg, icone-dossier-petite.svg),
+#   installées par tools/installer-bureau.sh.
 set -euo pipefail
 cd "$(dirname "$0")"
 temporaire=$(mktemp -d)
@@ -29,4 +30,7 @@ rendre icone-petite.svg 256 icone-fenetre.png
 cp "$temporaire/256.png" linux/visura-256.png
 for taille in 16 22 24 32; do
   rendre icone-petite.svg "$taille" "linux/visura-$taille.png"
+  rendre icone-dossier-petite.svg "$taille" "linux/dossier-$taille.png"
 done
+cp icone-dossier.svg linux/dossier.svg
+rendre icone-dossier.svg 256 linux/dossier-256.png

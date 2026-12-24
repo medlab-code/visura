@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 Cédric COCHART
+SPDX-License-Identifier: GPL-2.0-or-later
+-->
+<!-- Le dessin d'icone-dossier.svg pour 40 pixels et moins : couronne sans tirets, tige et point de visée renforcés. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="4 4 248 248">
+<defs><linearGradient id="vitesse" gradientUnits="userSpaceOnUse" x1="30" y1="0" x2="226" y2="0"><stop offset="0" stop-color="#2a9d8f"/><stop offset="0.5" stop-color="#e9c46a"/><stop offset="1" stop-color="#e63946"/></linearGradient><clipPath id="feuille"><path d="M 58 12 H 160 L 216 68 V 226 A 18 18 0 0 1 198 244 H 58 A 18 18 0 0 1 40 226 V 30 A 18 18 0 0 1 58 12 Z"/></clipPath></defs>
+<path d="M 58 12 H 160 L 216 68 V 226 A 18 18 0 0 1 198 244 H 58 A 18 18 0 0 1 40 226 V 30 A 18 18 0 0 1 58 12 Z" fill="#ffffff"/>
+<g clip-path="url(#feuille)"><g transform="translate(172 200) scale(1.08) translate(-128 -128)">
+<circle cx="128" cy="128" r="86" fill="none" stroke="url(#vitesse)" stroke-width="44"/>
+<path d="M 128 10 V 92" fill="none" stroke="#ff2d55" stroke-width="28"/>
+<circle cx="128" cy="128" r="24" fill="#1e2a3a"/>
+</g></g>
+<path d="M 58 12 H 160 L 216 68 V 226 A 18 18 0 0 1 198 244 H 58 A 18 18 0 0 1 40 226 V 30 A 18 18 0 0 1 58 12 Z" fill="none" stroke="#9aa7b5" stroke-width="12"/>
+<path d="M 160 12 V 54 A 14 14 0 0 0 174 68 H 216 Z" fill="#d5dce4" stroke="#9aa7b5" stroke-width="8" stroke-linejoin="round"/>
+</svg>
