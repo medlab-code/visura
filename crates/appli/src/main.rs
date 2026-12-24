@@ -1801,6 +1801,7 @@ impl eframe::App for Visura {
             || self.fiches_sig.est_occupee()
             || self.sig.a_confirmer().is_some()
             || self.dossier.choix_ouvert()
+            || self.hauteur.attend_le_choix_de_la_couche(&self.sig)
             || Popup::is_any_open(&contexte);
         self.fermer_la_vue_partagee_si_echap(&contexte);
         self.liberer_la_touche_entree(&contexte);

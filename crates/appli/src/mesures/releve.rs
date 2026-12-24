@@ -19,7 +19,7 @@ use geo::geodesie::LonLat;
 use interface::tache::Tache;
 use services::ClientWeb;
 use services::lieu::{Lieu, decrire_lieu, texte_pr};
-use services::panoramax::Photo;
+use services::panoramax::{Photo, distance_m};
 
 use crate::horloge;
 use crate::mesures::lectures::lire_sol_au_point;
@@ -28,7 +28,9 @@ use crate::mesures::mesure_hauteur::{
 };
 use crate::mesures::preparation::Preparations;
 use crate::sig::SessionSig;
-use crate::sig::objets_du_releve::{EtatCouche, Placement, RecalagesEcrits, VueDeLObjet};
+use crate::sig::objets_du_releve::{
+    DEPLACEMENT_MAX_M, EtatCouche, ObjetReleve, Placement, VueDeLObjet,
+};
 
 /// Erreur de la hauteur de caméra (m), connue ou supposée, pour un objet placé depuis une seule photo (valeurs de départ, à
 /// ajuster à l'essai).
@@ -64,13 +66,15 @@ pub struct Place {
 }
 
 impl Place {
-    /// Colonnes que le relevé remplit seul, avec leurs valeurs.
-    fn valeurs(&self) -> Vec<(&'static str, Valeur)> {
+    /// Colonnes que le relevé remplit seul, avec leurs valeurs. `sol_lu` : l'altitude du sol, plus sûre que celle des visées,
+    /// est déjà dans la couche.
+    fn valeurs(&self, sol_lu: bool) -> Vec<(&'static str, Valeur)> {
         let mut valeurs = vec![
             ("nb_visees", Valeur::Nombre(self.photos.len() as f64)),
             ("photos", Valeur::Texte(self.photos.join(";"))),
         ];
-        let nombres = [("incert_m", self.incertitude), ("z_ngf", self.altitude)];
+        let altitude = self.altitude.filter(|_| !sol_lu);
+        let nombres = [("incert_m", self.incertitude), ("z_ngf", altitude)];
         for (colonne, nombre) in nombres {
             if let Some(nombre) = nombre {
                 valeurs.push((colonne, au_centieme(nombre)));
@@ -89,16 +93,23 @@ fn au_centieme(nombre: f64) -> Valeur {
 
 /// Objet de la couche placé par le pointage en cours.
 struct ObjetPlace {
-    id: usize,
+    id: ObjetReleve,
     /// Il est dans la couche : faux une fois annulé ou supprimé.
     present: bool,
     /// Dernière place écrite dans la couche.
     place: Place,
-    /// Recalages écrits dans la couche, pour que l'objet se dessine au pied visé.
-    recalages: RecalagesEcrits,
+    /// Position où ce qui l'entoure a été lu, ou est en cours de lecture ; `None` : à lire.
+    lu_a: Option<LonLat>,
+    /// L'altitude du sol à sa place a été lue.
+    sol_lu: bool,
 }
 
 impl ObjetPlace {
+    /// L'objet est là où le relevé l'a mis : faux s'il a été supprimé, ou rendu à une place antérieure.
+    fn est_en_place(&self, sig: &SessionSig) -> bool {
+        sig.a_l_objet_en(self.id, self.place.position)
+    }
+
     /// Tient l'objet à jour dans la couche, sans geste à annuler, à mesure que les lectures des photos arrivent.
     fn affiner(
         &mut self,
@@ -110,8 +121,7 @@ impl ObjetPlace {
         if let Some(place) = place
             && place != self.place
         {
-            sig.deplacer_du_releve(self.id, place.position);
-            sig.completer_du_releve(self.id, place.position, &place.valeurs());
+            sig.affiner_du_releve(self.id, place.position, &place.valeurs(self.sol_lu));
             self.place = place;
         }
         let Some(mesure) = pointage.courante() else {
@@ -124,8 +134,28 @@ impl ObjetPlace {
                 hauteur_camera: hauteur_camera(preparations, &visee.fiche),
                 calage: preparations.calage(),
             };
-            sig.dessiner_au_pied_vise(self.id, &vue, &mut self.recalages);
+            sig.dessiner_au_pied_vise(self.id, &vue);
         }
+    }
+
+    /// Lecture à faire autour de l'objet : il vient d'être placé, ou son calage l'a nettement déplacé depuis la dernière.
+    fn lecture_a_faire(&mut self, pointage: &Mesures) -> Option<Lecture> {
+        let position = self.place.position;
+        let lu_ici = |lu| distance_m(lu, position) <= DEPLACEMENT_MAX_M;
+        if !self.present || self.lu_a.is_some_and(lu_ici) {
+            return None;
+        }
+        self.lu_a = Some(position);
+        let visees = pointage.courante().map(|mesure| &mesure.saisie.visees);
+        let premiere = visees.and_then(|visees| visees.first());
+        Some(Lecture {
+            objet: self.id,
+            position,
+            sequence: premiere.and_then(|visee| visee.fiche.sequence.clone()),
+            sol_lu: false,
+            etape: EtapeLecture::ALancer,
+            relances: 0,
+        })
     }
 }
 
@@ -154,10 +184,12 @@ struct GestesLies {
 }
 
 struct Lecture {
-    objet: usize,
+    objet: ObjetReleve,
     position: LonLat,
     /// Séquence de la première photo visée, pour départager les routes d'un croisement.
     sequence: Option<String>,
+    /// L'altitude du sol a été lue.
+    sol_lu: bool,
     etape: EtapeLecture,
     relances: u32,
 }
@@ -202,14 +234,8 @@ impl Lecture {
             None if tache.en_cours() => return true,
             None => AutourDeLObjet::default(),
         };
-        let mut valeurs = valeurs_autour(&autour);
-        if self.relances > 0 {
-            // L'utilisateur a pu remplir ces colonnes en attendant.
-            valeurs.retain(|(colonne, _)| sig.est_a_remplir(self.objet, colonne));
-        }
-        if !valeurs.is_empty() {
-            sig.completer_du_releve(self.objet, self.position, &valeurs);
-        }
+        self.sol_lu |= autour.altitude.is_some();
+        sig.completer_du_releve(self.objet, self.position, &valeurs_autour(&autour));
         if autour.complet || self.relances == RELANCES_MAX {
             return false;
         }
@@ -284,7 +310,7 @@ impl Releve {
     fn affiner_les_precedents(&mut self, preparations: &Preparations, sig: &mut SessionSig) {
         self.precedents.retain_mut(|precedent| {
             let suivi =
-                precedent.depuis.elapsed() < DUREE_DE_SUIVI && sig.a_l_objet(precedent.objet.id);
+                precedent.depuis.elapsed() < DUREE_DE_SUIVI && precedent.objet.est_en_place(sig);
             if suivi {
                 let pointage = &precedent.pointage;
                 let place = place_des_visees(pointage, precedent.depuis_une_photo, preparations);
@@ -295,7 +321,7 @@ impl Releve {
     }
 
     /// L'objet du pointage est dans la couche.
-    pub fn objet(&self) -> Option<usize> {
+    pub fn objet(&self) -> Option<ObjetReleve> {
         let objet = self.objet.as_ref()?;
         objet.present.then_some(objet.id)
     }
@@ -327,8 +353,32 @@ impl Releve {
         sig: &mut SessionSig,
         lancer: impl Fn(&Lecture) -> Tache<AutourDeLObjet>,
     ) {
+        let precedents = self.precedents.iter_mut().map(|p| &mut p.objet);
+        let mut objets: Vec<_> = self.objet.iter_mut().chain(precedents).collect();
+        self.lectures.retain_mut(|lecture| {
+            let a_suivre = lecture.avancer(contexte, sig, &lancer);
+            for objet in objets.iter_mut().filter(|o| o.id == lecture.objet) {
+                objet.sol_lu |= lecture.sol_lu;
+            }
+            a_suivre
+        });
+    }
+
+    /// Demande ce qui se lit autour des objets, à la prochaine image ; une lecture à une ancienne place est abandonnée. Vrai
+    /// s'il y a de quoi lire.
+    fn demander_les_lectures(&mut self) -> bool {
+        let courant = self.objet.iter_mut().map(|objet| (objet, &self.pointage));
+        let precedents = self.precedents.iter_mut();
+        let precedents = precedents.map(|p| (&mut p.objet, &p.pointage));
+        let nouvelles: Vec<Lecture> = courant
+            .chain(precedents)
+            .filter_map(|(objet, pointage)| objet.lecture_a_faire(pointage))
+            .collect();
+        let a_lire = !nouvelles.is_empty();
         self.lectures
-            .retain_mut(|lecture| lecture.avancer(contexte, sig, &lancer));
+            .retain(|ancienne| nouvelles.iter().all(|n| n.objet != ancienne.objet));
+        self.lectures.extend(nouvelles);
+        a_lire
     }
 
     /// Suit le sort de l'objet placé : supprimé de la couche, il emporte son pointage.
@@ -336,13 +386,44 @@ impl Releve {
         let Some(objet) = &mut self.objet else {
             return;
         };
-        objet.present = sig.a_l_objet(objet.id);
-        let supprime = !objet.present
+        let present = sig.a_l_objet(objet.id);
+        if present && !objet.present {
+            // Ce qui a été lu pendant son absence ne lui a pas été donné.
+            objet.lu_a = None;
+        }
+        objet.present = present;
+        let refusee = self.suivre_la_visee_de_plus(present);
+        let supprime = !present
             && !self.a_placer
             && self.pointage.courante().is_some_and(|m| !m.est_vide())
-            && (self.depuis_une_photo || triangule(&self.pointage));
+            && (self.depuis_une_photo || refusee || triangule(&self.pointage));
         if supprime {
             self.commencer(true);
+        }
+    }
+
+    /// Tient à jour la demande d'une visée de plus, que « Annuler » ou la suppression de l'objet ont pu périmer. Vrai si une
+    /// visée est faite, sans avoir encore replacé l'objet.
+    fn suivre_la_visee_de_plus(&mut self, objet_present: bool) -> bool {
+        let Some(gardees) = self.visees_a_completer else {
+            return false;
+        };
+        let mesure = self.pointage.courante();
+        let faites = mesure.map_or(0, |mesure| mesure.saisie.visees.len());
+        let en_attente = faites > gardees;
+        if !en_attente || !objet_present {
+            self.a_placer = false;
+            self.visees_a_completer = objet_present.then_some(faites);
+        }
+        en_attente
+    }
+
+    /// Une visée vient d'être posée : l'objet est à placer. S'il l'est déjà d'après une seule photo, cela suffit toujours
+    /// tant que la nouvelle visée n'est pas acceptée.
+    fn noter_la_visee(&mut self) {
+        self.a_placer = true;
+        if self.objet().is_none() {
+            self.depuis_une_photo = false;
         }
     }
 }
@@ -392,23 +473,24 @@ fn triangule(pointage: &Mesures) -> bool {
         .is_some_and(|mesure| mesure.calcul.triangulation.is_ok())
 }
 
-/// Colonnes remplies d'après ce qui a été lu autour de l'objet.
+/// Colonnes à remplir d'après ce qui a été lu autour de l'objet. Ce qu'une lecture complète n'a pas trouvé est à vider : la
+/// valeur d'une ancienne place n'y a plus de sens.
 fn valeurs_autour(autour: &AutourDeLObjet) -> Vec<(&'static str, Valeur)> {
     let lieu = &autour.lieu;
     let pr = lieu
         .pr
         .map(|(numero, distance)| texte_pr(numero, distance).replacen("PR ", "", 1));
-    let textes = [
-        ("voie", lieu.voie.clone()),
-        ("pr", pr),
-        ("commune", lieu.commune.clone()),
-    ];
-    let altitude = autour.altitude.map(|z| ("z_ngf", au_centieme(z)));
-    textes
+    let route = [("voie", lieu.voie.clone()), ("pr", pr)];
+    let textes = route
         .into_iter()
-        .filter_map(|(colonne, texte)| Some((colonne, Valeur::Texte(texte?))))
-        .chain(altitude)
-        .collect()
+        .filter(|_| !lieu.voie_incertaine)
+        .chain([("commune", lieu.commune.clone())])
+        .filter_map(|(colonne, texte)| match texte {
+            Some(texte) => Some((colonne, Valeur::Texte(texte))),
+            None => autour.complet.then_some((colonne, Valeur::Nulle)),
+        });
+    let altitude = autour.altitude.map(|z| ("z_ngf", au_centieme(z)));
+    textes.chain(altitude).collect()
 }
 
 /// « 2026-12-24 ».
@@ -497,33 +579,34 @@ impl SessionHauteur {
                 .is_none()
     }
 
-    /// Vise le pied dans la photo affichée ; une fois l'objet du relevé placé, c'est le pied du suivant. Vrai si la visée est
-    /// posée.
+    /// Vise le pied dans la photo affichée ; une fois l'objet du relevé placé, c'est le pied du suivant, sauf si une visée de
+    /// plus est demandée. Vrai si la visée est posée.
     pub fn viser(&mut self, fiche: &Photo, direction: Direction) -> bool {
-        if self.releve.actif() {
-            if self.pointage_en_cours().is_none() {
-                self.releve.commencer(true);
-            }
-            self.releve.a_placer = true;
-            self.releve.depuis_une_photo = false;
+        if self.visee_de_plus_demandee() {
+            return self.viser_une_autre_photo(fiche, direction);
         }
-        self.pointage_mut().poser_visee(fiche, direction)
+        if self.releve.actif() && self.pointage_en_cours().is_none() {
+            self.releve.commencer(true);
+        }
+        let posee = self.pointage_mut().poser_visee(fiche, direction);
+        if self.releve.actif() && posee {
+            self.releve.noter_la_visee();
+        }
+        posee
     }
 
-    /// Vise le pied dans la photo de droite de la vue partagée.
-    pub fn viser_a_droite(&mut self, fiche: &Photo, direction: Direction) {
+    /// Vise le pied dans une autre photo que celles des visées gardées, comme la photo de droite de la vue partagée. Vrai si
+    /// la visée est posée.
+    pub fn viser_une_autre_photo(&mut self, fiche: &Photo, direction: Direction) -> bool {
         let gardees = self.visees_gardees();
-        let pose = self
+        let posee = self
             .pointage_mut()
             .poser_visee_de_droite(fiche, direction, gardees);
         self.actualiser();
-        if self.releve.actif() && pose {
-            self.releve.a_placer = true;
-            self.releve.depuis_une_photo = false;
-            if triangule(&self.releve.pointage) {
-                self.releve.visees_a_completer = None;
-            }
+        if self.releve.actif() && posee {
+            self.releve.noter_la_visee();
         }
+        posee
     }
 
     /// Vue partagée fermée par l'utilisateur : les visées refusées sont retirées, l'objet déjà placé reste où il est.
@@ -600,10 +683,12 @@ impl SessionHauteur {
 
     // -- Couche SIG ----------------------------------------------------------------------------------------------
 
-    /// L'objet attend que l'utilisateur dise s'il va dans la couche chargée ou dans une nouvelle.
+    /// L'objet attend que l'utilisateur dise s'il va dans la couche chargée ou dans une nouvelle. Pendant la préparation de
+    /// fiches PDF, qui se servent de la couche, la question attend.
     pub fn attend_le_choix_de_la_couche(&self, sig: &SessionSig) -> bool {
         self.releve.actif()
             && self.releve.a_placer
+            && !sig.gestes_bloques()
             && sig.etat_pour_le_releve() == EtatCouche::AChoisir
             && self.place_de_l_objet().is_some()
     }
@@ -624,20 +709,20 @@ impl SessionHauteur {
     ) {
         let lancer = |lecture: &Lecture| lire_autour(contexte, client, lecture);
         self.releve.relever_les_lectures(contexte, sig, lancer);
-        if let Some(position) = self.tenir_la_couche_a_jour(sig) {
-            self.demander_la_lecture(position);
+        self.tenir_la_couche_a_jour(sig);
+        if self.releve.demander_les_lectures() {
             contexte.request_repaint();
         }
     }
 
-    /// Place l'objet dans la couche ou l'y affine ; rend sa position s'il vient d'être placé.
-    fn tenir_la_couche_a_jour(&mut self, sig: &mut SessionSig) -> Option<LonLat> {
+    /// Place l'objet dans la couche ou l'y affine.
+    fn tenir_la_couche_a_jour(&mut self, sig: &mut SessionSig) {
         if sig.gestes_bloques() {
-            return None;
+            return;
         }
         self.releve.affiner_les_precedents(&self.preparations, sig);
         if !self.releve.actif() {
-            return None;
+            return;
         }
         self.releve.suivre_l_objet(sig);
         let place = self.place_de_l_objet();
@@ -645,22 +730,24 @@ impl SessionHauteur {
             if let Some(objet) = self.releve.objet.as_mut().filter(|objet| objet.present) {
                 objet.affiner(&self.releve.pointage, place, &self.preparations, sig);
             }
-            return None;
+            return;
         }
-        let place = place?;
+        let Some(place) = place else {
+            return;
+        };
         match sig.etat_pour_le_releve() {
-            EtatCouche::AChoisir => return None,
+            EtatCouche::AChoisir => return,
             EtatCouche::Absente => sig.creer_la_couche_du_releve(nom_de_la_couche()),
             EtatCouche::Prete => {}
         }
-        let position = place.position;
         self.placer(place, sig);
-        Some(position)
     }
 
     /// Ajoute l'objet à la couche, ou l'y déplace après une visée de plus : un geste annulable.
     fn placer(&mut self, place: Place, sig: &mut SessionSig) {
-        let mut valeurs = place.valeurs();
+        let connu = self.releve.objet.as_ref().filter(|objet| objet.present);
+        let sol_lu = connu.is_some_and(|objet| objet.sol_lu);
+        let mut valeurs = place.valeurs(sol_lu);
         valeurs.push(("date_mesure", Valeur::Texte(date_du_jour())));
         let Some(Placement { objet: id, geste }) =
             sig.placer_du_releve(self.releve.objet(), place.position, &valeurs)
@@ -674,32 +761,13 @@ impl SessionHauteur {
             });
         }
         self.releve.a_placer = false;
-        let precedent = self.releve.objet.take().filter(|objet| objet.id == id);
+        self.releve.visees_a_completer = None;
         self.releve.objet = Some(ObjetPlace {
             id,
             present: true,
             place,
-            recalages: precedent.map_or_else(Default::default, |objet| objet.recalages),
-        });
-    }
-
-    /// Demande ce qui se lit autour de l'objet, à la prochaine image ; une lecture à son ancienne place est abandonnée.
-    fn demander_la_lecture(&mut self, position: LonLat) {
-        let Some(objet) = self.releve.objet() else {
-            return;
-        };
-        let pointage = self.releve.pointage.courante();
-        let premiere = pointage.and_then(|mesure| mesure.saisie.visees.first());
-        let sequence = premiere.and_then(|visee| visee.fiche.sequence.clone());
-        self.releve
-            .lectures
-            .retain(|lecture| lecture.objet != objet);
-        self.releve.lectures.push(Lecture {
-            objet,
-            position,
-            sequence,
-            etape: EtapeLecture::ALancer,
-            relances: 0,
+            lu_a: None,
+            sol_lu,
         });
     }
 }
@@ -784,6 +852,54 @@ mod tests {
         fn avancer(&mut self) {
             self.hauteur.actualiser();
             self.hauteur.tenir_la_couche_a_jour(&mut self.sig);
+            self.hauteur.releve.demander_les_lectures();
+        }
+
+        /// Fait toutes les lectures demandées, qui rendent `autour` ; une lecture à relancer attend.
+        fn lire(&mut self, autour: fn() -> AutourDeLObjet) {
+            let contexte = Context::default();
+            let lancer = |_: &Lecture| Tache::lancer(&contexte, autour);
+            let limite = Instant::now() + Duration::from_secs(5);
+            loop {
+                let releve = &mut self.hauteur.releve;
+                releve.relever_les_lectures(&contexte, &mut self.sig, lancer);
+                let attend = |l: &Lecture| matches!(l.etape, EtapeLecture::ARelancer(_));
+                if releve.lectures.iter().all(attend) {
+                    break;
+                }
+                assert!(Instant::now() < limite, "lecture sans fin");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        fn relancer_la_lecture(&mut self) {
+            let lecture = &mut self.hauteur.releve.lectures[0];
+            let EtapeLecture::ARelancer(instant) = &mut lecture.etape else {
+                panic!("à relancer");
+            };
+            assert!(*instant > Instant::now() + Duration::from_secs(5));
+            *instant = Instant::now();
+        }
+
+        /// La position GPS et la hauteur de caméra de la séquence sont vérifiées après coup.
+        fn verifier_la_sequence(&mut self, hauteur_camera: f64) {
+            let verifiee = Resultat {
+                precision: Some(0.1),
+                terrain: Terrain::Connu(SourceSol::LidarHd),
+                motif: String::new(),
+                nombre_photos: 20,
+                dispersion: Some(0.05),
+                hauteur_camera: Some(hauteur_camera),
+                provisoire: false,
+            };
+            self.hauteur.preparations.donner_position("s", verifiee);
+            self.hauteur.marquer_a_recalculer();
+            self.avancer();
+        }
+
+        fn saisir(&mut self, index: usize, colonne: &str, texte: &str) {
+            let couche = self.sig.couche_mut().unwrap();
+            couche.poser_attribut(index, colonne, Valeur::Texte(texte.to_owned()));
         }
 
         fn viser(&mut self, objet: LonLat, photo: &Photo) {
@@ -792,7 +908,8 @@ mod tests {
         }
 
         fn viser_a_droite(&mut self, objet: LonLat, photo: &Photo) {
-            self.hauteur.viser_a_droite(photo, vers(objet, photo));
+            self.hauteur
+                .viser_une_autre_photo(photo, vers(objet, photo));
             self.avancer();
         }
 
@@ -1007,19 +1124,7 @@ mod tests {
         banc.relever(lieu(6.0, 12.0));
         let avant = banc.valeur(0, "incert_m").en_nombre().unwrap();
         banc.viser(lieu(-5.0, 15.0), &photo("a", 0.0));
-        // La position GPS de la séquence est vérifiée au décimètre après coup.
-        let verifiee = Resultat {
-            precision: Some(0.1),
-            terrain: Terrain::Connu(SourceSol::LidarHd),
-            motif: String::new(),
-            nombre_photos: 20,
-            dispersion: Some(0.05),
-            hauteur_camera: Some(2.0),
-            provisoire: false,
-        };
-        banc.hauteur.preparations.donner_position("s", verifiee);
-        banc.hauteur.marquer_a_recalculer();
-        banc.avancer();
+        banc.verifier_la_sequence(2.0);
         let apres = banc.valeur(0, "incert_m").en_nombre().unwrap();
         assert!(apres < avant / 2.0, "{avant} puis {apres} m");
         assert_eq!(banc.sig.nombre_objets(), 1);
@@ -1054,6 +1159,7 @@ mod tests {
         let couche = banc.sig.couche_mut().unwrap();
         let recalage = couche.couche.objets[index].recalages.get_mut("a").unwrap();
         recalage.decalage = [0.1, 0.1];
+        recalage.automatique = false;
         banc.avancer();
         assert_eq!(decalage(&banc, "a"), Some([0.1, 0.1]));
     }
@@ -1069,46 +1175,296 @@ mod tests {
         assert_eq!(hauteur.outil(), None);
     }
 
-    #[test]
-    fn une_lecture_sans_reponse_est_relancee_sans_ecraser_la_saisie() {
-        let contexte = Context::default();
-        let mut banc = Banc::nouveau(SessionSig::default());
-        let objet = lieu(6.0, 12.0);
-        banc.relever(objet);
-        banc.hauteur.demander_la_lecture(objet);
-        let avancer = |banc: &mut Banc, autour: fn() -> AutourDeLObjet| {
-            let lancer = |_: &Lecture| Tache::lancer(&contexte, autour);
-            let releve = &mut banc.hauteur.releve;
-            releve.relever_les_lectures(&contexte, &mut banc.sig, lancer);
-            let limite = Instant::now() + Duration::from_secs(5);
-            while let Some(EtapeLecture::EnCours(_)) = releve.lectures.first().map(|l| &l.etape) {
-                assert!(Instant::now() < limite, "lecture sans fin");
-                std::thread::sleep(Duration::from_millis(2));
-                releve.relever_les_lectures(&contexte, &mut banc.sig, lancer);
-            }
-        };
-        avancer(&mut banc, AutourDeLObjet::default);
-        let lecture = &mut banc.hauteur.releve.lectures[0];
-        let EtapeLecture::ARelancer(instant) = &mut lecture.etape else {
-            panic!("à relancer");
-        };
-        assert!(*instant > Instant::now() + Duration::from_secs(5));
-        *instant = Instant::now();
-        let saisie = Valeur::Texte("Dijon".to_owned());
-        banc.sig
-            .completer_du_releve(0, objet, &[("commune", saisie.clone())]);
-        avancer(&mut banc, || AutourDeLObjet {
-            altitude: None,
+    /// Lecture complète sur la D70, à Saulieu, à 312,46 m.
+    fn sur_la_d70() -> AutourDeLObjet {
+        AutourDeLObjet {
+            altitude: Some(312.456),
             lieu: Lieu {
                 voie: Some("D70".to_owned()),
+                pr: Some((2, 652.0)),
                 commune: Some("Saulieu".to_owned()),
                 ..Lieu::default()
             },
             complet: true,
-        });
-        assert_eq!(banc.valeur(0, "voie"), Valeur::Texte("D70".to_owned()));
-        assert_eq!(banc.valeur(0, "commune"), saisie);
+        }
+    }
+
+    fn texte(texte: &str) -> Valeur {
+        Valeur::Texte(texte.to_owned())
+    }
+
+    #[test]
+    fn une_lecture_sans_reponse_est_relancee_sans_ecraser_la_saisie() {
+        let mut banc = Banc::nouveau(SessionSig::default());
+        banc.relever(lieu(6.0, 12.0));
+        banc.lire(AutourDeLObjet::default);
+        banc.relancer_la_lecture();
+        banc.saisir(0, "commune", "Dijon");
+        banc.lire(sur_la_d70);
+        assert_eq!(banc.valeur(0, "voie"), texte("D70"));
+        assert_eq!(banc.valeur(0, "commune"), texte("Dijon"));
         assert!(banc.hauteur.releve.lectures.is_empty(), "lecture finie");
+    }
+
+    #[test]
+    fn a_un_croisement_la_voie_attend_que_la_route_suivie_soit_lue() {
+        let mut banc = Banc::nouveau(SessionSig::default());
+        banc.relever(lieu(6.0, 12.0));
+        banc.lire(|| AutourDeLObjet {
+            lieu: Lieu {
+                voie: Some("D26".to_owned()),
+                pr: Some((8, 10.0)),
+                commune: Some("Saulieu".to_owned()),
+                voie_incertaine: true,
+                ..Lieu::default()
+            },
+            ..AutourDeLObjet::default()
+        });
+        assert_eq!(banc.valeur(0, "voie"), Valeur::Nulle);
+        assert_eq!(banc.valeur(0, "pr"), Valeur::Nulle);
+        assert_eq!(banc.valeur(0, "commune"), texte("Saulieu"));
+        banc.relancer_la_lecture();
+        banc.lire(sur_la_d70);
+        assert_eq!(banc.valeur(0, "voie"), texte("D70"));
+    }
+
+    #[test]
+    fn une_valeur_corrigee_ou_effacee_a_la_main_reste_apres_une_visee_de_plus() {
+        let mut banc = Banc::nouveau(SessionSig::default());
+        let objet = lieu(6.0, 12.0);
+        banc.relever(objet);
+        banc.lire(sur_la_d70);
+        banc.saisir(0, "voie", "D26");
+        let couche = banc.sig.couche_mut().unwrap();
+        couche.poser_attribut(0, "z_ngf", Valeur::Nombre(310.0));
+        couche.poser_attribut(0, "pr", Valeur::Nulle);
+        banc.hauteur.demander_une_visee_de_plus();
+        banc.viser_a_droite(objet, &photo("c", 20.0));
+        banc.lire(|| AutourDeLObjet {
+            altitude: Some(305.0),
+            lieu: Lieu {
+                commune: Some("Rouvray".to_owned()),
+                ..sur_la_d70().lieu
+            },
+            complet: true,
+        });
+        assert_eq!(banc.valeur(0, "nb_visees"), Valeur::Nombre(3.0));
+        assert_eq!(banc.valeur(0, "voie"), texte("D26"));
+        assert_eq!(banc.valeur(0, "z_ngf"), Valeur::Nombre(310.0));
+        assert_eq!(banc.valeur(0, "pr"), Valeur::Nulle);
+        assert_eq!(banc.valeur(0, "commune"), texte("Rouvray"), "non corrigée");
+    }
+
+    #[test]
+    fn annuler_une_saisie_garde_ce_qui_a_ete_lu_depuis() {
+        let mut banc = Banc::nouveau(SessionSig::default());
+        banc.relever(lieu(6.0, 12.0));
+        banc.saisir(0, "type", "panneau");
+        banc.lire(sur_la_d70);
+        let avant = banc.valeur(0, "incert_m");
+        banc.verifier_la_sequence(2.0);
+        let precise = banc.valeur(0, "incert_m");
+        assert_ne!(precise, avant);
+        banc.hauteur.valider_l_objet();
+        for attendu in [Valeur::Nulle, texte("panneau")] {
+            if attendu.est_vide() {
+                banc.sig.annuler();
+            } else {
+                banc.sig.refaire();
+            }
+            assert_eq!(banc.valeur(0, "type"), attendu);
+            assert_eq!(banc.valeur(0, "voie"), texte("D70"));
+            assert_eq!(banc.valeur(0, "z_ngf"), Valeur::Nombre(312.46));
+            assert_eq!(banc.valeur(0, "incert_m"), precise);
+        }
+    }
+
+    #[test]
+    fn annuler_une_saisie_garde_un_champ_ajoute_depuis() {
+        let mut banc = Banc::nouveau(SessionSig::default());
+        banc.relever(lieu(6.0, 12.0));
+        banc.saisir(0, "type", "panneau");
+        assert!(banc.sig.ajouter_un_champ("Hauteur"));
+        assert!(banc.sig.ajouter_un_champ("id"));
+        banc.annuler();
+        assert_eq!(banc.valeur(0, "type"), Valeur::Nulle);
+        assert_eq!(banc.valeur(0, "id"), Valeur::Nombre(1.0));
+        let colonnes = &banc.sig.couche().unwrap().couche.colonnes;
+        for champ in ["Hauteur", "id"] {
+            assert!(colonnes.iter().any(|colonne| colonne == champ), "{champ}");
+        }
+    }
+
+    #[test]
+    fn un_objet_nettement_deplace_par_le_calage_est_relu_a_sa_place() {
+        let mut banc = Banc::nouveau(SessionSig::default());
+        banc.viser(lieu(6.0, 8.0), &photo("a", 0.0));
+        banc.hauteur.placer_depuis_une_photo();
+        banc.avancer();
+        banc.lire(|| AutourDeLObjet {
+            lieu: Lieu {
+                voie: Some("D26".to_owned()),
+                pr: Some((8, 10.0)),
+                ..Lieu::default()
+            },
+            complet: true,
+            ..AutourDeLObjet::default()
+        });
+        assert_eq!(banc.valeur(0, "voie"), texte("D26"));
+        // La caméra était en fait à 3 m : l'objet est moitié plus loin.
+        banc.verifier_la_sequence(3.0);
+        assert!(banc.ecart_m(0, lieu(9.0, 12.0)) < 0.05);
+        banc.lire(|| AutourDeLObjet {
+            lieu: Lieu {
+                pr: None,
+                ..sur_la_d70().lieu
+            },
+            ..sur_la_d70()
+        });
+        assert_eq!(banc.valeur(0, "voie"), texte("D70"));
+        assert_eq!(banc.valeur(0, "pr"), Valeur::Nulle, "de l'ancienne place");
+        assert_eq!(banc.valeur(0, "z_ngf"), Valeur::Nombre(312.46));
+    }
+
+    #[test]
+    fn l_altitude_du_sol_l_emporte_sur_celle_des_visees() {
+        let mut banc = Banc::nouveau(SessionSig::default());
+        let objet = lieu(6.0, 12.0);
+        banc.relever(objet);
+        let affiner = |banc: &mut Banc, altitude: f64| {
+            let place = Place {
+                altitude: Some(altitude),
+                ..banc.hauteur.place_de_l_objet().unwrap()
+            };
+            let hauteur = &mut banc.hauteur;
+            let placee = hauteur.releve.objet.as_mut().unwrap();
+            placee.affiner(
+                &hauteur.releve.pointage,
+                Some(place),
+                &hauteur.preparations,
+                &mut banc.sig,
+            );
+        };
+        affiner(&mut banc, 314.0);
+        assert_eq!(
+            banc.valeur(0, "z_ngf"),
+            Valeur::Nombre(314.0),
+            "faute de mieux"
+        );
+        banc.lire(sur_la_d70);
+        assert_eq!(banc.valeur(0, "z_ngf"), Valeur::Nombre(312.46));
+        affiner(&mut banc, 315.0);
+        assert_eq!(banc.valeur(0, "z_ngf"), Valeur::Nombre(312.46));
+    }
+
+    #[test]
+    fn la_visee_de_plus_peut_se_faire_dans_la_vue_principale() {
+        let mut banc = Banc::nouveau(SessionSig::default());
+        let objet = lieu(6.0, 12.0);
+        banc.relever(objet);
+        banc.hauteur.demander_une_visee_de_plus();
+        banc.viser(objet, &photo("c", 20.0));
+        assert_eq!(banc.valeur(0, "nb_visees"), Valeur::Nombre(3.0));
+        assert!(!banc.hauteur.visee_de_plus_demandee());
+        banc.relever(lieu(-5.0, 15.0));
+        assert_eq!(
+            banc.sig.nombre_objets(),
+            2,
+            "le clic suivant en vise un autre"
+        );
+        assert!(banc.ecart_m(0, objet) < 0.05);
+    }
+
+    /// Un pied visé de l'autre côté de la route : les deux visées ne se croisent pas.
+    fn a_cote() -> LonLat {
+        lieu(-6.0, 12.0)
+    }
+
+    #[test]
+    fn annuler_l_objet_oublie_la_visee_de_plus_demandee() {
+        let mut banc = Banc::nouveau(SessionSig::default());
+        let objet = lieu(6.0, 12.0);
+        banc.relever(objet);
+        banc.hauteur.demander_une_visee_de_plus();
+        banc.annuler();
+        assert!(!banc.hauteur.visee_de_plus_demandee());
+        banc.viser_a_droite(a_cote(), &photo("b", 10.0));
+        assert_eq!((banc.sig.nombre_objets(), banc.nombre_de_visees()), (0, 2));
+        banc.viser_a_droite(objet, &photo("c", 20.0));
+        assert_eq!(banc.valeur(0, "photos"), texte("a;c"), "refusée remplacée");
+    }
+
+    #[test]
+    fn une_visee_de_plus_refusee_puis_annulee_ne_replace_pas_l_objet() {
+        let mut banc = Banc::nouveau(SessionSig::default());
+        banc.relever(lieu(6.0, 12.0));
+        let geste = banc.sig.dernier_geste();
+        banc.hauteur.demander_une_visee_de_plus();
+        banc.viser_a_droite(a_cote(), &photo("c", 20.0));
+        assert_eq!(banc.nombre_de_visees(), 3);
+        banc.annuler();
+        assert_eq!(banc.nombre_de_visees(), 2);
+        assert_eq!(banc.sig.dernier_geste(), geste, "aucun geste de trop");
+    }
+
+    #[test]
+    fn une_visee_de_plus_abandonnee_laisse_l_objet_place_depuis_une_photo() {
+        let mut banc = Banc::nouveau(SessionSig::default());
+        let objet = lieu(6.0, 8.0);
+        banc.viser(objet, &photo("a", 0.0));
+        banc.hauteur.placer_depuis_une_photo();
+        banc.avancer();
+        banc.hauteur.demander_une_visee_de_plus();
+        banc.viser_a_droite(a_cote(), &photo("b", 10.0));
+        banc.hauteur.renoncer_a_la_seconde_photo();
+        banc.avancer();
+        assert!(
+            banc.hauteur.place_de_l_objet().is_some(),
+            "précision connue"
+        );
+        banc.verifier_la_sequence(3.0);
+        assert!(banc.ecart_m(0, lieu(9.0, 12.0)) < 0.05, "s'affine toujours");
+        banc.sig.supprimer_objet(0);
+        banc.avancer();
+        assert_eq!((banc.sig.nombre_objets(), banc.nombre_de_visees()), (0, 0));
+    }
+
+    #[test]
+    fn un_objet_place_depuis_une_photo_puis_annule_n_est_pas_replace_d_office() {
+        let mut banc = Banc::nouveau(SessionSig::default());
+        let objet = lieu(6.0, 8.0);
+        banc.viser(objet, &photo("a", 0.0));
+        banc.hauteur.placer_depuis_une_photo();
+        banc.avancer();
+        banc.annuler();
+        banc.viser(objet, &photo("a", 0.0));
+        assert_eq!((banc.sig.nombre_objets(), banc.nombre_de_visees()), (0, 1));
+    }
+
+    #[test]
+    fn une_autre_couche_ne_recoit_rien_de_l_objet_de_la_precedente() {
+        let mut banc = Banc::nouveau(SessionSig::default());
+        banc.relever(lieu(6.0, 12.0));
+        banc.relever(lieu(-5.0, 15.0));
+        // Un dossier ouvert entre-temps : sa couche a aussi des objets 0 et 1, et reçoit le relevé.
+        banc.sig = essais::session(&[(4.9, 47.1), (4.9, 47.2)]);
+        banc.sig.recevoir_le_releve();
+        let ouverte = banc.sig.couche().unwrap().couche.clone();
+        banc.avancer();
+        banc.verifier_la_sequence(2.0);
+        banc.lire(sur_la_d70);
+        assert_eq!(banc.sig.couche().unwrap().couche, ouverte);
+        assert_eq!(banc.nombre_de_visees(), 0, "pointage oublié");
+    }
+
+    #[test]
+    fn le_choix_de_la_couche_attend_la_fin_des_fiches_pdf() {
+        let mut banc = Banc::nouveau(essais::session(&[(4.8, 47.0)]));
+        banc.relever(lieu(6.0, 12.0));
+        banc.sig.bloquer_les_gestes(true);
+        assert!(!banc.hauteur.attend_le_choix_de_la_couche(&banc.sig));
+        banc.sig.bloquer_les_gestes(false);
+        assert!(banc.hauteur.attend_le_choix_de_la_couche(&banc.sig));
     }
 
     #[test]
@@ -1116,21 +1472,19 @@ mod tests {
         let mut banc = Banc::nouveau(SessionSig::default());
         let objet = lieu(6.0, 12.0);
         banc.relever(objet);
-        let autour = AutourDeLObjet {
-            altitude: Some(312.456),
+        let id = banc.hauteur.releve.objet().unwrap();
+        let valeurs = valeurs_autour(&AutourDeLObjet {
             lieu: Lieu {
-                voie: Some("D70".to_owned()),
-                pr: Some((2, 652.0)),
-                ..Lieu::default()
+                commune: None,
+                ..sur_la_d70().lieu
             },
-            complet: true,
-        };
-        let valeurs = valeurs_autour(&autour);
-        banc.sig.completer_du_releve(0, lieu(60.0, 12.0), &valeurs);
+            ..sur_la_d70()
+        });
+        banc.sig.completer_du_releve(id, lieu(60.0, 12.0), &valeurs);
         assert_eq!(banc.valeur(0, "voie"), Valeur::Nulle, "lue ailleurs");
-        banc.sig.completer_du_releve(0, objet, &valeurs);
-        assert_eq!(banc.valeur(0, "voie"), Valeur::Texte("D70".to_owned()));
-        assert_eq!(banc.valeur(0, "pr"), Valeur::Texte("2 +0652".to_owned()));
+        banc.sig.completer_du_releve(id, objet, &valeurs);
+        assert_eq!(banc.valeur(0, "voie"), texte("D70"));
+        assert_eq!(banc.valeur(0, "pr"), texte("2 +0652"));
         assert_eq!(banc.valeur(0, "z_ngf"), Valeur::Nombre(312.46));
         assert_eq!(banc.valeur(0, "commune"), Valeur::Nulle);
     }

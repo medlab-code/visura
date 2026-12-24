@@ -63,6 +63,12 @@ impl<T> Historique<T> {
         self.faits.pop().map(|(_, avant)| avant)
     }
 
+    /// Gestes faits et annulés, pour reporter dans l'état qu'ils gardent un changement qui ne s'annule pas.
+    pub fn tous_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        let tous = self.faits.iter_mut().chain(&mut self.defaits);
+        tous.map(|(_, geste)| geste)
+    }
+
     pub fn dernier_fait(&self) -> Option<u64> {
         self.faits.last().map(|(numero, _)| *numero)
     }

@@ -3,7 +3,7 @@
 
 # Revue de code : suivi
 
-Quatre revues : celle du 23/12/2026, soldée (vue partagée de la mesure de hauteur, vue du dessus, corrections de la revue
+Cinq revues : celle du 24/12/2026, soldée (relevé d'objets) ; celle du 23/12/2026, soldée (vue partagée de la mesure de hauteur, vue du dessus, corrections de la revue
 et de l'audit précédents) ; celle du 22/12/2026 au soir, soldée (ponts, cadastre, carte, interface redessinée) ; celle du
 22/12/2026 au matin (onglet SIG, fiches PDF, filtres, cache) ; celle du 20/12/2026, soldée (profils, export PNG/PDF,
 réglage manuel de la chute, vue du dessus, carte et favoris).
@@ -39,6 +39,37 @@ fichier SIG piégé reçu d'un tiers. Aucun moyen trouvé d'exécuter du code ni
   de signature : elle demande un certificat payant.
 - [x] **Dépendances** : `tools/avis-securite.py`, à lancer avant chaque version. Six avis informatifs le 22/12/2026, tous
   indirects ; `memmap2` 0.5.10 vient du cache HTTP de `walkers`, que Visura n'utilise pas.
+
+## Revue du 24/12/2026
+
+Code ajouté de `857e0f5` à `f9b34dd` : relevé d'objets, seconde photo proposée, export des profils. Seize défauts, tous
+confirmés à la lecture et corrigés le jour même. Sauf mention contraire, un essai automatique échoue sur l'ancien code.
+
+Écritures du relevé dans la couche (`sig/objets_du_releve.rs`) : la couche retient ce que le relevé a écrit
+(`ValeursEcrites`) ; il ne remplace que cela, et le reporte dans les copies gardées pour annuler et refaire.
+
+- [x] **Annuler une saisie** effaçait la voie, le PR, la commune, l'altitude et la position affinée arrivés depuis.
+- [x] **Annuler après l'ajout d'un champ** retirait le champ de la couche.
+- [x] **Valeur corrigée à la main** : une visée de plus la remplaçait. Une valeur effacée à la main reste vide aussi.
+- [x] **Croisement** : sans la route suivie par la séquence, une voie peut-être fausse était écrite et restait. Elle attend la
+  lecture suivante (`Lieu::voie_incertaine`).
+- [x] **Objet déplacé de plus de 2 m par son calage** : relu à sa nouvelle place ; ce qui n'y existe plus est vidé.
+- [x] **Altitude** : celle du sol, et celle des visées seulement tant que le sol n'est pas lu.
+
+Couche remplacée pendant le relevé :
+
+- [x] **Dossier ouvert** : ses objets de mêmes numéros étaient déplacés et modifiés ; chaque couche chargée a son identité.
+- [x] **Import en cours** : il effaçait la couche de relevé créée entre-temps ; il est refusé, avec un message.
+
+Enchaînements :
+
+- [x] **Visée de plus dans la vue principale** : le clic suivant déplaçait le même objet.
+- [x] **Annuler après « Viser depuis une autre photo »** : une visée refusée ne pouvait plus être corrigée.
+- [x] **Visée de plus abandonnée** : l'objet placé depuis une seule photo perdait sa précision et ne s'affinait plus.
+- [x] **Choix de la couche** : il attend la fin des fiches PDF ; le clavier n'agit plus derrière sa fenêtre (sans essai).
+- [x] **Fiches PDF** : photo recalée à la main, sinon la plus proche, au lieu de la première par ordre d'identifiant ; « Position
+  recalée manuellement » n'est plus dit d'un recalage du relevé (sans essai).
+- [x] **Seconde photo proposée** : cherchée aussi parmi les voisines déjà préparées (sans essai).
 
 ## Revue du 23/12/2026
 

@@ -18,6 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use geo::Point2;
 use geo::geodesie::{EmpriseWgs84, LonLat, lambert93_vers_wgs84};
 
+use crate::repere::vers_local;
+
 /// Sommet géographique en WGS 84 avec altitude éventuelle (mètres, NGF).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PointGeo {
@@ -278,9 +280,7 @@ fn formater_nombre_fr(x: f64) -> String {
     sortie
 }
 
-/// Recalage manuel d'un objet dans une photo Panoramax.
-///
-/// Format compatible avec le membre `recalages` de `web-measures`.
+/// Recalage d'un objet dans une photo Panoramax, fait à la main ou par le relevé d'objets.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recalage {
     /// Décalage `(lacet, tangage)` en radians.
@@ -289,6 +289,8 @@ pub struct Recalage {
     pub position: Option<[f64; 2]>,
     /// Identifiant de séquence de la photo.
     pub sequence: Option<String>,
+    /// Fait par le relevé d'objets, au pied visé, et non à la main.
+    pub automatique: bool,
 }
 
 /// Un objet de la couche SIG.
@@ -328,6 +330,24 @@ impl ObjetSig {
             }
         });
         premier
+    }
+
+    /// Photo où l'objet a été recalé, pour l'y montrer : à la main d'abord, puis la plus proche de lui.
+    pub fn photo_de_recalage(&self) -> Option<&str> {
+        let objet = self.premier_sommet()?.lon_lat();
+        let distance = |recalage: &Recalage| {
+            recalage.position.map_or(f64::INFINITY, |[lon, lat]| {
+                let photo = vers_local(LonLat { lon, lat }, objet);
+                photo.est.hypot(photo.nord)
+            })
+        };
+        self.recalages
+            .iter()
+            .min_by(|(_, a), (_, b)| {
+                let manuel_d_abord = a.automatique.cmp(&b.automatique);
+                manuel_d_abord.then(distance(a).total_cmp(&distance(b)))
+            })
+            .map(|(photo, _)| photo.as_str())
     }
 }
 
@@ -809,6 +829,35 @@ mod tests {
             Valeur::depuis_texte_saisi("012"),
             Valeur::Texte("012".to_owned())
         );
+    }
+
+    #[test]
+    fn la_photo_d_un_objet_est_celle_recalee_a_la_main_puis_la_plus_proche() {
+        let recalage = |lat: f64, automatique: bool| Recalage {
+            decalage: [0.0, 0.0],
+            position: Some([4.8, lat]),
+            sequence: None,
+            automatique,
+        };
+        let mut objet = ObjetSig {
+            id: 0,
+            id_origine: None,
+            geometrie: Geometrie::Point(PointGeo {
+                lon: 4.8,
+                lat: 47.0,
+                z: None,
+            }),
+            attributs: BTreeMap::new(),
+            recalages: BTreeMap::from([
+                ("a".to_owned(), recalage(47.0003, true)),
+                ("b".to_owned(), recalage(47.0001, true)),
+            ]),
+        };
+        assert_eq!(objet.photo_de_recalage(), Some("b"));
+        objet
+            .recalages
+            .insert("c".to_owned(), recalage(47.0009, false));
+        assert_eq!(objet.photo_de_recalage(), Some("c"));
     }
 
     #[test]

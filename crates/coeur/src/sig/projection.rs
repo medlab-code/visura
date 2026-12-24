@@ -506,6 +506,7 @@ mod tests {
                 decalage: [0.05, -0.02],
                 position: None,
                 sequence: None,
+                automatique: false,
             },
         );
 

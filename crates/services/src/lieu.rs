@@ -82,6 +82,8 @@ pub struct Lieu {
     /// Hameau ou quartier (zone d'habitation de la BD TOPO).
     pub lieudit: Option<String>,
     pub commune: Option<String>,
+    /// À un croisement, la route suivie n'a pas pu être lue : la voie et ce qui en dépend peuvent être d'une autre route.
+    pub voie_incertaine: bool,
     /// Faux si une requête a échoué (service saturé, réseau coupé) : l'étiquette, partielle, est à redemander.
     pub complet: bool,
 }
@@ -1069,15 +1071,16 @@ fn lire_lieu(
     let lieudit = lieudit(&habitations, photo_l93, commune.as_deref());
     // Croisement (routes différentes) : la route suivie par la séquence, si elle est connue
     let suivie = match sequence {
-        Some(sequence) if est_croisement(&troncons) => {
-            ou_defaut(route_suivie_de(client, sequence, photo), &mut complet)
-        }
-        _ => None,
+        Some(sequence) if est_croisement(&troncons) => route_suivie_de(client, sequence, photo),
+        _ => Ok(None),
     };
+    let voie_incertaine = suivie.is_err();
+    let suivie = ou_defaut(suivie, &mut complet);
     let route = choisir_troncon(&troncons, suivie.as_deref(), cap_deg).map(Route::de);
     let mut lieu = Lieu {
         commune,
         lieudit,
+        voie_incertaine,
         ..Lieu::default()
     };
     if let Some(route) = route {
@@ -1372,6 +1375,7 @@ mod tests {
             ecluse: Some("écluse n° 22 de Marigny à 250 m".to_owned()),
             lieudit: Some("Fixin-le-Haut".to_owned()),
             commune: Some("Pouilly-en-Auxois".to_owned()),
+            voie_incertaine: false,
             complet: true,
         }
     }

@@ -16,6 +16,7 @@ use std::f64::consts::FRAC_PI_2;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -52,7 +53,7 @@ use crate::carte::projeter;
 use crate::carte::remplissage::maillage_du_polygone;
 use crate::historique::Historique;
 use crate::mesures::dessin_hauteur::{Cadre, projeter_sur_segment};
-use crate::sig::objets_du_releve::ChampsDuReleve;
+use crate::sig::objets_du_releve::{ChampsDuReleve, ValeursEcrites};
 use crate::sig::sig_gestes::GesteSig;
 
 const RAYON_CLIC_MARQUE_PX: f32 = 12.0;
@@ -64,6 +65,9 @@ const MARGE_DESSIN_PX: f32 = 12.0;
 const PAS_FLECHE_DEG: f64 = 0.1;
 const PAS_FLECHE_RAPIDE_DEG: f64 = 0.5;
 const ZOOM_ETIQUETTES_CARTE: f64 = 16.0;
+
+/// Identité de la prochaine couche chargée.
+static PROCHAINE_COUCHE: AtomicU64 = AtomicU64::new(1);
 
 /// Texte en cours de frappe dans le champ d'un attribut : la valeur n'est interprétée qu'une fois la saisie finie.
 struct SaisieAttribut {
@@ -94,6 +98,9 @@ pub struct CoucheChargee {
     pub altitudes_demandees: HashSet<(i64, i64)>,
     /// L'utilisateur, ou le relevé qui l'a créée, a dit que les objets relevés y vont.
     recoit_le_releve: bool,
+    /// Distingue cette couche de toute autre chargée avant ou après elle, dont les objets ont les mêmes numéros.
+    identite: u64,
+    valeurs_ecrites: ValeursEcrites,
     donnees_a_sauver: bool,
     saisie: Option<SaisieAttribut>,
     /// Gestes sur les objets : ajout, suppression, attribut, recalage.
@@ -133,6 +140,8 @@ impl CoucheChargee {
             altitudes_sol: HashMap::new(),
             altitudes_demandees: HashSet::new(),
             recoit_le_releve: false,
+            identite: PROCHAINE_COUCHE.fetch_add(1, Ordering::Relaxed),
+            valeurs_ecrites: ValeursEcrites::default(),
             donnees_a_sauver: true,
             saisie: None,
             historique: Historique::default(),
@@ -145,6 +154,11 @@ impl CoucheChargee {
         self.modifiee = true;
         self.donnees_a_sauver = true;
         self.revision += 1;
+    }
+
+    /// Couche et état où elle est : dit si elle a été remplacée ou modifiée entre deux instants.
+    fn etat(&self) -> (u64, u64) {
+        (self.identite, self.revision)
     }
 
     /// Texte à montrer dans le champ d'un attribut : la frappe en cours, sinon la valeur complète.
@@ -352,6 +366,8 @@ type TacheAltitudes = Tache<Result<Vec<(LonLat, Option<f64>)>, String>>;
 pub struct SessionSig {
     couche: Option<CoucheChargee>,
     tache_fichier: Option<Tache<Result<Option<ResultatFichier>, String>>>,
+    /// État, au lancement d'un import, de la couche qu'il doit remplacer.
+    couche_a_remplacer: Option<(u64, u64)>,
     tache_altitudes: Option<TacheAltitudes>,
     /// Écriture de la couche de la séance ; rend vrai si elle a réussi.
     sauvegarde: Option<JoinHandle<bool>>,
@@ -545,27 +561,7 @@ impl SessionSig {
                         couche,
                         nom,
                         chemin_geojson,
-                    })) => {
-                        let emprise = couche.emprise();
-                        let nb = couche.objets.len();
-                        let nb_ignores = couche.nb_ignores;
-                        let crs = couche.crs_origine.nom();
-                        self.remplacer_la_couche(CoucheChargee::nouvelle(
-                            couche,
-                            nom.clone(),
-                            chemin_geojson,
-                        ));
-                        self.emprise_a_cadrer = emprise;
-                        let ignores = match nb_ignores {
-                            0 => String::new(),
-                            1 => " ; 1 objet sans position lisible, non affiché".to_owned(),
-                            n => format!(" ; {n} objets sans position lisible, non affichés"),
-                        };
-                        self.message = Some(format!(
-                            "{nom} importé ({nb} objet{}, {crs}{ignores}).",
-                            if nb > 1 { "s" } else { "" }
-                        ));
-                    }
+                    })) => self.recevoir_l_import(couche, nom, chemin_geojson),
                     Ok(Some(ResultatFichier::Enregistre {
                         chemin,
                         nom,
@@ -632,6 +628,40 @@ impl SessionSig {
         }
     }
 
+    /// Pose la couche importée, sauf si celle qu'elle doit remplacer a changé depuis : son travail serait perdu.
+    fn recevoir_l_import(
+        &mut self,
+        couche: CoucheSig,
+        nom: String,
+        chemin_geojson: Option<PathBuf>,
+    ) {
+        let a_perdre = self
+            .couche
+            .as_ref()
+            .is_some_and(|c| c.modifiee && Some(c.etat()) != self.couche_a_remplacer);
+        if a_perdre {
+            self.message = Some(format!(
+                "{nom} n'a pas été importé : la couche chargée a changé entre-temps. Enregistrez-la, puis importez de nouveau."
+            ));
+            return;
+        }
+        let emprise = couche.emprise();
+        let nb = couche.objets.len();
+        let nb_ignores = couche.nb_ignores;
+        let crs = couche.crs_origine.nom();
+        self.remplacer_la_couche(CoucheChargee::nouvelle(couche, nom.clone(), chemin_geojson));
+        self.emprise_a_cadrer = emprise;
+        let ignores = match nb_ignores {
+            0 => String::new(),
+            1 => " ; 1 objet sans position lisible, non affiché".to_owned(),
+            n => format!(" ; {n} objets sans position lisible, non affichés"),
+        };
+        self.message = Some(format!(
+            "{nom} importé ({nb} objet{}, {crs}{ignores}).",
+            if nb > 1 { "s" } else { "" }
+        ));
+    }
+
     /// Ouvre la fenêtre de choix de fichier pour importer une couche SIG.
     pub fn lancer_import(
         &mut self,
@@ -654,6 +684,7 @@ impl SessionSig {
             dialogue = dialogue.set_directory(dossier);
         }
         self.message = None;
+        self.couche_a_remplacer = self.couche.as_ref().map(CoucheChargee::etat);
         self.tache_fichier = Some(Tache::lancer(ctx, move || {
             let Some(chemins) = dialogue.pick_files() else {
                 return Ok(None);
@@ -668,6 +699,7 @@ impl SessionSig {
             return;
         }
         self.message = None;
+        self.couche_a_remplacer = self.couche.as_ref().map(CoucheChargee::etat);
         self.tache_fichier = Some(Tache::lancer(ctx, move || {
             charger_chemins(chemins).map(Some)
         }));
@@ -1270,6 +1302,7 @@ impl SessionSig {
                     ],
                     position: Some([vue.photo.position.lon, vue.photo.position.lat]),
                     sequence: vue.photo.sequence.clone().filter(|s| est_uuid(s)),
+                    automatique: false,
                 },
             );
             c.marquer_modifiee();
@@ -1940,6 +1973,7 @@ mod tests {
                 decalage: [0.12, -0.04],
                 position: Some([4.84, 47.02]),
                 sequence: Some("11111111-2222-3333-4444-555555555555".to_owned()),
+                automatique: false,
             },
         );
         let couche = CoucheSig {
@@ -2451,6 +2485,7 @@ mod tests {
             decalage: [0.1, 0.0],
             position: None,
             sequence: None,
+            automatique: false,
         };
         c.couche.objets[0]
             .recalages
@@ -2513,6 +2548,38 @@ mod tests {
         session.couche_mut().unwrap().marquer_modifiee();
         assert_eq!(session.autoriser(ActionSensible::Importer), None);
         assert!(session.a_confirmer().is_some());
+    }
+
+    #[test]
+    fn un_import_ne_remplace_pas_une_couche_changee_entre_temps() {
+        for (changee_entre_temps, attendu) in [(false, 2), (true, 1)] {
+            let importee = essais::session(&[(4.8, 47.0), (4.9, 47.0)]);
+            let importee = importee.couche().unwrap().couche.clone();
+            let import = Tache::lancer(&Context::default(), move || {
+                Ok(Some(ResultatFichier::Import {
+                    couche: importee,
+                    nom: "routes.csv".to_owned(),
+                    chemin_geojson: None,
+                }))
+            });
+            let mut session = SessionSig {
+                tache_fichier: Some(import),
+                ..SessionSig::default()
+            };
+            if changee_entre_temps {
+                session.creer_la_couche_du_releve("Relevé".to_owned());
+                session.ajouter_point_carte(LonLat {
+                    lon: 4.8,
+                    lat: 47.0,
+                });
+            }
+            let limite = Instant::now() + Duration::from_secs(5);
+            while session.en_cours_fichier() && Instant::now() < limite {
+                session.relever();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(session.nombre_objets(), attendu, "{:?}", session.message());
+        }
     }
 
     #[test]

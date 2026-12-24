@@ -3,7 +3,7 @@
 
 //! Gestes annulables sur les objets de la couche SIG : seul l'objet touché est gardé, pas la couche entière.
 
-use coeur::sig::{CoucheSig, ObjetSig};
+use coeur::sig::{CoucheSig, ObjetSig, Valeur};
 
 /// Changement d'un objet, avec les colonnes de la couche une fois ce changement fait.
 pub struct GesteSig {
@@ -42,7 +42,36 @@ impl GesteSig {
         Self::nouveau(couche, Changement::Retirer(couche.objets.len()))
     }
 
-    /// Fait le changement ; rend le geste inverse et l'objet à sélectionner.
+    /// Copie gardée de l'objet `id`, si ce geste porte sur lui.
+    pub fn copie_de(&mut self, id: usize) -> Option<&mut ObjetSig> {
+        match &mut self.changement {
+            Changement::Remplacer(_, objet) | Changement::Inserer(_, objet) => {
+                Some(&mut **objet).filter(|objet| objet.id == id)
+            }
+            Changement::Retirer(_) => None,
+        }
+    }
+
+    /// Reporte ici le champ `nom`, ajouté à la `couche` depuis ce geste : le défaire ne retire pas le champ.
+    pub fn ajouter_un_champ(&mut self, nom: &str, couche: &CoucheSig) {
+        if !self.colonnes.iter().any(|colonne| colonne == nom) {
+            self.colonnes.push(nom.to_owned());
+        }
+        let (Changement::Remplacer(_, copie) | Changement::Inserer(_, copie)) =
+            &mut self.changement
+        else {
+            return;
+        };
+        let present = couche.objets.iter().find(|objet| objet.id == copie.id);
+        let valeur = present.and_then(|objet| objet.attributs.get(nom)).cloned();
+        copie
+            .attributs
+            .entry(nom.to_owned())
+            .or_insert(valeur.unwrap_or(Valeur::Nulle));
+    }
+
+    /// Fait le changement ; rend le geste inverse et l'objet à sélectionner. Une colonne ajoutée depuis reste si un objet y a
+    /// une valeur.
     pub fn appliquer(self, couche: &mut CoucheSig) -> (Self, Option<usize>) {
         let colonnes = std::mem::replace(&mut couche.colonnes, self.colonnes);
         let (changement, selection) = match self.changement {
@@ -59,6 +88,15 @@ impl GesteSig {
                 (Changement::Inserer(index, objet), None)
             }
         };
+        for colonne in &colonnes {
+            let remplie = |objet: &ObjetSig| {
+                let valeur = objet.attributs.get(colonne);
+                valeur.is_some_and(|valeur| !valeur.est_vide())
+            };
+            if !couche.colonnes.contains(colonne) && couche.objets.iter().any(remplie) {
+                couche.colonnes.push(colonne.clone());
+            }
+        }
         let inverse = Self {
             changement,
             colonnes,

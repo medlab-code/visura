@@ -14,7 +14,7 @@ use crate::icones::Icone;
 use crate::mesures::mesure_hauteur::SessionHauteur;
 use crate::mesures::panneau_hauteur;
 use crate::sig::SessionSig;
-use crate::sig::objets_du_releve::{ChampsDuReleve, est_remplie_par_le_releve};
+use crate::sig::objets_du_releve::{ChampsDuReleve, ObjetReleve, est_remplie_par_le_releve};
 use crate::sig::panneau_sig::champ_attribut;
 
 const ESPACE_LIGNES: f32 = 6.0;
@@ -125,7 +125,7 @@ fn alertes(hauteur: &SessionHauteur) -> Vec<String> {
 }
 
 /// Champs que l'utilisateur remplit, puis de quoi en ajouter un. Vrai si la touche Entrée est pressée dans l'un d'eux.
-fn champs(ui: &mut Ui, sig: &mut SessionSig, objet: usize) -> bool {
+fn champs(ui: &mut Ui, sig: &mut SessionSig, objet: ObjetReleve) -> bool {
     let mut repris = std::mem::take(&mut sig.champs_du_releve);
     let entree = champs_de_l_objet(ui, sig, objet, &mut repris);
     sig.champs_du_releve = repris;
@@ -136,13 +136,10 @@ fn champs(ui: &mut Ui, sig: &mut SessionSig, objet: usize) -> bool {
 fn champs_de_l_objet(
     ui: &mut Ui,
     sig: &mut SessionSig,
-    objet: usize,
+    objet: ObjetReleve,
     champs_repris: &mut ChampsDuReleve,
 ) -> bool {
-    let Some(couche) = sig.couche_mut() else {
-        return false;
-    };
-    let Some(index) = couche.couche.objets.iter().position(|o| o.id == objet) else {
+    let Some((couche, index)) = sig.couche_de_l_objet(objet) else {
         return false;
     };
     let mut entree = false;

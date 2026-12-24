@@ -592,7 +592,7 @@ impl SessionFichesSig {
                 }
             }
 
-            let id_recalage = obj.recalages.keys().next().cloned();
+            let id_recalage = obj.photo_de_recalage().map(str::to_owned);
             let photo_proximite = (!propre_photo)
                 .then_some(photo_affichee.as_ref())
                 .flatten()
@@ -1174,7 +1174,8 @@ fn construire_fiche_depuis_capture(
 
     let attributs = attributs_fiche(objet, champs, &c.style);
     let mut methode_precision = vec![mention_hauteur_camera(app.preparations, &photo.fiche)];
-    if objet.recalages.contains_key(&photo.fiche.id) {
+    let recalage = objet.recalages.get(&photo.fiche.id);
+    if recalage.is_some_and(|recalage| !recalage.automatique) {
         methode_precision.push("Position recalée manuellement sur cette photo".to_owned());
     }
     methode_precision.push(
@@ -1338,7 +1339,7 @@ fn chercher_la_photo_type(
 ) -> Option<Tache<Result<Option<Photo>, String>>> {
     let obj = app.sig.couche()?.couche.objets.get(index)?;
     let sommet = obj.premier_sommet()?;
-    let id_recalage = obj.recalages.keys().next().cloned();
+    let id_recalage = obj.photo_de_recalage().map(str::to_owned);
     let client = Arc::clone(app.client);
     let api = app.api.clone();
     let filtre = app.filtre.clone();

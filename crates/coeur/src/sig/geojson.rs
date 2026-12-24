@@ -388,6 +388,7 @@ fn parser_recalages_json(val: &Value) -> Option<BTreeMap<String, Recalage>> {
                 decalage,
                 position,
                 sequence,
+                automatique: item.get("automatique").and_then(Value::as_bool) == Some(true),
             },
         );
     }
@@ -405,6 +406,9 @@ fn recalages_vers_json(recalages: &BTreeMap<String, Recalage>) -> Value {
         if let Some(seq) = &r.sequence {
             entree.insert("sequence".to_owned(), Value::String(seq.clone()));
         }
+        if r.automatique {
+            entree.insert("automatique".to_owned(), json!(true));
+        }
         obj.insert(id.clone(), Value::Object(entree));
     }
     Value::Object(obj)
@@ -417,6 +421,7 @@ mod tests {
     #[test]
     fn aller_retour_geojson_wgs84_z_et_recalages() {
         let uuid = "12345678-1234-1234-1234-1234567890ab";
+        let releve = "12345678-1234-1234-1234-1234567890ac";
         let texte = format!(
             r#"{{
               "type": "FeatureCollection",
@@ -426,7 +431,8 @@ mod tests {
                   "geometry": {{ "type": "Point", "coordinates": [5.0415, 47.322, 245.5] }},
                   "properties": {{ "nom": "Borne A", "hauteur": 1.2 }},
                   "recalages": {{
-                    "{uuid}": {{ "decalage": [0.01, -0.02], "position": [5.0414, 47.3219] }}
+                    "{uuid}": {{ "decalage": [0.01, -0.02], "position": [5.0414, 47.3219] }},
+                    "{releve}": {{ "decalage": [0.01, -0.02], "automatique": true }}
                   }}
                 }},
                 {{
@@ -441,7 +447,8 @@ mod tests {
         assert_eq!(couche.crs_origine, Crs::Wgs84);
         assert_eq!(couche.objets.len(), 1);
         assert_eq!(couche.colonnes, vec!["hauteur", "nom"]);
-        assert!(couche.objets[0].recalages.contains_key(uuid));
+        assert!(!couche.objets[0].recalages[uuid].automatique);
+        assert!(couche.objets[0].recalages[releve].automatique);
         match couche.objets[0].geometrie {
             Geometrie::Point(p) => assert_eq!(p.z, Some(245.5)),
             _ => panic!("Point attendu"),

@@ -95,11 +95,16 @@ fn cible(courante: &Photo, depart: &Photo, sens: Sens) -> Option<String> {
 
 /// Photos de la séquence d'où viser une seconde fois, à [`PORTEE_CANDIDATES_M`] au plus de `depart` : celles devant, puis
 /// celles derrière, tant que `chercher_fiche` les connaît.
-fn photos_candidates(depart: &Photo, chercher_fiche: impl Fn(&str) -> Option<Photo>) -> Vec<Photo> {
+fn photos_candidates(
+    depart: &Photo,
+    mut chercher_fiche: impl FnMut(&str) -> Option<Photo>,
+) -> Vec<Photo> {
     let mut candidates: Vec<Photo> = Vec::new();
     for sens in [Sens::Avant, Sens::Arriere] {
         let mut courante = depart.clone();
-        while let Some(voisine) = voisine_dans_le_sens(&courante, sens).and_then(&chercher_fiche) {
+        while let Some(voisine) =
+            voisine_dans_le_sens(&courante, sens).and_then(&mut chercher_fiche)
+        {
             let deja_vue =
                 voisine.id == depart.id || candidates.iter().any(|vue| vue.id == voisine.id);
             if deja_vue || distance_m(depart.position, voisine.position) > PORTEE_CANDIDATES_M {
@@ -319,7 +324,7 @@ impl SecondePhoto {
             && let (Some(cadre), Some(point)) = (cadre, reponse.interact_pointer_pos())
         {
             self.erreur = None;
-            hauteur.viser_a_droite(&photo.fiche, cadre.depuis_ecran(point));
+            hauteur.viser_une_autre_photo(&photo.fiche, cadre.depuis_ecran(point));
             ui.ctx().request_repaint();
         }
         let parametres = Parametres {
@@ -557,9 +562,9 @@ impl Visura {
         }
     }
 
-    /// Photo d'où la seconde visée sera la plus précise, parmi celles de la séquence déjà connues.
-    fn seconde_photo_proposee(&self, depart: &Photo) -> Option<String> {
-        let mut candidates = photos_candidates(depart, |id| self.fiches_connues.trouver(id));
+    /// Photo d'où la seconde visée sera la plus précise, parmi celles de la séquence déjà en mémoire.
+    fn seconde_photo_proposee(&mut self, depart: &Photo) -> Option<String> {
+        let mut candidates = photos_candidates(depart, |id| self.fiche_en_memoire(id));
         candidates.retain(|photo| self.territoire.contient(photo.position));
         self.hauteur
             .pointage()
