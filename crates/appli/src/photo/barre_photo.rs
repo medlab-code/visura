@@ -3,7 +3,7 @@
 
 //! Barre d'outils posée en haut de la photo, sans réserver de hauteur : à gauche les mesures de largeur et de hauteur,
 //! le profil en travers, la vue du dessus, puis annuler, refaire et tout effacer (avec diviseurs verticaux), au centre
-//! un message d'une ligne (consigne de mesure, haute définition en cours), à droite le véhicule masqué, la luminosité et
+//! un message d'une ligne (consigne de mesure), à droite le véhicule masqué, la luminosité et
 //! le contraste, la capture et le plein écran. Même style que la colonne de commandes (`barre_sombre`).
 //! Dessin et clics seulement : l'état est dans `visionneuse` et `mesure_hauteur`.
 
@@ -371,6 +371,19 @@ pub fn doit_se_fermer(ctx: &Context, panneau: Rect, bouton: Rect) -> bool {
     });
     let echap = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
     appui_ailleurs || echap
+}
+
+/// Place libre en haut au centre de la photo, entre les deux groupes de boutons et à leur hauteur ; `None` faute de place.
+pub fn place_du_centre(zone: Rect) -> Option<Rect> {
+    let disposition = disposition(zone)?;
+    let place = Rect::from_center_size(
+        pos2(zone.center().x, disposition.groupes[0].center().y),
+        vec2(
+            zone.width() - 2.0 * disposition.reserve_message,
+            COTE + 2.0 * REMBOURRAGE,
+        ),
+    );
+    place.is_positive().then_some(place)
 }
 
 /// Vrai si le pointeur est sur un groupe de boutons ou sur le message.

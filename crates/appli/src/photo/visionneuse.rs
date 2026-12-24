@@ -117,7 +117,7 @@ pub struct Outils<'a> {
     pub capture: &'a mut Capture,
     /// Couche SIG affichée et recalée dans la photo.
     pub sig: &'a mut crate::sig::SessionSig,
-    /// Capture pour fiche PDF en cours : masque les barres, flèches au sol, carte des dates et halos de recalage.
+    /// Capture pour fiche PDF en cours : masque les barres, le disque au sol, la carte des dates et les halos de recalage.
     pub masque_fiche: bool,
     /// Rectangle occupé par la photo dans la fenêtre principale, mis à jour à chaque image.
     pub zone_photo: &'a mut Option<Rect>,
@@ -253,11 +253,6 @@ pub fn afficher(
     let largeur_encart = dates.as_ref().map_or(0.0, |dates| {
         carte_dates::largeur_encart(ui, zone, dates, outils.legende)
     });
-    let sur_barre = !interrupteurs.vue_partagee
-        && (barre_lecture::pointeur_dessus(ui, zone, largeur_encart)
-            || outils.instance.is_some_and(|instance| {
-                etiquette_instance::pointeur_dessus(ui, zone, largeur_encart, instance)
-            }));
     let masque = outils
         .capture
         .masque()
@@ -268,6 +263,18 @@ pub fn afficher(
         .map(str::to_owned)
         .or_else(|| outils.sig.consigne_recalage().map(str::to_owned))
         .or_else(|| message_du_haut(photo, hauteur, interrupteurs.vue_partagee));
+    // L'instance occupe la place du message quand il n'y en a pas.
+    let instance = outils.instance.filter(|_| message.is_none());
+    let sur_barre = !interrupteurs.vue_partagee
+        && barre_lecture::pointeur_dessus(ui, zone, largeur_encart)
+        || instance.is_some_and(|instance| {
+            etiquette_instance::pointeur_dessus(
+                ui,
+                zone,
+                instance,
+                photo.fiche.producteur.as_deref(),
+            )
+        });
     let sur_outils = commandes_photo::pointeur_dessus(ui, zone)
         || barre_photo::pointeur_dessus(ui, zone, message.as_deref())
         || sur_barre;
@@ -408,9 +415,9 @@ pub fn afficher(
         if !interrupteurs.vue_partagee {
             let commande = barre_lecture::afficher(ui, zone, largeur_encart, &lecture);
             action = action.or(commande.map(ActionVisionneuse::Lecteur));
-            if let Some(instance) = outils.instance {
-                etiquette_instance::afficher(ui, zone, largeur_encart, instance);
-            }
+        }
+        if let Some(instance) = instance {
+            etiquette_instance::afficher(ui, zone, instance, photo.fiche.producteur.as_deref());
         }
         let barre = BarreDuHaut {
             message: message.as_deref(),
@@ -656,7 +663,7 @@ fn dessiner_largeurs(
     }
 }
 
-/// Message d'une ligne en haut de la photo : la consigne de la mesure, sinon « Haute définition en cours… ».
+/// Message d'une ligne en haut de la photo : la consigne de la mesure en cours.
 fn message_du_haut(
     photo: &PhotoOuverte,
     hauteur: &SessionHauteur,
@@ -675,9 +682,7 @@ fn message_du_haut(
             "La mesure de largeur demande une photo à 360° qui a son cap".to_owned()
         });
     }
-    photo
-        .hd_a_annoncer()
-        .then(|| "Haute définition en cours…".to_owned())
+    None
 }
 
 /// Ce que la barre du haut affiche en dehors des mesures.
@@ -1188,7 +1193,6 @@ mod tests {
     use super::*;
     use crate::photo::PhotoProche;
     use crate::photo::essais::photo_pour_essai;
-    use crate::photo::navigation_sol::marques;
 
     const ZONE_ESSAI: &str = "zone_de_la_photo_pour_essai";
     const METRES_PAR_DEGRE_D_ESSAI: f64 = 111_320.0;
@@ -2183,18 +2187,6 @@ mod tests {
             assert!(self.image(pointeur(p, Some(true))).is_none());
             self.image(pointeur(p, Some(false)))
         }
-
-        /// Centre du premier bras du chevron de la photo `id`.
-        fn centre_du_chevron(&self, id: &str) -> Pos2 {
-            let marque = marques(&self.photo, &self.projection())
-                .into_iter()
-                .find(|m| m.id == id)
-                .expect("chevron visible");
-            let somme = [5, 0, 1, 4]
-                .iter()
-                .fold(Pos2::ZERO, |somme, &i| somme + marque.contour[i].to_vec2());
-            somme / 4.0
-        }
     }
 
     #[test]
@@ -2219,41 +2211,6 @@ mod tests {
         banc.image(Vec::new());
         let sol = banc.ecran_du_sol(0.0, 5.0);
         assert!(banc.cliquer(sol).is_none());
-        let courante = banc.hauteur.mesures.courante().expect("une mesure");
-        assert_eq!(courante.saisie.visees.len(), 1);
-    }
-
-    #[test]
-    fn un_clic_sur_un_embranchement_ouvre_la_photo_de_l_autre_sequence() {
-        let mut banc = banc_au_sol();
-        // Rue qui part à droite, à 15 m devant, à 12 m de l'axe de la route.
-        banc.photo.alentours.autres_sequences = vec![PhotoProche {
-            id: "autre".to_owned(),
-            position: lieu(&banc.photo, 12.0_f64.atan2(15.0), 12.0_f64.hypot(15.0)),
-            date: Some("2024-05-12T10:00:00Z".to_owned()),
-            sequence: None,
-            url_vignette: None,
-        }];
-        banc.image(Vec::new());
-        let centre = banc.centre_du_chevron("autre");
-        assert_eq!(identifiant(banc.cliquer(centre)).as_deref(), Some("autre"));
-    }
-
-    #[test]
-    fn les_chevrons_sont_masques_pendant_la_mesure() {
-        // Pendant la mesure, un clic sur l'emplacement d'un chevron d'embranchement vise au lieu de changer de photo.
-        let mut banc = banc_au_sol();
-        banc.photo.alentours.autres_sequences = vec![PhotoProche {
-            id: "autre".to_owned(),
-            position: lieu(&banc.photo, 12.0_f64.atan2(15.0), 12.0_f64.hypot(15.0)),
-            date: None,
-            sequence: None,
-            url_vignette: None,
-        }];
-        banc.hauteur.mesures.definir_active(true);
-        banc.image(Vec::new());
-        let centre = banc.centre_du_chevron("autre");
-        assert!(banc.cliquer(centre).is_none());
         let courante = banc.hauteur.mesures.courante().expect("une mesure");
         assert_eq!(courante.saisie.visees.len(), 1);
     }

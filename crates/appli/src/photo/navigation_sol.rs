@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Navigation au sol dans la photo : chevrons blancs vers les rues qui partent de la route, et disque sous le pointeur pour aller à la photo de la séquence la plus proche du
+//! Navigation au sol dans la photo : disque sous le pointeur pour aller à la photo de la séquence la plus proche du
 //! point visé. Les calculs de géométrie sont dans `coeur::au_sol` ; ici, seulement la projection à l'écran, le dessin
 //! et les clics.
 
@@ -11,12 +11,9 @@ use coeur::au_sol::{self, PointSol};
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{Color32, CursorIcon, Painter, Pos2, Rect, Response, Shape, Stroke, Ui};
 use geo::geodesie::LonLat;
-use services::panoramax::date_lisible;
 
 use crate::photo::PhotoOuverte;
 
-/// Taille du chevron d'un embranchement (valeur de départ, à ajuster à l'essai).
-const TAILLE_CHEVRON_EMBRANCHEMENT: f64 = 1.6;
 /// Distance, en mètres, à laquelle le disque sous le pointeur est dessiné en vraie perspective : plus loin, il garde
 /// cette forme et ne fait que rétrécir (valeur de départ, à ajuster à l'essai).
 const DISTANCE_REFERENCE_DISQUE: f64 = 5.0;
@@ -29,11 +26,6 @@ const EXPOSANT_RETRECISSEMENT: f64 = 0.5;
 const PART_RAYON_CENTRE: f64 = 0.25;
 /// Nombre de côtés des disques dessinés.
 const COTES_DISQUE: usize = 32;
-/// Opacité du chevron blanc, au repos puis au survol (valeur de départ, à ajuster à l'essai).
-const OPACITE_CHEVRON: u8 = 225;
-const OPACITE_CHEVRON_SURVOLE: u8 = 255;
-/// Indices, dans le contour d'un chevron, des deux bras convexes qui le remplissent.
-const BRAS_CHEVRON: [[usize; 4]; 2] = [[5, 0, 1, 4], [4, 1, 2, 3]];
 
 /// Passage entre le sol autour de la caméra et l'écran, pour la vue actuelle.
 pub struct Projection {
@@ -79,43 +71,6 @@ fn depuis_ecran(zone: Rect, point: Pos2) -> (f64, f64) {
     )
 }
 
-/// Chevron d'embranchement cliquable, projeté à l'écran.
-pub struct Marque {
-    /// Les six points du contour du chevron.
-    pub contour: Vec<Pos2>,
-    /// Photo ouverte par un clic.
-    pub id: String,
-    aide: String,
-}
-
-impl Marque {
-    /// Le point est dans le chevron (l'un ou l'autre de ses bras).
-    fn contient(&self, point: Pos2) -> bool {
-        self.bras()
-            .iter()
-            .any(|bras| dans_polygone_convexe(bras, point))
-    }
-
-    fn bras(&self) -> [Vec<Pos2>; 2] {
-        BRAS_CHEVRON.map(|indices| indices.map(|i| self.contour[i]).to_vec())
-    }
-
-    fn dessiner(&self, peintre: &Painter, survole: bool) {
-        let opacite = if survole {
-            OPACITE_CHEVRON_SURVOLE
-        } else {
-            OPACITE_CHEVRON
-        };
-        // Blanc plein, liseré sombre pour rester lisible sur une route claire.
-        let remplissage = Color32::from_white_alpha(opacite);
-        let trait_ = Stroke::new(1.0, Color32::from_black_alpha(120));
-        for bras in self.bras() {
-            peintre.add(polygone_convexe(bras, remplissage, Stroke::NONE));
-        }
-        peintre.add(Shape::closed_line(self.contour.clone(), trait_));
-    }
-}
-
 /// Polygone plein en sens horaire à l'écran, comme l'attend egui pour un remplissage net.
 fn polygone_convexe(mut points: Vec<Pos2>, remplissage: Color32, trait_: Stroke) -> Shape {
     if aire_signee(&points) < 0.0 {
@@ -135,16 +90,6 @@ fn aire_signee(points: &[Pos2]) -> f32 {
         / 2.0
 }
 
-/// Le point est dans le polygone convexe (bord compris).
-fn dans_polygone_convexe(polygone: &[Pos2], point: Pos2) -> bool {
-    let produits: Vec<f32> = polygone
-        .iter()
-        .zip(polygone.iter().cycle().skip(1))
-        .map(|(a, b)| (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x))
-        .collect();
-    produits.iter().all(|p| *p >= 0.0) || produits.iter().all(|p| *p <= 0.0)
-}
-
 /// Position d'un lieu vu depuis la photo ouverte.
 pub fn point_sol_de(photo: &PhotoOuverte, position: LonLat) -> PointSol {
     au_sol::point_sol_de(photo.fiche.position, photo.cap_photo(), position)
@@ -160,43 +105,6 @@ pub fn axe_de_la_route(photo: &PhotoOuverte) -> Option<f64> {
         )),
         (None, None) => None,
     }
-}
-
-/// Chevrons blancs vers les rues qui partent de la route, d'après les photos d'autres séquences.
-fn marques_des_embranchements(photo: &PhotoOuverte, projection: &Projection) -> Vec<Marque> {
-    let Some(axe) = axe_de_la_route(photo) else {
-        return Vec::new();
-    };
-    let autres = &photo.alentours.autres_sequences;
-    let points: Vec<PointSol> = autres
-        .iter()
-        .map(|autre| point_sol_de(photo, autre.position))
-        .collect();
-    au_sol::embranchements(axe, &points)
-        .into_iter()
-        .filter_map(|embranchement| {
-            let autre = &autres[embranchement.indice];
-            let chevron = au_sol::chevron(
-                embranchement.position,
-                embranchement.orientation,
-                TAILLE_CHEVRON_EMBRANCHEMENT,
-            );
-            let aide = match &autre.date {
-                Some(date) => format!("Autre séquence · {}", date_lisible(date)),
-                None => "Autre séquence".to_owned(),
-            };
-            Some(Marque {
-                contour: projection.forme(&chevron)?,
-                id: autre.id.clone(),
-                aide,
-            })
-        })
-        .collect()
-}
-
-/// Tous les chevrons visibles : ceux des embranchements.
-pub fn marques(photo: &PhotoOuverte, projection: &Projection) -> Vec<Marque> {
-    marques_des_embranchements(photo, projection)
 }
 
 /// Photos de la séquence en cours (identifiant, position au sol) : celles des alentours, la précédente et la suivante.
@@ -285,8 +193,8 @@ fn pointeur_disponible(
         .filter(|point| zone.contains(*point))
 }
 
-/// Dessine les repères au sol et rend la photo à ouvrir si l'utilisateur vient de cliquer sur un chevron ou sur la
-/// route. `reponse` est celle de la zone de la photo.
+/// Dessine le disque au sol sous le pointeur et rend la photo à ouvrir si l'utilisateur vient de cliquer sur la route.
+/// `reponse` est celle de la zone de la photo.
 pub fn afficher(
     ui: &Ui,
     photo: &PhotoOuverte,
@@ -294,32 +202,11 @@ pub fn afficher(
     reponse: &Response,
     sur_commandes: bool,
 ) -> Option<String> {
-    let marques = marques(photo, projection);
-    let pointeur = pointeur_disponible(ui, projection.zone, reponse, sur_commandes);
-    let survolee = pointeur.and_then(|point| marques.iter().position(|m| m.contient(point)));
-    let sur_la_route = pointeur
-        .filter(|_| survolee.is_none())
-        .and_then(|point| photo_sous_le_pointeur(photo, projection, point));
-    let peintre = ui.painter_at(projection.zone);
-    if let Some((_, vise)) = sur_la_route {
-        dessiner_disque(&peintre, projection, vise);
-    }
-    for (indice, marque) in marques.iter().enumerate() {
-        marque.dessiner(&peintre, Some(indice) == survolee);
-    }
-    let cible = match (survolee, sur_la_route) {
-        (Some(indice), _) => {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            reponse.clone().on_hover_text(&marques[indice].aide);
-            marques[indice].id.as_str()
-        }
-        (None, Some((id, _))) => {
-            ui.ctx().set_cursor_icon(CursorIcon::None);
-            id
-        }
-        (None, None) => return None,
-    };
-    reponse.clicked().then(|| cible.to_owned())
+    let pointeur = pointeur_disponible(ui, projection.zone, reponse, sur_commandes)?;
+    let (id, vise) = photo_sous_le_pointeur(photo, projection, pointeur)?;
+    dessiner_disque(&ui.painter_at(projection.zone), projection, vise);
+    ui.ctx().set_cursor_icon(CursorIcon::None);
+    reponse.clicked().then(|| id.to_owned())
 }
 
 #[cfg(test)]

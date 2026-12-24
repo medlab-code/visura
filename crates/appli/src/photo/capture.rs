@@ -38,11 +38,11 @@ const SOUS_DOSSIER: &str = "Visura";
 /// Ce que la capture montre.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// La photo seule : ni barres, ni grille, ni encart du lieu, ni carte des dates, ni tracés, ni chevrons, ni loupe.
+    /// La photo seule : ni barres, ni grille, ni encart du lieu, ni carte des dates, ni tracés, ni loupe.
     ImageSeule,
     /// La vue sans les barres d'outils, la colonne de commandes ni la barre de lecture.
     Annotee,
-    /// Capture pour une fiche PDF d'objet SIG : photo et marques SIG/mesures sans barres, flèches ni dates.
+    /// Capture pour une fiche PDF d'objet SIG : photo et marques SIG/mesures sans barres ni dates.
     Fiche,
 }
 

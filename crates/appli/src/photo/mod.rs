@@ -408,11 +408,6 @@ impl PhotoOuverte {
         self.hd_manquante
     }
 
-    /// Vrai si la haute définition manque et va être chargée : en lecture rapide, elle ne l'est pas.
-    pub fn hd_a_annoncer(&self) -> bool {
-        self.hd_manquante && !self.hd_suspendue
-    }
-
     fn champ_plan(&self) -> f64 {
         match self.fiche.projection {
             Projection::Plane {
@@ -1142,10 +1137,9 @@ mod tests {
         photo.recevoir(resultat(Contenu::Sd, image_unie(64, 32)), 1.5);
         let bien_plus_tard = debut + Duration::from_secs(10);
         assert!(photo.demandes_du_moment(1.5, bien_plus_tard).is_empty());
-        assert!(photo.hd_en_cours() && !photo.hd_a_annoncer());
+        assert!(photo.hd_en_cours());
         photo.suspendre_la_hd(false);
         assert!(!photo.demandes_du_moment(1.5, bien_plus_tard).is_empty());
-        assert!(photo.hd_a_annoncer());
     }
 
     #[test]

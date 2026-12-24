@@ -69,7 +69,8 @@ Priorités fixées par l'auteur (17/12/2026) ; elles passent avant l'ordre des �
 
 1. visionneuse : mêmes fonctions que le site et meilleure navigation, inspirée de Google Street View. Lot A : se
    déplacer, d'abord le dosage des mouvements (regarder sur les côtés et derrière), jugé fondamental par l'auteur, puis
-   les flèches au sol, le clic sur la route et le fondu entre photos ; lot B : lecteur de séquence et autres dates ;
+   le clic sur la route et le fondu entre photos (les flèches au sol vers les autres séquences, aux croisements, ont
+   été retirées le 24/12/2026 : ni esthétiques, ni utiles pour naviguer) ; lot B : lecteur de séquence et autres dates ;
    lot C : luminosité et contraste, encart du lieu, refaire et tout effacer, captures ;
 2. interface plus proche du site : mini-carte et, dessous, une boîte pour les réglages et les informations. Fait
    (18/12/2026) : colonne à droite comme sur le site, carte en haut et boîte à onglets « Informations » (commandes de
@@ -203,7 +204,7 @@ Gestes de la hauteur, décidés avec l'auteur (17/12/2026) :
 - Plusieurs sommets : « Ajouter un sommet » fait attendre un curseur à mi-hauteur du sommet le plus bas ; ce curseur en
   attente peut passer par-dessus les autres. Les sommets posés s'arrêtent à 5 cm de leurs voisins (et le pied à 5 cm du
   plus bas) ; la croix « × » de la liste supprime un sommet, ou le curseur en attente.
-- Flèches dans l'image masquées pendant la mesure : elles sont sur la chaussée, là où l'on vise.
+- Navigation au sol (disque sous le pointeur) coupée pendant la mesure : elle est sur la chaussée, là où l'on vise.
 - Vue partagée (23/12/2026), essayée et validée par l'auteur : après la première visée, la visionneuse se coupe en deux,
   la photo de départ, grisée, à gauche et la suivante à droite, tournée vers l'objet (deux boutons avancent ou reculent
   d'une photo dans la séquence, aussi loin que voulu, en sautant celle de départ) ; on y vise le même pied, et le
@@ -344,9 +345,12 @@ Découpage proposé, un lot validé à l'écran par l'auteur avant le suivant :
   large, sans couleur pour ne pas distraire (boussole et « Suivre le cap », puis photo suivante et précédente) ; un clic sur la boussole revient face au cap
   de la photo ; quarts de tour et demi-tour au clavier seulement (Maj + flèches), plus de repli des commandes ; barre de
   lecture toujours là en bas au centre, sans croix d'arrêt, vitesse réglable à l'arrêt et retenue pendant la séance ;
-  faute de place entre l'encart du lieu et les commandes, la barre est masquée. À droite de la barre, l'instance qui publie
-  la photo (« Panoramax | IGN », 23/12/2026), masquée elle aussi faute de place. En lecture à 2× ou plus, aucune image en
-  haute définition n'est demandée ; elle revient à la pause et à la fin de la séquence.
+  faute de place entre l'encart du lieu et les commandes, la barre est masquée.
+  L'instance qui publie la photo et son producteur (« Panoramax | IGN | Conseil départemental de la Côte-d'Or ») sont en
+  haut au centre depuis le 24/12/2026, à la place de « Haute définition en cours… », supprimé ; les consignes de mesure
+  prennent leur place ; faute de largeur entre les boutons, le producteur disparaît le premier, puis l'étiquette. En
+  lecture à 2× ou plus, aucune image en haute définition n'est demandée ; elle revient à la pause et à la fin de la
+  séquence.
 - U10, carte et photo affichée. Fait (22/12/2026), reste à valider à l'écran : au lancement, le département reste centré,
   avec la dernière photo repérée dessus. La carte suit la photo à partir du zoom 15, où les points des photos se
   voient ; de plus loin, elle reste en place, sauf si la photo sort de la partie visible.

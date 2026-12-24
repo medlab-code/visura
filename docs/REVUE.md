@@ -92,7 +92,8 @@ reproduits à l'écran. Ni panique, ni perte de données définitive, ni erreur 
 
 ### Lot 3 — Mineurs (corrigé le 22/12/2026, validé à l'écran le 23/12/2026)
 
-- [x] **« Haute définition en cours… »** : n'est plus affiché en lecture à 2× ou plus (`photo.rs`, `hd_a_annoncer`).
+- [x] **« Haute définition en cours… »** : n'était plus affiché en lecture à 2× ou plus ; supprimé partout le 24/12/2026, il clignotait
+  sans rien apporter.
 - [x] **Tablier déduit de la route** : ± 0,4 m, pour un écart constaté jusqu'à 0,35 m (`ponts/mod.rs`).
 - [x] **Chute provisoire** : sous 0,5 m, le nuage est attendu avant d'afficher quoi que ce soit (`ponts/mod.rs`).
 - [x] **Dernière photo** : fermée, elle n'est plus redemandée au lancement suivant (`main.rs`, `derniere_photo`).

@@ -127,7 +127,8 @@ fn visionneuse(contexte: &Context, taille: Vec2, ouvert: Option<Demande>) -> Ful
         capture_possible: true,
         masque_possible: true,
         masque_allume: true,
-        message: Some("Réglez les bords par leurs poignées rouges"),
+        // Sans panneau ouvert, l'étiquette de l'instance a la place du message.
+        message: ouvert.map(|_| "Réglez les bords par leurs poignées rouges"),
         ..barre_photo::Etat::default()
     };
     let commandes = commandes_photo::Etat {
@@ -162,7 +163,14 @@ fn visionneuse(contexte: &Context, taille: Vec2, ouvert: Option<Demande>) -> Ful
         commandes_photo::afficher(ui, zone, &commandes);
         let encart = carte_dates::largeur_encart(ui, zone, &dates, legende);
         barre_lecture::afficher(ui, zone, encart, &lecture);
-        etiquette_instance::afficher(ui, zone, encart, "IGN");
+        if etat.message.is_none() {
+            etiquette_instance::afficher(
+                ui,
+                zone,
+                "IGN",
+                Some("Conseil départemental de la Côte-d'Or"),
+            );
+        }
         carte_dates::deplier_pour_essai(ui);
         carte_dates::afficher(ui, zone, &dates, legende, &mut vignettes);
         let place = |demande| {

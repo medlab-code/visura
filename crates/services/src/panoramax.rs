@@ -400,27 +400,6 @@ pub fn parser_recherche(json: &str) -> Result<Vec<Photo>, String> {
     Ok(fiches.iter().filter_map(|f| parser_photo(f).ok()).collect())
 }
 
-/// Date lisible (`17/12/2026 à 13 h 24`) d'une date ISO 8601 ; la date reçue est rendue telle quelle si elle
-/// n'a pas la forme attendue.
-pub fn date_lisible(iso: &str) -> String {
-    let chiffres = |debut: usize, fin: usize| {
-        iso.get(debut..fin)
-            .filter(|t| t.bytes().all(|c| c.is_ascii_digit()))
-    };
-    match (
-        chiffres(0, 4),
-        chiffres(5, 7),
-        chiffres(8, 10),
-        chiffres(11, 13),
-        chiffres(14, 16),
-    ) {
-        (Some(annee), Some(mois), Some(jour), Some(heure), Some(minute)) => {
-            format!("{jour}/{mois}/{annee} à {heure} h {minute}")
-        }
-        _ => iso.to_owned(),
-    }
-}
-
 /// Mois et année (`juin 2025`, mois en minuscules) d'une date ISO 8601 ; la date reçue est rendue telle quelle si elle
 /// n'a pas la forme attendue.
 pub fn mois_annee(iso: &str) -> String {
@@ -1099,17 +1078,6 @@ mod tests {
         // 360° d'après le champ de vision, même sans grille ; dimensions du capteur.
         assert_eq!(photo.projection, Projection::Equirectangulaire);
         assert_eq!(photo.dimensions, Some((5760, 2880)));
-    }
-
-    #[test]
-    fn dates_lisibles() {
-        assert_eq!(
-            date_lisible("2023-11-03T16:52:10+01:00"),
-            "03/11/2023 à 16 h 52"
-        );
-        assert_eq!(date_lisible("hier"), "hier");
-        assert_eq!(date_lisible("2023-1x-03T16:52:10"), "2023-1x-03T16:52:10");
-        assert_eq!(date_lisible("é"), "é");
     }
 
     #[test]
