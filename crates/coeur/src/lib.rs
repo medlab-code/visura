@@ -6,6 +6,7 @@
 pub mod au_sol;
 pub mod cadastre;
 pub mod calage;
+pub mod choix_photo;
 pub mod decodage;
 pub mod dessus;
 pub mod geoide;

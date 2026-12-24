@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use coeur::au_sol::HAUTEUR_CAMERA_SUPPOSEE;
 use coeur::calage::{Calage, NON_CALEE};
+use coeur::choix_photo::meilleure_seconde_photo;
 use coeur::dessus::profils::{self, profil_de};
 use coeur::hauteur::{
     Direction, ErreurHauteur, Hauteur, INCERTITUDE_RELATIVE_MAX, direction_a_la_hauteur,
@@ -1119,6 +1120,22 @@ impl Mesures {
     }
 
     // -- Vue ---------------------------------------------------------------------------------------------------
+
+    /// Photo, parmi `candidates`, d'où viser une seconde fois le pied de la mesure courante pour la meilleure précision ;
+    /// `None` si aucune ne convient, ou si la première visée ne touche pas le sol : la distance du pied est inconnue.
+    pub fn meilleure_seconde_photo<'a>(
+        &self,
+        preparations: &Preparations,
+        candidates: &'a [Photo],
+    ) -> Option<&'a Photo> {
+        let mesure = self.courante()?;
+        let premiere = mesure.saisie.visees.first()?;
+        distance_au_sol_plat(premiere, preparations)?;
+        let pied = objet_au_sol_plat(mesure, preparations)?;
+        let visee = viser_photo(&premiere.fiche, premiere.direction, preparations);
+        let positions: Vec<LonLat> = candidates.iter().map(|photo| photo.position).collect();
+        meilleure_seconde_photo(&visee, pied, &positions).map(|i| &candidates[i])
+    }
 
     /// Direction brute, vue de la photo `arrivee`, où tourner la vue pour voir l'objet de la mesure courante : le point
     /// triangulé s'il existe, sinon le pied supposé au sol plat d'après la première visée. Le sol plat et la hauteur de

@@ -294,6 +294,20 @@ Relevé d'objets, couches importées et fiches PDF.
 grisée, photo voisine tournée vers l'objet, navigation dans la séquence, second rendu. À séparer d'abord de la hauteur :
 la condition d'ouverture (`est_voulue`) et la pose de la seconde visée (`poser_visee_de_droite`).
 
+Relevé d'objets, décidé avec l'auteur (24/12/2026) :
+
+- un outil de la barre de la photo ; l'objet, visé sur deux photos, entre directement dans la couche SIG ;
+- la seconde photo proposée est celle qui donne la meilleure précision, pas toujours la suivante (`coeur::choix_photo`). Fait
+  pour la mesure de hauteur (24/12/2026), reste à valider à l'écran ;
+- une fois l'objet placé, proposer de le viser depuis une autre photo ;
+- couche déjà chargée : demander au premier objet s'il faut s'en servir ou en créer une ;
+- contrôle dès deux visées : les deux photos doivent donner la même altitude ;
+- objet posé depuis une seule photo possible, avec son incertitude plus large ;
+- champs : chacun est vide pour un nouvel objet, avec une liste déroulante des valeurs déjà saisies dans la colonne et la
+  possibilité d'en taper une nouvelle. Position, altitude, précision, voie, PR, commune et photos se remplissent seuls.
+
+Ordre : vue partagée séparée de la hauteur ; calculs ; outil complet ; champs et modèles de champs.
+
 Fait (20/12/2026) : favoris, portés de `favoris.js` de `web-measures`. Onglet « Favoris » de la boîte
 d'informations : ajout de la photo affichée (nom automatique « hameau – commune – voie – PR », cherché en tâche de
 fond, cap regardé gardé si la fiche connaît l'azimut), renommage en place (titre de 200 caractères au plus, vide =

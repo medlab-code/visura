@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Vue partagée de la mesure de hauteur : après la première visée du pied, la photo de départ reste à gauche et une
-//! autre photo de la séquence s'affiche à droite, pour y viser le même pied. Le panneau de droite se ferme dès que la
-//! triangulation réussit.
+//! autre photo de la séquence s'affiche à droite, pour y viser le même pied : celle qui donnera la meilleure précision
+//! (`coeur::choix_photo`). Le panneau de droite se ferme dès que la triangulation réussit.
 
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use eframe::egui::{
     Align, Align2, Button, Color32, Context, CursorIcon, FontId, Frame, Key, Layout, Modifiers,
     Popup, Rect, Sense, Ui, UiBuilder, pos2,
 };
-use services::panoramax::Photo;
+use services::panoramax::{Photo, Projection, distance_m};
 
 use crate::Visura;
 use crate::boite::fiche::filet;
@@ -36,6 +36,9 @@ const MARGE_BARRE: f32 = 6.0;
 /// Part de la largeur, de chaque côté de la photo de gauche, où le pied visé est trop près du bord (valeur de départ, à
 /// ajuster à l'essai).
 const BORD_DU_PIED: f32 = 0.1;
+/// Distance à la photo de départ au-delà de laquelle une photo n'est pas proposée, en mètres : l'objet s'y reconnaîtrait mal
+/// (valeur de départ, à ajuster à l'essai).
+const PORTEE_CANDIDATES_M: f64 = 40.0;
 
 /// Première visée de la mesure courante : sa photo et sa direction.
 #[derive(Clone, Debug, PartialEq)]
@@ -86,15 +89,43 @@ fn cible(courante: &Photo, depart: &Photo, sens: Sens) -> Option<String> {
     Some(voisine.to_owned())
 }
 
+/// Photos de la séquence d'où viser une seconde fois, à [`PORTEE_CANDIDATES_M`] au plus de `depart` : celles devant, puis
+/// celles derrière, tant que `chercher_fiche` les connaît.
+fn photos_candidates(depart: &Photo, chercher_fiche: impl Fn(&str) -> Option<Photo>) -> Vec<Photo> {
+    let mut candidates: Vec<Photo> = Vec::new();
+    for sens in [Sens::Avant, Sens::Arriere] {
+        let mut courante = depart.clone();
+        while let Some(voisine) = voisine_dans_le_sens(&courante, sens).and_then(&chercher_fiche) {
+            let deja_vue =
+                voisine.id == depart.id || candidates.iter().any(|vue| vue.id == voisine.id);
+            if deja_vue || distance_m(depart.position, voisine.position) > PORTEE_CANDIDATES_M {
+                break;
+            }
+            candidates.push(voisine.clone());
+            courante = voisine;
+        }
+    }
+    candidates.retain(|photo| {
+        photo.projection == Projection::Equirectangulaire && photo.cap_de_mesure().is_some()
+    });
+    candidates
+}
+
 /// Photo à montrer à l'ouverture : celle de la séquence qui porte déjà une seconde visée, refusée, pour la corriger ;
-/// sinon la suivante de la photo de départ, ou la précédente au bout de la séquence.
-fn photo_a_l_ouverture(depart: &Photo, mesures: &Mesures) -> Option<String> {
+/// sinon la photo `proposee` pour sa précision, la suivante de la photo de départ, ou la précédente au bout de la
+/// séquence.
+fn photo_a_l_ouverture(
+    depart: &Photo,
+    mesures: &Mesures,
+    proposee: Option<&str>,
+) -> Option<String> {
     let refusee = mesures
         .courante()
         .and_then(|mesure| mesure.saisie.visees.get(1))
         .filter(|visee| visee.fiche.sequence == depart.sequence)
         .map(|visee| visee.fiche.id.clone());
     refusee
+        .or_else(|| proposee.map(str::to_owned))
         .or_else(|| cible(depart, depart, Sens::Avant))
         .or_else(|| cible(depart, depart, Sens::Arriere))
 }
@@ -166,6 +197,8 @@ enum DemandeDroite {
 struct SecondePhoto {
     /// Identifiant de la photo de départ, celle de gauche.
     depart: String,
+    /// Photo proposée à l'ouverture pour sa précision, et la première visée pour laquelle elle l'a été.
+    proposee: Option<(String, PremiereVisee)>,
     /// Propre à ce panneau : celui de la photo de gauche ne sert qu'une ouverture à la fois.
     telechargeur: Telechargeur,
     photo: Option<PhotoOuverte>,
@@ -177,9 +210,14 @@ struct SecondePhoto {
 }
 
 impl SecondePhoto {
-    fn nouvelle(depart: String, telechargeur: Telechargeur) -> Self {
+    fn nouvelle(
+        depart: String,
+        proposee: Option<(String, PremiereVisee)>,
+        telechargeur: Telechargeur,
+    ) -> Self {
         Self {
             depart,
+            proposee,
             telechargeur,
             photo: None,
             mouvement: Mouvement::default(),
@@ -331,6 +369,12 @@ impl SecondePhoto {
                 && let Err(erreur) = &mesure.calcul.triangulation
             {
                 return format!("{erreur} Corrigez la visée ou essayez une autre photo.");
+            }
+            if let Some((proposee, visee)) = &self.proposee
+                && *proposee == photo.fiche.id
+                && Some(visee) == premiere_visee(mesures).as_ref()
+            {
+                return "Photo proposée pour sa précision : cliquez-y au même pied".to_owned();
             }
         }
         "Cliquez au même pied sur cette photo".to_owned()
@@ -489,11 +533,27 @@ impl Visura {
         self.lecture.arreter();
         self.garder_le_pied_a_l_ecran();
         let telechargeur = Telechargeur::new(Arc::clone(&self.client), contexte.clone());
-        let premiere = photo_a_l_ouverture(&depart, &self.hauteur.mesures);
-        self.vue_partagee.seconde = Some(SecondePhoto::nouvelle(depart.id, telechargeur));
+        let proposee = self.seconde_photo_proposee(&depart);
+        let premiere = photo_a_l_ouverture(&depart, &self.hauteur.mesures, proposee.as_deref());
+        let proposee = proposee.zip(premiere_visee(&self.hauteur.mesures));
+        self.vue_partagee.seconde = Some(SecondePhoto::nouvelle(depart.id, proposee, telechargeur));
         if let Some(id) = premiere {
             self.demander_la_seconde_photo(contexte, &id);
         }
+    }
+
+    /// Photo d'où la seconde visée sera la plus précise, parmi celles de la séquence déjà connues.
+    fn seconde_photo_proposee(&self, depart: &Photo) -> Option<String> {
+        let mut candidates = photos_candidates(depart, |id| self.fiches_connues.trouver(id));
+        candidates.retain(|photo| self.territoire.contient(photo.position));
+        let SessionHauteur {
+            mesures,
+            preparations,
+            ..
+        } = &self.hauteur;
+        mesures
+            .meilleure_seconde_photo(preparations, &candidates)
+            .map(|photo| photo.id.clone())
     }
 
     /// La moitié de gauche montre un champ plus étroit que la photo seule : la vue tourne vers le pied visé s'il en sort.
@@ -803,7 +863,7 @@ mod tests {
     fn le_panneau_s_ouvre_sur_la_suivante_sinon_sur_la_precedente() {
         let mut hauteur = hauteur_avec_une_visee();
         let ouverte = |hauteur: &SessionHauteur, depart: &Photo| {
-            photo_a_l_ouverture(depart, &hauteur.mesures).expect("une voisine")
+            photo_a_l_ouverture(depart, &hauteur.mesures, None).expect("une voisine")
         };
         assert_eq!(ouverte(&hauteur, &depart()), "apres");
         let derniere = fiche("depart", "avant", "", 0.0);
@@ -814,8 +874,87 @@ mod tests {
             .mesures
             .poser_visee_de_droite(&plus_loin, direction(20.0));
         assert_eq!(ouverte(&hauteur, &depart()), "plus_loin", "visée refusée");
+        let proposee = |hauteur: &SessionHauteur| {
+            photo_a_l_ouverture(&depart(), &hauteur.mesures, Some("proposee"))
+        };
+        assert_eq!(
+            proposee(&hauteur).as_deref(),
+            Some("plus_loin"),
+            "à corriger"
+        );
         hauteur.mesures.annuler();
         assert_eq!(ouverte(&hauteur, &depart()), "apres", "visée annulée");
+        assert_eq!(proposee(&hauteur).as_deref(), Some("proposee"));
+    }
+
+    /// Séquence de photos `p0` à `p12`, tous les 4,9 m vers le nord ; `p4` n'a pas de cap.
+    fn sequence() -> Vec<Photo> {
+        (0..=12)
+            .map(|n: i32| {
+                let mut photo = fiche(
+                    &format!("p{n}"),
+                    &format!("p{}", n - 1),
+                    &format!("p{}", n + 1),
+                    0.0,
+                );
+                photo.position.lat += f64::from(n) * 4.9 / 111_200.0;
+                if n == 4 {
+                    photo.cap = None;
+                }
+                photo
+            })
+            .collect()
+    }
+
+    #[test]
+    fn les_photos_candidates_sont_celles_connues_et_proches_de_la_sequence() {
+        let sequence = sequence();
+        let candidates = |depart: usize, connues: &[usize]| -> Vec<String> {
+            let chercher = |id: &str| {
+                let connue = connues.iter().find(|&&n| sequence[n].id == id)?;
+                Some(sequence[*connue].clone())
+            };
+            let trouvees = photos_candidates(&sequence[depart], chercher);
+            trouvees.into_iter().map(|photo| photo.id).collect()
+        };
+        assert_eq!(
+            candidates(2, &[0, 1, 3, 4, 5, 6]),
+            ["p3", "p5", "p6", "p1", "p0"]
+        );
+        assert_eq!(
+            candidates(2, &[3, 5]),
+            ["p3"],
+            "la chaîne s'arrête à p4, inconnue"
+        );
+        let toutes: Vec<usize> = (0..=12).collect();
+        assert_eq!(candidates(0, &toutes).last().unwrap(), "p8", "40 m au plus");
+    }
+
+    #[test]
+    fn la_photo_proposee_n_est_pas_toujours_la_suivante() {
+        let sequence = sequence();
+        let proposee = |elevation: f64| {
+            let mut hauteur = SessionHauteur::default();
+            hauteur.mesures.definir_active(true);
+            let vers = Direction {
+                cap: 31.0,
+                elevation,
+            };
+            hauteur.mesures.poser_visee(&sequence[0], vers);
+            hauteur.mesures.actualiser(&hauteur.preparations);
+            let candidates = &sequence[1..];
+            let photo = hauteur
+                .mesures
+                .meilleure_seconde_photo(&hauteur.preparations, candidates);
+            photo.map(|photo| photo.id.clone())
+        };
+        // Pied à 11,7 m : 10 m devant et 6 m à droite. Vu de `p3`, 5 m après lui, il croise la première visée à angle droit.
+        assert_eq!(proposee(-9.7).as_deref(), Some("p3"));
+        assert_eq!(
+            proposee(5.0),
+            None,
+            "au-dessus de l'horizon : distance inconnue"
+        );
     }
 
     #[test]
@@ -862,7 +1001,7 @@ mod tests {
             let mut gauche = photo_prete_pour_essai(Some(0.0));
             gauche.fiche = depart();
             let telechargeur = Telechargeur::new(client(), contexte.clone());
-            let mut droite = SecondePhoto::nouvelle("depart".to_owned(), telechargeur);
+            let mut droite = SecondePhoto::nouvelle("depart".to_owned(), None, telechargeur);
             let prete = PhotoPrete {
                 fiche: apres(),
                 sd: Some(image(64, 32, |_, _| [0, 0, 0])),
@@ -1081,7 +1220,11 @@ mod tests {
         let telechargeur = Telechargeur::new(client(), contexte.clone());
         let mut vue = VuePartagee {
             ecartee: None,
-            seconde: Some(SecondePhoto::nouvelle("depart".to_owned(), telechargeur)),
+            seconde: Some(SecondePhoto::nouvelle(
+                "depart".to_owned(),
+                None,
+                telechargeur,
+            )),
         };
         let mut hauteur = hauteur_avec_une_visee();
         let entree = RawInput {
@@ -1208,6 +1351,14 @@ mod tests {
         let mut banc = Banc::nouveau(hauteur_avec_une_visee());
         let consigne = "Cliquez au même pied sur cette photo";
         assert_eq!(banc.droite.message(&banc.hauteur.mesures), consigne);
+        let visee = premiere_visee(&banc.hauteur.mesures).unwrap();
+        banc.droite.proposee = Some(("apres".to_owned(), visee));
+        let proposition = banc.droite.message(&banc.hauteur.mesures);
+        assert!(proposition.starts_with("Photo proposée"), "{proposition}");
+        banc.hauteur.mesures.poser_visee(&depart(), direction(30.0));
+        let message = banc.droite.message(&banc.hauteur.mesures);
+        assert_eq!(message, consigne, "autre première visée");
+        banc.hauteur.mesures.annuler();
         // Visée parallèle à la première : refusée.
         banc.hauteur
             .mesures
