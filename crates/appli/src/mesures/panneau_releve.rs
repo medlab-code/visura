@@ -4,7 +4,8 @@
 //! Relevé d'objets : consigne, fiche de l'objet en cours (précision, alertes, champs) et choix de la couche où il va.
 
 use eframe::egui::{
-    Button, Color32, Context, Id, Label, Modal, RichText, Spinner, TextEdit, Ui, vec2,
+    Align, Button, Color32, Context, Id, Label, Layout, Modal, RichText, Spinner, TextEdit, Ui,
+    vec2,
 };
 use interface::theme::{self, COULEUR_VIGILANCE, nombre};
 
@@ -38,13 +39,14 @@ pub fn consigne(hauteur: &SessionHauteur) -> &'static str {
 /// Fiche de l'objet en cours. Rend la photo à afficher pour une visée de plus, si elle est demandée.
 pub fn afficher(ui: &mut Ui, hauteur: &mut SessionHauteur, sig: &mut SessionSig) -> Option<String> {
     ui.spacing_mut().item_spacing.y = ESPACE_LIGNES;
-    ui.horizontal(|ui| {
+    let titre = ui.horizontal(|ui| {
         Icone::Lieu.afficher(ui, theme::bleu_texte(ui));
         ui.label(gras("Relevé d'objets"));
         if hauteur.releve.lecture_en_cours() {
             ui.add(Spinner::new().size(14.0))
                 .on_hover_text("Voie, PR, commune et altitude en cours de lecture");
         }
+        hauteur.releve.objet().is_some() && bouton_valider(ui)
     });
     let Some(objet) = hauteur.releve.objet() else {
         ui.add(Label::new(consigne(hauteur)).wrap());
@@ -57,7 +59,8 @@ pub fn afficher(ui: &mut Ui, hauteur: &mut SessionHauteur, sig: &mut SessionSig)
     for alerte in alertes(hauteur) {
         ui.add(Label::new(RichText::new(alerte).color(COULEUR_VIGILANCE).small()).wrap());
     }
-    champs(ui, sig, objet);
+    let valider = titre.inner;
+    let entree = champs(ui, sig, objet);
     let demandee = hauteur.visee_de_plus_demandee();
     let viser = ui
         .add_enabled(
@@ -66,10 +69,26 @@ pub fn afficher(ui: &mut Ui, hauteur: &mut SessionHauteur, sig: &mut SessionSig)
         )
         .on_hover_text("Une visée de plus améliore et contrôle la position de cet objet")
         .on_disabled_hover_text("Cliquez au même pied sur la photo de droite");
-    viser
+    let a_viser = viser
         .clicked()
         .then(|| hauteur.demander_une_visee_de_plus())
-        .flatten()
+        .flatten();
+    if valider || entree {
+        hauteur.valider_l_objet();
+    }
+    a_viser
+}
+
+/// En haut de la fiche, à droite : visible quel que soit le nombre de champs.
+fn bouton_valider(ui: &mut Ui) -> bool {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.add(bouton_bleu("Valider"))
+            .on_hover_text(
+                "Passer à l'objet suivant (ou touche Entrée depuis un champ). L'objet est déjà dans la couche.",
+            )
+            .clicked()
+    })
+    .inner
 }
 
 fn precision(ui: &mut Ui, hauteur: &SessionHauteur) {
@@ -105,26 +124,28 @@ fn alertes(hauteur: &SessionHauteur) -> Vec<String> {
     alertes
 }
 
-/// Champs que l'utilisateur remplit, puis de quoi en ajouter un.
-fn champs(ui: &mut Ui, sig: &mut SessionSig, objet: usize) {
+/// Champs que l'utilisateur remplit, puis de quoi en ajouter un. Vrai si la touche Entrée est pressée dans l'un d'eux.
+fn champs(ui: &mut Ui, sig: &mut SessionSig, objet: usize) -> bool {
     let Some(couche) = sig.couche_mut() else {
-        return;
+        return false;
     };
     let Some(index) = couche.couche.objets.iter().position(|o| o.id == objet) else {
-        return;
+        return false;
     };
+    let mut entree = false;
     let colonnes = couche.couche.colonnes.clone();
     for colonne in colonnes
         .iter()
         .filter(|nom| !est_remplie_par_le_releve(nom))
     {
         reglage(ui, colonne, |ui| {
-            champ_attribut(ui, couche, Some(index), colonne);
+            entree |= champ_attribut(ui, couche, Some(index), colonne);
         })
         .response
         .on_hover_text(colonne);
     }
     nouveau_champ(ui, sig);
+    entree
 }
 
 fn nouveau_champ(ui: &mut Ui, sig: &mut SessionSig) {

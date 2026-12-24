@@ -7,7 +7,7 @@
 use coeur::sig::Valeur;
 use coeur::sig::style::{CHOIX_PALETTE, FiltreAttribut, OperateurFiltre, ReglageEtiquette};
 use eframe::egui::{
-    Align, Button, Checkbox, Color32, ComboBox, CursorIcon, Label, Layout, Popup, Response,
+    Align, Button, Checkbox, Color32, ComboBox, CursorIcon, Key, Label, Layout, Popup, Response,
     RichText, Role, ScrollArea, Sense, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, vec2,
 };
 use interface::theme;
@@ -680,13 +680,13 @@ fn reglage_des_etiquettes(ui: &mut Ui, couche: &mut CoucheChargee) -> bool {
 }
 
 /// Champ de saisie d'un attribut, avec la liste des valeurs déjà saisies dans sa colonne. La valeur n'est interprétée qu'à
-/// la sortie du champ, jamais à chaque frappe.
+/// la sortie du champ, jamais à chaque frappe. Vrai si l'utilisateur en sort par la touche Entrée.
 pub fn champ_attribut(
     ui: &mut Ui,
     couche: &mut CoucheChargee,
     index_objet: Option<usize>,
     colonne: &str,
-) {
+) -> bool {
     let mut texte = index_objet.map_or_else(String::new, |i| couche.texte_attribut(i, colonne));
     // Un champ par objet et par colonne : le curseur ne passe pas d'un objet à l'autre.
     let reponse = ui.add(
@@ -708,6 +708,7 @@ pub fn champ_attribut(
         couche.terminer_saisie();
         couche.poser_attribut(index, colonne, valeur);
     }
+    reponse.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
 }
 
 /// Bouton qui déroule les valeurs déjà saisies dans la colonne ; rend celle que l'utilisateur choisit.

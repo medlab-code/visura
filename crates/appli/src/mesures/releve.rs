@@ -470,6 +470,14 @@ impl SessionHauteur {
         }
     }
 
+    /// L'utilisateur en a fini avec l'objet placé : le prochain clic en vise un autre.
+    pub fn valider_l_objet(&mut self) {
+        if self.releve.objet().is_some() {
+            self.renoncer_a_la_seconde_photo();
+            self.releve.commencer(true);
+        }
+    }
+
     /// Demande une visée de plus pour l'objet placé ; rend la photo à afficher pour cela, celle de la première visée.
     pub fn demander_une_visee_de_plus(&mut self) -> Option<String> {
         self.releve.objet()?;
@@ -822,6 +830,26 @@ mod tests {
         assert!(banc.ecart_m(0, objet) < 0.05);
         banc.annuler();
         assert_eq!(banc.sig.nombre_objets(), 0, "aucun geste de trop");
+    }
+
+    #[test]
+    fn valider_garde_l_objet_et_attend_le_suivant() {
+        let mut banc = Banc::nouveau(SessionSig::default());
+        banc.hauteur.valider_l_objet();
+        banc.relever(lieu(6.0, 12.0));
+        banc.hauteur.demander_une_visee_de_plus();
+        banc.hauteur.valider_l_objet();
+        banc.avancer();
+        assert_eq!((banc.sig.nombre_objets(), banc.nombre_de_visees()), (1, 0));
+        assert_eq!(
+            panneau_releve::consigne(&banc.hauteur),
+            "Cliquez au pied de l'objet à relever"
+        );
+        banc.relever(lieu(-5.0, 15.0));
+        assert_eq!(banc.sig.nombre_objets(), 2);
+        banc.hauteur.valider_l_objet();
+        banc.annuler();
+        assert_eq!(banc.sig.nombre_objets(), 1, "annulable après validation");
     }
 
     #[test]

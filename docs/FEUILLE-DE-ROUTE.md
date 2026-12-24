@@ -308,6 +308,10 @@ inclinaison, sol), jusqu'à une minute après le passage à l'objet suivant. Dan
 pied cliqué (recalage écrit dans la couche). Essai sur un panneau de la D70 à La Roche-en-Brenil : ± 0,26 m avec deux
 photos, ± 0,14 m avec trois (précisions calculées, position réelle non contrôlée).
 
+Colonne « id » (demande du 24/12/2026) : tout point ajouté à la couche, par le relevé ou sur la carte, y reçoit le plus grand
+numéro plus un, modifiable. Bouton « Valider » de la fiche (ou Entrée depuis un champ) : passe à l'objet suivant ; cliquer
+directement sur celui-ci vaut aussi validation.
+
 Reste : modèles de champs d'un relevé à l'autre ; relancer une lecture de voie, PR ou commune qui a échoué ; la question de
 la couche revient après un redémarrage.
 

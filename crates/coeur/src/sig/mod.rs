@@ -447,12 +447,49 @@ impl CoucheSig {
             .collect()
     }
 
-    /// Ajoute un nouveau point à la couche avec tous les champs existants à `Nulle` ; retourne son indice.
+    /// Numéro à proposer dans une colonne d'identifiants : le plus grand plus un, écrit comme lui (« 012 » donne
+    /// « 013 ») ; 1 si la colonne est vide, `Nulle` si elle ne contient aucun nombre entier.
+    fn identifiant_suivant(&self, colonne: &str) -> Valeur {
+        let affiches = self
+            .objets
+            .iter()
+            .filter_map(|objet| objet.attributs.get(colonne).cloned());
+        let gardes = self.entites_gardees.iter().filter_map(|entite| {
+            match entite.get("properties")?.get(colonne)? {
+                serde_json::Value::Number(n) => n.as_f64().map(Valeur::Nombre),
+                serde_json::Value::String(s) => Some(Valeur::Texte(s.clone())),
+                _ => None,
+            }
+        });
+        let valeurs: Vec<Valeur> = affiches.chain(gardes).filter(|v| !v.est_vide()).collect();
+        if valeurs.is_empty() {
+            return Valeur::Nombre(1.0);
+        }
+        valeurs
+            .iter()
+            .filter_map(|valeur| Some((numero_entier(valeur)?, valeur)))
+            .max_by_key(|&(numero, _)| numero)
+            .map_or(Valeur::Nulle, |(numero, valeur)| match valeur {
+                Valeur::Texte(texte) => {
+                    let largeur = texte.trim().len();
+                    Valeur::Texte(format!("{:0largeur$}", numero + 1))
+                }
+                _ => Valeur::Nombre((numero + 1) as f64),
+            })
+    }
+
+    /// Ajoute un nouveau point à la couche, ses champs à `Nulle` sauf une colonne « id », qui reçoit le numéro suivant ;
+    /// retourne son indice.
     pub fn ajouter_point(&mut self, position: LonLat) -> usize {
         let prochain_id = self.objets.iter().map(|o| o.id).max().map_or(0, |m| m + 1);
         let mut attributs = BTreeMap::new();
         for col in &self.colonnes {
-            attributs.insert(col.clone(), Valeur::Nulle);
+            let valeur = if col.trim().eq_ignore_ascii_case("id") {
+                self.identifiant_suivant(col)
+            } else {
+                Valeur::Nulle
+            };
+            attributs.insert(col.clone(), valeur);
         }
         self.objets.push(ObjetSig {
             id: prochain_id,
@@ -609,9 +646,81 @@ fn octet_win1252(b: u8) -> char {
     }
 }
 
+/// Numéro entier positif d'une valeur, écrit en chiffres seuls ou en nombre.
+fn numero_entier(valeur: &Valeur) -> Option<u64> {
+    /// Au-delà, un nombre à virgule flottante ne distingue plus deux entiers voisins.
+    const ENTIER_MAX: u64 = 1 << 53;
+    let numero = match valeur {
+        Valeur::Nombre(x) if *x >= 0.0 && x.fract() == 0.0 => *x as u64,
+        Valeur::Texte(texte) => {
+            let texte = texte.trim();
+            let en_chiffres = texte.bytes().all(|octet| octet.is_ascii_digit());
+            en_chiffres.then(|| texte.parse().ok()).flatten()?
+        }
+        _ => return None,
+    };
+    (numero < ENTIER_MAX).then_some(numero)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Identifiant d'un point ajouté à une couche dont la colonne « ID » contient `presents`.
+    fn identifiant_propose(presents: &[Valeur]) -> Valeur {
+        let mut couche = CoucheSig {
+            objets: Vec::new(),
+            colonnes: vec!["ID".to_owned(), "type".to_owned()],
+            crs_origine: Crs::Wgs84,
+            entites_gardees: Vec::new(),
+            nb_ignores: 0,
+        };
+        let position = LonLat {
+            lon: 4.8,
+            lat: 47.0,
+        };
+        for valeur in presents {
+            let index = couche.ajouter_point(position);
+            couche.objets[index]
+                .attributs
+                .insert("ID".to_owned(), valeur.clone());
+        }
+        let index = couche.ajouter_point(position);
+        assert_eq!(couche.objets[index].attributs["type"], Valeur::Nulle);
+        couche.objets[index].attributs["ID"].clone()
+    }
+
+    #[test]
+    fn un_point_ajoute_recoit_l_identifiant_suivant() {
+        let texte = |s: &str| Valeur::Texte(s.to_owned());
+        let nombre = Valeur::Nombre;
+        assert_eq!(identifiant_propose(&[]), nombre(1.0));
+        assert_eq!(
+            identifiant_propose(&[nombre(7.0), nombre(41.0), Valeur::Nulle, nombre(12.0)]),
+            nombre(42.0)
+        );
+        assert_eq!(
+            identifiant_propose(&[texte("009"), texte("A15")]),
+            texte("010")
+        );
+        assert_eq!(identifiant_propose(&[texte("A15")]), Valeur::Nulle);
+    }
+
+    #[test]
+    fn l_identifiant_suivant_compte_les_objets_non_affiches() {
+        let mut couche = CoucheSig {
+            objets: Vec::new(),
+            colonnes: vec!["id".to_owned()],
+            crs_origine: Crs::Wgs84,
+            entites_gardees: vec![serde_json::json!({"properties": {"id": 8}})],
+            nb_ignores: 1,
+        };
+        let index = couche.ajouter_point(LonLat {
+            lon: 4.8,
+            lat: 47.0,
+        });
+        assert_eq!(couche.objets[index].attributs["id"], Valeur::Nombre(9.0));
+    }
 
     #[test]
     fn les_valeurs_saisies_viennent_de_la_plus_frequente_a_la_plus_rare() {
