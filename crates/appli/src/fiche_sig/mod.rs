@@ -5,9 +5,11 @@
 //! « Vue actuelle », « Cadrage type »), capture de la photo et de la mini-carte, et génération PDF.
 
 pub mod dialogue;
+#[cfg(test)]
+mod essais;
 pub mod pdf;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -107,6 +109,64 @@ enum EtapeObjet {
         reception: Receiver<Arc<ColorImage>>,
         lieu: Option<Lieu>,
     },
+}
+
+/// Ce que devient l'objet courant du lot après une image.
+enum Suite {
+    /// Même étape à la prochaine image.
+    Attendre,
+    /// Étape suivante, et photo que l'application doit ouvrir.
+    Etape(EtapeObjet, Option<Box<Photo>>),
+    /// Fiche prête : objet suivant.
+    Fiche(Box<FicheObjetPdf>),
+    /// Pas de fiche pour cet objet, nommé avec la raison : objet suivant.
+    Manque(String),
+    /// « Annuler » cliqué : fin du lot.
+    Annuler,
+}
+
+/// Objet du lot en cours de traitement, tel que le bandeau d'attente et les messages le nomment.
+struct ObjetCourant {
+    index: usize,
+    nom: String,
+    /// Place dans le lot, à partir de 1.
+    rang: usize,
+    total: usize,
+}
+
+impl ObjetCourant {
+    fn du_lot(lot: &LotExport, sig: &SessionSig) -> Self {
+        let index = lot.ids[lot.index_courant];
+        let objet = sig.couche().and_then(|c| c.couche.objets.get(index));
+        Self {
+            index,
+            nom: objet.map_or_else(|| (index + 1).to_string(), |o| o.nom_affichage(index)),
+            rang: lot.index_courant + 1,
+            total: lot.ids.len(),
+        }
+    }
+
+    fn manque(&self, raison: impl std::fmt::Display) -> Suite {
+        Suite::Manque(format!("{} ({raison})", self.nom))
+    }
+
+    /// Affiche le bandeau d'attente, avec ce qui est attendu ; vrai si « Annuler » est cliqué.
+    fn annule_pendant(&self, app: &ContexteFiches<'_>, attendu: &str) -> bool {
+        let Self {
+            nom, rang, total, ..
+        } = self;
+        let texte = format!("Objet {nom} ({rang}/{total}) : {attendu}…");
+        dessiner_bandeau_attente(app.ctx, app.zone_photo, &texte, true)
+    }
+
+    /// Reste à la même étape, sauf si « Annuler » est cliqué.
+    fn attendre(&self, app: &ContexteFiches<'_>, attendu: &str) -> Suite {
+        if self.annule_pendant(app, attendu) {
+            Suite::Annuler
+        } else {
+            Suite::Attendre
+        }
+    }
 }
 
 struct LotExport {
@@ -585,335 +645,49 @@ impl SessionFichesSig {
         })
     }
 
+    /// Fait avancer l'export d'une étape au plus ; vrai quand il est terminé.
     fn avancer_lot(
         &mut self,
         lot: &mut LotExport,
         mut app: ContexteFiches<'_>,
     ) -> (bool, Option<ActionFiches>) {
-        let mut action = None;
-
-        if let Some(tache) = &mut lot.ecriture {
-            if let Some(res) = tache.relever() {
-                match res {
-                    Ok(nb) => {
-                        let nom = lot
-                            .chemin
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("fiche.pdf");
-                        let suffixe = if lot.manques.is_empty() {
-                            String::new()
-                        } else {
-                            format!(
-                                " ({} sans fiche : {})",
-                                lot.manques.len(),
-                                lot.manques.join(", ")
-                            )
-                        };
-                        self.message = Some(format!(
-                            "{} fiche{} enregistrée{} : {nom}{suffixe}",
-                            nb,
-                            if nb > 1 { "s" } else { "" },
-                            if nb > 1 { "s" } else { "" },
-                        ));
-                    }
-                    Err(e) => {
-                        self.message = Some(format!("Fiche PDF impossible : {e}"));
-                    }
-                }
+        if lot.ecriture.is_some() {
+            return (self.suivre_l_ecriture(lot, &app), None);
+        }
+        let objet = ObjetCourant::du_lot(lot, app.sig);
+        match avancer_l_objet(lot, &objet, &mut app) {
+            Suite::Attendre => return (false, None),
+            Suite::Etape(etape, a_ouvrir) => {
+                lot.etape = etape;
+                return (false, a_ouvrir.map(|p| ActionFiches::OuvrirPhoto(*p)));
+            }
+            Suite::Annuler => {
+                let (position, zoom) = lot.vue_carte_initiale;
+                app.carte.centrer_sur(position, zoom);
+                self.message = Some("Export PDF annulé.".to_owned());
                 return (true, None);
             }
-            if !tache.en_cours() {
-                self.message = Some("Fiche PDF impossible : écriture interrompue.".to_owned());
-                return (true, None);
-            }
-            dessiner_bandeau_attente(app.ctx, app.zone_photo, "Écriture du PDF…", false);
-            return (false, None);
+            Suite::Fiche(fiche) => lot.fiches_pretes.push(*fiche),
+            Suite::Manque(manque) => lot.manques.push(manque),
         }
+        (self.passer_au_suivant_ou_ecrire(lot, &mut app), None)
+    }
 
-        let id_courant = lot.ids[lot.index_courant];
-        let total = lot.ids.len();
-        let nom_objet = app
-            .sig
-            .couche()
-            .and_then(|c| {
-                c.couche
-                    .objets
-                    .get(id_courant)
-                    .map(|o| o.nom_affichage(id_courant))
-            })
-            .unwrap_or_else(|| (id_courant + 1).to_string());
-
-        let photo_remplacee = matches!(
-            lot.etape,
-            EtapeObjet::AttendreRendu { .. } | EtapeObjet::AttendreCapture { .. }
-        ) && app
-            .photo
-            .as_ref()
-            .is_none_or(|p| p.fiche.id != lot.id_photo);
-        if photo_remplacee {
-            lot.manques
-                .push(format!("{nom_objet} (photo changée pendant l'export)"));
-            return (self.passer_au_suivant_ou_ecrire(lot, &mut app), action);
-        }
-
-        let mut prochaine_etape = None;
-
-        match &mut lot.etape {
-            EtapeObjet::ResoudrePhoto(tache) => {
-                if let Some(res) = tache.relever() {
-                    match res {
-                        Ok(r) => {
-                            if lot.sequence_commune.is_none() {
-                                lot.sequence_commune = r.sequence_commune;
-                            }
-                            if lot.decalage_rang.is_none() {
-                                lot.decalage_rang = Some(r.decalage_rang);
-                            }
-                            if let Some(photo_cible) = r.photo {
-                                if app
-                                    .photo
-                                    .as_ref()
-                                    .is_none_or(|p| p.fiche.id != photo_cible.id)
-                                {
-                                    action = Some(ActionFiches::OuvrirPhoto(photo_cible.clone()));
-                                }
-                                app.sig.actualiser_altitudes(
-                                    app.ctx,
-                                    app.client,
-                                    &[photo_cible.position],
-                                );
-                                lot.id_photo = photo_cible.id.clone();
-                                prochaine_etape = Some(EtapeObjet::AttendrePhotoEtCadrer {
-                                    debut: Instant::now(),
-                                    photo_cible: Box::new(photo_cible),
-                                    lieu: r.lieu,
-                                });
-                            } else {
-                                lot.manques.push(nom_objet.clone());
-                                return (self.passer_au_suivant_ou_ecrire(lot, &mut app), action);
-                            }
-                        }
-                        Err(e) => {
-                            lot.manques.push(format!("{nom_objet} ({e})"));
-                            return (self.passer_au_suivant_ou_ecrire(lot, &mut app), action);
-                        }
-                    }
-                }
-                if dessiner_bandeau_attente(
-                    app.ctx,
-                    app.zone_photo,
-                    &format!(
-                        "Objet {nom_objet} ({}/{total}) : recherche de la photo…",
-                        lot.index_courant + 1
-                    ),
-                    true,
-                ) {
-                    let (pos_init, zoom_init) = lot.vue_carte_initiale;
-                    app.carte.centrer_sur(pos_init, zoom_init);
-                    self.message = Some("Export PDF annulé.".to_owned());
-                    return (true, None);
-                }
+    /// Attend la fin de l'écriture du PDF et garde son message ; vrai quand elle est finie.
+    fn suivre_l_ecriture(&mut self, lot: &mut LotExport, app: &ContexteFiches<'_>) -> bool {
+        let Some(tache) = &mut lot.ecriture else {
+            return true;
+        };
+        self.message = Some(match tache.relever() {
+            Some(Ok(nb)) => message_d_enregistrement(nb, &lot.chemin, &lot.manques),
+            Some(Err(e)) => format!("Fiche PDF impossible : {e}"),
+            None if tache.en_cours() => {
+                dessiner_bandeau_attente(app.ctx, app.zone_photo, "Écriture du PDF…", false);
+                return false;
             }
-            EtapeObjet::AttendrePhotoEtCadrer {
-                debut,
-                photo_cible,
-                lieu,
-            } => {
-                let ouverte = app
-                    .photo
-                    .as_ref()
-                    .is_some_and(|p| p.fiche.id == photo_cible.id);
-                let sol_lu = app.sig.couche().is_none_or(|c| {
-                    c.couche.objets.get(id_courant).is_none_or(|objet| {
-                        altitudes_lues(objet, photo_cible.position, &c.altitudes_sol)
-                    })
-                });
-                let pretend = ouverte && (sol_lu || debut.elapsed() >= DELAI_ALTITUDES_S);
-                if pretend {
-                    let photo = app.photo.as_deref_mut().expect("ouverte");
-                    if let Some(c) = app.sig.couche()
-                        && let Some(obj) = c.couche.objets.get(id_courant)
-                    {
-                        let hauteur_cam = hauteur_camera(app.preparations, &photo.fiche);
-                        let dirs = directions_objet(
-                            obj,
-                            &photo.fiche.id,
-                            photo.fiche.position,
-                            photo.fiche.cap_de_mesure().unwrap_or(0.0),
-                            hauteur_cam,
-                            app.preparations.calage(),
-                            &c.altitudes_sol,
-                        );
-                        let rapport = app
-                            .zone_photo
-                            .map_or(1.5, |z| f64::from(z.width() / z.height().max(1.0)));
-
-                        match &lot.mode {
-                            ModeCadrage::Automatique => {
-                                if let Some(vue) = cadrer_directions(&dirs, rapport) {
-                                    photo.vue = vue;
-                                }
-                                if let Some(sommet) = obj.premier_sommet() {
-                                    let milieu = LonLat {
-                                        lon: 0.5 * (photo.fiche.position.lon + sommet.lon),
-                                        lat: 0.5 * (photo.fiche.position.lat + sommet.lat),
-                                    };
-                                    let (_, zoom_cur) = app.carte.vue_actuelle();
-                                    app.carte.centrer_sur(milieu, zoom_cur.max(15.0));
-                                }
-                            }
-                            ModeCadrage::Type(ct) => {
-                                if let Some(lacet) = lacet_moyen(&dirs) {
-                                    photo.vue.lacet = normaliser_angle(lacet + ct.delta_lacet);
-                                    photo.vue.tangage = ct.tangage;
-                                    photo.vue.champ_vertical = ct.champ_vertical;
-                                }
-                                if let Some(carte_ct) = &ct.carte
-                                    && let Some(sommet) = obj.premier_sommet()
-                                {
-                                    app.carte.centrer_avec_decalage(
-                                        sommet.lon_lat(),
-                                        carte_ct.zoom,
-                                        carte_ct.decalage_px,
-                                    );
-                                }
-                            }
-                            ModeCadrage::VueActuelle => {}
-                        }
-                    }
-                    app.ctx.request_repaint();
-                    prochaine_etape = Some(EtapeObjet::AttendreRendu {
-                        debut: Instant::now(),
-                        frames_vues: 0,
-                        images_propres: 0,
-                        lieu: lieu.take(),
-                    });
-                } else if debut.elapsed() >= DELAI_PHOTO_S {
-                    lot.manques.push(format!("{nom_objet} (photo non ouverte)"));
-                    return (self.passer_au_suivant_ou_ecrire(lot, &mut app), action);
-                } else {
-                    app.ctx.request_repaint_after(Duration::from_millis(100));
-                    if dessiner_bandeau_attente(
-                        app.ctx,
-                        app.zone_photo,
-                        &format!(
-                            "Objet {nom_objet} ({}/{total}) : ouverture de la photo…",
-                            lot.index_courant + 1
-                        ),
-                        true,
-                    ) {
-                        let (pos_init, zoom_init) = lot.vue_carte_initiale;
-                        app.carte.centrer_sur(pos_init, zoom_init);
-                        self.message = Some("Export PDF annulé.".to_owned());
-                        return (true, None);
-                    }
-                }
-            }
-            EtapeObjet::AttendreRendu {
-                debut,
-                frames_vues,
-                images_propres,
-                lieu,
-            } => {
-                *frames_vues = frames_vues.saturating_add(1);
-                if app.photo.as_ref().is_some_and(|p| p.erreur.is_some()) {
-                    lot.manques
-                        .push(format!("{nom_objet} (image indisponible)"));
-                    return (self.passer_au_suivant_ou_ecrire(lot, &mut app), action);
-                }
-                let photo_prete = app.photo.as_ref().is_some_and(|p| {
-                    !p.en_chargement() && !p.hd_en_cours() && !p.envois_en_attente()
-                });
-                let carte_prete = app.disposition == Disposition::Detachee || !app.carte.en_cours();
-                let delai_passe = debut.elapsed() >= DELAI_RENDU_S;
-                if *images_propres == 0 && delai_passe && !photo_prete {
-                    lot.manques.push(format!(
-                        "{nom_objet} (photo incomplète après {} s)",
-                        DELAI_RENDU_S.as_secs()
-                    ));
-                    return (self.passer_au_suivant_ou_ecrire(lot, &mut app), action);
-                }
-                // Une carte incomplète n'empêche pas la fiche, une photo incomplète si.
-                if *images_propres > 0
-                    || (*frames_vues >= 2 && photo_prete && carte_prete)
-                    || delai_passe
-                {
-                    *images_propres = images_propres.saturating_add(1);
-                    app.ctx.request_repaint();
-                    if *images_propres >= 2 {
-                        let (tx, rx) = channel();
-                        let ctx = app.ctx.clone();
-                        app.ctx.request_screenshot(move |img| {
-                            let _ = tx.send(img);
-                            ctx.request_repaint();
-                        });
-                        prochaine_etape = Some(EtapeObjet::AttendreCapture {
-                            debut: Instant::now(),
-                            reception: rx,
-                            lieu: lieu.take(),
-                        });
-                    }
-                } else {
-                    app.ctx.request_repaint_after(Duration::from_millis(100));
-                    if dessiner_bandeau_attente(
-                        app.ctx,
-                        app.zone_photo,
-                        &format!(
-                            "Objet {nom_objet} ({}/{total}) : chargement de l'image…",
-                            lot.index_courant + 1
-                        ),
-                        true,
-                    ) {
-                        let (pos_init, zoom_init) = lot.vue_carte_initiale;
-                        app.carte.centrer_sur(pos_init, zoom_init);
-                        self.message = Some("Export PDF annulé.".to_owned());
-                        return (true, None);
-                    }
-                }
-            }
-            EtapeObjet::AttendreCapture {
-                debut,
-                reception,
-                lieu,
-            } => match reception.try_recv() {
-                Ok(img) => {
-                    let lieu_capture = lieu.take();
-                    let champs = lot.champs.clone();
-                    let titre = lot.titre.clone();
-                    let nom_couche = lot.nom_couche.clone();
-                    let mode = lot.mode.clone();
-                    let nb_ids = lot.ids.len();
-                    match construire_fiche_depuis_capture(
-                        &img,
-                        &champs,
-                        &titre,
-                        &nom_couche,
-                        &mode,
-                        nb_ids,
-                        id_courant,
-                        lieu_capture.as_ref(),
-                        &app,
-                    ) {
-                        Ok(fiche) => lot.fiches_pretes.push(fiche),
-                        Err(e) => lot.manques.push(format!("{nom_objet} ({e})")),
-                    }
-                    return (self.passer_au_suivant_ou_ecrire(lot, &mut app), action);
-                }
-                Err(TryRecvError::Empty) if debut.elapsed() < DELAI_CAPTURE_S => {
-                    app.ctx.request_repaint_after(Duration::from_millis(50));
-                }
-                Err(_) => {
-                    lot.manques.push(format!("{nom_objet} (capture expirée)"));
-                    return (self.passer_au_suivant_ou_ecrire(lot, &mut app), action);
-                }
-            },
-        }
-
-        if let Some(etape) = prochaine_etape {
-            lot.etape = etape;
-        }
-        (false, action)
+            None => "Fiche PDF impossible : écriture interrompue.".to_owned(),
+        });
+        true
     }
 
     fn passer_au_suivant_ou_ecrire(
@@ -967,6 +741,269 @@ impl SessionFichesSig {
         }));
         false
     }
+}
+
+/// Fait avancer l'objet courant selon son étape.
+fn avancer_l_objet(
+    lot: &mut LotExport,
+    objet: &ObjetCourant,
+    app: &mut ContexteFiches<'_>,
+) -> Suite {
+    if photo_remplacee(lot, app) {
+        return objet.manque("photo changée pendant l'export");
+    }
+    match lot.etape {
+        EtapeObjet::ResoudrePhoto(ref mut tache) => {
+            let resultat = tache.relever();
+            if resultat.is_none() && !tache.en_cours() {
+                return objet.manque("recherche interrompue");
+            }
+            retenir_la_photo(lot, objet, app, resultat)
+        }
+        EtapeObjet::AttendrePhotoEtCadrer {
+            debut,
+            ref photo_cible,
+            ref mut lieu,
+        } => attendre_la_photo(&lot.mode, objet, app, debut, photo_cible, lieu),
+        EtapeObjet::AttendreRendu {
+            debut,
+            ref mut frames_vues,
+            ref mut images_propres,
+            ref mut lieu,
+        } => attendre_le_rendu(objet, app, debut, frames_vues, images_propres, lieu),
+        EtapeObjet::AttendreCapture {
+            debut,
+            ref reception,
+            ref lieu,
+        } => relever_la_capture(lot, objet, app, debut, reception, lieu.as_ref()),
+    }
+}
+
+/// Vrai si une autre photo a pris la place de celle à capturer.
+fn photo_remplacee(lot: &LotExport, app: &ContexteFiches<'_>) -> bool {
+    matches!(
+        lot.etape,
+        EtapeObjet::AttendreRendu { .. } | EtapeObjet::AttendreCapture { .. }
+    ) && !photo_affichee(app, &lot.id_photo)
+}
+
+fn photo_affichee(app: &ContexteFiches<'_>, id: &str) -> bool {
+    app.photo.as_ref().is_some_and(|p| p.fiche.id == id)
+}
+
+/// Première étape : retient la photo trouvée et demande de l'ouvrir si une autre est affichée.
+fn retenir_la_photo(
+    lot: &mut LotExport,
+    objet: &ObjetCourant,
+    app: &mut ContexteFiches<'_>,
+    resultat: Option<Result<ResolutionObjet, String>>,
+) -> Suite {
+    const ATTENDU: &str = "recherche de la photo";
+    let resolution = match resultat {
+        None => return objet.attendre(app, ATTENDU),
+        Some(Err(e)) => return objet.manque(e),
+        Some(Ok(resolution)) => resolution,
+    };
+    if lot.sequence_commune.is_none() {
+        lot.sequence_commune = resolution.sequence_commune;
+    }
+    lot.decalage_rang.get_or_insert(resolution.decalage_rang);
+    let Some(photo) = resolution.photo else {
+        return Suite::Manque(objet.nom.clone());
+    };
+    app.sig
+        .actualiser_altitudes(app.ctx, app.client, &[photo.position]);
+    lot.id_photo.clone_from(&photo.id);
+    // Le bandeau reste affiché sur cette image : sans lui, la carte et la photo répondraient un instant à la souris.
+    if objet.annule_pendant(app, ATTENDU) {
+        return Suite::Annuler;
+    }
+    let a_ouvrir = (!photo_affichee(app, &photo.id)).then(|| Box::new(photo.clone()));
+    let etape = EtapeObjet::AttendrePhotoEtCadrer {
+        debut: Instant::now(),
+        photo_cible: Box::new(photo),
+        lieu: resolution.lieu,
+    };
+    Suite::Etape(etape, a_ouvrir)
+}
+
+/// Deuxième étape : attend l'ouverture de la photo et les altitudes du sol, puis cadre l'objet.
+fn attendre_la_photo(
+    mode: &ModeCadrage,
+    objet: &ObjetCourant,
+    app: &mut ContexteFiches<'_>,
+    debut: Instant,
+    photo_cible: &Photo,
+    lieu: &mut Option<Lieu>,
+) -> Suite {
+    let sol_lu = app.sig.couche().is_none_or(|c| {
+        c.couche
+            .objets
+            .get(objet.index)
+            .is_none_or(|obj| altitudes_lues(obj, photo_cible.position, &c.altitudes_sol))
+    });
+    if photo_affichee(app, &photo_cible.id) && (sol_lu || debut.elapsed() >= DELAI_ALTITUDES_S) {
+        cadrer_l_objet(mode, objet.index, app);
+        app.ctx.request_repaint();
+        let etape = EtapeObjet::AttendreRendu {
+            debut: Instant::now(),
+            frames_vues: 0,
+            images_propres: 0,
+            lieu: lieu.take(),
+        };
+        return Suite::Etape(etape, None);
+    }
+    if debut.elapsed() >= DELAI_PHOTO_S {
+        return objet.manque("photo non ouverte");
+    }
+    app.ctx.request_repaint_after(Duration::from_millis(100));
+    objet.attendre(app, "ouverture de la photo")
+}
+
+/// Tourne la photo vers l'objet et place la carte, selon le mode de cadrage.
+fn cadrer_l_objet(mode: &ModeCadrage, index_objet: usize, app: &mut ContexteFiches<'_>) {
+    let Some(photo) = app.photo.as_deref_mut() else {
+        return;
+    };
+    let Some(c) = app.sig.couche() else { return };
+    let Some(obj) = c.couche.objets.get(index_objet) else {
+        return;
+    };
+    let dirs = directions_dans_la_photo(c, obj, photo, app.preparations);
+    match mode {
+        ModeCadrage::Automatique => {
+            let rapport = app
+                .zone_photo
+                .map_or(1.5, |z| f64::from(z.width() / z.height().max(1.0)));
+            if let Some(vue) = cadrer_directions(&dirs, rapport) {
+                photo.vue = vue;
+            }
+            if let Some(sommet) = obj.premier_sommet() {
+                let milieu = LonLat {
+                    lon: 0.5 * (photo.fiche.position.lon + sommet.lon),
+                    lat: 0.5 * (photo.fiche.position.lat + sommet.lat),
+                };
+                let (_, zoom) = app.carte.vue_actuelle();
+                app.carte.centrer_sur(milieu, zoom.max(15.0));
+            }
+        }
+        ModeCadrage::Type(cadrage) => {
+            if let Some(lacet) = lacet_moyen(&dirs) {
+                photo.vue.lacet = normaliser_angle(lacet + cadrage.delta_lacet);
+                photo.vue.tangage = cadrage.tangage;
+                photo.vue.champ_vertical = cadrage.champ_vertical;
+            }
+            if let Some(carte) = &cadrage.carte
+                && let Some(sommet) = obj.premier_sommet()
+            {
+                app.carte
+                    .centrer_avec_decalage(sommet.lon_lat(), carte.zoom, carte.decalage_px);
+            }
+        }
+        ModeCadrage::VueActuelle => {}
+    }
+}
+
+/// Troisième étape : attend que la photo et la carte soient complètes, puis deux images sans les barres, et demande la
+/// capture.
+fn attendre_le_rendu(
+    objet: &ObjetCourant,
+    app: &mut ContexteFiches<'_>,
+    debut: Instant,
+    frames_vues: &mut u8,
+    images_propres: &mut u8,
+    lieu: &mut Option<Lieu>,
+) -> Suite {
+    *frames_vues = frames_vues.saturating_add(1);
+    if app.photo.as_ref().is_some_and(|p| p.erreur.is_some()) {
+        return objet.manque("image indisponible");
+    }
+    let photo_prete = app
+        .photo
+        .as_ref()
+        .is_some_and(|p| !p.en_chargement() && !p.hd_en_cours() && !p.envois_en_attente());
+    let carte_prete = app.disposition == Disposition::Detachee || !app.carte.en_cours();
+    let delai_passe = debut.elapsed() >= DELAI_RENDU_S;
+    // Une carte incomplète n'empêche pas la fiche, une photo incomplète si.
+    if *images_propres == 0 && delai_passe && !photo_prete {
+        let delai = DELAI_RENDU_S.as_secs();
+        return objet.manque(format!("photo incomplète après {delai} s"));
+    }
+    let complet = *frames_vues >= 2 && photo_prete && carte_prete;
+    if *images_propres == 0 && !complet && !delai_passe {
+        app.ctx.request_repaint_after(Duration::from_millis(100));
+        return objet.attendre(app, "chargement de l'image");
+    }
+    *images_propres = images_propres.saturating_add(1);
+    app.ctx.request_repaint();
+    if *images_propres < 2 {
+        return Suite::Attendre;
+    }
+    let etape = EtapeObjet::AttendreCapture {
+        debut: Instant::now(),
+        reception: demander_la_capture(app.ctx),
+        lieu: lieu.take(),
+    };
+    Suite::Etape(etape, None)
+}
+
+fn demander_la_capture(ctx: &Context) -> Receiver<Arc<ColorImage>> {
+    let (envoi, reception) = channel();
+    let contexte = ctx.clone();
+    ctx.request_screenshot(move |image| {
+        let _ = envoi.send(image);
+        contexte.request_repaint();
+    });
+    reception
+}
+
+/// Dernière étape : attend la capture et en tire la fiche.
+fn relever_la_capture(
+    lot: &LotExport,
+    objet: &ObjetCourant,
+    app: &ContexteFiches<'_>,
+    debut: Instant,
+    reception: &Receiver<Arc<ColorImage>>,
+    lieu: Option<&Lieu>,
+) -> Suite {
+    let image = match reception.try_recv() {
+        Ok(image) => image,
+        Err(TryRecvError::Empty) if debut.elapsed() < DELAI_CAPTURE_S => {
+            app.ctx.request_repaint_after(Duration::from_millis(50));
+            return Suite::Attendre;
+        }
+        Err(_) => return objet.manque("capture expirée"),
+    };
+    let fiche = construire_fiche_depuis_capture(
+        &image,
+        &lot.champs,
+        &lot.titre,
+        &lot.nom_couche,
+        &lot.mode,
+        lot.ids.len(),
+        objet.index,
+        lieu,
+        app,
+    );
+    match fiche {
+        Ok(fiche) => Suite::Fiche(Box::new(fiche)),
+        Err(e) => objet.manque(e),
+    }
+}
+
+/// « 3 fiches enregistrées : panneaux.pdf (1 sans fiche : 12) ».
+fn message_d_enregistrement(nb: usize, chemin: &Path, manques: &[String]) -> String {
+    let nom = chemin
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("fiche.pdf");
+    let s = if nb > 1 { "s" } else { "" };
+    let suffixe = if manques.is_empty() {
+        String::new()
+    } else {
+        format!(" ({} sans fiche : {})", manques.len(), manques.join(", "))
+    };
+    format!("{nb} fiche{s} enregistrée{s} : {nom}{suffixe}")
 }
 
 fn dessiner_bandeau_attente(

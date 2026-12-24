@@ -357,6 +357,15 @@ pub struct SessionSig {
 }
 
 impl SessionSig {
+    /// Séance où une couche est déjà chargée, pour les essais.
+    #[cfg(test)]
+    pub fn avec_couche(couche: CoucheSig) -> Self {
+        Self {
+            couche: Some(CoucheChargee::nouvelle(couche, "essai".to_owned(), None)),
+            ..Self::default()
+        }
+    }
+
     pub fn couche(&self) -> Option<&CoucheChargee> {
         self.couche.as_ref()
     }

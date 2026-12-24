@@ -694,6 +694,14 @@ pub mod essais {
         }
     }
 
+    /// Photo prête dont toutes les images sont déjà sur la carte graphique.
+    pub fn photo_affichee_pour_essai(cap: Option<f64>) -> PhotoOuverte {
+        PhotoOuverte {
+            envois: super::FileEnvois::default(),
+            ..photo_prete_pour_essai(cap)
+        }
+    }
+
     /// Photo à 360° ouverte, de cap donné, sans réseau.
     pub fn photo_pour_essai(cap: Option<f64>) -> PhotoOuverte {
         PhotoOuverte::ouvrir(fiche_a_360(cap), 1, 2048, None::<Regard>)
