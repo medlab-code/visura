@@ -14,7 +14,7 @@ use interface::theme;
 use crate::boite::fiche::{Ligne, fiche, lignes};
 use crate::fenetre::presentation;
 
-/// Bibliothèques intégrées (Linux et Windows) : nom, version, licence ; produite par `tools/licences.sh`.
+/// Bibliothèques intégrées (Linux et Windows) : nom, versions, licence ; produite par `tools/licences.sh`.
 const BIBLIOTHEQUES: &str = include_str!("../../licences.tsv");
 
 /// La plus longue ligne de la présentation y tient.
@@ -119,10 +119,25 @@ fn afficher_liste(ui: &mut Ui, lignes: &[Vec<&str>]) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use eframe::egui::{Event, Pos2, RawInput, Rect, vec2};
 
     use super::*;
     use crate::boite::boite_infos::essais::{centre_du_texte, clic};
+
+    #[test]
+    fn chaque_bibliotheque_est_citee_une_seule_fois() {
+        let mut vues = HashSet::new();
+        for ligne in BIBLIOTHEQUES.lines() {
+            let champs: Vec<&str> = ligne.split('\t').collect();
+            let [nom, versions, licence] = champs[..] else {
+                panic!("trois champs attendus : {ligne}");
+            };
+            assert!(vues.insert((nom, licence)), "{nom} citée deux fois");
+            assert!(!versions.contains('('), "{ligne}");
+        }
+    }
 
     #[test]
     fn la_liste_depliee_tient_dans_une_fenetre_basse() {
