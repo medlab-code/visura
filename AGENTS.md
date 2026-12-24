@@ -23,6 +23,8 @@ Application de bureau en Rust (egui) de mesure sur les photos Panoramax, en Côt
 - Cibles : Linux et Windows. Pas de dépendance en C sans avoir vérifié sa compilation sous Windows.
 - Toujours au moins 3 Go libres sur `/home`.
 - Bouton grisé tant qu'il ne peut pas avoir d'effet, plutôt que masqué.
+- Aucun message ni fenêtre avant la fermeture de l'écran d'accueil : la demande attend. Toute fenêtre de message passe par
+  `Visura::afficher_les_fenetres_de_message` (`main.rs`).
 
 ## Contrôles
 

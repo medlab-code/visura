@@ -96,13 +96,12 @@ impl DossierDeTravail {
         self.en_attente.push_back(chemin);
     }
 
-    /// Prochain dossier à lire, quand rien n'est en cours, pas même des fiches PDF : la fenêtre de choix entrerait dans
-    /// leurs captures.
-    fn prochain(&mut self, fiches_occupees: bool) -> Option<PathBuf> {
+    /// Prochain dossier à lire, quand rien n'est en cours. `fenetre_occupee` : la fenêtre de choix ne peut pas s'ouvrir.
+    fn prochain(&mut self, fenetre_occupee: bool) -> Option<PathBuf> {
         while let Some(chemin) = self.reception.as_ref().and_then(Reception::prendre) {
             self.ajouter(chemin);
         }
-        if fiches_occupees || self.tache.is_some() || self.choix_ouvert() {
+        if fenetre_occupee || self.tache.is_some() || self.choix_ouvert() {
             return None;
         }
         self.en_attente.pop_front()
@@ -264,19 +263,19 @@ impl Visura {
         self.dossier.ouvrir(contexte, cadre);
     }
 
-    /// Relève les opérations sur les dossiers ; un dossier lu ouvre la fenêtre de choix, après les fiches PDF
-    /// en préparation.
+    /// Relève les opérations sur les dossiers ; un dossier lu ouvre la fenêtre de choix. Il attend la fermeture de
+    /// l'écran d'accueil, et la fin des fiches PDF en préparation : la fenêtre entrerait dans leurs captures.
     pub(crate) fn relever_le_dossier(&mut self, contexte: &Context) {
-        let fiches_occupees = self.fiches_sig.est_occupee();
-        if let Some(chemin) = self.dossier.prochain(fiches_occupees) {
+        let fenetre_occupee = self.accueil_ouvert || self.fiches_sig.est_occupee();
+        if let Some(chemin) = self.dossier.prochain(fenetre_occupee) {
             self.dossier.lire(contexte, chemin);
             self.boite.ouvrir(Onglet::Application);
         }
-        if fiches_occupees || !self.dossier.en_attente.is_empty() {
+        if fenetre_occupee || !self.dossier.en_attente.is_empty() {
             // Sans geste de l'utilisateur, rien d'autre ne ferait reprendre la suite.
             contexte.request_repaint_after(ATTENTE);
         }
-        if fiches_occupees {
+        if fenetre_occupee {
             return;
         }
         let Some((chemin, dossier)) = self.dossier.relever() else {
@@ -401,7 +400,7 @@ mod tests {
         for chemin in ["/a.visura", "/b.visura"] {
             dossier.ajouter(chemin.into());
         }
-        assert_eq!(dossier.prochain(true), None, "des fiches PDF en cours");
+        assert_eq!(dossier.prochain(true), None, "accueil ou fiches PDF");
         assert_eq!(dossier.prochain(false), Some("/a.visura".into()));
         dossier.lancer(&Context::default(), || Ok(None));
         assert_eq!(dossier.prochain(false), None, "une lecture est en cours");

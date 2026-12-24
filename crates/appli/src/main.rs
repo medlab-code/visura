@@ -1649,6 +1649,19 @@ impl Visura {
         }
     }
 
+    /// Fenêtres qui informent ou posent une question. Toutes passent par ici : aucune ne s'ouvre avant que l'écran
+    /// d'accueil soit fermé, leur demande attend.
+    fn afficher_les_fenetres_de_message(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        if self.accueil_ouvert {
+            return;
+        }
+        if let Some(action) = confirmation_sig::afficher(contexte, &mut self.sig) {
+            self.executer_action_sensible(contexte, cadre, action);
+        }
+        self.proposer_le_dossier(contexte);
+        a_propos::fenetre(contexte, &mut self.a_propos);
+    }
+
     /// Fait avancer les fiches PDF des objets SIG.
     fn avancer_les_fiches(&mut self, contexte: &Context, cadre: &eframe::Frame) {
         if self.fiches_sig.est_occupee() {
@@ -1826,9 +1839,6 @@ impl eframe::App for Visura {
         }
 
         self.repondre_a_la_boite(&contexte, cadre, reponse_boite);
-        if let Some(action) = confirmation_sig::afficher(&contexte, &mut self.sig) {
-            self.executer_action_sensible(&contexte, cadre, action);
-        }
         if let Some(idx) = self.sig.prendre_demande_fiche_objet() {
             self.sig.appliquer_saisie();
             self.fiches_sig.ouvrir_dialogue_objet(&self.sig, idx);
@@ -1852,8 +1862,7 @@ impl eframe::App for Visura {
         if self.profil.ouvert() && !self.affichage.plein_ecran() {
             self.fenetre_du_profil(&contexte, cadre);
         }
-        self.proposer_le_dossier(&contexte);
-        a_propos::fenetre(&contexte, &mut self.a_propos);
+        self.afficher_les_fenetres_de_message(&contexte, cadre);
         accueil::afficher(&contexte, &mut self.accueil_ouvert);
         self.avancer_les_fiches(&contexte, cadre);
         self.redessiner_si_la_vue_partagee_change(&contexte);
