@@ -231,7 +231,7 @@ fn visuels(bureau: &ResolvedTheme, mut visuels: Visuals) -> Visuals {
 }
 
 /// Luminance relative d'une couleur sRGB (WCAG 2.x).
-fn luminance(c: Color32) -> f32 {
+pub fn luminance(c: Color32) -> f32 {
     let lineaire = |v: u8| {
         let v = f32::from(v) / 255.0;
         if v <= 0.03928 {

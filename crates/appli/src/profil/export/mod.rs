@@ -10,6 +10,8 @@ mod pdf;
 mod png;
 pub(crate) mod polices;
 
+use std::path::PathBuf;
+
 use eframe::egui::Context;
 use interface::tache::Tache;
 use rfd::FileDialog;
@@ -20,6 +22,7 @@ use self::png::{DonneesPng, encoder_png, hauteur_scene_cible, largeur_logique};
 use self::polices::Polices;
 use crate::enregistrer_sous::{enregistrer_sous, nom_du_fichier};
 use crate::horloge;
+use crate::photo::fichier_image;
 use crate::profil::fenetre::titre_du_lieu;
 use crate::profil::scene::Sujet;
 use crate::profil::{en_long, legende, scene};
@@ -102,7 +105,13 @@ impl ExportProfil {
             hauteur_scene: hauteur,
             sombre,
         };
-        let dialogue = dialogue_enregistrer(&nom, "Image PNG", &["png"], fenetre);
+        let dialogue = dialogue_enregistrer(
+            &nom,
+            "Image PNG",
+            &["png"],
+            fichier_image::dossier().ok(),
+            fenetre,
+        );
         self.message = None;
         self.tache = Some(Tache::lancer(contexte, move || {
             enregistrer_sous(dialogue, "png", || encoder_png(&donnees))
@@ -159,6 +168,7 @@ impl ExportProfil {
             &nom_propose(&titre_du_lieu(lieu), "pdf"),
             "Document PDF",
             &["pdf"],
+            fichier_image::dossier().ok(),
             fenetre,
         );
         self.message = None;
@@ -182,16 +192,21 @@ fn nom_propose(titre: &str, extension: &str) -> String {
     format!("{}.{extension}", mots.join("_"))
 }
 
+/// Fenêtre « Enregistrer sous », ouverte sur `dossier` ; sans lui, le système propose le dernier utilisé.
 fn dialogue_enregistrer(
     nom: &str,
     libelle_filtre: &str,
     extensions: &[&str],
+    dossier: Option<PathBuf>,
     fenetre: Option<&eframe::Frame>,
 ) -> FileDialog {
-    let dialogue = FileDialog::new()
+    let mut dialogue = FileDialog::new()
         .set_title("Enregistrer le profil")
         .set_file_name(nom)
         .add_filter(libelle_filtre, extensions);
+    if let Some(dossier) = dossier {
+        dialogue = dialogue.set_directory(dossier);
+    }
     match fenetre {
         Some(f) => dialogue.set_parent(f),
         None => dialogue,
@@ -222,6 +237,14 @@ mod tests {
             "Profil_en_travers.pdf"
         );
         assert_eq!(nom_propose("D1/D2 : pont", "pdf"), "D1-D2_pont.pdf");
+    }
+
+    #[test]
+    fn la_fenetre_d_enregistrement_s_ouvre_sur_le_dossier_donne() {
+        let dossier = PathBuf::from("/images/Visura");
+        let dialogue = dialogue_enregistrer("a.png", "Image PNG", &["png"], Some(dossier), None);
+        // `rfd` ne donne pas accès au dossier : on le lit dans sa forme de mise au point.
+        assert!(format!("{dialogue:?}").contains(r#"starting_directory: Some("/images/Visura")"#));
     }
 
     #[test]

@@ -33,6 +33,9 @@ const EVIDENCE: f32 = 3.0;
 /// Opacité du fond des étiquettes.
 const OPACITE_FOND: f32 = 0.85;
 
+/// Texte des images exportées en thème sombre : celui d'egui (gris 140) y est peu lisible, surtout atténué.
+const TEXTE_EXPORT_SOMBRE: Color32 = Color32::from_gray(225);
+
 /// Couleurs du graphique dans le thème de l'interface.
 pub(super) struct Palette {
     sombre: bool,
@@ -55,7 +58,7 @@ impl Palette {
         Self {
             sombre: true,
             fond: visuals.panel_fill,
-            texte: visuals.text_color(),
+            texte: TEXTE_EXPORT_SOMBRE,
         }
     }
 
@@ -519,6 +522,15 @@ mod tests {
     use super::*;
     use crate::profil::essais::{Cas, largeur_approchee};
     use crate::profil::preferences::Element;
+
+    #[test]
+    fn le_texte_attenue_d_une_image_exportee_sombre_reste_lisible() {
+        let palette = Palette::sombre();
+        let [texte, fond] =
+            [palette.couleur(Encre::Discret), palette.fond].map(interface::theme::luminance);
+        // Contraste minimal d'un texte courant (WCAG 2.x, niveau AA).
+        assert!((texte + 0.05) / (fond + 0.05) >= 4.5);
+    }
 
     #[test]
     fn le_survol_dit_la_position_et_met_la_chute_en_evidence() {
