@@ -427,6 +427,22 @@ impl CoucheSig {
         }
     }
 
+    /// Ajoute un champ à tous les objets, vide sauf une colonne « id » : ils y sont numérotés dans l'ordre de la couche.
+    pub fn ajouter_un_champ(&mut self, nom: &str) {
+        self.assurer_colonne(nom);
+        if !est_colonne_d_identifiants(nom) {
+            return;
+        }
+        let Some(premier) = numero_entier(&self.identifiant_suivant(nom)) else {
+            return;
+        };
+        for (numero, objet) in (premier..).zip(&mut self.objets) {
+            objet
+                .attributs
+                .insert(nom.to_owned(), Valeur::Nombre(numero as f64));
+        }
+    }
+
     /// Valeurs déjà saisies dans une colonne, sans doublon, de la plus fréquente à la plus rare.
     pub fn valeurs_saisies(&self, colonne: &str) -> Vec<Valeur> {
         let mut comptes: BTreeMap<String, (usize, &Valeur)> = BTreeMap::new();
@@ -484,7 +500,7 @@ impl CoucheSig {
         let prochain_id = self.objets.iter().map(|o| o.id).max().map_or(0, |m| m + 1);
         let mut attributs = BTreeMap::new();
         for col in &self.colonnes {
-            let valeur = if col.trim().eq_ignore_ascii_case("id") {
+            let valeur = if est_colonne_d_identifiants(col) {
                 self.identifiant_suivant(col)
             } else {
                 Valeur::Nulle
@@ -646,6 +662,10 @@ fn octet_win1252(b: u8) -> char {
     }
 }
 
+fn est_colonne_d_identifiants(nom: &str) -> bool {
+    nom.trim().eq_ignore_ascii_case("id")
+}
+
 /// Numéro entier positif d'une valeur, écrit en chiffres seuls ou en nombre.
 fn numero_entier(valeur: &Valeur) -> Option<u64> {
     /// Au-delà, un nombre à virgule flottante ne distingue plus deux entiers voisins.
@@ -704,6 +724,29 @@ mod tests {
             texte("010")
         );
         assert_eq!(identifiant_propose(&[texte("A15")]), Valeur::Nulle);
+    }
+
+    #[test]
+    fn un_champ_id_ajoute_numerote_les_objets_presents() {
+        let mut couche = CoucheSig {
+            objets: Vec::new(),
+            colonnes: vec!["type".to_owned()],
+            crs_origine: Crs::Wgs84,
+            entites_gardees: Vec::new(),
+            nb_ignores: 0,
+        };
+        let position = LonLat {
+            lon: 4.8,
+            lat: 47.0,
+        };
+        couche.ajouter_point(position);
+        couche.ajouter_point(position);
+        couche.ajouter_un_champ("hauteur");
+        couche.ajouter_un_champ("Id");
+        couche.ajouter_point(position);
+        let ids: Vec<&Valeur> = couche.objets.iter().map(|o| &o.attributs["Id"]).collect();
+        assert_eq!(ids, [1.0, 2.0, 3.0].map(Valeur::Nombre).each_ref());
+        assert!(couche.valeurs_saisies("hauteur").is_empty());
     }
 
     #[test]

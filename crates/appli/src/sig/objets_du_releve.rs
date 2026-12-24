@@ -260,8 +260,9 @@ impl SessionSig {
         if nom.is_empty() || couche.couche.colonnes.iter().any(pris) {
             return false;
         }
-        couche.couche.assurer_colonne(nom);
+        couche.couche.ajouter_un_champ(nom);
         couche.marquer_modifiee();
+        couche.recalculer();
         true
     }
 }
