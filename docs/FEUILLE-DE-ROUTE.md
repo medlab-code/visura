@@ -3,7 +3,7 @@
 
 # Feuille de route
 
-Date : 22/12/2026. Statut de chaque étape : fait, en cours ou à faire.
+Date : 24/12/2026. Statut de chaque étape : fait, en cours ou à faire.
 
 ## Objet
 
@@ -402,6 +402,9 @@ Versions portables Windows, fabriquées à la main par `windows-portable.yml` :
   photos, valeurs des hauteurs gardées sur la photo outil arrêté, instance Panoramax de la photo, vue du dessus (relief,
   raccords, teintes et nadir), dessin allégé pour les petites cartes graphiques, ouverture en fenêtre unique et taille
   minimum de la fenêtre.
+- 0.1.0 (24/12/2026) : mesures reprises au lancement et exportées en CSV ou en GeoJSON, dossier de travail « .visura »
+  (icône et double-clic), un seul Visura à la fois, incertitude des hauteurs à deux écarts-types, « Sur un pont » retenu
+  par mesure, captures nommées d'après le lieu, accueil et « À propos » refaits.
 
 Guide, version portable Windows et installation Linux. À étudier avant une large diffusion : installateur, signature
 du programme Windows, message « nouvelle version disponible ».
