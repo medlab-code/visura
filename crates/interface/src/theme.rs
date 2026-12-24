@@ -17,7 +17,8 @@ use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     Align, Align2, Button, Color32, Context, CornerRadius, CursorIcon, FontData, FontDefinitions,
     FontFamily, FontId, Frame, Label, Layout, Margin, Painter, Pos2, Rect, Response, RichText,
-    Sense, Shadow, Shape, Stroke, TextStyle, Theme, Ui, Vec2, Visuals, emath, pos2, vec2,
+    Role, Sense, Shadow, Shape, Stroke, TextStyle, Theme, Ui, Vec2, Visuals, WidgetInfo, emath,
+    pos2, vec2,
 };
 use native_theme::{Color, ResolvedTheme, Scheme, Theme as ThemeBureau};
 use std::f32::consts::FRAC_PI_2;
@@ -381,6 +382,8 @@ pub fn ligne_repliable(
     if reponse.clicked() {
         etat.toggle(ui);
     }
+    // Nom lu par les lecteurs d'écran : le titre est peint, donc invisible pour eux.
+    reponse.widget_info(|| WidgetInfo::selected(Role::Button, true, etat.is_open(), titre));
     dessiner_entete_repliable(ui, rect, reponse, etat.openness(ui.ctx()), titre, resume);
     etat.show_body_unindented(ui, |ui| {
         Frame::NONE
@@ -705,6 +708,22 @@ mod tests {
             Color32::from_rgb(49, 91, 239)
         );
         assert_eq!(ou(None, Color32::RED), Color32::RED);
+    }
+
+    #[test]
+    fn la_ligne_repliable_a_un_nom_pour_les_lecteurs_d_ecran() {
+        let contexte = Context::default();
+        contexte.enable_accesskit();
+        let mut sortie = contexte.run_ui(eframe::egui::RawInput::default(), |ui| {
+            ligne_repliable(ui, "essai", "Titre", "12", |_| {});
+        });
+        sortie.textures_delta.clear();
+        let arbre = sortie.platform_output.accesskit_update.take();
+        let nommee = arbre.is_some_and(|arbre| {
+            let mut noeuds = arbre.nodes.iter();
+            noeuds.any(|(_, noeud)| noeud.label() == Some("Titre"))
+        });
+        assert!(nommee);
     }
 
     #[test]
