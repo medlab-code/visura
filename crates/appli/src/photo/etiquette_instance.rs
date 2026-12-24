@@ -130,7 +130,7 @@ mod tests {
         };
         let entiere = "Panoramax  |  IGN  |  Conseil départemental de la Côte-d'Or";
         assert_eq!(affiche(1600.0).as_deref(), Some(entiere));
-        assert_eq!(affiche(800.0).as_deref(), Some("Panoramax  |  IGN"));
+        assert_eq!(affiche(840.0).as_deref(), Some("Panoramax  |  IGN"));
         assert_eq!(affiche(600.0), None);
     }
 }

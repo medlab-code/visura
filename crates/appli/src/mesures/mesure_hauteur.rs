@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use coeur::au_sol::HAUTEUR_CAMERA_SUPPOSEE;
 use coeur::calage::{Calage, NON_CALEE};
-use coeur::choix_photo::meilleure_seconde_photo;
+use coeur::choix_photo::meilleure_photo_suivante;
 use coeur::dessus::profils::{self, profil_de};
 use coeur::hauteur::{
     Direction, ErreurHauteur, Hauteur, INCERTITUDE_RELATIVE_MAX, direction_a_la_hauteur,
@@ -45,6 +45,7 @@ use crate::mesures::lectures::lire_sol_au_point;
 use crate::mesures::mesure_carte::MesureCarte;
 use crate::mesures::mesure_largeur::{EtatLargeur, InstantaneLargeur};
 use crate::mesures::preparation::{Preparations, photo_visee};
+use crate::mesures::releve::Releve;
 use crate::mesures::seance::Seance;
 use crate::mesures::valeur_mesuree::ValeurMesuree;
 use crate::profil::{Recalage, Recalages};
@@ -606,42 +607,49 @@ impl Mesures {
         true
     }
 
-    /// Visée du pied depuis la photo de droite de la vue partagée : la première visée de la mesure courante est gardée et
-    /// toutes les autres, dont une visée refusée sur une autre photo, sont remplacées par celle-ci, en un seul geste.
-    /// Sans effet sans première visée, sur la photo de celle-ci, ou après un sommet. Vrai si la visée a été posée.
-    pub fn poser_visee_de_droite(&mut self, fiche: &Photo, direction: Direction) -> bool {
+    /// Visée du pied depuis la photo de droite de la vue partagée : les `gardees` premières visées de la mesure courante
+    /// restent et toutes les autres, dont une visée refusée sur une autre photo, sont remplacées par celle-ci, en un seul
+    /// geste. Sans effet sans première visée, sur la photo d'une visée gardée, ou après un sommet. Vrai si la visée a été
+    /// posée.
+    pub fn poser_visee_de_droite(
+        &mut self,
+        fiche: &Photo,
+        direction: Direction,
+        gardees: usize,
+    ) -> bool {
         let Some(indice) = self.courante else {
             return false;
         };
         let saisie = &self.mesures[indice].saisie;
-        let premiere_ailleurs = saisie
+        let deja_visee = saisie
             .visees
-            .first()
-            .is_some_and(|v| v.fiche.id != fiche.id);
-        if !premiere_ailleurs || !saisie.sommets.is_empty() {
+            .iter()
+            .take(gardees)
+            .any(|v| v.fiche.id == fiche.id);
+        if saisie.visees.is_empty() || deja_visee || !saisie.sommets.is_empty() {
             return false;
         }
         self.memoriser();
         let visees = &mut self.mesures[indice].saisie.visees;
-        visees.truncate(1);
+        visees.truncate(gardees);
         visees.push(VisePhoto::nouvelle(fiche, direction));
         self.visees_changees(indice);
         true
     }
 
-    /// Vue partagée fermée sans avoir triangulé : la mesure courante ne garde que sa première visée. Une visée refusée,
-    /// restée sur une photo qu'on ne voit plus, pourrait croiser par hasard la première une fois corrigée. Annulable ;
-    /// sans effet s'il n'y a rien à retirer.
-    pub fn retirer_les_visees_refusees(&mut self) {
+    /// Vue partagée fermée sans avoir triangulé : la mesure courante ne garde que ses `gardees` premières visées. Une visée
+    /// refusée, restée sur une photo qu'on ne voit plus, pourrait croiser par hasard la première une fois corrigée.
+    /// Annulable ; sans effet s'il n'y a rien à retirer.
+    pub fn retirer_les_visees_refusees(&mut self, gardees: usize) {
         let Some(indice) = self.courante else {
             return;
         };
         let mesure = &self.mesures[indice];
-        if mesure.calcul.triangulation.is_ok() || mesure.saisie.visees.len() < 2 {
+        if mesure.calcul.triangulation.is_ok() || mesure.saisie.visees.len() <= gardees {
             return;
         }
         self.memoriser();
-        self.mesures[indice].saisie.visees.truncate(1);
+        self.mesures[indice].saisie.visees.truncate(gardees);
         self.visees_changees(indice);
     }
 
@@ -1121,20 +1129,32 @@ impl Mesures {
 
     // -- Vue ---------------------------------------------------------------------------------------------------
 
-    /// Photo, parmi `candidates`, d'où viser une seconde fois le pied de la mesure courante pour la meilleure précision ;
+    /// Photo, parmi `candidates`, d'où viser une fois de plus le pied de la mesure courante pour la meilleure précision ;
     /// `None` si aucune ne convient, ou si la première visée ne touche pas le sol : la distance du pied est inconnue.
-    pub fn meilleure_seconde_photo<'a>(
+    pub fn meilleure_photo_suivante<'a>(
         &self,
         preparations: &Preparations,
         candidates: &'a [Photo],
     ) -> Option<&'a Photo> {
         let mesure = self.courante()?;
-        let premiere = mesure.saisie.visees.first()?;
-        distance_au_sol_plat(premiere, preparations)?;
-        let pied = objet_au_sol_plat(mesure, preparations)?;
-        let visee = viser_photo(&premiere.fiche, premiere.direction, preparations);
-        let positions: Vec<LonLat> = candidates.iter().map(|photo| photo.position).collect();
-        meilleure_seconde_photo(&visee, pied, &positions).map(|i| &candidates[i])
+        let visees = &mesure.saisie.visees;
+        let pied = match &mesure.calcul.triangulation {
+            Ok(triangulation) => triangulation.position,
+            Err(_) => {
+                distance_au_sol_plat(visees.first()?, preparations)?;
+                objet_au_sol_plat(mesure, preparations)?
+            }
+        };
+        let libres: Vec<&Photo> = candidates
+            .iter()
+            .filter(|photo| mesure.visee(&photo.id).is_none())
+            .collect();
+        let positions: Vec<LonLat> = libres.iter().map(|photo| photo.position).collect();
+        let visees: Vec<Visee> = visees
+            .iter()
+            .map(|v| viser_photo(&v.fiche, v.direction, preparations))
+            .collect();
+        meilleure_photo_suivante(&visees, pied, &positions).map(|i| libres[i])
     }
 
     /// Direction brute, vue de la photo `arrivee`, où tourner la vue pour voir l'objet de la mesure courante : le point
@@ -1167,6 +1187,8 @@ impl Mesures {
 pub struct SessionHauteur {
     pub mesures: Mesures,
     pub preparations: Preparations,
+    /// Relevé d'objets : ses visées sont à part, ses objets vont dans la couche SIG.
+    pub releve: Releve,
     /// Photo affichée et depuis quand.
     affichee: Option<(String, Instant)>,
     /// Dernière photo pour laquelle la vue a été orientée (ou ignorée).
@@ -1185,28 +1207,44 @@ impl SessionHauteur {
     ) {
         let change = self.preparations.relever()
             | self.mesures.relever_lectures_sol()
+            | self.relever_le_sol_du_releve()
             | self.suivre_les_ponts();
         if change {
-            self.mesures.marquer_a_recalculer();
+            self.marquer_a_recalculer();
         }
-        self.mesures.actualiser(&self.preparations);
-        if !self.mesures.active() {
-            return;
-        }
-        if let Some(fiche) = affichee {
+        self.actualiser();
+        if let Some(fiche) = affichee.filter(|_| self.pointage().active()) {
             self.preparer_l_affichee(contexte, client, fiche);
         }
-        for mesure in self.mesures.liste() {
-            for visee in &mesure.saisie.visees {
-                self.preparations.preparer(contexte, client, &visee.fiche);
+        let hauteurs = Some(&mut self.mesures).filter(|mesures| mesures.active());
+        for pointage in hauteurs.into_iter().chain(self.releve.pointages_mut()) {
+            for mesure in pointage.liste() {
+                for visee in &mesure.saisie.visees {
+                    self.preparations.preparer(contexte, client, &visee.fiche);
+                }
             }
+            pointage.lancer_lectures_sol(contexte, client, self.preparations.calage());
         }
-        self.mesures
-            .lancer_lectures_sol(contexte, client, self.preparations.calage());
+    }
+
+    fn relever_le_sol_du_releve(&mut self) -> bool {
+        self.releve.pointages_mut().fold(false, |change, pointage| {
+            pointage.relever_lectures_sol() | change
+        })
+    }
+
+    /// Les résultats sont à refaire (par exemple une inclinaison est arrivée).
+    pub fn marquer_a_recalculer(&mut self) {
+        self.mesures.marquer_a_recalculer();
+        for pointage in self.releve.pointages_mut() {
+            pointage.marquer_a_recalculer();
+        }
     }
 
     fn suivre_les_ponts(&mut self) -> bool {
-        let photos = self.mesures.liste().iter().map(|m| m.saisie.photos());
+        let mesures = self.mesures.liste().iter();
+        let relevees = self.releve.pointages().flat_map(Mesures::liste);
+        let photos = mesures.chain(relevees).map(|m| m.saisie.photos());
         self.preparations.suivre_les_photos_mesurees(photos)
     }
 
@@ -1242,12 +1280,10 @@ impl SessionHauteur {
 
     /// Direction brute où regarder sur `fiche` pendant la mesure, sans rien retenir : voir [`Self::regard_a_l_arrivee`].
     pub fn regard_sur(&self, fiche: &Photo) -> Option<Direction> {
-        if !self.mesures.active() {
-            return None;
-        }
-        match self.mesures.courante()?.visee(&fiche.id) {
+        let pointage = self.pointage_en_cours()?;
+        match pointage.courante()?.visee(&fiche.id) {
             Some(visee) => Some(visee.direction),
-            None => self.mesures.regard_vers_objet(&self.preparations, fiche),
+            None => pointage.regard_vers_objet(&self.preparations, fiche),
         }
     }
 }
@@ -1270,7 +1306,11 @@ pub fn hauteur_camera_connue(preparations: &Preparations, photo: &Photo) -> Opti
 
 /// Construit la visée vers un point : si la photo a un profil de campagne et une position vérifiée, son altitude
 /// au sol suit la hauteur du profil en priorité sur l'écart RTK − sol.
-fn viser_photo(photo: &Photo, direction: Direction, preparations: &Preparations) -> Visee {
+pub(super) fn viser_photo(
+    photo: &Photo,
+    direction: Direction,
+    preparations: &Preparations,
+) -> Visee {
     let precision = preparations.precision(photo);
     let mut visee = viser(
         &photo_visee(photo),
@@ -1843,16 +1883,16 @@ mod tests {
         let [a, b, c] = photos();
         let preparations = Preparations::default();
         let mut mesures = Mesures::default();
-        assert!(!mesures.poser_visee_de_droite(&b, viser_objet(&b, 0.0)));
+        assert!(!mesures.poser_visee_de_droite(&b, viser_objet(&b, 0.0), 1));
         mesures.poser_visee(&a, viser_objet(&a, 0.0));
-        assert!(!mesures.poser_visee_de_droite(&a, viser_objet(&a, 0.0)));
+        assert!(!mesures.poser_visee_de_droite(&a, viser_objet(&a, 0.0), 1));
         // Une visée parallèle à la première : refusée par la triangulation.
-        mesures.poser_visee_de_droite(&b, viser_objet(&a, 0.0));
+        mesures.poser_visee_de_droite(&b, viser_objet(&a, 0.0), 1);
         mesures.actualiser(&preparations);
         assert!(mesures.courante().unwrap().calcul.triangulation.is_err());
         let avant = mesures.courante().unwrap().saisie.clone();
         let gestes = mesures.historique.nombre();
-        assert!(mesures.poser_visee_de_droite(&c, viser_objet(&c, 0.0)));
+        assert!(mesures.poser_visee_de_droite(&c, viser_objet(&c, 0.0), 1));
         mesures.actualiser(&preparations);
         let courante = mesures.courante().unwrap();
         let photos: Vec<_> = courante

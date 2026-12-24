@@ -427,6 +427,26 @@ impl CoucheSig {
         }
     }
 
+    /// Valeurs déjà saisies dans une colonne, sans doublon, de la plus fréquente à la plus rare.
+    pub fn valeurs_saisies(&self, colonne: &str) -> Vec<Valeur> {
+        let mut comptes: BTreeMap<String, (usize, &Valeur)> = BTreeMap::new();
+        for objet in &self.objets {
+            if let Some(valeur) = objet.attributs.get(colonne).filter(|v| !v.est_vide()) {
+                comptes
+                    .entry(valeur.texte_saisie())
+                    .or_insert((0, valeur))
+                    .0 += 1;
+            }
+        }
+        let mut valeurs: Vec<(usize, &Valeur)> = comptes.into_values().collect();
+        // Tri stable : à fréquence égale, l'ordre alphabétique reste.
+        valeurs.sort_by_key(|&(compte, _)| std::cmp::Reverse(compte));
+        valeurs
+            .into_iter()
+            .map(|(_, valeur)| valeur.clone())
+            .collect()
+    }
+
     /// Ajoute un nouveau point à la couche avec tous les champs existants à `Nulle` ; retourne son indice.
     pub fn ajouter_point(&mut self, position: LonLat) -> usize {
         let prochain_id = self.objets.iter().map(|o| o.id).max().map_or(0, |m| m + 1);
@@ -592,6 +612,34 @@ fn octet_win1252(b: u8) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn les_valeurs_saisies_viennent_de_la_plus_frequente_a_la_plus_rare() {
+        let mut couche = CoucheSig {
+            objets: Vec::new(),
+            colonnes: vec!["type".to_owned()],
+            crs_origine: Crs::Wgs84,
+            entites_gardees: Vec::new(),
+            nb_ignores: 0,
+        };
+        for texte in ["B14", "AB4", "AB4", "", "A1"] {
+            let index = couche.ajouter_point(LonLat {
+                lon: 4.8,
+                lat: 47.0,
+            });
+            let valeur = Valeur::depuis_texte_saisi(texte);
+            couche.objets[index]
+                .attributs
+                .insert("type".to_owned(), valeur);
+        }
+        let textes: Vec<String> = couche
+            .valeurs_saisies("type")
+            .iter()
+            .map(Valeur::texte_saisie)
+            .collect();
+        assert_eq!(textes, ["AB4", "A1", "B14"]);
+        assert!(couche.valeurs_saisies("absente").is_empty());
+    }
 
     #[test]
     fn formatage_nombres_francais() {

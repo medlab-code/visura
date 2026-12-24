@@ -7,6 +7,7 @@
 pub mod confirmation_sig;
 pub mod couche_de_dossier;
 pub mod fiche_sig;
+pub mod objets_du_releve;
 pub mod panneau_sig;
 pub mod sig_gestes;
 
@@ -90,6 +91,8 @@ pub struct CoucheChargee {
     pub champs_fiche: Vec<(String, bool)>,
     pub altitudes_sol: HashMap<(i64, i64), Option<f64>>,
     pub altitudes_demandees: HashSet<(i64, i64)>,
+    /// L'utilisateur, ou le relevé qui l'a créée, a dit que les objets relevés y vont.
+    recoit_le_releve: bool,
     donnees_a_sauver: bool,
     saisie: Option<SaisieAttribut>,
     /// Gestes sur les objets : ajout, suppression, attribut, recalage.
@@ -128,6 +131,7 @@ impl CoucheChargee {
             visibles: None,
             altitudes_sol: HashMap::new(),
             altitudes_demandees: HashSet::new(),
+            recoit_le_releve: false,
             donnees_a_sauver: true,
             saisie: None,
             historique: Historique::default(),

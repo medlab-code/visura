@@ -26,12 +26,11 @@ use crate::favoris::{Favori, Favoris};
 use crate::filtres::Filtres;
 use crate::mesures::export::ExportMesures;
 use crate::mesures::mesure_carte::{MesureCarte, Resultat};
-use crate::mesures::mesure_hauteur::Mesures;
+use crate::mesures::mesure_hauteur::SessionHauteur;
 use crate::mesures::mesure_largeur::Bord;
 use crate::mesures::mesure_largeur::essais::posee;
 use crate::mesures::panneau_hauteur::essais::mesures_a_deux_visees;
 use crate::mesures::panneau_largeur;
-use crate::mesures::preparation::Preparations;
 use crate::photo::PhotoOuverte;
 use crate::photo::carte_dates::Legende;
 use crate::photo::essais::photo_pour_essai;
@@ -144,8 +143,7 @@ fn dessiner_maillage(image: &mut ColorImage, maillage: &Mesh, textures: &Texture
 
 /// État de l'application nécessaire à la boîte.
 struct Decor {
-    mesures: Mesures,
-    preparations: Preparations,
+    hauteur: SessionHauteur,
     photo: PhotoOuverte,
     dessus: VueDuDessus,
     export: ExportDessus,
@@ -168,8 +166,7 @@ impl Decor {
             favoris.renommer(&id, &format!("Pouilly-en-Auxois – D981 – PR 28 +0{rang}19"));
         }
         Self {
-            mesures: Mesures::default(),
-            preparations: Preparations::default(),
+            hauteur: SessionHauteur::default(),
             photo,
             dessus: VueDuDessus::default(),
             export: ExportDessus::default(),
@@ -206,16 +203,19 @@ impl Decor {
     /// Une hauteur en cours sur la photo affichée, à un ou deux sommets.
     fn avec_une_hauteur(deux_sommets: bool) -> Self {
         let mut decor = Self::new();
-        (decor.mesures, decor.preparations) = mesures_a_deux_visees();
+        (decor.hauteur.mesures, decor.hauteur.preparations) = mesures_a_deux_visees();
         decor.photo.fiche.id = "a".to_owned();
-        decor.mesures.definir_active(true);
-        let calage = decor.preparations.calage();
-        decor.mesures.poser_sommet(calage, "a", 0, 2.31);
+        decor.hauteur.mesures.definir_active(true);
+        let calage = decor.hauteur.preparations.calage();
+        decor.hauteur.mesures.poser_sommet(calage, "a", 0, 2.31);
         if deux_sommets {
-            decor.mesures.ajouter_sommet();
-            decor.mesures.poser_sommet(calage, "a", 1, 3.06);
+            decor.hauteur.mesures.ajouter_sommet();
+            decor.hauteur.mesures.poser_sommet(calage, "a", 1, 3.06);
         }
-        decor.mesures.actualiser(&decor.preparations);
+        decor
+            .hauteur
+            .mesures
+            .actualiser(&decor.hauteur.preparations);
         decor
     }
 
@@ -223,10 +223,13 @@ impl Decor {
     fn avec_toutes_les_mesures() -> Self {
         let mut decor = Self::avec_une_hauteur(true);
         let fiche = decor.photo.fiche.clone();
-        decor.mesures.definir_largeur_active(true);
+        decor.hauteur.mesures.definir_largeur_active(true);
         let posee = posee(&fiche, 2.0, EtatCalage::Calee);
-        decor.mesures.suivre_la_photo(&fiche, Some(posee), 0.0);
-        decor.mesures.decaler_bord(Bord::Droit, 1.2, true);
+        decor
+            .hauteur
+            .mesures
+            .suivre_la_photo(&fiche, Some(posee), 0.0);
+        decor.hauteur.mesures.decaler_bord(Bord::Droit, 1.2, true);
         for resultat in [
             Resultat::Longueur {
                 metres: 23.6,
@@ -237,7 +240,7 @@ impl Decor {
                 perimetre: 52.8,
             },
         ] {
-            decor.mesures.ajouter_carte(MesureCarte {
+            decor.hauteur.mesures.ajouter_carte(MesureCarte {
                 nom: String::new(),
                 points: Vec::new(),
                 resultat,
@@ -262,8 +265,7 @@ fn afficher(contexte: &Context, decor: &mut Decor, boite: &mut Boite, taille: Ve
         CentralPanel::default().frame(cadre).show(ui, |ui| {
             boite.afficher(
                 ui,
-                (&mut decor.mesures, &ExportMesures::default()),
-                &mut decor.preparations,
+                (&mut decor.hauteur, &ExportMesures::default()),
                 Some(&decor.photo),
                 Legende {
                     lieu: Some("D981 – PR 28 +1619 – Pouilly-en-Auxois"),

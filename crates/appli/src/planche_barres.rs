@@ -118,6 +118,7 @@ fn visionneuse(contexte: &Context, taille: Vec2, ouvert: Option<Demande>) -> Ful
     let etat = barre_photo::Etat {
         hauteur_possible: true,
         largeur_possible: true,
+        releve_possible: true,
         largeur_active: true,
         peut_annuler: true,
         peut_tout_effacer: true,

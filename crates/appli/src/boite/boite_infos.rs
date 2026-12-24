@@ -24,10 +24,12 @@ use crate::favoris::Favoris;
 use crate::filtres::{Filtres, formater_date_fr};
 use crate::icones::Icone;
 use crate::mesures::export::{ExportMesures, Format};
-use crate::mesures::mesure_hauteur::Mesures;
+use crate::mesures::mesure_hauteur::{Mesures, SessionHauteur};
 use crate::mesures::panneau_hauteur;
 use crate::mesures::panneau_largeur;
+use crate::mesures::panneau_releve;
 use crate::mesures::preparation::Preparations;
+use crate::mesures::releve::OutilPhoto;
 use crate::photo::PhotoOuverte;
 use crate::photo::carte_dates::Legende;
 use crate::services_reseau::VerificationServices;
@@ -185,8 +187,8 @@ pub struct Boite {
     renommage: Option<Renommage>,
     /// Message du dernier export ou import de favoris, tant qu'une autre opération n'a pas commencé.
     message_favoris: Option<String>,
-    /// La mesure de hauteur était active à l'image précédente.
-    mesure_active_avant: bool,
+    /// Onglet que voulait l'outil actif à l'image précédente.
+    onglet_de_l_outil: Option<Onglet>,
 }
 
 impl Boite {
@@ -200,7 +202,7 @@ impl Boite {
             sequence_saisie: String::new(),
             renommage: None,
             message_favoris: None,
-            mesure_active_avant: false,
+            onglet_de_l_outil: None,
         }
     }
 
@@ -224,12 +226,16 @@ impl Boite {
         self.message_favoris = Some(message);
     }
 
-    /// À appeler à chaque image : la mesure qui démarre ouvre « Mesures », boîte dépliée ; ensuite, l'onglet choisi reste.
-    pub fn suivre_la_mesure(&mut self, active: bool) {
-        if active && !self.mesure_active_avant {
-            self.ouvrir(Onglet::Mesures);
+    /// À appeler à chaque image : l'outil qui démarre ouvre son onglet, boîte dépliée ; ensuite, l'onglet choisi reste.
+    pub fn suivre_l_outil(&mut self, outil: Option<OutilPhoto>) {
+        let voulu = outil.map(|outil| match outil {
+            OutilPhoto::Hauteur | OutilPhoto::Largeur => Onglet::Mesures,
+            OutilPhoto::Releve => Onglet::Sig,
+        });
+        if let Some(onglet) = voulu.filter(|_| voulu != self.onglet_de_l_outil) {
+            self.ouvrir(onglet);
         }
-        self.mesure_active_avant = active;
+        self.onglet_de_l_outil = voulu;
     }
 
     /// Ouvre l'onglet, boîte dépliée.
@@ -246,8 +252,7 @@ impl Boite {
     pub fn afficher(
         &mut self,
         ui: &mut Ui,
-        (mesures, export_mesures): (&mut Mesures, &ExportMesures),
-        preparations: &mut Preparations,
+        (hauteur, export_mesures): (&mut SessionHauteur, &ExportMesures),
         photo: Option<&PhotoOuverte>,
         legende: Legende,
         (dessus, limite_texture, export): (&mut VueDuDessus, u32, &mut ExportDessus),
@@ -268,7 +273,7 @@ impl Boite {
             .est_actif()
             .then(|| filtres.criteres.resume());
         let signaux = Signaux {
-            mesures: mesures.nombre_total(),
+            mesures: hauteur.mesures.nombre_total(),
             favoris: favoris.nombre(),
             objets_sig: sig.nombre_objets(),
             alerte_services: services.a_un_echec(),
@@ -280,45 +285,54 @@ impl Boite {
         let choisi = (!repliee).then_some(self.onglet);
         let largeur = ui.available_width();
         let mut clic = barre_du_haut(ui, choisi, &signaux, repli);
-        let hauteur = ui.available_height() - HAUTEUR_BAS;
+        let hauteur_du_contenu = ui.available_height() - HAUTEUR_BAS;
         let mut reponse = ReponseBoite::default();
         if !repliee {
             let onglet = self.onglet;
-            reponse = zone_du_contenu(ui, hauteur, espacement, onglet, |ui| match onglet {
-                Onglet::Mesures => {
-                    onglet_mesures(ui, (mesures, export_mesures), preparations, photo)
-                }
-                Onglet::Photo => onglet_photo(ui, &mut self.id_saisi, photo, legende, filtres),
-                Onglet::Favoris => onglet_favoris(
-                    ui,
-                    favoris,
-                    photo,
-                    &mut self.renommage,
-                    &mut self.message_favoris,
-                    (ajout_en_cours, fichier_en_cours),
-                ),
-                Onglet::Dessus => {
-                    onglet_dessus(ui, (dessus, export), preparations, photo, limite_texture)
-                }
-                Onglet::Sig => ReponseBoite {
-                    action_sig: panneau_sig::afficher(ui, sig, fiche_en_cours, message_fiche),
-                    ..ReponseBoite::default()
+            reponse = zone_du_contenu(
+                ui,
+                hauteur_du_contenu,
+                espacement,
+                onglet,
+                |ui| match onglet {
+                    Onglet::Mesures => {
+                        let SessionHauteur {
+                            mesures,
+                            preparations,
+                            ..
+                        } = hauteur;
+                        onglet_mesures(ui, (mesures, export_mesures), preparations, photo)
+                    }
+                    Onglet::Photo => onglet_photo(ui, &mut self.id_saisi, photo, legende, filtres),
+                    Onglet::Favoris => onglet_favoris(
+                        ui,
+                        favoris,
+                        photo,
+                        &mut self.renommage,
+                        &mut self.message_favoris,
+                        (ajout_en_cours, fichier_en_cours),
+                    ),
+                    Onglet::Dessus => {
+                        let preparations = &mut hauteur.preparations;
+                        onglet_dessus(ui, (dessus, export), preparations, photo, limite_texture)
+                    }
+                    Onglet::Sig => onglet_sig(ui, hauteur, (sig, fiche_en_cours, message_fiche)),
+                    Onglet::Filtres => onglet_filtres(
+                        ui,
+                        filtres,
+                        &mut self.date_saisie,
+                        &mut self.sequence_saisie,
+                    ),
+                    Onglet::Application => onglet_application(
+                        ui,
+                        services,
+                        vidage_cache_en_cours,
+                        carte_graphique,
+                        cadence_limitee,
+                        dossier,
+                    ),
                 },
-                Onglet::Filtres => onglet_filtres(
-                    ui,
-                    filtres,
-                    &mut self.date_saisie,
-                    &mut self.sequence_saisie,
-                ),
-                Onglet::Application => onglet_application(
-                    ui,
-                    services,
-                    vidage_cache_en_cours,
-                    carte_graphique,
-                    cadence_limitee,
-                    dossier,
-                ),
-            });
+            );
             if reponse.retirer_sequence {
                 self.sequence_saisie.clear();
             }
@@ -403,6 +417,24 @@ fn titre_et_export(ui: &mut Ui, mesures: &Mesures, export: &ExportMesures) -> Op
     .inner
 }
 
+/// Objet en cours de relevé, puis la couche.
+fn onglet_sig(
+    ui: &mut Ui,
+    hauteur: &mut SessionHauteur,
+    (sig, fiche_en_cours, message_fiche): (&mut SessionSig, bool, Option<&str>),
+) -> ReponseBoite {
+    let mut a_ouvrir = None;
+    if hauteur.releve.actif() {
+        a_ouvrir = fiche_selon(ui, true, |ui| panneau_releve::afficher(ui, hauteur, sig));
+        ui.add_space(ESPACE_FICHES);
+    }
+    ReponseBoite {
+        a_ouvrir: a_ouvrir.map(ChoixPhoto::seule),
+        action_sig: panneau_sig::afficher(ui, sig, fiche_en_cours, message_fiche),
+        ..ReponseBoite::default()
+    }
+}
+
 /// Mesure en cours, puis toutes les mesures.
 fn onglet_mesures(
     ui: &mut Ui,
@@ -484,7 +516,7 @@ mod tests {
     #[test]
     fn la_mesure_qui_demarre_ouvre_les_mesures_et_deplie() {
         let mut boite = Boite::new(Onglet::Photo, true);
-        boite.suivre_la_mesure(true);
+        boite.suivre_l_outil(Some(OutilPhoto::Hauteur));
         assert_eq!(boite.onglet, Onglet::Mesures);
         assert!(!boite.repliee);
     }
@@ -492,12 +524,22 @@ mod tests {
     #[test]
     fn pendant_et_apres_la_mesure_l_onglet_choisi_reste() {
         let mut boite = Boite::new(Onglet::Photo, false);
-        boite.suivre_la_mesure(true);
+        boite.suivre_l_outil(Some(OutilPhoto::Hauteur));
         boite.onglet = Onglet::Sig;
-        for active in [true, false, false] {
-            boite.suivre_la_mesure(active);
+        for outil in [Some(OutilPhoto::Largeur), None, None] {
+            boite.suivre_l_outil(outil);
             assert_eq!(boite.onglet, Onglet::Sig);
         }
+    }
+
+    #[test]
+    fn le_releve_ouvre_la_couche_et_la_mesure_ses_mesures() {
+        let mut boite = Boite::new(Onglet::Photo, true);
+        boite.suivre_l_outil(Some(OutilPhoto::Releve));
+        assert_eq!(boite.onglet, Onglet::Sig);
+        assert!(!boite.repliee);
+        boite.suivre_l_outil(Some(OutilPhoto::Hauteur));
+        assert_eq!(boite.onglet, Onglet::Mesures);
     }
 
     #[test]

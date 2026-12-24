@@ -72,6 +72,7 @@ use mesures::export::ExportMesures;
 use mesures::mesure_carte;
 use mesures::mesure_carte::{Clic, Issue, Outil, OutilsCarte};
 use mesures::mesure_hauteur::{SessionHauteur, hauteur_camera};
+use mesures::panneau_releve::{self, ChoixDeLaCouche};
 use mesures::seconde_photo::VuePartagee;
 use photo::capture::Capture;
 use photo::carte_dates::Legende;
@@ -1051,8 +1052,7 @@ impl Visura {
             .etat(self.rien_a_enregistrer(), self.fiches_sig.est_occupee());
         self.boite.afficher(
             ui,
-            (&mut self.hauteur.mesures, &self.export_mesures),
-            &mut self.hauteur.preparations,
+            (&mut self.hauteur, &self.export_mesures),
             self.photo.as_ref(),
             Legende { lieu, pont },
             (
@@ -1101,7 +1101,7 @@ impl Visura {
         // La saisie se vérifie dans cette fenêtre-ci : chacune a son champ actif.
         if !self.clavier_photo_bloque
             && !contexte.text_edit_focused()
-            && !self.hauteur.mesures.outil_de_photo_actif()
+            && self.hauteur.outil().is_none()
             && let Some(index) = self.sig.suppression_au_clavier(contexte)
         {
             // Toujours mise en attente : une suppression se confirme.
@@ -1272,7 +1272,7 @@ impl Visura {
             ),
             None => {
                 if !interrupteurs.saisie_texte {
-                    historique::raccourcis(ui, &mut self.hauteur.mesures, &mut self.sig);
+                    historique::raccourcis(ui, &mut self.hauteur, &mut self.sig);
                 }
                 self.zone_sans_photo(ui, interrupteurs.reduite);
                 None
@@ -1429,6 +1429,7 @@ impl Visura {
     fn lire_les_altitudes_du_sig(&mut self, contexte: &Context) {
         if let Some(photo) = self.photo.as_ref() {
             let mut cameras = vec![photo.fiche.position];
+            cameras.extend(self.hauteur.releve.positions_des_photos());
             let mut suivant = photo.fiche.suivante.clone();
             for _ in 0..5 {
                 let Some(v) = suivant else { break };
@@ -1476,7 +1477,7 @@ impl Visura {
                 .preparations
                 .poser_sur_un_pont_automatique(&photo.fiche.id, pont)
             {
-                self.hauteur.mesures.marquer_a_recalculer();
+                self.hauteur.marquer_a_recalculer();
             }
         }
     }
@@ -1658,8 +1659,25 @@ impl Visura {
         if let Some(action) = confirmation_sig::afficher(contexte, &mut self.sig) {
             self.executer_action_sensible(contexte, cadre, action);
         }
+        self.demander_la_couche_du_releve(contexte, cadre);
         self.proposer_le_dossier(contexte);
         a_propos::fenetre(contexte, &mut self.a_propos);
+    }
+
+    /// Au premier objet relevé : va-t-il dans la couche chargée ou dans une nouvelle ?
+    fn demander_la_couche_du_releve(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        let Some(choix) = panneau_releve::demander_la_couche(contexte, &self.hauteur, &self.sig)
+        else {
+            return;
+        };
+        match choix {
+            ChoixDeLaCouche::Ajouter => self.sig.recevoir_le_releve(),
+            // Sans couche, le relevé crée la sienne.
+            ChoixDeLaCouche::Creer => self.sig.retirer(),
+            ChoixDeLaCouche::Enregistrer => self.sig.lancer_enregistrement(contexte, cadre),
+            ChoixDeLaCouche::Renoncer => self.hauteur.renoncer_a_placer(),
+        }
+        contexte.request_repaint();
     }
 
     /// Fait avancer les fiches PDF des objets SIG.
@@ -1805,6 +1823,8 @@ impl eframe::App for Visura {
             &self.client,
             self.photo.as_ref().map(|p| &p.fiche),
         );
+        self.hauteur
+            .suivre_le_releve(&contexte, &self.client, &mut self.sig);
 
         if let Some(photo) = &mut self.photo {
             photo.relever_les_images(&self.telechargeur);
@@ -1821,8 +1841,7 @@ impl eframe::App for Visura {
             self.lecture.en_cours(),
         );
         self.suivre_la_parcelle_visee(&contexte);
-        self.boite
-            .suivre_la_mesure(self.hauteur.mesures.outil_de_photo_actif());
+        self.boite.suivre_l_outil(self.hauteur.outil());
         // La liste des mesures, si elle est affichée, dit quelle mesure de la carte est survolée.
         self.hauteur.mesures.survoler_carte(None);
         if let Some(photo) = &mut self.photo {

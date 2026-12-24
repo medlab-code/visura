@@ -22,9 +22,10 @@ use crate::photo::commandes_photo::{self, zone_assez_grande};
 /// Place d'un diviseur vertical entre deux boutons.
 const ECART_SEPARATEUR: f32 = 10.0;
 /// Boutons du groupe de gauche.
-const BOUTONS_GAUCHE: [Demande; 7] = [
+const BOUTONS_GAUCHE: [Demande; 8] = [
     Demande::Largeur,
     Demande::Hauteur,
+    Demande::Releve,
     Demande::Profil,
     Demande::VueDuDessus,
     Demande::Annuler,
@@ -32,7 +33,7 @@ const BOUTONS_GAUCHE: [Demande; 7] = [
     Demande::ToutEffacer,
 ];
 /// Indices dans `BOUTONS_GAUCHE` suivis d'un diviseur vertical.
-const SEPARATEURS_GAUCHE: [usize; 3] = [1, 3, 5];
+const SEPARATEURS_GAUCHE: [usize; 3] = [2, 4, 6];
 /// Boutons du groupe de droite.
 const BOUTONS_DROITE: [Demande; 4] = [
     Demande::VehiculeMasque,
@@ -51,6 +52,8 @@ pub enum Demande {
     Hauteur,
     /// Active ou arrête la mesure de largeur.
     Largeur,
+    /// Active ou arrête le relevé d'objets.
+    Releve,
     Annuler,
     Refaire,
     ToutEffacer,
@@ -76,6 +79,9 @@ pub struct Etat<'a> {
     /// La mesure de largeur est possible (photo à 360° munie de son cap).
     pub largeur_possible: bool,
     pub largeur_active: bool,
+    /// Le relevé d'objets est possible (photo à 360° munie de son cap).
+    pub releve_possible: bool,
+    pub releve_actif: bool,
     pub peut_annuler: bool,
     pub peut_refaire: bool,
     pub peut_tout_effacer: bool,
@@ -88,7 +94,7 @@ pub struct Etat<'a> {
     /// Le véhicule peut être masqué (contour relevé, photo voisine utilisable), et le bouton est allumé.
     pub masque_possible: bool,
     pub masque_allume: bool,
-    /// On pointe la photo (mesure de hauteur, recalage d'un objet SIG) : le véhicule reste visible.
+    /// On pointe la photo (mesure de hauteur, relevé, recalage d'un objet SIG) : le véhicule reste visible.
     pub masque_suspendu: bool,
     /// La luminosité ou le contraste diffère de 100 %.
     pub image_modifiee: bool,
@@ -107,6 +113,7 @@ impl Demande {
         match self {
             Self::Hauteur => Icone::Hauteur,
             Self::Largeur => Icone::Largeur,
+            Self::Releve => Icone::Lieu,
             Self::Annuler => Icone::Annuler,
             Self::Refaire => Icone::Refaire,
             Self::ToutEffacer => Icone::Supprimer,
@@ -128,6 +135,7 @@ impl Etat<'_> {
         match demande {
             Demande::Hauteur => self.hauteur_active && self.hauteur_possible,
             Demande::Largeur => self.largeur_active && self.largeur_possible,
+            Demande::Releve => self.releve_actif && self.releve_possible,
             Demande::Profil => self.profil_ouvert && self.profil_possible,
             Demande::VueDuDessus => self.dessus_allume && self.dessus_possible,
             Demande::VehiculeMasque => self.masque_allume && !self.masque_suspendu,
@@ -157,6 +165,15 @@ impl Etat<'_> {
             Demande::Largeur => Ok(
                 "Mesurer la largeur de la route : réglez les deux bords sur la droite posée au sol",
             ),
+            Demande::Releve if !self.releve_possible => {
+                Err("Le relevé d'objets demande une photo à 360° qui a son cap : ouvrez-en une")
+            }
+            Demande::Releve if self.releve_actif => {
+                Ok("Arrêter le relevé (les objets placés restent dans la couche SIG)")
+            }
+            Demande::Releve => Ok(
+                "Relever un objet : cliquez à son pied depuis deux photos, il devient un point de la couche SIG",
+            ),
             Demande::Annuler if !self.peut_annuler => Err("Rien à annuler"),
             Demande::Annuler => Ok("Annuler (Ctrl+Z)"),
             Demande::Refaire if !self.peut_refaire => Err("Rien à refaire"),
@@ -177,9 +194,9 @@ impl Etat<'_> {
             Demande::VueDuDessus => {
                 Ok("Vue du dessus : le sol autour de la photo, posé sur la carte")
             }
-            Demande::VehiculeMasque if self.masque_suspendu => {
-                Err("Le véhicule reste visible pendant une mesure de hauteur ou un recalage")
-            }
+            Demande::VehiculeMasque if self.masque_suspendu => Err(
+                "Le véhicule reste visible pendant une mesure de hauteur, un relevé ou un recalage",
+            ),
             Demande::VehiculeMasque if self.masque_allume => Ok("Montrer le véhicule"),
             Demande::VehiculeMasque if !self.masque_possible => Err(
                 "Masquer le véhicule demande une photo du Département de la Côte-d'Or, avec une photo précédente ou suivante à 15 m au plus",
@@ -509,6 +526,8 @@ mod tests {
             hauteur_active: false,
             largeur_possible: true,
             largeur_active: false,
+            releve_possible: true,
+            releve_actif: false,
             peut_annuler: true,
             peut_refaire: true,
             peut_tout_effacer: true,
@@ -544,8 +563,10 @@ mod tests {
         let refaire = rectangle_du_bouton(zone, Demande::Refaire).expect("bouton");
         let effacer = rectangle_du_bouton(zone, Demande::ToutEffacer).expect("bouton");
         assert!(largeur.right() < hauteur.left());
+        let releve = rectangle_du_bouton(zone, Demande::Releve).expect("bouton");
+        assert!(hauteur.right() < releve.left());
         assert!(
-            hauteur.right() < disposition.separateurs[0]
+            releve.right() < disposition.separateurs[0]
                 && disposition.separateurs[0] < profil.left()
         );
         assert!(
@@ -666,6 +687,7 @@ mod tests {
         let rien = Etat {
             hauteur_possible: false,
             largeur_possible: false,
+            releve_possible: false,
             peut_annuler: false,
             peut_refaire: false,
             peut_tout_effacer: false,
@@ -678,6 +700,7 @@ mod tests {
         for demande in [
             Demande::Hauteur,
             Demande::Largeur,
+            Demande::Releve,
             Demande::Profil,
             Demande::VueDuDessus,
             Demande::VehiculeMasque,

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Vue partagée de la mesure de hauteur : après la première visée du pied, la photo de départ reste à gauche et une
+//! Vue partagée de la mesure de hauteur et du relevé d'objets : après la première visée du pied, la photo de départ reste à gauche et une
 //! autre photo de la séquence s'affiche à droite, pour y viser le même pied : celle qui donnera la meilleure précision
 //! (`coeur::choix_photo`). Le panneau de droite se ferme dès que la triangulation réussit.
 
@@ -20,6 +20,7 @@ use crate::boite::fiche::filet;
 use crate::mesures::dessin_hauteur::Cadre;
 use crate::mesures::etiquettes::Etiquettes;
 use crate::mesures::mesure_hauteur::{Mesures, SessionHauteur};
+use crate::mesures::panneau_releve;
 use crate::photo::PhotoOuverte;
 use crate::photo::capture::Capture;
 use crate::photo::mouvement::{Dosage, Mouvement};
@@ -58,25 +59,28 @@ fn premiere_visee(mesures: &Mesures) -> Option<PremiereVisee> {
 /// Le second panneau est à montrer devant la photo `affichee` ; `ecartee` : la première visée pour laquelle
 /// l'utilisateur l'a fermé.
 fn est_voulue(
-    mesures: &Mesures,
+    hauteur: &SessionHauteur,
     affichee: Option<&Photo>,
     dans_la_colonne: bool,
     fiches_en_cours: bool,
     ecartee: Option<&PremiereVisee>,
 ) -> bool {
+    let Some(pointage) = hauteur.pointage_en_cours() else {
+        return false;
+    };
     let (Some(affichee), Some(mesure), Some(premiere)) =
-        (affichee, mesures.courante(), premiere_visee(mesures))
+        (affichee, pointage.courante(), premiere_visee(pointage))
     else {
         return false;
     };
-    mesures.active()
-        && mesure.saisie.sommets.is_empty()
-        && mesure.calcul.triangulation.is_err()
+    let visee_de_plus = hauteur.visee_de_plus_demandee();
+    mesure.saisie.sommets.is_empty()
+        && (mesure.calcul.triangulation.is_err() || visee_de_plus)
         && premiere.photo == affichee.id
         && (affichee.suivante.is_some() || affichee.precedente.is_some())
         && !dans_la_colonne
         && !fiches_en_cours
-        && ecartee != Some(&premiere)
+        && (visee_de_plus || ecartee != Some(&premiere))
 }
 
 /// Photo à montrer à droite à une photo de `courante` dans le sens `sens`, en sautant la photo de départ ; `None` au
@@ -116,12 +120,13 @@ fn photos_candidates(depart: &Photo, chercher_fiche: impl Fn(&str) -> Option<Pho
 /// séquence.
 fn photo_a_l_ouverture(
     depart: &Photo,
-    mesures: &Mesures,
+    hauteur: &SessionHauteur,
     proposee: Option<&str>,
 ) -> Option<String> {
-    let refusee = mesures
+    let refusee = hauteur
+        .pointage()
         .courante()
-        .and_then(|mesure| mesure.saisie.visees.get(1))
+        .and_then(|mesure| mesure.saisie.visees.get(hauteur.visees_gardees()))
         .filter(|visee| visee.fiche.sequence == depart.sequence)
         .map(|visee| visee.fiche.id.clone());
     refusee
@@ -191,6 +196,8 @@ enum DemandeDroite {
     Fermer,
     /// Montrer la photo de cet identifiant.
     Montrer(String),
+    /// Placer l'objet relevé sans seconde photo.
+    PlacerDepuisUnePhoto,
 }
 
 /// La photo de droite et ce qu'il faut pour la charger ; libérés à la fermeture du panneau.
@@ -277,7 +284,7 @@ impl SecondePhoto {
         } else {
             self.afficher_l_attente(ui, zone);
         }
-        self.barre(ui, zone, depart, &hauteur.mesures)
+        self.barre(ui, zone, depart, hauteur)
     }
 
     fn afficher_la_photo(
@@ -312,10 +319,7 @@ impl SecondePhoto {
             && let (Some(cadre), Some(point)) = (cadre, reponse.interact_pointer_pos())
         {
             self.erreur = None;
-            hauteur
-                .mesures
-                .poser_visee_de_droite(&photo.fiche, cadre.depuis_ecran(point));
-            hauteur.mesures.actualiser(&hauteur.preparations);
+            hauteur.viser_a_droite(&photo.fiche, cadre.depuis_ecran(point));
             ui.ctx().request_repaint();
         }
         let parametres = Parametres {
@@ -355,7 +359,8 @@ impl SecondePhoto {
     }
 
     /// Message de la barre : chargement en échec, photo inutilisable, visée de cette photo refusée, sinon la consigne.
-    fn message(&self, mesures: &Mesures) -> String {
+    fn message(&self, hauteur: &SessionHauteur) -> String {
+        let pointage = hauteur.pointage();
         if let Some(erreur) = &self.erreur {
             return erreur.clone();
         }
@@ -364,7 +369,14 @@ impl SecondePhoto {
                 return "La mesure demande une photo à 360° qui a son cap : essayez une autre photo"
                     .to_owned();
             }
-            if let Some(mesure) = mesures.courante()
+            let visees = pointage.courante().map(|mesure| &mesure.saisie.visees);
+            let gardee = visees
+                .and_then(|visees| visees.iter().position(|v| v.fiche.id == photo.fiche.id))
+                .is_some_and(|rang| rang < hauteur.visees_gardees());
+            if gardee {
+                return "L'objet est déjà visé sur cette photo : essayez-en une autre".to_owned();
+            }
+            if let Some(mesure) = pointage.courante()
                 && mesure.visee(&photo.fiche.id).is_some()
                 && let Err(erreur) = &mesure.calcul.triangulation
             {
@@ -372,7 +384,7 @@ impl SecondePhoto {
             }
             if let Some((proposee, visee)) = &self.proposee
                 && *proposee == photo.fiche.id
-                && Some(visee) == premiere_visee(mesures).as_ref()
+                && Some(visee) == premiere_visee(pointage).as_ref()
             {
                 return "Photo proposée pour sa précision : cliquez-y au même pied".to_owned();
             }
@@ -387,7 +399,7 @@ impl SecondePhoto {
         ui: &mut Ui,
         zone: Rect,
         depart: &Photo,
-        mesures: &Mesures,
+        hauteur: &SessionHauteur,
     ) -> Option<DemandeDroite> {
         let courante = self.photo.as_ref().map_or(depart, |photo| &photo.fiche);
         let mut barre = ui.new_child(
@@ -424,7 +436,10 @@ impl SecondePhoto {
                     demande = Some(DemandeDroite::Fermer);
                 }
             });
-            ui.label(self.message(mesures));
+            ui.label(self.message(hauteur));
+            if panneau_releve::bouton_une_seule_photo(ui, hauteur) {
+                demande = Some(DemandeDroite::PlacerDepuisUnePhoto);
+            }
         });
         demande
     }
@@ -443,9 +458,9 @@ impl VuePartagee {
     }
 
     /// Ne plus montrer le panneau tant que la première visée ne change pas, et ne pas garder de visée refusée.
-    fn ecarter(&mut self, mesures: &mut Mesures) {
-        mesures.retirer_les_visees_refusees();
-        self.ecartee = premiere_visee(mesures);
+    fn ecarter(&mut self, hauteur: &mut SessionHauteur) {
+        hauteur.renoncer_a_la_seconde_photo();
+        self.ecartee = premiere_visee(hauteur.pointage());
     }
 
     /// Écarte le panneau si Échap est enfoncée dans la fenêtre de `contexte`, et prend la touche. Un champ de texte, un menu,
@@ -453,7 +468,7 @@ impl VuePartagee {
     fn ecarter_si_echap(
         &mut self,
         contexte: &Context,
-        mesures: &mut Mesures,
+        hauteur: &mut SessionHauteur,
         capture: &Capture,
         reglage: &ReglageImage,
     ) {
@@ -465,7 +480,7 @@ impl VuePartagee {
             && !touche_prise
             && contexte.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
-            self.ecarter(mesures);
+            self.ecarter(hauteur);
         }
     }
 
@@ -483,7 +498,7 @@ impl Visura {
         if !self.clavier_photo_bloque {
             self.vue_partagee.ecarter_si_echap(
                 contexte,
-                &mut self.hauteur.mesures,
+                &mut self.hauteur,
                 &self.capture,
                 &self.reglage,
             );
@@ -492,7 +507,7 @@ impl Visura {
 
     fn vue_partagee_voulue(&self) -> bool {
         est_voulue(
-            &self.hauteur.mesures,
+            &self.hauteur,
             self.photo.as_ref().map(|photo| &photo.fiche),
             self.affichage.vues_echangees(),
             self.fiches_sig.est_occupee(),
@@ -503,7 +518,7 @@ impl Visura {
     /// Avant le dessin : ouvre ou ferme le panneau de droite d'après l'état de la mesure, et charge sa photo.
     pub(crate) fn avancer_la_vue_partagee(&mut self, contexte: &Context, cadre: &eframe::Frame) {
         self.vue_partagee
-            .oublier_l_ecart_perime(&self.hauteur.mesures);
+            .oublier_l_ecart_perime(self.hauteur.pointage());
         let voulue = self.vue_partagee_voulue();
         let affichee = self.photo.as_ref().map(|photo| photo.fiche.id.as_str());
         let a_garder = voulue
@@ -534,8 +549,8 @@ impl Visura {
         self.garder_le_pied_a_l_ecran();
         let telechargeur = Telechargeur::new(Arc::clone(&self.client), contexte.clone());
         let proposee = self.seconde_photo_proposee(&depart);
-        let premiere = photo_a_l_ouverture(&depart, &self.hauteur.mesures, proposee.as_deref());
-        let proposee = proposee.zip(premiere_visee(&self.hauteur.mesures));
+        let premiere = photo_a_l_ouverture(&depart, &self.hauteur, proposee.as_deref());
+        let proposee = proposee.zip(premiere_visee(self.hauteur.pointage()));
         self.vue_partagee.seconde = Some(SecondePhoto::nouvelle(depart.id, proposee, telechargeur));
         if let Some(id) = premiere {
             self.demander_la_seconde_photo(contexte, &id);
@@ -546,13 +561,9 @@ impl Visura {
     fn seconde_photo_proposee(&self, depart: &Photo) -> Option<String> {
         let mut candidates = photos_candidates(depart, |id| self.fiches_connues.trouver(id));
         candidates.retain(|photo| self.territoire.contient(photo.position));
-        let SessionHauteur {
-            mesures,
-            preparations,
-            ..
-        } = &self.hauteur;
-        mesures
-            .meilleure_seconde_photo(preparations, &candidates)
+        self.hauteur
+            .pointage()
+            .meilleure_photo_suivante(&self.hauteur.preparations, &candidates)
             .map(|photo| photo.id.clone())
     }
 
@@ -561,7 +572,7 @@ impl Visura {
         if let (Some(photo), Some(zone), Some(premiere)) = (
             &self.photo,
             self.derniere_zone_photo,
-            premiere_visee(&self.hauteur.mesures),
+            premiere_visee(self.hauteur.pointage()),
         ) && let Some(angle) = rotation_vers_le_pied(photo, couper(zone)[0], premiere.direction)
         {
             self.mouvement
@@ -656,11 +667,15 @@ impl Visura {
         );
         match demande {
             Some(DemandeDroite::Fermer) => {
-                self.vue_partagee.ecarter(&mut self.hauteur.mesures);
+                self.vue_partagee.ecarter(&mut self.hauteur);
                 ui.ctx().request_repaint();
             }
             Some(DemandeDroite::Montrer(id)) => {
                 self.demander_la_seconde_photo(ui.ctx(), &id);
+                ui.ctx().request_repaint();
+            }
+            Some(DemandeDroite::PlacerDepuisUnePhoto) => {
+                self.hauteur.placer_depuis_une_photo();
                 ui.ctx().request_repaint();
             }
             None => {}
@@ -670,7 +685,7 @@ impl Visura {
 
     /// Après le dessin : un geste de cette image (visée, Ctrl+Z…) peut ouvrir ou fermer le panneau à la suivante.
     pub(crate) fn redessiner_si_la_vue_partagee_change(&mut self, contexte: &Context) {
-        self.hauteur.mesures.actualiser(&self.hauteur.preparations);
+        self.hauteur.actualiser();
         if self.vue_partagee_voulue() != self.vue_partagee.ouverte() {
             contexte.request_repaint();
         }
@@ -762,13 +777,7 @@ mod tests {
     }
 
     fn voulue(hauteur: &SessionHauteur, affichee: &Photo, vue: &VuePartagee) -> bool {
-        est_voulue(
-            &hauteur.mesures,
-            Some(affichee),
-            false,
-            false,
-            vue.ecartee.as_ref(),
-        )
+        est_voulue(hauteur, Some(affichee), false, false, vue.ecartee.as_ref())
     }
 
     #[test]
@@ -776,15 +785,17 @@ mod tests {
         let mut hauteur = hauteur_avec_une_visee();
         let vue = VuePartagee::default();
         assert!(voulue(&hauteur, &depart(), &vue));
-        let mesures = &hauteur.mesures;
-        assert!(!est_voulue(mesures, None, false, false, None), "sans photo");
+        assert!(
+            !est_voulue(&hauteur, None, false, false, None),
+            "sans photo"
+        );
         let photo = depart();
         assert!(
-            !est_voulue(mesures, Some(&photo), true, false, None),
+            !est_voulue(&hauteur, Some(&photo), true, false, None),
             "photo dans la colonne"
         );
         assert!(
-            !est_voulue(mesures, Some(&photo), false, true, None),
+            !est_voulue(&hauteur, Some(&photo), false, true, None),
             "fiches en cours"
         );
         assert!(!voulue(&hauteur, &apres(), &vue), "autre photo");
@@ -800,7 +811,7 @@ mod tests {
         let vue = VuePartagee::default();
         hauteur
             .mesures
-            .poser_visee_de_droite(&apres(), direction(340.0));
+            .poser_visee_de_droite(&apres(), direction(340.0), 1);
         hauteur.mesures.actualiser(&hauteur.preparations);
         assert!(!voulue(&hauteur, &depart(), &vue), "triangulation réussie");
         hauteur
@@ -821,7 +832,7 @@ mod tests {
     fn le_panneau_ecarte_revient_quand_on_revise_a_gauche() {
         let mut hauteur = hauteur_avec_une_visee();
         let mut vue = VuePartagee::default();
-        vue.ecarter(&mut hauteur.mesures);
+        vue.ecarter(&mut hauteur);
         vue.oublier_l_ecart_perime(&hauteur.mesures);
         assert!(!voulue(&hauteur, &depart(), &vue));
         hauteur.mesures.poser_visee(&depart(), direction(25.0));
@@ -838,7 +849,7 @@ mod tests {
         // Visée parallèle à la première : refusée.
         hauteur
             .mesures
-            .poser_visee_de_droite(&apres(), direction(20.0));
+            .poser_visee_de_droite(&apres(), direction(20.0), 1);
         hauteur.mesures.actualiser(&hauteur.preparations);
         let visees = |hauteur: &SessionHauteur| {
             let mesure = hauteur.mesures.courante().expect("une mesure");
@@ -846,7 +857,7 @@ mod tests {
         };
         assert_eq!(visees(&hauteur), 2);
         let mut vue = VuePartagee::default();
-        vue.ecarter(&mut hauteur.mesures);
+        vue.ecarter(&mut hauteur);
         hauteur.mesures.actualiser(&hauteur.preparations);
         assert_eq!(visees(&hauteur), 1);
         assert!(!voulue(&hauteur, &depart(), &vue), "le panneau reste fermé");
@@ -863,7 +874,7 @@ mod tests {
     fn le_panneau_s_ouvre_sur_la_suivante_sinon_sur_la_precedente() {
         let mut hauteur = hauteur_avec_une_visee();
         let ouverte = |hauteur: &SessionHauteur, depart: &Photo| {
-            photo_a_l_ouverture(depart, &hauteur.mesures, None).expect("une voisine")
+            photo_a_l_ouverture(depart, hauteur, None).expect("une voisine")
         };
         assert_eq!(ouverte(&hauteur, &depart()), "apres");
         let derniere = fiche("depart", "avant", "", 0.0);
@@ -872,11 +883,10 @@ mod tests {
         let plus_loin = fiche("plus_loin", "apres", "", 0.0004);
         hauteur
             .mesures
-            .poser_visee_de_droite(&plus_loin, direction(20.0));
+            .poser_visee_de_droite(&plus_loin, direction(20.0), 1);
         assert_eq!(ouverte(&hauteur, &depart()), "plus_loin", "visée refusée");
-        let proposee = |hauteur: &SessionHauteur| {
-            photo_a_l_ouverture(&depart(), &hauteur.mesures, Some("proposee"))
-        };
+        let proposee =
+            |hauteur: &SessionHauteur| photo_a_l_ouverture(&depart(), hauteur, Some("proposee"));
         assert_eq!(
             proposee(&hauteur).as_deref(),
             Some("plus_loin"),
@@ -945,7 +955,7 @@ mod tests {
             let candidates = &sequence[1..];
             let photo = hauteur
                 .mesures
-                .meilleure_seconde_photo(&hauteur.preparations, candidates);
+                .meilleure_photo_suivante(&hauteur.preparations, candidates);
             photo.map(|photo| photo.id.clone())
         };
         // Pied à 11,7 m : 10 m devant et 6 m à droite. Vu de `p3`, 5 m après lui, il croise la première visée à angle droit.
@@ -1233,7 +1243,7 @@ mod tests {
         };
         let mut reste = false;
         let mut sortie = contexte.run_ui(entree, |ui| {
-            vue.ecarter_si_echap(ui.ctx(), &mut hauteur.mesures, capture, reglage);
+            vue.ecarter_si_echap(ui.ctx(), &mut hauteur, capture, reglage);
             let interrupteurs = Interrupteurs {
                 vue_partagee: true,
                 plein_ecran: true,
@@ -1350,27 +1360,27 @@ mod tests {
     fn le_message_suit_la_photo_de_droite() {
         let mut banc = Banc::nouveau(hauteur_avec_une_visee());
         let consigne = "Cliquez au même pied sur cette photo";
-        assert_eq!(banc.droite.message(&banc.hauteur.mesures), consigne);
+        assert_eq!(banc.droite.message(&banc.hauteur), consigne);
         let visee = premiere_visee(&banc.hauteur.mesures).unwrap();
         banc.droite.proposee = Some(("apres".to_owned(), visee));
-        let proposition = banc.droite.message(&banc.hauteur.mesures);
+        let proposition = banc.droite.message(&banc.hauteur);
         assert!(proposition.starts_with("Photo proposée"), "{proposition}");
         banc.hauteur.mesures.poser_visee(&depart(), direction(30.0));
-        let message = banc.droite.message(&banc.hauteur.mesures);
+        let message = banc.droite.message(&banc.hauteur);
         assert_eq!(message, consigne, "autre première visée");
         banc.hauteur.mesures.annuler();
         // Visée parallèle à la première : refusée.
         banc.hauteur
             .mesures
-            .poser_visee_de_droite(&apres(), direction(20.0));
+            .poser_visee_de_droite(&apres(), direction(20.0), 1);
         banc.hauteur.mesures.actualiser(&banc.hauteur.preparations);
-        let refus = banc.droite.message(&banc.hauteur.mesures);
+        let refus = banc.droite.message(&banc.hauteur);
         assert!(refus.contains("essayez une autre photo"), "{refus}");
         // Une autre photo n'a pas été visée : le refus ne la concerne pas.
         let mut montrer = |fiche: Photo| {
             let prete = PhotoPrete { fiche, sd: None };
             banc.droite.montrer(prete, &banc.hauteur, 1.2, 2048);
-            banc.droite.message(&banc.hauteur.mesures)
+            banc.droite.message(&banc.hauteur)
         };
         assert_eq!(montrer(fiche("plus_loin", "apres", "", 0.0004)), consigne);
         let sans_cap = Photo {

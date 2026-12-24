@@ -42,6 +42,11 @@ const LARGEUR_ACTIONS_A_DROITE: f32 = 340.0;
 const PLACE_EFFACER: f32 = 80.0;
 /// Place du bouton « Ajouter un objet » à droite de la recherche.
 const PLACE_AJOUTER: f32 = 150.0;
+/// Place du bouton des valeurs déjà saisies, à droite d'un champ.
+const PLACE_VALEURS: f32 = 34.0;
+const HAUTEUR_VALEURS: f32 = 240.0;
+/// Nombre de valeurs proposées au plus : une liste plus longue ne se parcourt pas.
+const VALEURS_MAX: usize = 50;
 const FICHE_EN_COURS: &str = "Fiche PDF en cours";
 
 const STATUTS_VERIF: [&str; 4] = ["", "vérifié", "à revoir", "absent"];
@@ -674,8 +679,9 @@ fn reglage_des_etiquettes(ui: &mut Ui, couche: &mut CoucheChargee) -> bool {
     change | carte.inner
 }
 
-/// Champ de saisie d'un attribut : la valeur n'est interprétée qu'à la sortie du champ, jamais à chaque frappe.
-fn champ_attribut(
+/// Champ de saisie d'un attribut, avec la liste des valeurs déjà saisies dans sa colonne. La valeur n'est interprétée qu'à
+/// la sortie du champ, jamais à chaque frappe.
+pub fn champ_attribut(
     ui: &mut Ui,
     couche: &mut CoucheChargee,
     index_objet: Option<usize>,
@@ -686,7 +692,7 @@ fn champ_attribut(
     let reponse = ui.add(
         TextEdit::singleline(&mut texte)
             .id_salt(("sig_attribut", index_objet, colonne))
-            .desired_width(largeur_de_champ(ui, 0.0)),
+            .desired_width(largeur_de_champ(ui, PLACE_VALEURS)),
     );
     if reponse.changed()
         && let Some(index) = index_objet
@@ -696,6 +702,34 @@ fn champ_attribut(
     if reponse.lost_focus() {
         couche.terminer_saisie();
     }
+    if let Some(index) = index_objet
+        && let Some(valeur) = choix_d_une_valeur(ui, couche, colonne)
+    {
+        couche.terminer_saisie();
+        couche.poser_attribut(index, colonne, valeur);
+    }
+}
+
+/// Bouton qui déroule les valeurs déjà saisies dans la colonne ; rend celle que l'utilisateur choisit.
+fn choix_d_une_valeur(ui: &mut Ui, couche: &CoucheChargee, colonne: &str) -> Option<Valeur> {
+    let bouton = bouton_icone(ui, Icone::Replier, "Valeurs déjà saisies");
+    let menu = Popup::menu(&bouton)
+        .id(bouton.id.with(("valeurs", colonne)))
+        .show(|ui| {
+            let valeurs = couche.couche.valeurs_saisies(colonne);
+            if valeurs.is_empty() {
+                ui.weak("Aucune valeur saisie dans cette colonne");
+            }
+            let defilement = ScrollArea::vertical().max_height(HAUTEUR_VALEURS);
+            let choisir = |ui: &mut Ui| {
+                valeurs
+                    .into_iter()
+                    .take(VALEURS_MAX)
+                    .find(|valeur| ui.button(valeur.texte_saisie()).clicked())
+            };
+            defilement.show(ui, choisir).inner
+        });
+    menu.and_then(|menu| menu.inner)
 }
 
 fn afficher_legende(ui: &mut Ui, couche: &mut CoucheChargee) -> bool {

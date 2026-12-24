@@ -309,7 +309,7 @@ fn erreur_propre(visee: &Visee) -> f64 {
 }
 
 /// Précision GPS d'une visée, supposée si la photo ne l'indique pas.
-fn precision_gps(visee: &Visee) -> f64 {
+pub(crate) fn precision_gps(visee: &Visee) -> f64 {
     visee.precision_gps.unwrap_or(PRECISION_GPS_SUPPOSEE)
 }
 

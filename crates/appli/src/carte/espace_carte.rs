@@ -64,10 +64,13 @@ pub struct CarteAffichee {
 impl Visura {
     /// Dessine la carte dans toute la place de `ui`, puis sa barre d'outils et le requêteur par-dessus.
     pub fn afficher_la_carte(&mut self, ui: &mut Ui) -> CarteAffichee {
-        let dessins = self
-            .hauteur
-            .mesures
-            .dessins_carte(self.hauteur.preparations.calage());
+        let calage = self.hauteur.preparations.calage();
+        let mut dessins = self.hauteur.mesures.dessins_carte(calage);
+        if self.hauteur.releve.actif()
+            && let Some(pointage) = self.hauteur.pointage_en_cours()
+        {
+            dessins.extend(pointage.dessins_carte(calage));
+        }
         let marqueur = self.marqueur();
         let route_active = self
             .photo
@@ -298,22 +301,22 @@ impl Visura {
 
     /// Gestes à annuler, à refaire ou à effacer, pour une barre sans photo.
     pub fn etat_des_gestes(&self) -> barre_photo::Etat<'static> {
-        let (mesures, sig) = (&self.hauteur.mesures, &self.sig);
+        let (hauteur, sig) = (&self.hauteur, &self.sig);
         barre_photo::Etat {
-            peut_annuler: historique::peut_annuler(mesures, sig),
-            peut_refaire: historique::peut_refaire(mesures, sig),
-            peut_tout_effacer: mesures.peut_tout_effacer(),
+            peut_annuler: historique::peut_annuler(hauteur, sig),
+            peut_refaire: historique::peut_refaire(hauteur, sig),
+            peut_tout_effacer: hauteur.mesures.peut_tout_effacer(),
             ..barre_photo::Etat::default()
         }
     }
 
     /// Annule, refait ou efface tout ; les autres demandes concernent la photo.
     pub fn executer_le_geste(&mut self, demande: Demande) {
-        let (mesures, sig) = (&mut self.hauteur.mesures, &mut self.sig);
+        let (hauteur, sig) = (&mut self.hauteur, &mut self.sig);
         match demande {
-            Demande::Annuler => historique::annuler(mesures, sig),
-            Demande::Refaire => historique::refaire(mesures, sig),
-            Demande::ToutEffacer => mesures.tout_effacer(),
+            Demande::Annuler => historique::annuler(hauteur, sig),
+            Demande::Refaire => historique::refaire(hauteur, sig),
+            Demande::ToutEffacer => hauteur.mesures.tout_effacer(),
             _ => {}
         }
     }

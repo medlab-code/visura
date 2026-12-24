@@ -17,6 +17,7 @@ pub mod points;
 pub mod pont;
 pub mod precision;
 pub mod profil;
+pub mod releve;
 pub mod relief;
 pub mod repere;
 pub mod sig;

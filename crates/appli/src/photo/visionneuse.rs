@@ -25,6 +25,8 @@ use crate::mesures::loupe::{Loupe, LoupeHauteur, Place, Traits, Visee};
 use crate::mesures::mesure_hauteur::{SessionHauteur, hauteur_camera};
 use crate::mesures::panneau_hauteur;
 use crate::mesures::panneau_largeur;
+use crate::mesures::panneau_releve;
+use crate::mesures::releve::OutilPhoto;
 use crate::photo::PhotoOuverte;
 use crate::photo::barre_lecture;
 use crate::photo::barre_photo::{self, Demande};
@@ -48,7 +50,7 @@ const ZOOM_PAR_POINT: f32 = 0.0025;
 /// Largeur de photo à partir de laquelle tout ce qui est posé dessus s'affiche : les deux groupes de boutons du haut, la
 /// colonne de commandes, et la barre de lecture à côté de la carte des dates ; l'étiquette de l'instance demande plus (essai
 /// `tout_s_affiche_sur_la_plus_petite_photo`). La vue partagée, coupée en deux, en demande davantage.
-pub const LARGEUR_MIN: f32 = 490.0;
+pub const LARGEUR_MIN: f32 = 500.0;
 
 /// Gris posé sur la photo de départ de la vue partagée (composantes prémultipliées ; valeur de départ, à ajuster à
 /// l'essai).
@@ -182,7 +184,7 @@ pub fn clavier_de_la_carte(
     dosage: Dosage,
     interrupteurs: Interrupteurs,
 ) -> ClavierDeLaCarte {
-    let mesure_active = hauteur.mesures.outil_de_photo_actif();
+    let mesure_active = hauteur.outil().is_some();
     let mut navigation = Navigation::nouvelle(mouvement, dosage, interrupteurs, mesure_active);
     ClavierDeLaCarte {
         rotation: rotation_demandee(ui, &navigation),
@@ -235,12 +237,8 @@ pub fn afficher(
         &mut hauteur.mesures,
     );
     let curseurs = curseur_de_hauteur || curseur_de_largeur;
-    let mut navigation = Navigation::nouvelle(
-        mouvement,
-        dosage,
-        interrupteurs,
-        hauteur.mesures.outil_de_photo_actif(),
-    );
+    let mut navigation =
+        Navigation::nouvelle(mouvement, dosage, interrupteurs, hauteur.outil().is_some());
     if navigation.mesure_active || reduite {
         outils.sig.terminer_recalage();
     }
@@ -297,8 +295,9 @@ pub fn afficher(
         hauteur,
     );
     // Les gestes ont pu changer la vue ou la mesure : le dessin suit dans la même image.
-    hauteur.mesures.actualiser(&hauteur.preparations);
+    hauteur.actualiser();
     if a_vise
+        && !hauteur.releve.actif()
         && !avait_triangulation
         && let Some(mesure) = hauteur.mesures.courante()
         && mesure.calcul.triangulation.is_ok()
@@ -322,27 +321,20 @@ pub fn afficher(
         ui.painter_at(zone).rect_filled(zone, 0.0, VOILE_DU_DEPART);
     }
     let image_seule = masque == Some(Mode::ImageSeule);
-    let en_visee = hauteur.mesures.active()
+    let en_visee = hauteur.viserait_dans(&photo.fiche.id)
         && !reduite
         && masque.is_none()
         && trace.is_none()
         && !curseurs
         && !sur_commandes
-        && !reponse.dragged()
-        && hauteur
-            .mesures
-            .courante()
-            .and_then(|m| m.visee(&photo.fiche.id))
-            .is_none();
+        && !reponse.dragged();
     if en_visee && reponse.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
     }
     let mut pointeur_sig = false;
     if let Some(cadre) = cadre.filter(|_| !image_seule) {
-        let interactif_sig = !reduite
-            && !hauteur.mesures.outil_de_photo_actif()
-            && !sur_commandes
-            && masque.is_none();
+        let interactif_sig =
+            !reduite && !hauteur.outil().is_some() && !sur_commandes && masque.is_none();
         let vue_sig = VueSig {
             photo: &photo.fiche,
             cadre: &cadre,
@@ -390,7 +382,7 @@ pub fn afficher(
     if outils.parcelle.is_some() && affichable(photo) && masque.is_none() && !reduite {
         parcelle_visee::dessiner_croix(&ui.painter_at(zone), zone.center());
     }
-    let navigable = reduite || !hauteur.mesures.outil_de_photo_actif();
+    let navigable = reduite || !hauteur.outil().is_some();
     if navigable && affichable(photo) && !image_seule && masque != Some(Mode::Fiche) {
         let projection = Projection {
             vue: photo.vue,
@@ -540,12 +532,12 @@ fn viser_au_clic(
     curseurs: bool,
     hauteur: &mut SessionHauteur,
 ) -> bool {
-    if !hauteur.mesures.active() || curseurs || !clic_de_visee(reponse) {
+    if !hauteur.pointage().active() || curseurs || !clic_de_visee(reponse) {
         return false;
     }
     if let (Some(cadre), Some(point)) = (cadre, reponse.interact_pointer_pos()) {
         let direction: Direction = cadre.depuis_ecran(point);
-        let pose = hauteur.mesures.poser_visee(&photo.fiche, direction);
+        let pose = hauteur.viser(&photo.fiche, direction);
         ui.ctx().request_repaint();
         return pose;
     }
@@ -590,21 +582,18 @@ pub(crate) fn dessiner_mesures(
     for fixe in &fixes {
         fixe.dessiner(&peintre);
     }
-    if !hauteur.mesures.active() {
+    if !hauteur.pointage().active() {
         etiqueter_les_fixes(&mut etiquettes);
         return etiquettes;
     }
-    let traces = hauteur
-        .mesures
-        .traces_dans(&hauteur.preparations, &photo.fiche);
-    dessin_hauteur::dessiner_traces(&peintre, cadre, &traces);
-    if trace.is_none()
-        && let Some(visee) = hauteur
-            .mesures
-            .courante()
-            .and_then(|m| m.visee(&photo.fiche.id))
-    {
-        dessin_hauteur::dessiner_croix(&peintre, cadre, visee.direction);
+    if let Some(pointage) = hauteur.pointage_en_cours() {
+        let traces = pointage.traces_dans(&hauteur.preparations, &photo.fiche);
+        dessin_hauteur::dessiner_traces(&peintre, cadre, &traces);
+        if trace.is_none()
+            && let Some(visee) = pointage.courante().and_then(|m| m.visee(&photo.fiche.id))
+        {
+            dessin_hauteur::dessiner_croix(&peintre, cadre, visee.direction);
+        }
     }
     if let Some(trace) = trace {
         let contexte = (photo, &hauteur.mesures, calage);
@@ -674,6 +663,13 @@ fn dessiner_largeurs(
 
 /// Message d'une ligne en haut de la photo : la consigne de la mesure en cours.
 fn message_du_haut(photo: &PhotoOuverte, hauteur: &SessionHauteur) -> Option<String> {
+    if hauteur.releve.actif() {
+        return Some(if peut_mesurer(photo) {
+            panneau_releve::consigne(hauteur).to_owned()
+        } else {
+            "Le relevé demande une photo à 360° qui a son cap".to_owned()
+        });
+    }
     if hauteur.mesures.active() {
         return Some(panneau_hauteur::consigne(&hauteur.mesures).to_owned());
     }
@@ -716,14 +712,16 @@ fn barre_du_haut(
     (reglage, capture): (&mut ReglageImage, &mut Capture),
 ) -> Option<ActionVisionneuse> {
     let masque_suspendu = !masquage_permis(hauteur, sig, None);
-    let mesures = &mut hauteur.mesures;
+    let mesures = &hauteur.mesures;
     let etat = barre_photo::Etat {
         hauteur_possible: peut_mesurer(photo),
         hauteur_active: mesures.active(),
         largeur_possible: peut_mesurer(photo),
         largeur_active: mesures.largeur_active(),
-        peut_annuler: historique::peut_annuler(mesures, sig),
-        peut_refaire: historique::peut_refaire(mesures, sig),
+        releve_possible: peut_mesurer(photo),
+        releve_actif: hauteur.releve.actif(),
+        peut_annuler: historique::peut_annuler(hauteur, sig),
+        peut_refaire: historique::peut_refaire(hauteur, sig),
         peut_tout_effacer: mesures.peut_tout_effacer(),
         profil_possible: true,
         profil_ouvert: barre.profil,
@@ -741,11 +739,12 @@ fn barre_du_haut(
     };
     let demande = barre_photo::afficher(ui, zone, &etat);
     match demande {
-        Some(Demande::Hauteur) => mesures.definir_active(!mesures.active()),
-        Some(Demande::Largeur) => mesures.definir_largeur_active(!mesures.largeur_active()),
-        Some(Demande::Annuler) => historique::annuler(mesures, sig),
-        Some(Demande::Refaire) => historique::refaire(mesures, sig),
-        Some(Demande::ToutEffacer) => mesures.tout_effacer(),
+        Some(Demande::Hauteur) => hauteur.basculer_l_outil(OutilPhoto::Hauteur),
+        Some(Demande::Largeur) => hauteur.basculer_l_outil(OutilPhoto::Largeur),
+        Some(Demande::Releve) => hauteur.basculer_l_outil(OutilPhoto::Releve),
+        Some(Demande::Annuler) => historique::annuler(hauteur, sig),
+        Some(Demande::Refaire) => historique::refaire(hauteur, sig),
+        Some(Demande::ToutEffacer) => hauteur.mesures.tout_effacer(),
         Some(Demande::Profil) => return Some(ActionVisionneuse::Profil),
         Some(Demande::VueDuDessus) => return Some(ActionVisionneuse::VueDuDessus),
         Some(Demande::VehiculeMasque) => return Some(ActionVisionneuse::VehiculeMasque),
@@ -786,6 +785,10 @@ fn barre_du_haut(
         }
         if hauteur.mesures.largeur_active() {
             panneau_flottant_largeur(ui, coin, hauteur);
+        }
+        if hauteur.releve.actif() {
+            return panneau_flottant_du_releve(ui, coin, hauteur, sig)
+                .map(ActionVisionneuse::Aller);
         }
     }
     None
@@ -833,6 +836,28 @@ fn panneau_flottant_largeur(ui: &Ui, coin: Pos2, hauteur: &mut SessionHauteur) {
                 panneau_largeur::commandes_et_bilan(ui, &mut hauteur.mesures);
             });
         });
+}
+
+/// Panneau flottant de l'objet relevé, comme celui de la hauteur ; rend la photo à afficher pour une visée de plus.
+fn panneau_flottant_du_releve(
+    ui: &Ui,
+    coin: Pos2,
+    hauteur: &mut SessionHauteur,
+    sig: &mut SessionSig,
+) -> Option<String> {
+    Area::new(Id::unique("panneau_flottant_releve"))
+        .order(Order::Foreground)
+        .fixed_pos(coin + vec2(0.0, ECART_PANNEAU_HAUTEUR))
+        .sense(Sense::click_and_drag())
+        .show(ui.ctx(), |ui| {
+            Frame::popup(ui.style())
+                .show(ui, |ui| {
+                    ui.set_width(LARGEUR_PANNEAU_HAUTEUR);
+                    panneau_releve::afficher(ui, hauteur, sig)
+                })
+                .inner
+        })
+        .inner
 }
 
 /// Gestes et touches de la photo de droite de la vue partagée : glisser, molette, et, si le pointeur est sur elle
@@ -970,11 +995,11 @@ pub(crate) fn affichable(photo: &PhotoOuverte) -> bool {
     !photo.en_chargement() && photo.erreur.is_none()
 }
 
-/// Le véhicule peut être masqué : pas quand on pointe un point quelconque de la photo (mesure de hauteur, recalage d'un objet
-/// SIG), car le sol reconstitué vient d'une autre photo, ni dans une fiche PDF, qui montre la photo telle quelle. Une mesure de
+/// Le véhicule peut être masqué : pas quand on pointe un point quelconque de la photo (mesure de hauteur, relevé ou recalage
+/// d'un objet SIG), car le sol reconstitué vient d'une autre photo, ni dans une fiche PDF, qui montre la photo telle quelle. Une mesure de
 /// largeur le permet : le masque s'arrête alors avant la droite (`SousLeVehicule::limite`).
 fn masquage_permis(hauteur: &SessionHauteur, sig: &SessionSig, capture: Option<Mode>) -> bool {
-    !hauteur.mesures.active() && !sig.recalage_en_cours() && capture != Some(Mode::Fiche)
+    !hauteur.pointage().active() && !sig.recalage_en_cours() && capture != Some(Mode::Fiche)
 }
 
 pub(crate) fn taille_en_pixels(ui: &Ui, zone: Rect) -> [f32; 2] {
@@ -1157,7 +1182,7 @@ fn touches(
     if saisie_texte_active(ui, navigation.saisie_texte) {
         return None;
     }
-    historique::raccourcis(ui, &mut hauteur.mesures, sig);
+    historique::raccourcis(ui, hauteur, sig);
     let mut action = None;
     for ordre in ui.input(|i| ordres_du_clavier(i, navigation.plein_ecran)) {
         if navigation.clavier || !bouge_la_vue(ordre) {

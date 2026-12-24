@@ -289,11 +289,6 @@ accotements, remis à zéro par « Bords automatiques »).
 
 Relevé d'objets, couches importées et fiches PDF.
 
-À faire, demande de l'auteur (23/12/2026) : le relevé d'objets réutilisera la vue partagée de la mesure de hauteur
-(étape 2) pour situer un objet en le visant sur deux photos. À reprendre de `appli::seconde_photo` : photo de départ
-grisée, photo voisine tournée vers l'objet, navigation dans la séquence, second rendu. À séparer d'abord de la hauteur :
-la condition d'ouverture (`est_voulue`) et la pose de la seconde visée (`poser_visee_de_droite`).
-
 Relevé d'objets, décidé avec l'auteur (24/12/2026) :
 
 - un outil de la barre de la photo ; l'objet, visé sur deux photos, entre directement dans la couche SIG ;
@@ -306,7 +301,15 @@ Relevé d'objets, décidé avec l'auteur (24/12/2026) :
 - champs : chacun est vide pour un nouvel objet, avec une liste déroulante des valeurs déjà saisies dans la colonne et la
   possibilité d'en taper une nouvelle. Position, altitude, précision, voie, PR, commune et photos se remplissent seuls.
 
-Ordre : vue partagée séparée de la hauteur ; calculs ; outil complet ; champs et modèles de champs.
+Fait (24/12/2026), reste à valider par l'auteur : l'outil complet (`coeur::releve` ; `appli::mesures::{releve,
+panneau_releve}`, `appli::sig::objets_du_releve`), avec la vue partagée de la mesure de hauteur. Une visée et le placement
+qu'elle produit s'annulent ensemble. L'objet s'affine à mesure que les lectures des photos arrivent (position GPS vérifiée,
+inclinaison, sol), jusqu'à une minute après le passage à l'objet suivant. Dans les photos où il a été visé, il se dessine au
+pied cliqué (recalage écrit dans la couche). Essai sur un panneau de la D70 à La Roche-en-Brenil : ± 0,26 m avec deux
+photos, ± 0,14 m avec trois (précisions calculées, position réelle non contrôlée).
+
+Reste : modèles de champs d'un relevé à l'autre ; relancer une lecture de voie, PR ou commune qui a échoué ; la question de
+la couche revient après un redémarrage.
 
 Fait (20/12/2026) : favoris, portés de `favoris.js` de `web-measures`. Onglet « Favoris » de la boîte
 d'informations : ajout de la photo affichée (nom automatique « hameau – commune – voie – PR », cherché en tâche de
