@@ -7,15 +7,20 @@
 //! web-measures s'importe tel quel.
 
 use std::collections::HashSet;
+use std::fs;
 use std::sync::Arc;
 
 use eframe::egui::Context;
 use interface::tache::Tache;
+use rfd::FileDialog;
 use serde::Serialize;
 use serde_json::Value;
 use services::ClientWeb;
+use services::fichier::ecrire_atomique;
 use services::lieu::{Lieu, decrire_lieu, texte_pr};
 use services::panoramax::Photo;
+
+use crate::photo::PhotoOuverte;
 
 /// Taille maximale du nom automatique et du titre choisi à la main.
 const LIMITE_NOM: usize = 200;
@@ -281,7 +286,7 @@ pub fn cap_de_la_vision(cap_radians: f64) -> f64 {
 }
 
 /// Ajout d'un favori en cours : la photo à ajouter et la recherche de son lieu, sur un fil de fond.
-pub struct AjoutFavori {
+struct AjoutFavori {
     id: String,
     date: Option<String>,
     cap: Option<f64>,
@@ -291,7 +296,7 @@ pub struct AjoutFavori {
 impl AjoutFavori {
     /// Lance la recherche du lieu de la photo, comme `Lieu.describe` à l'ajout de favoris.js. `cap_vision` :
     /// cap regardé (degrés, 0 à 360), gardé seulement si la fiche connaît l'azimut de la photo.
-    pub fn lancer(
+    fn lancer(
         contexte: &Context,
         client: Arc<ClientWeb>,
         photo: &Photo,
@@ -322,27 +327,147 @@ impl AjoutFavori {
     }
 
     /// Résultat de la recherche de lieu, une seule fois ; `None` tant qu'elle n'a pas fini.
-    pub fn relever(&mut self) -> Option<Result<Lieu, String>> {
+    fn relever(&mut self) -> Option<Result<Lieu, String>> {
         self.tache.relever()
     }
 
     /// Vrai tant que la recherche n'a pas répondu.
-    pub fn en_cours(&self) -> bool {
+    fn en_cours(&self) -> bool {
         self.tache.en_cours()
     }
 
     /// Le favori à ajouter, nommé d'après le lieu trouvé (`None` : repli sur la date de prise de vue).
-    pub fn en_favori(self, lieu: Option<&Lieu>) -> Favori {
+    fn en_favori(self, lieu: Option<&Lieu>) -> Favori {
         Favori::de_la_photo(self.id, lieu, self.date.as_deref(), self.cap)
     }
 }
 
 /// Fin d'une opération de fichier sur les favoris : le nom du fichier écrit (export) ou son texte (import) ;
 /// `Annule` si l'utilisateur a refermé la fenêtre sans choisir.
-pub enum FichierFavoris {
+enum FichierFavoris {
     Exporte(String),
     Importe(String),
     Annule,
+}
+
+/// Les favoris et ce qui est en cours sur eux.
+#[derive(Default)]
+pub struct SessionFavoris {
+    pub liste: Favoris,
+    /// Ajout en cours : la photo à ajouter et la recherche de son lieu.
+    ajout: Option<AjoutFavori>,
+    /// Export ou import en cours : la fenêtre de fichier, sur un fil de fond.
+    fichier: Option<Tache<Result<FichierFavoris, String>>>,
+}
+
+impl SessionFavoris {
+    pub fn lire(texte: &str) -> Self {
+        Self {
+            liste: Favoris::lire(texte),
+            ..Self::default()
+        }
+    }
+
+    /// Ajout en cours, export ou import en cours.
+    pub fn etat(&self) -> (bool, bool) {
+        (self.ajout.is_some(), self.fichier.is_some())
+    }
+
+    /// Lance l'ajout de la photo affichée : la recherche de son lieu part sur un fil de fond, le nom automatique
+    /// (« hameau – commune – voie – PR ») en attendra le résultat. Sans effet si elle est déjà favorite ou si un ajout
+    /// est déjà en cours.
+    pub fn ajouter(&mut self, contexte: &Context, client: &Arc<ClientWeb>, photo: &PhotoOuverte) {
+        if self.liste.contient(&photo.fiche.id) || self.ajout.is_some() || photo.en_chargement() {
+            return;
+        }
+        // Cap regardé gardé seulement si la fiche connaît l'azimut de la photo, comme dans web-measures.
+        let cap_vision = photo
+            .fiche
+            .cap
+            .is_some()
+            .then(|| cap_de_la_vision(photo.cap_regarde()));
+        self.ajout = Some(AjoutFavori::lancer(
+            contexte,
+            Arc::clone(client),
+            &photo.fiche,
+            cap_vision,
+        ));
+    }
+
+    /// Relève l'ajout en cours : le favori prend son nom automatique (repli sur la date de prise de vue si la
+    /// recherche du lieu a échoué).
+    pub fn relever_l_ajout(&mut self) {
+        let Some(mut ajout) = self.ajout.take() else {
+            return;
+        };
+        match ajout.relever() {
+            Some(lieu) => self.liste.ajouter(ajout.en_favori(lieu.ok().as_ref())),
+            None if ajout.en_cours() => self.ajout = Some(ajout),
+            // Le fil a paniqué avant de répondre : plus rien à attendre.
+            None => {}
+        }
+    }
+
+    /// Ouvre la fenêtre « Enregistrer sous » et écrit les favoris en JSON, sur un fil de fond.
+    pub fn exporter(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        if self.fichier.is_some() {
+            return;
+        }
+        let texte = self.liste.en_fichier();
+        let dialogue = FileDialog::new()
+            .set_title("Exporter les favoris")
+            .set_file_name("favoris.json")
+            .add_filter("Favoris JSON", &["json"])
+            .set_parent(cadre);
+        self.fichier = Some(Tache::lancer(contexte, move || {
+            let Some(chemin) = dialogue.save_file() else {
+                return Ok(FichierFavoris::Annule);
+            };
+            ecrire_atomique(&chemin, texte.as_bytes())?;
+            Ok(FichierFavoris::Exporte(chemin.display().to_string()))
+        }));
+    }
+
+    /// Ouvre la fenêtre « Ouvrir » et lit un fichier de favoris (export de Visura ou de web-measures), sur un fil de
+    /// fond.
+    pub fn importer(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        if self.fichier.is_some() {
+            return;
+        }
+        let dialogue = FileDialog::new()
+            .set_title("Importer des favoris")
+            .add_filter("Favoris JSON", &["json"])
+            .set_parent(cadre);
+        self.fichier = Some(Tache::lancer(contexte, move || {
+            let Some(chemin) = dialogue.pick_file() else {
+                return Ok(FichierFavoris::Annule);
+            };
+            let texte = fs::read_to_string(&chemin)
+                .map_err(|erreur| format!("lecture impossible : {erreur}"))?;
+            Ok(FichierFavoris::Importe(texte))
+        }));
+    }
+
+    /// Relève l'export ou l'import en cours : ajoute les favoris lus et rend le message à afficher.
+    pub fn relever_le_fichier(&mut self) -> Option<String> {
+        let mut tache = self.fichier.take()?;
+        let Some(resultat) = tache.relever() else {
+            // Si le fil a paniqué avant de répondre, plus rien à attendre.
+            self.fichier = tache.en_cours().then_some(tache);
+            return None;
+        };
+        Some(match resultat {
+            Ok(FichierFavoris::Annule) => return None,
+            Ok(FichierFavoris::Exporte(chemin)) => format!("Favoris enregistrés : {chemin}"),
+            Ok(FichierFavoris::Importe(texte)) => match self.liste.importer(&texte) {
+                Ok(0) => "Favoris importés : rien de nouveau.".to_owned(),
+                Ok(1) => "1 favori importé.".to_owned(),
+                Ok(nombre) => format!("{nombre} favoris importés."),
+                Err(erreur) => erreur,
+            },
+            Err(erreur) => erreur,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -570,5 +695,53 @@ mod tests {
         assert!(!est_un_identifiant("333ff0ba-b1e5-4038-983f-5cff95b45f6g"));
         assert!(!est_un_identifiant(""));
         assert!(!est_un_identifiant("8b2c8422"));
+    }
+
+    fn relever_jusqu_au_bout(session: &mut SessionFavoris) -> Option<String> {
+        let limite = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while session.fichier.is_some() {
+            if let Some(message) = session.relever_le_fichier() {
+                return Some(message);
+            }
+            assert!(std::time::Instant::now() < limite, "réponse trop longue");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        None
+    }
+
+    #[test]
+    fn la_fin_d_un_export_ou_d_un_import_est_annoncee_une_fois() {
+        let mut source = Favoris::default();
+        source.ajouter(favori("333ff0ba-b1e5-4038-983f-5cff95b45f6b", "Semur"));
+        let texte = source.en_fichier();
+        for (resultat, attendu) in [
+            (Ok(FichierFavoris::Annule), None),
+            (
+                Ok(FichierFavoris::Exporte("f.json".to_owned())),
+                Some("Favoris enregistrés : f.json"),
+            ),
+            (
+                Ok(FichierFavoris::Importe(texte)),
+                Some("1 favori importé."),
+            ),
+            (Err("disque plein".to_owned()), Some("disque plein")),
+        ] {
+            let mut session = SessionFavoris {
+                fichier: Some(Tache::lancer(&Context::default(), move || resultat)),
+                ..SessionFavoris::default()
+            };
+            assert_eq!(relever_jusqu_au_bout(&mut session).as_deref(), attendu);
+            assert_eq!(session.etat(), (false, false));
+        }
+    }
+
+    #[test]
+    fn une_operation_de_fichier_qui_plante_est_oubliee() {
+        let mut session = SessionFavoris {
+            fichier: Some(Tache::lancer(&Context::default(), || panic!("essai"))),
+            ..SessionFavoris::default()
+        };
+        assert_eq!(relever_jusqu_au_bout(&mut session), None);
+        assert_eq!(session.etat(), (false, false));
     }
 }

@@ -77,6 +77,7 @@ mod ponts;
 mod preparation;
 mod profil;
 mod raccords_dessus;
+mod recherches;
 mod reglage_dessus;
 mod reglage_image;
 mod remplissage;
@@ -102,7 +103,6 @@ mod voisines_dessus;
 mod vue_dessus;
 mod vues;
 
-use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -119,8 +119,7 @@ use interface::tache::Tache;
 use interface::theme;
 use onglet_application::CarteGraphique;
 use services::cache::{dossier_cache, emplacement_cache, limiter_taille, vider_dossier};
-use services::fichier::ecrire_atomique;
-use services::panoramax::{Photo, distance_m};
+use services::panoramax::Photo;
 use services::requeteur::PointPr;
 use services::{Application, ClientWeb};
 
@@ -131,7 +130,7 @@ use chrono::{Chrono, FinImage};
 use disposition::{CLE_DISPOSITION, Disposition};
 use espace_carte::CarteAffichee;
 use export_dessus::ExportDessus;
-use favoris::{AjoutFavori, Favoris, FichierFavoris};
+use favoris::SessionFavoris;
 use fenetre_carte::{CLE_FORMAT, FenetreCarte, Format};
 use fiche_sig::{ActionFiches, ContexteFiches, SessionFichesSig};
 use filtres::Filtres;
@@ -144,14 +143,13 @@ use panneau_sig::ActionSig;
 use parcelle_visee::{ParcelleVisee, PhotoRegardee};
 use partage::{CLE_PARTAGE, Partage};
 use photo::{Alentours, CHAMP_OUVERTURE_DEG, PhotoOuverte, Regard};
-use point_pr::{RAYON_POINT_PR_M, choisir_photo_au_point};
 use ponts::Ponts;
 use profil::{CLE_PROFIL, PhotoDuProfil, Preferences, ProfilEnTravers};
+use recherches::{Recherches, Source};
 use reglage_dessus::{CLE_REGLAGES_DESSUS, Reglages};
 use reglage_image::{CLE_CONTRASTE, CLE_LUMINOSITE, ReglageImage};
 use rendu_dessus::RenduDessus;
 use rendu_photo::RenduPhoto;
-use rfd::FileDialog;
 use seconde_photo::VuePartagee;
 use services_reseau::VerificationServices;
 use sig::{ActionSensible, SessionSig};
@@ -160,8 +158,7 @@ use territoire::Territoire;
 use vignettes::Vignettes;
 use visionneuse::{ActionVisionneuse, Interrupteurs, Outils};
 use voisines::{
-    ChargementPhoto, FichesConnues, PhotoPrete, Sens, Voisine, Voisines, chaine_devant,
-    photos_a_preparer,
+    FichesConnues, PhotoPrete, Sens, Voisine, Voisines, chaine_devant, photos_a_preparer,
 };
 use vue_dessus::{VueAffichee, VueDuDessus};
 use vues::Vues;
@@ -172,34 +169,7 @@ const APPLICATION: Application = Application {
     agent: concat!("Visura/", env!("CARGO_PKG_VERSION")),
 };
 
-/// Demi-côté du carré où l'on cherche les photos alentour, en mètres (valeur de départ, à ajuster à l'essai).
-const RAYON_ALENTOURS_M: f64 = 25.0;
-/// Nombre de photos demandées au plus pour un clic sur la carte.
-const LIMITE_CLIC: usize = 50;
-/// Nombre maximal de photos alentour demandées (valeur de départ, à ajuster à l'essai).
-const LIMITE_ALENTOURS: usize = 200;
-/// Demi-côté du carré où l'on cherche les photos de la séquence ouverte, en mètres (valeur de départ, à ajuster à
-/// l'essai).
-const RAYON_SEQUENCE_M: f64 = 80.0;
-/// Nombre maximal de photos de la séquence demandées (valeur de départ, à ajuster à l'essai).
-const LIMITE_SEQUENCE: usize = 100;
-/// Temps pendant lequel une photo doit rester affichée avant la recherche de ses alentours : une navigation rapide
-/// n'en lance aucune (valeur de départ, à ajuster à l'essai).
-/// Nombre de fiches demandées d'un coup pour la séquence devant la photo (valeur de départ, à ajuster à l'essai).
-const TAILLE_PAQUET: usize = 50;
-const DELAI_ALENTOURS: Duration = Duration::from_millis(800);
 const DUREE_MESSAGE_CACHE: Duration = Duration::from_secs(4);
-
-/// Photos trouvées autour d'une photo : numéro d'ouverture de cette photo, alentours, et fiches complètes de sa séquence.
-type RechercheAlentours = Tache<(u64, Alentours, Vec<Photo>)>;
-
-/// Temps qu'il reste à attendre avant de chercher les alentours d'une photo affichée depuis `depuis` ; `None` si
-/// le délai est écoulé.
-fn reste_avant_recherche(depuis: Instant, maintenant: Instant) -> Option<Duration> {
-    DELAI_ALENTOURS
-        .checked_sub(maintenant.saturating_duration_since(depuis))
-        .filter(|reste| !reste.is_zero())
-}
 
 struct Visura {
     client: Arc<ClientWeb>,
@@ -239,13 +209,7 @@ struct Visura {
     /// Instance Panoramax et filtres des photos, gardés d'une séance à l'autre (sauf la séquence).
     filtres: Filtres,
     /// Photos favorites, gardées d'une séance à l'autre, nommées d'après leur lieu.
-    favoris: Favoris,
-    /// Ajout d'un favori en cours : la photo à ajouter et la recherche de son lieu.
-    ajout_favori: Option<AjoutFavori>,
-    /// Export ou import des favoris en cours : la fenêtre de fichier, sur un fil de fond.
-    fichier_favoris: Option<Tache<Result<FichierFavoris, String>>>,
-    /// Cap de vision demandé par un favori (identifiant, degrés), à donner à sa photo quand elle s'ouvre.
-    cap_demande: Option<(String, f64)>,
+    favoris: SessionFavoris,
     /// Luminosité et contraste de la photo : préférences gardées d'une séance à l'autre.
     reglage: ReglageImage,
     capture: Capture,
@@ -262,12 +226,8 @@ struct Visura {
     rendu_dessus: RenduDessus,
     /// Profil en travers de la photo : fenêtre flottante et tracé sur la carte.
     profil: ProfilEnTravers,
-    /// Photo cherchée par un clic sur la carte.
-    recherche: Option<Tache<Result<Option<Photo>, String>>>,
-    /// La recherche en cours vient du requêteur (route, PR, distance) : la photo s'ouvre face à son cap.
-    recherche_point_pr: bool,
-    /// Position et indice éventuel d'un objet SIG vers lequel orienter la photo une fois trouvée.
-    cible_sig: Option<(Option<usize>, LonLat)>,
+    /// Photos demandées et non encore reçues.
+    recherches: Recherches,
     /// Couche vectorielle SIG importée.
     sig: SessionSig,
     /// Parcelle cadastrale regardée par la photo.
@@ -278,8 +238,6 @@ struct Visura {
     fiches_sig: SessionFichesSig,
     /// Dernier rectangle occupé par la photo dans la fenêtre principale.
     derniere_zone_photo: Option<Rect>,
-    /// Photo voisine demandée par son identifiant (identifiant, chargement).
-    ouverture: Option<(String, ChargementPhoto)>,
     /// Photos précédente et suivante, préparées à l'avance.
     voisines: Voisines,
     /// Sens de la marche : celui de la dernière ouverture de la photo suivante ou précédente.
@@ -290,18 +248,8 @@ struct Visura {
     vitesse_lecture: u32,
     /// Vrai sur l'image courante quand une saisie de texte, une modale ou un popup bloque les raccourcis photo.
     clavier_photo_bloque: bool,
-    /// Photos alentour de la photo ouverte (numéro d'ouverture, résultat), pour la navigation au sol.
-    recherche_alentours: Option<RechercheAlentours>,
-    /// Numéro de la dernière ouverture dont les alentours ont été cherchés : une recherche par photo ouverte.
-    alentours_cherches: u64,
-    /// Numéro d'ouverture de la photo affichée et instant où elle l'est devenue, pour différer la recherche alentour.
-    alentours_affichee: Option<(u64, Instant)>,
     /// Fiches rendues par les recherches de séquence, pour ne pas les redemander au serveur.
     fiches_connues: FichesConnues,
-    /// Paquet de fiches de la séquence demandé pour la navigation touche tenue : un seul à la fois.
-    paquet: Option<Tache<Vec<Photo>>>,
-    /// Identifiant de la photo pour laquelle un paquet a été demandé en dernier : une demande par photo de départ.
-    paquet_demande_pour: Option<String>,
     /// Dernier refus ou dernière erreur, affiché au-dessus de la photo.
     message: Option<String>,
     /// Écran d'accueil affiché tant que l'utilisateur n'a pas cliqué sur « J'ai compris ».
@@ -454,10 +402,9 @@ impl Visura {
             favoris: creation
                 .storage
                 .and_then(|stockage| stockage.get_string(CLE_FAVORIS))
-                .map_or(Favoris::default(), |texte| Favoris::lire(&texte)),
-            ajout_favori: None,
-            fichier_favoris: None,
-            cap_demande: None,
+                .map_or(SessionFavoris::default(), |texte| {
+                    SessionFavoris::lire(&texte)
+                }),
             reglage: ReglageImage::lu(
                 creation
                     .storage
@@ -484,9 +431,7 @@ impl Visura {
                     .and_then(|s| s.get_string(CLE_PROFIL))
                     .map_or(Preferences::default(), |texte| Preferences::lire(&texte)),
             ),
-            recherche: None,
-            recherche_point_pr: false,
-            cible_sig: None,
+            recherches: Recherches::default(),
             sig: {
                 let mut sig = SessionSig::default();
                 if let Some(texte) = creation
@@ -500,18 +445,12 @@ impl Visura {
             },
             fiches_sig: SessionFichesSig::default(),
             derniere_zone_photo: None,
-            ouverture: None,
             voisines: Voisines::default(),
             sens: Sens::default(),
             lecteur: None,
             vitesse_lecture: 1,
             clavier_photo_bloque: false,
-            recherche_alentours: None,
-            alentours_cherches: 0,
-            alentours_affichee: None,
             fiches_connues: FichesConnues::default(),
-            paquet: None,
-            paquet_demande_pour: None,
             message: None,
             accueil_ouvert: true,
             a_propos: false,
@@ -533,55 +472,31 @@ impl Visura {
         }
     }
 
-    fn chercher_photo(&mut self, contexte: &Context, position: LonLat, rayon_m: f64) {
-        let (client, api, criteres) = (
-            Arc::clone(&self.client),
-            self.filtres.api(),
-            self.filtres.criteres.clone(),
-        );
-        self.recherche = Some(Tache::lancer(contexte, move || {
-            let sequence = criteres.sequence.as_deref();
-            let photos =
-                criteres.photos_autour(&api, &client, position, rayon_m, sequence, LIMITE_CLIC)?;
-            Ok(photos.into_iter().min_by(|a, b| {
-                distance_m(position, a.position).total_cmp(&distance_m(position, b.position))
-            }))
-        }));
-        self.recherche_point_pr = false;
-        self.cible_sig = None;
-        // La dernière demande l'emporte : le résultat de l'autre est ignoré.
-        self.ouverture = None;
-        // Une autre photo demandée par l'utilisateur arrête la lecture.
-        self.lecteur = None;
-        if let Some(chrono) = &mut self.chrono {
-            chrono.demander_ouverture(PRECHARGEE_A_DEMANDER);
+    fn source(&self) -> Source {
+        Source {
+            client: Arc::clone(&self.client),
+            api: self.filtres.api(),
+            criteres: self.filtres.criteres.clone(),
         }
-        self.message = None;
     }
 
-    /// Cherche la photo à ouvrir pour un point localisé par le requêteur ; la dernière demande l'emporte.
+    fn chercher_photo(&mut self, contexte: &Context, position: LonLat, rayon_m: f64) {
+        let source = self.source();
+        self.recherches
+            .chercher_photo(contexte, source, position, rayon_m);
+        self.noter_la_recherche();
+    }
+
+    /// Cherche la photo à ouvrir pour un point localisé par le requêteur.
     fn chercher_photo_au_point(&mut self, contexte: &Context, point: PointPr) {
-        let (client, api, criteres) = (
-            Arc::clone(&self.client),
-            self.filtres.api(),
-            self.filtres.criteres.clone(),
-        );
-        self.recherche = Some(Tache::lancer(contexte, move || {
-            let photos = criteres.photos_autour(
-                &api,
-                &client,
-                point.position,
-                RAYON_POINT_PR_M,
-                criteres.sequence.as_deref(),
-                LIMITE_ALENTOURS,
-            )?;
-            Ok(
-                choisir_photo_au_point(&photos, point.position, point.cap_pr_croissants_deg)
-                    .cloned(),
-            )
-        }));
-        self.recherche_point_pr = true;
-        self.ouverture = None;
+        let source = self.source();
+        self.recherches
+            .chercher_photo_au_point(contexte, source, point);
+        self.noter_la_recherche();
+    }
+
+    /// Une photo demandée par l'utilisateur arrête la lecture et efface le message affiché.
+    fn noter_la_recherche(&mut self) {
         self.lecteur = None;
         if let Some(chrono) = &mut self.chrono {
             chrono.demander_ouverture(PRECHARGEE_A_DEMANDER);
@@ -593,14 +508,15 @@ impl Visura {
     fn ouvrir_par_id(&mut self, contexte: &Context, id: &str) {
         // Un nouvel appui pendant le chargement de cette même photo ne le relance pas.
         if self
+            .recherches
             .ouverture
             .as_ref()
             .is_some_and(|(en_cours, _)| en_cours == id)
         {
             return;
         }
-        self.recherche = None;
-        self.ouverture = None;
+        self.recherches.photo = None;
+        self.recherches.ouverture = None;
         self.message = None;
         let voisine = self.voisines.prendre(id);
         if let Some(chrono) = &mut self.chrono {
@@ -613,13 +529,13 @@ impl Visura {
         match voisine {
             Some(Voisine::Prete(photo)) => self.ouvrir_photo(*photo),
             Some(Voisine::EnCours(chargement)) => {
-                self.ouverture = Some((id.to_owned(), chargement))
+                self.recherches.ouverture = Some((id.to_owned(), chargement))
             }
             None => {
                 let connue = self.fiches_connues.trouver(id);
                 let api = self.filtres.api();
                 let chargement = voisines::charger(contexte, &self.client, &api, id, connue);
-                self.ouverture = Some((id.to_owned(), chargement));
+                self.recherches.ouverture = Some((id.to_owned(), chargement));
             }
         }
     }
@@ -646,7 +562,7 @@ impl Visura {
     /// lecture et compte comme un pas ; toute autre photo arrête la lecture. `cap_demande` : cap de vision demandé par
     /// un favori (degrés) ; sa photo s'ouvrira tournée vers lui.
     fn aller_a(&mut self, contexte: &Context, id: &str, cap_demande: Option<f64>) {
-        self.cap_demande = cap_demande.map(|cap| (id.to_owned(), cap));
+        self.recherches.cap_demande = cap_demande.map(|cap| (id.to_owned(), cap));
         let voisine = self.noter_sens(id);
         match &mut self.lecteur {
             Some(lecteur) if voisine => {
@@ -732,7 +648,7 @@ impl Visura {
             self.lecteur = None;
             return;
         };
-        if self.ouverture.is_some() || self.recherche.is_some() || photo.en_chargement() {
+        if self.recherches.photo_attendue() || photo.en_chargement() {
             return;
         }
         let courante = photo.fiche.clone();
@@ -770,7 +686,7 @@ impl Visura {
     /// Prépare les photos voisines, et celle à deux pas dans le sens de la marche, une fois la photo courante affichée.
     fn preparer_voisines(&mut self, contexte: &Context) {
         // Pendant une ouverture, la photo affichée va être remplacée : préparer ses voisines relancerait celle qu'on ouvre.
-        if self.ouverture.is_some() {
+        if self.recherches.ouverture.is_some() {
             return;
         }
         let Some(courante) = self
@@ -793,140 +709,56 @@ impl Visura {
             let connue = self.fiches_connues.trouver(id);
             voisines::charger(contexte, &self.client, &api, id, connue)
         });
-        if a_preparer.fiche_manquante.is_some() {
-            self.demander_paquet(contexte, &courante);
+        if a_preparer.fiche_manquante.is_some() && self.recherches.paquet_a_demander(&courante) {
+            let source = self.source();
+            self.recherches
+                .demander_paquet(contexte, source, self.sens, courante);
         }
-    }
-
-    /// Demande en tâche de fond les fiches de la séquence autour de `courante` : les photos suivantes en marche avant
-    /// (un seul appel), la recherche de la séquence en marche arrière. Une seule demande à la fois, et une seule par
-    /// photo de départ : l'API n'est jamais rappelée en boucle.
-    fn demander_paquet(&mut self, contexte: &Context, courante: &Photo) {
-        let Some(sequence) = courante.sequence.clone() else {
-            return;
-        };
-        if self.paquet.is_some() || self.paquet_demande_pour.as_deref() == Some(&courante.id) {
-            return;
-        }
-        let (client, api, criteres, sens, depart) = (
-            Arc::clone(&self.client),
-            self.filtres.api(),
-            self.filtres.criteres.clone(),
-            self.sens,
-            courante.clone(),
-        );
-        self.paquet_demande_pour = Some(courante.id.clone());
-        self.paquet = Some(Tache::lancer(contexte, move || {
-            let fiches = match (sens, &depart.date) {
-                (Sens::Avant, Some(date)) => {
-                    api.photos_suivantes_de_la_sequence(&client, &sequence, date, TAILLE_PAQUET)
-                }
-                (Sens::Avant, None) => Ok(Vec::new()),
-                (Sens::Arriere, _) => criteres.photos_autour(
-                    &api,
-                    &client,
-                    depart.position,
-                    RAYON_SEQUENCE_M,
-                    Some(&sequence),
-                    LIMITE_SEQUENCE,
-                ),
-            };
-            // Un échec est ignoré : les fiches manquantes se demandent une à une, comme sans paquet.
-            fiches.unwrap_or_default()
-        }));
     }
 
     /// Garde les fiches du paquet arrivé.
     fn relever_paquet(&mut self) {
-        let Some(tache) = &mut self.paquet else {
-            return;
-        };
-        if let Some(fiches) = tache.relever() {
-            self.paquet = None;
+        if let Some(fiches) = self.recherches.relever_paquet() {
             self.fiches_connues.retenir(fiches);
         }
     }
 
-    /// Cherche une fois, quand la photo ouverte est affichée depuis `DELAI_ALENTOURS`, les photos proches (même
-    /// séquence ou non).
+    /// Cherche une fois les photos proches de la photo ouverte, quand elle est affichée depuis un moment.
     fn chercher_alentours(&mut self, contexte: &Context) {
-        let Some(photo) = self.photo.as_ref().filter(|photo| {
-            !photo.en_chargement() && photo.generation() != self.alentours_cherches
-        }) else {
-            return;
-        };
-        let (generation, fiche) = (photo.generation(), photo.fiche.clone());
-        let depuis = match self.alentours_affichee {
-            Some((numero, instant)) if numero == generation => instant,
-            _ => {
-                let maintenant = Instant::now();
-                self.alentours_affichee = Some((generation, maintenant));
-                maintenant
-            }
-        };
-        if let Some(reste) = reste_avant_recherche(depuis, Instant::now()) {
-            contexte.request_repaint_after(reste);
-            return;
+        if let Some(photo) = &self.photo
+            && self.recherches.alentours_a_chercher(contexte, photo)
+        {
+            let source = self.source();
+            self.recherches.chercher_alentours(contexte, source, photo);
         }
-        self.alentours_cherches = generation;
-        let (client, api, criteres) = (
-            Arc::clone(&self.client),
-            self.filtres.api(),
-            self.filtres.criteres.clone(),
-        );
-        // Une nouvelle recherche remplace la précédente, dont le résultat est alors ignoré.
-        self.recherche_alentours = Some(Tache::lancer(contexte, move || {
-            // Chaque recherche peut échouer sans gêner l'autre : une erreur donne une liste vide.
-            let autour = |rayon_m, sequence, voulues| {
-                criteres
-                    .photos_autour(&api, &client, fiche.position, rayon_m, sequence, voulues)
-                    .unwrap_or_default()
-            };
-            let de_la_sequence = fiche
-                .sequence
-                .as_deref()
-                .map(|sequence| autour(RAYON_SEQUENCE_M, Some(sequence), LIMITE_SEQUENCE))
-                .unwrap_or_default();
-            let toutes = autour(
-                RAYON_ALENTOURS_M,
-                criteres.sequence.as_deref(),
-                LIMITE_ALENTOURS,
-            );
-            let alentours = Alentours::trier(&fiche, de_la_sequence.clone(), toutes);
-            (generation, alentours, de_la_sequence)
-        }));
     }
 
     /// Garde les photos alentour trouvées, si la photo ouverte est toujours celle pour laquelle on les cherchait ; si
     /// les deux recherches ont échoué, elles sont vides et la navigation se limite à la photo précédente et à la
     /// suivante.
     fn relever_alentours(&mut self) {
-        let Some(tache) = &mut self.recherche_alentours else {
+        let Some(trouves) = self.recherches.relever_alentours() else {
             return;
         };
-        let Some((generation, alentours, fiches)) = tache.relever() else {
-            return;
-        };
-        self.recherche_alentours = None;
-        self.fiches_connues.retenir(fiches);
+        self.fiches_connues.retenir(trouves.fiches);
         if let Some(photo) = &mut self.photo
-            && photo.generation() == generation
+            && photo.generation() == trouves.generation
         {
-            photo.alentours = alentours;
+            photo.alentours = trouves.alentours;
         }
     }
 
     /// Relève les résultats des recherches de photo.
     fn relever_photos(&mut self) {
-        if let Some(tache) = &mut self.recherche
+        if let Some(tache) = &mut self.recherches.photo
             && let Some(resultat) = tache.relever()
         {
-            self.recherche = None;
-            let face_au_cap = std::mem::take(&mut self.recherche_point_pr);
+            self.recherches.photo = None;
+            let face_au_cap = std::mem::take(&mut self.recherches.point_pr);
             match resultat {
                 Ok(Some(fiche)) => {
                     let mut vue_sig = None;
-                    if let Some((idx_opt, cible)) = self.cible_sig.take() {
+                    if let Some((idx_opt, cible)) = self.recherches.cible_sig.take() {
                         if let Some(idx) = idx_opt
                             && let Some(c) = self.sig.couche()
                             && let Some(obj) = c.couche.objets.get(idx)
@@ -947,7 +779,7 @@ impl Visura {
                         }
                         if vue_sig.is_none() {
                             let cap = coeur::vue::azimut(fiche.position, cible).to_degrees();
-                            self.cap_demande = Some((fiche.id.clone(), cap));
+                            self.recherches.cap_demande = Some((fiche.id.clone(), cap));
                         }
                     }
                     self.ouvrir_photo_selon(
@@ -978,10 +810,10 @@ impl Visura {
                 Err(erreur) => self.message = Some(erreur),
             }
         }
-        if let Some((_, tache)) = &mut self.ouverture
+        if let Some((_, tache)) = &mut self.recherches.ouverture
             && let Some(resultat) = tache.relever()
         {
-            self.ouverture = None;
+            self.recherches.ouverture = None;
             match resultat {
                 Ok(photo) => self.ouvrir_photo(photo),
                 Err(erreur) => {
@@ -990,119 +822,6 @@ impl Visura {
                 }
             }
         }
-    }
-
-    /// Lance l'ajout de la photo affichée aux favoris : la recherche de son lieu part sur un fil de fond, le nom
-    /// automatique (« hameau – commune – voie – PR ») en attendra le résultat. Sans effet sans photo, si elle est
-    /// déjà favorite ou si un ajout est déjà en cours.
-    fn ajouter_le_favori(&mut self, contexte: &Context) {
-        let Some(photo) = self.photo.as_ref() else {
-            return;
-        };
-        if self.favoris.contient(&photo.fiche.id)
-            || self.ajout_favori.is_some()
-            || photo.en_chargement()
-        {
-            return;
-        }
-        // Cap regardé gardé seulement si la fiche connaît l'azimut de la photo, comme dans web-measures.
-        let cap_vision = photo
-            .fiche
-            .cap
-            .is_some()
-            .then(|| favoris::cap_de_la_vision(photo.cap_regarde()));
-        self.ajout_favori = Some(AjoutFavori::lancer(
-            contexte,
-            Arc::clone(&self.client),
-            &photo.fiche,
-            cap_vision,
-        ));
-    }
-
-    /// Releve l'ajout de favori en cours : le favori prend son nom automatique (repli sur la date de prise de vue
-    /// si la recherche du lieu a échoué).
-    fn relever_l_ajout_de_favori(&mut self) {
-        let Some(ajout) = &mut self.ajout_favori else {
-            return;
-        };
-        let Some(resultat) = ajout.relever() else {
-            if !ajout.en_cours() {
-                // Le fil a paniqué avant de répondre : plus rien à attendre.
-                self.ajout_favori = None;
-            }
-            return;
-        };
-        let ajout = self.ajout_favori.take().expect("ajout relevé ci-dessus");
-        let lieu = resultat.ok();
-        self.favoris.ajouter(ajout.en_favori(lieu.as_ref()));
-    }
-
-    /// Ouvre la fenêtre « Enregistrer sous » et écrit les favoris en JSON, sur un fil de fond ; le résultat
-    /// s'affiche dans l'onglet « Favoris ».
-    fn exporter_les_favoris(&mut self, contexte: &Context, cadre: &eframe::Frame) {
-        if self.fichier_favoris.is_some() {
-            return;
-        }
-        let texte = self.favoris.en_fichier();
-        let dialogue = FileDialog::new()
-            .set_title("Exporter les favoris")
-            .set_file_name("favoris.json")
-            .add_filter("Favoris JSON", &["json"])
-            .set_parent(cadre);
-        self.fichier_favoris = Some(Tache::lancer(contexte, move || {
-            let Some(chemin) = dialogue.save_file() else {
-                return Ok(FichierFavoris::Annule);
-            };
-            ecrire_atomique(&chemin, texte.as_bytes())?;
-            Ok(FichierFavoris::Exporte(chemin.display().to_string()))
-        }));
-    }
-
-    /// Ouvre la fenêtre « Ouvrir » et lit un fichier de favoris (export de Visura ou de web-measures), sur un fil
-    /// de fond ; les favoris ajoutés et le résultat s'affichent dans l'onglet « Favoris ».
-    fn importer_des_favoris(&mut self, contexte: &Context, cadre: &eframe::Frame) {
-        if self.fichier_favoris.is_some() {
-            return;
-        }
-        let dialogue = FileDialog::new()
-            .set_title("Importer des favoris")
-            .add_filter("Favoris JSON", &["json"])
-            .set_parent(cadre);
-        self.fichier_favoris = Some(Tache::lancer(contexte, move || {
-            let Some(chemin) = dialogue.pick_file() else {
-                return Ok(FichierFavoris::Annule);
-            };
-            let texte = fs::read_to_string(&chemin)
-                .map_err(|erreur| format!("lecture impossible : {erreur}"))?;
-            Ok(FichierFavoris::Importe(texte))
-        }));
-    }
-
-    /// Releve l'opération de fichier des favoris : importe le texte lu ou affiche le chemin écrit.
-    fn relever_le_fichier_des_favoris(&mut self) {
-        let Some(tache) = &mut self.fichier_favoris else {
-            return;
-        };
-        let Some(resultat) = tache.relever() else {
-            if !tache.en_cours() {
-                // Le fil a paniqué avant de répondre : plus rien à attendre.
-                self.fichier_favoris = None;
-            }
-            return;
-        };
-        self.fichier_favoris = None;
-        let message = match resultat {
-            Ok(FichierFavoris::Annule) => return,
-            Ok(FichierFavoris::Exporte(chemin)) => format!("Favoris enregistrés : {chemin}"),
-            Ok(FichierFavoris::Importe(texte)) => match self.favoris.importer(&texte) {
-                Ok(0) => "Favoris importés : rien de nouveau.".to_owned(),
-                Ok(1) => "1 favori importé.".to_owned(),
-                Ok(nombre) => format!("{nombre} favoris importés."),
-                Err(erreur) => erreur,
-            },
-            Err(erreur) => erreur,
-        };
-        self.boite.noter_le_message_de_favoris(message);
     }
 
     /// Affiche la photo, sauf hors de la Côte-d'Or : l'ancienne reste alors à l'écran. La direction absolue regardée est gardée, sauf si « Suivre le cap » est allumé : la photo s'ouvre alors face à son cap (tangage et zoom gardés).
@@ -1142,7 +861,7 @@ impl Visura {
         });
         // Une photo demandée par un favori avec cap s'ouvre tournée vers lui, vue de niveau ; la demande est
         // consommée quelle que soit la photo ouverte, pour ne pas resservir plus tard.
-        let cap_demande = self.cap_demande.take();
+        let cap_demande = self.recherches.cap_demande.take();
         let regard = match &cap_demande {
             Some((id_attendue, cap)) if *id_attendue == fiche.id => Some(Regard {
                 cap: cap.to_radians(),
@@ -1507,7 +1226,7 @@ impl Visura {
             .photo
             .as_ref()
             .and_then(|photo| self.ponts.sous(&photo.fiche.id));
-        let etat_favoris = (self.ajout_favori.is_some(), self.fichier_favoris.is_some());
+        let etat_favoris = self.favoris.etat();
         self.boite.afficher(
             ui,
             &mut self.hauteur.mesures,
@@ -1519,7 +1238,7 @@ impl Visura {
                 self.limite_texture,
                 &mut self.export_dessus,
             ),
-            &mut self.favoris,
+            &mut self.favoris.liste,
             etat_favoris,
             (
                 &self.services,
@@ -1595,7 +1314,7 @@ impl Visura {
         }
         self.carte
             .reconfigurer_filaire(self.filtres.api(), self.filtres.criteres.clone());
-        self.abandonner_les_recherches();
+        self.recherches.abandonner();
         let Some(photo) = &mut self.photo else {
             return;
         };
@@ -1649,20 +1368,6 @@ impl Visura {
             "Photo fermée : hors du département choisi ({}).",
             self.filtres.departement.nom
         ));
-    }
-
-    /// Oublie les photos demandées et non encore reçues ; les alentours de la photo affichée seront cherchés à nouveau.
-    fn abandonner_les_recherches(&mut self) {
-        self.recherche = None;
-        self.recherche_point_pr = false;
-        self.cible_sig = None;
-        self.ouverture = None;
-        self.cap_demande = None;
-        self.paquet = None;
-        self.paquet_demande_pour = None;
-        self.recherche_alentours = None;
-        self.alentours_affichee = None;
-        self.alentours_cherches = 0;
     }
 
     fn interrupteurs(&self) -> Interrupteurs {
@@ -1826,8 +1531,10 @@ impl Visura {
     /// Relève les résultats des tâches de fond.
     fn relever_les_taches(&mut self, contexte: &Context) {
         self.relever_photos();
-        self.relever_l_ajout_de_favori();
-        self.relever_le_fichier_des_favoris();
+        self.favoris.relever_l_ajout();
+        if let Some(message) = self.favoris.relever_le_fichier() {
+            self.boite.noter_le_message_de_favoris(message);
+        }
         self.relever_alentours();
         self.relever_paquet();
         self.services.relever();
@@ -1940,14 +1647,16 @@ impl Visura {
         if let Some(choix) = reponse.a_ouvrir {
             self.aller_a(contexte, &choix.id, choix.cap);
         }
-        if reponse.ajouter_favori {
-            self.ajouter_le_favori(contexte);
+        if reponse.ajouter_favori
+            && let Some(photo) = &self.photo
+        {
+            self.favoris.ajouter(contexte, &self.client, photo);
         }
         if reponse.exporter_favoris {
-            self.exporter_les_favoris(contexte, cadre);
+            self.favoris.exporter(contexte, cadre);
         }
         if reponse.importer_favoris {
-            self.importer_des_favoris(contexte, cadre);
+            self.favoris.importer(contexte, cadre);
         }
         if reponse.verifier_services {
             self.services.lancer(contexte, &self.client);
@@ -2017,7 +1726,7 @@ impl Visura {
                 {
                     self.carte.suivre(pos);
                     self.chercher_photo(contexte, pos, 100.0);
-                    self.cible_sig = Some((Some(index), pos));
+                    self.recherches.cible_sig = Some((Some(index), pos));
                 }
             }
             ActionSig::FicheObjet(index) => {
@@ -2105,8 +1814,8 @@ impl Visura {
         });
         if let Some(ActionFiches::OuvrirPhoto(fiche)) = action_fiches {
             // Une ouverture demandée avant la fiche remplacerait la photo à capturer.
-            self.recherche = None;
-            self.ouverture = None;
+            self.recherches.photo = None;
+            self.recherches.ouverture = None;
             self.ouvrir_photo_selon(PhotoPrete { fiche, sd: None }, Orientation::FaceAuCap);
             self.mouvement.arreter();
         }
@@ -2154,7 +1863,7 @@ impl eframe::App for Visura {
         );
         stockage.set_string(CLE_REGLAGES_DESSUS, self.vue_dessus.reglages.texte());
         stockage.set_string(CLE_PROFIL, self.profil.preferences.texte());
-        stockage.set_string(CLE_FAVORIS, self.favoris.en_chaine());
+        stockage.set_string(CLE_FAVORIS, self.favoris.liste.en_chaine());
         stockage.set_string(CLE_FILTRES, self.filtres.en_chaine());
         for (cle, valeur) in [
             (CLE_AFFICHER_CADASTRE, self.carte.afficher_cadastre),
@@ -2356,17 +2065,4 @@ fn main() -> eframe::Result {
         options_fenetre(),
         Box::new(|creation| Ok(Box::new(Visura::new(creation)))),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn la_recherche_alentour_attend_que_la_photo_soit_affichee_depuis_un_moment() {
-        let debut = Instant::now();
-        assert_eq!(reste_avant_recherche(debut, debut), Some(DELAI_ALENTOURS));
-        assert!(reste_avant_recherche(debut, debut + DELAI_ALENTOURS / 2).is_some());
-        assert_eq!(reste_avant_recherche(debut, debut + DELAI_ALENTOURS), None);
-    }
 }

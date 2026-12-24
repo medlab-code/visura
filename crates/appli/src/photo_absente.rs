@@ -35,7 +35,7 @@ impl Visura {
         let largeur = LARGEUR_CONSIGNE.min(zone.width() - 2.0 * f32::from(MARGE_CONTENU));
         let place =
             Align2::CENTER_CENTER.anchor_size(zone.center(), vec2(largeur, HAUTEUR_CONSIGNE));
-        let (titre, texte) = if self.recherche.is_some() || self.ouverture.is_some() {
+        let (titre, texte) = if self.recherches.photo_attendue() {
             ("Ouverture de la photo…", "Elle s'affichera ici.")
         } else if self.carte.afficher_filaire {
             (

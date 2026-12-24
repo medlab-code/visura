@@ -219,8 +219,7 @@ impl Visura {
     }
 
     fn a_un_etat(&self) -> bool {
-        self.recherche.is_some()
-            || self.ouverture.is_some()
+        self.recherches.photo_attendue()
             || self.vidage_cache.is_some()
             || self.message_cache.is_some()
             || self.carte.filaire_en_panne()
@@ -264,7 +263,7 @@ impl Visura {
     /// Recherche en cours, vidage du cache et avertissement du cache.
     fn etat(&self, ui: &mut Ui) {
         let vigilance = theme::texte_colore(ui, theme::COULEUR_VIGILANCE);
-        if self.recherche.is_some() || self.ouverture.is_some() {
+        if self.recherches.photo_attendue() {
             theme::statut(ui, "Recherche de la photo…");
         } else if self.vidage_cache.is_some() {
             theme::statut(ui, "Vidage du cache…");
