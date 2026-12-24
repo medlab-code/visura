@@ -236,7 +236,7 @@ Découpage du calage et de la précision (17/12/2026) :
   Chaque photo qui porte une mesure garde son propre état « Sur un pont » (24/12/2026) : la hauteur ne dépend plus de la
   photo affichée ensuite, et la case ne vaut que pour la mesure en cours et les prochaines.
 
-### 3. Enregistrement — en cours
+### 3. Enregistrement — fait (24/12/2026), reste à valider à l'écran
 
 Fait (24/12/2026), reste à valider à l'écran : reprise des mesures au lancement (`mesures::seance`, fichier `mesures.json` à
 côté de la couche SIG). Hauteurs, largeurs, longueurs, surfaces et réglages des profils reviennent modifiables. Le fichier
@@ -260,7 +260,7 @@ fiche (`dossier::association`, registre de l'utilisateur, sans droits d'administ
 Visura est déjà ouvert, il reçoit le dossier (`dossier::passage`) : deux Visura s'écraseraient leurs fichiers de séance.
 Indépendant de `web-measures`, qui sera supprimé une fois le portage terminé (décision de l'auteur, 24/12/2026).
 
-À faire : capture HD tirée de la photo HD.
+Abandonné (décision de l'auteur, 24/12/2026) : capture HD tirée de la photo HD.
 
 ### 4. Vue du dessus et largeur — faites (20/12/2026), sauf contrôle des largeurs
 
