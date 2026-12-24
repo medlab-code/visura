@@ -21,6 +21,7 @@ mod travers;
 
 use crate::sol_vehicule::SourceSol;
 use crate::triangulation::{ERREUR_LIDAR, ERREUR_RGE_ALTI};
+use serde::{Deserialize, Serialize};
 
 pub use bord::{Bord, OrigineBord, OrigineSeparateur, Separateur};
 pub use chute::{Chute, ChuteManuelle, NaturePente, Pente, PointDeTalus, Talus, TalusManuel};
@@ -60,7 +61,7 @@ impl Cote {
 }
 
 /// Une valeur par côté de la route.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ParCote<T> {
     pub gauche: T,
     pub droit: T,

@@ -31,6 +31,7 @@
 //! service injoignable : à ne pas garder, la vérification est à refaire.
 
 use geo::geodesie::LonLat;
+use serde::{Deserialize, Serialize};
 
 use crate::repere::vers_local;
 use crate::sol_vehicule::SourceSol;
@@ -71,7 +72,7 @@ const HAUTEUR_CAMERA_PLAUSIBLE: (f64, f64) = (0.5, 4.0);
 const ECART_ENTRE_PORTIONS: f64 = 2.0 * RAYON_VOISINES;
 
 /// Modèle de terrain publié sous la photo.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Terrain {
     /// Publié, avec la source qui a donné les altitudes.
     Connu(SourceSol),
@@ -82,7 +83,7 @@ pub enum Terrain {
 }
 
 /// Résultat d'une vérification.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Resultat {
     /// Précision de la position (m) si elle est vérifiée précise : celle déclarée par la photo, ou
     /// [`PRECISION_VERIFIEE`] pour une séquence vérifiée. `None` : position non vérifiée.

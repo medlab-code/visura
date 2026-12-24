@@ -34,7 +34,10 @@ fn verticales(v: &Value) -> Option<Verticales> {
         plus_grand_vide: 0.0,
         sigma_tangage: 0.0,
         sigma_roulis: 0.0,
-        raison_fragile: v["fragile"].as_bool().unwrap_or(false).then_some("fragile"),
+        raison_fragile: v["fragile"]
+            .as_bool()
+            .unwrap_or(false)
+            .then(|| "fragile".to_owned()),
     })
 }
 

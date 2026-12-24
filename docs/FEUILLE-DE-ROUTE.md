@@ -233,9 +233,17 @@ Découpage du calage et de la précision (17/12/2026) :
   Chaque photo qui porte une mesure garde son propre état « Sur un pont » (24/12/2026) : la hauteur ne dépend plus de la
   photo affichée ensuite, et la case ne vaut que pour la mesure en cours et les prochaines.
 
-### 3. Enregistrement — à faire
+### 3. Enregistrement — en cours
 
-Dossier de travail, reprise des fichiers du site, exports GeoJSON et CSV, capture HD.
+Fait (24/12/2026), reste à valider à l'écran : reprise des mesures au lancement (`mesures::seance`, fichier `mesures.json` à
+côté de la couche SIG). Hauteurs, largeurs, longueurs, surfaces et réglages des profils reviennent modifiables. Le fichier
+garde ce qui a servi au calcul (calage des photos, positions vérifiées, sol lu, « Sur un pont ») : une hauteur se recalcule à
+l'identique, sans réseau. Une largeur garde sa valeur jusqu'à ce que l'outil soit relancé sur sa photo, qui relit alors le
+relief et le calage. Photos désignées par leur UUID, sans adresse. Un fichier illisible ou d'une version plus récente est mis
+de côté, jamais écrasé ; `seance-v1.json` sert de témoin de la première version.
+
+À faire, dans l'ordre : exports CSV et GeoJSON des mesures ; dossier de travail à enregistrer et à ouvrir, avec le choix des
+parties à reprendre, qui lit aussi ceux du site (sans mesures) ; capture HD tirée de la photo HD.
 
 ### 4. Vue du dessus et largeur — faites (20/12/2026), sauf contrôle des largeurs
 

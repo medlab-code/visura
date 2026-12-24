@@ -778,6 +778,7 @@ dependencies = [
  "geo",
  "jpeg-decoder",
  "rustfft",
+ "serde",
  "serde_json",
  "tiff",
 ]
@@ -1660,6 +1661,9 @@ dependencies = [
 [[package]]
 name = "geo"
 version = "0.0.6"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "geo-types"

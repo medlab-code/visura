@@ -292,7 +292,7 @@ impl Visura {
             photo: None,
             a_rouvrir: Some(derniere_photo.clone()).filter(|id| !id.is_empty()),
             derniere_photo,
-            hauteur: SessionHauteur::default(),
+            hauteur: SessionHauteur::reprendre(chemin_des_mesures()),
             outils_carte: OutilsCarte::default(),
             mouvement: Mouvement::default(),
             vue_partagee: VuePartagee::default(),
@@ -1306,7 +1306,12 @@ const CLE_NUMERO_DE_PARCELLE: &str = "numero_de_parcelle";
 /// Réglages et métadonnées de la couche SIG chargée (JSON) dans le stockage de l'application.
 const CLE_SIG: &str = "couche_sig";
 
-/// Fichier GeoJSON où la couche SIG en cours est conservée entre séances (dans le dossier de données d'eframe).
+/// Fichier JSON où les mesures sont conservées entre séances (dans le dossier de données d'eframe).
+fn chemin_des_mesures() -> Option<std::path::PathBuf> {
+    eframe::storage_dir("Visura").map(|dossier| dossier.join("mesures.json"))
+}
+
+/// Fichier GeoJSON où la couche SIG en cours est conservée entre séances (dans le même dossier).
 fn chemin_couche_sig() -> Option<std::path::PathBuf> {
     eframe::storage_dir("Visura").map(|dossier| dossier.join("couche-sig.geojson"))
 }
@@ -1684,6 +1689,7 @@ impl eframe::App for Visura {
             .to_owned(),
         );
         stockage.set_string(CLE_DERNIERE_PHOTO, self.derniere_photo.clone());
+        self.hauteur.enregistrer();
         if let Some(chemin) = chemin_couche_sig() {
             stockage.set_string(CLE_SIG, self.sig.sauvegarder_session(&chemin));
         }

@@ -24,6 +24,7 @@
 //! opérations, mêmes seuils ; `plus_grand` et `plus_petit` reproduisent `max` et `min` de Python (la première valeur
 //! gagne à égalité).
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 use geo::geodesie::LonLat;
@@ -161,7 +162,7 @@ impl Visee {
 }
 
 /// Altitude du sol lue au point visé, avec son incertitude (m).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AltitudeSol {
     pub altitude: f64,
     pub incertitude: f64,
@@ -644,7 +645,7 @@ pub const REUTILISATION_SOL: f64 = 1.0;
 pub const LECTURES_SOL_MAX: usize = 3;
 
 /// Altitude du sol lue en un point (MNT LiDAR HD ou RGE ALTI).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SolAuPoint {
     pub position: LonLat,
     pub sol: AltitudeSol,

@@ -6,6 +6,7 @@
 //! ouvre « Mesures ».
 
 use eframe::egui::{Frame, Label, Margin, RichText, ScrollArea, Ui};
+use interface::theme::{COULEUR_DANGER, alerte};
 
 use crate::boite::barre_onglets::{Clic, HAUTEUR_BAS, Repli, Signaux, barre_du_bas, barre_du_haut};
 use crate::boite::fiche::{ESPACE_FICHES, MARGE_CONTENU, fiche_selon, fiche_vide, intertitre};
@@ -370,6 +371,9 @@ fn onglet_mesures(
     photo: Option<&PhotoOuverte>,
 ) -> ReponseBoite {
     ui.spacing_mut().item_spacing.y = ESPACE_FICHES;
+    if let Some(avertissement) = &mesures.avertissement {
+        alerte(ui, COULEUR_DANGER, avertissement);
+    }
     let en_cours = photo.filter(|_| mesures.outil_de_photo_actif());
     if let Some(photo) = en_cours {
         fiche_selon(ui, true, |ui| {

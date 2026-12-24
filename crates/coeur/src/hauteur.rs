@@ -15,6 +15,7 @@
 //! Porté de `web-measures` : `py/core/measures.py` (classe `Measure`, genre « height », calée par `anchor`),
 //! `Session._foot_anchor` et `Session._vertical_line` (`py/core/session.py`), sans la partie calage de cette dernière.
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 use geo::geodesie::LonLat;
@@ -39,7 +40,7 @@ const PROFONDEUR_MIN: f64 = 0.5;
 const ANGLE_VERTICAL_MAX: f64 = 89.0;
 
 /// Direction redressée (inclinaison corrigée), en degrés.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Direction {
     /// Cap absolu (0 = nord, sens horaire).
     pub cap: f64,

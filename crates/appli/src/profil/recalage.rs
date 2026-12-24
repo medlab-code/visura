@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use coeur::profil::{ChuteManuelle, Cote, Origine, ParCote, Profil, Reglages, TalusManuel};
 use interface::theme::nombre;
+use serde::{Deserialize, Serialize};
 
 use super::coupe::Coupe;
 use super::preferences::{Element, Preferences};
@@ -44,7 +45,7 @@ impl Poignee {
 }
 
 /// Réglages d'une photo ; ce qui n'est pas réglé suit le calcul.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Recalage {
     /// Distance à l'origine (m).
     pub bords: ParCote<Option<f64>>,
@@ -77,10 +78,14 @@ impl Recalage {
 }
 
 /// Réglages de toutes les photos de la séance.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Recalages(BTreeMap<String, Recalage>);
 
 impl Recalages {
+    pub fn est_vide(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn de(&self, photo: &str) -> Recalage {
         self.0.get(photo).copied().unwrap_or_default()
     }

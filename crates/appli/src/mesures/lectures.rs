@@ -37,6 +37,21 @@ pub fn source_sol(source: SourceAltimetrie) -> SourceSol {
 // Inclinaison de l'image
 // ---------------------------------------------------------------------------------------------------------------
 
+/// Fiche reprise d'une séance enregistrée : elle n'a pas d'adresses, à redemander à Panoramax.
+pub fn est_reprise(photo: &Photo) -> bool {
+    photo.url_sd.is_empty()
+}
+
+/// Adresse de l'image HD de la photo.
+fn adresse_hd(client: &ClientWeb, photo: &Photo) -> Result<String, String> {
+    let url = if est_reprise(photo) {
+        panoramax::photo_par_id(client, &photo.id)?.url_hd
+    } else {
+        photo.url_hd.clone()
+    };
+    url.ok_or_else(|| "photo sans image HD".to_owned())
+}
+
 /// Verticales de l'image HD d'une photo à 360° : télécharge l'image, puis les estime. Une erreur dit pourquoi la
 /// lecture est impossible (réseau, photo sans cap ou sans image HD) ; une image sans assez d'arêtes est une
 /// [`Estimation::Echec`], pas une erreur.
@@ -45,8 +60,7 @@ pub fn lire_inclinaison_image(client: &ClientWeb, photo: &Photo) -> Result<Estim
         return Err("photo non panoramique".to_owned());
     }
     let cap = photo.cap_de_mesure().ok_or("photo sans cap")?;
-    let url = photo.url_hd.as_deref().ok_or("photo sans image HD")?;
-    let octets = panoramax::octets(client, url)?;
+    let octets = panoramax::octets(client, &adresse_hd(client, photo)?)?;
     Ok(verticales::estimer(&octets, cap))
 }
 

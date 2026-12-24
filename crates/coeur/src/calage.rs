@@ -19,6 +19,7 @@
 //! `untilted` ; `web_pose._loose_tilt`), réduit à l'inclinaison : ni cache, ni repères, ni hauteur de caméra, ni
 //! confiance de l'inclinaison.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::inclinaison::{incliner, redresser, unitaire, verticale_depuis_composantes};
@@ -88,7 +89,7 @@ impl Inclinaison {
 }
 
 /// Ce qui est connu d'une photo pour la caler.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PhotoCalage {
     /// Séquence de la photo (identifiant entier) ; sans elle, pas de modèle LiDAR.
     pub sequence: Option<String>,
@@ -235,7 +236,7 @@ mod tests {
             plus_grand_vide: 90.0,
             sigma_tangage: 0.1,
             sigma_roulis: 0.1,
-            raison_fragile: fragile.then_some("peu d'arêtes distinctes"),
+            raison_fragile: fragile.then(|| "peu d'arêtes distinctes".to_owned()),
         }
     }
 
@@ -346,7 +347,7 @@ mod tests {
         for nom in ["p1", "p2"] {
             let photo = calage.photos.get_mut(nom).unwrap();
             let v = photo.verticales.as_mut().unwrap();
-            v.raison_fragile = Some("verticales d'un seul côté");
+            v.raison_fragile = Some("verticales d'un seul côté".to_owned());
         }
         // Il ne reste que deux photos dans le modèle : trop peu
         assert_eq!(calage.inclinaison("sans"), None);

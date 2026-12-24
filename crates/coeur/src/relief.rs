@@ -20,6 +20,7 @@
 //! Porté de `web-measures` (`py/core/relief.py`).
 
 use geo::geodesie::LonLat;
+use serde::{Deserialize, Serialize};
 
 use crate::repere::{PointLocal, vers_geographique};
 use crate::somme::somme;
@@ -141,7 +142,7 @@ fn plan(points: &[(f64, f64, f64)]) -> Option<(f64, f64, f64)> {
 }
 
 /// Diagnostic du relief devant la caméra.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Diagnostic {
     /// Part des altitudes reçues sur la zone utile.
     pub part_recue: f64,

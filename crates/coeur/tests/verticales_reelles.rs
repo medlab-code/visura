@@ -125,7 +125,7 @@ fn comparer_verticales(
     entier("count", rs.nombre_segments);
     entier("edges", rs.aretes);
     if py["fragile"].as_bool() != Some(rs.fragile())
-        || py["fragile_reason"].as_str() != rs.raison_fragile
+        || py["fragile_reason"].as_str() != rs.raison_fragile.as_deref()
     {
         ecarts.push(format!(
             "{chemin}.fragile : Python {} {}, Rust {:?}",

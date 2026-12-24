@@ -26,6 +26,7 @@
 //! - les sommes sur le dernier axe (`sum(axis=…)`) suivent la sommation par paires de numpy (voir `paires_f64`) ;
 //! - `np.round` arrondit au pair le plus proche (`round_ties_even`), `argmax` rend le premier maximum.
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 use crate::decodage::{Bande, decoder_bande};
@@ -539,7 +540,7 @@ fn plus_grand_vide(positions: &[f64]) -> f64 {
 }
 
 /// Verticale vraie trouvée, avec ses indicateurs de qualité (le `dict` rendu par `autotilt.fit`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Verticales {
     /// Verticale vraie vue de la caméra `[est, nord, haut]`.
     pub verticale_vraie: Vecteur,
@@ -563,7 +564,7 @@ pub struct Verticales {
     /// Incertitude du roulis (degrés), sur l'axe de la droite de la caméra.
     pub sigma_roulis: f64,
     /// Pourquoi les verticales sont fragiles, s'il y a lieu (sans effet sur l'estimation ni sur les refus).
-    pub raison_fragile: Option<&'static str>,
+    pub raison_fragile: Option<String>,
 }
 
 impl Verticales {
@@ -679,7 +680,7 @@ fn ajuster(segments: &[Segment], cap: f64) -> Option<Verticales> {
         plus_grand_vide: vide,
         sigma_tangage,
         sigma_roulis,
-        raison_fragile,
+        raison_fragile: raison_fragile.map(str::to_owned),
     })
 }
 

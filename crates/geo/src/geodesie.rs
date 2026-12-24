@@ -8,9 +8,10 @@
 //! IGN69). Il sera ajouté au jalon 2 pour recaler les photos Panoramax.
 
 use crate::Point2;
+use serde::{Deserialize, Serialize};
 
 /// Coordonnées géographiques en degrés décimaux (WGS 84 / RGF93, EPSG:4326).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LonLat {
     pub lon: f64,
     pub lat: f64,

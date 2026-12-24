@@ -11,6 +11,7 @@ use coeur::dessus::surface::{MESURE_MIN, aire, longueur, perimetre};
 use coeur::repere::vers_local;
 use geo::geodesie::LonLat;
 use interface::theme::nombre;
+use serde::{Deserialize, Serialize};
 use services::panoramax::Photo;
 
 use crate::dessus::vue_dessus::VueAffichee;
@@ -27,7 +28,7 @@ pub enum Outil {
 }
 
 /// Résultat d'une mesure de la carte.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Resultat {
     /// Longueur (m) et son incertitude à deux écarts-types (m) ; `None` sur le fond de carte seul (vue éteinte, ou bout
     /// hors de la vue).
@@ -76,7 +77,7 @@ impl Resultat {
 }
 
 /// Une mesure terminée : ses points, son résultat (figé au dernier clic) et la photo de la vue qui a servi.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MesureCarte {
     /// « Longueur 2 » : donné par `Mesures` à l'ajout.
     pub nom: String,

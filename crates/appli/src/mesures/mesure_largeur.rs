@@ -21,7 +21,7 @@ use coeur::dessus::terrain::Grille;
 use coeur::hauteur::Direction;
 use coeur::largeur::{
     DEMI_LONGUEUR, DISTANCE_DE_DEPART, Droite, ECART_MIN_ENTRE_BORDS, PhotoPosee,
-    bornes_de_la_distance, cap_de_la_route, ecart_a_la_suivante,
+    bornes_de_la_distance, cap_de_la_route, directions_du_segment, ecart_a_la_suivante,
 };
 use coeur::repere::{PointLocal, vers_local};
 use interface::theme::nombre;
@@ -86,6 +86,27 @@ pub struct Largeur {
 }
 
 impl Largeur {
+    /// Le relief qui a servi n'est plus là : largeur reprise de la séance précédente, pas encore relue sur sa photo.
+    fn sans_son_relief(&self) -> bool {
+        self.maillage.is_none() && self.pose.sol_plat.is_none()
+    }
+
+    /// Directions du trait entre les deux bords, dans la photo du dernier réglage.
+    fn trait_sur_la_photo(&self) -> Vec<Direction> {
+        let [gauche, droit] = self.decalages;
+        if self.sans_son_relief() {
+            let [debut, fin] = self.directions;
+            return directions_du_segment(debut, fin, POINTS_D_UNE_LARGEUR_FAITE);
+        }
+        let vue = PhotoPosee::nouvelle(&self.pose, self.maillage.as_deref());
+        (0..=POINTS_D_UNE_LARGEUR_FAITE)
+            .map(|i| {
+                let t = i as f64 / POINTS_D_UNE_LARGEUR_FAITE as f64;
+                vue.direction_du_decalage(&self.droite, gauche + t * (droit - gauche))
+            })
+            .collect()
+    }
+
     /// La largeur (m) entre les deux bords.
     pub fn valeur(&self) -> f64 {
         self.decalages[1] - self.decalages[0]
@@ -235,12 +256,23 @@ pub struct EtatLargeur {
     affichee: Option<Affichee>,
 }
 
-/// Copie de l'état saisi, pour l'annulation.
+/// Copie de l'état saisi, pour l'annulation et l'enregistrement.
 #[derive(Clone)]
 pub struct InstantaneLargeur {
-    liste: Vec<Largeur>,
+    pub(super) liste: Vec<Largeur>,
     courante: Option<usize>,
     proposee: Option<Proposee>,
+}
+
+impl InstantaneLargeur {
+    /// Des largeurs seules : aucune en cours de réglage, pas de droite proposée.
+    pub(super) fn reprise(liste: Vec<Largeur>) -> Self {
+        Self {
+            liste,
+            courante: None,
+            proposee: None,
+        }
+    }
 }
 
 impl EtatLargeur {
@@ -789,20 +821,10 @@ impl Mesures {
             .iter()
             .enumerate()
             .filter(|(i, largeur)| Some(*i) != en_cours && largeur.fiche.id == photo)
-            .map(|(_, largeur)| {
-                let vue = PhotoPosee::nouvelle(&largeur.pose, largeur.maillage.as_deref());
-                let [gauche, droit] = largeur.decalages;
-                let directions = (0..=POINTS_D_UNE_LARGEUR_FAITE)
-                    .map(|i| {
-                        let t = i as f64 / POINTS_D_UNE_LARGEUR_FAITE as f64;
-                        vue.direction_du_decalage(&largeur.droite, gauche + t * (droit - gauche))
-                    })
-                    .collect();
-                Fixe {
-                    directions,
-                    etiquette: largeur.etiquette(),
-                    calee: largeur.calee,
-                }
+            .map(|(_, largeur)| Fixe {
+                directions: largeur.trait_sur_la_photo(),
+                etiquette: largeur.etiquette(),
+                calee: largeur.calee,
             })
             .collect()
     }

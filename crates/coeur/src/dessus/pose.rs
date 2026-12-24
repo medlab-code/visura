@@ -8,6 +8,7 @@
 //! § 4.1 et 4.2. L'inclinaison de la vue diffère de [`crate::calage::Calage::inclinaison`], qui sert aux mesures.
 
 use geo::geodesie::LonLat;
+use serde::{Deserialize, Serialize};
 
 use crate::au_sol::HAUTEUR_CAMERA_SUPPOSEE;
 use crate::calage::NON_CALEE;
@@ -55,7 +56,7 @@ pub const REGLETTE_MAX: f64 = 3.0;
 pub const REGLETTE_PAS: f64 = 0.05;
 
 /// Incertitude de l'inclinaison (écarts-types, degrés) autour des deux axes du véhicule.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SigmaInclinaison {
     pub tangage: f64,
     pub roulis: f64,
@@ -72,7 +73,7 @@ impl SigmaInclinaison {
 }
 
 /// D'où vient la hauteur de la caméra.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OrigineHauteur {
     /// Profil de campagne.
     Profil,
@@ -85,7 +86,7 @@ pub enum OrigineHauteur {
 }
 
 /// D'où vient l'inclinaison de la caméra.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OrigineInclinaison {
     /// Verticales lues sur la photo.
     Verticales,
@@ -102,7 +103,7 @@ pub enum OrigineInclinaison {
 }
 
 /// Pourquoi le sol est supposé plat (plan horizontal à la hauteur de la caméra).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RaisonSolPlat {
     /// Case « Sol plat » cochée.
     Case,
@@ -113,7 +114,7 @@ pub enum RaisonSolPlat {
 }
 
 /// D'où vient l'écart du sol au terrain utilisé (`PoseDessus::sigma_sol`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OrigineSigmaSol {
     /// Terrain LiDAR HD lissé ([`LIDAR_SIGMA`]).
     LidarHd,
@@ -155,7 +156,7 @@ pub struct Connu<'a> {
 }
 
 /// Pose de la caméra pour la vue du dessus.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PoseDessus {
     pub position: LonLat,
     /// Cap du centre de l'image (degrés).

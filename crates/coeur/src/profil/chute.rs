@@ -9,6 +9,7 @@
 //! centimètre ; le site repartait du point lu le plus proche, tous les 0,5 m.
 
 use super::travers::{PAS, altitude_a};
+use serde::{Deserialize, Serialize};
 
 /// Terrain remonté d'autant au-dessus du bord (m) : lecture arrêtée, derrière n'est pas une chute.
 const REMONTEE: f64 = 1.0;
@@ -115,14 +116,14 @@ pub struct Talus {
 }
 
 /// Haut et pied d'un talus placés par l'utilisateur (m depuis le bord).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TalusManuel {
     pub haut: f64,
     pub pied: f64,
 }
 
 /// Départ et arrivée d'une chute placés par l'utilisateur (m depuis le bord).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChuteManuelle {
     pub depart: f64,
     pub arrivee: f64,

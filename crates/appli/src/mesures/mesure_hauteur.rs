@@ -34,6 +34,7 @@ use eframe::egui::Context;
 use geo::geodesie::LonLat;
 use interface::tache::Tache;
 use interface::theme::nombre;
+use serde::{Deserialize, Serialize};
 use services::ClientWeb;
 use services::panoramax::Photo;
 
@@ -43,6 +44,7 @@ use crate::mesures::lectures::lire_sol_au_point;
 use crate::mesures::mesure_carte::MesureCarte;
 use crate::mesures::mesure_largeur::{EtatLargeur, InstantaneLargeur};
 use crate::mesures::preparation::{Preparations, photo_visee};
+use crate::mesures::seance::Seance;
 use crate::mesures::valeur_mesuree::ValeurMesuree;
 use crate::profil::{Recalage, Recalages};
 
@@ -117,7 +119,7 @@ impl VisePhoto {
 }
 
 /// Sommet : direction brute pointée dans une des photos visées.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sommet {
     pub photo: String,
     pub direction: Direction,
@@ -459,16 +461,17 @@ fn redresse(calage: &Calage, photo: &str, brute: Direction) -> Direction {
     Direction { cap, elevation }
 }
 
-/// Copie de l'état saisi, pour l'annulation, avec le sol lu de chaque mesure (pour ne pas le relire à la restauration).
-struct Instantane {
-    saisies: Vec<(Saisie, Option<SolAuPoint>)>,
-    courante: Option<usize>,
+/// Copie de l'état saisi, pour l'annulation et l'enregistrement, avec le sol lu de chaque mesure (pour ne pas le relire à
+/// la restauration).
+pub(super) struct Instantane {
+    pub(super) saisies: Vec<(Saisie, Option<SolAuPoint>)>,
+    pub(super) courante: Option<usize>,
     /// Mesures de la carte : elles s'annulent, se refont et s'effacent avec les hauteurs.
-    cartes: Vec<MesureCarte>,
+    pub(super) cartes: Vec<MesureCarte>,
     /// Largeurs et droite proposée : elles s'annulent, se refont et s'effacent avec les hauteurs.
-    largeur: InstantaneLargeur,
+    pub(super) largeur: InstantaneLargeur,
     /// Bords, accotements et talus des profils : ils s'annulent et se refont avec les mesures.
-    profils: Recalages,
+    pub(super) profils: Recalages,
 }
 
 /// Les mesures de hauteur de la session.
@@ -489,6 +492,8 @@ pub struct Mesures {
     profils: Recalages,
     /// Geste de réglage d'un profil dont l'état d'avant est déjà dans l'historique.
     geste_du_profil: Option<u64>,
+    /// Mesures non reprises ou non enregistrées : à dire dans l'onglet « Mesures ».
+    pub avertissement: Option<String>,
 }
 
 impl Mesures {
@@ -892,7 +897,7 @@ impl Mesures {
         self.courante = None;
     }
 
-    fn instantane(&self) -> Instantane {
+    pub(super) fn instantane(&self) -> Instantane {
         Instantane {
             saisies: self
                 .mesures
@@ -906,7 +911,7 @@ impl Mesures {
         }
     }
 
-    fn restaurer(&mut self, instantane: Instantane) {
+    pub(super) fn restaurer(&mut self, instantane: Instantane) {
         self.mesures = instantane
             .saisies
             .into_iter()
@@ -1149,6 +1154,7 @@ pub struct SessionHauteur {
     affichee: Option<(String, Instant)>,
     /// Dernière photo pour laquelle la vue a été orientée (ou ignorée).
     orientee: Option<String>,
+    pub(super) seance: Seance,
 }
 
 impl SessionHauteur {

@@ -11,6 +11,7 @@
 //! Porté de `web-measures` : `py/web_largeur.py` (`_nose_axis_at`, `_nose_range`, `nose_line`) et
 //! `docs/calculs/04-largeur-visionneuse.md` (§ 8.8). Conception : `docs/LARGEUR.md`.
 
+use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 
 use geo::geodesie::LonLat;
@@ -104,7 +105,7 @@ pub fn cap_de_la_route(axe: f64, suivante: Option<PointLocal>, distance: f64) ->
 
 /// Droite au sol : son centre (décalage 0) et le cap de la route à cet endroit. Elle est perpendiculaire à ce cap, son
 /// côté droit (décalages positifs) est à `cap + 90°`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Droite {
     pub centre: LonLat,
     /// Cap (degrés) de la route à la droite : la droite lui est perpendiculaire.
@@ -352,6 +353,26 @@ impl<'a> PhotoPosee<'a> {
     }
 }
 
+/// Directions du segment droit entre les points vus en `debut` et en `fin`, de l'un à l'autre en `intervalles` pas : vu de
+/// la caméra, un segment suit le grand cercle qui passe par ses deux bouts, où qu'il soit dans l'espace.
+pub fn directions_du_segment(
+    debut: Direction,
+    fin: Direction,
+    intervalles: usize,
+) -> Vec<Direction> {
+    let [a, b] = [debut, fin].map(|d| direction(d.cap, d.elevation));
+    (0..=intervalles)
+        .map(|i| {
+            let t = i as f64 / intervalles.max(1) as f64;
+            let v: Vecteur = std::array::from_fn(|k| a[k] + t * (b[k] - a[k]));
+            Direction {
+                cap: v[0].atan2(v[1]).to_degrees().rem_euclid(360.0),
+                elevation: v[2].atan2(v[0].hypot(v[1])).to_degrees(),
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,6 +429,29 @@ mod tests {
 
     fn proche(a: f64, b: f64, tolerance: f64, message: &str) {
         assert!((a - b).abs() <= tolerance, "{message} : {a} contre {b}");
+    }
+
+    /// Sur un sol plat, chaque direction du segment est celle d'un point de la droite entre les deux bords, à la précision
+    /// de la recherche du décalage près : 0,1 mm, soit 0,002° au plus à cette distance.
+    #[test]
+    fn le_segment_entre_deux_directions_suit_la_droite_au_sol() {
+        let pose = pose(350.0, 2.0, -1.5);
+        let photo = PhotoPosee::nouvelle(&pose, None);
+        let droite = droite_devant(350.0, 7.0);
+        let bouts = [-3.0, 4.0].map(|m| photo.direction_du_decalage(&droite, m));
+        let directions = directions_du_segment(bouts[0], bouts[1], 12);
+        assert_eq!(directions.len(), 13);
+        for d in &directions {
+            let decalage = photo.decalage_de_la_direction(&droite, *d);
+            assert!(
+                (-3.0 - PRECISION_DE_RECHERCHE..=4.0 + PRECISION_DE_RECHERCHE).contains(&decalage),
+                "{decalage}"
+            );
+            let attendue = photo.direction_du_decalage(&droite, decalage);
+            proche(d.elevation, attendue.elevation, 2e-3, "élévation");
+            let ecart = (d.cap - attendue.cap + 180.0).rem_euclid(360.0) - 180.0;
+            proche(ecart, 0.0, 2e-3, "cap");
+        }
     }
 
     #[test]

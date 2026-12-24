@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Mesures de hauteur, de largeur et sur la carte : lectures préparatoires, état, dessin et panneaux.
+//! Mesures de hauteur, de largeur et sur la carte : lectures préparatoires, état, dessin, panneaux et reprise d'une
+//! séance à l'autre.
 
 pub mod dessin_hauteur;
 pub mod dessin_largeur;
@@ -16,5 +17,6 @@ pub mod mesure_largeur;
 pub mod panneau_hauteur;
 pub mod panneau_largeur;
 pub mod preparation;
+pub mod seance;
 pub mod seconde_photo;
 pub mod valeur_mesuree;

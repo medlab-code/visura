@@ -12,6 +12,7 @@
 //! sans a priori de campagne). Les profils de campagne viendront plus tard.
 
 use geo::geodesie::LonLat;
+use serde::{Deserialize, Serialize};
 
 use crate::inclinaison::composantes;
 use crate::points::Vecteur;
@@ -19,7 +20,7 @@ use crate::repere::decaler;
 use crate::somme::somme;
 
 /// Modèle de terrain qui a donné les altitudes du sol.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceSol {
     /// MNT LiDAR HD 50 cm, publié département par département.
     LidarHd,
@@ -38,7 +39,7 @@ impl SourceSol {
 }
 
 /// Pente et dévers du sol sous le véhicule (degrés), avec le modèle de terrain qui les a donnés.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SolVehicule {
     /// Pente en long : positive en montée (la verticale penche vers l'avant).
     pub pente: f64,

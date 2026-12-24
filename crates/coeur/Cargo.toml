@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 geo = { path = "../geo" }
+serde = { version = "=1.0.230", features = ["derive"] }
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 # Décodage JPEG à l'échelle DCT (1/2, 1/4, 1/8), sans rayon (pas de threads, compilable pour wasm32).
 jpeg-decoder = { version = "=0.3.2", default-features = false }

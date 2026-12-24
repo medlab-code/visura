@@ -71,7 +71,7 @@ fn comparer_verticales(ecarts: &mut Ecarts, obtenues: &Verticales, attendues: &V
         attendues["aretes"].as_u64().unwrap()
     );
     assert_eq!(
-        obtenues.raison_fragile,
+        obtenues.raison_fragile.as_deref(),
         attendues["raison_fragile"].as_str()
     );
 }

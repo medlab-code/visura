@@ -30,10 +30,13 @@ use coeur::verticales::Estimation;
 use coeur::visee::PhotoVisee;
 use eframe::egui::Context;
 use interface::tache::Tache;
+use serde::{Deserialize, Serialize};
 use services::ClientWeb;
 use services::panoramax::Photo;
 
-use crate::mesures::lectures::{est_a_360, lire_inclinaison_image, lire_sol, verifier_position};
+use crate::mesures::lectures::{
+    est_a_360, est_reprise, lire_inclinaison_image, lire_sol, verifier_position,
+};
 
 /// Délai minimal avant de relancer une lecture échouée à cause du réseau.
 const ATTENTE_RELANCE: Duration = Duration::from_secs(10);
@@ -146,6 +149,59 @@ struct Preparation {
     resultat: Option<Resultat>,
 }
 
+/// Une [`Etape`] telle qu'on l'enregistre : une lecture en cours ou à relancer est à refaire.
+#[derive(Serialize, Deserialize)]
+enum EtapeGardee {
+    ALire,
+    Faite,
+    Refusee(String),
+}
+
+impl EtapeGardee {
+    fn de<T>(etape: &Etape<T>) -> Self {
+        match etape {
+            Etape::Faite => Self::Faite,
+            Etape::Echouee {
+                raison,
+                relancable: false,
+                ..
+            } if raison != MOTIF_INTERROMPUE => Self::Refusee(raison.clone()),
+            _ => Self::ALire,
+        }
+    }
+
+    fn reprendre<T: Send + 'static>(self) -> Etape<T> {
+        match self {
+            Self::ALire => Etape::Libre,
+            Self::Faite => Etape::Faite,
+            Self::Refusee(raison) => Etape::echec_definitif(raison),
+        }
+    }
+}
+
+/// Lectures d'une photo, telles qu'on les enregistre.
+#[derive(Serialize, Deserialize)]
+struct PreparationGardee {
+    id: String,
+    sequence: Option<String>,
+    cap: f64,
+    image: EtapeGardee,
+    sol: EtapeGardee,
+    position: EtapeGardee,
+    resultat: Option<Resultat>,
+    calage: Option<PhotoCalage>,
+}
+
+/// Ce qui cale les photos mesurées, à enregistrer avec les mesures : elles se recalculent alors à l'identique, sans
+/// réseau.
+#[derive(Default, Serialize, Deserialize)]
+pub struct LecturesGardees {
+    photos: Vec<PreparationGardee>,
+    sequences: Vec<(String, Resultat)>,
+    ponts_detectes: BTreeMap<String, bool>,
+    ponts_a_la_main: BTreeMap<String, bool>,
+}
+
 /// Photos préparées de la session : calage, positions vérifiées et lectures en cours.
 pub struct Preparations {
     calage: Calage,
@@ -223,7 +279,7 @@ impl Preparations {
                 resultat: None,
             });
         if preparation.image.a_lancer(delai) {
-            if photo.url_hd.is_some() {
+            if photo.url_hd.is_some() || est_reprise(photo) {
                 let photo = photo.clone();
                 preparation
                     .image
@@ -287,6 +343,77 @@ impl Preparations {
         change
     }
 
+    /// Les lectures dont dépendent les mesures des photos `mesurees` : les leurs, et celles des autres photos de leurs
+    /// séquences, qui servent au modèle du LiDAR.
+    pub fn garder(&self, mesurees: &[&Photo]) -> LecturesGardees {
+        let de_la_sequence = |sequence: &Option<String>| {
+            sequence.is_some() && mesurees.iter().any(|photo| photo.sequence == *sequence)
+        };
+        let mesuree = |id: &str| mesurees.iter().any(|photo| photo.id == id);
+        let ponts = |etats: &BTreeMap<String, bool>| {
+            etats
+                .iter()
+                .filter(|(id, _)| mesuree(id))
+                .map(|(id, etat)| (id.clone(), *etat))
+                .collect()
+        };
+        let mut photos: Vec<PreparationGardee> = self
+            .photos
+            .iter()
+            .filter(|(id, photo)| mesuree(id) || de_la_sequence(&photo.sequence))
+            .map(|(id, photo)| PreparationGardee {
+                id: id.clone(),
+                sequence: photo.sequence.clone(),
+                cap: photo.cap,
+                image: EtapeGardee::de(&photo.image),
+                sol: EtapeGardee::de(&photo.sol),
+                position: EtapeGardee::de(&photo.position),
+                resultat: photo.resultat.clone(),
+                calage: self.calage.photos.get(id).cloned(),
+            })
+            .collect();
+        // L'ordre d'une table de hachage change à chaque lancement : le fichier, lui, ne doit changer qu'avec son contenu.
+        photos.sort_by(|a, b| a.id.cmp(&b.id));
+        LecturesGardees {
+            photos,
+            sequences: self
+                .sequences
+                .iter()
+                .filter(|(sequence, _)| de_la_sequence(&Some(sequence.clone())))
+                .cloned()
+                .collect(),
+            ponts_detectes: ponts(&self.ponts_detectes),
+            ponts_a_la_main: ponts(&self.ponts_a_la_main),
+        }
+    }
+
+    /// Préparations d'une séance reprise : ce qui a été lu ne l'est plus, le reste le sera à la prochaine mesure.
+    pub fn reprendre(gardees: LecturesGardees) -> Self {
+        let mut preparations = Self {
+            sequences: gardees.sequences,
+            ponts_detectes: gardees.ponts_detectes,
+            ponts_a_la_main: gardees.ponts_a_la_main,
+            ..Self::default()
+        };
+        for photo in gardees.photos {
+            if let Some(calage) = photo.calage {
+                preparations.calage.photos.insert(photo.id.clone(), calage);
+            }
+            preparations.photos.insert(
+                photo.id,
+                Preparation {
+                    sequence: photo.sequence,
+                    cap: photo.cap,
+                    image: photo.image.reprendre(),
+                    sol: photo.sol.reprendre(),
+                    position: photo.position.reprendre(),
+                    resultat: photo.resultat,
+                },
+            );
+        }
+        preparations
+    }
+
     /// Essais : range les verticales d'une photo, comme si la lecture de son image était arrivée.
     #[cfg(test)]
     pub fn donner_verticales(
@@ -302,6 +429,31 @@ impl Preparations {
     #[cfg(test)]
     pub fn donner_calage(&mut self, id: &str, photo: PhotoCalage) {
         self.calage.photos.insert(id.to_owned(), photo);
+    }
+
+    /// Essais : photo de la séquence `sequence` dont toutes les lectures sont faites.
+    #[cfg(test)]
+    pub fn donner_lectures(&mut self, id: &str, sequence: &str, calage: PhotoCalage) {
+        let preparation = Preparation {
+            sequence: Some(sequence.to_owned()),
+            cap: calage.cap,
+            image: Etape::Faite,
+            sol: Etape::Faite,
+            position: Etape::Faite,
+            resultat: None,
+        };
+        self.photos.insert(id.to_owned(), preparation);
+        self.donner_calage(id, calage);
+    }
+
+    /// Essais : une lecture de la photo serait lancée par [`Preparations::preparer`].
+    #[cfg(test)]
+    pub fn reste_a_lire(&self, id: &str) -> bool {
+        self.photos.get(id).is_none_or(|photo| {
+            photo.image.a_lancer(Duration::ZERO)
+                || photo.sol.a_lancer(Duration::ZERO)
+                || photo.position.a_lancer(Duration::ZERO)
+        })
     }
 
     /// Essais : range la position vérifiée d'une séquence.

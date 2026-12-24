@@ -1,0 +1,421 @@
+{
+ "format": "visura/mesures",
+ "version": 1,
+ "photos": [
+  {
+   "id": "a",
+   "sequence": "seq",
+   "position": {
+    "lon": 5.0415,
+    "lat": 47.322
+   },
+   "cap": 0.0,
+   "cap_precis": null,
+   "date": null,
+   "producteur": null,
+   "fournisseurs": [],
+   "licence": null,
+   "precision_horizontale": null,
+   "precision_declaree": null,
+   "correction_differentielle": false,
+   "altitude_ellipsoidale": null,
+   "a_360": true,
+   "champ_horizontal": null
+  },
+  {
+   "id": "b",
+   "sequence": "seq",
+   "position": {
+    "lon": 5.041685190431232,
+    "lat": 47.322053967938665
+   },
+   "cap": 0.0,
+   "cap_precis": null,
+   "date": null,
+   "producteur": null,
+   "fournisseurs": [],
+   "licence": null,
+   "precision_horizontale": null,
+   "precision_declaree": null,
+   "correction_differentielle": false,
+   "altitude_ellipsoidale": null,
+   "a_360": true,
+   "champ_horizontal": null
+  },
+  {
+   "id": "large",
+   "sequence": null,
+   "position": {
+    "lon": 5.04,
+    "lat": 47.32
+   },
+   "cap": 0.0,
+   "cap_precis": null,
+   "date": null,
+   "producteur": null,
+   "fournisseurs": [],
+   "licence": null,
+   "precision_horizontale": null,
+   "precision_declaree": null,
+   "correction_differentielle": false,
+   "altitude_ellipsoidale": null,
+   "a_360": true,
+   "champ_horizontal": null
+  }
+ ],
+ "hauteurs": [
+  {
+   "nom": "Hauteur 1",
+   "visees": [
+    {
+     "photo": "a",
+     "direction": {
+      "cap": 13.495733280795811,
+      "elevation": -4.448136969335406
+     },
+     "pied": null,
+     "axe": 0.0
+    },
+    {
+     "photo": "b",
+     "direction": {
+      "cap": 337.16634582208246,
+      "elevation": -5.541166443639222
+     },
+     "pied": null,
+     "axe": 0.0
+    }
+   ],
+   "sommets": [
+    {
+     "photo": "a",
+     "direction": {
+      "cap": 13.468077912301645,
+      "elevation": 0.4885323338185286
+     }
+    }
+   ],
+   "ajout": false,
+   "sol_lu": {
+    "position": {
+     "lon": 5.0415,
+     "lat": 47.322
+    },
+    "sol": {
+     "altitude": 250.0,
+     "incertitude": 0.08
+    }
+   }
+  }
+ ],
+ "largeurs": [
+  {
+   "nom": "Largeur 1",
+   "photo": "large",
+   "droite": {
+    "centre": {
+     "lon": 5.04,
+     "lat": 47.32004497329799
+    },
+    "cap": 0.0
+   },
+   "directions": [
+    {
+     "cap": 322.04574554684865,
+     "elevation": -17.5053172430783
+    },
+    {
+     "cap": 26.56507062461981,
+     "elevation": -19.685727017654905
+    }
+   ],
+   "decalages": [
+    -3.9000000000000004,
+    2.4999999999999996
+   ],
+   "incertitude": 0.43745571704702685,
+   "calee": true,
+   "pose": {
+    "position": {
+     "lon": 5.04,
+     "lat": 47.32
+    },
+    "cap": 0.0,
+    "hauteur": 2.0,
+    "origine_hauteur": "Profil",
+    "hauteur_sigma": 0.04,
+    "verticale_vraie": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "sigma_inclinaison": {
+     "tangage": 0.5,
+     "roulis": 1.0
+    },
+    "origine_inclinaison": "Route",
+    "sol_plat": null,
+    "niveau_sol": 300.0,
+    "sigma_sol": 0.02,
+    "origine_sigma_sol": "LidarHd"
+   }
+  }
+ ],
+ "carte": [
+  {
+   "nom": "Longueur 1",
+   "points": [
+    {
+     "lon": 5.0415,
+     "lat": 47.322
+    },
+    {
+     "lon": 5.0415,
+     "lat": 47.322
+    }
+   ],
+   "resultat": {
+    "Longueur": {
+     "metres": 12.345,
+     "incertitude": null
+    }
+   },
+   "photo": null
+  }
+ ],
+ "profils": {
+  "a": {
+   "bords": {
+    "gauche": -3.2,
+    "droit": null
+   },
+   "accotements": {
+    "gauche": null,
+    "droit": null
+   },
+   "chute": {
+    "gauche": null,
+    "droit": null
+   },
+   "talus": {
+    "gauche": null,
+    "droit": null
+   }
+  }
+ },
+ "lectures": {
+  "photos": [
+   {
+    "id": "a",
+    "sequence": "seq",
+    "cap": 0.0,
+    "image": "Faite",
+    "sol": "Faite",
+    "position": "Faite",
+    "resultat": null,
+    "calage": {
+     "sequence": "seq",
+     "cap": 0.0,
+     "verticales": null,
+     "verticales_elargies": null,
+     "sol": {
+      "pente": 3.0,
+      "devers": 0.7,
+      "source": "LidarHd"
+     },
+     "relief": null
+    }
+   },
+   {
+    "id": "b",
+    "sequence": "seq",
+    "cap": 0.0,
+    "image": "Faite",
+    "sol": "Faite",
+    "position": "Faite",
+    "resultat": null,
+    "calage": {
+     "sequence": "seq",
+     "cap": 0.0,
+     "verticales": null,
+     "verticales_elargies": null,
+     "sol": {
+      "pente": 3.0,
+      "devers": 0.7,
+      "source": "LidarHd"
+     },
+     "relief": null
+    }
+   },
+   {
+    "id": "p0",
+    "sequence": "seq",
+    "cap": 0.0,
+    "image": "Faite",
+    "sol": "Faite",
+    "position": "Faite",
+    "resultat": null,
+    "calage": {
+     "sequence": "seq",
+     "cap": 0.0,
+     "verticales": {
+      "verticale_vraie": [
+       0.00522878832128237,
+       0.052335240799583654,
+       0.9986158832820259
+      ],
+      "inclinaison": 3.0,
+      "vers_cap": 0.0,
+      "dispersion": 0.1,
+      "nombre_segments": 80,
+      "sigma": 0.12,
+      "aretes": 12,
+      "plus_grand_vide": 90.0,
+      "sigma_tangage": 0.1,
+      "sigma_roulis": 0.1,
+      "raison_fragile": null
+     },
+     "verticales_elargies": null,
+     "sol": {
+      "pente": 2.0,
+      "devers": 0.7,
+      "source": "LidarHd"
+     },
+     "relief": null
+    }
+   },
+   {
+    "id": "p1",
+    "sequence": "seq",
+    "cap": 0.0,
+    "image": "Faite",
+    "sol": "Faite",
+    "position": "Faite",
+    "resultat": null,
+    "calage": {
+     "sequence": "seq",
+     "cap": 0.0,
+     "verticales": {
+      "verticale_vraie": [
+       0.00523596383141958,
+       0.0,
+       0.9999862922474267
+      ],
+      "inclinaison": 0.0,
+      "vers_cap": 0.0,
+      "dispersion": 0.1,
+      "nombre_segments": 80,
+      "sigma": 0.12,
+      "aretes": 12,
+      "plus_grand_vide": 90.0,
+      "sigma_tangage": 0.1,
+      "sigma_roulis": 0.1,
+      "raison_fragile": null
+     },
+     "verticales_elargies": null,
+     "sol": {
+      "pente": -1.0,
+      "devers": 0.7,
+      "source": "LidarHd"
+     },
+     "relief": null
+    }
+   },
+   {
+    "id": "p2",
+    "sequence": "seq",
+    "cap": 0.0,
+    "image": "Faite",
+    "sol": "Faite",
+    "position": "Faite",
+    "resultat": null,
+    "calage": {
+     "sequence": "seq",
+     "cap": 0.0,
+     "verticales": {
+      "verticale_vraie": [
+       0.005216039951380869,
+       0.08715455711327588,
+       0.996181146228744
+      ],
+      "inclinaison": 5.0,
+      "vers_cap": 0.0,
+      "dispersion": 0.1,
+      "nombre_segments": 80,
+      "sigma": 0.12,
+      "aretes": 12,
+      "plus_grand_vide": 90.0,
+      "sigma_tangage": 0.1,
+      "sigma_roulis": 0.1,
+      "raison_fragile": null
+     },
+     "verticales_elargies": null,
+     "sol": {
+      "pente": 4.0,
+      "devers": 0.7,
+      "source": "LidarHd"
+     },
+     "relief": null
+    }
+   },
+   {
+    "id": "p3",
+    "sequence": "seq",
+    "cap": 0.0,
+    "image": "Faite",
+    "sol": "Faite",
+    "position": "Faite",
+    "resultat": null,
+    "calage": {
+     "sequence": "seq",
+     "cap": 0.0,
+     "verticales": {
+      "verticale_vraie": [
+       0.005235166390624792,
+       0.01745216727687999,
+       0.9998339936660497
+      ],
+      "inclinaison": 1.0,
+      "vers_cap": 0.0,
+      "dispersion": 0.1,
+      "nombre_segments": 80,
+      "sigma": 0.12,
+      "aretes": 12,
+      "plus_grand_vide": 90.0,
+      "sigma_tangage": 0.1,
+      "sigma_roulis": 0.1,
+      "raison_fragile": null
+     },
+     "verticales_elargies": null,
+     "sol": {
+      "pente": 0.0,
+      "devers": 0.7,
+      "source": "LidarHd"
+     },
+     "relief": null
+    }
+   }
+  ],
+  "sequences": [
+   [
+    "seq",
+    {
+     "precision": 0.05,
+     "terrain": {
+      "Connu": "LidarHd"
+     },
+     "motif": "",
+     "nombre_photos": 5,
+     "dispersion": 0.02,
+     "hauteur_camera": 2.3,
+     "provisoire": false
+    }
+   ]
+  ],
+  "ponts_detectes": {},
+  "ponts_a_la_main": {
+   "a": false,
+   "b": false
+  }
+ }
+}
