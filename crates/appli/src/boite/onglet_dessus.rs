@@ -145,13 +145,13 @@ fn options_du_dessus(
     }
 }
 
-/// Infobulle du bouton « Exporter en GeoTIFF… » quand il peut servir.
-const EXPORT_GEOTIFF: &str = "Enregistre la vue affichée sur la carte en GeoTIFF, en Lambert 93 (EPSG:2154), pour l'ouvrir dans un SIG comme QGIS";
+/// Infobulle du bouton « Exporter en GeoTIFF » quand il peut servir.
+const EXPORT_GEOTIFF: &str = "Enregistre la vue affichée sur la carte dans le dossier Images, sous-dossier Visura, comme les captures : GeoTIFF en Lambert 93 (EPSG:2154), à ouvrir dans un SIG comme QGIS";
 
 /// Bouton d'export de la vue affichée sur la carte, grisé sans vue ou pendant un export, et message du dernier export.
 fn bouton_export(ui: &mut Ui, export: &mut ExportDessus, vue_sur_la_carte: bool) {
     let raison = export.raison_de_l_interdiction(vue_sur_la_carte);
-    let reponse = ui.add_enabled(raison.is_none(), Button::new("Exporter en GeoTIFF…"));
+    let reponse = ui.add_enabled(raison.is_none(), Button::new("Exporter en GeoTIFF"));
     let reponse = match raison {
         Some(raison) => reponse.on_disabled_hover_text(raison),
         None => reponse.on_hover_text(EXPORT_GEOTIFF),

@@ -11,8 +11,10 @@ use std::time::{Duration, Instant};
 use eframe::egui::Context;
 use interface::tache::Tache;
 use services::ClientWeb;
-use services::lieu::decrire_lieu;
+use services::lieu::{Lieu, decrire_lieu};
 use services::panoramax::Photo;
+
+use crate::photo::fichier_image;
 
 /// Temps pendant lequel une photo doit rester affichée avant la recherche de son lieu (valeur de départ, à ajuster à
 /// l'essai).
@@ -53,6 +55,8 @@ struct LieuConnu {
     etiquette: Option<String>,
     /// Numéro de route (« D974 »), s'il est connu.
     voie: Option<String>,
+    /// Nom donné aux images enregistrées de la photo.
+    nom_de_fichier: Option<String>,
     /// Aucune requête n'a échoué : l'étiquette est définitive.
     complet: bool,
     /// Déjà redemandé une fois parce qu'incomplet.
@@ -65,8 +69,8 @@ fn a_redemander(connu: &LieuConnu) -> bool {
     !connu.complet && !connu.redemande
 }
 
-/// Lieu trouvé pour une photo : son identifiant, son étiquette, sa route et s'il est complet.
-type LieuTrouve = (String, Option<String>, Option<String>, bool);
+/// Lieu trouvé pour une photo, avec l'identifiant de celle-ci ; vide et incomplet si la recherche a échoué.
+type LieuTrouve = (String, Lieu);
 
 pub struct LieuxPhoto {
     client: Arc<ClientWeb>,
@@ -98,6 +102,11 @@ impl LieuxPhoto {
     /// Numéro de route de la photo d'identifiant `id`, s'il est connu.
     pub fn voie(&self, id: &str) -> Option<&str> {
         self.etiquettes.get(id)?.voie.as_deref()
+    }
+
+    /// Nom donné aux images enregistrées de la photo d'identifiant `id`, si son lieu est connu.
+    pub fn nom_de_fichier(&self, id: &str) -> Option<&str> {
+        self.etiquettes.get(id)?.nom_de_fichier.as_deref()
     }
 
     /// Relève le lieu arrivé et lance la recherche de celui de `fiche` (la photo affichée, `None` si aucune ou en
@@ -143,7 +152,7 @@ impl LieuxPhoto {
         let Some(tache) = &mut self.en_cours else {
             return;
         };
-        let Some((id, etiquette, voie, complet)) = tache.relever() else {
+        let Some((id, lieu)) = tache.relever() else {
             // Fil mort sans résultat : plus rien à attendre.
             if !tache.en_cours() {
                 self.en_cours = None;
@@ -153,13 +162,16 @@ impl LieuxPhoto {
         self.en_cours = None;
         let connu = self.etiquettes.entry(id).or_default();
         // Un nouvel essai qui échoue tout à fait ne retire pas l'étiquette partielle déjà affichée.
-        if etiquette.is_some() {
-            connu.etiquette = etiquette;
+        if let Some(etiquette) = lieu.texte() {
+            connu.etiquette = Some(etiquette);
         }
-        if voie.is_some() {
-            connu.voie = voie;
+        if let Some(nom) = fichier_image::nom_du_lieu(&lieu) {
+            connu.nom_de_fichier = Some(nom);
         }
-        connu.complet = complet;
+        connu.complet = lieu.complet;
+        if lieu.voie.is_some() {
+            connu.voie = lieu.voie;
+        }
     }
 
     fn demander(&mut self, contexte: &Context, fiche: &Photo) {
@@ -183,13 +195,7 @@ impl LieuxPhoto {
                 cap,
                 sequence.as_deref(),
             );
-            match lieu {
-                Ok(lieu) => {
-                    let texte = lieu.texte();
-                    (id, texte, lieu.voie, lieu.complet)
-                }
-                Err(_) => (id, None, None, false),
-            }
+            (id, lieu.unwrap_or_default())
         }));
     }
 }

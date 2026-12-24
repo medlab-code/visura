@@ -915,10 +915,11 @@ impl Visura {
         let date = self
             .fiche_en_memoire(&vue.photo)
             .and_then(|photo| photo.date);
+        let nom = self.lieux.nom_de_fichier(&vue.photo);
         match self.rendu_dessus.copier_l_image(&wgpu.device, &wgpu.queue) {
             Ok(copie) => {
                 self.export_dessus
-                    .lancer(contexte, cadre, copie, &vue, date.as_deref());
+                    .lancer(contexte, copie, &vue, date.as_deref(), nom);
             }
             Err(erreur) => self.export_dessus.echouer(&erreur),
         }
@@ -1243,6 +1244,7 @@ impl Visura {
                     },
                     instance: instance.as_deref(),
                     reglage: &mut self.reglage,
+                    nom_du_lieu: self.lieux.nom_de_fichier(&photo.fiche.id),
                     capture: &mut self.capture,
                     sig: &mut self.sig,
                     masque_fiche: self.fiches_sig.capture_en_cours(),

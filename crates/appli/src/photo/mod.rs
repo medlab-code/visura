@@ -10,6 +10,7 @@ pub mod carte_dates;
 pub mod commandes_photo;
 pub mod dates;
 pub mod etiquette_instance;
+pub mod fichier_image;
 pub mod lecteur;
 pub mod lieu_photo;
 pub mod memoire_images;

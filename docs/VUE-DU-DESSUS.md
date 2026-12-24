@@ -529,7 +529,8 @@ un groupe 2 dans `dessus.wgsl`.
   caméra. Au-delà de la droite, la carrosserie se voit si la droite la traverse.
 - Mesure de hauteur (donc sous la loupe) et recalage d'un objet SIG : le véhicule reparaît, car une visée sur le sol d'une autre photo
   serait fausse.
-- Fiche PDF d'un objet SIG : la photo telle quelle. Capture en PNG : le nom du fichier finit par `-vehicule-masque`.
+- Fiche PDF d'un objet SIG : la photo telle quelle. Capture en PNG : le nom du fichier ne finit par `-vehicule-masque`
+  que si le lieu est inconnu (§ 3septies).
 - La photo gardée porte la version du masque : elle n'est refaite que si le masque montré change. Bouton éteint : ni passe
   ni panorama gardé (reste le pipeline, s'il a servi), image identique.
 - Limites : tout est supposé au ras de la route, un objet en hauteur ou un talus est donc déformé ; voisines à 15 m au plus ; pas de
@@ -798,14 +799,17 @@ autres lieux, l'écart au bord change de 0,8 cm au plus.
 
 ## 3septies. Lot D5 : export GeoTIFF
 
-Bouton « Exporter en GeoTIFF… » de l'onglet « Vue du dessus » (`export_dessus.rs`, `coeur/src/dessus/geotiff.rs`).
+Bouton « Exporter en GeoTIFF » de l'onglet « Vue du dessus » (`export_dessus.rs`, `coeur/src/dessus/geotiff.rs`).
 
 - **Fonctionnement** : au clic, `main.rs` copie la texture du dernier rendu dans un tampon (`RenduDessus::copier_l_image`,
   lignes remplies à 256 octets, remplissage retiré à la lecture) et fige les coins, la photo (UUID entier) et sa date de la
   vue affichée : une photo arrivée ensuite ne change rien. Le fil de fond (`Tache`) lit le tampon (`map_async`, sans
-  attente dans l'interface), ouvre la fenêtre « Enregistrer sous » (`rfd`, portail XDG, rattachée à la fenêtre
-  principale ; nom `vue-du-dessus-<UUID>.tif`, dossier Téléchargements), encode, écrit dans un fichier temporaire du même
-  dossier puis le renomme. Un nom sans extension reçoit `.tif`, refusé si ce fichier existe déjà. Annulation : rien d'écrit, aucun message.
+  attente dans l'interface), encode, écrit dans un fichier temporaire du même dossier puis le renomme. Depuis le
+  24/12/2026, l'enregistrement suit celui des captures de la photo, sans fenêtre « Enregistrer sous » : dossier Images,
+  sous-dossier `Visura`. Les deux prennent le nom du lieu (`photo/fichier_image.rs`) :
+  `[route]_PR_[numéro]_[distance]_[commune]`, par exemple `D114D_PR_0_0241_Commarin.tif` ; `PR_4_moins_0185` avant le PR ;
+  un élément inconnu est omis ; un nom déjà pris reçoit `_2`, `_3`… Lieu inconnu :
+  `visura-<AAAA-MM-JJ>-<HHMMSS>-<UUID>-vue-du-dessus.tif`.
 - **Format** (porté de `geotiff`, `src/dessus-webgl.js`) : petit-boutiste, Lambert 93 (EPSG:2154), 4 canaux de 8 bits,
   deflate zlib avec prédicteur 2, une seule bande, alpha non associé (étiquette 338 = 2), transformation affine
   (34264) exacte aux coins haut gauche, haut droit et bas gauche. Le fichier ne contient que de l'ASCII dans sa description :
@@ -815,11 +819,9 @@ Bouton « Exporter en GeoTIFF… » de l'onglet « Vue du dessus » (`export_des
   prémultiplié) ; écriture sans fichier tronqué ; dimensions du cadre lues dans le cadre (16 × 30 m, ou 30 × 30 m).
 - **Essais** : lecture par un lecteur indépendant (`tiff`, en `dev-dependencies` de `coeur`) : mêmes pixels, étiquettes ;
   trois coins à moins de 1 mm, quatrième à 0,04 mm mesuré (cadre oblique de 16 × 30 m, tolérance 5 mm) ; remplissage des
-  lignes (largeur 50 px, sur la carte graphique si elle existe) ; alpha ; extension ; nom ; description ; bouton grisé.
+  lignes (largeur 50 px, sur la carte graphique si elle existe) ; alpha ; nom ; description ; bouton grisé.
   Contrôle par `gdalinfo` (essai ignoré `ecrire_un_fichier_pour_gdal`) : EPSG:2154, coins, 4 bandes, alpha, aucun avertissement.
-- **`rfd`** ne distingue pas l'annulation d'un portail absent ou en échec (`save_file` rend `None`) : sans portail ni
-  `zenity`, le clic ne produit donc rien, sans message.
-- **Accord de l'auteur** après livraison (Linux, 19/12/2026). **Non vérifié** : Windows (fenêtre « Enregistrer sous », renommage).
+- **Accord de l'auteur** après livraison (Linux, 19/12/2026). **Non vérifié** : Windows (dossier, renommage).
 
 ## 4. Constantes reprises du site
 

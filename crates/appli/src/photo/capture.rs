@@ -3,8 +3,8 @@
 
 //! Capture de la photo affichée, en deux versions : « Image seule » (la photo, sans rien d'autre) et « Avec annotations »
 //! (la vue sans les barres d'outils, la colonne de commandes ni la barre de lecture). Le menu s'ouvre sous le bouton de
-//! la barre du haut ; l'image est enregistrée en PNG dans le dossier Images de l'utilisateur (sous-dossier `Visura`) et
-//! copiée dans le presse-papiers.
+//! la barre du haut ; l'image est enregistrée en PNG dans le dossier Images de l'utilisateur (sous-dossier `Visura`),
+//! nommée d'après le lieu (voir `fichier_image`), et copiée dans le presse-papiers.
 //!
 //! Déroulement : le clic sur une entrée du menu met la demande en préparation ; à l'image suivante, la visionneuse
 //! dessine la version voulue (voir `Capture::masque`) et on demande à egui une capture de la fenêtre ; elle arrive
@@ -12,7 +12,7 @@
 //! presse-papiers (longs en 4K) se font dans un fil, pour ne pas bloquer l'affichage. La visionneuse garde la version
 //! voulue jusqu'à l'arrivée de la capture.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
@@ -23,7 +23,7 @@ use eframe::egui::{
 };
 
 use crate::horloge::{self, DateHeure};
-use crate::photo::barre_photo;
+use crate::photo::{barre_photo, fichier_image};
 
 /// Durée d'affichage du message de confirmation (valeur de départ, à ajuster à l'essai).
 const DUREE_MESSAGE: Duration = Duration::from_secs(3);
@@ -32,9 +32,6 @@ const DELAI_CAPTURE: Duration = Duration::from_secs(3);
 /// Écart entre le bouton de la barre et le menu (valeur de départ, à ajuster à l'essai).
 const ECART_MENU: f32 = 6.0;
 const LARGEUR_MENU: f32 = 170.0;
-/// Sous-dossier du dossier Images de l'utilisateur.
-const SOUS_DOSSIER: &str = "Visura";
-
 /// Ce que la capture montre.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -59,8 +56,10 @@ enum Etape {
 
 struct Demande {
     mode: Mode,
-    /// Identifiant de la photo, pour le nom du fichier.
+    /// Identifiant de la photo, pour le nom du fichier si le lieu est inconnu.
     id: String,
+    /// Nom de fichier tiré du lieu de la photo, s'il est connu.
+    nom_du_lieu: Option<String>,
     /// Le véhicule est masqué : une partie du sol vient des photos voisines.
     vehicule_masque: bool,
     etape: Etape,
@@ -83,10 +82,16 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// Lance une capture de la photo `id` dans la version `mode` ; `vehicule_masque` : l'image est recomposée, le nom du
-    /// fichier le dira.
+    /// Lance une capture de la photo `id` dans la version `mode`. Le fichier prend le nom `nom_du_lieu` ; s'il est inconnu,
+    /// il dira `id` et si l'image est recomposée (`vehicule_masque`).
     /// Sans effet tant qu'un enregistrement précédent n'est pas fini (voir `occupee`).
-    pub fn demander(&mut self, mode: Mode, id: &str, vehicule_masque: bool) {
+    pub fn demander(
+        &mut self,
+        mode: Mode,
+        id: &str,
+        nom_du_lieu: Option<&str>,
+        vehicule_masque: bool,
+    ) {
         if self.occupee() {
             return;
         }
@@ -94,6 +99,7 @@ impl Capture {
         self.demande = Some(Demande {
             mode,
             id: id.to_owned(),
+            nom_du_lieu: nom_du_lieu.map(str::to_owned),
             vehicule_masque,
             etape: Etape::Preparation,
         });
@@ -214,16 +220,9 @@ impl Capture {
             rectangle_en_pixels(zone, pixels_par_point, [image.width(), image.height()])
                 .ok_or("Capture impossible : la photo n'est pas dans l'image reçue")?;
         let (largeur, hauteur, octets) = decouper(image, rectangle);
-        let dossier = dossier_des_captures()
-            .ok_or("Capture impossible : dossier Images de l'utilisateur introuvable")?;
-        std::fs::create_dir_all(&dossier)
-            .map_err(|e| format!("Capture impossible : dossier {} : {e}", dossier.display()))?;
-        let nom = nom_de_fichier(
-            horloge::maintenant(),
-            &demande.id,
-            demande.mode,
-            demande.vehicule_masque,
-        );
+        let dossier = fichier_image::dossier().map_err(|e| format!("Capture impossible : {e}"))?;
+        let nom = nom_de_la_capture(demande, horloge::maintenant());
+        let nom = fichier_image::nom_libre(&dossier, &nom, "png");
         let mut presse_papiers = self.presse_papiers.take();
         let (envoi, reception) = channel();
         let contexte = ctx.clone();
@@ -316,21 +315,23 @@ pub fn afficher_menu(ui: &Ui, bouton: Rect, ancre: Pos2, capture: &mut Capture) 
     choix
 }
 
-/// `visura-AAAA-MM-JJ-HHMMSS-<identifiant entier de la photo>[-annotee][-vehicule-masque].png` (date et heure de France).
-fn nom_de_fichier(date: DateHeure, id: &str, mode: Mode, vehicule_masque: bool) -> String {
-    let [an, mois, jour, heure, minute, seconde] = date;
-    let suffixe = match mode {
+/// Nom d'une capture sans son extension : celui du lieu ou, s'il est inconnu, la date et la photo, suivies de
+/// `[-annotee][-vehicule-masque]`.
+fn nom_de_la_capture(demande: &Demande, date: DateHeure) -> String {
+    if let Some(nom) = &demande.nom_du_lieu {
+        return nom.clone();
+    }
+    let suffixe = match demande.mode {
         Mode::ImageSeule | Mode::Fiche => "",
         Mode::Annotee => "-annotee",
     };
-    let recomposee = if vehicule_masque {
+    let recomposee = if demande.vehicule_masque {
         "-vehicule-masque"
     } else {
         ""
     };
-    format!(
-        "visura-{an:04}-{mois:02}-{jour:02}-{heure:02}{minute:02}{seconde:02}-{id}{suffixe}{recomposee}.png"
-    )
+    let debut = fichier_image::nom_sans_lieu(date, &demande.id);
+    format!("{debut}{suffixe}{recomposee}")
 }
 
 /// Rectangle de la photo dans l'image de la fenêtre : `[x, y, largeur, hauteur]` en pixels, arrondi vers l'extérieur
@@ -363,13 +364,6 @@ pub(crate) fn decouper(
     (largeur as u32, hauteur as u32, octets)
 }
 
-/// Dossier `Visura` du dossier Images de l'utilisateur, à défaut de son dossier personnel.
-fn dossier_des_captures() -> Option<PathBuf> {
-    dirs::picture_dir()
-        .or_else(dirs::home_dir)
-        .map(|dossier| dossier.join(SOUS_DOSSIER))
-}
-
 fn enregistrer_png(chemin: &Path, largeur: u32, hauteur: u32, octets: &[u8]) -> Result<(), String> {
     image::save_buffer(chemin, octets, largeur, hauteur, image::ColorType::Rgba8)
         .map_err(|e| format!("Capture impossible : {} : {e}", chemin.display()))
@@ -381,25 +375,26 @@ mod tests {
     use eframe::egui::{Color32, pos2};
 
     #[test]
-    fn le_nom_de_fichier_porte_la_date_et_l_identifiant_entier() {
-        let date = [2026, 12, 18, 13, 5, 9];
+    fn le_nom_est_celui_du_lieu_ou_a_defaut_la_date_et_l_identifiant_entier() {
         let id = "0a1b2c3d-1111-2222-3333-444455556666";
+        let nom = |mode, lieu: Option<&str>, vehicule_masque| {
+            let demande = Demande {
+                mode,
+                id: id.to_owned(),
+                nom_du_lieu: lieu.map(str::to_owned),
+                vehicule_masque,
+                etape: Etape::Preparation,
+            };
+            nom_de_la_capture(&demande, [2026, 12, 18, 13, 5, 9])
+        };
+        let lieu = "D114D_PR_0_0241_Commarin";
+        assert_eq!(nom(Mode::ImageSeule, Some(lieu), false), lieu);
+        assert_eq!(nom(Mode::Annotee, Some(lieu), true), lieu);
+        let sans_lieu = format!("visura-2026-12-18-130509-{id}");
+        assert_eq!(nom(Mode::ImageSeule, None, false), sans_lieu);
         assert_eq!(
-            nom_de_fichier(date, id, Mode::ImageSeule, false),
-            "visura-2026-12-18-130509-0a1b2c3d-1111-2222-3333-444455556666.png"
-        );
-        assert_eq!(
-            nom_de_fichier(date, id, Mode::Annotee, false),
-            "visura-2026-12-18-130509-0a1b2c3d-1111-2222-3333-444455556666-annotee.png"
-        );
-        assert_eq!(
-            nom_de_fichier(date, "abc", Mode::ImageSeule, false),
-            "visura-2026-12-18-130509-abc.png"
-        );
-        // Image recomposée avec les photos voisines
-        assert_eq!(
-            nom_de_fichier(date, "abc", Mode::Annotee, true),
-            "visura-2026-12-18-130509-abc-annotee-vehicule-masque.png"
+            nom(Mode::Annotee, None, true),
+            format!("{sans_lieu}-annotee-vehicule-masque")
         );
     }
 
@@ -452,7 +447,7 @@ mod tests {
         let mut capture = Capture::default();
         assert_eq!(capture.masque(), None);
         capture.menu_ouvert = true;
-        capture.demander(Mode::ImageSeule, "id", false);
+        capture.demander(Mode::ImageSeule, "id", None, false);
         assert_eq!(capture.masque(), Some(Mode::ImageSeule));
         assert!(!capture.menu_ouvert);
     }
@@ -465,7 +460,7 @@ mod tests {
         };
         assert!(capture.occupee());
         capture.menu_ouvert = true;
-        capture.demander(Mode::Annotee, "id", false);
+        capture.demander(Mode::Annotee, "id", None, false);
         assert_eq!(capture.masque(), None);
         assert!(capture.menu_ouvert);
     }

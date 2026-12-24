@@ -917,6 +917,7 @@ mod tests {
                             vignettes,
                             legende: Legende::default(),
                             instance: None,
+                            nom_du_lieu: None,
                             reglage: &mut ReglageImage::default(),
                             capture: &mut Capture::default(),
                             sig: &mut crate::sig::SessionSig::default(),

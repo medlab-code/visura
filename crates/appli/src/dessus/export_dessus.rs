@@ -5,35 +5,32 @@
 //!
 //! Déroulement : au clic, `main.rs` copie tout de suite la texture de la vue affichée dans un tampon (`CopieImage`) et
 //! fige ses coins, sa photo et sa date ; une photo arrivée ensuite ne change donc rien au fichier. Le reste se passe
-//! sur un fil de fond (`Tache`) : lecture du tampon, fenêtre « Enregistrer sous » (qui ne bloque pas l'interface),
-//! encodage puis écriture dans un fichier temporaire, renommé une fois complet. Le résultat s'affiche dans l'onglet
-//! « Vue du dessus ». Une seule exportation à la fois.
-
-use services::fichier::ecrire_atomique;
-use std::path::{Path, PathBuf};
+//! sur un fil de fond (`Tache`) : lecture du tampon, encodage puis écriture dans un fichier temporaire, renommé une fois
+//! complet. Comme une capture de la photo, le fichier va sans rien demander dans le dossier Images de l'utilisateur
+//! (sous-dossier `Visura`), nommé d'après le lieu (voir `fichier_image`). Le résultat s'affiche dans l'onglet « Vue du
+//! dessus ». Une seule exportation à la fois.
 
 use coeur::dessus::geotiff::{depremultiplier, geotiff};
 use eframe::egui::Context;
 use geo::geodesie::LonLat;
 use interface::tache::Tache;
-use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use rfd::FileDialog;
+use services::fichier::ecrire_atomique;
 
 use crate::dessus::rendu_dessus::CopieImage;
 use crate::dessus::vue_dessus::VueAffichee;
+use crate::horloge::{self, DateHeure};
+use crate::photo::fichier_image;
 
-/// Extension ajoutée à un nom saisi sans extension.
-const EXTENSION: &str = "tif";
-
-/// Fin d'une exportation : le nom du fichier écrit, `None` si l'utilisateur a annulé, ou l'erreur.
-type Fin = Result<Option<String>, String>;
+/// Fin d'une exportation : le nom du fichier écrit, ou l'erreur.
+type Fin = Result<String, String>;
 
 /// Ce que la vue affichée a de figé au clic : son image et de quoi décrire le fichier.
 struct Figee {
     copie: CopieImage,
     coins: [LonLat; 4],
     description: String,
-    nom_propose: String,
+    /// Nom du fichier, sans son extension.
+    nom: String,
 }
 
 /// État de l'export : demande de l'onglet, exportation en cours, dernier message.
@@ -76,15 +73,15 @@ impl ExportDessus {
         self.message = Some(format!("Export GeoTIFF impossible : {erreur}"));
     }
 
-    /// Lance l'export de la vue figée : `copie` est celle de la texture de `vue`, `date` celle de sa photo. La fenêtre
-    /// « Enregistrer sous » est rattachée à `fenetre`.
+    /// Lance l'export de la vue figée : `copie` est celle de la texture de `vue`, `date` celle de sa photo,
+    /// `nom_du_lieu` le nom de fichier tiré de son lieu, s'il est connu.
     pub fn lancer(
         &mut self,
         contexte: &Context,
-        fenetre: &(impl HasWindowHandle + HasDisplayHandle),
         copie: CopieImage,
         vue: &VueAffichee,
         date: Option<&str>,
+        nom_du_lieu: Option<&str>,
     ) {
         let cadre = &vue.cadre;
         if copie.taille() != (cadre.largeur_px, cadre.hauteur_px) {
@@ -100,11 +97,10 @@ impl ExportDessus {
                 2.0 * cadre.demi_large,
                 2.0 * cadre.demi_long,
             ),
-            nom_propose: nom_propose(&vue.photo),
+            nom: nom_de_la_vue(nom_du_lieu, horloge::maintenant(), &vue.photo),
         };
-        let dialogue = dialogue_enregistrer(&figee.nom_propose).set_parent(fenetre);
         self.message = None;
-        self.tache = Some(Tache::lancer(contexte, move || exporter(dialogue, figee)));
+        self.tache = Some(Tache::lancer(contexte, move || exporter(figee)));
     }
 
     /// À appeler à chaque image : relève la fin de l'exportation et prépare son message.
@@ -122,33 +118,24 @@ impl ExportDessus {
         };
         self.tache = None;
         match fin {
-            Ok(Some(nom)) => self.message = Some(format!("GeoTIFF enregistré : {nom}")),
-            Ok(None) => {}
+            Ok(nom) => self.message = Some(format!("GeoTIFF enregistré : {nom}")),
             Err(erreur) => self.echouer(&erreur),
         }
     }
 }
 
-/// Nom proposé : `vue-du-dessus-<UUID entier>.tif`.
-fn nom_propose(photo: &str) -> String {
-    format!("vue-du-dessus-{photo}.{EXTENSION}")
-}
-
-/// Dossier proposé : Téléchargements, à défaut le dossier personnel.
-fn dossier_propose() -> Option<PathBuf> {
-    dirs::download_dir().or_else(dirs::home_dir)
-}
-
-/// Fenêtre « Enregistrer sous », filtrée sur les GeoTIFF.
-fn dialogue_enregistrer(nom_propose: &str) -> FileDialog {
-    let dialogue = FileDialog::new()
-        .set_title("Exporter la vue du dessus en GeoTIFF")
-        .set_file_name(nom_propose)
-        .add_filter("GeoTIFF", &["tif", "tiff"]);
-    match dossier_propose() {
-        Some(dossier) => dialogue.set_directory(dossier),
-        None => dialogue,
-    }
+/// Nom du fichier sans son extension : celui du lieu ou, s'il est inconnu, la date et la photo, suivies de
+/// `-vue-du-dessus`.
+fn nom_de_la_vue(nom_du_lieu: Option<&str>, date: DateHeure, photo: &str) -> String {
+    nom_du_lieu.map_or_else(
+        || {
+            format!(
+                "{}-vue-du-dessus",
+                fichier_image::nom_sans_lieu(date, photo)
+            )
+        },
+        str::to_owned,
+    )
 }
 
 /// Date `JJ/MM/AAAA` tirée du début ISO `AAAA-MM-JJ` de la fiche ; `None` si elle n'a pas cette forme (jamais inventée).
@@ -169,77 +156,36 @@ fn description(photo: &str, date: Option<&str>, largeur_m: f64, longueur_m: f64)
     format!("Vue du dessus, photo Panoramax {photo}{du}, {largeur_m} x {longueur_m} m")
 }
 
-/// Chemin choisi, avec `.tif` ajouté si le nom n'a pas d'extension. Erreur si ce nom complété existe déjà : la fenêtre n'a
-/// demandé de confirmer le remplacement que pour le nom saisi.
-fn avec_extension(choisi: PathBuf) -> Result<PathBuf, String> {
-    if choisi.extension().is_some() {
-        return Ok(choisi);
-    }
-    let complet = choisi.with_extension(EXTENSION);
-    if complet.exists() {
-        return Err(format!("{} existe déjà", nom_du_fichier(&complet)));
-    }
-    Ok(complet)
-}
-
-/// Sur le fil de fond : lit l'image, demande où l'enregistrer, puis écrit. `Ok(None)` : annulé, rien n'est écrit.
-fn exporter(dialogue: FileDialog, figee: Figee) -> Fin {
+/// Sur le fil de fond : lit l'image, l'encode et l'écrit dans le dossier des captures.
+fn exporter(figee: Figee) -> Fin {
     let (largeur, hauteur) = figee.copie.taille();
     let mut octets = figee.copie.lire()?;
-    // `rfd` ne distingue pas l'annulation d'un portail absent ou en échec : les deux rendent `None`.
-    let Some(chemin) = dialogue.save_file() else {
-        return Ok(None);
-    };
-    let chemin = avec_extension(chemin)?;
     depremultiplier(&mut octets);
     let image = geotiff(largeur, hauteur, &octets, figee.coins, &figee.description)?;
-    ecrire_atomique(&chemin, &image)?;
-    Ok(Some(nom_du_fichier(&chemin)))
-}
-
-fn nom_du_fichier(chemin: &Path) -> String {
-    chemin.file_name().map_or_else(
-        || chemin.display().to_string(),
-        |nom| nom.to_string_lossy().into_owned(),
-    )
+    let dossier = fichier_image::dossier()?;
+    let nom = fichier_image::nom_libre(&dossier, &figee.nom, "tif");
+    ecrire_atomique(&dossier.join(&nom), &image)?;
+    Ok(nom)
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::PathBuf;
 
     use super::*;
 
     const UUID: &str = "0a1b2c3d-1111-2222-3333-444455556666";
 
     #[test]
-    fn le_nom_propose_porte_l_uuid_entier_et_l_extension() {
-        assert_eq!(nom_propose(UUID), format!("vue-du-dessus-{UUID}.tif"));
-    }
-
-    #[test]
-    fn un_nom_sans_extension_recoit_tif_les_autres_restent() {
-        for (choisi, attendu) in [
-            ("/a/b/vue", "/a/b/vue.tif"),
-            ("/a/b/vue.tiff", "/a/b/vue.tiff"),
-            ("/a/b/vue.TIF", "/a/b/vue.TIF"),
-            ("/a/b/v2.0", "/a/b/v2.0"),
-        ] {
-            assert_eq!(avec_extension(choisi.into()), Ok(attendu.into()));
-        }
-    }
-
-    #[test]
-    fn un_fichier_existant_n_est_pas_remplace_sans_confirmation() {
-        let dossier = dossier_d_essai("existant");
-        let existant = dossier.join("vue.tif");
-        fs::write(&existant, b"ancien").unwrap();
-        // Nom saisi sans extension : la fenêtre n'a rien demandé pour « vue.tif »
-        let erreur = avec_extension(dossier.join("vue")).unwrap_err();
-        assert_eq!(erreur, "vue.tif existe déjà");
-        // Nom complet : le remplacement a été confirmé dans la fenêtre
-        assert_eq!(avec_extension(existant.clone()), Ok(existant));
-        fs::remove_dir_all(&dossier).unwrap();
+    fn le_nom_est_celui_du_lieu_ou_a_defaut_la_date_et_la_photo() {
+        let date = [2026, 12, 24, 9, 5, 7];
+        let lieu = "D114D_PR_0_0241_Commarin";
+        assert_eq!(nom_de_la_vue(Some(lieu), date, UUID), lieu);
+        assert_eq!(
+            nom_de_la_vue(None, date, UUID),
+            format!("visura-2026-12-24-090507-{UUID}-vue-du-dessus")
+        );
     }
 
     #[test]
@@ -277,7 +223,7 @@ mod tests {
                 .contains("Aucune vue")
         );
         let en_cours = ExportDessus {
-            tache: Some(Tache::lancer(&Context::default(), || Ok(None))),
+            tache: Some(Tache::lancer(&Context::default(), || Ok(String::new()))),
             ..ExportDessus::default()
         };
         assert!(
@@ -324,10 +270,5 @@ mod tests {
         assert!(erreur.contains("impossible"), "{erreur}");
         assert_eq!(fs::read_dir(&dossier).unwrap().count(), 0);
         fs::remove_dir_all(&dossier).unwrap();
-    }
-
-    #[test]
-    fn le_nom_du_fichier_est_celui_de_son_dernier_element() {
-        assert_eq!(nom_du_fichier(Path::new("/a/b/vue.tif")), "vue.tif");
     }
 }

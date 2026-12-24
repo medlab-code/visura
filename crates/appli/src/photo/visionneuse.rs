@@ -114,6 +114,8 @@ pub struct Outils<'a> {
     /// Luminosité et contraste de la photo.
     pub reglage: &'a mut ReglageImage,
     /// Captures de la photo.
+    /// Nom donné à la capture, tiré du lieu de la photo s'il est connu.
+    pub nom_du_lieu: Option<&'a str>,
     pub capture: &'a mut Capture,
     /// Couche SIG affichée et recalée dans la photo.
     pub sig: &'a mut crate::sig::SessionSig,
@@ -428,6 +430,7 @@ pub fn afficher(
         }
         let barre = BarreDuHaut {
             message: message.as_deref(),
+            nom_du_lieu: outils.nom_du_lieu,
             plein_ecran: navigation.plein_ecran,
             affichable: affichable(photo),
             vehicule_masque,
@@ -687,10 +690,12 @@ fn message_du_haut(photo: &PhotoOuverte, hauteur: &SessionHauteur) -> Option<Str
 /// Ce que la barre du haut affiche en dehors des mesures.
 struct BarreDuHaut<'a> {
     message: Option<&'a str>,
+    /// Nom donné à la capture, s'il est connu.
+    nom_du_lieu: Option<&'a str>,
     plein_ecran: bool,
     /// La photo est affichée : on peut la capturer.
     affichable: bool,
-    /// La photo est affichée véhicule masqué : sa capture le dira.
+    /// La photo est affichée véhicule masqué.
     vehicule_masque: bool,
     masque_allume: bool,
     masque_possible: bool,
@@ -765,7 +770,12 @@ fn barre_du_haut(
         && let Some(ancre) = barre_photo::coin_bas_droit_du_groupe(zone, Demande::Capture)
         && let Some(mode) = capture::afficher_menu(ui, bouton, ancre, capture)
     {
-        capture.demander(mode, &photo.fiche.id, barre.vehicule_masque);
+        capture.demander(
+            mode,
+            &photo.fiche.id,
+            barre.nom_du_lieu,
+            barre.vehicule_masque,
+        );
     }
     // Colonne de la carte masquée : les commandes de la mesure sont dans un panneau sous le groupe de gauche.
     if barre.plein_ecran
@@ -1242,6 +1252,7 @@ mod tests {
                         vignettes: &mut vignettes,
                         legende: Legende::default(),
                         instance: None,
+                        nom_du_lieu: None,
                         reglage: &mut ReglageImage::default(),
                         capture: &mut Capture::default(),
                         sig: &mut crate::sig::SessionSig::default(),
@@ -1485,6 +1496,7 @@ mod tests {
                             vignettes,
                             legende: Legende::default(),
                             instance: Some("IGN"),
+                            nom_du_lieu: None,
                             reglage: &mut ReglageImage::default(),
                             capture: &mut Capture::default(),
                             sig,
