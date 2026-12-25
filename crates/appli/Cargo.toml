@@ -19,9 +19,9 @@ geo = { path = "../geo" }
 services = { path = "../services" }
 interface = { path = "../interface" }
 # « persistence » : préférences gardées d'une séance à l'autre (dossier de données propre à l'application).
-eframe = { version = "=0.38.0", features = ["persistence"] }
+eframe = { version = "=0.38.1", features = ["persistence"] }
 # Déjà compilé par walkers : sert ici à afficher les SVG de l'écran d'accueil et du bandeau.
-egui_extras = { version = "=0.38.0", features = ["svg"] }
+egui_extras = { version = "=0.38.1", features = ["svg"] }
 walkers = "=0.68.0"
 # Décodage JPEG (déjà compilé par egui_extras, même version) et encodage PNG des captures.
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }

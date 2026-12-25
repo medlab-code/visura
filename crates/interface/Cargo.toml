@@ -14,7 +14,7 @@ geo = { path = "../geo" }
 services = { path = "../services" }
 # Couleurs et taille de texte du bureau (KDE : kdeglobals ; Windows : couleur d'accent) pour le style de l'interface.
 native-theme = { version = "=0.8.1", default-features = false, features = ["kde", "windows"] }
-eframe = "=0.38.0"
+eframe = "=0.38.1"
 fs4 = "=1.1.1"
 walkers = "=0.68.0"
 # Téléchargement des tuiles (mêmes réglages TLS que walkers), sans tokio direct.
