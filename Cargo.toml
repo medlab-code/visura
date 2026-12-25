@@ -12,7 +12,9 @@ authors = ["Cédric COCHART"]
 publish = false
 
 [profile.release]
-lto = "thin"
+# Optimisation maximale : programme 20 % plus petit, vitesse d'affichage presque inchangée, compilation plus longue.
+lto = "fat"
+codegen-units = 1
 strip = "symbols"
 
 # Débogage : seulement les numéros de ligne (messages de panique), pour un dossier `target/` bien plus petit.

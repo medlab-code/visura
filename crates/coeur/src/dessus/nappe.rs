@@ -105,15 +105,19 @@ impl Nappe {
                 return Vec::new();
             };
             let voisine = &sol.photos.voisines[rang];
-            let mut lus = self.triangles(rang);
-            lus.sort_unstable();
-            lus.dedup();
-            let mut tuiles: Vec<Tuile> = lus
-                .into_iter()
-                .map(|sommet| {
+            let mut lus = vec![false; self.sommets.len()];
+            for sommet in self.triangles(rang) {
+                lus[usize::from(sommet)] = true;
+            }
+            let mut tuiles: Vec<Tuile> = self
+                .sommets
+                .iter()
+                .zip(lus)
+                .filter(|(_, lu)| *lu)
+                .map(|(sommet, _)| {
                     let Sommet {
                         point, sol: donne, ..
-                    } = self.sommets[usize::from(sommet)];
+                    } = *sommet;
                     let lu = sol.point_etire(rang, point, donne.etirements[rang]);
                     let rayon = sol.rayon(voisine, lu);
                     tuile_du_pixel(voisine.projection().pixel(rayon), colonnes, lignes)
