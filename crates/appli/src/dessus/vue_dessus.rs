@@ -487,6 +487,7 @@ impl VueDuDessus {
         self.voisines = VoisinesDessus::default();
         self.raccords.abandonner();
         photo.definir_demandes_voisines(Vec::new());
+        photo.definir_adresses_d_avance(Vec::new());
     }
 
     /// « Haute résolution » effectivement rendue : cochée, et acceptée par la carte graphique.
@@ -564,6 +565,12 @@ impl VueDuDessus {
         );
         self.scene = Some(scene);
         photo.definir_demandes_voisines(self.voisines.demandes().to_vec());
+        let d_avance = if self.photo_regardee(contexte) && self.terrain_lu_de(&photo.fiche.id) {
+            self.voisines.adresses_d_avance(&photo.fiche, chargees)
+        } else {
+            Vec::new()
+        };
+        photo.definir_adresses_d_avance(d_avance);
     }
 
     /// Garde la grille arrivée : les 8 dernières photos sont conservées.

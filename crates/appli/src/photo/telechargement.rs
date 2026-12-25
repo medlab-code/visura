@@ -62,7 +62,20 @@ struct Etat {
     file: VecDeque<Demande>,
     /// Téléchargements commencés : (génération, contenu).
     en_vol: HashSet<(u64, Contenu)>,
+    /// Adresses à garder en mémoire pour la photo d'après, quand la file est vide.
+    d_avance: VecDeque<String>,
+    /// Adresses déjà mises dans `d_avance` pour cette photo : un échec n'est pas retenté.
+    d_avance_vues: HashSet<String>,
     arret: bool,
+}
+
+/// Travail d'un fil.
+#[derive(Debug, PartialEq)]
+enum Travail {
+    /// Image à rendre, et la génération qui la demande.
+    Rendre(u64, Demande),
+    /// Adresse à garder en mémoire, sans la décoder.
+    Garder(String),
 }
 
 impl Etat {
@@ -75,9 +88,35 @@ impl Etat {
             .filter(|d| !en_vol.contains(&(generation, d.contenu)))
             .collect();
         let change = generation != self.generation || nouvelle != self.file;
+        if generation != self.generation {
+            self.d_avance.clear();
+            self.d_avance_vues.clear();
+        }
         self.generation = generation;
         self.file = nouvelle;
         change
+    }
+
+    /// Ajoute les `adresses` pas encore vues pour cette photo. Vrai s'il y en a.
+    fn ajouter_d_avance(&mut self, adresses: Vec<String>) -> bool {
+        let avant = self.d_avance.len();
+        for adresse in adresses {
+            if self.d_avance_vues.insert(adresse.clone()) {
+                self.d_avance.push_back(adresse);
+            }
+        }
+        self.d_avance.len() > avant
+    }
+
+    /// Prend le travail le plus urgent : dans la file, d'abord une image `en_memoire`, qui n'a pas à attendre le réseau ;
+    /// la file vide, ce qui se garde d'avance.
+    fn prendre(&mut self, en_memoire: impl Fn(&str) -> bool) -> Option<Travail> {
+        let rang = self.file.iter().position(|d| en_memoire(&d.url));
+        if let Some(demande) = self.file.remove(rang.unwrap_or(0)) {
+            self.en_vol.insert((self.generation, demande.contenu));
+            return Some(Travail::Rendre(self.generation, demande));
+        }
+        self.d_avance.pop_front().map(Travail::Garder)
     }
 }
 
@@ -140,6 +179,15 @@ impl Telechargeur {
         }
     }
 
+    /// Télécharge les images de ces `adresses` une fois la file vide, et les garde en mémoire pour la photo d'après. À
+    /// appeler après [`Telechargeur::demander`] : un changement de photo abandonne celles qui ne sont pas parties.
+    pub fn garder_d_avance(&self, adresses: Vec<String>) {
+        let ajoutees = verrouiller(&self.partage.etat).ajouter_d_avance(adresses);
+        if ajoutees {
+            self.partage.reveil.notify_all();
+        }
+    }
+
     /// Résultats arrivés depuis le dernier appel.
     pub fn relever(&self) -> Vec<Resultat> {
         self.reception.try_iter().collect()
@@ -167,16 +215,18 @@ impl Partage {
 
     fn boucle(&self) {
         loop {
-            let (generation, demande) = {
+            let travail = {
                 let mut etat = verrouiller(&self.etat);
                 loop {
                     if etat.arret {
                         return;
                     }
-                    if let Some(demande) = etat.file.pop_front() {
-                        let generation = etat.generation;
-                        etat.en_vol.insert((generation, demande.contenu));
-                        break (generation, demande);
+                    let travail = {
+                        let memoire = verrouiller(&self.memoire);
+                        etat.prendre(|url| memoire.contient(url))
+                    };
+                    if let Some(travail) = travail {
+                        break travail;
                     }
                     etat = self
                         .reveil
@@ -184,24 +234,33 @@ impl Partage {
                         .unwrap_or_else(PoisonError::into_inner);
                 }
             };
-            let image = self
-                .octets(&demande.url)
-                .and_then(|octets| decoder(&octets, demande.contenu));
-            let encore_utile = {
-                let mut etat = verrouiller(&self.etat);
-                etat.en_vol.remove(&(generation, demande.contenu));
-                etat.generation == generation
-            };
-            if encore_utile {
-                let resultat = Resultat {
-                    generation,
-                    contenu: demande.contenu,
-                    image,
-                };
-                let _ = verrouiller(&self.envoi).send(resultat);
-                self.contexte
-                    .request_repaint_after(attente_avant_dessin(demande.contenu));
+            match travail {
+                Travail::Rendre(generation, demande) => self.rendre(generation, &demande),
+                // Un échec ne se signale pas : la tuile sera redemandée si elle sert.
+                Travail::Garder(adresse) => drop(self.octets(&adresse)),
             }
+        }
+    }
+
+    /// Télécharge et décode l'image demandée, puis la rend si la photo n'a pas changé entre-temps.
+    fn rendre(&self, generation: u64, demande: &Demande) {
+        let image = self
+            .octets(&demande.url)
+            .and_then(|octets| decoder(&octets, demande.contenu));
+        let encore_utile = {
+            let mut etat = verrouiller(&self.etat);
+            etat.en_vol.remove(&(generation, demande.contenu));
+            etat.generation == generation
+        };
+        if encore_utile {
+            let resultat = Resultat {
+                generation,
+                contenu: demande.contenu,
+                image,
+            };
+            let _ = verrouiller(&self.envoi).send(resultat);
+            self.contexte
+                .request_repaint_after(attente_avant_dessin(demande.contenu));
         }
     }
 }
@@ -278,6 +337,35 @@ mod tests {
         assert!(etat.remplacer_file(1, vec![demande(2)]), "file différente");
         assert!(etat.remplacer_file(2, vec![demande(2)]), "autre génération");
         assert!(!etat.remplacer_file(2, vec![demande(2)]));
+    }
+
+    #[test]
+    fn ce_qui_se_garde_d_avance_passe_apres_la_file_et_une_seule_fois() {
+        let adresses = || vec!["a".to_owned(), "b".to_owned()];
+        let garder = |adresse: &str| Some(Travail::Garder(adresse.to_owned()));
+        let mut etat = Etat::default();
+        etat.remplacer_file(1, vec![demande(1)]);
+        assert!(etat.ajouter_d_avance(adresses()));
+        assert_eq!(
+            etat.prendre(|_| false),
+            Some(Travail::Rendre(1, demande(1)))
+        );
+        assert_eq!(etat.prendre(|_| false), garder("a"));
+        assert!(!etat.ajouter_d_avance(adresses()), "déjà vues");
+        // Changement de photo : « b », pas encore partie, est abandonnée.
+        etat.remplacer_file(2, Vec::new());
+        assert_eq!(etat.prendre(|_| false), None);
+        assert!(etat.ajouter_d_avance(adresses()), "une autre photo");
+    }
+
+    #[test]
+    fn une_image_en_memoire_passe_avant_celles_a_telecharger() {
+        let mut etat = Etat::default();
+        etat.remplacer_file(1, vec![demande(1), demande(2), demande(3)]);
+        let en_memoire = |url: &str| url == demande(2).url;
+        let ordre: Vec<_> = std::iter::from_fn(|| etat.prendre(en_memoire)).collect();
+        let attendu = [2, 1, 3].map(|i| Travail::Rendre(1, demande(i)));
+        assert_eq!(ordre, attendu);
     }
 
     #[test]

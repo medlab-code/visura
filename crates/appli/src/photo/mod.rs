@@ -192,6 +192,8 @@ pub struct PhotoOuverte {
     /// Tuiles HD des photos voisines, demandées par la vue du dessus (« Véhicule masqué ») : à la suite des demandes de la
     /// photo, une seule liste par image.
     demandes_voisines: Vec<Demande>,
+    /// Adresses des tuiles HD à garder en mémoire pour la photo d'après.
+    adresses_d_avance: Vec<String>,
     /// Résultats des tuiles des voisines reçus, à remettre à la vue du dessus.
     resultats_voisines: Vec<Resultat>,
     /// Raison pour laquelle la photo ne peut pas être affichée.
@@ -296,6 +298,7 @@ impl PhotoOuverte {
             echecs: HashSet::new(),
             sol_demande: false,
             demandes_voisines: Vec::new(),
+            adresses_d_avance: Vec::new(),
             resultats_voisines: Vec::new(),
             erreur: None,
         }
@@ -315,6 +318,12 @@ impl PhotoOuverte {
     /// Une liste vide les retire.
     pub fn definir_demandes_voisines(&mut self, demandes: Vec<Demande>) {
         self.demandes_voisines = demandes;
+    }
+
+    /// Remplace les adresses des tuiles HD à garder en mémoire pour la photo d'après : téléchargées une fois que plus rien
+    /// ne manque à celle-ci.
+    pub fn definir_adresses_d_avance(&mut self, adresses: Vec<String>) {
+        self.adresses_d_avance = adresses;
     }
 
     /// Résultats des tuiles des voisines arrivés depuis le dernier appel : à remettre à la vue du dessus.
@@ -493,6 +502,9 @@ impl PhotoOuverte {
         }
         let demandes = self.demandes_du_moment(rapport, Instant::now());
         telechargeur.demander(self.generation, demandes);
+        if self.sd_recue && !self.hd_suspendue {
+            telechargeur.garder_d_avance(std::mem::take(&mut self.adresses_d_avance));
+        }
     }
 
     /// Les demandes à faire à l'instant `maintenant` : la SD tout de suite, le reste après l'attente de la HD,

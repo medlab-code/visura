@@ -499,6 +499,47 @@ impl VoisinesDessus {
         &self.demandes
     }
 
+    /// Adresses des tuiles HD qui serviront sans doute si l'on passe à la photo suivante ou précédente de `affichee` : le
+    /// véhicule cache le même endroit d'une photo à l'autre, donc les mêmes tuiles servent, de voisines décalées d'un rang.
+    pub fn adresses_d_avance(&self, affichee: &Photo, chargees: &mut Voisines) -> Vec<String> {
+        let mut adresses = Vec::new();
+        for (cote, oppose) in [
+            (Cote::Suivante, Cote::Precedente),
+            (Cote::Precedente, Cote::Suivante),
+        ] {
+            let Some(prochaine) = &self.cotes[rang(cote)] else {
+                continue;
+            };
+            let lien = match cote {
+                Cote::Precedente => &prochaine.fiche.precedente,
+                Cote::Suivante => &prochaine.fiche.suivante,
+            };
+            if let Some(au_dela) = lien.as_ref().and_then(|lien| chargees.fiche(&lien.id)) {
+                adresses.extend(self.adresses_des_utiles(cote, au_dela));
+            }
+            adresses.extend(self.adresses_des_utiles(oppose, affichee));
+        }
+        adresses
+    }
+
+    /// Adresses, dans la photo `fiche`, des tuiles utiles de la voisine du côté `cote`.
+    fn adresses_des_utiles(&self, cote: Cote, fiche: &Photo) -> Vec<String> {
+        let dessin = self.cotes[rang(cote)]
+            .as_ref()
+            .and_then(|voisine| voisine.dessin.as_ref());
+        let (Some(dessin), Some(grille)) = (dessin, &fiche.grille) else {
+            return Vec::new();
+        };
+        if dessin.grille_de_tuiles() != Some((grille.colonnes, grille.lignes)) {
+            return Vec::new();
+        }
+        dessin
+            .utiles
+            .iter()
+            .map(|&(colonne, ligne)| grille.url(colonne, ligne))
+            .collect()
+    }
+
     /// Voisines tenues qui ont un dessin.
     fn dessins(&self) -> impl Iterator<Item = (&VoisineDessus, &DessinVoisine)> {
         self.cotes
@@ -1028,6 +1069,44 @@ mod tests {
             assert_eq!(urls.iter().collect::<HashSet<_>>().len(), urls.len());
         }
         assert!(etat.hd_en_cours());
+    }
+
+    #[test]
+    fn les_tuiles_d_avance_sont_celles_que_demande_ensuite_la_photo_suivante() {
+        let lien = |id: &str, nord| {
+            Some(services::panoramax::Voisine {
+                id: id.to_owned(),
+                position: au_nord(nord),
+            })
+        };
+        // Un gabarit par photo : l'adresse d'une tuile dit de quelle photo elle vient.
+        let avec_gabarit = |mut fiche: Photo| {
+            let grille = fiche.grille.as_mut().expect("grille");
+            grille.gabarit = format!("{}/{{TileCol}}/{{TileRow}}", fiche.id);
+            fiche
+        };
+        let affichee = avec_gabarit(fiche_affichee());
+        let suivante = avec_gabarit(Photo {
+            precedente: lien("affichee", 0.0),
+            suivante: lien("loin", 10.0),
+            ..fiche_voisine("suiv", 5.0)
+        });
+        let mut voisines = voisines_pretes(vec![
+            affichee.clone(),
+            avec_gabarit(fiche_voisine("prec", -5.0)),
+            suivante.clone(),
+            avec_gabarit(fiche_voisine("loin", 10.0)),
+        ]);
+        let mut etat = VoisinesDessus::default();
+        avancer(&mut etat, &affichee, &mut voisines, true, Vec::new());
+        let d_avance = etat.adresses_d_avance(&affichee, &mut voisines);
+
+        let mut ensuite = VoisinesDessus::default();
+        avancer(&mut ensuite, &suivante, &mut voisines, true, Vec::new());
+        assert!(!ensuite.demandes().is_empty());
+        for demande in ensuite.demandes() {
+            assert!(d_avance.contains(&demande.url), "{}", demande.url);
+        }
     }
 
     #[test]

@@ -561,6 +561,10 @@ un groupe 2 dans `dessus.wgsl`.
   | Horizon | 0,6 ms | 1,6 ms | 0,7 ms |
   | 35° vers le bas | 0,7 ms | 3,2 ms | 0,9 ms |
   | À la verticale | 0,9 ms | 5,1 ms | 1,4 ms |
+- Tuiles HD d'avance (25/12/2026) : photo affichée depuis 0,7 s et terrain lu, les tuiles que demandera sans doute la photo
+  suivante ou précédente (les mêmes, de voisines décalées d'un rang : `adresses_d_avance`) se téléchargent en mémoire une fois
+  la file vide. Une image déjà en mémoire passe devant celles à télécharger. Le sol sous le véhicule est net environ 0,085 s
+  après le changement de photo, contre 0,4 à 0,8 s (route d'Orches, une photo toutes les 6 s puis toutes les 1 à 2 s).
 
 ## 3quinquies. Lot D4 : raccords et recalages (validé le 18/12/2026)
 

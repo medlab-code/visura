@@ -40,6 +40,11 @@ impl MemoireImages {
         }
     }
 
+    /// L'image de l'adresse `url` est gardée ; ne compte pas comme une lecture.
+    pub fn contient(&self, url: &str) -> bool {
+        self.images.contains_key(url)
+    }
+
     /// Image de l'adresse `url`, si elle est gardée.
     pub fn lire(&mut self, url: &str) -> Option<Arc<Vec<u8>>> {
         self.lectures += 1;
