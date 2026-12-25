@@ -21,6 +21,7 @@ pub mod tuiles_vectorielles;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use coeur::vue::normaliser_angle;
 use eframe::egui::epaint::{Mesh, Vertex};
 use eframe::egui::{
     Align2, Color32, Context, CursorIcon, DragPanButtons, FontId, Order, Painter, PointerButton,
@@ -225,6 +226,17 @@ struct SuiviCarte {
     vitesse: (f64, f64),
 }
 
+/// Marqueur tel qu'il est dessiné : il glisse vers la photo affichée du même pas que la carte, au lieu d'y sauter.
+#[derive(Clone, Copy)]
+struct GlissementMarqueur {
+    position: LonLat,
+    suivi: SuiviCarte,
+    /// Cap dessiné à la dernière image, en radians.
+    cap: f64,
+    /// Ce qui reste à tourner depuis le changement de photo, en radians. La vue tournée à la main est suivie sans retard.
+    ecart_cap: f64,
+}
+
 /// Écart entre le centre courant et la cible, à l'écran et au sol.
 #[derive(Clone, Copy)]
 struct EcartSuivi {
@@ -263,6 +275,7 @@ pub struct Carte {
     derniere_zone: Option<Rect>,
     /// État du glissement doux de la carte vers la photo affichée.
     suivi: Option<SuiviCarte>,
+    glissement_marqueur: Option<GlissementMarqueur>,
     /// Réglage en cours d'un curseur du profil en travers.
     pub saisie_du_profil: Saisie,
     /// Raison pour laquelle le cache disque n'est pas utilisé, s'il y en a une.
@@ -732,6 +745,7 @@ impl Carte {
             couches_fixes: CacheCouches::default(),
             derniere_zone: None,
             suivi: None,
+            glissement_marqueur: None,
             saisie_du_profil: Saisie::default(),
             avertissement_cache,
         }
@@ -906,26 +920,13 @@ impl Carte {
             self.suivi = None;
             return;
         };
-        let zoom = self.memoire.zoom();
-        let projector = Projector::new(zone, &MercatorProjection, &self.memoire, depart);
-        let ecart_px = projeter(&projector, suivi.cible).distance(zone.center());
-        let ecart = EcartSuivi {
-            px: ecart_px,
-            metres: f64::from(ecart_px) * metres_par_point(suivi.cible.lat, zoom),
-            seuil_saut_px: zone.width().max(zone.height()),
-        };
         let position_courante = self.memoire.detached().unwrap_or(depart);
         let courant = LonLat {
             lon: position_courante.x(),
             lat: position_courante.y(),
         };
-        let echelle = COTE_TUILE * 2.0_f64.powf(zoom);
-        let vx_px = suivi.vitesse.0 / 360.0 * echelle;
-        let vy_px =
-            suivi.vitesse.1 / (360.0 * suivi.cible.lat.to_radians().cos().max(1e-6)) * echelle;
-        let vitesse_px = vx_px.hypot(vy_px);
         let dt = f64::from(ui.input(|i| i.stable_dt));
-        let (prochain, vitesse, termine) = etape_suivi(courant, suivi, ecart, vitesse_px, zoom, dt);
+        let (prochain, vitesse, termine) = self.glisser(courant, suivi, zone, depart, dt);
         self.memoire.center_at(lon_lat(prochain.lon, prochain.lat));
         if termine {
             self.suivi = None;
@@ -936,6 +937,76 @@ impl Carte {
             });
             ui.ctx().request_repaint();
         }
+    }
+
+    /// Une image du glissement doux de `courant` vers `suivi.cible`, dans `zone` ; même retour qu'[`etape_suivi`].
+    fn glisser(
+        &self,
+        courant: LonLat,
+        suivi: SuiviCarte,
+        zone: Rect,
+        depart: Position,
+        dt: f64,
+    ) -> (LonLat, (f64, f64), bool) {
+        let zoom = self.memoire.zoom();
+        let projector = Projector::new(zone, &MercatorProjection, &self.memoire, depart);
+        let ecart_px = projeter(&projector, suivi.cible).distance(projeter(&projector, courant));
+        let ecart = EcartSuivi {
+            px: ecart_px,
+            metres: f64::from(ecart_px) * metres_par_point(suivi.cible.lat, zoom),
+            seuil_saut_px: zone.width().max(zone.height()),
+        };
+        let echelle = COTE_TUILE * 2.0_f64.powf(zoom);
+        let vx_px = suivi.vitesse.0 / 360.0 * echelle;
+        let vy_px =
+            suivi.vitesse.1 / (360.0 * suivi.cible.lat.to_radians().cos().max(1e-6)) * echelle;
+        etape_suivi(courant, suivi, ecart, vx_px.hypot(vy_px), zoom, dt)
+    }
+
+    /// Marqueur à dessiner à cette image : au changement de photo, il rejoint `voulu` du même pas que la carte. Placé
+    /// d'un coup, il bondirait en avant puis reviendrait au centre avec elle.
+    fn avancer_marqueur(
+        &mut self,
+        ui: &Ui,
+        depart: Position,
+        voulu: Option<Marqueur>,
+    ) -> Option<Marqueur> {
+        let (Some(voulu), Some(zone)) = (voulu, self.derniere_zone) else {
+            self.glissement_marqueur = None;
+            return voulu;
+        };
+        let mut glissement = self.glissement_marqueur.unwrap_or(GlissementMarqueur {
+            position: voulu.position,
+            suivi: SuiviCarte {
+                cible: voulu.position,
+                vitesse: (0.0, 0.0),
+            },
+            cap: voulu.cap,
+            ecart_cap: 0.0,
+        });
+        if glissement.suivi.cible != voulu.position {
+            glissement.suivi.cible = voulu.position;
+            glissement.ecart_cap = normaliser_angle(glissement.cap - voulu.cap);
+        }
+        let dt = f64::from(ui.input(|i| i.stable_dt));
+        let (position, vitesse, termine) =
+            self.glisser(glissement.position, glissement.suivi, zone, depart, dt);
+        glissement.position = position;
+        glissement.suivi.vitesse = vitesse;
+        if termine {
+            glissement.ecart_cap = 0.0;
+        } else {
+            let omega = 2.0 / constante_suivi(self.memoire.zoom());
+            glissement.ecart_cap *= (-omega * dt.clamp(0.0, DT_MAX_SUIVI_S)).exp();
+            ui.ctx().request_repaint();
+        }
+        glissement.cap = voulu.cap + glissement.ecart_cap;
+        self.glissement_marqueur = Some(glissement);
+        Some(Marqueur {
+            position,
+            cap: glissement.cap,
+            ..voulu
+        })
     }
 
     pub fn definir_repere_recherche(
@@ -1001,6 +1072,7 @@ impl Carte {
         self.ajuster_vue_ouverture(ui.available_size());
         let depart = self.depart();
         self.avancer_suivi(ui, depart);
+        let marqueur = self.avancer_marqueur(ui, depart, marqueur);
         let reglage = self.regler_le_profil(ui, depart, profil, &mesurage);
         // Un curseur du profil sous le pointeur : la carte ne glisse ni ne zoome
         let curseur_actif = self.saisie_du_profil.active();
@@ -1603,6 +1675,77 @@ mod tests {
         let mut carte = carte_sur_dijon(12.0);
         carte.suivre_la_photo(beaune);
         assert_eq!(carte.suivi.map(|s| s.cible), Some(beaune));
+    }
+
+    /// Une image de 1/60 s : la carte puis le marqueur avancent ; retourne le marqueur dessiné.
+    fn image_du_suivi(
+        carte: &mut Carte,
+        contexte: &Context,
+        numero: i32,
+        voulu: Marqueur,
+    ) -> Marqueur {
+        let entree = RawInput {
+            time: Some(f64::from(numero) / 60.0),
+            ..RawInput::default()
+        };
+        let mut dessine = None;
+        let mut sortie = contexte.run_ui(entree, |ui| {
+            let depart = carte.depart();
+            carte.avancer_suivi(ui, depart);
+            dessine = carte.avancer_marqueur(ui, depart, Some(voulu));
+        });
+        sortie.textures_delta.clear();
+        dessine.expect("marqueur")
+    }
+
+    #[test]
+    fn le_cone_reste_au_centre_de_la_carte_quand_on_avance_vite() {
+        let contexte = Context::default();
+        let mut carte = carte_sur_dijon(19.0);
+        let milieu = carte.derniere_zone.expect("zone").center();
+        let mut voulu = Marqueur {
+            position: DIJON,
+            cap: 0.0,
+            champ_horizontal: 1.0,
+        };
+        for numero in 0..120 {
+            // Une photo toutes les 10 images, environ 5 m plus loin
+            if numero % 10 == 5 {
+                voulu.position.lat += 0.000_045;
+                carte.suivre_la_photo(voulu.position);
+            }
+            let dessine = image_du_suivi(&mut carte, &contexte, numero, voulu);
+            let ecran = carte.projet_ecran(dessine.position).expect("écran");
+            assert!(ecran.distance(milieu) < 1.0, "image {numero} : {ecran:?}");
+        }
+    }
+
+    #[test]
+    fn le_cone_tourne_doucement_au_changement_de_photo_et_sans_retard_a_la_main() {
+        let contexte = Context::default();
+        let mut carte = carte_sur_dijon(19.0);
+        let mut voulu = Marqueur {
+            position: DIJON,
+            cap: 0.1,
+            champ_horizontal: 1.0,
+        };
+        image_du_suivi(&mut carte, &contexte, 0, voulu);
+        // Vue tournée à la main : suivie aussitôt
+        voulu.cap = 0.2;
+        let dessine = image_du_suivi(&mut carte, &contexte, 1, voulu);
+        assert!(proches(dessine.cap, 0.2, 1e-9));
+        // Photo suivante, de l'autre côté du nord : par le plus court chemin
+        voulu.cap = std::f64::consts::TAU - 0.2;
+        voulu.position.lat += 0.000_045;
+        let dessine = image_du_suivi(&mut carte, &contexte, 2, voulu);
+        let reste = normaliser_angle(dessine.cap - voulu.cap);
+        assert!(reste > 0.2 && reste < 0.4, "reste {reste}");
+        let fin = (3..200)
+            .map(|numero| image_du_suivi(&mut carte, &contexte, numero, voulu))
+            .last()
+            .expect("image");
+        assert!(proches(fin.cap, voulu.cap, 1e-9));
+        assert_eq!(fin.position, voulu.position);
     }
 
     #[test]

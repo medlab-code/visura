@@ -304,6 +304,15 @@ impl PhotoOuverte {
         }
     }
 
+    /// Reprend la forme de l'écran de la photo remplacée : sans elle, le cône de la carte change de largeur le temps que
+    /// la visionneuse dessine la nouvelle photo.
+    pub fn avec_rapport_de(mut self, ancienne: Option<&Self>) -> Self {
+        if let Some(ancienne) = ancienne {
+            self.rapport = ancienne.rapport;
+        }
+        self
+    }
+
     /// Demande (ou non) les tuiles HD du sol, que la vue du dessus lit : moitié basse du panorama, toutes les colonnes.
     pub fn demander_le_sol(&mut self, voulu: bool) {
         // Le sol vient d'être demandé : `hd_manquante`, calculé sans lui, ne vaut plus jusqu'au prochain `avancer`.
@@ -915,6 +924,16 @@ mod tests {
 
     fn envois_en_attente(photo: &PhotoOuverte) -> Vec<Envoi> {
         std::mem::take(&mut *photo.envois().lock().expect("file des envois"))
+    }
+
+    #[test]
+    fn la_photo_suivante_garde_le_champ_du_cone_des_l_ouverture() {
+        let mut avant = PhotoOuverte::ouvrir(essais::fiche_a_360(Some(0.0)), 1, 2048, None);
+        avant.rapport = 2.4;
+        let regard = Some(avant.regard());
+        let apres = PhotoOuverte::ouvrir(essais::fiche_a_360(Some(10.0)), 2, 2048, regard)
+            .avec_rapport_de(Some(&avant));
+        assert!((apres.champ_horizontal() - avant.champ_horizontal()).abs() < 1e-9);
     }
 
     #[test]

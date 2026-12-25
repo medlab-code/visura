@@ -712,6 +712,7 @@ impl Visura {
             .replace(maintenant)
             .map(|derniere| maintenant.saturating_duration_since(derniere));
         let photo = PhotoOuverte::ouvrir(fiche, self.generation, self.limite_texture, regard)
+            .avec_rapport_de(self.photo.as_ref())
             .avec_sd(sd)
             .avec_hd_a_partir_de(maintenant + photo::attente_hd(ecart));
         if let Some(ancien_lacet) = ancien_lacet {
