@@ -4,7 +4,9 @@
 //! Onglet « Photo » : lieu, date et producteur de la photo ouverte, ce que valent sa position et son cap, sa séquence, et
 //! l'ouverture d'une autre photo.
 
-use eframe::egui::{Button, TextEdit, Ui, vec2};
+use std::time::Duration;
+
+use eframe::egui::{Button, Id, RichText, TextEdit, Ui, vec2};
 use interface::theme::{self, nombre};
 use services::panoramax::Photo;
 
@@ -21,6 +23,8 @@ use crate::ponts::{Chute, Pont};
 
 /// Titre des détails repliés.
 pub const DETAILS: &str = "Détails de la photo";
+/// Durée (s) de la confirmation d'une copie.
+const DUREE_COPIE: f64 = 2.0;
 
 pub fn onglet_photo(
     ui: &mut Ui,
@@ -85,11 +89,35 @@ fn lieu_et_date(ui: &mut Ui, photo: &Photo, legende: Legende) {
         date.as_deref().unwrap_or("Date inconnue"),
         producteur.as_deref().unwrap_or("Producteur inconnu"),
         |ui| {
-            if bouton_icone(ui, Icone::Copier, "Copier l'identifiant de la photo").clicked() {
-                ui.ctx().copy_text(photo.id.clone());
-            }
+            bouton_copier_l_identifiant(ui, &photo.id);
         },
     );
+}
+
+/// Bouton qui copie l'identifiant de la photo : une coche et « Copié » le confirment pendant [`DUREE_COPIE`] secondes.
+fn bouton_copier_l_identifiant(ui: &mut Ui, identifiant: &str) {
+    let cle = Id::unique("identifiant_copie");
+    let maintenant = ui.input(|entree| entree.time);
+    // Photo copiée en dernier, et heure de la copie : une autre photo garde son bouton ordinaire.
+    let copie: Option<(String, f64)> = ui.data(|donnees| donnees.get_temp(cle));
+    let reste = copie
+        .filter(|(copiee, _)| copiee == identifiant)
+        .map(|(_, heure)| heure + DUREE_COPIE - maintenant)
+        .filter(|&reste| reste > 0.0);
+    let (icone, infobulle) = match reste {
+        Some(_) => (Icone::Copie, "Identifiant copié"),
+        None => (Icone::Copier, "Copier l'identifiant de la photo"),
+    };
+    if bouton_icone(ui, icone, infobulle).clicked() {
+        ui.ctx().copy_text(identifiant.to_owned());
+        ui.data_mut(|donnees| donnees.insert_temp(cle, (identifiant.to_owned(), maintenant)));
+        ui.ctx().request_repaint();
+    }
+    if let Some(reste) = reste {
+        ui.label(RichText::new("Copié").small().color(theme::COULEUR_CONFORT));
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(reste));
+    }
 }
 
 /// Le lieu coupé avant la commune, son dernier élément : « D981 – PR 28 +1619 » et « Pouilly-en-Auxois ».
@@ -330,7 +358,7 @@ fn texte_dimensions(largeur: u32, hauteur: u32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::{CentralPanel, Context, Event, Pos2, RawInput, Rect};
+    use eframe::egui::{CentralPanel, Context, Event, OutputCommand, Pos2, RawInput, Rect};
 
     use super::*;
     use crate::boite::boite_infos::essais::{centre_du_texte, clic};
@@ -452,6 +480,38 @@ mod tests {
         let bouton = centre_du_texte(&image(Vec::new()).1, texte);
         image(vec![Event::PointerMoved(bouton), clic(bouton, true)]);
         image(vec![clic(bouton, false)]).0
+    }
+
+    #[test]
+    fn la_copie_de_l_identifiant_se_confirme_deux_secondes_pour_cette_photo() {
+        let contexte = Context::default();
+        // Rend les textes copiés et si « Copié » se voit
+        let image = |photo: &str, heure: f64, evenements: Vec<Event>| {
+            let entree = RawInput {
+                time: Some(heure),
+                events: evenements,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))),
+                ..RawInput::default()
+            };
+            let mut sortie = contexte.run_ui(entree, |ui| bouton_copier_l_identifiant(ui, photo));
+            sortie.textures_delta.clear();
+            let confirmee = format!("{:?}", sortie.shapes).contains("Copié");
+            let copies = sortie.platform_output.commands.iter().filter(
+                |commande| matches!(commande, OutputCommand::CopyText(texte) if texte == photo),
+            );
+            (copies.count(), confirmee)
+        };
+        let bouton = Pos2::new(8.0, 8.0);
+        assert_eq!(
+            image("a", 0.0, vec![Event::PointerMoved(bouton)]),
+            (0, false)
+        );
+        image("a", 0.1, vec![clic(bouton, true)]);
+        assert_eq!(image("a", 0.2, vec![clic(bouton, false)]).0, 1);
+        assert_eq!(image("a", 0.3, Vec::new()), (0, true));
+        assert_eq!(image("b", 0.4, Vec::new()), (0, false), "autre photo");
+        assert_eq!(image("a", 2.1, Vec::new()), (0, true));
+        assert_eq!(image("a", 2.3, Vec::new()), (0, false));
     }
 
     #[test]

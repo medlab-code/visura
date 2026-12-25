@@ -41,6 +41,8 @@ pub enum Icone {
     Largeur,
     Surface,
     Copier,
+    /// Coche : la copie est faite.
+    Copie,
     Supprimer,
     Croix,
     Crayon,
@@ -127,6 +129,7 @@ impl Icone {
                 "copier",
                 r#"<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>"#
             ),
+            Self::Copie => icone!("copie", r#"<path d="m5 12.5 4.5 4.5L19 7.5"/>"#),
             Self::Supprimer => icone!(
                 "supprimer",
                 r#"<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>"#
