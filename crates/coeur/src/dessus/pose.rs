@@ -252,6 +252,16 @@ pub fn choisir_hauteur(
     }
 }
 
+/// Hauteur (m) de la caméra au-dessus du sol lu à partir de laquelle le véhicule est sans doute sur un pont : environ 2 m de
+/// caméra, plus 3 m pour l'erreur d'altitude d'un GPS sans RTK. Choix de Visura.
+const HAUTEUR_SUR_UN_PONT: f64 = 5.0;
+
+/// La caméra, à l'altitude `altitude` (m), est-elle trop haut au-dessus du sol lu, à `niveau` (m), pour une route posée dessus ?
+/// Un petit pont ne se voit pas ainsi. Affichage seulement : les mesures ont leur propre détection.
+pub fn camera_au_dessus_d_un_pont(altitude: f64, niveau: f64) -> bool {
+    altitude - niveau > HAUTEUR_SUR_UN_PONT
+}
+
 /// Raison de supposer le sol plat, s'il y en a une : la case, puis le pont, puis un terrain qui n'est pas entièrement du
 /// LiDAR HD (`route` absent).
 pub fn raison_sol_plat(
@@ -822,5 +832,14 @@ mod tests {
             poser(&connu()).sigma_inclinaison,
             SigmaInclinaison::egale(NON_CALEE)
         );
+    }
+
+    #[test]
+    fn une_camera_bien_au_dessus_du_sol_lu_est_sur_un_pont() {
+        // Caméra à 2 m de la route : une erreur d'altitude de 2 m ne fait pas un pont, une vallée 8 m plus bas si
+        assert!(!camera_au_dessus_d_un_pont(302.0, 300.0));
+        assert!(!camera_au_dessus_d_un_pont(304.0, 300.0));
+        assert!(!camera_au_dessus_d_un_pont(299.0, 300.0));
+        assert!(camera_au_dessus_d_un_pont(310.0, 300.0));
     }
 }

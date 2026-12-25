@@ -11,7 +11,7 @@ use bytemuck::{Pod, Zeroable};
 use coeur::dessus::masque::{
     Accord, LONGUEUR_DE_L_ACCORD, Limite, PLANCHER, SousLeVehicule, VOISINES_MAX,
 };
-use coeur::dessus::nappe::{INDICES_MAX, Nappe, SOMMETS};
+use coeur::dessus::nappe::{INDICES_MAX, Nappe, SOMMETS, Sommet};
 use coeur::dessus::source::{PhotoDessus, Photos};
 use coeur::dessus::terrain::Grille;
 use eframe::egui_wgpu::wgpu;
@@ -44,7 +44,7 @@ impl Camera {
 struct UniformeMasque {
     affichee: Camera,
     voisine: Camera,
-    route: [f32; 4],
+    passe: [f32; 4],
     cote: [f32; 4],
     au_raccord: [f32; 4],
     au_bout: [f32; 4],
@@ -65,9 +65,8 @@ pub struct EntreesDuMasque<'a> {
     pub voisines: Vec<PhotoDessus<'a>>,
     pub accords: Vec<Accord>,
     pub tables: Vec<(Cote, [i32; ENTREES_MAX])>,
-    /// Maillage du terrain, `None` en sol plat, et montée de la route sous la photo affichée.
+    /// Maillage du terrain, `None` en sol plat.
     pub sol: Option<&'a Grille>,
-    pub montee: [f64; 2],
     /// Voir [`SousLeVehicule::limite`].
     pub limite: Option<Limite>,
     /// Maillage du sol reconstitué avec ces voisines.
@@ -82,7 +81,6 @@ impl EntreesDuMasque<'_> {
                 voisines: &self.voisines,
                 sol: self.sol,
             },
-            montee: self.montee,
             limite: self.limite,
         }
     }
@@ -119,7 +117,6 @@ impl Masque {
         if nombre == 0 || nombre > VOISINES_MAX || !complet {
             return None;
         }
-        let [vers_l_est, vers_le_nord] = sol.montee.map(|m| m as f32);
         // Sans mesure, un sens nul : tous les points sont en deçà.
         let limite = sol.limite.map_or([0.0, 0.0, 1.0, 0.0], |limite| {
             [limite.sens[0], limite.sens[1], limite.distance, 0.0].map(|v| v as f32)
@@ -135,7 +132,7 @@ impl Masque {
                 UniformeMasque {
                     affichee: Camera::nouvelle(photos, &photos.affichee),
                     voisine: Camera::nouvelle(photos, voisine),
-                    route: [vers_l_est, vers_le_nord, rang as f32, 0.0],
+                    passe: [rang as f32, 0.0, 0.0, 0.0],
                     cote: [est, nord, LONGUEUR_DE_L_ACCORD as f32, PLANCHER],
                     au_raccord: sur_quatre(accord.au_raccord),
                     au_bout: sur_quatre(accord.au_bout),
@@ -151,10 +148,10 @@ impl Masque {
     }
 }
 
-/// Un sommet du maillage pour `vs_sol` : point du sol (est, nord), part de chaque voisine.
-const ATTRIBUTS_D_UN_SOMMET: [wgpu::VertexAttribute; 2] =
-    wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2];
-const OCTETS_PAR_SOMMET: usize = 4 * size_of::<f32>();
+/// Un sommet du maillage pour `vs_sol` : point du sol (est, nord, hauteur), part puis étirement de chaque voisine.
+const ATTRIBUTS_D_UN_SOMMET: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2];
+const OCTETS_PAR_SOMMET: usize = 7 * size_of::<f32>();
 
 /// Pipeline de `masque.wgsl`, maillage du sol, triangles et uniforme (groupe 2) de chaque voisine.
 pub struct RenduMasque {
@@ -230,10 +227,28 @@ impl RenduMasque {
     }
 
     fn ecrire_le_maillage(&mut self, queue: &wgpu::Queue, nappe: &Nappe) {
-        let sommets: Vec<[f32; 4]> = nappe
+        let sommets: Vec<[f32; 7]> = nappe
             .sommets
             .iter()
-            .map(|s| [s.point.est, s.point.nord, s.parts[0], s.parts[1]].map(|v| v as f32))
+            .map(
+                |Sommet {
+                     point,
+                     hauteur,
+                     sol,
+                 }| {
+                    let ([part, autre], [etirement, autre_etirement]) = (sol.parts, sol.etirements);
+                    [
+                        point.est,
+                        point.nord,
+                        *hauteur,
+                        part,
+                        autre,
+                        etirement,
+                        autre_etirement,
+                    ]
+                    .map(|v| v as f32)
+                },
+            )
             .collect();
         queue.write_buffer(&self.sommets, 0, bytemuck::cast_slice(&sommets));
         for (rang, tampon) in self.triangles.iter().enumerate() {
@@ -330,6 +345,7 @@ mod tests {
     use coeur::dessus::pose::{
         OrigineHauteur, OrigineInclinaison, OrigineSigmaSol, PoseDessus, SigmaInclinaison,
     };
+    use coeur::dessus::raccords::camera::Sol;
     use coeur::dessus::source::Source;
     use coeur::dessus::terrain::COTE_VUE;
     use coeur::inclinaison::verticale_depuis_composantes;
@@ -351,7 +367,7 @@ mod tests {
     const SANS_TABLE: [i32; ENTREES_MAX] = [-1; ENTREES_MAX];
     const RELEVE: Contour = Contour::Releve(&CLIO_5_BLANCHE);
     const CAP: f64 = 35.0;
-    /// Montée de la route vers l'est et vers le nord.
+    /// Montée de la route vers l'est et vers le nord, à quoi s'ajoute une bosse devant la photo affichée.
     const MONTEE: [f64; 2] = [0.03, -0.05];
     /// Couleurs unies des trois photos : affichée, précédente, suivante.
     const COULEURS: [[u8; 3]; 3] = [[220, 40, 40], [40, 220, 40], [40, 40, 220]];
@@ -360,7 +376,8 @@ mod tests {
     const REGARDS: [(f64, f64); 4] = [(0.0, -35.0), (180.0, -35.0), (90.0, -45.0), (0.0, -90.0)];
 
     fn hauteur_de_la_route(est: f64, nord: f64) -> f64 {
-        MONTEE[0] * est + MONTEE[1] * nord
+        let bosse = 0.25 * (-((est - 2.0).powi(2) + (nord - 3.0).powi(2)) / 8.0).exp();
+        MONTEE[0] * est + MONTEE[1] * nord + bosse
     }
 
     fn route() -> Grille {
@@ -440,7 +457,7 @@ mod tests {
                 let rayon = photo
                     .projection()
                     .direction_vraie(place(x, 2048.0), place(y, 1024.0));
-                let Some(point) = point_de_la_route(camera, rayon) else {
+                let Some(point) = point_de_la_route(&self.route, camera, rayon) else {
                     return [128; 3];
                 };
                 match vehicule {
@@ -475,14 +492,15 @@ mod tests {
         }
     }
 
-    /// Point de la route dans la direction `rayon` depuis `camera` ; `None` au-dessus de l'horizon ou à plus de 50 m.
-    fn point_de_la_route(camera: [f64; 3], rayon: [f64; 3]) -> Option<PointLocal> {
-        let descente = hauteur_de_la_route(rayon[0], rayon[1]) - rayon[2];
-        let portee = (camera[2] - hauteur_de_la_route(camera[0], camera[1])) / descente;
-        (descente > 0.0 && portee < 50.0).then(|| PointLocal {
-            est: camera[0] + portee * rayon[0],
-            nord: camera[1] + portee * rayon[1],
-        })
+    /// Point de la route dans la direction `rayon` depuis `camera`, à 14 m au plus, par le calcul des raccords.
+    fn point_de_la_route(
+        route: &Grille,
+        [est, nord, haut]: [f64; 3],
+        rayon: [f64; 3],
+    ) -> Option<PointLocal> {
+        let origine = [est, nord, haut + route.altitude(0.0, 0.0)];
+        let [est, nord, _] = Sol::nouveau(Some(route)).croiser(origine, rayon, 14.0)?;
+        Some(PointLocal { est, nord })
     }
 
     /// Le point, 10 % plus loin de la caméra.
@@ -530,10 +548,9 @@ mod tests {
         }
     }
 
-    fn sous_le_vehicule<'a>(photos: &Photos<'a>, montee: [f64; 2]) -> SousLeVehicule<'a> {
+    fn sous_le_vehicule<'a>(photos: &Photos<'a>) -> SousLeVehicule<'a> {
         SousLeVehicule {
             photos: *photos,
-            montee,
             limite: None,
         }
     }
@@ -571,7 +588,7 @@ mod tests {
                 }
             })
             .collect();
-        let sol = sous_le_vehicule(photos, MONTEE);
+        let sol = sous_le_vehicule(photos);
         masque_de(&sol, &sans_accord(photos), panoramas)
     }
 
@@ -619,7 +636,8 @@ mod tests {
             .affichee
             .projection()
             .direction_vraie(lacet / tour + 0.5, 0.5 - tangage / demi_tour);
-        point_de_la_route(photos.camera_dans_les_sommets(&photos.affichee), rayon)
+        let camera = photos.camera_dans_les_sommets(&photos.affichee);
+        point_de_la_route(photos.sol?, camera, rayon)
     }
 
     fn peripherique_ou_arret() -> Option<Peripherique> {
@@ -672,11 +690,8 @@ mod tests {
             accords: sans_accord(&photos),
             tables: vec![(Cote::Precedente, table)],
             sol: photos.sol,
-            montee: MONTEE,
             limite: None,
-            nappe: Arc::new(
-                Nappe::nouvelle(&sous_le_vehicule(&photos, MONTEE)).expect("contour relevé"),
-            ),
+            nappe: Arc::new(Nappe::nouvelle(&sous_le_vehicule(&photos)).expect("contour relevé")),
         };
         let masque = dessus.masque_de_la_visionneuse(queue, &entrees);
         assert!(masque.is_some(), "masque attendu");
@@ -752,7 +767,7 @@ mod tests {
             let mut rendu = visionneuse(&peripherique, &scene, uni(COULEURS[0]), images);
             let voisines = scene.voisines();
             let photos = scene.photos(&voisines);
-            let sol = sous_le_vehicule(&photos, MONTEE);
+            let sol = sous_le_vehicule(&photos);
             let (mut vehicule, mut melanges) = (0, 0);
             for regard in REGARDS {
                 let pixels = dessiner(&peripherique, &mut rendu, regard, true);
@@ -808,7 +823,7 @@ mod tests {
         };
         let sol = SousLeVehicule {
             limite: Some(limite),
-            ..sous_le_vehicule(&photos, MONTEE)
+            ..sous_le_vehicule(&photos)
         };
         rendu.definir_le_masque(
             device,
@@ -857,7 +872,7 @@ mod tests {
         let panoramas = masque(&peripherique, &photos, vec![uni(sombre), uni(clair)])
             .expect("masque")
             .panoramas;
-        let sol = sous_le_vehicule(&photos, MONTEE);
+        let sol = sous_le_vehicule(&photos);
         let accords = sol.accords(|source, _| {
             let [gris, sombre, clair] =
                 [gris, sombre, clair].map(|c| c.map(|v| f32::from(v) / 255.0));
@@ -933,13 +948,17 @@ mod tests {
         );
         assert!(refaite(&mut rendu, true), "véhicule masqué");
         assert!(!refaite(&mut rendu, true), "rien n'a changé");
-        // Les mêmes panoramas, une pente un peu différente, puis exactement le même masque
+        // Les mêmes panoramas, un sol plat, puis exactement le même masque
         let voisines = scene.voisines();
         let photos = scene.photos(&voisines);
         let panoramas = masque(&peripherique, &photos, images())
             .expect("masque")
             .panoramas;
-        let sol = sous_le_vehicule(&photos, [0.0, 0.0]);
+        let a_plat = Photos {
+            sol: None,
+            ..photos
+        };
+        let sol = sous_le_vehicule(&a_plat);
         let nappe = || Arc::new(Nappe::nouvelle(&sol).expect("contour relevé"));
         let definir = |rendu: &mut RenduPhoto, nappe| {
             let masque = Masque::nouveau(&sol, nappe, &sans_accord(&photos), panoramas.clone());

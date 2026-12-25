@@ -153,15 +153,6 @@ impl Affichee<'_> {
             .map(|(terrain, _)| &terrain.maillage)
     }
 
-    /// Montée de la route sous la photo affichée, vers l'est et vers le nord (m/m) ; nulle en sol plat.
-    fn montee(&self) -> [f64; 2] {
-        self.terrain
-            .filter(|_| self.pose.sol_plat.is_none())
-            .map_or([0.0; 2], |(terrain, _)| {
-                terrain.route.montee(self.connu.cap)
-            })
-    }
-
     /// Le sol sous son véhicule, elle à la pose `pose`, d'après les photos `voisines`.
     fn sous_le_vehicule<'a>(
         &'a self,
@@ -174,7 +165,6 @@ impl Affichee<'_> {
                 voisines,
                 sol: self.maillage(),
             },
-            montee: self.montee(),
             limite: None,
         }
     }
@@ -399,12 +389,12 @@ struct CleTuiles {
     voisines: VoisinesDessinees,
 }
 
-/// Ce qui change le maillage du sol sous le véhicule : les poses en usage, la pente de la route et les voisines qui ont un
+/// Ce qui change le maillage du sol sous le véhicule : les poses en usage, le terrain et les voisines qui ont un
 /// dessin.
 #[derive(Clone, Debug, PartialEq)]
 struct CleNappe {
     pose: PoseDessus,
-    montee: [f64; 2],
+    terrain: Option<u64>,
     voisines: VoisinesDessinees,
 }
 
@@ -747,7 +737,7 @@ impl VoisinesDessus {
         }
         let cle = CleNappe {
             pose: *pose,
-            montee: affichee.montee(),
+            terrain: affichee.version_du_terrain(),
             voisines,
         };
         if self

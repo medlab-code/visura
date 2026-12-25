@@ -8,6 +8,7 @@ use geo::geodesie::LonLat;
 use crate::dessus::pose::{
     OrigineHauteur, OrigineInclinaison, OrigineSigmaSol, PoseDessus, SigmaInclinaison,
 };
+use crate::dessus::terrain::{COTE_VUE, Grille};
 use crate::inclinaison::verticale_depuis_composantes;
 
 /// Pose sur LiDAR HD : caméra à `hauteur` m au-dessus d'un sol à 300 m, de cap `cap`, penchée de `avant` et `droite`
@@ -33,4 +34,14 @@ pub fn une_pose(hauteur: f64, cap: f64, avant: f64, droite: f64) -> PoseDessus {
         sigma_sol: 0.02,
         origine_sigma_sol: OrigineSigmaSol::LidarHd,
     }
+}
+
+/// Terrain de la vue du dessus à 300 m d'altitude, plus `hauteur(est, nord)`.
+pub fn terrain(hauteur: impl Fn(f64, f64) -> f64) -> Grille {
+    let demi = (COTE_VUE / 2) as f64;
+    let altitudes = (0..COTE_VUE * COTE_VUE)
+        .map(|k| ((k % COTE_VUE) as f64 - demi, (k / COTE_VUE) as f64 - demi))
+        .map(|(est, nord)| 300.0 + hauteur(est, nord))
+        .collect();
+    Grille::nouvelle(COTE_VUE, altitudes).expect("grille de côté impair")
 }

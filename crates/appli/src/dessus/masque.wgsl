@@ -21,8 +21,8 @@ struct Camera {
 struct Masque {
     affichee: Camera,
     voisine: Camera,
-    // montée de la route vers l'est et vers le nord (m/m), rang de la voisine que dessine cette passe (0 ou 1)
-    route: vec4<f32>,
+    // rang de la voisine que dessine cette passe (0 ou 1)
+    passe: vec4<f32>,
     // sens du sol que la voisine donne de préférence (est, nord ; unitaire), longueur de l'accord des couleurs (m), plancher
     // des couleurs
     cote: vec4<f32>,
@@ -37,32 +37,39 @@ struct Masque {
 
 struct SolVu {
     @builtin(position) position: vec4<f32>,
-    // point du sol : est, nord (m depuis la photo affichée)
-    @location(0) point: vec2<f32>,
+    // point du sol : est, nord (m depuis la photo affichée), hauteur au-dessus du sol de celle-ci (m)
+    @location(0) point: vec3<f32>,
     // part de chaque voisine dans sa couleur
     @location(1) parts: vec2<f32>,
+    // étirement (m) : distance à laquelle chaque voisine se lit au-delà du point, là où personne ne le voit
+    @location(3) etirements: vec2<f32>,
     // facteur qui accorde la couleur de la voisine à celle de la photo affichée
     @location(2) facteur: vec3<f32>,
 }
 
 // Direction du point du sol depuis une caméra, dans le repère de sa photo.
-fn direction_depuis(camera: Camera, point: vec2<f32>) -> vec3<f32> {
-    let rayon = vec3<f32>(point, dot(d.route.xy, point)) - camera.position.xyz;
+fn direction_depuis(camera: Camera, point: vec3<f32>) -> vec3<f32> {
+    let rayon = point - camera.position.xyz;
     return vec3<f32>(dot(camera.ligne0.xyz, rayon), dot(camera.ligne1.xyz, rayon), dot(camera.ligne2.xyz, rayon));
 }
 
 // L'inverse de `direction_du_pixel` : place à l'écran du point du sol. Le rendu en perspective interpole alors sa position
 // exactement.
 @vertex
-fn vs_sol(@location(0) point: vec2<f32>, @location(1) parts: vec2<f32>) -> SolVu {
+fn vs_sol(
+    @location(0) point: vec3<f32>,
+    @location(1) parts: vec2<f32>,
+    @location(2) etirements: vec2<f32>,
+) -> SolVu {
     let direction = direction_depuis(d.affichee, point);
     let a_droite = dot(direction, u.droite.xyz) / (u.vue.w * u.vue.z);
     let en_haut = dot(direction, u.haut.xyz) / u.vue.z;
-    let avance = saturate(dot(d.cote.xy, point) / d.cote.z);
+    let avance = saturate(dot(d.cote.xy, point.xy) / d.cote.z);
     var sortie: SolVu;
     sortie.position = vec4<f32>(a_droite, en_haut, 0.0, dot(direction, u.avant.xyz));
     sortie.point = point;
     sortie.parts = parts;
+    sortie.etirements = etirements;
     sortie.facteur = exp(mix(d.au_raccord.rgb, d.au_bout.rgb, avance));
     return sortie;
 }
@@ -70,15 +77,19 @@ fn vs_sol(@location(0) point: vec2<f32>, @location(1) parts: vec2<f32>) -> SolVu
 @fragment
 fn fs_sol(entree: SolVu) -> @location(0) vec4<f32> {
     // Les écarts entre pixels voisins se prennent avant tout branchement.
-    let place = place_equirectangulaire(direction_depuis(d.voisine, entree.point));
+    let premiere = d.passe.x < 0.5;
+    let etirement = select(entree.etirements.y, entree.etirements.x, premiere);
+    let au_dela = entree.point.xy - d.voisine.position.xy;
+    let lu = entree.point.xy + au_dela * etirement / max(length(au_dela), 0.01);
+    let place = place_equirectangulaire(direction_depuis(d.voisine, vec3<f32>(lu, entree.point.z)));
     let en_x = dpdx(place);
     let en_y = dpdy(place);
     // La seconde passe recouvre la première, qui compte d'avance ce que la seconde laissera voir.
     var alpha = entree.parts.y;
-    if d.route.z < 0.5 {
+    if premiere {
         alpha = entree.parts.x / max(1.0 - entree.parts.y, 1e-4);
     }
-    if alpha < 0.002 || dot(d.limite.xy, entree.point) >= d.limite.z {
+    if alpha < 0.002 || dot(d.limite.xy, entree.point.xy) >= d.limite.z {
         discard;
     }
     let brute = couleur_du_pixel(place, en_x, en_y).rgb;

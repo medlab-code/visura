@@ -281,7 +281,7 @@ fn verifier_portion(
 }
 
 /// Altitude NGF de la caméra de la photo.
-fn altitude_ngf_de(photo: &Photo) -> Option<f64> {
+pub fn altitude_ngf_de(photo: &Photo) -> Option<f64> {
     altitude_ngf(
         photo.position.lon,
         photo.position.lat,

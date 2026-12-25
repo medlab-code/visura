@@ -9,7 +9,7 @@
 //! bord du véhicule, puis jusqu'au bout du fondu.
 
 use crate::dessus::contour::COLONNES;
-use crate::dessus::masque::{FONDU_DU_CONTOUR, SousLeVehicule, VOISINES_MAX};
+use crate::dessus::masque::{FONDU_DU_CONTOUR, Reconstitution, SousLeVehicule};
 use crate::dessus::tuiles::{Tuile, tuile_du_pixel};
 use crate::repere::PointLocal;
 
@@ -27,11 +27,13 @@ pub const INDICES_MAX: usize = 6 * COLONNES * (SOMMETS_PAR_COLONNE - 1);
 // Les triangles désignent leurs sommets sur 16 bits.
 const _: () = assert!(SOMMETS <= u16::MAX as usize);
 
-/// Un point du sol, en mètres depuis la photo affichée, et la part de chaque voisine dans sa couleur.
+/// Un point du sol, en mètres depuis la photo affichée, sa hauteur au-dessus du sol de celle-ci, et ce que les voisines en
+/// donnent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sommet {
     pub point: PointLocal,
-    pub parts: [f64; VOISINES_MAX],
+    pub hauteur: f64,
+    pub sol: Reconstitution,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,7 +64,9 @@ impl Nappe {
                 point = atteint.unwrap_or(point);
                 sommets.push(Sommet {
                     point,
-                    parts: atteint.map_or([0.0; VOISINES_MAX], |point| sol.parts(point)),
+                    hauteur: sol.hauteur_du_sol(point),
+                    sol: atteint
+                        .map_or_else(Reconstitution::default, |point| sol.reconstitution(point)),
                 });
             }
         }
@@ -83,7 +87,7 @@ impl Nappe {
                     let sommets = triangle.map(|coin| coins[coin]);
                     if sommets
                         .iter()
-                        .any(|&s| self.sommets[s].parts[rang] > PART_VISIBLE)
+                        .any(|&s| self.sommets[s].sol.parts[rang] > PART_VISIBLE)
                     {
                         indices.extend(sommets.map(|s| s as u16));
                     }
@@ -107,7 +111,11 @@ impl Nappe {
             let mut tuiles: Vec<Tuile> = lus
                 .into_iter()
                 .map(|sommet| {
-                    let rayon = sol.rayon(voisine, self.sommets[usize::from(sommet)].point);
+                    let Sommet {
+                        point, sol: donne, ..
+                    } = self.sommets[usize::from(sommet)];
+                    let lu = sol.point_etire(rang, point, donne.etirements[rang]);
+                    let rayon = sol.rayon(voisine, lu);
                     tuile_du_pixel(voisine.projection().pixel(rayon), colonnes, lignes)
                 })
                 .collect();
@@ -135,7 +143,7 @@ fn elevations(bord: f64) -> impl Iterator<Item = f64> {
 mod tests {
     use super::*;
     use crate::dessus::contour::{CAPTUR, CLIO_5_BLANCHE, Contour};
-    use crate::dessus::scenes::une_pose;
+    use crate::dessus::scenes::{terrain, une_pose};
     use crate::dessus::source::{PORTEE_VOISINE, PhotoDessus, Photos};
     use std::collections::BTreeSet;
 
@@ -143,8 +151,9 @@ mod tests {
         PointLocal { est, nord }
     }
 
-    /// Appelle `essai` pour deux véhicules et plusieurs écarts entre photos, caméra un peu penchée, route en pente.
+    /// Appelle `essai` pour deux véhicules et plusieurs écarts entre photos, caméra un peu penchée, route en pente et bosselée.
     fn sur_plusieurs_scenes(essai: impl Fn(&SousLeVehicule, &str)) {
+        let relief = terrain(|est, nord| 0.02 * est - 0.04 * nord + 0.1 * (nord * 0.4).sin());
         for (contour, hauteur) in [(&CLIO_5_BLANCHE, 1.9), (&CAPTUR, 2.04)] {
             let contour = Contour::Releve(contour);
             for ecart in [4.0, 5.0, 7.0, 10.0] {
@@ -155,9 +164,8 @@ mod tests {
                     photos: Photos {
                         affichee: photo(0.0),
                         voisines: &voisines,
-                        sol: None,
+                        sol: Some(&relief),
                     },
-                    montee: [0.02, -0.04],
                     limite: None,
                 };
                 essai(&sol, &format!("{hauteur} m, écart de {ecart} m"));
@@ -183,7 +191,9 @@ mod tests {
             ];
             poids.iter().all(|&poids| poids >= -1e-9).then(|| {
                 std::array::from_fn(|k| {
-                    poids[0] * a.parts[k] + poids[1] * b.parts[k] + poids[2] * c.parts[k]
+                    poids[0] * a.sol.parts[k]
+                        + poids[1] * b.sol.parts[k]
+                        + poids[2] * c.sol.parts[k]
                 })
             })
         })
@@ -249,8 +259,8 @@ mod tests {
         sur_plusieurs_scenes(|sol, scene| {
             let nappe = Nappe::nouvelle(sol).expect("contour relevé");
             for sommet in &nappe.sommets {
-                if sol.photos.affichee.cache(sommet.point, None) {
-                    let total: f64 = sommet.parts.iter().sum();
+                if sol.photos.affichee.cache(sommet.point, sol.photos.sol) {
+                    let total: f64 = sommet.sol.parts.iter().sum();
                     let exact: f64 = sol.parts(sommet.point).iter().sum();
                     assert!((total - exact).abs() < 1e-9, "{scene} {sommet:?}");
                 }
@@ -296,7 +306,6 @@ mod tests {
                 voisines: &[],
                 sol: None,
             },
-            montee: [0.0; 2],
             limite: None,
         };
         assert_eq!(Nappe::nouvelle(&sol), None);

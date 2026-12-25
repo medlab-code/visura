@@ -501,23 +501,33 @@ un groupe 2 dans `dessus.wgsl`.
   (`VueDuDessus::masque_de_cette_image`). Auparavant elles attendaient la photo, et le véhicule paraissait le temps d'une image à chaque
   pas (compté dans l'application : 1 image sur chacun des 16 pas à Renève, 0 depuis, 0 aussi à Orches). Il paraît encore à l'ouverture
   d'une photo dont aucune voisine n'est chargée, et en partie, environ 0,3 s, juste après un demi-tour.
-- Vue éteinte : ni terrain, ni préparation, ni recalage ne sont lancés ; seules les tuiles HD utiles des voisines sont demandées. Ce qui
+- Vue éteinte : ni préparation ni recalage ne sont lancés ; seules les tuiles HD utiles des voisines sont demandées. Ce qui
   est déjà connu de la photo sert (terrain, recalage d'une vue éteinte depuis), sinon le sol est plat. Cette scène ne sert à aucune
   mesure (`Scene::complete`, `photo_calee`).
+- Terrain, vue éteinte (25/12/2026) : lu une fois la photo affichée depuis 0,7 s (`ATTENTE_PREPARATION`), jamais en passant de
+  photo en photo ; puis, d'avance et un à la fois, celui de la photo suivante et de la précédente, justes alors dès leur affichage.
+  Essai dans l'application à Orches : 3 lectures à l'arrêt, aucune pendant 12 pas à 0,4 s, 3 à l'arrêt suivant.
+- Pont, vue éteinte : rien ne le cherche, et le LiDAR HD donne le sol franchi. Le sol reste plat si l'altitude GPS de la caméra dépasse
+  de plus de 5 m le sol lu (`camera_au_dessus_d_un_pont`) ; un pont plus bas n'est pas reconnu.
 - Vue allumée : le masque prend les poses de la vue dès qu'elles arrivent. L'image bouge alors de quelques centimètres, deux fois au plus :
   terrain, puis recalage.
 - Délais dans l'application (D30 à Renève, voisines préchargées, dessin par le processeur, 23/12/2026) : véhicule masqué au premier relevé, moins de
   0,2 s après le clic ou le changement de photo ; HD vers 0,5 à 0,7 s ; vue allumée, terrain à 1,3 s et recalage à 2,1 s.
 - Décalage au raccord (28 photos, médiane) : 6,75 cm sur sol plat sans recalage (24 cm au pire), 3 cm recalé.
 - Comment : la photo se dessine comme avant, puis le sol caché par-dessus, une fois par voisine, mélangé par son opacité. Ce sol est
-  un maillage (`Nappe`, 128 × 29 sommets) du plan de la route sous la photo (`PlanRoute::montee`, sol horizontal en sol plat), jusqu'à 6°
+  un maillage (`Nappe`, 128 × 29 sommets) posé sur le relief lissé de la vue du dessus (sol horizontal en sol plat), jusqu'à 6°
   hors du contour ; chaque sommet porte ce que chaque voisine donne de sa couleur (`SousLeVehicule::parts`). Personne ne voit le
-  point : le véhicule reste. Il est calculé par le processeur, une fois par photo et par pose (0,9 ms), et dit aussi quelles tuiles HD
+  point : le véhicule reste. Il est calculé par le processeur, une fois par photo et par pose (2 ms ; 0,9 ms sur l'ancien plan de la route), et dit aussi quelles tuiles HD
   demander. Entre deux sommets les parts s'interpolent : un bord franc est donc adouci sur une maille (1,2 m au plus, loin de la
   caméra).
 - Choix de la voisine : celle qui est à l'opposé du point (devant le véhicule la photo de derrière, derrière celle de devant), et non la
   plus proche comme dans la vue du dessus. Vue de la caméra, la règle de la plus proche laissait des taches près des rétroviseurs et deux
   croissants sous la caméra ; il ne reste qu'un raccord, en travers, sous la caméra.
+- Relief (25/12/2026) : le sol était auparavant le plan de la route sous la photo. Sur une bosse (photo 85dbd5bb-34b7-488e-b49b-20672b3e2cb0,
+  pente de +5,8 % puis −3,1 % à la photo suivante), il décalait le sol de 1 m au plus à 5 m, et le sol plat de plusieurs mètres (calcul,
+  poses supposées exactes).
+- Sol que personne ne voit sous la caméra (bande d'une dizaine de centimètres sur cette bosse) : comblé en étirant ce que les deux
+  voisines voient de part et d'autre, 0,5 m au plus (`ETIREMENT_MAX`) ; au-delà, ou avec une seule voisine, le véhicule reste.
 - Transitions : fondu de 6° hors du contour, 1 m de part et d'autre du raccord, et 4° à l'approche du véhicule d'une voisine. À 5 m d'écart,
   les deux voisines ne se recouvrent presque pas sous la caméra : là où l'autre ne voit rien, une voisine déborde de 2° sur les 2,5° de
   marge de son contour (sans cela, un filet de carrosserie restait à Orches).
@@ -533,7 +543,8 @@ un groupe 2 dans `dessus.wgsl`.
   que si le lieu est inconnu (§ 3septies).
 - La photo gardée porte la version du masque : elle n'est refaite que si le masque montré change. Bouton éteint : ni passe
   ni panorama gardé (reste le pipeline, s'il a servi), image identique.
-- Limites : tout est supposé au ras de la route, un objet en hauteur ou un talus est donc déformé ; voisines à 15 m au plus ; pas de
+- Limites : tout est supposé au ras du sol lu, un objet en hauteur est donc déformé, une bordure ou un talus raide aussi (terrain au pas
+  de 1 m, lissé) ; voisines à 15 m au plus ; pas de
   déformation légère ; une ombre qui a bougé entre deux photos reste visible, l'accord des couleurs étant global ; contour relevé
   seulement (véhicules du CD21), l'ellipse effacerait ce que la photo montre bien ; texture étirée en long, floue sans la HD.
 - Fluidité (23/12/2026, pour des portables à petite carte graphique) :

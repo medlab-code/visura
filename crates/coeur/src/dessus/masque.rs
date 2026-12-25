@@ -10,7 +10,8 @@
 //! n'y a donc qu'un raccord, sous la caméra. Les transitions sont fondues, et la couleur de chaque voisine est accordée à
 //! celle de la photo affichée autour du véhicule.
 //!
-//! Le sol est le plan de la route sous la photo affichée ; les positions sont en mètres (est, nord) depuis sa caméra.
+//! Le sol est le relief lu autour de la photo affichée, plat s'il n'est pas connu ; les positions sont en mètres (est, nord)
+//! depuis sa caméra.
 
 use geo::geodesie::LonLat;
 
@@ -28,13 +29,23 @@ pub const FONDU_DU_CONTOUR: f64 = 6.0;
 pub const FONDU_D_UNE_VOISINE: f64 = 4.0;
 /// Demi-largeur (m) du fondu entre les deux voisines, de part et d'autre de la caméra. Choix de Visura, à l'œil.
 pub const DEMI_RACCORD: f64 = 1.0;
-/// Écart (m) gardé entre une droite de largeur et le sol reconstitué : le trait et le bord de route qu'il croise, et le
-/// relief, que le plan de la route ignore. Choix de Visura.
+/// Écart (m) gardé entre une droite de largeur et le sol reconstitué : le trait et le bord de route qu'il croise. Choix de
+/// Visura.
 pub const MARGE_DE_LA_DROITE: f64 = 0.25;
 /// Distance (m) à la caméra où l'accord des couleurs passe de celui du raccord à celui du bout du véhicule.
 pub const LONGUEUR_DE_L_ACCORD: f64 = 4.0;
 /// Ajouté aux couleurs (0 à 1) avant leur rapport : même valeur que `PLANCHER` de `teinte.wgsl`.
 pub const PLANCHER: f32 = 0.02;
+
+/// Plus grande étendue (m) de sol que personne ne voit, comblée en étirant le sol vu juste à côté : sur une bosse, une bande
+/// reste cachée sous la caméra. Au-delà, le véhicule reste. Choix de Visura, à l'œil.
+pub const ETIREMENT_MAX: f64 = 0.5;
+/// Pas (m) de la recherche du sol vu le plus proche.
+const PAS_DE_L_ETIREMENT: f64 = 0.05;
+/// Pas (m) de la recherche du sol le long d'un rayon : la moitié d'une maille du terrain.
+const PAS_DU_RAYON: f64 = 0.5;
+/// Resserrements de l'intervalle où le rayon touche le sol : moins de 1 mm sur un relief de route.
+const RESSERREMENTS: usize = 4;
 
 /// Colonnes et marges (degrés hors du contour) des points où les couleurs se comparent.
 const COLONNES_COMPAREES: usize = 128;
@@ -56,10 +67,17 @@ pub struct Accord {
 #[derive(Clone, Copy, Debug)]
 pub struct SousLeVehicule<'a> {
     pub photos: Photos<'a>,
-    /// Montée de la route sous la photo affichée, vers l'est et vers le nord (m/m).
-    pub montee: [f64; 2],
     /// Pendant une mesure de largeur : là où le sol reconstitué s'arrête.
     pub limite: Option<Limite>,
+}
+
+/// Ce que les voisines donnent d'un point du sol.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Reconstitution {
+    /// Part de chaque voisine dans la couleur du point ; le reste vient de la photo affichée.
+    pub parts: [f64; VOISINES_MAX],
+    /// Distance (m) à laquelle chaque voisine se lit au-delà du point, en s'éloignant d'elle : nulle si elle le voit.
+    pub etirements: [f64; VOISINES_MAX],
 }
 
 /// Limite du sol reconstitué pendant une mesure de largeur : la droite et ses poignées restent sur la photo affichée, même
@@ -100,11 +118,19 @@ fn mediane(mut valeurs: Vec<f32>) -> f32 {
 }
 
 impl SousLeVehicule<'_> {
-    /// Direction (est, nord, haut) de la caméra de `photo` au point de la route.
+    /// Hauteur (m) du sol au point, au-dessus de celui de la photo affichée ; nulle sans relief connu.
+    pub fn hauteur_du_sol(&self, point: PointLocal) -> f64 {
+        match (self.photos.sol, self.photos.affichee.pose.niveau_sol) {
+            (Some(grille), Some(niveau)) => grille.altitude(point.est, point.nord) - niveau,
+            _ => 0.0,
+        }
+    }
+
+    /// Direction (est, nord, haut) de la caméra de `photo` au point du sol.
     pub fn rayon(&self, photo: &PhotoDessus, point: PointLocal) -> Vecteur {
         let [est, nord, haut] = self.photos.camera_dans_les_sommets(photo);
-        let route = self.montee[0] * point.est + self.montee[1] * point.nord;
-        [point.est - est, point.nord - nord, route - haut]
+        let sol = self.hauteur_du_sol(point);
+        [point.est - est, point.nord - nord, sol - haut]
     }
 
     /// Sens (est, nord ; unitaire) du sol que la voisine `rang` donne de préférence : à l'opposé d'elle.
@@ -136,8 +162,51 @@ impl SousLeVehicule<'_> {
             .powi(2)
     }
 
-    /// Part de chaque voisine dans la couleur du point ; le reste vient de la photo affichée.
+    /// Le point, `etirement` m plus loin de la voisine `rang`.
+    pub fn point_etire(&self, rang: usize, point: PointLocal, etirement: f64) -> PointLocal {
+        let position = self.photos.voisines[rang].position;
+        let (est, nord) = (point.est - position.est, point.nord - position.nord);
+        let facteur = etirement / est.hypot(nord).max(0.01);
+        PointLocal {
+            est: point.est + facteur * est,
+            nord: point.nord + facteur * nord,
+        }
+    }
+
+    /// Étirement qui amène le point, que cache le véhicule de la voisine `rang`, au premier sol qu'elle voit ; `None` au-delà
+    /// de [`ETIREMENT_MAX`].
+    fn etirement(&self, rang: usize, point: PointLocal) -> Option<f64> {
+        let pas = (ETIREMENT_MAX / PAS_DE_L_ETIREMENT).round() as usize;
+        (1..=pas)
+            .map(|k| k as f64 * PAS_DE_L_ETIREMENT)
+            .find(|&etirement| {
+                self.vue_de_la_voisine(rang, self.point_etire(rang, point, etirement)) > 0.0
+            })
+    }
+
+    /// Le point qu'aucune voisine ne voit, comblé par le sol voisin s'il est entre ce que voient l'une et l'autre : d'autant
+    /// plus par une voisine qu'elle en voit plus près.
+    fn comble(&self, point: PointLocal) -> Reconstitution {
+        let etirement = |rang| self.etirement(rang, point);
+        if self.photos.voisines.len() < VOISINES_MAX {
+            return Reconstitution::default();
+        }
+        let (Some(premier), Some(second)) = (etirement(0), etirement(1)) else {
+            return Reconstitution::default();
+        };
+        Reconstitution {
+            parts: [second, premier].map(|autre| autre / (premier + second)),
+            etirements: [premier, second],
+        }
+    }
+
+    /// Part de chaque voisine dans la couleur du point : [`SousLeVehicule::reconstitution`].
     pub fn parts(&self, point: PointLocal) -> [f64; VOISINES_MAX] {
+        self.reconstitution(point).parts
+    }
+
+    /// Ce que les voisines donnent du point.
+    pub fn reconstitution(&self, point: PointLocal) -> Reconstitution {
         let mut parts = [0.0; VOISINES_MAX];
         let marge = self
             .photos
@@ -145,7 +214,7 @@ impl SousLeVehicule<'_> {
             .marge_du_vehicule(self.rayon(&self.photos.affichee, point));
         let permis = self.limite.is_none_or(|limite| limite.permet(point));
         if marge >= FONDU_DU_CONTOUR || !permis {
-            return parts;
+            return Reconstitution::default();
         }
         let nombre = self.photos.voisines.len();
         let mut vues = [0.0; VOISINES_MAX];
@@ -168,10 +237,18 @@ impl SousLeVehicule<'_> {
         }
         let total: f64 = parts.iter().sum();
         if total <= 0.0 {
-            return [0.0; VOISINES_MAX];
+            // Hors du contour, la photo affichée montre le sol : rien à combler.
+            return if marge < 0.0 {
+                self.comble(point)
+            } else {
+                Reconstitution::default()
+            };
         }
         let opacite = 1.0 - smoothstep(0.0, FONDU_DU_CONTOUR, marge);
-        parts.map(|part| opacite * part / total)
+        Reconstitution {
+            parts: parts.map(|part| opacite * part / total),
+            ..Reconstitution::default()
+        }
     }
 
     /// Accord de la couleur de chaque voisine, d'après le sol que la photo affichée et elle voient toutes deux autour du
@@ -233,22 +310,48 @@ impl SousLeVehicule<'_> {
         }
     }
 
-    /// Point de la route que montre la photo affichée à la place normalisée (`x`, `y`) de son panorama ; `None` si elle n'y
-    /// montre pas la route.
+    /// Point du sol que montre la photo affichée à la place normalisée (`x`, `y`) de son panorama ; `None` si elle n'y montre
+    /// pas le sol, ou s'il est trop loin.
     pub fn point_vu(&self, (x, y): (f64, f64)) -> Option<PointLocal> {
-        self.point_de_la_route(self.photos.affichee.projection().direction_vraie(x, y))
+        self.point_du_sol(self.photos.affichee.projection().direction_vraie(x, y))
     }
 
-    /// Point de la route dans la direction `rayon` depuis la photo affichée ; `None` si elle ne descend pas vers la route.
-    fn point_de_la_route(&self, rayon: Vecteur) -> Option<PointLocal> {
+    /// Premier point du sol dans la direction `rayon` (unitaire) depuis la photo affichée, à [`PORTEE_VOISINE`] au plus. Le
+    /// rayon est suivi pas à pas, ce qui ne manque ni une bosse ni un talus, puis l'intervalle trouvé est resserré.
+    fn point_du_sol(&self, rayon: Vecteur) -> Option<PointLocal> {
         let [_, _, haut] = self.photos.camera_dans_les_sommets(&self.photos.affichee);
-        let descente = self.montee[0] * rayon[0] + self.montee[1] * rayon[1] - rayon[2];
-        let portee = haut / descente;
-        (descente > 0.0 && portee < PORTEE_VOISINE).then(|| PointLocal {
+        let point = |portee: f64| PointLocal {
             est: portee * rayon[0],
             nord: portee * rayon[1],
-        })
+        };
+        let au_dessus = |portee: f64| haut + portee * rayon[2] - self.hauteur_du_sol(point(portee));
+        let pas = (PORTEE_VOISINE / PAS_DU_RAYON) as usize;
+        let mut avant = (0.0, au_dessus(0.0));
+        for rang in 1..=pas {
+            let portee = rang as f64 * PAS_DU_RAYON;
+            let mut apres = (portee, au_dessus(portee));
+            if apres.1 > 0.0 {
+                avant = apres;
+                continue;
+            }
+            for _ in 0..RESSERREMENTS {
+                let portee = croisement(avant, apres);
+                let ecart = au_dessus(portee);
+                if ecart > 0.0 {
+                    avant = (portee, ecart);
+                } else {
+                    apres = (portee, ecart);
+                }
+            }
+            return Some(point(croisement(avant, apres)));
+        }
+        None
     }
+}
+
+/// Portée où s'annule l'écart entre deux couples (portée, écart), le premier positif, le second nul ou négatif.
+fn croisement(avant: (f64, f64), apres: (f64, f64)) -> f64 {
+    avant.0 + (apres.0 - avant.0) * avant.1 / (avant.1 - apres.1)
 }
 
 #[cfg(test)]
@@ -256,7 +359,7 @@ mod tests {
     use super::*;
     use crate::dessus::contour::{CAPTUR, CLIO_5_BLANCHE, Contour};
     use crate::dessus::pose::PoseDessus;
-    use crate::dessus::scenes::une_pose;
+    use crate::dessus::scenes::{self, une_pose};
     use crate::largeur::{BUTEE_PROCHE, ROTATION_MAX};
     use crate::repere::vers_geographique;
 
@@ -282,7 +385,6 @@ mod tests {
                 voisines: &voisines,
                 sol: None,
             },
-            montee: [0.0; 2],
             limite: None,
         })
     }
@@ -404,7 +506,6 @@ mod tests {
                     voisines: &voisines,
                     sol: None,
                 },
-                montee: [0.0; 2],
                 limite: None,
             };
             // Au plus près, une droite tournée passe bien plus près de la caméra que la butée
@@ -477,5 +578,119 @@ mod tests {
                 );
             }
         });
+    }
+
+    /// Une bosse : la photo affichée monte de 6 %, le sommet est à 3 m devant elle, puis la route redescend.
+    #[test]
+    fn sur_une_bosse_chaque_photo_montre_le_meme_point_du_sol() {
+        let bosse = scenes::terrain(|est, nord| -0.02 * (nord - 3.0).powi(2) + 0.03 * est);
+        let contour = CLIO.0;
+        let au_sol = |nord: f64| PoseDessus {
+            niveau_sol: Some(bosse.altitude(0.0, nord)),
+            ..une_pose(1.9, 0.0, 3.4, 1.0)
+        };
+        let poses = [0.0, -5.0, 5.0].map(au_sol);
+        let photo =
+            |rang: usize, nord| PhotoDessus::nouvelle(point(0.0, nord), &poses[rang], &contour);
+        let voisines = [photo(1, -5.0), photo(2, 5.0)];
+        let sol = SousLeVehicule {
+            photos: Photos {
+                affichee: photo(0, 0.0),
+                voisines: &voisines,
+                sol: Some(&bosse),
+            },
+            limite: None,
+        };
+        let mut vus = 0;
+        for (i, j) in (0..32).flat_map(|i| (0..20).map(move |j| (i, j))) {
+            let place = (f64::from(i) / 32.0, 0.6 + f64::from(j) * 0.02);
+            let Some(vu) = sol.point_vu(place) else {
+                continue;
+            };
+            vus += 1;
+            // Le point est sur le relief, dans la direction où la photo affichée le montre
+            let affichee = &sol.photos.affichee;
+            let exact = affichee.vers_le_sol(vu, Some(&bosse));
+            let (x, y) = affichee.projection().pixel(exact);
+            let ecart = (x - place.0 + 0.5).rem_euclid(1.0) - 0.5;
+            let a_la_verticale = place.1 > 0.97;
+            assert!((y - place.1).abs() < 1e-4, "{place:?} : {y}");
+            assert!(a_la_verticale || ecart.abs() < 1e-4, "{place:?} : {x}");
+            // Et la voisine se lit dans la direction de ce même point
+            for voisine in &voisines {
+                let (lu, attendu) = (
+                    sol.rayon(voisine, vu),
+                    voisine.vers_le_sol(vu, Some(&bosse)),
+                );
+                for k in 0..3 {
+                    assert!((lu[k] - attendu[k]).abs() < 1e-9, "{vu:?}");
+                }
+            }
+        }
+        assert!(vus > 400, "{vus}");
+    }
+
+    #[test]
+    fn un_rayon_s_arrete_au_premier_sol_rencontre() {
+        // Un talus de 3 m commence à 4 m devant : au ras de la route, la photo montre le talus et non la route derrière lui
+        let talus = scenes::terrain(|_, nord| if nord < 4.5 { 0.0 } else { 3.0 });
+        sur_la_route(CLIO, &[-5.0, 5.0], |sol| {
+            let photos = Photos {
+                sol: Some(&talus),
+                ..sol.photos
+            };
+            let avec_talus = SousLeVehicule { photos, ..*sol };
+            let vers = |nord: f64| {
+                let norme = nord.hypot(1.9);
+                [0.0, nord / norme, -1.9 / norme]
+            };
+            let pres = avec_talus.point_du_sol(vers(3.0)).expect("route");
+            assert!((pres.nord - 3.0).abs() < 1e-6, "{pres:?}");
+            let loin = avec_talus.point_du_sol(vers(12.0)).expect("talus");
+            assert!((4.0..5.0).contains(&loin.nord), "{loin:?}");
+            assert!(avec_talus.point_du_sol(vers(-20.0)).is_none(), "trop loin");
+        });
+    }
+
+    #[test]
+    fn une_bande_que_personne_ne_voit_est_comblee_par_le_sol_voisin() {
+        // Sommet d'une bosse sous la photo affichée : chaque voisine, penchée en arrière, voit moins près de la caméra
+        let bosse = scenes::terrain(|_, nord| -0.016 * nord * nord);
+        let contour = CLIO.0;
+        let pose = |nord: f64, avant| PoseDessus {
+            niveau_sol: Some(bosse.altitude(0.0, nord)),
+            ..une_pose(1.9, 0.0, avant, 0.0)
+        };
+        let poses = [pose(0.0, 0.0), pose(-5.0, 9.1), pose(5.0, -9.1)];
+        let photo =
+            |rang: usize, nord| PhotoDessus::nouvelle(point(0.0, nord), &poses[rang], &contour);
+        let voisines = [photo(1, -5.0), photo(2, 5.0)];
+        let sol = SousLeVehicule {
+            photos: Photos {
+                affichee: photo(0, 0.0),
+                voisines: &voisines,
+                sol: Some(&bosse),
+            },
+            limite: None,
+        };
+        let mut combles = 0;
+        for p in (-300..=300).map(|k| point(0.0, f64::from(k) * 0.01)) {
+            let vue = [0, 1].map(|rang| sol.vue_de_la_voisine(rang, p));
+            let donne = sol.reconstitution(p);
+            assert!(
+                (donne.parts.iter().sum::<f64>() - 1.0).abs() < 1e-9,
+                "{p:?}"
+            );
+            if vue != [0.0; 2] {
+                assert_eq!(donne.etirements, [0.0; 2], "{p:?} : rien à étirer");
+                continue;
+            }
+            combles += 1;
+            for rang in [0, 1] {
+                let lu = sol.point_etire(rang, p, donne.etirements[rang]);
+                assert!(sol.vue_de_la_voisine(rang, lu) > 0.0, "{p:?} : {lu:?}");
+            }
+        }
+        assert!(combles > 0, "l'essai a une bande cachée");
     }
 }

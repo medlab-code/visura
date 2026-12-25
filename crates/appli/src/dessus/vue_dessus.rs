@@ -17,7 +17,7 @@ use coeur::dessus::incertitude::{
 use coeur::dessus::masque::{Accord, Limite};
 use coeur::dessus::pose::{
     Connu, OrigineHauteur, OrigineInclinaison, PoseDessus, RaisonSolPlat, Reglage,
-    devers_invraisemblable, part_du_devers, poser,
+    camera_au_dessus_d_un_pont, devers_invraisemblable, part_du_devers, poser,
 };
 use coeur::dessus::profils::{Profil, profil_de};
 use coeur::dessus::source::{PhotoDessus, Photos, Source};
@@ -37,7 +37,7 @@ use crate::dessus::reglage_dessus::Reglages;
 use crate::dessus::rendu_dessus::{Entrees, RenduDessus};
 use crate::dessus::rendu_masque::{EntreesDuMasque, Masque};
 use crate::dessus::voisines_dessus::{Affichee, CleVoisine, Dessinable, Usages, VoisinesDessus};
-use crate::mesures::lectures::{est_a_360, lire_terrain_dessus};
+use crate::mesures::lectures::{altitude_ngf_de, est_a_360, lire_terrain_dessus};
 use crate::mesures::mesure_hauteur::ATTENTE_PREPARATION;
 use crate::mesures::preparation::Preparations;
 use crate::photo::PhotoOuverte;
@@ -74,6 +74,18 @@ fn contour_releve(fiche: &Photo) -> bool {
     )
 }
 
+/// Photos suivante puis précédente de `fiche`, si elles sont déjà chargées : leur identifiant et leur position.
+fn positions_des_voisines(fiche: &Photo, chargees: &mut Voisines) -> Vec<(String, LonLat)> {
+    [&fiche.suivante, &fiche.precedente]
+        .into_iter()
+        .flatten()
+        .filter_map(|lien| {
+            let position = chargees.prete(&lien.id)?.fiche.position;
+            Some((lien.id.clone(), position))
+        })
+        .collect()
+}
+
 /// Lecture de la grille de terrain d'une photo : identifiant de la photo, tâche.
 type Lecture = (String, Tache<Result<Option<Grille>, String>>);
 
@@ -94,7 +106,7 @@ struct Scene {
     /// Image SD de la photo affichée, si elle est gardée.
     sd: Option<Arc<Image>>,
     /// La vue du dessus ou une mesure demande cette scène : terrain, préparation et raccords sont lancés. Sinon elle ne sert
-    /// qu'à masquer le véhicule dans la photo, avec ce qui est déjà connu.
+    /// qu'à masquer le véhicule dans la photo : seul le terrain est lu.
     complete: bool,
     /// Pose en usage : celle du recalage retenu, sinon la pose d'origine, penchée de plus par les réglettes.
     pose: PoseDessus,
@@ -155,7 +167,7 @@ struct CleAccords {
     photo: String,
     pose: PoseDessus,
     sd: bool,
-    montee: [f64; 2],
+    terrain: Option<u64>,
     voisines: Vec<(Cote, PoseDessus, PointLocal)>,
 }
 
@@ -369,7 +381,8 @@ pub struct VueDuDessus {
     /// Case « Véhicule masqué » : le sol caché par le véhicule vient des photos précédente et suivante.
     pub vehicule_masque: bool,
     /// Bouton « Masquer le véhicule » de la visionneuse, indépendant de la vue du dessus et de sa case. Vue éteinte, la
-    /// scène avance tout de suite, sans rien lire ni calculer de plus : elle prend ce qui est déjà connu, sinon le sol plat.
+    /// scène avance tout de suite avec ce qui est déjà connu, sinon le sol plat ; le terrain n'est lu, pour cette photo puis
+    /// pour ses voisines, qu'une fois la photo affichée depuis [`ATTENTE_PREPARATION`].
     pub masque_dans_la_photo: bool,
     /// Le véhicule de la photo affichée peut être masqué dans la visionneuse : contour relevé et voisine utilisable.
     masquable: bool,
@@ -440,27 +453,33 @@ impl VueDuDessus {
     /// La scène de cette photo doit-elle être complète (préparation, terrain, raccords) ? Toujours vue allumée ; vue éteinte, seulement si le calage est demandé
     /// et que la photo est affichée depuis [`ATTENTE_PREPARATION`] : on ne lit rien en traversant les photos.
     fn doit_tout_lire(&mut self, contexte: &Context, id: &str) -> bool {
-        let depuis = match &self.affichee_depuis {
-            Some((affichee, depuis)) if affichee == id => *depuis,
-            _ => {
-                let maintenant = Instant::now();
-                self.affichee_depuis = Some((id.to_owned(), maintenant));
-                maintenant
-            }
-        };
-        if self.allumee {
-            return true;
+        self.noter_la_photo_affichee(id);
+        self.allumee || (self.calage_demande && self.photo_regardee(contexte))
+    }
+
+    /// Retient depuis quand la photo `id` est affichée ; un échec de lecture ne vaut que pour la photo précédente.
+    fn noter_la_photo_affichee(&mut self, id: &str) {
+        let deja_notee = self
+            .affichee_depuis
+            .as_ref()
+            .is_some_and(|(affichee, _)| affichee == id);
+        if !deja_notee {
+            self.affichee_depuis = Some((id.to_owned(), Instant::now()));
+            self.echec = None;
         }
-        if !self.calage_demande {
+    }
+
+    /// La photo est affichée depuis [`ATTENTE_PREPARATION`] : on ne fait pas que la traverser. Sinon, une image est redemandée à
+    /// ce moment-là.
+    fn photo_regardee(&self, contexte: &Context) -> bool {
+        let Some((_, depuis)) = &self.affichee_depuis else {
             return false;
+        };
+        let reste = reste_a_attendre(depuis.elapsed());
+        if let Some(reste) = reste {
+            contexte.request_repaint_after(reste);
         }
-        match reste_a_attendre(depuis.elapsed()) {
-            Some(reste) => {
-                contexte.request_repaint_after(reste);
-                false
-            }
-            None => true,
-        }
+        reste.is_none()
     }
 
     /// Ni scène, ni voisines, ni demande de tuiles : la vue n'a rien à faire pour cette image.
@@ -477,7 +496,8 @@ impl VueDuDessus {
 
     /// À chaque image : lance la préparation de la photo et la lecture du terrain, relève leurs résultats, puis pose la
     /// caméra. Éteinte (sauf calage demandé, après [`ATTENTE_PREPARATION`] d'affichage), ou sans photo utilisable, la vue
-    /// n'a pas de scène ; si seul le véhicule de la photo est à masquer, la scène avance sans rien lancer.
+    /// n'a pas de scène ; si seul le véhicule de la photo est à masquer, la scène avance en ne
+    /// lisant que le terrain, une fois la photo regardée ([`VueDuDessus::photo_regardee`]).
     ///
     /// `chargees` : les photos voisines déjà préparées (fiche et SD). Les tuiles HD que reçoivent les voisines viennent de
     /// `photo`, qui reçoit en échange les demandes de tuiles des voisines (vides si la vue ou la case est éteinte).
@@ -516,7 +536,16 @@ impl VueDuDessus {
         self.relever_la_lecture();
         if complete {
             preparations.preparer(contexte, client, fiche);
-            self.lire_le_terrain(contexte, client, fiche);
+        }
+        let d_avance = if self.masque_la_photo() && self.photo_regardee(contexte) {
+            Some(positions_des_voisines(fiche, chargees))
+        } else {
+            complete.then(Vec::new)
+        };
+        if let Some(d_avance) = d_avance
+            && let Some((id, centre)) = self.terrain_a_lire(fiche, d_avance)
+        {
+            self.lire_le_terrain(contexte, client, id, centre);
         }
         self.calculer_le_terrain(&fiche.id, cap);
         let de_la_photo = DeLaPhoto {
@@ -550,7 +579,7 @@ impl VueDuDessus {
         match resultat {
             Ok(grille) => {
                 if self.grilles.len() >= GRILLES_GARDEES {
-                    self.grilles.remove(0);
+                    self.oublier_une_grille();
                 }
                 self.grilles.push((id, grille));
             }
@@ -558,17 +587,43 @@ impl VueDuDessus {
         }
     }
 
-    /// Lance la lecture de la grille de la photo si elle n'est ni gardée, ni en cours, ni échouée.
-    fn lire_le_terrain(&mut self, contexte: &Context, client: &Arc<ClientWeb>, fiche: &Photo) {
-        let connue = self.grilles.iter().any(|(id, _)| *id == fiche.id);
-        let echouee = self.echec.as_ref().is_some_and(|(id, _)| *id == fiche.id);
-        if connue || echouee || self.lecture.as_ref().is_some_and(|(id, _)| *id == fiche.id) {
-            return;
+    /// Oublie la plus ancienne grille, sauf celle de la photo affichée : elle serait relue aussitôt.
+    fn oublier_une_grille(&mut self) {
+        let affichee = self.affichee_depuis.as_ref().map(|(id, _)| id);
+        if let Some(rang) = self.grilles.iter().position(|(id, _)| Some(id) != affichee) {
+            self.grilles.remove(rang);
         }
-        // Une lecture en cours pour une autre photo est abandonnée : son résultat serait ignoré.
-        let (client, centre) = (Arc::clone(client), fiche.position);
+    }
+
+    /// Photo dont le terrain est à lire maintenant (identifiant et position) : la photo affichée, puis celles de `d_avance`, une
+    /// à la fois. Après un échec, plus rien n'est lu d'avance.
+    fn terrain_a_lire(
+        &self,
+        affichee: &Photo,
+        d_avance: Vec<(String, LonLat)>,
+    ) -> Option<(String, LonLat)> {
+        let en_cours = self.lecture.as_ref().map(|(id, _)| id);
+        if !self.terrain_lu_de(&affichee.id) {
+            // Une lecture en cours pour une autre photo est abandonnée.
+            return (en_cours != Some(&affichee.id))
+                .then(|| (affichee.id.clone(), affichee.position));
+        }
+        if en_cours.is_some() || self.echec.is_some() {
+            return None;
+        }
+        d_avance.into_iter().find(|(id, _)| !self.terrain_lu_de(id))
+    }
+
+    fn lire_le_terrain(
+        &mut self,
+        contexte: &Context,
+        client: &Arc<ClientWeb>,
+        id: String,
+        centre: LonLat,
+    ) {
+        let client = Arc::clone(client);
         let tache = Tache::lancer(contexte, move || lire_terrain_dessus(&client, centre));
-        self.lecture = Some((fiche.id.clone(), tache));
+        self.lecture = Some((id, tache));
     }
 
     /// Terrain lissé de la photo, recalculé seulement si la photo ou son cap ont changé.
@@ -647,6 +702,13 @@ impl VueDuDessus {
             fiche.date.as_deref(),
         );
         let terrain = self.terrain.as_ref().filter(|t| t.photo == fiche.id);
+        // Seulement masquer le véhicule : rien n'a cherché si la photo est sur un pont, où le LiDAR donne le sol franchi.
+        let pont_suppose = !complete
+            && terrain.is_some_and(|t| {
+                altitude_ngf_de(fiche).is_some_and(|altitude| {
+                    camera_au_dessus_d_un_pont(altitude, t.valeur.route.niveau)
+                })
+            });
         let connu = Connu {
             position: fiche.position,
             cap,
@@ -657,7 +719,7 @@ impl VueDuDessus {
             hauteur_photo,
             route: terrain.map(|t| &t.valeur.route),
             case_sol_plat: self.sol_plat,
-            sur_un_pont: preparations.sur_un_pont(&fiche.id),
+            sur_un_pont: preparations.sur_un_pont(&fiche.id) || pont_suppose,
         };
         let reglage = self.reglages.de(&fiche.id, fiche.sequence.as_deref());
         let pose = poser(&connu);
@@ -869,7 +931,6 @@ impl VueDuDessus {
             nappe,
             affichee: PhotoDessus::nouvelle(ORIGINE, &scene.pose, &scene.contour),
             sol: self.maillage_de(scene),
-            montee: self.montee_de_la_route(),
             limite: None,
             accords: Vec::new(),
             tables: dessinables.iter().map(|d| (d.cote, d.table)).collect(),
@@ -886,7 +947,7 @@ impl VueDuDessus {
             photo: scene.photo.clone(),
             pose: scene.pose,
             sd: scene.sd.is_some(),
-            montee: entrees.montee,
+            terrain: self.terrain_de(&scene.photo).map(|t| t.version),
             voisines: entrees
                 .tables
                 .iter()
@@ -911,16 +972,6 @@ impl VueDuDessus {
             None => vec![Accord::default(); images.len()],
         };
         Some((cle, accords))
-    }
-
-    /// Montée de la route sous la photo affichée, vers l'est et vers le nord (m/m) : le sol du véhicule masqué dans la
-    /// visionneuse. Nulle en sol plat.
-    fn montee_de_la_route(&self) -> [f64; 2] {
-        self.scene
-            .as_ref()
-            .filter(|scene| scene.pose.sol_plat.is_none())
-            .and_then(|scene| self.terrain_de(&scene.photo))
-            .map_or([0.0; 2], |t| t.valeur.route.montee(t.cap))
     }
 
     /// Le véhicule de la photo affichée peut être masqué dans la visionneuse.
@@ -2011,6 +2062,98 @@ mod tests {
         (banc.vue.vehicule_masque, banc.vue.masque_dans_la_photo) = (true, false);
         assert_eq!(banc.vue.entrees(&table).unwrap().voisines.len(), 2);
         assert!(banc.vue.entrees_du_masque(None).is_none());
+    }
+
+    /// Grille lue sur une route qui monte de 5 % vers le nord, à `niveau` m sous la photo.
+    fn grille_en_pente(niveau: f64) -> Grille {
+        let cote = coeur::dessus::terrain::COTE_LECTURE;
+        let altitude = |k: usize| niveau + 0.05 * ((k / cote) as f64 - (cote / 2) as f64);
+        Grille::nouvelle(cote, (0..cote * cote).map(altitude).collect()).expect("grille")
+    }
+
+    /// Photo affichée depuis assez longtemps pour être regardée.
+    fn regardee(id: &str) -> Option<(String, Instant)> {
+        let depuis = Instant::now() - ATTENTE_PREPARATION - Duration::from_millis(5);
+        Some((id.to_owned(), depuis))
+    }
+
+    #[test]
+    fn le_terrain_se_lit_une_fois_la_photo_regardee_puis_celui_des_voisines() {
+        let contexte = Context::default();
+        let banc = BancDuMasque::nouveau(coeur::dessus::contour::PRODUCTEUR_CD21);
+        let (mut vue, fiche, mut chargees) = (banc.vue, banc.photo.fiche.clone(), banc.voisines);
+        vue.noter_la_photo_affichee(&fiche.id);
+        assert!(!vue.photo_regardee(&contexte), "photo traversée");
+        vue.affichee_depuis = regardee(&fiche.id);
+        assert!(vue.photo_regardee(&contexte));
+        vue.noter_la_photo_affichee("autre");
+        assert!(
+            !vue.photo_regardee(&contexte),
+            "une autre photo repart de zéro"
+        );
+        let mut a_lire = |vue: &VueDuDessus| {
+            vue.terrain_a_lire(&fiche, positions_des_voisines(&fiche, &mut chargees))
+                .map(|(id, _)| id)
+        };
+        assert_eq!(a_lire(&vue).as_deref(), Some("affichee"));
+        let en_cours = |id: &str| Some((id.to_owned(), Tache::lancer(&contexte, || Ok(None))));
+        vue.lecture = en_cours("affichee");
+        assert_eq!(a_lire(&vue), None);
+        vue.lecture = en_cours("suiv");
+        assert_eq!(
+            a_lire(&vue).as_deref(),
+            Some("affichee"),
+            "elle passe devant"
+        );
+        vue.grilles.push(("affichee".to_owned(), None));
+        assert_eq!(a_lire(&vue), None, "une lecture à la fois");
+        vue.lecture = None;
+        assert_eq!(a_lire(&vue).as_deref(), Some("suiv"));
+        vue.grilles.push(("suiv".to_owned(), None));
+        assert_eq!(a_lire(&vue).as_deref(), Some("prec"));
+        vue.echec = Some(("prec".to_owned(), "panne".to_owned()));
+        assert_eq!(a_lire(&vue), None, "pas de nouvel essai");
+        vue.noter_la_photo_affichee("prec");
+        assert!(vue.echec.is_none(), "sauf si elle s'affiche");
+    }
+
+    #[test]
+    fn la_grille_de_la_photo_affichee_n_est_jamais_oubliee() {
+        let mut vue = VueDuDessus::default();
+        vue.noter_la_photo_affichee("a");
+        vue.grilles = ["a", "b", "c"].map(|id| (id.to_owned(), None)).to_vec();
+        vue.oublier_une_grille();
+        let restantes: Vec<&str> = vue.grilles.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(restantes, ["a", "c"]);
+    }
+
+    #[test]
+    fn vue_eteinte_le_vehicule_masque_suit_le_relief_lu_sauf_sur_un_pont() {
+        let mut banc = BancDuMasque::nouveau(coeur::dessus::contour::PRODUCTEUR_CD21);
+        banc.vue.masque_dans_la_photo = true;
+        banc.photo.fiche.altitude_ellipsoidale = Some(350.0);
+        let altitude = altitude_ngf_de(&banc.photo.fiche).expect("géoïde");
+        let id = banc.photo.fiche.id.clone();
+        for (au_dessus, pont) in [(2.0, false), (12.0, true)] {
+            let grille = grille_en_pente(altitude - au_dessus);
+            banc.vue.grilles = [id.as_str(), "prec", "suiv"]
+                .map(|id| (id.to_owned(), Some(grille.clone())))
+                .to_vec();
+            banc.vue.terrain = None;
+            banc.avancer();
+            banc.vue.envois_des_voisines();
+            let entrees = banc.vue.entrees_du_masque(None).expect("masque");
+            let devant = PointLocal {
+                est: 0.0,
+                nord: 4.0,
+            };
+            let attendue = if pont { 0.0 } else { 0.2 };
+            let hauteur = entrees.sous_le_vehicule().hauteur_du_sol(devant);
+            assert!(
+                (hauteur - attendue).abs() < 1e-6,
+                "{au_dessus} m : {hauteur}"
+            );
+        }
     }
 
     #[test]
