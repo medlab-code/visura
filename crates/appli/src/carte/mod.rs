@@ -42,7 +42,7 @@ use walkers::{
 
 use crate::APPLICATION;
 use crate::barre_sombre;
-use crate::carte::cadastre_carte::{CadastreCarte, ParcellesEnEvidence, VERT_VISEE};
+use crate::carte::cadastre_carte::{CadastreCarte, ParcellesEnEvidence};
 use crate::carte::couches_fixes::{
     CacheCouches, CleCouches, Donnees, Ecran, FormesDecoupees, VueCarte, contour_ferme, peindre,
     trianguler,
@@ -69,10 +69,19 @@ const RAYON_CLIC_PX: f64 = 15.0;
 const RAYON_CLIC_MIN_M: f64 = 3.0;
 const RAYON_CLIC_MAX_M: f64 = 150.0;
 /// Rayon du cône de vue sur la carte, en points d'écran.
-const RAYON_CONE: f32 = 46.0;
+const RAYON_CONE: f32 = 58.0;
 const SEGMENTS_CONE: usize = 16;
-/// Bleu du véhicule : un peu plus foncé que la route sélectionnée, qu'il recouvre.
-const BLEU_VEHICULE: Color32 = Color32::from_rgb(0x19, 0x76, 0xd2);
+/// Voile blanc du cône de vue.
+const VOILE_CONE: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 70);
+/// Cerne des traits de la visée et de l'appareil photo : blancs et cernés de sombre, ils se détachent de tous les fonds.
+const CERNE: Color32 = Color32::from_rgba_unmultiplied_const(0x10, 0x10, 0x10, 215);
+/// Débord du cerne de chaque côté d'un trait de la visée, en points d'écran.
+const DEBORD_CERNE: f32 = 1.5;
+/// Débord du cerne autour de l'appareil photo, en points d'écran.
+const DEBORD_CERNE_APPAREIL: f32 = 2.2;
+/// Boîtier de l'appareil photo et son viseur, en points d'écran.
+const BOITIER: Vec2 = Vec2::new(22.0, 15.0);
+const VISEUR: Vec2 = Vec2::new(10.0, 5.0);
 /// Constante de temps du glissement doux de la carte au zoom courant (<= 17), en secondes.
 const CONSTANTE_SUIVI_BASE_S: f64 = 0.18;
 /// Constante de temps aux zooms très avancés (>= 21), en secondes, pour adoucir les grands déplacements en points.
@@ -479,6 +488,12 @@ fn part_avant_de_couper(depuis: Pos2, vers: Pos2, a: Pos2, b: Pos2) -> Option<f3
     ((0.0..=1.0).contains(&part) && (0.0..=1.0).contains(&sur_le_cote)).then_some(part as f32)
 }
 
+/// Début de la ligne de cap, sur l'arc du cône ; `None` si la ligne s'arrête avant.
+fn depart_de_la_ligne_de_cap(centre: Pos2, bout: Pos2) -> Option<Pos2> {
+    let ligne = bout - centre;
+    (ligne.length() > RAYON_CONE).then(|| centre + RAYON_CONE * ligne.normalized())
+}
+
 /// `bout` ramené à la première limite que la ligne de cap rencontre ; `anneaux` : limites à l'écran.
 fn arreter_aux_limites(centre: Pos2, bout: Pos2, anneaux: &[Vec<Pos2>]) -> Pos2 {
     let part = anneaux
@@ -489,23 +504,21 @@ fn arreter_aux_limites(centre: Pos2, bout: Pos2, anneaux: &[Vec<Pos2>]) -> Pos2 
     centre + part * (bout - centre)
 }
 
-/// Le véhicule, avec son cône de vue et sa ligne de cap, du vert de la parcelle visée. La ligne ne sort pas du
-/// département.
-fn dessiner_marqueur(
+/// Trait blanc cerné de sombre.
+fn dessiner_trait_cerne(peintre: &Painter, points: Vec<Pos2>, epaisseur: f32) {
+    let cerne = Stroke::new(epaisseur + 2.0 * DEBORD_CERNE, CERNE);
+    peintre.add(Shape::line(points.clone(), cerne));
+    peintre.add(Shape::line(points, Stroke::new(epaisseur, Color32::WHITE)));
+}
+
+/// Cône de vue de la photo, et ligne de cap depuis l'arc du cône. La ligne ne sort pas du département.
+fn dessiner_visee(
     peintre: &Painter,
     projector: &Projector,
     marqueur: Marqueur,
     territoire: &Territoire,
 ) {
     let centre = projeter(projector, marqueur.position);
-    let contour = contour_du_cone(centre, marqueur.cap, marqueur.champ_horizontal);
-    let [r, g, b] = VERT_VISEE;
-    let vert = Color32::from_rgb(r, g, b);
-    peintre.add(Shape::convex_polygon(
-        contour,
-        Color32::from_rgba_unmultiplied(r, g, b, 90),
-        Stroke::new(1.5, vert),
-    ));
     if territoire.contient(marqueur.position) {
         let limites: Vec<Vec<Pos2>> = territoire
             .contour()
@@ -515,10 +528,31 @@ fn dessiner_marqueur(
             .collect();
         let bord = bout_de_la_ligne_de_cap(centre, marqueur.cap, peintre.clip_rect());
         let bout = arreter_aux_limites(centre, bord, &limites);
-        peintre.line_segment([centre, bout], Stroke::new(2.0, vert));
+        if let Some(depart) = depart_de_la_ligne_de_cap(centre, bout) {
+            dessiner_trait_cerne(peintre, vec![depart, bout], 1.8);
+        }
     }
-    peintre.circle_filled(centre, 6.0, BLEU_VEHICULE);
-    peintre.circle_stroke(centre, 6.0, Stroke::new(2.0, Color32::WHITE));
+    let mut contour = contour_du_cone(centre, marqueur.cap, marqueur.champ_horizontal);
+    peintre.add(Shape::convex_polygon(
+        contour.clone(),
+        VOILE_CONE,
+        Stroke::NONE,
+    ));
+    contour.push(centre);
+    dessiner_trait_cerne(peintre, contour, 2.0);
+}
+
+/// Appareil photo à la place de la photo affichée : sa forme ne se confond pas avec les points ronds de la couche SIG.
+fn dessiner_appareil_photo(peintre: &Painter, projector: &Projector, position: LonLat) {
+    let centre = projeter(projector, position);
+    let boitier = Rect::from_center_size(centre, BOITIER);
+    let viseur = Rect::from_center_size(boitier.center_top(), VISEUR);
+    for (debord, couleur) in [(DEBORD_CERNE_APPAREIL, CERNE), (0.0, Color32::WHITE)] {
+        peintre.rect_filled(boitier.expand(debord), 3.0 + debord, couleur);
+        peintre.rect_filled(viseur.expand(debord), 1.0 + debord, couleur);
+    }
+    peintre.circle_filled(centre, 5.4, CERNE.to_opaque());
+    peintre.circle_filled(centre, 2.7, Color32::WHITE);
 }
 
 /// Zoom à partir duquel le contour des métropoles est dessiné (comme dans Trajecta).
@@ -1111,11 +1145,13 @@ impl Carte {
             if let Some(sig) = sig {
                 sig.dessiner_sur_carte(projector, peintre, reponse.rect, zoom);
             }
-            if let Some(marqueur) = marqueur {
-                dessiner_marqueur(peintre, projector, marqueur, territoire);
-            }
             if let Some(profil) = profil {
                 profil.dessiner_les_curseurs(peintre, projector, curseur_actif);
+            }
+            // Au-dessus de toutes les couches (choix de l'auteur).
+            if let Some(marqueur) = marqueur {
+                dessiner_visee(peintre, projector, marqueur, territoire);
+                dessiner_appareil_photo(peintre, projector, marqueur.position);
             }
             let ajout_sig = sig.is_some_and(SessionSig::ajout_sur_carte_actif);
             if ajout_sig && sur_la_carte && reponse.hover_pos().is_some() {
@@ -1462,6 +1498,17 @@ mod tests {
             let ecart = (bout - centre).normalized() - sens.normalized();
             assert!(ecart.length() < 1e-5, "cap {cap}");
         }
+    }
+
+    #[test]
+    fn la_ligne_de_cap_part_de_l_arc_du_cone() {
+        let centre = Pos2::new(100.0, 100.0);
+        assert_eq!(
+            depart_de_la_ligne_de_cap(centre, Pos2::new(100.0, 400.0)),
+            Some(Pos2::new(100.0, 100.0 + RAYON_CONE))
+        );
+        let limite_dans_le_cone = Pos2::new(100.0, 90.0);
+        assert_eq!(depart_de_la_ligne_de_cap(centre, limite_dans_le_cone), None);
     }
 
     #[test]

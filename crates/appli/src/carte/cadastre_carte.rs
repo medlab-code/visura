@@ -48,7 +48,7 @@ const VIOLET_NUMERO: Color32 = Color32::from_rgb(0x6a, 0x00, 0xff);
 /// Parcelle où se tient la caméra.
 const JAUNE_CAMERA: [u8; 3] = [0xf2, 0xc2, 0x00];
 /// Parcelle visée ; aussi le cône de vue et la ligne de cap, qui mènent à elle.
-pub const VERT_VISEE: [u8; 3] = [0x1b, 0x9e, 0x3e];
+const VERT_VISEE: [u8; 3] = [0x1b, 0x9e, 0x3e];
 /// Opacité (sur 255) du fond d'une parcelle mise en évidence.
 const OPACITE_EVIDENCE: u8 = 77;
 const RAYON_BORNE: f32 = 3.0;
