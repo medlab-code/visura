@@ -210,6 +210,7 @@ pub fn placer(
         let recherche = Recherche {
             largeur: largeur(&etiquette.lignes),
             etiquette: &etiquette,
+            plafond: etiquette.plafond,
             obstacles: &obstacles,
             ancres: &ancres,
         };
@@ -237,6 +238,7 @@ struct Place {
 /// Recherche de la place d'une étiquette.
 struct Recherche<'a> {
     etiquette: &'a Etiquette,
+    plafond: Option<f32>,
     largeur: f32,
     obstacles: &'a Obstacles,
     ancres: &'a [Point],
@@ -256,12 +258,25 @@ impl Recherche<'_> {
         }
     }
 
+    /// Sous son plafond si elle y tient, sinon au-dessus : mieux vaut loin que sur le tablier.
     fn meilleure(&self) -> Place {
-        let trouvee = match self.etiquette.placement {
+        let sans_plafond = || {
+            let recherche = Self {
+                plafond: None,
+                ..*self
+            };
+            recherche.trouvee()
+        };
+        self.trouvee()
+            .or_else(sans_plafond)
+            .unwrap_or_else(|| self.depart())
+    }
+
+    fn trouvee(&self) -> Option<Place> {
+        match self.etiquette.placement {
             Placement::Contre => self.contre(),
             Placement::Rangee => self.en_rangee(),
-        };
-        trouvee.unwrap_or_else(|| self.depart())
+        }
     }
 
     /// Place rabattue dans le cadre ; `None` si elle n'y tient pas.
@@ -279,10 +294,7 @@ impl Recherche<'_> {
             && boite.haut >= cadre.haut
             && boite.bas <= cadre.bas;
         let trop_bas = self.etiquette.au_dessus && boite.haut > self.etiquette.ancre.1 + 4.0;
-        let au_dessus_du_plafond = self
-            .etiquette
-            .plafond
-            .is_some_and(|plafond| boite.haut < plafond);
+        let au_dessus_du_plafond = self.plafond.is_some_and(|plafond| boite.haut < plafond);
         (tient && !trop_bas && !au_dessus_du_plafond).then_some(Place {
             point: (x + decalage, y),
             align,
@@ -548,6 +560,20 @@ mod tests {
         assert!(!posees[1].liaison.is_empty());
     }
 
+    /// Pont bas : le nom de l'eau, sans place sous le tablier, passe au-dessus au lieu de le recouvrir.
+    #[test]
+    fn sans_place_sous_le_plafond_l_etiquette_passe_au_dessus() {
+        let tablier: Vec<Point> = (250..=350).map(|x| (x as f32, 160.0)).collect();
+        let mut eau = etiquette((300.0, 200.0), Placement::Rangee);
+        eau.depart = (300.0, 166.0);
+        eau.au_dessus = true;
+        eau.hauteur = 70.0;
+        eau.plafond = Some(154.0);
+        let posees = placer([eau].into(), obstacles(&tablier), |_| 70.0);
+        assert!(boite(&posees[0]).bas < 154.0);
+        assert!(!posees[0].liaison.is_empty());
+    }
+
     #[test]
     fn une_place_au_dessus_du_plafond_est_refusee() {
         let os = obstacles(&[]);
@@ -555,6 +581,7 @@ mod tests {
         sous_le_tablier.plafond = Some(140.0);
         let recherche = Recherche {
             etiquette: &sous_le_tablier,
+            plafond: sous_le_tablier.plafond,
             largeur: 70.0,
             obstacles: &os,
             ancres: &[],

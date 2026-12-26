@@ -909,7 +909,7 @@ impl Atelier<'_> {
             let haut = self.cadre.boite.haut;
             let pied = self
                 .photo
-                .altitude(abscisse)
+                .altitude_du_dessus(abscisse)
                 .map_or(self.cadre.boite.bas, |z| self.cadre.y(z));
             let points = vec![(x, haut - 6.0), (x, pied)];
             self.tracer(if est_mesure(bord.origine) {
@@ -1446,8 +1446,8 @@ impl Atelier<'_> {
     fn avertissements(&mut self) {
         let textes = [
             self.sujet.carrefour.map(|_| "Carrefour : bords peu sûrs"),
-            self.sujet
-                .abords_de_pont
+            // Sur le tablier, l'avertissement suivant suffit
+            (self.sujet.abords_de_pont && self.photo.tablier.is_none())
                 .then_some("Abords d'un pont : relief peut-être faux"),
             self.photo.tablier.map(|_| {
                 if self.photo.surface.is_empty() {
@@ -2234,6 +2234,93 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Le fond franchi tient dans le cadre du long, sans recouvrir la terre des abords, et l'eau reste au creux.
+    #[test]
+    fn le_long_montre_tout_le_fond_franchi() {
+        let mut cas = Cas::sur_le_tablier();
+        let ouvrages = &mut cas.calcule.profil.en_long.as_mut().expect("long").ouvrages;
+        ouvrages[0].fond = Some(coeur::profil::Fond::Eau);
+        let long = en_long::composer(&cas.sujet(), 1100.0, 250.0, &largeur_approchee)
+            .expect("assez de place");
+        let etendue = |ligne: &[Point]| (ligne[0].0, ligne[ligne.len() - 1].0);
+        let surfaces = |voulue: Encre| -> Vec<(f32, f32)> {
+            let formes = long.formes.iter();
+            formes
+                .filter_map(|f| match f {
+                    Forme::Surface { ligne, bas, encre } if *encre == voulue => {
+                        assert!(ligne.iter().all(|p| p.1 <= *bas), "le fond sort du cadre");
+                        Some(etendue(ligne))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let (terre, berges, eau) = (
+            surfaces(Encre::Terre),
+            surfaces(Encre::FondPont),
+            surfaces(Encre::FondPontEau),
+        );
+        assert_eq!((terre.len(), berges.len(), eau.len()), (2, 2, 1));
+        assert!(terre[0].1 <= berges[0].0 && berges[1].1 <= terre[1].0);
+        assert!(berges[0].1 <= eau[0].0 && eau[0].1 <= berges[1].0);
+    }
+
+    #[test]
+    fn l_eau_du_fond_s_arrete_aux_berges() {
+        let fond = [
+            (-4.0, 99.0),
+            (-2.0, 97.1),
+            (0.0, 97.0),
+            (2.0, 97.2),
+            (4.0, 98.0),
+            (6.0, 97.1),
+        ];
+        assert_eq!(en_long::creux_en_eau(&fond), 1..4);
+        assert_eq!(en_long::creux_en_eau(&[]), 0..0);
+    }
+
+    #[test]
+    fn une_descente_s_ecrit_sans_signe_moins() {
+        let mut cas = Cas::en_remblai();
+        let long = cas.calcule.profil.en_long.as_mut().expect("long");
+        (long.pente, long.cassure) = (-1.8, None);
+        let sujet = cas.sujet();
+        let long = sujet.profil.en_long.as_ref().expect("long");
+        assert_eq!(
+            en_long::titre(long, &sujet),
+            "Profil en long : descente de 1,8 %"
+        );
+    }
+
+    /// Les traits de bord s'arrêtent sur le tablier, non sur le fond franchi.
+    #[test]
+    fn les_bords_s_arretent_au_tablier() {
+        let cas = Cas::sur_le_tablier();
+        let scene = composee(&cas);
+        let tablier = cas
+            .sujet()
+            .photo()
+            .and_then(|c| c.tablier)
+            .expect("tablier");
+        let y = scene.cadre.point((0.0, tablier)).1;
+        let haut = scene.cadre.boite.haut - 6.0;
+        let pieds: Vec<f32> = scene
+            .formes
+            .iter()
+            .filter_map(|f| match f {
+                Forme::Trait { points, .. } if points.len() == 2 && points[0].1 == haut => {
+                    Some(points[1].1)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pieds.len(), 2);
+        assert!(
+            pieds.iter().all(|pied| (pied - y).abs() < 6.0),
+            "{pieds:?} contre {y}"
+        );
     }
 
     /// Le tablier d'un grand pont dépasse la grille (±50 m) : la plateforme y est coupée, elle ne déborde pas

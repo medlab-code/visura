@@ -185,7 +185,8 @@ pub fn lire(
 }
 
 /// Altitude NGF du sol sous la caméra, quand la photo est posée sur un tablier et que sa position est vérifiée
-/// précise : hauteur du profil de campagne en priorité, sinon écart RTK − sol de la séquence, sinon 2,0 m.
+/// précise : hauteur du profil de campagne en priorité, sinon écart RTK − sol de la séquence, sinon 2,0 m. L'écart de la
+/// photo seule ne sert pas : le sol lu sous elle peut être le fond franchi.
 fn altitude_sous_la_camera(photo: &Photo, sur_un_pont: bool, position: &Resultat) -> Option<f64> {
     if !sur_un_pont || !position.precise() {
         return None;
@@ -199,7 +200,9 @@ fn altitude_sous_la_camera(photo: &Photo, sur_un_pont: bool, position: &Resultat
         &photo.fournisseurs,
         photo.sequence.as_deref(),
         photo.date.as_deref(),
-        position.hauteur_camera,
+        position
+            .hauteur_camera
+            .filter(|_| position.nombre_photos > 0),
     )
     .unwrap_or(HAUTEUR_CAMERA_SUPPOSEE);
     Some(altitude - hauteur)
@@ -473,6 +476,17 @@ mod tests {
         assert_eq!(
             altitude_sous_la_camera(&photo, true, &position_rtk),
             Some(altitude - 2.3)
+        );
+
+        // Photo seule : 3 m au-dessus du fond franchi ne disent rien du tablier
+        let photo_seule = Resultat {
+            hauteur_camera: Some(3.0),
+            nombre_photos: 0,
+            ..position_sans_hauteur
+        };
+        assert_eq!(
+            altitude_sous_la_camera(&photo, true, &photo_seule),
+            Some(altitude - HAUTEUR_CAMERA_SUPPOSEE)
         );
 
         let profil = &coeur::dessus::profils::profils()[0];

@@ -55,7 +55,7 @@ pub fn resultats(sujet: &Sujet) -> Vec<Ligne> {
             )
         });
     }
-    if sujet.abords_de_pont {
+    if sujet.abords_de_pont && sujet.photo().is_none_or(|photo| photo.tablier.is_none()) {
         lignes.push(Ligne {
             vigilance: true,
             ..Ligne::new(

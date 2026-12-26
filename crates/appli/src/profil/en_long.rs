@@ -39,6 +39,8 @@ const RELIEF_MIN: f64 = 2.0;
 const BANDE_DEFAUT: [f64; 5] = [-10.0, -5.0, 0.0, 5.0, 10.0];
 /// Portée dessinée du graphique, de chaque côté de la photo (m) : la grille et tout ce qui s'y pose y sont coupés.
 const PORTEE_DESSIN: f64 = 50.0;
+/// Le fond d'un pont est en eau jusqu'à cette hauteur au-dessus de son point le plus bas (m).
+const NIVEAU_DE_L_EAU: f64 = 0.3;
 /// Pas d'échantillonnage de la plateforme posée sur un tablier (m), pour suivre son inclinaison.
 const PAS_PLATEFORME: f64 = 5.0;
 
@@ -97,10 +99,19 @@ fn preparer<'a>(sujet: &'a Sujet, largeur: f32, mesurer: Mesure<'_>) -> Option<P
         .map(|&(_, z)| z);
     // La caméra flotte à sa hauteur au-dessus du sol, dans le cadre aussi
     let haut_camera = sol.map(|sol| sol + sujet.hauteur_camera);
+    // Le fond franchi sous les ponts tient dans le cadre, s'il est montré
+    let fonds = long
+        .ouvrages
+        .iter()
+        .filter(|_| sujet.montre(Element::Fond))
+        .flat_map(Ouvrage::fond_franchi)
+        .filter(|(d, _)| d.abs() <= PORTEE_DESSIN);
     let (plus_bas, plus_haut) = long
         .points
         .iter()
-        .map(|&(_, z)| z)
+        .copied()
+        .chain(fonds)
+        .map(|(_, z)| z)
         .chain(haut_camera)
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), z| {
             (min.min(z), max.max(z))
@@ -231,6 +242,13 @@ impl<'a> Trace<'a> {
         (distance(points.first()), distance(points.last()))
     }
 
+    fn ligne(&self, points: &[(f64, f64)]) -> Vec<Point> {
+        points
+            .iter()
+            .map(|&(d, z)| (self.x(d), self.ey(z)))
+            .collect()
+    }
+
     /// Ponts dont le fond franchi est connu.
     fn tabliers(&self) -> impl Iterator<Item = &'a Ouvrage> + use<'a> {
         let ouvrages = self.long.ouvrages.iter();
@@ -356,8 +374,13 @@ impl<'a> Trace<'a> {
     fn terrain(&mut self) {
         let (premier, dernier) = self.bouts();
         let mut trous: Vec<(f64, f64)> = if self.sujet.montre(Element::Fond) {
+            // Là où le fond est dessiné, exactement : ils ne se recouvrent pas
             self.tabliers()
-                .map(|o| (o.de.max(premier), o.a.min(dernier)))
+                .filter_map(|o| {
+                    let fond = o.fond_franchi();
+                    let (de, a) = (fond.first()?.0, fond.last()?.0);
+                    Some((de.max(premier), a.min(dernier)))
+                })
                 .filter(|&(de, a)| a > de)
                 .collect()
         } else {
@@ -398,7 +421,8 @@ impl<'a> Trace<'a> {
             let Some(t) = &o.tablier else {
                 continue;
             };
-            let (de, a) = (t.de.max(-PORTEE_DESSIN), t.a.min(PORTEE_DESSIN));
+            let (de, a) = o.portee();
+            let (de, a) = (de.max(-PORTEE_DESSIN), a.min(PORTEE_DESSIN));
             if a <= de {
                 continue;
             }
@@ -414,30 +438,38 @@ impl<'a> Trace<'a> {
         }
     }
 
-    /// Fond brut sous un tablier, en remplissage plus clair (bleu si une eau passe dessous).
+    /// Fond brut sous un tablier, en remplissage plus clair ; bleu au creux du fond si une eau passe dessous.
     fn fonds_sous_les_tabliers(&mut self) {
         if !self.sujet.montre(Element::Fond) {
             return;
         }
         for o in self.tabliers() {
-            let rel: Vec<Point> = o
-                .relief
-                .iter()
-                .map(|&(d, z)| (self.x(d), self.ey(z)))
-                .collect();
-            if rel.len() < 2 {
+            let mut fond = o.fond_franchi();
+            fond.retain(|(d, _)| d.abs() <= PORTEE_DESSIN);
+            if fond.len() < 2 {
                 continue;
             }
-            let encre = if o.fond == Some(Fond::Eau) {
-                Encre::FondPontEau
+            let eau = if o.fond == Some(Fond::Eau) {
+                creux_en_eau(&fond)
             } else {
-                Encre::FondPont
+                0..0
             };
-            self.formes.push(Forme::Surface {
-                ligne: rel.clone(),
-                bas: self.bas(),
-                encre,
-            });
+            // Berge, eau, berge : chaque morceau va jusqu'au premier point du suivant
+            let morceaux = [
+                (&fond[..(eau.start + 1).min(fond.len())], Encre::FondPont),
+                (&fond[eau.clone()], Encre::FondPontEau),
+                (&fond[eau.end.saturating_sub(1)..], Encre::FondPont),
+            ];
+            for (morceau, encre) in morceaux {
+                if morceau.len() > 1 {
+                    self.formes.push(Forme::Surface {
+                        ligne: self.ligne(morceau),
+                        bas: self.bas(),
+                        encre,
+                    });
+                }
+            }
+            let rel = self.ligne(&fond);
             self.formes
                 .push(trait_forme(rel, 1.0, Encre::Discret, None));
             self.nommer_le_fond(o);
@@ -961,9 +993,21 @@ fn altitude_a(points: &[(f64, f64)], d: f64) -> f64 {
     }
 }
 
+/// Rangs des points où le LiDAR voit l'eau : ceux qui se suivent autour du plus bas du fond, à peu près à son niveau.
+pub(super) fn creux_en_eau(fond: &[(f64, f64)]) -> std::ops::Range<usize> {
+    let Some(bas) = (0..fond.len()).min_by(|&i, &j| fond[i].1.total_cmp(&fond[j].1)) else {
+        return 0..0;
+    };
+    let en_eau = |i: &usize| fond[*i].1 <= fond[bas].1 + NIVEAU_DE_L_EAU;
+    let avant = (0..bas).rev().take_while(en_eau).count();
+    let apres = (bas..fond.len()).take_while(en_eau).count();
+    bas - avant..bas + apres
+}
+
 /// Titre du graphique : la pente moyenne, ou les deux pentes et la limite si une cassure nette se dessine.
-fn titre(long: &EnLong, sujet: &Sujet) -> String {
-    let pente = |v: f64| format!("{}{} %", if v < 0.0 { "−" } else { "" }, nombre(v.abs(), 1));
+pub(super) fn titre(long: &EnLong, sujet: &Sujet) -> String {
+    // « Montée » ou « descente » dit déjà le signe
+    let pente = |v: f64| format!("{} %", nombre(v.abs(), 1));
     let sens = |v: f64| if v >= 0.0 { "montée" } else { "descente" };
     if !sujet.montre(Element::Pentes) {
         return "Profil en long".to_owned();

@@ -7,6 +7,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use coeur::dessus::profils::profil_de;
+use coeur::precision::Resultat as Position;
 use coeur::profil::{AnalyseFine, Profil, calculer};
 use eframe::egui::Context;
 use interface::tache::Tache;
@@ -97,6 +99,8 @@ pub struct ProfilEnTravers {
     calcule: Option<Calcule>,
     version: u64,
     hauteur_camera: f64,
+    /// Cette hauteur part du sol lu sous la photo, non de la route d'une campagne ou d'une séquence.
+    hauteur_sur_le_sol_lu: bool,
     pub export: ExportProfil,
 }
 
@@ -121,6 +125,7 @@ impl ProfilEnTravers {
             calcule: None,
             version: 0,
             hauteur_camera: 0.0,
+            hauteur_sur_le_sol_lu: false,
             export: ExportProfil::default(),
         }
     }
@@ -228,6 +233,7 @@ impl ProfilEnTravers {
             self.calcule = None;
         }
         self.hauteur_camera = hauteur_camera(preparations, photo);
+        self.hauteur_sur_le_sol_lu = hauteur_sur_le_sol_lu(photo, preparations.precision(photo));
         self.calculer_si_besoin(&photo.id, &recalages.de(&photo.id));
     }
 
@@ -395,7 +401,11 @@ impl ProfilEnTravers {
             coupes: &calcule.coupes,
             etendue: &calcule.etendue,
             origine: releve.lecture.origine,
-            hauteur_camera: hauteur_sur_le_tablier(self.hauteur_camera, coupe0),
+            hauteur_camera: if self.hauteur_sur_le_sol_lu {
+                hauteur_sur_le_tablier(self.hauteur_camera, coupe0)
+            } else {
+                self.hauteur_camera
+            },
             carrefour: releve.route.carrefour_proche(),
             abords_de_pont: releve.route.abords_de_pont,
             sur_un_pont: releve.sur_un_pont,
@@ -453,8 +463,20 @@ impl ProfilEnTravers {
     }
 }
 
-/// Hauteur de la caméra au-dessus de la plateforme dessinée. Sur un tablier, elle est mesurée au-dessus du sol lu,
-/// qui est le fond franchi : remontée à l'altitude du tablier, sans jamais passer sous un demi-mètre.
+/// La hauteur de la caméra vient-elle de cette seule photo ? Celle d'une campagne ou d'une séquence, comme la hauteur
+/// supposée, part de la route, même sur un pont.
+fn hauteur_sur_le_sol_lu(photo: &Photo, position: Option<&Position>) -> bool {
+    let campagne = profil_de(
+        &photo.fournisseurs,
+        photo.sequence.as_deref(),
+        photo.date.as_deref(),
+    );
+    campagne.is_none()
+        && position.is_some_and(|r| r.hauteur_camera.is_some() && r.nombre_photos == 0)
+}
+
+/// Hauteur de la caméra au-dessus de la plateforme dessinée, quand elle est mesurée au-dessus du sol lu sous la photo.
+/// Sur un tablier, ce sol est le fond franchi : remontée à l'altitude du tablier, sans jamais passer sous un demi-mètre.
 fn hauteur_sur_le_tablier(hauteur: f64, coupe: Option<&Coupe>) -> f64 {
     let Some(coupe) = coupe else {
         return hauteur;
@@ -619,6 +641,28 @@ mod tests {
             Some(false),
             "cet échec ne dit rien d'un pont"
         );
+    }
+
+    /// Seule la hauteur tirée de la photo elle-même part du fond franchi ; une séquence donne celle sur la route.
+    #[test]
+    fn la_hauteur_d_une_sequence_part_de_la_route() {
+        let photo = crate::photo::essais::fiche_a_360(Some(0.0));
+        let position = |nombre_photos, hauteur_camera| Position {
+            precision: Some(0.05),
+            terrain: coeur::precision::Terrain::Inconnu,
+            nombre_photos,
+            dispersion: None,
+            hauteur_camera,
+            motif: String::new(),
+            provisoire: false,
+        };
+        assert!(hauteur_sur_le_sol_lu(&photo, Some(&position(0, Some(3.0)))));
+        assert!(!hauteur_sur_le_sol_lu(
+            &photo,
+            Some(&position(20, Some(2.0)))
+        ));
+        assert!(!hauteur_sur_le_sol_lu(&photo, Some(&position(0, None))));
+        assert!(!hauteur_sur_le_sol_lu(&photo, None));
     }
 
     /// Sur un tablier, la caméra est remontée de l'écart entre le tablier et le fond lu ; bornée à un demi-mètre.

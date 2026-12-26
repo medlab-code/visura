@@ -100,6 +100,22 @@ pub struct Ouvrage {
 }
 
 impl Ouvrage {
+    /// Étendue du pont le long de la route : celle de la BD TOPO, élargie au creux qu'il enjambe si elle est plus courte.
+    pub fn portee(&self) -> (f64, f64) {
+        let creux = self.relief.iter().filter(|&&(d, z)| {
+            let tablier = self.tablier.as_ref();
+            tablier.is_some_and(|t| z < t.niveau(d) - FOND_SOUS)
+        });
+        creux.fold((self.de, self.a), |(de, a), &(d, _)| (de.min(d), a.max(d)))
+    }
+
+    /// Fond franchi sous le pont : le terrain lu dans sa [`portee`](Self::portee).
+    pub fn fond_franchi(&self) -> Vec<(f64, f64)> {
+        let (de, a) = self.portee();
+        let dedans = |&&(d, _): &&(f64, f64)| de <= d && d <= a;
+        self.relief.iter().filter(dedans).copied().collect()
+    }
+
     /// Vrai quand le MNT lit ici le fond franchi (un point plonge de [`FOND_SOUS`] m sous le tablier) : la plateforme
     /// des travers couverts se pose alors sur le tablier, au-dessus du terrain. Faux quand le MNT lit le tablier
     /// lui-même : les travers restent mesurés sur le relief, sans plateforme en l'air.
@@ -700,6 +716,31 @@ mod tests {
             niveau: 0,
             carrossable: true,
         }
+    }
+
+    /// Le pont s'arrête à son étendue dans la BD TOPO, sauf si le creux est plus large ; ses abords n'en sont pas.
+    #[test]
+    fn la_portee_suit_la_bd_topo_ou_le_creux_s_il_deborde() {
+        let pont = |creux: std::ops::RangeInclusive<i32>| Ouvrage {
+            de: -5.0,
+            a: 5.0,
+            genre: Genre::Pont,
+            nom: None,
+            tablier: Some(Tablier {
+                de: -8.0,
+                a: 8.0,
+                source: Source::Nuage,
+                ancres: vec![(-8.0, 100.0), (8.0, 100.0)],
+                pente: None,
+            }),
+            relief: (-8..=8)
+                .map(|d| (f64::from(d), if creux.contains(&d) { 97.0 } else { 100.0 }))
+                .collect(),
+            fond: Some(Fond::Eau),
+        };
+        assert_eq!(pont(-3..=3).portee(), (-5.0, 5.0));
+        assert_eq!(pont(-3..=3).fond_franchi().len(), 11);
+        assert_eq!(pont(-3..=7).portee(), (-5.0, 7.0));
     }
 
     fn pont(nom: &str, points: &[(f64, f64)]) -> Troncon {

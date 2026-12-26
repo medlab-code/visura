@@ -42,7 +42,7 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | Caméra | point bleu à sa hauteur de prise de vue, avec son trait, à l'échelle du graphique | P2 |
 | Séparateur | petite barre verticale et son nom | P2 |
 | Source | « Mesure LiDAR HD », « altitudes à ±… m » | P2 |
-| Avertissements | carrefour à 12 m au plus ; pont ou abords ; sur le tablier | P2, ponts en P5 |
+| Avertissements | carrefour à 12 m au plus ; abords d'un pont, ou sur le tablier | P2, ponts en P5 |
 | Accotements | trait jaune pâle, nom, flèche double et largeur, 3 m par défaut | P3 |
 | Poignées du talus | haut et pied, glissés sur le graphique, pente provisoire | P3 |
 | Survol | trait vertical, point sur le terrain, distance, position par rapport au bord, hauteur ; chute ou talus mis en évidence | P2 |
@@ -71,7 +71,7 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | Cours d'eau franchis | triangle bleu et nom au-dessus du cadre, pointillé bleu jusqu'au terrain | P4 |
 | Creux comblé | tirets et nom | P5 |
 | Pont | nom, tablier en trait plein, source du tablier en légende | P5 |
-| Fond sous le pont | remplissage clair, « terrain naturel » ou « surface de l'eau » | P5 |
+| Fond sous le pont | remplissage clair, bleu au seul creux en eau, toujours dans le cadre ; « terrain naturel » ou « surface de l'eau » | P5 |
 | Tunnel | tirets et nom | P5 |
 
 ### 2.3 Carte, commandes et export
@@ -246,7 +246,8 @@ abords sont signalés.
   fond franchi. Écart voulu avec le site (bugué sur cette fonction) : quand le MNT lit le fond, c'est le profil en long
   qui pose la plateforme des travers couverts à l'altitude du tablier — posée en l'air au-dessus du cours d'eau ou de la
   voie enjambée, qui reste dessiné dessous avec son remplissage ; chutes, talus et arrêts ne sont pas mesurés (ils
-  décriraient le fond, pas la route portée), et la caméra est remontée au-dessus du tablier. Quand le MNT lit le tablier lui-même (pas de creux dessous), le pont
+  décriraient le fond, pas la route portée), et la caméra est à sa hauteur au-dessus du tablier (celle de la campagne ou de la séquence ;
+  seule une hauteur tirée de la photo elle-même, prise depuis le fond, est diminuée de l'écart). Quand le MNT lit le tablier lui-même (pas de creux dessous), le pont
   ne change rien : travers mesurés normalement sur le relief ;
 - bords, séparateur et dévers sur un tablier : lus dans les points classés pont du nuage (`surface.rs`), que la fiche du pont
   lit déjà pour la hauteur de chute ; le profil s'affiche d'abord sans eux, bords à la largeur type et dévers non mesuré,
@@ -265,7 +266,8 @@ abords sont signalés.
   profil en long et se pose au-dessus du tablier au travers ; sans toponyme, le mot générique reste. La couche
   `toponymie` du WFS n'a pas tous les ponts (le pont de la Saône du D968 n'y est pas) ;
 - au travers, les étiquettes posées sur le fond franchi (l'eau traversée, le cours d'eau) ne montent pas au-dessus du
-  tablier : elles s'écartent sur les côtés où le terrain laisse la place ;
+  tablier : elles s'écartent sur les côtés où le terrain laisse la place ; sous un pont trop bas pour elles, elles passent
+  au-dessus, reliées, sans recouvrir le tablier ;
 
 La hauteur de chute des ponts (fiche du pont, `py/web_ponts.py`) a été recontrôlée sur les mêmes 60 ponts : terrain et nuage
 s'accordent à 0,35 m au plus (écart médian : 0,04 m tablier déduit, 0,10 m tablier lu). Sa logique est gardée.
