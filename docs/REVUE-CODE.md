@@ -60,6 +60,12 @@ Constats écartés après lecture du code :
 - `ortho_plus/noms_voies.rs` : un nom de voie n'est jamais vide, et toute ligne a au moins deux points (`tronquer`, `Vue::ligne`).
 - `interface/tuiles.rs` : la file du disque se vide en quelques millisecondes par tuile. Les 3 Go libres sont une marge que les tuiles d'une minute (quelques centaines de Mo au plus) n'épuisent pas. Le zoom reste celui des couches, bien en dessous de 32.
 - `interface/theme.rs` : `selecteur_segmente` et `trio_valeurs` ne servent qu'à Trajecta, avec des listes fixes, jamais vides. Dans `nombre`, une valeur infinie ne perdrait que son signe : elle serait déjà fausse avant l'affichage.
+- `coeur` (racine), valeurs non finies : pas de garde dans les calculs, elles n'y entrent pas. Les altitudes non finies deviennent des manques (`altimetrie.rs`), les nombres des fiches de photos sont finis (`panoramax::nombre`), et un fichier JSON ne peut contenir ni `NaN` ni infini.
+- `coeur` (racine), divisions par zéro : la précision déclarée est déjà refusée si elle n'est pas positive (`panoramax.rs`), les incertitudes du sol sont des constantes, une hauteur de caméra utilisée est comprise entre 0,5 et 4 m, une verticale est toujours un vecteur unitaire, et la poignée de largeur est bornée à la droite.
+- `vue.rs` : l'image affichée a toujours une hauteur et une largeur, et le facteur de zoom est une puissance.
+- `geoide.rs` (`decoder`) : seul lit la grille RAF20 incluse dans le programme, comparée à des valeurs de référence par les essais.
+- `decodage.rs` : un JPEG fait au plus 65 535 pixels de côté, le produit tient dans un `usize` de 64 bits (seules cibles).
+- `verticales.rs` (`segments`) : longue, mais réglée pour la vitesse et identique au Python. La découper n'apporterait que du risque. `NOMBRE_PENTES` vaut 131, pour 256 au plus.
 - `sig/mod.rs` (import) : pas de taille maximale, une grosse couche est légitime et la lecture se fait sur un fil de fond.
 - `mesures/preparation.rs` (`ponts_a_la_main`) : l'état d'une photo est gardé après la suppression de ses mesures, sinon Ctrl+Z les rétablirait avec un autre calage. La case du panneau montre cet état.
 - `mesures/dessin_hauteur.rs` (`enregistrer`) : appuyer sur le curseur en attente sans le déplacer ne doit pas poser de sommet. Le cas d'un sommet voulu à moins d'1 mm de 2,00 m se règle en le déplaçant d'un cran.
@@ -457,10 +463,14 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
 
 ### Lot 5 — Module `crates/coeur` (racine : sûreté numérique et logique métier)
 
-- [ ] `crates/coeur/src/calage.rs` : exclure les photos marquées dans `ponts_par_photo` lors de la construction de `modele_de_la_sequence` et utiliser `.clamp(-1.0, 1.0)` avant `.acos()` dans `Inclinaison::depuis_verticale`.
-- [ ] `crates/coeur/src/precision.rs` : rejeter `p <= 0.0` / non fini dans `demarrer`, et produire un motif explicite lorsque `verifier_hauteurs` rejette une portion pour hauteur de caméra hors `[0,5 ; 4,0] m`.
-- [ ] `crates/coeur/src/{relief,triangulation,hauteur,sol,points,releve,sol_vehicule,inclinaison}.rs` : bloquer la propagation de `NaN` et les divisions par zéro (`relief::plan`/`diagnostiquer`, `triangulation::inverse_3x3`/`trianguler_3d`/`controler_distances`/`resultat_en_plan`, `hauteur::Scene::hauteur`/`mesurer`, `sol::intersecter`, `points::sur_le_plan`, `releve::poser_au_sol`, `sol_vehicule::pentes`/`modele_sequence`, `inclinaison::unitaire`), avec un test unitaire par correctif.
-- [ ] `crates/coeur/src/{largeur,vue,geoide,decodage,verticales}.rs` : clamper `decalage` et garder `angle > 0.0` / `largeur_hd > 0.0` dans `largeur::metres_par_pixel_hd`, garder `rapport > 0.0` et `facteur > 0.0` dans `vue.rs`, durcir `geoide::Grille::decoder` (`checked_add`/`checked_mul`, `dx > 0`, `dy > 0`, nombre de tuiles complet), utiliser `checked_mul` et `> 0` dans `decodage::dimensions_acceptees`, découper `verticales::segments` (178 L) et vérifier `NOMBRE_PENTES <= 256` à la compilation.
+- [x] `crates/coeur/src/calage.rs` : exclure les photos marquées dans `ponts_par_photo` lors de la construction de `modele_de_la_sequence` et utiliser `.clamp(-1.0, 1.0)` avant `.acos()` dans `Inclinaison::depuis_verticale`.
+  - *Fait : photos sur un pont écartées du modèle, y compris celles seulement regardées et reconnues sur un tablier (`mesures/preparation.rs`), et leur état gardé dans les dossiers. `depuis_verticale` est écartée, voir « Suivi des corrections ».*
+- [x] `crates/coeur/src/precision.rs` : rejeter `p <= 0.0` / non fini dans `demarrer`, et produire un motif explicite lorsque `verifier_hauteurs` rejette une portion pour hauteur de caméra hors `[0,5 ; 4,0] m`.
+  - *Fait : motif propre à une hauteur de caméra invraisemblable (écart voulu avec `web-measures`). Au passage, défaut trouvé hors de la revue : la hauteur de caméra d'une position non vérifiée servait aux mesures avec une erreur de ±5 cm. Elle ne sert plus (`hauteur_camera_verifiee`), comme dans `web-measures`. `demarrer` est écartée, voir « Suivi des corrections ».*
+- [x] `crates/coeur/src/{relief,triangulation,hauteur,sol,points,releve,sol_vehicule,inclinaison}.rs` : bloquer la propagation de `NaN` et les divisions par zéro (`relief::plan`/`diagnostiquer`, `triangulation::inverse_3x3`/`trianguler_3d`/`controler_distances`/`resultat_en_plan`, `hauteur::Scene::hauteur`/`mesurer`, `sol::intersecter`, `points::sur_le_plan`, `releve::poser_au_sol`, `sol_vehicule::pentes`/`modele_sequence`, `inclinaison::unitaire`), avec un test unitaire par correctif.
+  - *Écarté, voir « Suivi des corrections ».*
+- [x] `crates/coeur/src/{largeur,vue,geoide,decodage,verticales}.rs` : clamper `decalage` et garder `angle > 0.0` / `largeur_hd > 0.0` dans `largeur::metres_par_pixel_hd`, garder `rapport > 0.0` et `facteur > 0.0` dans `vue.rs`, durcir `geoide::Grille::decoder` (`checked_add`/`checked_mul`, `dx > 0`, `dy > 0`, nombre de tuiles complet), utiliser `checked_mul` et `> 0` dans `decodage::dimensions_acceptees`, découper `verticales::segments` (178 L) et vérifier `NOMBRE_PENTES <= 256` à la compilation.
+  - *Écarté, voir « Suivi des corrections ».*
 
 ### Lot 6 — Module `crates/coeur/src/dessus` (terrain, masque, GeoTIFF et raccords)
 

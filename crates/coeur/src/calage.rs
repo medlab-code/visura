@@ -122,7 +122,7 @@ pub struct Calage {
     /// Case « Sur un pont » : le LiDAR décrit le sol sous l'ouvrage, jamais retenu.
     pub sur_un_pont: bool,
     /// Photos qui ont leur propre état, quel que soit [`Calage::sur_un_pont`] : celles qui portent une mesure, dont le
-    /// résultat ne doit pas dépendre de la photo affichée.
+    /// résultat ne doit pas dépendre de la photo affichée, et celles reconnues sur un tablier.
     pub ponts_par_photo: BTreeMap<String, bool>,
 }
 
@@ -189,13 +189,18 @@ impl Calage {
         })
     }
 
-    /// Modèle d'une séquence : ses photos calées par des verticales non fragiles, avec un sol LiDAR HD utilisable.
+    /// Modèle d'une séquence : ses photos calées par des verticales non fragiles, avec un sol LiDAR HD utilisable. Celles
+    /// qui sont sur un pont en sont écartées, d'après leur propre état seulement : l'état commun est celui de la photo
+    /// affichée.
     fn modele_de_la_sequence(&self, sequence: &str) -> Option<ModeleSequence> {
         let observations: Vec<Observation> = self
             .photos
-            .values()
-            .filter(|p| p.sequence.as_deref() == Some(sequence))
-            .filter_map(|p| {
+            .iter()
+            .filter(|(id, p)| {
+                p.sequence.as_deref() == Some(sequence)
+                    && self.ponts_par_photo.get(*id) != Some(&true)
+            })
+            .filter_map(|(_, p)| {
                 let verticales = p.verticales.as_ref().filter(|v| !v.fragile())?;
                 let sol = p.sol_utilisable()?;
                 Some(Observation {
@@ -351,6 +356,23 @@ mod tests {
         }
         // Il ne reste que deux photos dans le modèle : trop peu
         assert_eq!(calage.inclinaison("sans"), None);
+    }
+
+    /// Le LiDAR sous un pont décrit le fond franchi : ses pentes ne disent rien de la fixation de la caméra.
+    #[test]
+    fn photos_sur_un_pont_hors_du_modele() {
+        let mut calage = sequence_calee();
+        let attendue = calage.inclinaison("sans");
+        let mut sur_le_pont = photo("seq", 0.0, 0.0, true);
+        sur_le_pont.sol.as_mut().unwrap().devers = 1.5;
+        calage.photos.insert("pont".into(), sur_le_pont);
+        assert_ne!(calage.inclinaison("sans"), attendue);
+        calage.ponts_par_photo.insert("pont".into(), true);
+        assert_eq!(calage.inclinaison("sans"), attendue);
+        // La photo affichée est sur un pont : les autres restent dans le modèle
+        calage.ponts_par_photo.insert("sans".into(), false);
+        calage.sur_un_pont = true;
+        assert_eq!(calage.inclinaison("sans"), attendue);
     }
 
     #[test]

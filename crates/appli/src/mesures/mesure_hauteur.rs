@@ -1300,7 +1300,9 @@ pub fn hauteur_camera_connue(preparations: &Preparations, photo: &Photo) -> Opti
         &photo.fournisseurs,
         photo.sequence.as_deref(),
         photo.date.as_deref(),
-        preparations.precision(photo).and_then(|r| r.hauteur_camera),
+        preparations
+            .precision(photo)
+            .and_then(|r| r.hauteur_camera_verifiee()),
     )
 }
 
@@ -3123,6 +3125,22 @@ mod tests {
             },
         );
         assert_eq!(hauteur_camera(&prep_rtk, &a), 2.3);
+
+        // Position non vérifiée : l'altitude GPS peut être fausse de plusieurs mètres, la hauteur aussi
+        let mut prep_non_verifiee = Preparations::default();
+        prep_non_verifiee.donner_position(
+            "seq",
+            Resultat {
+                precision: None,
+                hauteur_camera: Some(5.4),
+                ..prep_rtk.precision(&a).expect("position").clone()
+            },
+        );
+        assert_eq!(
+            hauteur_camera(&prep_non_verifiee, &a),
+            HAUTEUR_CAMERA_SUPPOSEE
+        );
+        assert_eq!(hauteur_camera_connue(&prep_non_verifiee, &a), None);
 
         let profil = &coeur::dessus::profils::profils()[0];
         a.fournisseurs = vec![profil.producteur.clone()];

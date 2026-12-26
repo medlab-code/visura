@@ -697,7 +697,7 @@ impl VueDuDessus {
         } = de_la_photo;
         let calage = preparations.calage().photos.get(&fiche.id);
         let verifiee = preparations.precision(fiche);
-        let hauteur_photo = verifiee.and_then(|r| r.hauteur_camera);
+        let hauteur_photo = verifiee.and_then(|r| r.hauteur_camera_verifiee());
         // Une séquence vérifiée donne sa médiane et le nombre de photos retenues : autant de hauteurs égales.
         let hauteurs_sequence = match (verifiee, hauteur_photo) {
             (Some(resultat), Some(hauteur)) => vec![hauteur; resultat.nombre_photos],

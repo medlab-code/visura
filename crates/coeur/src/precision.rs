@@ -121,6 +121,12 @@ impl Resultat {
         self.precision.is_some()
     }
 
+    /// Hauteur de caméra utilisable dans une mesure : seulement si la position est vérifiée précise. Sinon, l'altitude GPS
+    /// peut être fausse de plusieurs mètres, et la hauteur qu'on en tire avec elle.
+    pub fn hauteur_camera_verifiee(&self) -> Option<f64> {
+        self.hauteur_camera.filter(|_| self.precise())
+    }
+
     /// Mode dégradé : il manque la position vérifiée précise ou le LiDAR HD sous la photo. Le RGE ALTI ne suffit pas
     /// (±0,30 m au lieu de ±0,08 m) : décision de l'auteur du 17/12/2026, alors que le code de `web-measures` l'accepte.
     /// À n'évaluer qu'une fois la vérification faite.
@@ -374,9 +380,9 @@ pub fn verifier_hauteurs(photos: &[PhotoAvecHauteur], source: SourceSol) -> Resu
     let dispersion = (somme(gardees.iter().map(|p| (p.hauteur - moyenne).powi(2))) / n).sqrt();
     let hauteur = mediane_ou_nan(gardees.iter().map(|p| p.hauteur));
     let derive = derive_entre_moities(&gardees);
-    let precise = dispersion <= ECART_TYPE_MAX
-        && derive <= DERIVE_MAX
-        && (HAUTEUR_CAMERA_PLAUSIBLE.0..=HAUTEUR_CAMERA_PLAUSIBLE.1).contains(&hauteur);
+    let stable = dispersion <= ECART_TYPE_MAX && derive <= DERIVE_MAX;
+    let precise =
+        stable && (HAUTEUR_CAMERA_PLAUSIBLE.0..=HAUTEUR_CAMERA_PLAUSIBLE.1).contains(&hauteur);
     let ecartees = photos.len() - gardees.len();
     let motif = if precise {
         let pluriel = if ecartees > 1 { "s" } else { "" };
@@ -389,6 +395,11 @@ pub fn verifier_hauteurs(photos: &[PhotoAvecHauteur], source: SourceSol) -> Resu
             "position vérifiée : écart RTK − sol constant à {:.0} cm près sur {} photos{note}",
             dispersion * 100.0,
             gardees.len()
+        )
+    } else if stable {
+        format!(
+            "position non vérifiée : hauteur de caméra invraisemblable ({} m), altitude GPS sans doute fausse",
+            format!("{hauteur:.1}").replace('.', ",").replace('-', "−")
         )
     } else if derive > DERIVE_MAX && dispersion <= ECART_TYPE_MAX {
         format!(
@@ -720,6 +731,7 @@ mod tests {
         let photos = trajectoire(20, |i| if i == 7 { 3.4 } else { 1.88 });
         let r = verifier_hauteurs(&photos, SourceSol::RgeAlti);
         assert!(r.precise());
+        assert_eq!(r.hauteur_camera_verifiee(), r.hauteur_camera);
         assert_eq!(r.nombre_photos, 19);
         assert!(
             r.motif.ends_with("sur 19 photos (1 écartée)"),
@@ -752,6 +764,17 @@ mod tests {
         assert!(r.motif.contains("variable de"), "{}", r.motif);
         let peu = verifier_hauteurs(&trajectoire(5, |_| 1.9), SourceSol::LidarHd);
         assert_eq!(peu.motif, "écart RTK − sol trop dispersé (5 photos sur 5)");
+    }
+
+    #[test]
+    fn hauteur_de_camera_invraisemblable() {
+        for (hauteur, texte) in [(12.34, "(12,3 m)"), (-1.0, "(−1,0 m)")] {
+            let r = verifier_hauteurs(&trajectoire(12, |_| hauteur), SourceSol::LidarHd);
+            assert!(!r.precise());
+            assert_eq!(r.hauteur_camera_verifiee(), None);
+            assert!(r.motif.contains("invraisemblable"), "{}", r.motif);
+            assert!(r.motif.contains(texte), "{}", r.motif);
+        }
     }
 
     #[test]

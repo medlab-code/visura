@@ -344,23 +344,26 @@ impl Preparations {
     }
 
     /// Les lectures dont dépendent les mesures des photos `mesurees` : les leurs, et celles des autres photos de leurs
-    /// séquences, qui servent au modèle du LiDAR.
+    /// séquences, qui servent au modèle du LiDAR sauf sur un pont.
     pub fn garder(&self, mesurees: &[&Photo]) -> LecturesGardees {
         let de_la_sequence = |sequence: &Option<String>| {
             sequence.is_some() && mesurees.iter().any(|photo| photo.sequence == *sequence)
         };
         let mesuree = |id: &str| mesurees.iter().any(|photo| photo.id == id);
+        let gardee = |id: &str, photo: &Preparation| mesuree(id) || de_la_sequence(&photo.sequence);
         let ponts = |etats: &BTreeMap<String, bool>| {
             etats
                 .iter()
-                .filter(|(id, _)| mesuree(id))
+                .filter(|(id, _)| {
+                    mesuree(id) || self.photos.get(*id).is_some_and(|photo| gardee(id, photo))
+                })
                 .map(|(id, etat)| (id.clone(), *etat))
                 .collect()
         };
         let mut photos: Vec<PreparationGardee> = self
             .photos
             .iter()
-            .filter(|(id, photo)| mesuree(id) || de_la_sequence(&photo.sequence))
+            .filter(|(id, photo)| gardee(id, photo))
             .map(|(id, photo)| PreparationGardee {
                 id: id.clone(),
                 sequence: photo.sequence.clone(),
@@ -535,7 +538,8 @@ impl Preparations {
     /// Donne leur propre état aux photos des mesures (`mesures` : les photos de chacune), pour qu'un résultat ne dépende
     /// pas de la photo affichée : la case telle qu'elle était à la première visée, ou la détection. Une photo pour
     /// laquelle rien n'a tranché (celle de droite de la vue partagée n'est jamais détectée) suit les autres photos de sa
-    /// mesure. Vrai si un état a changé : l'appelant recalcule alors ses mesures.
+    /// mesure. Une photo sans mesure, reconnue sur un tablier, garde aussi cet état : elle ne sert pas à caler les autres.
+    /// Vrai si un état a changé : l'appelant recalcule alors ses mesures.
     pub fn suivre_les_photos_mesurees<'a>(
         &mut self,
         mesures: impl Iterator<Item = Vec<&'a str>>,
@@ -555,18 +559,20 @@ impl Preparations {
                 }
             }
         }
-        let ponts = self
-            .ponts_a_la_main
+        let reconnues = self
+            .ponts_detectes
             .iter()
-            .map(|(photo, &cochee)| {
-                let detectee = self
-                    .ponts_detectes
-                    .get(photo)
-                    .copied()
-                    .unwrap_or_else(|| par_les_autres.contains(photo.as_str()));
-                (photo.clone(), cochee || detectee)
-            })
-            .collect();
+            .filter(|(_, sur_un_pont)| **sur_un_pont);
+        let mut ponts: BTreeMap<String, bool> =
+            reconnues.map(|(photo, _)| (photo.clone(), true)).collect();
+        ponts.extend(self.ponts_a_la_main.iter().map(|(photo, &cochee)| {
+            let detectee = self
+                .ponts_detectes
+                .get(photo)
+                .copied()
+                .unwrap_or_else(|| par_les_autres.contains(photo.as_str()));
+            (photo.clone(), cochee || detectee)
+        }));
         let change = self.calage.ponts_par_photo != ponts;
         self.calage.ponts_par_photo = ponts;
         change
@@ -1260,6 +1266,28 @@ mod tests {
         preparations.suivre_les_photos_mesurees(mesures());
         assert!(!preparations.sur_un_pont("droite"));
         assert!(preparations.sur_un_pont("gauche"));
+    }
+
+    /// Une photo de pont seulement regardée ne cale pas les autres photos de sa séquence, dossier rouvert compris.
+    #[test]
+    fn une_photo_de_pont_sans_mesure_garde_son_etat() {
+        let mut preparations = Preparations::default();
+        for id in ["mesuree", "pont"] {
+            preparations.donner_lectures(id, "s", calage_de("s", 0.0));
+        }
+        let mesures = || std::iter::once(vec!["mesuree"]);
+        preparations.poser_sur_un_pont_automatique("pont", Some(true));
+        preparations.suivre_les_photos_mesurees(mesures());
+        preparations.poser_sur_un_pont_automatique("mesuree", Some(false));
+        preparations.suivre_les_photos_mesurees(mesures());
+        let ponts = |p: &Preparations| p.calage().ponts_par_photo.clone();
+        let attendus = BTreeMap::from([("mesuree".to_owned(), false), ("pont".to_owned(), true)]);
+        assert_eq!(ponts(&preparations), attendus);
+
+        let gardees = preparations.garder(&[&photo("mesuree", Some("s"))]);
+        let mut reprises = Preparations::reprendre(gardees);
+        reprises.suivre_les_photos_mesurees(mesures());
+        assert_eq!(ponts(&reprises), attendus);
     }
 
     /// Essai réel : photo à 360° imajbox de Côte-d'Or (position RTK, séquence imajbox). Lecture par lecture avec leur
