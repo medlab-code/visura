@@ -4,6 +4,8 @@
 //! Lecture de la route et du terrain sous une photo, en tâche de fond : une fois par photo, jusqu'à la plus grande distance
 //! de la réglette. Tout le reste se calcule ensuite sans requête.
 
+use std::thread::ScopedJoinHandle;
+
 use coeur::au_sol::HAUTEUR_CAMERA_SUPPOSEE;
 use coeur::dessus::cadre::axe_de_la_route;
 use coeur::dessus::profils::hauteur_camera;
@@ -13,7 +15,7 @@ use coeur::profil::{
     Lecture, Lue, Origine, PointDuTablier, PontSousLaPhoto, Route, SansRoute, SurfaceDuTablier,
     Terrain, Troncon,
 };
-use coeur::repere::{vers_geographique, vers_local};
+use coeur::repere::{PointLocal, vers_geographique, vers_local};
 use geo::Point2;
 use geo::geodesie::{LonLat, lambert93_vers_wgs84, wgs84_vers_lambert93};
 use services::ClientWeb;
@@ -139,29 +141,34 @@ impl From<SansRoute> for Echec {
 }
 
 /// Lit la route puis le terrain. `position` : vérification déjà faite de la position de la photo, sinon elle est faite ici.
+/// Le terrain dépend de la route et de la position ; tout le reste se lit en même temps.
 pub fn lire(
     client: &ClientWeb,
     photo: Photo,
     position: Option<Resultat>,
     ponts_autorises: bool,
 ) -> Result<Releve, Echec> {
-    let troncons =
-        troncons_autour(client, photo.position, RAYON_TRONCONS).map_err(Echec::du_reseau)?;
+    let (troncons, noms_de_ponts, position, eau) = std::thread::scope(|taches| {
+        let noms_de_ponts = taches.spawn(|| lire_les_noms_de_ponts(client, photo.position));
+        let position =
+            taches.spawn(|| position.unwrap_or_else(|| verifier_position(client, &photo)));
+        let eau = taches.spawn(|| lire_l_eau(client, photo.position));
+        let troncons = troncons_autour(client, photo.position, RAYON_TRONCONS);
+        (
+            troncons,
+            attendre(noms_de_ponts),
+            attendre(position),
+            attendre(eau),
+        )
+    });
     let troncons: Vec<Troncon> = troncons
+        .map_err(Echec::du_reseau)?
         .into_iter()
         .map(|t| troncon_local(t, photo.position))
         .collect();
     let sens = sens_de_la_photo(&photo);
-    // Noms des ponts de la BD TOPO (toponymes « Pont ») : le service peut manquer sans faire échouer la lecture.
-    let noms_de_ponts: Vec<(coeur::repere::PointLocal, String)> =
-        services::voirie::noms_de_ponts(client, photo.position, RAYON_PONTS)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| (vers_local(p.position, photo.position), p.nom))
-            .collect();
     let (route, sur_un_pont) =
         Route::de_la_photo_avec(&troncons, sens, ponts_autorises, &noms_de_ponts)?;
-    let position = position.unwrap_or_else(|| verifier_position(client, &photo));
     let origine = if position.precise() {
         Origine::Camera
     } else {
@@ -169,7 +176,6 @@ pub fn lire(
     };
     let lecture = Lecture::preparer(&route, origine);
     let terrain = lire_le_terrain(client, &lecture, photo.position)?;
-    let eau = lire_l_eau(client, photo.position);
     let tablier_rtk = altitude_sous_la_camera(&photo, sur_un_pont, &position);
     Ok(Releve {
         photo,
@@ -182,6 +188,22 @@ pub fn lire(
         tablier_rtk,
         tablier_du_nuage: TablierDuNuage::Attendu,
     })
+}
+
+/// Résultat d'une lecture lancée à côté ; sa panique éventuelle est celle de toute la lecture.
+fn attendre<T>(tache: ScopedJoinHandle<'_, T>) -> T {
+    tache
+        .join()
+        .unwrap_or_else(|panique| std::panic::resume_unwind(panique))
+}
+
+/// Noms des ponts de la BD TOPO (toponymes « Pont ») : le service peut manquer sans faire échouer la lecture.
+fn lire_les_noms_de_ponts(client: &ClientWeb, origine: LonLat) -> Vec<(PointLocal, String)> {
+    services::voirie::noms_de_ponts(client, origine, RAYON_PONTS)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| (vers_local(p.position, origine), p.nom))
+        .collect()
 }
 
 /// Altitude NGF du sol sous la caméra, quand la photo est posée sur un tablier et que sa position est vérifiée
