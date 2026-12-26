@@ -1121,7 +1121,7 @@ impl Atelier<'_> {
         }
     }
 
-    /// Analyse fine du nuage LiDAR HD : herbe au sol posée sur le terrain (pointillé), lignes blanches
+    /// Analyse fine du nuage LiDAR HD : herbe au sol posée sur le terrain ou le tablier (pointillé), lignes blanches
     /// en carrés sur la plateforme, hauteur maximale de la végétation (ligne lissée) et surface de
     /// l'eau, coupée en haut du cadre et interrompue là où elles s'interrompent (portage du site,
     /// `drawVegetation` et `drawWater`).
@@ -1131,8 +1131,10 @@ impl Atelier<'_> {
         };
         let (gauche, droite) = (self.sujet.etendue.gauche, self.sujet.etendue.droite);
         if self.montre(Element::Herbe) {
-            for &(debut, fin) in &nuage.herbe {
-                let points = self.photo.entre(debut.max(gauche), fin.min(droite));
+            let morceaux = nuage.herbe.iter().flat_map(|&(debut, fin)| {
+                self.photo.dessus_entre(debut.max(gauche), fin.min(droite))
+            });
+            for points in morceaux {
                 if points.len() < 2 {
                     continue;
                 }
@@ -1158,8 +1160,7 @@ impl Atelier<'_> {
                 }
                 let altitude = self
                     .photo
-                    .tablier
-                    .or(self.photo.altitude(ligne))
+                    .altitude_du_dessus(ligne)
                     .unwrap_or(self.sujet.etendue.zero);
                 let (x, y) = self.cadre.point((ligne, altitude));
                 self.formes.push(Forme::Carre {

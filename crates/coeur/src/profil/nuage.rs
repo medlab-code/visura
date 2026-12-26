@@ -29,8 +29,18 @@ pub const SOL_LE_LONG: f64 = LE_LONG_TIRETS + DEMI_BANDE;
 /// Travers voisins (m devant la photo) où les tirets sont cherchés : une ligne à tirets vue ailleurs
 /// qu'au travers de la photo.
 pub const TRAVERS_TIRETS: [f64; 5] = [-4.0, -2.0, 0.0, 2.0, 4.0];
-/// Classes LAS gardées par le lecteur : sol (2), végétation basse, moyenne, haute (3 à 5), eau (9).
-pub const CLASSES_NUAGE: [u8; 5] = [2, 3, 4, 5, 9];
+/// Classes LAS gardées par le lecteur : sol (2), végétation basse, moyenne, haute (3 à 5), eau (9), pont (17).
+pub const CLASSES_NUAGE: [u8; 6] = [SOL, 3, 4, 5, EAU, PONT];
+const SOL: u8 = 2;
+const EAU: u8 = 9;
+const PONT: u8 = 17;
+/// Écart (m) au plus au niveau du tablier pour être sur lui, pente et dévers compris : plus bas, c'est un mur ou le fond
+/// franchi ; plus haut, un autre pont.
+const ECART_AU_TABLIER: f64 = 1.0;
+/// Le niveau du tablier se lit à cette distance de l'origine (m), et s'écarte au plus d'autant (m) de celui déduit de la
+/// route, moins sûr sur un long pont.
+const PORTEE_DU_NIVEAU: f64 = 2.0;
+const ECART_DU_NIVEAU: f64 = 3.0;
 
 /// Intensité de l'enrobé : en dessous de ce multiple de la référence près de l'origine.
 const ENROBE: f64 = 1.6;
@@ -96,6 +106,61 @@ pub struct Demande<'a> {
     /// Bords du travers de la photo (m depuis l'origine, positifs de chaque côté) : les tirets ne sont
     /// retenus que sur la chaussée, jusqu'à un mètre au-delà du bord.
     pub bords: ParCote<Option<f64>>,
+    /// Altitude du tablier (m), même approchée, si la photo est sur un pont dont le terrain n'est que le fond franchi : la route est alors
+    /// dans les points classés pont.
+    pub tablier: Option<f64>,
+}
+
+impl Demande<'_> {
+    /// (en travers, le long) d'un point, en mètres depuis l'origine.
+    fn reperer(&self, point: &PointNuage) -> (f64, f64) {
+        let (ex, ey) = (point[0] - self.origine[0], point[1] - self.origine[1]);
+        let vers = self.vers_droite;
+        (ex * vers[0] + ey * vers[1], ey * vers[0] - ex * vers[1])
+    }
+
+    /// Niveau du tablier près de l'origine, lu dans ses points ; `None` hors d'un pont ou sans eux.
+    fn niveau_du_tablier(&self) -> Option<f64> {
+        let deduit = self.tablier?;
+        let proches = self.points.iter().filter(|p| {
+            let (en_travers, le_long) = self.reperer(p);
+            p[4] == f64::from(PONT)
+                && en_travers.hypot(le_long) <= PORTEE_DU_NIVEAU
+                && (p[2] - deduit).abs() <= ECART_DU_NIVEAU
+        });
+        mediane(proches.map(|p| p[2]))
+    }
+
+    /// Points à analyser. Sur un pont, le tablier y est le sol, et ce qui est sous lui n'y est plus, sauf l'eau. Les autres
+    /// ponts n'y sont jamais.
+    fn points_de_la_route(&self) -> Vec<PointNuage> {
+        let est = |point: &PointNuage, classe: u8| point[4] == f64::from(classe);
+        let autres = self.points.iter().filter(|p| !est(p, PONT));
+        let Some(niveau) = self.niveau_du_tablier() else {
+            return autres.copied().collect();
+        };
+        let du_tablier: Vec<PointNuage> = self
+            .points
+            .iter()
+            .filter(|p| est(p, PONT) && (p[2] - niveau).abs() <= ECART_AU_TABLIER)
+            .filter(|p| self.reperer(p).1.abs() <= SOL_LE_LONG)
+            .map(|&[x, y, z, intensite, _, retours]| [x, y, z, intensite, f64::from(SOL), retours])
+            .collect();
+        let (gauche, droite) = du_tablier
+            .iter()
+            .map(|p| self.reperer(p).0)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(g, d), x| {
+                (g.min(x), d.max(x))
+            });
+        let dessous = |p: &PointNuage| {
+            p[2] < niveau - ECART_AU_TABLIER && (gauche..=droite).contains(&self.reperer(p).0)
+        };
+        autres
+            .filter(|p| est(p, EAU) || !dessous(p))
+            .copied()
+            .chain(du_tablier.iter().copied())
+            .collect()
+    }
 }
 
 /// Résultat de l'analyse fine, en abscisses du graphique (m, négatives à gauche).
@@ -162,7 +227,6 @@ impl Case {
 
 /// Analyse fine du travers : voir [`AnalyseFine`]. `Err` sans points du sol sous l'origine.
 pub fn analyser(demande: &Demande) -> Result<AnalyseFine, String> {
-    let (origine, vers) = (demande.origine, demande.vers_droite);
     let rayon_reference = match demande.origine_photo {
         Origine::Camera => REFERENCE_CAMERA,
         Origine::Axe => REFERENCE_AXE,
@@ -175,10 +239,9 @@ pub fn analyser(demande: &Demande) -> Result<AnalyseFine, String> {
     let mut eau: HashMap<i64, Vec<f64>> = HashMap::new();
     let mut sol_voisins: Vec<(f64, f64, f64)> = Vec::new();
     let mut points_sol = 0usize;
-    for &[x, y, z, intensite, classe, retours] in demande.points {
-        let (ex, ey) = (x - origine[0], y - origine[1]);
-        let en_travers = ex * vers[0] + ey * vers[1];
-        let le_long = ey * vers[0] - ex * vers[1];
+    for point in demande.points_de_la_route() {
+        let (en_travers, le_long) = demande.reperer(&point);
+        let [_, _, z, intensite, classe, retours] = point;
         let (classe, retours) = (classe as u8, retours as u8);
         // Sol des travers voisins seulement : le reste des blocs lus n'y sert pas.
         if classe == 2 && en_travers.abs() <= DEMI_ETENDUE && le_long.abs() <= SOL_LE_LONG {
@@ -553,7 +616,49 @@ mod tests {
                 gauche: Some(5.0),
                 droit: Some(5.0),
             },
+            tablier: None,
         }
+    }
+
+    /// Un point classé pont.
+    fn pont(x: f64, y: f64, z: f64, intensite: f64) -> PointNuage {
+        [x, y, z, intensite, 17.0, 1.0]
+    }
+
+    /// Sur un pont : enrobé et ligne blanche sont ceux du tablier, pas la berge claire 5 m plus bas ; au-delà du tablier, le
+    /// terrain reste lu.
+    #[test]
+    fn sur_un_pont_l_analyse_lit_le_tablier() {
+        let abscisses = || (-32..=32).map(|k| f64::from(k) * CASE);
+        // Berge claire sous le pont et autour : à elle seule, elle passerait pour de l'enrobé
+        let mut points: Vec<PointNuage> = abscisses().map(|x| sol(x, 0.0, 95.0, 200.0)).collect();
+        points.extend(abscisses().map(|x| vegetation(x, 0.0, 95.2, 3)));
+        points.extend(abscisses().filter(|x| x.abs() <= 4.0).map(|x| {
+            let intensite = if x == 1.75 { 200.0 } else { 40.0 };
+            pont(x, 0.0, 100.0, intensite)
+        }));
+        // Mur en aile, au pied du pont
+        points.push(pont(3.0, 0.5, 96.0, 200.0));
+        let fine = analyser(&Demande {
+            // Déduit de la route, sur un long pont : 2 m trop bas
+            tablier: Some(98.0),
+            ..demande(&points)
+        })
+        .expect("analyse");
+        assert_eq!(fine.reference, 40.0);
+        assert_eq!(fine.lignes, vec![1.75]);
+        assert_eq!(fine.herbe, vec![(-8.125, -4.125), (4.125, 8.125)]);
+        assert!(fine.vegetation.iter().all(|(x, _)| x.abs() > 4.0));
+    }
+
+    /// Une route qui passe sous un pont garde son propre sol, et le pont n'est pas de la végétation.
+    #[test]
+    fn sous_un_pont_l_analyse_garde_la_route() {
+        let mut points = enrobe();
+        points.extend((-8..=8).map(|k| pont(f64::from(k) * CASE, 0.0, 106.0, 200.0)));
+        let fine = analyser(&demande(&points)).expect("analyse");
+        assert_eq!((fine.reference, fine.points_sol), (40.0, 17));
+        assert!(fine.vegetation.is_empty());
     }
 
     /// Enrobé plat d'intensité 40, de −2 à +2 m (un point par case de 0,25 m).

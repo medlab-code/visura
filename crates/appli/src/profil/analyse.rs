@@ -139,6 +139,7 @@ pub fn analyser(
             gauche: coupe0.bords.gauche.map(|b| b.distance),
             droit: coupe0.bords.droit.map(|b| b.distance),
         },
+        tablier: coupe0.tablier,
     };
     let fine = analyser_le_nuage(&demande)?;
     let bilan = Bilan {

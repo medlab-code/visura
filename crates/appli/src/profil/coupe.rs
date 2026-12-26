@@ -74,6 +74,30 @@ impl Coupe {
         entre_sur(&self.points, debut, fin)
     }
 
+    /// Dessus de la route ou de ce qui l'entoure à l'abscisse `x` : le tablier là où il est, sinon le terrain.
+    pub fn altitude_du_dessus(&self, x: f64) -> Option<f64> {
+        altitude_sur(&self.surface, x)
+            .or(self.tablier)
+            .or_else(|| self.altitude(x))
+    }
+
+    /// Même dessus entre deux abscisses, coupé aux bouts du tablier : un morceau de chaque côté et un sur lui.
+    pub fn dessus_entre(&self, debut: f64, fin: f64) -> Vec<Vec<(f64, f64)>> {
+        let (Some(&(gauche, _)), Some(&(droite, _))) = (self.surface.first(), self.surface.last())
+        else {
+            return vec![self.entre(debut, fin)];
+        };
+        [
+            (&self.points, debut, fin.min(gauche)),
+            (&self.surface, debut.max(gauche), fin.min(droite)),
+            (&self.points, debut.max(droite), fin),
+        ]
+        .into_iter()
+        .filter(|(_, debut, fin)| debut < fin)
+        .map(|(points, debut, fin)| entre_sur(points, debut, fin))
+        .collect()
+    }
+
     /// Dessus de la plateforme, d'un bord à l'autre : le terrain, ou le tablier, à plat si le nuage ne le donne pas.
     pub fn dessus(&self) -> Vec<(f64, f64)> {
         let (gauche, droite) = self.plateforme();
@@ -240,5 +264,33 @@ mod tests {
         assert_eq!(coupe.altitude(1.2), None);
         assert_eq!(coupe.altitude(-1.0), Some(0.0));
         assert_eq!(coupe.entre(-5.0, 0.0), [(-1.0, 0.0), (0.0, 1.0)]);
+    }
+
+    /// L'herbe d'un trottoir se pose sur le tablier, celle d'à côté sur le terrain, plus bas.
+    #[test]
+    fn le_dessus_est_le_tablier_puis_le_terrain() {
+        let coupe = Coupe {
+            le_long: 0.0,
+            points: vec![(-10.0, 240.0), (10.0, 240.0)],
+            bords: ParCote::default(),
+            separateur: None,
+            tablier: Some(250.0),
+            surface: vec![(-4.0, 250.0), (4.0, 250.0)],
+        };
+        assert_eq!(
+            coupe.dessus_entre(3.0, 6.0),
+            vec![
+                vec![(3.0, 250.0), (4.0, 250.0)],
+                vec![(4.0, 240.0), (6.0, 240.0)]
+            ]
+        );
+        assert_eq!(coupe.altitude_du_dessus(1.0), Some(250.0));
+        let au_sol = Coupe {
+            tablier: None,
+            surface: Vec::new(),
+            ..coupe
+        };
+        assert_eq!(au_sol.altitude_du_dessus(1.0), Some(240.0));
+        assert_eq!(au_sol.dessus_entre(3.0, 6.0).len(), 1);
     }
 }
