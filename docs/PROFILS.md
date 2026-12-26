@@ -258,6 +258,9 @@ abords sont signalés.
   42 d'entre eux, tous ont des points classés pont, et les 84 bords sont lus. Écart moyen à 31 bords relevés à l'œil dans le
   nuage : 0,13 m, contre 0,81 m pour la largeur type. Le niveau déduit des culées était déjà bon : 0,02 m d'écart médian
   avec le nuage, 0,24 m au plus ;
+- au bout d'un pont de biais, un travers n'est lu que d'un côté : l'autre bord prend la largeur du reste du tablier, et ce
+  travers n'entre pas dans le dévers ; un seul travers lu en entier suffit, il réunit déjà 10 m de pont ;
+- la légende dit « chute non mesurée » de chaque côté, jamais « pas de chute » ;
 - l'analyse fine, sur un tablier, prend pour sol ses points classés pont et écarte ce qui est dessous, sauf l'eau ; sans cela,
   elle échouait faute de sol sous la photo. L'herbe et les lignes blanches se posent sur le tablier ;
 - les culées d'un pont plus long que la fenêtre sont lues en plus, hors fenêtre (`lectures_en_plus`, porté du site) ;

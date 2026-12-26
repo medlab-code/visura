@@ -1022,6 +1022,36 @@ fn un_travers_non_lu_prend_la_largeur_du_tablier() {
     }
 }
 
+/// Pont de biais : un travers lu d'un seul côté prend la largeur des autres et n'entre pas dans le dévers.
+#[test]
+fn un_travers_lu_d_un_seul_cote_ne_fausse_pas_le_devers() {
+    let z = |x: f64, le_long: f64| route_large_et_fond_franchi(x, le_long * 4.0 / 12.0);
+    // En toit de 2 % ; le côté gauche ne commence qu'à 4 m derrière la photo
+    let nuage = |x: f64, le_long: f64| {
+        let dessus = le_long.abs() <= 12.0 && x.abs() <= 3.1 && (x > -0.1 || le_long >= -4.0);
+        dessus.then_some(-0.02 * x.abs())
+    };
+    let scene = Scene {
+        sur_un_pont: true,
+        pont: Some((-12.0, 12.0)),
+        nuage: Some(&nuage),
+        ..Scene::nouvelle(&z)
+    };
+    let profil = scene.calculer(&jusqu_a(14.0));
+    assert_eq!(
+        bord(&profil, 0.0, Cote::Gauche),
+        (3.0, OrigineBord::Tablier)
+    );
+    assert_eq!(
+        bord(&profil, -10.0, Cote::Gauche),
+        (3.0, OrigineBord::Voisins)
+    );
+    match profil.devers {
+        Some(Devers::Toit(pente)) => proche(pente, 2.0, 0.1),
+        autre => panic!("dévers {autre:?}"),
+    }
+}
+
 /// Un pont qui passe 6 m au-dessus n'est pas le tablier de la photo.
 #[test]
 fn le_pont_qui_passe_au_dessus_est_ecarte() {

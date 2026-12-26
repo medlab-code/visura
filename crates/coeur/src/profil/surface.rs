@@ -52,7 +52,7 @@ pub(super) struct Dessus {
     /// Une altitude par [`COLONNE`] depuis l'origine, jusqu'à la fin du tablier ; vide s'il n'est pas lu.
     altitudes: Vec<f64>,
     /// Bord de la chaussée (m depuis l'origine) : une bordure, sinon la fin du tablier. `None` s'il finit avant l'autre
-    /// chaussée.
+    /// chaussée, ou presque sous l'origine.
     pub bord: Option<f64>,
 }
 
@@ -174,10 +174,11 @@ fn altitudes(travers: &DemiTravers, points: &[PointDuTablier]) -> Option<Vec<f64
 }
 
 /// Bord de la chaussée (m) au-delà de `au_dela`, l'axe de l'autre chaussée s'il y en a une : dernière colonne avant une
-/// bordure, sinon la dernière du tablier.
+/// bordure, sinon la dernière du tablier. `None` si elle est trop courte : au bout d'un pont de biais, un travers n'est lu
+/// que d'un côté.
 fn chercher_bord(altitudes: &[f64], au_dela: f64) -> Option<f64> {
     let depart = (au_dela / COLONNE).ceil() as usize;
-    let chaussee = altitudes.get(depart..).filter(|c| !c.is_empty())?;
+    let chaussee = altitudes.get(depart..).filter(|c| c.len() > CHAUSSEE_MIN)?;
     let bordure = (CHAUSSEE_MIN + 1..chaussee.len()).find(|&i| {
         let precedentes = &chaussee[(i - 1).saturating_sub(CHAUSSEE_COLONNES)..i - 1];
         let ecarts = ecarts_a_la_droite(precedentes, &chaussee[i..]);
@@ -274,5 +275,13 @@ mod tests {
         let z = chaussee(6.0, |_| 0.0);
         assert_eq!(chercher_bord(&z, 10.0), None);
         assert_eq!(chercher_bord(&[], 0.0), None);
+    }
+
+    /// Bout d'un pont de biais : une ou deux colonnes lues ne font pas un bord au pied de la caméra.
+    #[test]
+    fn un_tablier_lu_a_peine_n_a_pas_de_bord() {
+        assert_eq!(chercher_bord(&chaussee(0.0, |_| 0.0), 0.0), None);
+        assert_eq!(chercher_bord(&chaussee(0.5, |_| 0.0), 0.0), None);
+        assert_eq!(chercher_bord(&chaussee(1.5, |_| 0.0), 0.0), Some(1.5));
     }
 }

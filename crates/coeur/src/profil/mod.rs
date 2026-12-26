@@ -421,7 +421,12 @@ fn devers(travers: &[DemiProfil], source: SourceSol, photo_en_l_air: bool) -> Op
         source == SourceSol::LidarHd
     };
     mesurable.then(|| {
-        let nombre = retenus.iter().filter(|t| t.cote == Cote::Droit).count();
+        // Chaque travers d'un tablier réunit déjà plusieurs mètres de pont : un seul, lu en entier, suffit
+        let nombre = if photo_en_l_air {
+            1
+        } else {
+            retenus.iter().filter(|t| t.cote == Cote::Droit).count()
+        };
         plateforme::devers(&plateformes(&retenus), nombre)
     })
 }

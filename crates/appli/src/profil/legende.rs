@@ -121,6 +121,9 @@ fn devers_en_clair(devers: Devers) -> String {
 }
 
 fn cote_en_clair(sujet: &Sujet, cote: Cote) -> String {
+    if sujet.photo().is_some_and(|photo| photo.tablier.is_some()) {
+        return "chute non mesurée : le terrain lu est celui du fond franchi".to_owned();
+    }
     let resultat = sujet.profil.cotes.du(cote);
     let Some(chute) = resultat.chute else {
         return match resultat.arret {
@@ -589,6 +592,20 @@ mod tests {
                 .iter()
                 .any(|l| l.texte.contains("3 % vers la droite"))
         );
+    }
+
+    /// Sur un pont, « pas de chute » serait faux : elle n'est pas cherchée.
+    #[test]
+    fn sur_un_tablier_les_chutes_sont_dites_non_mesurees() {
+        let cas = Cas::sur_le_tablier();
+        let lignes = resultats(&cas.sujet());
+        let cotes: Vec<&str> = lignes
+            .iter()
+            .filter(|l| l.cote.is_some())
+            .map(|l| l.texte.as_str())
+            .collect();
+        assert_eq!(cotes.len(), 2);
+        assert!(cotes.iter().all(|t| t.starts_with("chute non mesurée")));
     }
 
     #[test]
