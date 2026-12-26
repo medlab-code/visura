@@ -68,7 +68,7 @@ pub fn analyser(
         .travers
         .iter()
         .find(|t| t.le_long == 0.0 && t.cote == Cote::Droit)
-        .expect("le travers de la photo est lu");
+        .ok_or("le travers de la photo n'est pas lu")?;
     let l93 = wgs84_vers_lambert93(vers_geographique(demi.origine, photo.position));
     let origine = [l93.x, l93.y];
     let vers_droite = [demi.vers.est, demi.vers.nord];

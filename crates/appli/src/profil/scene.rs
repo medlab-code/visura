@@ -1490,15 +1490,20 @@ impl Atelier<'_> {
                 }
             }),
         ];
-        let mut droite = self.cadre.boite.droite - 2.0;
+        let bout = self.cadre.boite.droite - 2.0;
+        let (mut droite, mut haut) = (bout, self.cadre.boite.haut + 2.0);
         for texte in textes.into_iter().flatten() {
             let ligne = Ligne::forte(format!("⚠ {texte}"), Encre::Vigilance);
             let largeur = self.largeur_du_texte(&ligne) + 14.0;
+            // Graphique étroit : le suivant va dessous plutôt que sur les graduations.
+            if droite < bout && droite - largeur < self.cadre.boite.gauche {
+                (droite, haut) = (bout, haut + 24.0);
+            }
             let boite = Boite {
                 gauche: droite - largeur,
-                haut: self.cadre.boite.haut + 2.0,
+                haut,
                 droite,
-                bas: self.cadre.boite.haut + 24.0,
+                bas: haut + 22.0,
             };
             self.formes.push(Forme::Encadre(boite, Encre::Vigilance));
             let place = (droite - largeur / 2.0, (boite.haut + boite.bas) / 2.0);
@@ -2622,6 +2627,34 @@ mod tests {
             voies: vec!["D16".to_owned()],
         });
         assert!(contient(&composee(&cas), "⚠ Carrefour"));
+    }
+
+    #[test]
+    fn les_avertissements_restent_dans_un_graphique_etroit() {
+        let mut cas = Cas::en_remblai();
+        cas.carrefour = Some(Carrefour {
+            distance: 8.0,
+            voies: vec!["D16".to_owned()],
+        });
+        let sujet = Sujet {
+            abords_de_pont: true,
+            ..cas.sujet()
+        };
+        for largeur in [460.0, 1100.0] {
+            let scene =
+                composer(&sujet, (largeur, 360.0), &largeur_approchee).expect("assez de place");
+            let boites: Vec<Boite> = scene
+                .formes
+                .iter()
+                .filter_map(|forme| match forme {
+                    Forme::Encadre(boite, Encre::Vigilance) => Some(*boite),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(boites.len(), 2);
+            assert!(boites.iter().all(|b| b.gauche >= MARGE_GAUCHE), "{largeur}");
+            assert_eq!(boites[0].haut == boites[1].haut, largeur > 1000.0);
+        }
     }
 
     #[test]

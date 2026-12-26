@@ -105,7 +105,8 @@ fn a_annuler(hauteur: &SessionHauteur, sig: &SessionSig) -> Option<Domaine> {
     .filter(|domaine| *domaine != Domaine::Sig || !sig.gestes_bloques())
 }
 
-/// Domaine du premier geste à refaire ; aucun si un geste plus récent a été fait depuis dans un autre domaine.
+/// Domaine du premier geste à refaire ; aucun si un geste plus récent a été fait depuis dans un autre domaine, ou s'il
+/// touche la couche SIG et qu'elle est bloquée : une visée ne revient pas sans l'objet qu'elle a placé.
 fn a_refaire(hauteur: &SessionHauteur, sig: &SessionSig) -> Option<Domaine> {
     let pointage = &hauteur.releve.pointage;
     let dernier = hauteur
@@ -123,7 +124,16 @@ fn a_refaire(hauteur: &SessionHauteur, sig: &SessionSig) -> Option<Domaine> {
     .min_by_key(|&(numero, _)| numero)
     .filter(|&(numero, _)| Some(numero) > dernier)
     .map(|(_, domaine)| domaine)
-    .filter(|domaine| *domaine != Domaine::Sig || !sig.gestes_bloques())
+    .filter(|domaine| {
+        let touche_la_couche = match domaine {
+            Domaine::Mesures => false,
+            Domaine::Releve => hauteur
+                .releve
+                .sont_lies(pointage.geste_a_refaire(), sig.geste_a_refaire()),
+            Domaine::Sig => true,
+        };
+        !touche_la_couche || !sig.gestes_bloques()
+    })
 }
 
 pub fn peut_annuler(hauteur: &SessionHauteur, sig: &SessionSig) -> bool {
@@ -159,7 +169,7 @@ pub fn refaire(hauteur: &mut SessionHauteur, sig: &mut SessionSig) {
             let releve = &mut hauteur.releve;
             let lies = releve.sont_lies(releve.pointage.geste_a_refaire(), sig.geste_a_refaire());
             releve.pointage.refaire();
-            if lies && !sig.gestes_bloques() {
+            if lies {
                 sig.refaire();
             }
         }

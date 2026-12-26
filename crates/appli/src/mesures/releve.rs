@@ -1468,6 +1468,22 @@ mod tests {
     }
 
     #[test]
+    fn la_visee_attend_avec_son_objet_la_fin_des_fiches_pdf() {
+        let mut banc = Banc::nouveau(SessionSig::default());
+        banc.relever(lieu(6.0, 12.0));
+        banc.annuler();
+        let etat = |banc: &Banc| (banc.sig.nombre_objets(), banc.nombre_de_visees());
+        assert_eq!(etat(&banc), (0, 1));
+        banc.sig.bloquer_les_gestes(true);
+        assert!(!historique::peut_refaire(&banc.hauteur, &banc.sig));
+        banc.refaire();
+        assert_eq!(etat(&banc), (0, 1));
+        banc.sig.bloquer_les_gestes(false);
+        banc.refaire();
+        assert_eq!(etat(&banc), (1, 2));
+    }
+
+    #[test]
     fn les_valeurs_lues_vont_au_bon_objet() {
         let mut banc = Banc::nouveau(SessionSig::default());
         let objet = lieu(6.0, 12.0);

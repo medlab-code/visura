@@ -501,12 +501,9 @@ impl<'a> Trace<'a> {
         };
         let (a_vue, b_vue) = (self.x(o.de.max(premier)), self.x(o.a.min(dernier)));
         if b_vue - a_vue > (self.mesurer)(mot, Police::LEGERE) + 12.0 {
-            let (bas_d, bas_z) = o
-                .relief
-                .iter()
-                .copied()
-                .reduce(|p, q| if q.1 < p.1 { q } else { p })
-                .unwrap();
+            let Some(&(bas_d, bas_z)) = o.relief.iter().min_by(|p, q| p.1.total_cmp(&q.1)) else {
+                return;
+            };
             let demi_larg = (self.mesurer)(mot, Police::LEGERE) / 2.0 + 2.0;
             let px = self.x(bas_d).clamp(
                 MARGE_GAUCHE + demi_larg,

@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use coeur::profil::{ChuteManuelle, Cote, Origine, ParCote, Profil, Reglages, TalusManuel};
+use coeur::profil::{
+    ChuteManuelle, Cote, NaturePente, Origine, ParCote, Pente, Profil, Reglages, TalusManuel,
+};
 use interface::theme::nombre;
 use serde::{Deserialize, Serialize};
 
@@ -304,6 +306,16 @@ pub fn curseurs(
         .collect()
 }
 
+/// Sans pourcentage pour un mur : le modèle de terrain l'adoucit, il serait faux.
+fn texte_de_la_pente(pente: &Pente) -> String {
+    match pente.nature() {
+        NaturePente::Talus | NaturePente::Paroi => {
+            format!("pente {} %", nombre(100.0 * pente.valeur(), 0))
+        }
+        NaturePente::ParoiVerticale => "paroi".to_owned(),
+    }
+}
+
 fn texte(reperes: &Reperes, poignee: Poignee, origine: Origine) -> Option<String> {
     let adjectif = |cote| match cote {
         Cote::Gauche => "gauche",
@@ -323,12 +335,12 @@ fn texte(reperes: &Reperes, poignee: Poignee, origine: Origine) -> Option<String
         ))
     };
     let talus = |cote, bout: &str, distance: f64| {
-        let pente = reperes.profil.cotes.du(cote).talus?.pente.valeur();
+        let pente = reperes.profil.cotes.du(cote).talus?.pente;
         Some(format!(
-            "{bout} du talus {} : {} m du bord · pente {} %",
+            "{bout} du talus {} : {} m du bord · {}",
             adjectif(cote),
             nombre(distance, 2),
-            nombre(100.0 * pente, 0)
+            texte_de_la_pente(&pente)
         ))
     };
     match poignee {
@@ -365,11 +377,30 @@ fn texte(reperes: &Reperes, poignee: Poignee, origine: Origine) -> Option<String
 
 #[cfg(test)]
 mod tests {
+    use coeur::profil::PointDeTalus;
+
     use super::*;
     use crate::profil::essais::Cas;
 
     fn abscisse(cas: &Cas, poignee: Poignee) -> f64 {
         cas.reperes().abscisse(poignee).expect("poignée")
+    }
+
+    #[test]
+    fn la_pente_d_un_mur_n_a_pas_de_pourcentage() {
+        let pente = |hauteur| Pente {
+            haut: PointDeTalus {
+                distance: 1.0,
+                altitude: hauteur,
+            },
+            pied: PointDeTalus {
+                distance: 2.0,
+                altitude: 0.0,
+            },
+        };
+        assert_eq!(texte_de_la_pente(&pente(0.5)), "pente 50 %");
+        assert_eq!(texte_de_la_pente(&pente(1.2)), "pente 120 %");
+        assert_eq!(texte_de_la_pente(&pente(4.0)), "paroi");
     }
 
     #[test]

@@ -310,6 +310,11 @@ impl ProfilEnTravers {
         (de == id).then_some(&self.avancement)
     }
 
+    /// Une analyse fine est en cours, pour cette photo ou une autre : une seule à la fois.
+    pub fn analyse_occupee(&self) -> bool {
+        self.analyse.is_some()
+    }
+
     /// Pourquoi l'analyse fine n'a pas abouti pour cette photo.
     pub fn echec_d_analyse(&self, id: &str) -> Option<&str> {
         let (de, erreur) = self.echec_analyse.as_ref()?;
@@ -375,7 +380,9 @@ impl ProfilEnTravers {
             return;
         };
         self.calcule = calculer_le_releve(releve, &self.preferences, recalage);
-        if self.calcule.is_none() && self.echec.is_none() {
+        // L'échec gardé peut être celui d'une autre photo.
+        let deja_dit = self.echec.as_ref().is_some_and(|(de, _)| de == id);
+        if self.calcule.is_none() && !deja_dit {
             let echec = Echec::definitif("Pas d'altitude de l'IGN sous la route à cet endroit");
             self.echec = Some((id.to_owned(), echec));
         }
@@ -611,6 +618,19 @@ mod tests {
         assert!(matches!(etat.etape("b"), Etape::Lecture));
         etat.reessayer();
         assert!(matches!(etat.etape("a"), Etape::Lecture));
+    }
+
+    /// Le terrain gardé d'une photo ne donne pas de profil, juste après l'échec d'une autre.
+    #[test]
+    fn l_echec_d_une_autre_photo_ne_cache_pas_celui_de_celle_ci() {
+        let mut releve = releve_en_remblai();
+        releve.terrain.lidar_hd.fill(None);
+        let id = releve.photo.id.clone();
+        let mut etat = ProfilEnTravers::new(Preferences::default());
+        etat.releves.push_back(releve);
+        etat.echec = Some(("autre".to_owned(), Echec::definitif("pas de route")));
+        etat.calculer_si_besoin(&id, &Recalage::default());
+        assert!(matches!(etat.etape(&id), Etape::Echec(_)));
     }
 
     /// Le tablier est détecté pour sa photo : dans le relevé lu avec l'option « Autoriser le profil sur les

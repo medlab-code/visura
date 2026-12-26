@@ -246,23 +246,23 @@ fn lecture_avec_long(sujet: &Sujet, canopee: bool, avec_long: bool) -> Vec<Strin
     if sujet.montre(Element::Bords) {
         lignes.push(phrase_des_bords(sujet));
     }
-    if sujet.montre(Element::Separateur)
-        && let Some(separateur) = sujet.photo().and_then(|c| c.separateur)
-    {
-        let origine = if sujet.nuage.is_some_and(|n| n.separateur.is_some()) {
+    let du_nuage = sujet.nuage.is_some_and(|n| n.separateur.is_some());
+    let calcule = sujet.photo().and_then(|c| c.separateur);
+    if sujet.montre(Element::Separateur) && (du_nuage || calcule.is_some()) {
+        let origine = if du_nuage {
             "trouvé dans le nuage LiDAR : bande non revêtue (herbe, gravillons, glissières) entre les deux chaussées".to_owned()
         } else {
-            match separateur.origine {
-                OrigineSeparateur::Marches => "entre deux marches du terrain".to_owned(),
-                OrigineSeparateur::Bosse => "sur une bosse étroite du terrain".to_owned(),
-                OrigineSeparateur::LargeurType => {
-                    "d'après les largeurs types des deux chaussées, le relief ne le montre pas"
+            match calcule.map(|s| s.origine) {
+                Some(OrigineSeparateur::Marches) => "placé entre deux marches du terrain".to_owned(),
+                Some(OrigineSeparateur::Bosse) => "placé sur une bosse étroite du terrain".to_owned(),
+                Some(OrigineSeparateur::LargeurType) | None => {
+                    "placé d'après les largeurs types des deux chaussées, le relief ne le montre pas"
                         .to_owned()
                 }
             }
         };
         lignes.push(format!(
-            "Séparateur de chaussée placé {origine} ; la plateforme va jusqu'au bord de l'autre chaussée."
+            "Séparateur de chaussée {origine} ; la plateforme va jusqu'au bord de l'autre chaussée."
         ));
     }
     if let Some(nuage) = sujet.nuage {
@@ -618,6 +618,30 @@ mod tests {
         cas.preferences.montrer(Element::Camera, false);
         cas.preferences.montrer(Element::Bords, false);
         assert!(!contient(&cas, "Point bleu") && !contient(&cas, "Bord en trait plein"));
+    }
+
+    #[test]
+    fn la_legende_dit_le_separateur_trouve_dans_le_nuage_seul() {
+        let cas = Cas::en_remblai();
+        let nuage = AnalyseFine {
+            separateur: Some((1.0, 2.0)),
+            ..AnalyseFine::default()
+        };
+        let sujet = crate::profil::scene::Sujet {
+            nuage: Some(&nuage),
+            ..cas.sujet()
+        };
+        assert!(
+            sujet
+                .photo()
+                .is_some_and(|photo| photo.separateur.is_none())
+        );
+        let lignes = lecture(&sujet, false);
+        assert!(
+            lignes
+                .iter()
+                .any(|l| l.starts_with("Séparateur de chaussée trouvé dans le nuage LiDAR"))
+        );
     }
 
     #[test]

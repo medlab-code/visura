@@ -300,6 +300,10 @@ impl SecondePhoto {
         let Some(photo) = &mut self.photo else {
             return;
         };
+        // Panneau réduit à rien : son rapport n'a pas de sens.
+        if !zone.is_positive() {
+            return;
+        }
         let rapport = f64::from(zone.width() / zone.height());
         photo.relever_les_images(&self.telechargeur);
         photo.demander_les_images(&self.telechargeur, rapport);

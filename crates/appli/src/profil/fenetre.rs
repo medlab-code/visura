@@ -218,16 +218,19 @@ fn bouton_d_analyse(
     let pret = matches!(profil.etape(photo.id), Etape::Pret(_));
     let en_cours = profil.analyse_en_cours(photo.id).is_some();
     let faite = profil.analyse_faite(photo.id).is_some();
+    let occupee = profil.analyse_occupee();
     let raison = if en_cours {
         "Lecture du nuage en cours"
     } else if faite {
         "L'analyse a déjà été faite pour cette photo"
+    } else if occupee {
+        "Lecture du nuage en cours pour une autre photo"
     } else if !pret {
         "Le profil n'est pas prêt"
     } else {
         "Lire le nuage LiDAR HD sous ce travers"
     };
-    let possible = pret && !en_cours && !faite;
+    let possible = pret && !occupee && !faite;
     let bouton = ui
         .add_enabled(possible, Button::new("Analyse fine"))
         .on_hover_text(
