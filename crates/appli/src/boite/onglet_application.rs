@@ -26,7 +26,7 @@ const PAR_DOUBLE_CLIC: &str = "Ouvrir les fichiers .visura par double-clic";
 const CADENCE_LIMITEE: &str = "Limiter à 30 images par seconde";
 
 /// Conseil quand aucune carte graphique ne dessine.
-const SANS_ACCELERATION: &str = "L'affichage est lent et l'ordinateur chauffe. \
+const SANS_ACCELERATION: &str = "L'affichage est lent. \
      Installez ou mettez à jour le pilote de la carte graphique.";
 
 /// Ce que l'onglet dit de la carte graphique.
