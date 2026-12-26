@@ -62,6 +62,21 @@ impl<T: Send + 'static> Tache<T> {
     }
 }
 
+impl<T: Send + 'static> Tache<Result<T, String>> {
+    /// Issue du calcul, une seule fois : son résultat, ou une erreur s'il a paniqué avant de répondre. Rend toujours
+    /// quelque chose à la fin, si bien que l'appelant peut alors oublier la tâche.
+    pub fn relever_l_issue(&mut self) -> Option<Result<T, String>> {
+        if self.terminee {
+            return None;
+        }
+        let resultat = self.relever();
+        if resultat.is_none() && self.terminee {
+            return Some(Err("L'opération s'est interrompue".to_owned()));
+        }
+        resultat
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -134,5 +149,27 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!tache.en_cours());
+    }
+
+    fn attendre_l_issue(tache: &mut Tache<Result<u8, String>>) -> Option<Result<u8, String>> {
+        let limite = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < limite {
+            if let Some(issue) = tache.relever_l_issue() {
+                return Some(issue);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        None
+    }
+
+    #[test]
+    fn l_issue_d_un_calcul_qui_panique_est_une_erreur_rendue_une_fois() {
+        let contexte = Context::default();
+        let mut reussie = Tache::lancer(&contexte, || Ok(3));
+        assert_eq!(attendre_l_issue(&mut reussie), Some(Ok(3)));
+        assert_eq!(reussie.relever_l_issue(), None);
+        let mut paniquee = Tache::lancer(&contexte, || panic!("essai"));
+        assert!(matches!(attendre_l_issue(&mut paniquee), Some(Err(_))));
+        assert_eq!(paniquee.relever_l_issue(), None);
     }
 }

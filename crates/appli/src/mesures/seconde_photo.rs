@@ -265,13 +265,9 @@ impl SecondePhoto {
 
     /// Résultat du chargement en cours, une fois fini.
     fn relever(&mut self) -> Option<Result<PhotoPrete, String>> {
-        let chargement = self.chargement.as_mut()?;
-        let resultat = chargement.relever();
-        if resultat.is_none() && chargement.en_cours() {
-            return None;
-        }
+        let resultat = self.chargement.as_mut()?.relever_l_issue()?;
         self.chargement = None;
-        Some(resultat.unwrap_or_else(|| Err("chargement interrompu".to_owned())))
+        Some(resultat)
     }
 
     /// Affiche la photo de droite et sa barre ; un clic sur la photo y vise le pied.

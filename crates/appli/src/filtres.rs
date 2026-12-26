@@ -481,7 +481,7 @@ impl Filtres {
     /// Relève les tâches de fond ; renvoie `Some(SequenceResolue)` lorsqu'une séquence vient d'être résolue.
     pub fn avancer(&mut self) -> Option<SequenceResolue> {
         if let Some(tache) = &mut self.chargement_instances
-            && let Some(resultat) = tache.relever()
+            && let Some(resultat) = tache.relever_l_issue()
         {
             self.chargement_instances = None;
             if let Ok(instances) = resultat {
@@ -489,7 +489,7 @@ impl Filtres {
             }
         }
         if let Some(tache) = &mut self.resolution_sequence
-            && let Some(resultat) = tache.relever()
+            && let Some(resultat) = tache.relever_l_issue()
         {
             self.resolution_sequence = None;
             match resultat {

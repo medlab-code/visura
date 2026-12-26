@@ -151,6 +151,12 @@ impl VerificationServices {
                 }
             }
         }
+        if deconnecte {
+            // Tous les fils ont fini : un service encore attendu ne répondra plus, le sien a paniqué.
+            for etat in self.etats.iter_mut().filter(|etat| etat.est_en_cours()) {
+                *etat = EtatService::Echec("vérification interrompue".to_owned());
+            }
+        }
         if deconnecte || !self.en_cours() {
             self.recepteur = None;
         }
@@ -273,6 +279,20 @@ mod tests {
             assert!(!nom.trim().is_empty());
             assert!(url.starts_with("https://"), "URL invalide : {url}");
         }
+    }
+
+    #[test]
+    fn un_service_dont_le_fil_s_arrete_ne_reste_pas_en_attente() {
+        let mut verif = VerificationServices::new();
+        let (emetteur, recepteur) = mpsc::channel();
+        verif.recepteur = Some(recepteur);
+        emetteur.send((0, 0, EtatService::Accessible)).unwrap();
+        verif.relever();
+        assert!(verif.en_cours());
+        drop(emetteur);
+        verif.relever();
+        assert!(!verif.en_cours());
+        assert_eq!(verif.bilan(), (1, SERVICES.len() - 1, SERVICES.len()));
     }
 
     #[test]

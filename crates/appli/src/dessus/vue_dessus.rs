@@ -578,7 +578,7 @@ impl VueDuDessus {
         let Some((id, tache)) = &mut self.lecture else {
             return;
         };
-        let Some(resultat) = tache.relever() else {
+        let Some(resultat) = tache.relever_l_issue() else {
             return;
         };
         let id = std::mem::take(id);

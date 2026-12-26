@@ -98,7 +98,7 @@ impl Territoire {
     /// Lance le chargement du contour, le relève, et le relance après un échec ; vrai quand un contour vient d'arriver.
     pub fn avancer(&mut self, contexte: &Context) -> bool {
         if let Some(tache) = &mut self.chargement
-            && let Some(resultat) = tache.relever()
+            && let Some(resultat) = tache.relever_l_issue()
         {
             self.chargement = None;
             match resultat {

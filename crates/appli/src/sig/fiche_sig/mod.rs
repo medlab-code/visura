@@ -389,7 +389,7 @@ impl SessionFichesSig {
         preparation: &mut PreparationCadrageType,
         app: &ContexteFiches<'_>,
     ) -> Option<ActionFiches> {
-        let resultat = preparation.tache.as_mut()?.relever()?;
+        let resultat = preparation.tache.as_mut()?.relever_l_issue()?;
         preparation.tache = None;
         match resultat {
             Ok(Some(photo)) => {

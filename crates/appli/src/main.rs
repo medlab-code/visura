@@ -583,7 +583,7 @@ impl Visura {
     /// Relève les résultats des recherches de photo.
     fn relever_photos(&mut self) {
         if let Some(tache) = &mut self.recherches.photo
-            && let Some(resultat) = tache.relever()
+            && let Some(resultat) = tache.relever_l_issue()
         {
             self.recherches.photo = None;
             let face_au_cap = std::mem::take(&mut self.recherches.point_pr);
@@ -643,7 +643,7 @@ impl Visura {
             }
         }
         if let Some((_, tache)) = &mut self.recherches.ouverture
-            && let Some(resultat) = tache.relever()
+            && let Some(resultat) = tache.relever_l_issue()
         {
             self.recherches.ouverture = None;
             match resultat {
@@ -753,7 +753,7 @@ impl Visura {
 
     fn relever_vidage_cache(&mut self, contexte: &Context) {
         if let Some(tache) = &mut self.vidage_cache
-            && let Some(resultat) = tache.relever()
+            && let Some(resultat) = tache.relever_l_issue()
         {
             self.vidage_cache = None;
             let texte = match resultat {

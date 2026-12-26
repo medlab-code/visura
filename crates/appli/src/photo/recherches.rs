@@ -164,9 +164,9 @@ impl Recherches {
     }
 
     pub fn relever_paquet(&mut self) -> Option<Vec<Photo>> {
-        let fiches = self.paquet.as_mut()?.relever()?;
-        self.paquet = None;
-        Some(fiches)
+        let fiches = self.paquet.as_mut()?.relever();
+        self.paquet.take_if(|tache| !tache.en_cours());
+        fiches
     }
 
     /// Vrai une fois par photo ouverte, quand elle est affichée depuis [`DELAI_ALENTOURS`].
@@ -217,9 +217,9 @@ impl Recherches {
     }
 
     pub fn relever_alentours(&mut self) -> Option<AlentoursTrouves> {
-        let trouves = self.alentours.as_mut()?.relever()?;
-        self.alentours = None;
-        Some(trouves)
+        let trouves = self.alentours.as_mut()?.relever();
+        self.alentours.take_if(|tache| !tache.en_cours());
+        trouves
     }
 }
 
@@ -281,6 +281,20 @@ mod tests {
         assert!(recherches.alentours_a_chercher(&contexte, &photo));
         recherches.alentours_cherches = photo.generation();
         assert!(!recherches.alentours_a_chercher(&contexte, &photo));
+    }
+
+    #[test]
+    fn un_paquet_interrompu_n_empeche_pas_le_suivant() {
+        let mut recherches = Recherches {
+            paquet: Some(Tache::lancer(&Context::default(), || panic!("essai"))),
+            ..Recherches::default()
+        };
+        let limite = Instant::now() + Duration::from_secs(5);
+        while recherches.paquet.is_some() && Instant::now() < limite {
+            assert!(recherches.relever_paquet().is_none());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(recherches.paquet.is_none());
     }
 
     /// Source qu'aucune requête ne peut joindre.

@@ -119,17 +119,10 @@ impl<T: Send + 'static> Atelier<T> {
     /// Rang du pont et résultat, quand la lecture a fini.
     fn relever(&mut self) -> Option<(usize, Result<T, String>)> {
         let (rang, tache) = self.0.as_mut()?;
-        let issue = (*rang, issue(tache)?);
+        let issue = (*rang, tache.relever_l_issue()?);
         self.0 = None;
         Some(issue)
     }
-}
-
-/// Résultat d'une tâche finie ; une erreur si elle s'est arrêtée sans en rendre.
-fn issue<T: Send + 'static>(tache: &mut Tache<Result<T, String>>) -> Option<Result<T, String>> {
-    tache
-        .relever()
-        .or_else(|| (!tache.en_cours()).then(|| Err("lecture interrompue".to_owned())))
 }
 
 /// Pont rencontré pendant la session.
@@ -259,7 +252,11 @@ impl Ponts {
     }
 
     fn relever(&mut self) {
-        if let Some(resultat) = self.zone_en_lecture.as_mut().and_then(issue) {
+        if let Some(resultat) = self
+            .zone_en_lecture
+            .as_mut()
+            .and_then(Tache::relever_l_issue)
+        {
             self.zone_en_lecture = None;
             match resultat {
                 Ok(zone) => {

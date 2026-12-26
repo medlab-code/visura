@@ -1036,7 +1036,7 @@ impl Mesures {
     pub fn relever_lectures_sol(&mut self) -> bool {
         let mut arrive = false;
         for mesure in &mut self.mesures {
-            let Some(resultat) = mesure.lecture.as_mut().and_then(Tache::relever) else {
+            let Some(resultat) = mesure.lecture.as_mut().and_then(Tache::relever_l_issue) else {
                 continue;
             };
             mesure.lecture = None;

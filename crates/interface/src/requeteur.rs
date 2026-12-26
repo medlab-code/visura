@@ -5,7 +5,7 @@
 //! recherche de lieux par autocomplétion IGN et localisation Route + PR + distance dans le département choisi.
 
 use std::collections::HashMap;
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -20,6 +20,7 @@ use services::requeteur::{
     prs_de_route, rechercher_lieux, routes_du_departement,
 };
 
+use crate::tache::Tache;
 use crate::theme;
 
 const DELAI_FRAPPE: Duration = Duration::from_millis(120);
@@ -47,9 +48,8 @@ pub enum ActionRequeteur {
     EffacerRepere,
 }
 
-type RxLieu = mpsc::Receiver<(u64, String, Result<Vec<SuggestionLieu>, String>)>;
-type RxContour = mpsc::Receiver<(u64, Result<Option<Vec<Vec<LonLat>>>, String>)>;
-type RxPrs = mpsc::Receiver<(String, Result<Vec<PrRoute>, String>)>;
+/// Lecture d'un service, sur un fil de fond.
+type Lecture<T> = Tache<Result<T, String>>;
 
 /// État et interface du requêteur géographique.
 pub struct RequeteurGeo {
@@ -60,26 +60,26 @@ pub struct RequeteurGeo {
     suggestions_ouvertes: bool,
     /// Réponses déjà reçues, par texte cherché : effacer une lettre ou refaire une recherche n'attend plus le réseau.
     lieux_connus: HashMap<String, Vec<SuggestionLieu>>,
-    ticket_lieu: u64,
     en_attente_lieu: Option<Instant>,
-    rx_lieu: Option<RxLieu>,
-    ticket_contour: u64,
-    rx_contour: Option<RxContour>,
+    /// Texte cherché et sa recherche.
+    tache_lieu: Option<(String, Lecture<Vec<SuggestionLieu>>)>,
+    tache_contour: Option<Lecture<Option<Vec<Vec<LonLat>>>>>,
 
     routes: Option<Vec<String>>,
-    rx_routes: Option<mpsc::Receiver<Result<Vec<String>, String>>>,
+    tache_routes: Option<Lecture<Vec<String>>>,
     champ_route: String,
     route_choisie: Option<String>,
     routes_ouvertes: bool,
 
     prs_route: Vec<PrRoute>,
-    rx_prs: Option<RxPrs>,
+    /// Route et la lecture de ses PR.
+    tache_prs: Option<(String, Lecture<Vec<PrRoute>>)>,
     champ_pr: String,
     pr_choisi: Option<PrRoute>,
     prs_ouvertes: bool,
 
     champ_distance: String,
-    rx_loc: Option<mpsc::Receiver<Result<PointPr, String>>>,
+    tache_loc: Option<Lecture<PointPr>>,
     /// Dernier point localisé, gardé jusqu'à ce que `prendre_point_pr` le rende.
     point_pr: Option<PointPr>,
     message_erreur: Option<String>,
@@ -106,23 +106,21 @@ impl RequeteurGeo {
             suggestions: Vec::new(),
             suggestions_ouvertes: false,
             lieux_connus: HashMap::new(),
-            ticket_lieu: 0,
             en_attente_lieu: None,
-            rx_lieu: None,
-            ticket_contour: 0,
-            rx_contour: None,
+            tache_lieu: None,
+            tache_contour: None,
             routes: None,
-            rx_routes: None,
+            tache_routes: None,
             champ_route: String::new(),
             route_choisie: None,
             routes_ouvertes: false,
             prs_route: Vec::new(),
-            rx_prs: None,
+            tache_prs: None,
             champ_pr: String::new(),
             pr_choisi: None,
             prs_ouvertes: false,
             champ_distance: "0".to_owned(),
-            rx_loc: None,
+            tache_loc: None,
             point_pr: None,
             message_erreur: None,
         }
@@ -144,63 +142,52 @@ impl RequeteurGeo {
                 self.en_attente_lieu = None;
                 let texte = self.champ_lieu.trim().to_owned();
                 if texte.chars().count() >= LONGUEUR_MIN_LIEU {
-                    self.ticket_lieu += 1;
-                    let ticket = self.ticket_lieu;
-                    let (tx, rx) = mpsc::channel();
-                    self.rx_lieu = Some(rx);
-                    let ctx_bg = ctx.clone();
                     let client = Arc::clone(&self.client);
                     let code = self.departement.code;
-                    std::thread::spawn(move || {
-                        let reponse = rechercher_lieux(&client, &texte, code);
-                        let _ = tx.send((ticket, texte, reponse));
-                        ctx_bg.request_repaint();
-                    });
+                    let cherche = texte.clone();
+                    let tache =
+                        Tache::lancer(ctx, move || rechercher_lieux(&client, &cherche, code));
+                    self.tache_lieu = Some((texte, tache));
                 }
             } else {
                 ctx.request_repaint_after(instant - maintenant);
             }
         }
 
-        if let Some(rx) = &self.rx_lieu
-            && let Ok((ticket, texte, res)) = rx.try_recv()
+        if let Some((texte, tache)) = &mut self.tache_lieu
+            && let Some(res) = tache.relever_l_issue()
         {
-            self.rx_lieu = None;
-            if let Ok(liste) = &res {
-                self.lieux_connus.insert(texte, liste.clone());
-            }
-            if ticket == self.ticket_lieu {
-                match res {
-                    Ok(liste) => {
-                        self.suggestions = liste;
-                        self.suggestions_ouvertes = !self.suggestions.is_empty();
-                        self.message_erreur = None;
-                    }
-                    Err(e) => self.message_erreur = Some(e),
+            let texte = std::mem::take(texte);
+            self.tache_lieu = None;
+            match res {
+                Ok(liste) => {
+                    self.lieux_connus.insert(texte, liste.clone());
+                    self.suggestions = liste;
+                    self.suggestions_ouvertes = !self.suggestions.is_empty();
+                    self.message_erreur = None;
                 }
+                Err(e) => self.message_erreur = Some(e),
             }
         }
 
-        if let Some(rx) = &self.rx_contour
-            && let Ok((ticket, res)) = rx.try_recv()
+        if let Some(tache) = &mut self.tache_contour
+            && let Some(res) = tache.relever_l_issue()
         {
-            self.rx_contour = None;
-            if ticket == self.ticket_contour {
-                match res {
-                    Ok(Some(anneaux)) => {
-                        actions.push(ActionRequeteur::ContourCommune(anneaux));
-                        self.message_erreur = None;
-                    }
-                    Ok(None) => self.message_erreur = Some("Contour introuvable.".to_owned()),
-                    Err(e) => self.message_erreur = Some(e),
+            self.tache_contour = None;
+            match res {
+                Ok(Some(anneaux)) => {
+                    actions.push(ActionRequeteur::ContourCommune(anneaux));
+                    self.message_erreur = None;
                 }
+                Ok(None) => self.message_erreur = Some("Contour introuvable.".to_owned()),
+                Err(e) => self.message_erreur = Some(e),
             }
         }
 
-        if let Some(rx) = &self.rx_routes
-            && let Ok(res) = rx.try_recv()
+        if let Some(tache) = &mut self.tache_routes
+            && let Some(res) = tache.relever_l_issue()
         {
-            self.rx_routes = None;
+            self.tache_routes = None;
             match res {
                 Ok(liste) => {
                     self.routes = Some(liste);
@@ -211,10 +198,11 @@ impl RequeteurGeo {
             }
         }
 
-        if let Some(rx) = &self.rx_prs
-            && let Ok((route, res)) = rx.try_recv()
+        if let Some((route, tache)) = &mut self.tache_prs
+            && let Some(res) = tache.relever_l_issue()
         {
-            self.rx_prs = None;
+            let route = std::mem::take(route);
+            self.tache_prs = None;
             if self.route_choisie.as_deref() == Some(route.as_str()) {
                 match res {
                     Ok(liste) => {
@@ -230,13 +218,13 @@ impl RequeteurGeo {
             }
         }
 
-        if let Some(rx) = &self.rx_loc
-            && let Ok(res) = rx.try_recv()
+        if let Some(tache) = &mut self.tache_loc
+            && let Some(res) = tache.relever_l_issue()
         {
-            self.rx_loc = None;
+            self.tache_loc = None;
             match res {
                 Ok(point) => {
-                    self.rx_contour = None;
+                    self.tache_contour = None;
                     actions.push(ActionRequeteur::Centrer {
                         position: point.position,
                         zoom: 17.0,
@@ -257,18 +245,14 @@ impl RequeteurGeo {
     }
 
     fn assurer_routes_chargees(&mut self, ctx: &Context) {
-        if self.routes.is_some() || self.rx_routes.is_some() {
+        if self.routes.is_some() || self.tache_routes.is_some() {
             return;
         }
-        let (tx, rx) = mpsc::channel();
-        self.rx_routes = Some(rx);
-        let ctx_bg = ctx.clone();
         let client = Arc::clone(&self.client);
         let code = self.departement.code;
-        std::thread::spawn(move || {
-            let _ = tx.send(routes_du_departement(&client, code));
-            ctx_bg.request_repaint();
-        });
+        self.tache_routes = Some(Tache::lancer(ctx, move || {
+            routes_du_departement(&client, code)
+        }));
     }
 
     fn selectionner_route(&mut self, ctx: &Context, route: String) {
@@ -289,15 +273,11 @@ impl RequeteurGeo {
         self.pr_choisi = None;
         self.prs_ouvertes = false;
 
-        let (tx, rx) = mpsc::channel();
-        self.rx_prs = Some(rx);
-        let ctx_bg = ctx.clone();
         let client = Arc::clone(&self.client);
         let code = self.departement.code;
-        std::thread::spawn(move || {
-            let _ = tx.send((route.clone(), prs_de_route(&client, code, &route)));
-            ctx_bg.request_repaint();
-        });
+        let lue = route.clone();
+        let tache = Tache::lancer(ctx, move || prs_de_route(&client, code, &lue));
+        self.tache_prs = Some((route, tache));
     }
 
     /// Saisie tapée avant l'arrivée de la liste des routes : la route est choisie si elle existe, sans réécrire le
@@ -345,7 +325,7 @@ impl RequeteurGeo {
         self.suggestions_ouvertes = false;
         self.message_erreur = None;
         // Le contour d'une commune choisie avant ne doit plus arriver.
-        self.rx_contour = None;
+        self.tache_contour = None;
         actions.push(ActionRequeteur::Centrer {
             position: lieu.position,
             zoom: lieu.zoom_conseille,
@@ -353,17 +333,9 @@ impl RequeteurGeo {
             effacer_contour: true,
         });
         if lieu.est_commune {
-            self.ticket_contour += 1;
-            let ticket = self.ticket_contour;
-            let (tx, rx) = mpsc::channel();
-            self.rx_contour = Some(rx);
-            let ctx_bg = ctx.clone();
             let client = Arc::clone(&self.client);
             let pos = lieu.position;
-            std::thread::spawn(move || {
-                let _ = tx.send((ticket, contour_commune(&client, pos)));
-                ctx_bg.request_repaint();
-            });
+            self.tache_contour = Some(Tache::lancer(ctx, move || contour_commune(&client, pos)));
         }
     }
 
@@ -372,15 +344,11 @@ impl RequeteurGeo {
             return;
         };
         let decalage_m = self.champ_distance.trim().parse::<f64>().unwrap_or(0.0);
-        let (tx, rx) = mpsc::channel();
-        self.rx_loc = Some(rx);
         self.point_pr = None;
-        let ctx_bg = ctx.clone();
         let client = Arc::clone(&self.client);
-        std::thread::spawn(move || {
-            let _ = tx.send(localiser_pr_oriente(&client, &pr, decalage_m));
-            ctx_bg.request_repaint();
-        });
+        self.tache_loc = Some(Tache::lancer(ctx, move || {
+            localiser_pr_oriente(&client, &pr, decalage_m)
+        }));
     }
 
     fn nettoyer_distance(&mut self) {
@@ -409,8 +377,7 @@ impl RequeteurGeo {
             if resp.changed() {
                 self.suggestions.clear();
                 self.suggestions_ouvertes = false;
-                self.ticket_lieu += 1;
-                self.rx_lieu = None;
+                self.tache_lieu = None;
                 self.en_attente_lieu = None;
                 let texte = self.champ_lieu.trim();
                 if let Some(connus) = self.lieux_connus.get(texte) {
@@ -440,8 +407,8 @@ impl RequeteurGeo {
                 self.suggestions.clear();
                 self.suggestions_ouvertes = false;
                 self.en_attente_lieu = None;
-                self.rx_lieu = None;
-                self.rx_contour = None;
+                self.tache_lieu = None;
+                self.tache_contour = None;
                 actions.push(ActionRequeteur::EffacerRepere);
             }
         });
@@ -553,7 +520,7 @@ impl RequeteurGeo {
 
             if ui
                 .add_enabled(
-                    self.pr_choisi.is_some() && self.rx_loc.is_none(),
+                    self.pr_choisi.is_some() && self.tache_loc.is_none(),
                     // Remplit la fin de la ligne.
                     Button::new("Aller").min_size(vec2(ui.available_width(), 0.0)),
                 )
@@ -617,11 +584,11 @@ impl RequeteurGeo {
         let mut actions = Vec::new();
         self.relever_taches(ctx, &mut actions);
 
-        let en_cours = self.rx_lieu.is_some()
-            || self.rx_contour.is_some()
-            || self.rx_routes.is_some()
-            || self.rx_prs.is_some()
-            || self.rx_loc.is_some();
+        let en_cours = self.tache_lieu.is_some()
+            || self.tache_contour.is_some()
+            || self.tache_routes.is_some()
+            || self.tache_prs.is_some()
+            || self.tache_loc.is_some();
 
         let id = Id::unique("requeteur_geo");
         // Largeur de l'image précédente ; inconnue à la première, le requêteur se place sous la barre.
@@ -712,11 +679,8 @@ mod tests {
     #[test]
     fn un_autre_lieu_abandonne_le_contour_attendu() {
         let mut requeteur = requeteur();
-        let (tx, rx) = mpsc::channel();
-        requeteur.rx_contour = Some(rx);
-        tx.send((requeteur.ticket_contour, Ok(Some(Vec::new()))))
-            .unwrap();
         let contexte = Context::default();
+        requeteur.tache_contour = Some(Tache::lancer(&contexte, || Ok(Some(Vec::new()))));
         let mut actions = Vec::new();
         let adresse = SuggestionLieu {
             libelle: "1 rue de la Liberté".to_owned(),
@@ -729,6 +693,7 @@ mod tests {
             est_commune: false,
         };
         requeteur.choisir_lieu(&contexte, adresse, &mut actions);
+        assert!(requeteur.tache_contour.is_none());
         requeteur.relever_taches(&contexte, &mut actions);
         assert!(
             !actions
@@ -740,13 +705,30 @@ mod tests {
     #[test]
     fn une_route_en_panne_peut_etre_choisie_a_nouveau() {
         let mut requeteur = requeteur();
-        let (tx, rx) = mpsc::channel();
+        let contexte = Context::default();
         requeteur.route_choisie = Some("D974".to_owned());
-        requeteur.rx_prs = Some(rx);
-        tx.send(("D974".to_owned(), Err("panne".to_owned())))
-            .unwrap();
-        requeteur.relever_taches(&Context::default(), &mut Vec::new());
+        let tache = Tache::lancer(&contexte, || Err("panne".to_owned()));
+        requeteur.tache_prs = Some(("D974".to_owned(), tache));
+        relever_jusqu_a(&mut requeteur, |r| r.tache_prs.is_none());
         assert_eq!(requeteur.message_erreur.as_deref(), Some("panne"));
         assert_eq!(requeteur.route_choisie(), None);
+    }
+
+    /// Relève les tâches jusqu'à ce que `fini` soit vrai, 5 s au plus.
+    fn relever_jusqu_a(requeteur: &mut RequeteurGeo, fini: impl Fn(&RequeteurGeo) -> bool) {
+        let limite = Instant::now() + Duration::from_secs(5);
+        while !fini(requeteur) && Instant::now() < limite {
+            requeteur.relever_taches(&Context::default(), &mut Vec::new());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(fini(requeteur));
+    }
+
+    #[test]
+    fn une_localisation_interrompue_libere_le_requeteur() {
+        let mut requeteur = requeteur();
+        requeteur.tache_loc = Some(Tache::lancer(&Context::default(), || panic!("essai")));
+        relever_jusqu_a(&mut requeteur, |r| r.tache_loc.is_none());
+        assert!(requeteur.message_erreur.is_some());
     }
 }
