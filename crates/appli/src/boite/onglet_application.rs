@@ -3,7 +3,7 @@
 
 //! Onglet « Application » : dossier de travail, accès aux services web, cache disque, version et sources.
 
-use eframe::egui::{Align, Button, Label, Layout, RichText, Sense, Ui, vec2};
+use eframe::egui::{Align, Button, Color32, Label, Layout, RichText, Sense, Ui, vec2};
 use eframe::egui_wgpu::wgpu;
 use interface::theme;
 
@@ -26,13 +26,15 @@ const PAR_DOUBLE_CLIC: &str = "Ouvrir les fichiers .visura par double-clic";
 const CADENCE_LIMITEE: &str = "Limiter à 30 images par seconde";
 
 /// Conseil quand aucune carte graphique ne dessine.
-const DESSIN_PAR_LE_PROCESSEUR: &str = "Dessin par le processeur : l'affichage est lent et l'ordinateur chauffe. \
+const SANS_ACCELERATION: &str = "L'affichage est lent et l'ordinateur chauffe. \
      Installez ou mettez à jour le pilote de la carte graphique.";
 
 /// Ce que l'onglet dit de la carte graphique.
 pub struct CarteGraphique {
     nom: String,
     mode_de_dessin: String,
+    /// Couleur du mode de dessin et de l'avertissement : bleu avec accélération matérielle, rouge sans.
+    couleur: Color32,
     avertissement: Option<&'static str>,
 }
 
@@ -55,15 +57,20 @@ pub fn decrire_la_carte(
         wgpu::Backend::Noop => "aucune",
     };
     let par_le_processeur = genre == wgpu::DeviceType::Cpu;
-    let dessinateur = if par_le_processeur {
-        "le processeur"
+    let mode_de_dessin = if par_le_processeur {
+        format!("Pas d'accélération matérielle ({interface_graphique} software)")
     } else {
-        "la carte graphique"
+        format!("Accélération matérielle activée ({interface_graphique})")
     };
     CarteGraphique {
         nom: nom.to_owned(),
-        mode_de_dessin: format!("Dessin par {dessinateur} ({interface_graphique})"),
-        avertissement: par_le_processeur.then_some(DESSIN_PAR_LE_PROCESSEUR),
+        mode_de_dessin,
+        couleur: if par_le_processeur {
+            theme::COULEUR_DANGER
+        } else {
+            theme::COULEUR_ACCENT
+        },
+        avertissement: par_le_processeur.then_some(SANS_ACCELERATION),
     }
 }
 
@@ -156,19 +163,16 @@ fn fiche_du_dossier(ui: &mut Ui, dossier: EtatDuDossier<'_>, reponse: &mut Repon
 /// vrai si sa case est cliquée.
 fn fiche_de_la_carte(ui: &mut Ui, carte: &CarteGraphique, mut cadence_limitee: bool) -> bool {
     fiche(ui, |ui| {
+        let couleur = theme::texte_colore(ui, carte.couleur);
         en_tete(
             ui,
             Icone::Informations,
             &carte.nom,
-            &carte.mode_de_dessin,
+            RichText::new(&carte.mode_de_dessin).color(couleur),
             |_| {},
         );
         if let Some(avertissement) = carte.avertissement {
-            ui.label(
-                RichText::new(avertissement)
-                    .small()
-                    .color(theme::COULEUR_VIGILANCE),
-            );
+            ui.label(RichText::new(avertissement).small().color(couleur));
         }
         ui.checkbox(&mut cadence_limitee, CADENCE_LIMITEE)
             .on_hover_text(
@@ -246,15 +250,23 @@ mod tests {
     fn la_carte_graphique_est_nommee_sans_avertissement() {
         let carte = carte_d_essai(wgpu::DeviceType::IntegratedGpu);
         assert_eq!(carte.nom, "Intel UHD Graphics");
-        assert_eq!(carte.mode_de_dessin, "Dessin par la carte graphique (DX12)");
+        assert_eq!(carte.couleur, theme::COULEUR_ACCENT);
+        assert_eq!(
+            carte.mode_de_dessin,
+            "Accélération matérielle activée (DX12)"
+        );
         assert_eq!(carte.avertissement, None);
     }
 
     #[test]
     fn le_dessin_par_le_processeur_est_signale() {
         let carte = carte_d_essai(wgpu::DeviceType::Cpu);
-        assert_eq!(carte.mode_de_dessin, "Dessin par le processeur (DX12)");
-        assert_eq!(carte.avertissement, Some(DESSIN_PAR_LE_PROCESSEUR));
+        assert_eq!(carte.couleur, theme::COULEUR_DANGER);
+        assert_eq!(
+            carte.mode_de_dessin,
+            "Pas d'accélération matérielle (DX12 software)"
+        );
+        assert_eq!(carte.avertissement, Some(SANS_ACCELERATION));
     }
 
     #[test]

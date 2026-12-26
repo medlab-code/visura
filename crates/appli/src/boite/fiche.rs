@@ -84,12 +84,12 @@ pub fn fiche_titree<R>(
 }
 
 /// Haut d'une fiche : icône, titre, sous-titre, puis `actions` à droite (la première est la plus à droite). Un texte
-/// trop long est coupé ; il se lit en entier au survol.
+/// trop long est coupé ; il se lit en entier au survol. Le sous-titre est discret, sauf s'il a sa propre couleur.
 pub fn en_tete<R>(
     ui: &mut Ui,
     icone: Icone,
     titre: &str,
-    sous_titre: &str,
+    sous_titre: impl Into<RichText>,
     actions: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     let hauteur_textes =
@@ -105,7 +105,7 @@ pub fn en_tete<R>(
             ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add(Label::new(gras(titre)).truncate());
-                ui.add(Label::new(RichText::new(sous_titre).small().weak()).truncate());
+                ui.add(Label::new(sous_titre.into().small().weak()).truncate());
             });
             resultat
         })
