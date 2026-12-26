@@ -319,8 +319,8 @@ const ECART_GRADUATIONS: f32 = 40.0;
 const HAUTEUR_ETIQUETTE_EAU: f32 = 70.0;
 /// Hauteur de la pointe de la flèche de chute.
 const POINTE: f32 = 8.0;
-/// Flèche de la largeur d'un accotement, sous les avertissements du haut du cadre.
-const HAUTEUR_FLECHE: f32 = 36.0;
+/// Flèche de la largeur d'un accotement, sous le bas des avertissements du haut du cadre.
+const ECART_FLECHE: f32 = 12.0;
 /// En dessous (m), le fond n'est pas distingué du tablier : pas de cotation de sa hauteur de chute.
 const CHUTE_MIN: f64 = 0.5;
 /// Deux lignes de texte au-dessus du cadre.
@@ -535,14 +535,14 @@ fn composer_avec(
     atelier.talus();
     atelier.plateforme();
     atelier.bords();
-    atelier.accotements();
     atelier.separateur();
     atelier.eau();
     atelier.nuage_fine();
     atelier.camera();
     atelier.chutes();
     atelier.source();
-    atelier.avertissements();
+    let bas_des_avertissements = atelier.avertissements();
+    atelier.accotements(bas_des_avertissements);
     atelier.cle(haut_cle);
     let mut scene = atelier.finir();
     // Le profil en long, décalé sous la clé de lecture, coupé à sa bande au moment de peindre
@@ -974,17 +974,17 @@ impl Atelier<'_> {
     }
 
     /// Trait jaune pâle à la largeur de chaque accotement, et sa flèche depuis le bord : un repère, il n'entre dans aucun calcul.
-    fn accotements(&mut self) {
+    fn accotements(&mut self, bas_des_avertissements: f32) {
         if !self.montre(Element::Accotements) {
             return;
         }
         let Boite {
             gauche,
-            haut,
             droite,
             bas,
+            ..
         } = self.cadre.boite;
-        let y = haut + HAUTEUR_FLECHE;
+        let y = bas_des_avertissements + ECART_FLECHE;
         for cote in Cote::TOUS {
             let Some(bord) = self.photo.bord(cote) else {
                 continue;
@@ -1475,8 +1475,8 @@ impl Atelier<'_> {
         }
     }
 
-    /// Ce qui rend le profil peu sûr, dans le coin haut droit du cadre.
-    fn avertissements(&mut self) {
+    /// Ce qui rend le profil peu sûr, dans le coin haut droit du cadre ; rend le bas de leur dernière rangée.
+    fn avertissements(&mut self) -> f32 {
         let textes = [
             self.sujet.carrefour.map(|_| "Carrefour : bords peu sûrs"),
             // Sur le tablier, l'avertissement suivant suffit
@@ -1511,6 +1511,7 @@ impl Atelier<'_> {
             self.boites.push(boite);
             droite = boite.gauche - 6.0;
         }
+        haut + 22.0
     }
 
     /// Un échantillon et un mot par élément dessiné, sous le graphique.
@@ -1887,6 +1888,41 @@ mod tests {
 
     fn composee(cas: &Cas) -> Scene {
         composer(&cas.sujet(), TAILLE, &largeur_approchee).expect("assez de place")
+    }
+
+    #[test]
+    fn la_fleche_d_accotement_passe_sous_les_avertissements_d_un_graphique_etroit() {
+        let mut cas = Cas::en_remblai();
+        cas.regler(Poignee::Accotement(Cote::Droit), 5.0);
+        cas.carrefour = Some(Carrefour {
+            distance: 10.0,
+            voies: vec!["D70".to_owned()],
+        });
+        let sujet = Sujet {
+            abords_de_pont: true,
+            ..cas.sujet()
+        };
+        let scene = composer(&sujet, (480.0, 330.0), &largeur_approchee).expect("assez de place");
+        let bas = scene
+            .formes
+            .iter()
+            .filter_map(|forme| match forme {
+                Forme::Encadre(boite, Encre::Vigilance) => Some(boite.bas),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(bas.len() == 2 && bas[0] < bas[1], "deux rangées : {bas:?}");
+        let pointes: Vec<_> = scene
+            .formes
+            .iter()
+            .filter_map(|forme| match forme {
+                Forme::Triangle(points, Encre::Accotement) => Some(points),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(!pointes.is_empty(), "flèche dessinée");
+        assert!(pointes.iter().all(|(_, y)| *y > bas[1]), "{pointes:?}");
     }
 
     /// Plus haut : le relief sous un ouvrage demande un grand profil en long.
