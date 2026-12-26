@@ -11,11 +11,17 @@ license = "GPL-2.0-or-later"
 authors = ["Cédric COCHART"]
 publish = false
 
+# Usage courant et essais : presque aussi rapide que la version publiée, bien plus vite compilé.
 [profile.release]
-# Optimisation maximale : programme 20 % plus petit, vitesse d'affichage presque inchangée, compilation plus longue.
+lto = "thin"
+strip = "symbols"
+
+# Versions publiées (`cargo build --profile publication`, dans `target/publication/`) : optimisation maximale, programme
+# 20 % plus petit, compilation plus longue.
+[profile.publication]
+inherits = "release"
 lto = "fat"
 codegen-units = 1
-strip = "symbols"
 
 # Débogage : seulement les numéros de ligne (messages de panique), pour un dossier `target/` bien plus petit.
 [profile.dev]

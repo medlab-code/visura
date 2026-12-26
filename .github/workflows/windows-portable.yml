@@ -20,14 +20,14 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Compilation portable (Windows 10 et 11, x86_64)
-        run: cargo build --release --locked --bin visura
+        run: cargo build --profile publication --locked --bin visura
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: x64
       - name: Contrôle des dépendances DLL (aucun VCRuntime requis)
         shell: pwsh
         run: |
-          $deps = dumpbin /dependents target\release\visura.exe | Out-String
+          $deps = dumpbin /dependents target\publication\visura.exe | Out-String
           Write-Host $deps
           if ($deps -match '(?i)(VCRUNTIME|MSVCP)\d*\.dll') {
             Write-Error "Dépendance dynamique C/C++ détectée : $($Matches[0])"
@@ -40,7 +40,7 @@ jobs:
           $version = $versionLine.Matches[0].Groups[1].Value
           $dossier = "dist\visura-windows-portable"
           New-Item -ItemType Directory -Force -Path $dossier | Out-Null
-          Copy-Item target\release\visura.exe "$dossier\visura.exe"
+          Copy-Item target\publication\visura.exe "$dossier\visura.exe"
           Copy-Item LICENSE "$dossier\LICENSE"
           @"
           Visura $version — Version portable pour Windows 10 et Windows 11 (64 bits)
