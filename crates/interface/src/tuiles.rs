@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{Context, Vec2};
 use geo::geodesie::EmpriseWgs84;
+use reqwest::StatusCode;
 use services::cache::{AGE_MAXIMAL_CACHE, ESPACE_LIBRE_MINIMAL_OCTETS};
 use services::fichier::ecrire_atomique;
 use walkers::sources::Attribution;
@@ -32,6 +33,8 @@ const TUILES_VISIBLES_MAX: f64 = 220.0;
 const TUILES_EN_MEMOIRE: usize = 2000;
 /// Délai avant de redemander une tuile en échec.
 const DELAI_NOUVEL_ESSAI: Duration = Duration::from_secs(5);
+/// Délai avant de redemander une tuile que le service n'a pas (hors de sa couverture, à l'étranger par exemple).
+const DELAI_TUILE_ABSENTE: Duration = Duration::from_secs(600);
 /// Pauses avant les deuxième et troisième essais d'un téléchargement.
 const PAUSES: [Duration; 2] = [Duration::from_millis(200), Duration::from_millis(800)];
 /// Intervalle minimal entre deux mesures de l'espace libre.
@@ -152,9 +155,32 @@ fn reponse_hors_couverture(couche: Couche, tuile: TileId) -> Option<TileData> {
 }
 
 enum ErreurTelechargement {
+    /// Le service n'a pas cette tuile.
     Absente,
-    Definitive,
+    /// Demande refusée : la refaire donnerait la même réponse.
+    Refusee,
+    /// Trop de demandes : attendre avant de recommencer.
+    Saturee,
     Temporaire,
+}
+
+impl ErreurTelechargement {
+    fn de_la_reponse(statut: StatusCode) -> Self {
+        match statut {
+            StatusCode::NOT_FOUND => Self::Absente,
+            StatusCode::TOO_MANY_REQUESTS => Self::Saturee,
+            _ if statut.is_client_error() => Self::Refusee,
+            _ => Self::Temporaire,
+        }
+    }
+
+    /// Délai avant de redemander la tuile.
+    fn delai(&self) -> Duration {
+        match self {
+            Self::Absente | Self::Refusee => DELAI_TUILE_ABSENTE,
+            Self::Saturee | Self::Temporaire => DELAI_NOUVEL_ESSAI,
+        }
+    }
 }
 
 impl Couche {
@@ -197,6 +223,7 @@ fn chemin_cache(racine: &Path, couche: &Couche, tuile: TileId) -> PathBuf {
 enum Entree {
     EnCours,
     Prete(Arc<SourceData>),
+    /// En échec ; à redemander à partir de cet instant.
     Echec(Instant),
 }
 
@@ -226,13 +253,7 @@ fn remonter_dans_pile(pile: &mut Vec<TileId>, tuile: TileId) -> bool {
 impl Etat {
     /// Réponse à `data()` ; une tuile inconnue, ou en échec depuis assez longtemps, est mise en file.
     /// Si elle est déjà en attente, elle remonte en tête pour passer avant les tuiles hors champ.
-    fn consulter(
-        &mut self,
-        tuile: TileId,
-        maintenant: Instant,
-        delai: Duration,
-        avec_cache: bool,
-    ) -> TileData {
+    fn consulter(&mut self, tuile: TileId, maintenant: Instant, avec_cache: bool) -> TileData {
         match self.tuiles.get(&tuile) {
             Some(Entree::Prete(donnees)) => return TileData::Ready(donnees.clone()),
             Some(Entree::EnCours) => {
@@ -241,7 +262,7 @@ impl Etat {
                 }
                 return TileData::Loading;
             }
-            Some(Entree::Echec(depuis)) if maintenant.duration_since(*depuis) < delai => {
+            Some(Entree::Echec(reprise)) if maintenant < *reprise => {
                 return TileData::Missing;
             }
             _ => {}
@@ -292,8 +313,8 @@ impl Etat {
         }
     }
 
-    fn echouer(&mut self, tuile: TileId, maintenant: Instant) {
-        self.tuiles.insert(tuile, Entree::Echec(maintenant));
+    fn echouer(&mut self, tuile: TileId, reprise: Instant) {
+        self.tuiles.insert(tuile, Entree::Echec(reprise));
     }
 
     fn en_cours(&self) -> usize {
@@ -392,10 +413,11 @@ impl Partage {
             Err(ErreurTelechargement::Absente) if self.couche.surimpression && !deja_prete => {
                 self.ranger_donnees(tuile, tuile_transparente());
             }
-            Err(_) if !deja_prete => {
-                verrouiller(&self.etat).echouer(tuile, Instant::now());
+            Err(erreur) if !deja_prete => {
+                let delai = erreur.delai();
+                verrouiller(&self.etat).echouer(tuile, Instant::now() + delai);
                 self.contexte.request_repaint();
-                self.contexte.request_repaint_after(DELAI_NOUVEL_ESSAI);
+                self.contexte.request_repaint_after(delai);
             }
             Err(_) => {}
         }
@@ -434,16 +456,13 @@ impl Partage {
             }
             match self.telecharger_une_fois(tuile) {
                 Ok(octets) => return Ok(octets),
-                Err(err @ (ErreurTelechargement::Absente | ErreurTelechargement::Definitive)) => {
-                    return Err(err);
-                }
-                Err(err) => derniere = err,
+                Err(err @ ErreurTelechargement::Temporaire) => derniere = err,
+                Err(err) => return Err(err),
             }
         }
         Err(derniere)
     }
 
-    /// `Absente` (404) ou `Definitive` (autre 4xx) : inutile de réessayer.
     fn telecharger_une_fois(&self, tuile: TileId) -> Result<Vec<u8>, ErreurTelechargement> {
         let reponse = self
             .client
@@ -452,14 +471,7 @@ impl Partage {
             .map_err(|_| ErreurTelechargement::Temporaire)?;
         let statut = reponse.status();
         if !statut.is_success() {
-            if statut == reqwest::StatusCode::NOT_FOUND {
-                return Err(ErreurTelechargement::Absente);
-            }
-            return Err(if statut.is_client_error() {
-                ErreurTelechargement::Definitive
-            } else {
-                ErreurTelechargement::Temporaire
-            });
+            return Err(ErreurTelechargement::de_la_reponse(statut));
         }
         let est_image = reponse
             .headers()
@@ -576,12 +588,7 @@ impl TiledSource for SourceIgn {
             return reponse;
         }
         let avec_cache = self.partage.cache.is_some();
-        let reponse = verrouiller(&self.partage.etat).consulter(
-            tuile,
-            Instant::now(),
-            DELAI_NOUVEL_ESSAI,
-            avec_cache,
-        );
+        let reponse = verrouiller(&self.partage.etat).consulter(tuile, Instant::now(), avec_cache);
         if matches!(reponse, TileData::Loading) {
             if avec_cache {
                 self.partage.reveil_cache.notify_one();
@@ -652,10 +659,10 @@ mod tests {
         let mut etat = Etat::default();
         let maintenant = Instant::now();
         for x in 1..=3 {
-            etat.consulter(tuile(x), maintenant, DELAI_NOUVEL_ESSAI, false);
+            etat.consulter(tuile(x), maintenant, false);
         }
         // Une tuile déjà demandée remonte en tête de pile.
-        etat.consulter(tuile(1), maintenant, DELAI_NOUVEL_ESSAI, false);
+        etat.consulter(tuile(1), maintenant, false);
         assert_eq!(etat.pile_reseau, vec![tuile(2), tuile(3), tuile(1)]);
         assert_eq!(etat.prendre_reseau(), Some(tuile(1)));
         assert_eq!(etat.prendre_reseau(), Some(tuile(3)));
@@ -668,15 +675,27 @@ mod tests {
         let mut etat = Etat::default();
         let debut = Instant::now();
         let delai = Duration::from_secs(5);
-        etat.consulter(tuile(1), debut, delai, false);
+        etat.consulter(tuile(1), debut, false);
         etat.prendre_reseau();
-        etat.echouer(tuile(1), debut);
-        let avant = etat.consulter(tuile(1), debut + Duration::from_secs(4), delai, false);
+        etat.echouer(tuile(1), debut + delai);
+        let avant = etat.consulter(tuile(1), debut + Duration::from_secs(4), false);
         assert!(matches!(avant, TileData::Missing));
         assert_eq!(etat.prendre_reseau(), None);
-        let apres = etat.consulter(tuile(1), debut + Duration::from_secs(5), delai, false);
+        let apres = etat.consulter(tuile(1), debut + Duration::from_secs(5), false);
         assert!(matches!(apres, TileData::Loading));
         assert_eq!(etat.prendre_reseau(), Some(tuile(1)));
+    }
+
+    #[test]
+    fn une_tuile_que_le_service_n_a_pas_n_est_pas_redemandee_sans_cesse() {
+        let delai = |code| {
+            let statut = StatusCode::from_u16(code).expect("code HTTP");
+            ErreurTelechargement::de_la_reponse(statut).delai()
+        };
+        assert_eq!(delai(404), DELAI_TUILE_ABSENTE);
+        assert_eq!(delai(400), DELAI_TUILE_ABSENTE);
+        assert_eq!(delai(429), DELAI_NOUVEL_ESSAI);
+        assert_eq!(delai(503), DELAI_NOUVEL_ESSAI);
     }
 
     #[test]
@@ -692,13 +711,13 @@ mod tests {
         let mut etat = Etat::default();
         let maintenant = Instant::now();
         for x in 0..(MAX_FILE_RESEAU as u32 + 5) {
-            etat.consulter(tuile(x), maintenant, DELAI_NOUVEL_ESSAI, false);
+            etat.consulter(tuile(x), maintenant, false);
         }
         assert_eq!(etat.pile_reseau.len(), MAX_FILE_RESEAU);
         assert!(!etat.tuiles.contains_key(&tuile(0)));
         assert!(!etat.tuiles.contains_key(&tuile(4)));
         let cible = tuile(10);
-        etat.consulter(cible, maintenant, DELAI_NOUVEL_ESSAI, false);
+        etat.consulter(cible, maintenant, false);
         assert_eq!(etat.pile_reseau.last().copied(), Some(cible));
     }
 

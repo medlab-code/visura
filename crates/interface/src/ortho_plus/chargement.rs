@@ -344,7 +344,7 @@ struct Etat {
     /// Demandes qu'un fil est en train de charger.
     en_charge: HashSet<Demande>,
     pretes: HashMap<Demande, Arc<Donnees>>,
-    /// Demandes satisfaites, de la plus ancienne à la plus récente.
+    /// Demandes satisfaites qui peuvent être retirées de la mémoire, de la plus ancienne à la plus récente.
     arrivees: VecDeque<Demande>,
     echecs: HashMap<Demande, Instant>,
     /// Augmente à chaque arrivée.
@@ -382,7 +382,10 @@ impl Etat {
         };
         self.echecs.remove(&demande);
         self.pretes.insert(demande, Arc::new(donnees));
-        self.arrivees.push_back(demande);
+        // Une seule de chaque, utile partout : jamais retirée.
+        if !matches!(demande, Demande::Communes | Demande::HierarchieCommunes) {
+            self.arrivees.push_back(demande);
+        }
         self.version += 1;
         while self.arrivees.len() > PRETES_MAX {
             if let Some(ancienne) = self.arrivees.pop_front() {
@@ -694,10 +697,12 @@ mod tests {
         let mut etat = Etat::default();
         let t0 = Instant::now();
         let n = PRETES_MAX as i32 + 3;
+        etat.ranger(Demande::Communes, Ok(Donnees::default()), t0);
         for lon in 0..n {
             etat.ranger(Demande::Reperes(0, lon), Ok(Donnees::default()), t0);
         }
-        assert_eq!(etat.pretes.len(), PRETES_MAX);
+        assert_eq!(etat.pretes.len(), PRETES_MAX + 1);
+        assert!(etat.pretes.contains_key(&Demande::Communes));
         assert!(!etat.pretes.contains_key(&Demande::Reperes(0, 2)));
     }
 

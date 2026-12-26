@@ -56,6 +56,10 @@ Constats écartés après lecture du code :
 - `admin.rs` (`charger_noms_communes_cote_dor`) : Visura ne l'appelle pas, elle sert à Trajecta sous ce nom.
 - `lieu.rs` (`CacheLieux`) : une seule instance, de 500 entrées. `position_par_rapport_au_sol` est toujours un texte (5 000 tronçons lus le 26/12/2026). Les deux normalisations de noms restent séparées : l'une compare des noms de voies sans ponctuation, l'autre des noms de communes.
 - `build.rs` : les planches de jour et de nuit sont écrites par le même script, et seule celle de nuit est dans le programme. La version du manifeste n'est affichée nulle part ; celle du programme suit déjà `Cargo.toml`.
+- `interface/requeteur.rs` : `lieux_connus` ne garde que quelques suggestions par texte tapé, et une recherche ne gêne pas « Vider le cache » (un fichier déjà retiré est passé, une erreur est affichée).
+- `ortho_plus/noms_voies.rs` : un nom de voie n'est jamais vide, et toute ligne a au moins deux points (`tronquer`, `Vue::ligne`).
+- `interface/tuiles.rs` : la file du disque se vide en quelques millisecondes par tuile. Les 3 Go libres sont une marge que les tuiles d'une minute (quelques centaines de Mo au plus) n'épuisent pas. Le zoom reste celui des couches, bien en dessous de 32.
+- `interface/theme.rs` : `selecteur_segmente` et `trio_valeurs` ne servent qu'à Trajecta, avec des listes fixes, jamais vides. Dans `nombre`, une valeur infinie ne perdrait que son signe : elle serait déjà fausse avant l'affichage.
 - `sig/mod.rs` (import) : pas de taille maximale, une grosse couche est légitime et la lecture se fait sur un fil de fond.
 - `mesures/preparation.rs` (`ponts_a_la_main`) : l'état d'une photo est gardé après la suppression de ses mesures, sinon Ctrl+Z les rétablirait avec un autre calage. La case du panneau montre cet état.
 - `mesures/dessin_hauteur.rs` (`enregistrer`) : appuyer sur le curseur en attente sans le déplacer ne doit pas poser de sommet. Le cas d'un sommet voulu à moins d'1 mm de 2,00 m se règle en le déplaçant d'un cran.
@@ -431,15 +435,18 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
 
 ### Lot 3 — Crate partagée `interface` (à propager ensuite dans Trajecta)
 
-- [ ] `crates/interface/src/requeteur.rs` : remplacer les 5 `mpsc::Receiver` + `std::thread::spawn` manuels par `crate::tache::Tache` (gestion propre de `Disconnected` et `request_repaint`), exposer `tache_en_cours()`, borner la taille de `lieux_connus`.
-  - *Fait en partie : passage des cinq recherches à `Tache`.*
-- [ ] `crates/interface/src/ortho_plus/mod.rs` et `chargement.rs` : dédupliquer les demandes dans `DemandesDeLaVue::toutes()` et dans `Etat::demander()` / `prendre()` (évite le double téléchargement des tuiles Plan IGN entre les zooms 7 et 14), et exclure `Communes` / `HierarchieCommunes` de l'éviction FIFO `PRETES_MAX`.
-  - *Fait en partie : doublons retirés dans `DemandesDeLaVue::toutes()`.*
-- [ ] `crates/interface/src/ortho_plus/noms_voies.rs` : garder `avances.is_empty()` dans `poser` (évite l'underflow `avances.len() - 1`), et garder `points.len() < 2` dans `LigneEcran::new` et `souder`.
-- [ ] `crates/interface/src/ortho_plus/emprise.rs` : découper le segment sur `self.zone` / `self.boite` avant d'échantillonner les disques (`ajouter_trait`) et les points intermédiaires (`intermediaires`).
-- [ ] `crates/interface/src/tuiles.rs` : borner `pile_cache`, ne pas classer HTTP `429` en erreur définitive ni boucler toutes les 5 s sur les 404/4xx permanents, comptabiliser les octets écrits dans `espace_suffisant`, et remplacer `1u32 << zoom` dans `emprise_tuile` (et `ortho_plus/mod.rs::tuiles_visibles`).
-- [ ] `crates/interface/src/theme.rs` : utiliser `texte_colore` dans `alerte`, garder les tranches vides dans `selecteur_segmente` et `trio_valeurs`, gérer les non-finis dans `nombre`.
-  - *Fait en partie : `texte_colore` appliqué par les appelants d'`alerte` qui l'oubliaient (les autres le font déjà : le mettre dans `alerte` foncerait deux fois).*
+- [x] `crates/interface/src/requeteur.rs` : remplacer les 5 `mpsc::Receiver` + `std::thread::spawn` manuels par `crate::tache::Tache` (gestion propre de `Disconnected` et `request_repaint`), exposer `tache_en_cours()`, borner la taille de `lieux_connus`.
+  - *Fait : passage des cinq recherches à `Tache`. Le reste est écarté, voir « Suivi des corrections ».*
+- [x] `crates/interface/src/ortho_plus/mod.rs` et `chargement.rs` : dédupliquer les demandes dans `DemandesDeLaVue::toutes()` et dans `Etat::demander()` / `prendre()` (évite le double téléchargement des tuiles Plan IGN entre les zooms 7 et 14), et exclure `Communes` / `HierarchieCommunes` de l'éviction FIFO `PRETES_MAX`.
+  - *Fait : doublons retirés dans `DemandesDeLaVue::toutes()`, ce qui suffit ; communes et statuts jamais retirés de la mémoire.*
+- [x] `crates/interface/src/ortho_plus/noms_voies.rs` : garder `avances.is_empty()` dans `poser` (évite l'underflow `avances.len() - 1`), et garder `points.len() < 2` dans `LigneEcran::new` et `souder`.
+  - *Écarté, voir « Suivi des corrections ».*
+- [x] `crates/interface/src/ortho_plus/emprise.rs` : découper le segment sur `self.zone` / `self.boite` avant d'échantillonner les disques (`ajouter_trait`) et les points intermédiaires (`intermediaires`).
+  - *Fait : seule la part du trait qui passe dans la zone est échantillonnée. Visura n'a pas d'emprise : c'est Trajecta qui en profite.*
+- [x] `crates/interface/src/tuiles.rs` : borner `pile_cache`, ne pas classer HTTP `429` en erreur définitive ni boucler toutes les 5 s sur les 404/4xx permanents, comptabiliser les octets écrits dans `espace_suffisant`, et remplacer `1u32 << zoom` dans `emprise_tuile` (et `ortho_plus/mod.rs::tuiles_visibles`).
+  - *Fait : une tuile que le service n'a pas (404) ou refuse n'est redemandée qu'au bout de 10 minutes ; un « 429 » attend 5 s. Le reste est écarté, voir « Suivi des corrections ».*
+- [x] `crates/interface/src/theme.rs` : utiliser `texte_colore` dans `alerte`, garder les tranches vides dans `selecteur_segmente` et `trio_valeurs`, gérer les non-finis dans `nombre`.
+  - *Fait : `texte_colore` appliqué par les appelants d'`alerte` qui l'oubliaient (les autres le font déjà : le mettre dans `alerte` foncerait deux fois). Le reste est écarté, voir « Suivi des corrections ».*
 
 ### Lot 4 — Module `crates/coeur/src/sig`
 

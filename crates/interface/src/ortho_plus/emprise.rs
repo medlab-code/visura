@@ -79,14 +79,11 @@ impl EmpriseLibre {
 
     /// Ajoute un trait de `a` à `b`, de demi-largeur `demi_largeur`.
     pub fn ajouter_trait(&mut self, a: Pos2, b: Pos2, demi_largeur: f32) {
-        if !Rect::from_two_pos(a, b)
-            .expand(demi_largeur)
-            .intersects(self.zone)
-        {
+        let Some((debut, fin)) = part_dans(a, b, self.zone.expand(demi_largeur)) else {
             return;
-        }
+        };
         let pas = (a.distance(b) / PAS_DISQUES).ceil().max(1.0) as u32;
-        for i in 0..=pas {
+        for i in rangs(debut, fin, pas) {
             let centre = a.lerp(b, i as f32 / pas as f32);
             let trop_pres = self
                 .disques
@@ -171,16 +168,44 @@ impl EmpriseLibre {
 
     /// Points entre `a` et `b`, au plus tous les 2 px, si le segment touche l'emprise ; sinon aucun.
     fn intermediaires(&self, a: Pos2, b: Pos2) -> impl Iterator<Item = Pos2> {
-        let touche = self
-            .boite
-            .is_some_and(|boite| boite.intersects(Rect::from_two_pos(a, b)));
-        let pas = if touche {
-            (a.distance(b) / PAS_ECHANTILLON).ceil() as u32
-        } else {
-            0
-        };
-        (1..pas).map(move |i| a.lerp(b, i as f32 / pas as f32))
+        let pas = (a.distance(b) / PAS_ECHANTILLON).ceil() as u32;
+        self.boite
+            .and_then(|boite| part_dans(a, b, boite))
+            .into_iter()
+            .flat_map(move |(debut, fin)| rangs(debut, fin, pas))
+            .filter(move |&i| i > 0 && i < pas)
+            .map(move |i| a.lerp(b, i as f32 / pas as f32))
     }
+}
+
+/// Part du segment de `a` (0) à `b` (1) qui est dans `zone` ; `None` s'il n'y passe pas.
+fn part_dans(a: Pos2, b: Pos2, zone: Rect) -> Option<(f32, f32)> {
+    if zone.is_negative() {
+        return None; // emprise vide
+    }
+    let (mut debut, mut fin) = (0.0_f32, 1.0_f32);
+    for (depart, arrivee, min, max) in [
+        (a.x, b.x, zone.min.x, zone.max.x),
+        (a.y, b.y, zone.min.y, zone.max.y),
+    ] {
+        let ecart = arrivee - depart;
+        if ecart == 0.0 {
+            if depart < min || depart > max {
+                return None;
+            }
+        } else {
+            let (t0, t1) = ((min - depart) / ecart, (max - depart) / ecart);
+            debut = debut.max(t0.min(t1));
+            fin = fin.min(t0.max(t1));
+        }
+    }
+    (debut <= fin).then_some((debut, fin))
+}
+
+/// Rangs des points d'un segment divisé en `pas`, de la part `debut` à la part `fin`, un de plus de chaque côté.
+fn rangs(debut: f32, fin: f32, pas: u32) -> std::ops::RangeInclusive<u32> {
+    let rang = |part: f32| part * pas as f32;
+    rang(debut).floor() as u32..=(rang(fin).ceil() as u32).min(pas)
 }
 
 fn boite_des_points(points: &[Pos2]) -> Rect {
@@ -250,7 +275,8 @@ mod tests {
 
     #[test]
     fn emprise_vide_ne_change_rien() {
-        let e = EmpriseLibre::default();
+        let mut e = EmpriseLibre::default();
+        e.ajouter_trait(Pos2::new(-50.0, 0.0), Pos2::new(50.0, 1.0), 10.0);
         let ligne = verticale(100.0);
         assert_eq!(e.decouper(&ligne), vec![ligne]);
         assert!(!e.touche(Rect::from_center_size(Pos2::ZERO, Vec2::splat(50.0))));
@@ -270,6 +296,35 @@ mod tests {
         assert!(
             e.touche(etiquette(Pos2::new(110.0, 110.0))),
             "sur le panneau"
+        );
+    }
+
+    #[test]
+    fn un_trait_tres_long_ne_compte_que_dans_la_zone() {
+        let zone = Rect::from_min_max(Pos2::new(-500.0, -500.0), Pos2::new(500.0, 500.0));
+        let mut e = EmpriseLibre::pour_zone(zone);
+        e.ajouter_trait(Pos2::new(-1e5, 0.0), Pos2::new(1e5, 0.0), 10.0);
+        assert!(e.disques.len() < 300, "{}", e.disques.len());
+        for x in [-500.0, 0.0, 500.0] {
+            assert!(e.recouvre(Pos2::new(x, 5.0)), "{x}");
+        }
+        // En biais, sa boîte touche la zone, mais il n'y passe pas
+        let mut e = EmpriseLibre::pour_zone(zone);
+        e.ajouter_trait(Pos2::new(-3000.0, 0.0), Pos2::new(0.0, 3000.0), 10.0);
+        assert!(e.disques.is_empty());
+    }
+
+    #[test]
+    fn une_ligne_tres_longue_est_coupee_sans_points_inutiles() {
+        let e = emprise();
+        let ligne = [Pos2::new(100.0, -1e5), Pos2::new(100.0, 1e5)];
+        let morceaux = e.decouper(&ligne);
+        assert_eq!(morceaux.len(), 2);
+        assert!(morceaux.iter().flatten().count() < 20);
+        let bords = [morceaux[0][morceaux[0].len() - 1], morceaux[1][0]];
+        assert!(
+            bords.iter().all(|p| (10.0..=13.0).contains(&p.y.abs())),
+            "{bords:?}"
         );
     }
 
