@@ -24,8 +24,9 @@ use coeur::calage::Calage;
 use coeur::sig::csv::{ecrire_csv, lire_csv};
 use coeur::sig::geojson::{ecrire_geojson, lire_geojson};
 use coeur::sig::projection::{
-    MAX_POINTS_SOL_PAR_PHOTO, MarquePhoto, TypeMarque, altitudes_lues, cle_sol, parties_geometrie,
-    points_proches_sans_z, premiere_direction_sans_recalage, projeter_dans_photo,
+    MAX_POINTS_SOL_PAR_PHOTO, MarquePhoto, PhotoDeProjection, TypeMarque, altitudes_lues, cle_sol,
+    directions_objet, parties_geometrie, points_proches_sans_z, premiere_direction_sans_recalage,
+    projeter_dans_photo,
 };
 use coeur::sig::shapefile::{lire_shapefile, lire_shapefile_zip};
 use coeur::sig::style::{
@@ -54,6 +55,8 @@ use crate::carte::remplissage::maillage_du_polygone;
 use crate::enregistrer_sous::enregistrer_sous;
 use crate::historique::Historique;
 use crate::mesures::dessin_hauteur::{Cadre, projeter_sur_segment};
+use crate::mesures::mesure_hauteur::hauteur_camera;
+use crate::mesures::preparation::Preparations;
 use crate::sig::objets_du_releve::{ChampsDuReleve, ValeursEcrites};
 use crate::sig::sig_gestes::GesteSig;
 
@@ -1119,12 +1122,7 @@ impl SessionSig {
             &c.couche,
             &c.emprises,
             &c.cache_style,
-            &vue.photo.id,
-            vue.photo.position,
-            vue.cadre.cap_mesure,
-            vue.hauteur_camera,
-            vue.calage,
-            &c.altitudes_sol,
+            &vue.photo_de_projection(c),
         );
         let peintre = ui.painter_at(vue.cadre.zone);
         let recale = self.recalage_photo.as_ref().map(|rec| rec.index_objet);
@@ -1239,12 +1237,7 @@ impl SessionSig {
                 let theorique = self.couche.as_ref().and_then(|c| {
                     premiere_direction_sans_recalage(
                         c.couche.objets.get(rec.index_objet)?,
-                        &vue.photo.id,
-                        vue.photo.position,
-                        vue.cadre.cap_mesure,
-                        vue.hauteur_camera,
-                        vue.calage,
-                        &c.altitudes_sol,
+                        &vue.photo_de_projection(c),
                     )
                 });
                 if let Some((lacet, tangage)) = theorique {
@@ -1308,6 +1301,39 @@ pub struct VueSig<'a> {
     pub cadre: &'a Cadre,
     pub calage: &'a Calage,
     pub hauteur_camera: f64,
+}
+
+impl VueSig<'_> {
+    fn photo_de_projection<'b>(&'b self, couche: &'b CoucheChargee) -> PhotoDeProjection<'b> {
+        PhotoDeProjection {
+            id: &self.photo.id,
+            position: self.photo.position,
+            cap: self.cadre.cap_mesure,
+            hauteur_camera: self.hauteur_camera,
+            calage: self.calage,
+            altitudes_sol: &couche.altitudes_sol,
+        }
+    }
+}
+
+/// Directions `(lacet, tangage)` des sommets d'un objet de `couche` dans une photo, affichée ou non.
+pub fn directions_dans_la_photo(
+    couche: &CoucheChargee,
+    objet: &ObjetSig,
+    photo: &Photo,
+    preparations: &Preparations,
+) -> Vec<(f64, f64)> {
+    directions_objet(
+        objet,
+        &PhotoDeProjection {
+            id: &photo.id,
+            position: photo.position,
+            cap: photo.cap_de_mesure().unwrap_or(0.0),
+            hauteur_camera: hauteur_camera(preparations, photo),
+            calage: preparations.calage(),
+            altitudes_sol: &couche.altitudes_sol,
+        },
+    )
 }
 
 /// Objet dont une pastille est sous le clic, le plus proche d'abord.

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use coeur::calage::Calage;
 use coeur::hauteur::Direction;
-use coeur::sig::projection::{altitudes_lues, premiere_direction_sans_recalage};
+use coeur::sig::projection::{PhotoDeProjection, altitudes_lues, premiere_direction_sans_recalage};
 use coeur::sig::{CoucheSig, Crs, Geometrie, ObjetSig, PointGeo, Recalage, Valeur, est_uuid};
 use coeur::vue::normaliser_angle;
 use geo::geodesie::LonLat;
@@ -360,12 +360,14 @@ impl SessionSig {
         }
         let Some((lacet, tangage)) = premiere_direction_sans_recalage(
             releve,
-            &photo.id,
-            photo.position,
-            cap,
-            vue.hauteur_camera,
-            vue.calage,
-            &couche.altitudes_sol,
+            &PhotoDeProjection {
+                id: &photo.id,
+                position: photo.position,
+                cap,
+                hauteur_camera: vue.hauteur_camera,
+                calage: vue.calage,
+                altitudes_sol: &couche.altitudes_sol,
+            },
         ) else {
             return;
         };

@@ -237,172 +237,199 @@ fn formater_etiquette(reglage: &ReglageEtiquette, attributs: &BTreeMap<String, V
     }
 }
 
+/// Couleur de chaque objet, avec la clé de sa classe dans la légende.
+struct Coloration {
+    legende: Vec<EntreeLegende>,
+    est_degrade: bool,
+    par_objet: Vec<(String, [u8; 3])>,
+}
+
+/// Réglages de l'utilisateur pour la colonne qui donne les couleurs.
+struct ReglagesDeColonne<'a> {
+    couleurs: Option<&'a BTreeMap<String, [u8; 3]>>,
+    masques: Option<&'a BTreeSet<String>>,
+}
+
+impl ReglagesDeColonne<'_> {
+    fn couleur(&self, cle: &str, defaut: [u8; 3]) -> [u8; 3] {
+        let choisie = self.couleurs.and_then(|couleurs| couleurs.get(cle));
+        choisie.copied().unwrap_or(defaut)
+    }
+
+    fn masquee(&self, cle: &str) -> bool {
+        self.masques.is_some_and(|masques| masques.contains(cle))
+    }
+
+    fn entree(&self, cle: &str, defaut: [u8; 3], texte: String) -> EntreeLegende {
+        EntreeLegende {
+            cle: cle.to_owned(),
+            couleur: self.couleur(cle, defaut),
+            texte,
+            masquee: self.masquee(cle),
+        }
+    }
+
+    fn entree_vide(&self) -> EntreeLegende {
+        self.entree("vide", COULEUR_VIDE, "vide".to_owned())
+    }
+}
+
+/// Valeur de chaque objet dans la colonne des couleurs, avec son texte ; `None` si elle est vide.
+type ValeursDeColonne<'a> = Vec<Option<(&'a Valeur, String)>>;
+
+fn couleur_unique(nombre_objets: usize, reglages: &ReglagesDeColonne) -> Coloration {
+    let entree = reglages.entree("tous", COULEUR_UNIQUE, "tous les objets".to_owned());
+    Coloration {
+        par_objet: vec![(entree.cle.clone(), entree.couleur); nombre_objets],
+        legende: vec![entree],
+        est_degrade: false,
+    }
+}
+
+/// Dégradé du minimum au maximum ; `None` si une valeur n'est pas un nombre ou s'il y en a trop peu de différentes.
+fn degrade(valeurs: &ValeursDeColonne, reglages: &ReglagesDeColonne) -> Option<Coloration> {
+    let remplies = || valeurs.iter().flatten();
+    let distinctes: BTreeSet<&String> = remplies().map(|(_, texte)| texte).collect();
+    if distinctes.len() < SEUIL_DEGRADE {
+        return None;
+    }
+    let nombres: Vec<f64> = remplies()
+        .map(|(valeur, _)| valeur.en_nombre())
+        .collect::<Option<_>>()?;
+    let min = nombres.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = nombres.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    // Les deux bouts du dégradé ne se masquent pas.
+    let bout = |cle: &str, defaut, valeur: f64, genre: &str| EntreeLegende {
+        masquee: false,
+        ..reglages.entree(
+            cle,
+            defaut,
+            format!("{} ({genre})", Valeur::Nombre(valeur).formater()),
+        )
+    };
+    let bas = bout("min", DEGRADE_DEFAUT[0], min, "minimum");
+    let haut = bout("max", DEGRADE_DEFAUT[1], max, "maximum");
+    let vide = reglages.entree_vide();
+    let par_objet = valeurs
+        .iter()
+        .map(|valeur| {
+            let Some(n) = valeur.as_ref().and_then(|(v, _)| v.en_nombre()) else {
+                return (vide.cle.clone(), vide.couleur);
+            };
+            let part = if max > min {
+                (n - min) / (max - min)
+            } else {
+                0.0
+            };
+            let couleur = melanger(bas.couleur, haut.couleur, part);
+            ("degrade".to_owned(), couleur)
+        })
+        .collect();
+    let mut legende = vec![bas, haut];
+    if valeurs.contains(&None) {
+        legende.push(vide);
+    }
+    Some(Coloration {
+        legende,
+        est_degrade: true,
+        par_objet,
+    })
+}
+
+/// Une couleur par valeur, les plus fréquentes d'abord ; une même couleur pour celles qui dépassent la palette.
+fn categories(valeurs: &ValeursDeColonne, reglages: &ReglagesDeColonne) -> Coloration {
+    let mut comptes: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, texte) in valeurs.iter().flatten() {
+        *comptes.entry(texte).or_insert(0) += 1;
+    }
+    let mut classes: Vec<(&str, usize)> = comptes.into_iter().collect();
+    classes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+
+    let mut legende: Vec<EntreeLegende> = classes
+        .iter()
+        .zip(PALETTE)
+        .map(|((texte, _), couleur)| {
+            reglages.entree(&format!("= {texte}"), couleur, (*texte).to_owned())
+        })
+        .collect();
+    let couleurs: BTreeMap<&str, (String, [u8; 3])> = classes
+        .iter()
+        .zip(&legende)
+        .map(|((texte, _), entree)| (*texte, (entree.cle.clone(), entree.couleur)))
+        .collect();
+    let en_trop = classes.len().saturating_sub(PALETTE.len());
+    let autres = reglages.entree("autres", COULEUR_VIDE, format!("{en_trop} autres valeurs"));
+    let vide = reglages.entree_vide();
+    let par_objet = valeurs
+        .iter()
+        .map(|valeur| match valeur {
+            Some((_, texte)) => couleurs
+                .get(texte.as_str())
+                .cloned()
+                .unwrap_or_else(|| (autres.cle.clone(), autres.couleur)),
+            None => (vide.cle.clone(), vide.couleur),
+        })
+        .collect();
+    if en_trop > 0 {
+        legende.push(autres);
+    }
+    if valeurs.contains(&None) {
+        legende.push(vide);
+    }
+    Coloration {
+        legende,
+        est_degrade: false,
+        par_objet,
+    }
+}
+
+fn etiquette_dans_la_photo(style: &StyleCouche, attributs: &BTreeMap<String, Valeur>) -> String {
+    let lignes = [&style.etiquette1, &style.etiquette2]
+        .map(|reglage| formater_etiquette(reglage, attributs))
+        .into_iter()
+        .filter(|ligne| !ligne.is_empty());
+    lignes.collect::<Vec<_>>().join("\n")
+}
+
 /// Calcule la légende, les couleurs, les étiquettes et la visibilité de tous les objets.
 pub fn calculer_style(
     couche: &CoucheSig,
     style: &StyleCouche,
     filtre: &FiltreAttribut,
 ) -> StyleCalcule {
-    let col = &style.colonne_couleur;
-    let perso = style.couleurs_perso.get(col);
-    let masques = style.masques.get(col);
-    let couleur_perso = |cle: &str, defaut: [u8; 3]| -> [u8; 3] {
-        perso.and_then(|m| m.get(cle).copied()).unwrap_or(defaut)
+    let colonne = &style.colonne_couleur;
+    let reglages = ReglagesDeColonne {
+        couleurs: style.couleurs_perso.get(colonne),
+        masques: style.masques.get(colonne),
     };
-
-    let mut valeurs_non_vides = Vec::new();
-    let mut distinctes = BTreeSet::new();
-    if !col.is_empty() {
-        for objet in &couche.objets {
-            if let Some(val) = objet.attributs.get(col)
-                && !val.est_vide()
-            {
-                let texte = val.formater();
-                distinctes.insert(texte.clone());
-                valeurs_non_vides.push((val, texte));
-            }
-        }
-    }
-
-    let nombres: Option<Vec<f64>> = (!valeurs_non_vides.is_empty())
-        .then(|| {
-            valeurs_non_vides
-                .iter()
-                .map(|(v, _)| v.en_nombre())
-                .collect::<Option<Vec<f64>>>()
-        })
-        .flatten();
-
-    let mut legende = Vec::new();
-    let mut est_degrade = false;
-    let mut couleurs_par_objet: Vec<(String, [u8; 3])> = Vec::with_capacity(couche.objets.len());
-
-    if col.is_empty() {
-        let c = couleur_perso("tous", COULEUR_UNIQUE);
-        legende.push(EntreeLegende {
-            cle: "tous".to_owned(),
-            couleur: c,
-            texte: "tous les objets".to_owned(),
-            masquee: masques.is_some_and(|m| m.contains("tous")),
-        });
-        for _ in &couche.objets {
-            couleurs_par_objet.push(("tous".to_owned(), c));
-        }
-    } else if let Some(nums) = nombres
-        && distinctes.len() >= SEUIL_DEGRADE
-    {
-        est_degrade = true;
-        let min = nums.iter().copied().fold(f64::INFINITY, f64::min);
-        let max = nums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let bas = couleur_perso("min", DEGRADE_DEFAUT[0]);
-        let haut = couleur_perso("max", DEGRADE_DEFAUT[1]);
-        let c_vide = couleur_perso("vide", COULEUR_VIDE);
-
-        legende.push(EntreeLegende {
-            cle: "min".to_owned(),
-            couleur: bas,
-            texte: format!("{} (minimum)", Valeur::Nombre(min).formater()),
-            masquee: false,
-        });
-        legende.push(EntreeLegende {
-            cle: "max".to_owned(),
-            couleur: haut,
-            texte: format!("{} (maximum)", Valeur::Nombre(max).formater()),
-            masquee: false,
-        });
-        if valeurs_non_vides.len() < couche.objets.len() {
-            legende.push(EntreeLegende {
-                cle: "vide".to_owned(),
-                couleur: c_vide,
-                texte: "vide".to_owned(),
-                masquee: masques.is_some_and(|m| m.contains("vide")),
-            });
-        }
-
-        for objet in &couche.objets {
-            let val = objet.attributs.get(col);
-            if let Some(n) = val.filter(|v| !v.est_vide()).and_then(Valeur::en_nombre) {
-                let t = if max > min {
-                    (n - min) / (max - min)
-                } else {
-                    0.0
-                };
-                couleurs_par_objet.push(("degrade".to_owned(), melanger(bas, haut, t)));
-            } else {
-                couleurs_par_objet.push(("vide".to_owned(), c_vide));
-            }
-        }
+    let Coloration {
+        legende,
+        est_degrade,
+        par_objet,
+    } = if colonne.is_empty() {
+        couleur_unique(couche.objets.len(), &reglages)
     } else {
-        let mut comptes: BTreeMap<String, usize> = BTreeMap::new();
-        for (_, texte) in &valeurs_non_vides {
-            *comptes.entry(texte.clone()).or_insert(0) += 1;
-        }
-        let mut classes: Vec<(String, usize)> = comptes.into_iter().collect();
-        classes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-
-        let mut map_cles: BTreeMap<String, [u8; 3]> = BTreeMap::new();
-        for (k, (val, _)) in classes.iter().take(PALETTE.len()).enumerate() {
-            let cle = format!("= {val}");
-            let c = couleur_perso(&cle, PALETTE[k]);
-            map_cles.insert(val.clone(), c);
-            legende.push(EntreeLegende {
-                cle: cle.clone(),
-                couleur: c,
-                texte: val.clone(),
-                masquee: masques.is_some_and(|m| m.contains(&cle)),
-            });
-        }
-        let c_autres = couleur_perso("autres", COULEUR_VIDE);
-        if classes.len() > PALETTE.len() {
-            legende.push(EntreeLegende {
-                cle: "autres".to_owned(),
-                couleur: c_autres,
-                texte: format!("{} autres valeurs", classes.len() - PALETTE.len()),
-                masquee: masques.is_some_and(|m| m.contains("autres")),
-            });
-        }
-        let c_vide = couleur_perso("vide", COULEUR_VIDE);
-        if valeurs_non_vides.len() < couche.objets.len() {
-            legende.push(EntreeLegende {
-                cle: "vide".to_owned(),
-                couleur: c_vide,
-                texte: "vide".to_owned(),
-                masquee: masques.is_some_and(|m| m.contains("vide")),
-            });
-        }
-
-        for objet in &couche.objets {
-            let val = objet.attributs.get(col);
-            if let Some(v) = val.filter(|v| !v.est_vide()) {
-                let texte = v.formater();
-                if let Some(&c) = map_cles.get(&texte) {
-                    couleurs_par_objet.push((format!("= {texte}"), c));
-                } else {
-                    couleurs_par_objet.push(("autres".to_owned(), c_autres));
-                }
-            } else {
-                couleurs_par_objet.push(("vide".to_owned(), c_vide));
-            }
-        }
-    }
+        let valeurs: ValeursDeColonne = couche
+            .objets
+            .iter()
+            .map(|objet| {
+                let valeur = objet.attributs.get(colonne).filter(|v| !v.est_vide())?;
+                Some((valeur, valeur.formater()))
+            })
+            .collect();
+        degrade(&valeurs, &reglages).unwrap_or_else(|| categories(&valeurs, &reglages))
+    };
 
     let mut objets = Vec::with_capacity(couche.objets.len());
     let mut visibles = 0usize;
-    for (objet, (cle, couleur)) in couche.objets.iter().zip(couleurs_par_objet) {
-        let masque_legende = masques.is_some_and(|m| m.contains(&cle));
+    for (objet, (cle, couleur)) in couche.objets.iter().zip(par_objet) {
+        let masque_legende = reglages.masquee(&cle);
         let passe_filtre = filtre.accepte(objet.attributs.get(&filtre.colonne));
         let visible = !masque_legende && passe_filtre;
         if visible {
             visibles += 1;
         }
-        let l1 = formater_etiquette(&style.etiquette1, &objet.attributs);
-        let l2 = formater_etiquette(&style.etiquette2, &objet.attributs);
-        let etiquette_photo = match (l1.is_empty(), l2.is_empty()) {
-            (true, true) => String::new(),
-            (false, true) => l1,
-            (true, false) => l2,
-            (false, false) => format!("{l1}\n{l2}"),
-        };
+        let etiquette_photo = etiquette_dans_la_photo(style, &objet.attributs);
         let etiquette_carte = if style.etiquette_carte.is_empty() {
             String::new()
         } else {

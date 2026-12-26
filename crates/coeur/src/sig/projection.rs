@@ -53,6 +53,19 @@ pub struct MarquePhoto {
     pub distance_m: f64,
 }
 
+/// Photo dans laquelle projeter des objets SIG, et ce qui la situe.
+pub struct PhotoDeProjection<'a> {
+    pub id: &'a str,
+    pub position: LonLat,
+    /// Cap du centre de l'image (degrés).
+    pub cap: f64,
+    /// Hauteur de la caméra au-dessus du sol (m).
+    pub hauteur_camera: f64,
+    pub calage: &'a Calage,
+    /// Altitudes du sol lues, par position (voir [`cle_sol`]).
+    pub altitudes_sol: &'a HashMap<(i64, i64), Option<f64>>,
+}
+
 /// Distance maximale (m) à la caméra pour chercher une altitude sol de repli en cache.
 const RAYON_REPLI_SOL_M: f64 = 30.0;
 
@@ -61,7 +74,8 @@ pub fn cle_sol(lon: f64, lat: f64) -> (i64, i64) {
     ((lon * 1e7).round() as i64, (lat * 1e7).round() as i64)
 }
 
-/// Liste dédupliquée des positions sans `z` à interroger en altimétrie (caméras en tête, puis sommets < 150 m).
+/// Liste dédupliquée des positions sans `z` à interroger en altimétrie (caméras en tête, puis sommets
+/// à moins de [`PORTEE_SOL_M`] de la première, celle de la photo affichée).
 /// `emprises` : celles des objets de la couche, pour écarter d'emblée ceux qui sont loin.
 pub fn points_proches_sans_z(
     couche: &CoucheSig,
@@ -191,30 +205,24 @@ fn altitude_sol_camera(
 
 /// Projette les objets visibles à moins de [`PORTEE_PHOTO_M`] dans le repère `(lacet, tangage)` de la photo.
 /// `emprises` : celles des objets de la couche, pour écarter d'emblée ceux qui sont loin.
-#[allow(clippy::too_many_arguments)]
 pub fn projeter_dans_photo(
     couche: &CoucheSig,
     emprises: &[Option<EmpriseWgs84>],
     style: &StyleCalcule,
-    id_photo: &str,
-    camera: LonLat,
-    cap_photo_deg: f64,
-    hauteur_camera_m: f64,
-    calage: &Calage,
-    altitudes_sol: &HashMap<(i64, i64), Option<f64>>,
+    photo: &PhotoDeProjection,
 ) -> Vec<MarquePhoto> {
-    let z_camera_opt = altitude_sol_camera(camera, altitudes_sol);
+    let z_camera_opt = altitude_sol_camera(photo.position, photo.altitudes_sol);
 
     let mut marques = Vec::new();
     for (index, objet) in couche.objets.iter().enumerate() {
         if !style.objets.get(index).is_some_and(|s| s.visible)
-            || est_loin(emprises, index, camera, PORTEE_PHOTO_M)
+            || est_loin(emprises, index, photo.position, PORTEE_PHOTO_M)
         {
             continue;
         }
         let mut proche = false;
         objet.geometrie.pour_chaque_point(&mut |p| {
-            if distance_horizontale(p.lon_lat(), camera) <= PORTEE_PHOTO_M {
+            if distance_horizontale(p.lon_lat(), photo.position) <= PORTEE_PHOTO_M {
                 proche = true;
             }
         });
@@ -224,7 +232,7 @@ pub fn projeter_dans_photo(
 
         let decalage = objet
             .recalages
-            .get(id_photo)
+            .get(photo.id)
             .map(|r| r.decalage)
             .unwrap_or([0.0, 0.0]);
         let (type_geom, parties_brutes) = parties_geometrie(&objet.geometrie);
@@ -234,18 +242,8 @@ pub fn projeter_dans_photo(
         for partie in parties_brutes {
             let mut angles = Vec::with_capacity(partie.len());
             for &p in partie {
-                dist_min = dist_min.min(distance_horizontale(p.lon_lat(), camera));
-                angles.push(direction_point(
-                    p,
-                    camera,
-                    z_camera_opt,
-                    cap_photo_deg,
-                    hauteur_camera_m,
-                    calage,
-                    id_photo,
-                    altitudes_sol,
-                    decalage,
-                ));
+                dist_min = dist_min.min(distance_horizontale(p.lon_lat(), photo.position));
+                angles.push(direction_point(p, photo, z_camera_opt, decalage));
             }
             if !angles.is_empty() {
                 parties.push(angles);
@@ -267,62 +265,28 @@ pub fn projeter_dans_photo(
 }
 
 /// Projette les sommets d'un objet dans le repère `(lacet, tangage)` de la photo (recalage inclus si présent).
-#[allow(clippy::too_many_arguments)]
-pub fn directions_objet(
-    objet: &ObjetSig,
-    id_photo: &str,
-    camera: LonLat,
-    cap_photo_deg: f64,
-    hauteur_camera_m: f64,
-    calage: &Calage,
-    altitudes_sol: &HashMap<(i64, i64), Option<f64>>,
-) -> Vec<(f64, f64)> {
-    let z_camera_opt = altitude_sol_camera(camera, altitudes_sol);
+pub fn directions_objet(objet: &ObjetSig, photo: &PhotoDeProjection) -> Vec<(f64, f64)> {
+    let z_camera_opt = altitude_sol_camera(photo.position, photo.altitudes_sol);
     let decalage = objet
         .recalages
-        .get(id_photo)
+        .get(photo.id)
         .map(|r| r.decalage)
         .unwrap_or([0.0, 0.0]);
     let mut dirs = Vec::new();
     objet.geometrie.pour_chaque_point(&mut |p| {
-        dirs.push(direction_point(
-            p,
-            camera,
-            z_camera_opt,
-            cap_photo_deg,
-            hauteur_camera_m,
-            calage,
-            id_photo,
-            altitudes_sol,
-            decalage,
-        ));
+        dirs.push(direction_point(p, photo, z_camera_opt, decalage));
     });
     dirs
 }
 
 /// Direction du premier sommet de l'objet sans son recalage : référence à partir de laquelle en saisir un.
-#[allow(clippy::too_many_arguments)]
 pub fn premiere_direction_sans_recalage(
     objet: &ObjetSig,
-    id_photo: &str,
-    camera: LonLat,
-    cap_photo_deg: f64,
-    hauteur_camera_m: f64,
-    calage: &Calage,
-    altitudes_sol: &HashMap<(i64, i64), Option<f64>>,
+    photo: &PhotoDeProjection,
 ) -> Option<(f64, f64)> {
     let p = objet.premier_sommet()?;
-    Some(direction_point(
-        p,
-        camera,
-        altitude_sol_camera(camera, altitudes_sol),
-        cap_photo_deg,
-        hauteur_camera_m,
-        calage,
-        id_photo,
-        altitudes_sol,
-        [0.0, 0.0],
-    ))
+    let z_camera_opt = altitude_sol_camera(photo.position, photo.altitudes_sol);
+    Some(direction_point(p, photo, z_camera_opt, [0.0, 0.0]))
 }
 
 /// Moyenne circulaire des lacets `(lacet, tangage)` en radians (`meanYaw` de `web-measures/src/fiche.js`).
@@ -395,32 +359,26 @@ pub fn boite_recadrage(
     Some((gauche, haut, larg, haut_px))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn direction_point(
     p: PointGeo,
-    camera: LonLat,
+    photo: &PhotoDeProjection,
     z_camera_opt: Option<f64>,
-    cap_photo_deg: f64,
-    hauteur_camera_m: f64,
-    calage: &Calage,
-    id_photo: &str,
-    altitudes_sol: &HashMap<(i64, i64), Option<f64>>,
     decalage: [f64; 2],
 ) -> (f64, f64) {
-    let local = vers_local(p.lon_lat(), camera);
+    let local = vers_local(p.lon_lat(), photo.position);
     let dist = local.est.hypot(local.nord);
-    let chute = match (z_camera_opt, altitude_sommet(p, altitudes_sol)) {
-        (Some(base), Some(zs)) => hauteur_camera_m + base - zs,
-        _ => hauteur_camera_m,
+    let chute = match (z_camera_opt, altitude_sommet(p, photo.altitudes_sol)) {
+        (Some(base), Some(zs)) => photo.hauteur_camera + base - zs,
+        _ => photo.hauteur_camera,
     };
     let (lacet, tangage) = direction_dans_photo(
         local.est,
         local.nord,
         chute,
         dist,
-        cap_photo_deg,
-        id_photo,
-        calage,
+        photo.cap,
+        photo.id,
+        photo.calage,
     );
     (
         normaliser_angle(lacet + decalage[0]),
@@ -549,12 +507,14 @@ mod tests {
             &couche,
             &couche.emprises(),
             &style,
-            uuid,
-            cam,
-            0.0,
-            2.0,
-            &calage,
-            &altitudes,
+            &PhotoDeProjection {
+                id: uuid,
+                position: cam,
+                cap: 0.0,
+                hauteur_camera: 2.0,
+                calage: &calage,
+                altitudes_sol: &altitudes,
+            },
         );
         assert_eq!(marques.len(), 1);
         assert_eq!(marques[0].index_objet, 0);
@@ -624,12 +584,14 @@ mod tests {
             &couche,
             &couche.emprises(),
             &style,
-            uuid,
-            cam,
-            0.0,
-            2.0,
-            &calage,
-            &HashMap::new(),
+            &PhotoDeProjection {
+                id: uuid,
+                position: cam,
+                cap: 0.0,
+                hauteur_camera: 2.0,
+                calage: &calage,
+                altitudes_sol: &HashMap::new(),
+            },
         );
         assert_eq!(marques_vide.len(), 1);
 
@@ -641,12 +603,14 @@ mod tests {
             &couche,
             &couche.emprises(),
             &style,
-            uuid,
-            cam,
-            0.0,
-            2.0,
-            &calage,
-            &alts,
+            &PhotoDeProjection {
+                id: uuid,
+                position: cam,
+                cap: 0.0,
+                hauteur_camera: 2.0,
+                calage: &calage,
+                altitudes_sol: &alts,
+            },
         );
         assert_eq!(marques_repli.len(), 1);
         let (_, tangage_proche) = marques_repli[0].parties[0][0];
@@ -791,21 +755,25 @@ mod tests {
             &couche,
             &couche.emprises(),
             &style,
-            uuid,
-            CAMERA,
-            0.0,
-            2.0,
-            &calage,
-            &altitudes,
+            &PhotoDeProjection {
+                id: uuid,
+                position: CAMERA,
+                cap: 0.0,
+                hauteur_camera: 2.0,
+                calage: &calage,
+                altitudes_sol: &altitudes,
+            },
         );
         let (lacet, tangage) = premiere_direction_sans_recalage(
             &couche.objets[0],
-            uuid,
-            CAMERA,
-            0.0,
-            2.0,
-            &calage,
-            &altitudes,
+            &PhotoDeProjection {
+                id: uuid,
+                position: CAMERA,
+                cap: 0.0,
+                hauteur_camera: 2.0,
+                calage: &calage,
+                altitudes_sol: &altitudes,
+            },
         )
         .unwrap();
 

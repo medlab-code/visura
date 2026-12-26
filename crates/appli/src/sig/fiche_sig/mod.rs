@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use coeur::sig::projection::{
     HAUTEUR_CARTE_FICHE, HAUTEUR_PHOTO_FICHE, LARGEUR_CARTE_FICHE, LARGEUR_PHOTO_FICHE,
-    OrigineAltitude, altitudes_lues, boite_recadrage, cadrer_directions, directions_objet,
-    lacet_moyen, origine_altitude,
+    OrigineAltitude, altitudes_lues, boite_recadrage, cadrer_directions, lacet_moyen,
+    origine_altitude,
 };
 use coeur::sig::{ObjetSig, attributs_fiche};
 use coeur::vue::normaliser_angle;
@@ -41,7 +41,7 @@ use crate::mesures::mesure_hauteur::{hauteur_camera, hauteur_camera_connue};
 use crate::mesures::preparation::Preparations;
 use crate::photo::PhotoOuverte;
 use crate::photo::capture::{decouper, rectangle_en_pixels};
-use crate::sig::{CoucheChargee, SessionSig};
+use crate::sig::{SessionSig, directions_dans_la_photo};
 
 use self::dialogue::{ActionDialogue, DialogueFiche, ReponseCadrage, dessiner_cadre_cadrage};
 use self::pdf::{FicheObjetPdf, MorceauLieu, encoder_fiches_pdf, encoder_jpeg_rgb};
@@ -424,7 +424,7 @@ impl SessionFichesSig {
             && let Some(c) = app.sig.couche()
             && let Some(obj) = c.couche.objets.get(premier)
         {
-            let dirs = directions_dans_la_photo(c, obj, photo, app.preparations);
+            let dirs = directions_dans_la_photo(c, obj, &photo.fiche, app.preparations);
             let rapport = app
                 .zone_photo
                 .map_or(1.5, |z| f64::from(z.width() / z.height().max(1.0)));
@@ -869,7 +869,7 @@ fn cadrer_l_objet(mode: &ModeCadrage, index_objet: usize, app: &mut ContexteFich
     let Some(obj) = c.couche.objets.get(index_objet) else {
         return;
     };
-    let dirs = directions_dans_la_photo(c, obj, photo, app.preparations);
+    let dirs = directions_dans_la_photo(c, obj, &photo.fiche, app.preparations);
     match mode {
         ModeCadrage::Automatique => {
             let rapport = app
@@ -1075,16 +1075,7 @@ fn construire_fiche_depuis_capture(
         .ok_or_else(|| "photo hors de la fenêtre".to_owned())?;
 
     let centre_crop = if matches!(mode, ModeCadrage::Automatique) {
-        let hauteur_cam = hauteur_camera(app.preparations, &photo.fiche);
-        let dirs = directions_objet(
-            objet,
-            &photo.fiche.id,
-            photo.fiche.position,
-            photo.fiche.cap_de_mesure().unwrap_or(0.0),
-            hauteur_cam,
-            app.preparations.calage(),
-            &c.altitudes_sol,
-        );
+        let dirs = directions_dans_la_photo(c, objet, &photo.fiche, app.preparations);
         let rapport_vue = f64::from(zone_photo.width() / zone_photo.height().max(1.0));
         let mut pts = Vec::new();
         for (l, t) in dirs {
@@ -1375,24 +1366,6 @@ fn afficher_le_recadrage(
     )
 }
 
-/// Directions des sommets de l'objet dans la photo affichée.
-fn directions_dans_la_photo(
-    couche: &CoucheChargee,
-    obj: &ObjetSig,
-    photo: &PhotoOuverte,
-    preparations: &Preparations,
-) -> Vec<(f64, f64)> {
-    directions_objet(
-        obj,
-        &photo.fiche.id,
-        photo.fiche.position,
-        photo.fiche.cap_de_mesure().unwrap_or(0.0),
-        hauteur_camera(preparations, &photo.fiche),
-        preparations.calage(),
-        &couche.altitudes_sol,
-    )
-}
-
 /// Cadrage réglé sur l'objet `premier`, à reprendre pour tous les autres.
 fn cadrage_type(
     app: &ContexteFiches<'_>,
@@ -1404,7 +1377,7 @@ fn cadrage_type(
     let objet = couche.and_then(|c| c.couche.objets.get(premier));
     let dirs = couche
         .zip(objet)
-        .map(|(c, obj)| directions_dans_la_photo(c, obj, photo, app.preparations))
+        .map(|(c, obj)| directions_dans_la_photo(c, obj, &photo.fiche, app.preparations))
         .unwrap_or_default();
     let delta_lacet = lacet_moyen(&dirs).map_or(0.0, |m| normaliser_angle(photo.vue.lacet - m));
     let carte = objet

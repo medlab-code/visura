@@ -71,7 +71,7 @@ use filtres::Filtres;
 use mesures::export::ExportMesures;
 use mesures::mesure_carte;
 use mesures::mesure_carte::{Clic, Issue, Outil, OutilsCarte};
-use mesures::mesure_hauteur::{SessionHauteur, hauteur_camera};
+use mesures::mesure_hauteur::SessionHauteur;
 use mesures::panneau_releve::{self, ChoixDeLaCouche};
 use mesures::seconde_photo::VuePartagee;
 use photo::capture::Capture;
@@ -595,14 +595,11 @@ impl Visura {
                             && let Some(c) = self.sig.couche()
                             && let Some(obj) = c.couche.objets.get(idx)
                         {
-                            let dirs = coeur::sig::projection::directions_objet(
+                            let dirs = sig::directions_dans_la_photo(
+                                c,
                                 obj,
-                                &fiche.id,
-                                fiche.position,
-                                fiche.cap_de_mesure().unwrap_or(0.0),
-                                hauteur_camera(&self.hauteur.preparations, &fiche),
-                                self.hauteur.preparations.calage(),
-                                &c.altitudes_sol,
+                                &fiche,
+                                &self.hauteur.preparations,
                             );
                             let rapport = self
                                 .derniere_zone_photo
@@ -1436,7 +1433,7 @@ impl Visura {
         }
     }
 
-    /// Demande l'altitude du sol des objets SIG proches de la photo et de ses voisines connues.
+    /// Demande l'altitude du sol sous la photo, sous ses voisines connues et aux objets SIG proches de la photo.
     fn lire_les_altitudes_du_sig(&mut self, contexte: &Context) {
         if let Some(photo) = self.photo.as_ref() {
             let mut cameras = vec![photo.fiche.position];

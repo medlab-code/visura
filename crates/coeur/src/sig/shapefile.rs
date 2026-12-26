@@ -65,6 +65,14 @@ pub fn lire_shapefile(
     })
 }
 
+/// Fichiers d'un Shapefile lus dans une archive ; les autres (index, métadonnées, documents) sont laissés.
+const EXTENSIONS_UTILES: [&str; 4] = [".shp", ".dbf", ".prj", ".cpg"];
+
+fn est_utile(nom: &str) -> bool {
+    let nom = nom.to_ascii_lowercase();
+    EXTENSIONS_UTILES.iter().any(|ext| nom.ends_with(ext))
+}
+
 /// Lit un Shapefile depuis une archive `.zip` (méthodes `Stored` et `Deflate`).
 pub fn lire_shapefile_zip(octets_zip: &[u8]) -> Result<CoucheSig, String> {
     let entrees = extraire_zip(octets_zip, ZIP_MAX_OCTETS)?;
@@ -282,6 +290,10 @@ fn parser_enregistrement_shp(code: u32, bloc: &[u8]) -> Result<Option<GeometrieS
                     .then(|| lire_f64_le(bloc, debut_z + i * 8))
                     .transpose()?
                     .filter(|v| v.is_finite() && *v > -1e38);
+                // Sans ce sommet, la forme serait fausse : l'objet entier est ignoré.
+                if !x.is_finite() || !y.is_finite() {
+                    return Ok(None);
+                }
                 points.push((x, y, z));
             }
             let mut parties = Vec::with_capacity(indices.len());
@@ -429,6 +441,7 @@ fn decoder_dbf(octets: &[u8], utf8_force: bool) -> String {
 /// Octets décompressés au plus, toutes entrées comprises : une petite archive peut en annoncer des milliards.
 const ZIP_MAX_OCTETS: usize = 512 * 1024 * 1024;
 
+/// Fichiers utiles de l'archive (voir [`est_utile`]), décompressés.
 fn extraire_zip(octets: &[u8], maximum: usize) -> Result<Vec<(String, Vec<u8>)>, String> {
     if octets.len() < 22 {
         return Err("archive ZIP trop courte".to_owned());
@@ -475,7 +488,7 @@ fn extraire_zip(octets: &[u8], maximum: usize) -> Result<Vec<(String, Vec<u8>)>,
             .into_owned();
         pos += 46 + len_nom + len_extra + len_comm;
 
-        if nom.ends_with('/') {
+        if !est_utile(&nom) {
             continue;
         }
         if loc_offset + 30 > octets.len()
@@ -705,6 +718,41 @@ mod tests {
         assert_eq!(extraire_zip(&zip, 200_000).expect("tout tient").len(), 2);
         let erreur = extraire_zip(&zip, 199_999).expect_err("le total dépasse");
         assert!(erreur.contains("trop volumineuse"), "{erreur}");
+    }
+
+    #[test]
+    fn un_fichier_inutile_de_l_archive_ne_gene_pas_la_lecture() {
+        let shp = construire_shp_points(&[(5.0, 47.0)]);
+        let dbf = construire_dbf_simple("nom", &[(false, "A")]);
+        let mut zip =
+            construire_zip_deflate(&[("notice.pdf", b"notice"), ("a.shp", &shp), ("a.dbf", &dbf)]);
+        // Compression inconnue de la notice, dans le répertoire de l'archive
+        let entete = [0x50, 0x4B, 0x01, 0x02];
+        let repertoire = zip
+            .windows(4)
+            .position(|o| o == entete)
+            .expect("répertoire");
+        zip[repertoire + 10] = 99;
+        assert_eq!(lire_shapefile_zip(&zip).expect("lisible").objets.len(), 1);
+    }
+
+    #[test]
+    fn une_ligne_au_sommet_illisible_est_ignoree() {
+        let polyligne = |dernier: f64| {
+            let mut bloc = vec![0u8; 48];
+            bloc[0] = 3;
+            bloc[36] = 1; // partie
+            bloc[40] = 2; // points
+            bloc.extend(
+                [5.0, 47.0, 5.1, dernier]
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes()),
+            );
+            parser_enregistrement_shp(3, &bloc).expect("enregistrement lisible")
+        };
+        assert!(polyligne(47.1).is_some());
+        assert!(polyligne(f64::NAN).is_none());
+        assert!(polyligne(f64::INFINITY).is_none());
     }
 
     #[test]

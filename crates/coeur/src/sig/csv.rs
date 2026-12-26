@@ -126,21 +126,40 @@ pub fn lire_csv(octets: &[u8]) -> Result<CoucheSig, String> {
 }
 
 /// Exporte la couche en CSV (UTF-8 avec BOM, séparateur `;`, virgule décimale, `lon;lat` pour des points sinon `wkt`).
+///
+/// La position est à la fin, sauf si une colonne de la couche porte un nom de position (« x », « lat », « geom »…) : elle
+/// passe alors devant, car c'est la première colonne de ce nom qui est relue.
 pub fn ecrire_csv(couche: &CoucheSig) -> String {
-    let tous_points = couche.objets.iter().all(|o| o.geometrie.est_point());
+    let a_une_colonne = |noms: &[&str]| {
+        let mut colonnes = couche.colonnes.iter();
+        colonnes.any(|c| noms.contains(&normaliser_entete(c).as_str()))
+    };
+    // Une colonne au nom de géométrie serait relue avant `lon` et `lat`, où qu'elle soit.
+    let en_lon_lat =
+        couche.objets.iter().all(|o| o.geometrie.est_point()) && !a_une_colonne(NOMS_WKT);
+    let position_devant = [NOMS_WKT, NOMS_X, NOMS_Y].into_iter().any(a_une_colonne);
+    let ligne = |attributs: Vec<String>, position: Vec<String>| {
+        let cellules = if position_devant {
+            [position, attributs]
+        } else {
+            [attributs, position]
+        };
+        cellules.concat().join(";") + "\n"
+    };
+
     let mut sortie = String::from('\u{FEFF}');
-    let mut entete: Vec<String> = couche.colonnes.iter().map(|c| echapper_texte(c)).collect();
-    if tous_points {
-        entete.push("lon".to_owned());
-        entete.push("lat".to_owned());
+    let noms_de_position: &[&str] = if en_lon_lat {
+        &["lon", "lat"]
     } else {
-        entete.push("wkt".to_owned());
-    }
-    sortie.push_str(&entete.join(";"));
-    sortie.push('\n');
+        &["wkt"]
+    };
+    sortie.push_str(&ligne(
+        couche.colonnes.iter().map(|c| echapper_texte(c)).collect(),
+        noms_de_position.iter().map(|&nom| nom.to_owned()).collect(),
+    ));
 
     for objet in &couche.objets {
-        let mut cellules: Vec<String> = couche
+        let attributs = couche
             .colonnes
             .iter()
             .map(|col| {
@@ -151,19 +170,13 @@ pub fn ecrire_csv(couche: &CoucheSig) -> String {
                 }
             })
             .collect();
-        if tous_points {
-            if let Geometrie::Point(p) = &objet.geometrie {
-                cellules.push(echapper_csv(&p.lon.to_string().replace('.', ",")));
-                cellules.push(echapper_csv(&p.lat.to_string().replace('.', ",")));
-            } else {
-                cellules.push(String::new());
-                cellules.push(String::new());
-            }
-        } else {
-            cellules.push(echapper_csv(&objet.geometrie.en_wkt()));
-        }
-        sortie.push_str(&cellules.join(";"));
-        sortie.push('\n');
+        let position = match &objet.geometrie {
+            Geometrie::Point(p) if en_lon_lat => [p.lon, p.lat]
+                .map(|v| v.to_string().replace('.', ","))
+                .to_vec(),
+            geometrie => vec![echapper_csv(&geometrie.en_wkt())],
+        };
+        sortie.push_str(&ligne(attributs, position));
     }
     sortie
 }
@@ -231,9 +244,15 @@ fn parser_nombre_cellule(s: &str) -> Option<f64> {
 
 fn decouper_lignes_csv(texte: &str) -> Vec<Vec<String>> {
     let premiere_ligne = texte.lines().next().unwrap_or("");
-    let sep = [';', '\t', ',']
+    // Un séparateur entre guillemets fait partie d'un nom : seuls comptent les morceaux de rang pair.
+    let nombre_hors_guillemets = |c: char| -> usize {
+        let morceaux = premiere_ligne.split('"').step_by(2);
+        morceaux.map(|morceau| morceau.matches(c).count()).sum()
+    };
+    // À égalité, le dernier l'emporte : « ; », celui des tableurs français.
+    let sep = [',', '\t', ';']
         .into_iter()
-        .max_by_key(|&c| premiere_ligne.matches(c).count())
+        .max_by_key(|&c| nombre_hors_guillemets(c))
         .unwrap_or(';');
 
     let mut lignes = vec![Vec::new()];
@@ -460,6 +479,28 @@ mod tests {
         assert!(matches!(couche.objets[0].geometrie, Geometrie::Polygone(_)));
         let csv_out = ecrire_csv(&couche);
         assert!(csv_out.contains("POLYGON"));
+    }
+
+    /// La position relue est celle de l'objet, pas celle d'une colonne au même nom.
+    #[test]
+    fn une_colonne_au_nom_de_position_ne_deplace_pas_les_objets() {
+        for colonnes in [["lon", "lat"], ["X", "Y"], ["geom", "note"]] {
+            let mut couche = lire_csv(b"lon;lat;a;b\n5;47;1,5;2,5").expect("CSV valide");
+            couche.colonnes = colonnes.map(str::to_owned).to_vec();
+            couche.objets[0].attributs = colonnes
+                .map(|nom| (nom.to_owned(), Valeur::Nombre(1.5)))
+                .into();
+            let relue = lire_csv(ecrire_csv(&couche).as_bytes()).expect("CSV valide");
+            assert_eq!(relue.objets[0].geometrie, couche.objets[0].geometrie);
+            assert_eq!(relue.objets[0].attributs, couche.objets[0].attributs);
+            assert_eq!(relue.colonnes, couche.colonnes);
+        }
+    }
+
+    #[test]
+    fn separateur_reconnu_malgre_les_virgules_d_un_nom() {
+        let couche = lire_csv(b"\"nom, prenom, age\";lon;lat\na;5;47").expect("CSV valide");
+        assert_eq!(couche.colonnes, ["nom, prenom, age"]);
     }
 
     #[test]

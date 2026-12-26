@@ -66,6 +66,9 @@ Constats écartés après lecture du code :
 - `geoide.rs` (`decoder`) : seul lit la grille RAF20 incluse dans le programme, comparée à des valeurs de référence par les essais.
 - `decodage.rs` : un JPEG fait au plus 65 535 pixels de côté, le produit tient dans un `usize` de 64 bits (seules cibles).
 - `verticales.rs` (`segments`) : longue, mais réglée pour la vitesse et identique au Python. La découper n'apporterait que du risque. `NOMBRE_PENTES` vaut 131, pour 256 au plus.
+- `sig/shapefile.rs` (`extraire_zip`) : `checked_add` inutile, les tailles lues tiennent sur 32 bits et les cibles sont en 64 bits.
+- `sig/projection.rs` (`cadrer_directions`) : pas d'angle non fini, les coordonnées non finies sont refusées à l'import ; il faudrait des coordonnées démesurées (de l'ordre de 1e300).
+- `sig/projection.rs` (`points_proches_sans_z`) : les sommets cherchés autour de la seule première caméra sont voulus, les objets ne sont dessinés que dans la photo affichée ; ceux d'une voisine sont demandés à son ouverture.
 - `sig/mod.rs` (import) : pas de taille maximale, une grosse couche est légitime et la lecture se fait sur un fil de fond.
 - `mesures/preparation.rs` (`ponts_a_la_main`) : l'état d'une photo est gardé après la suppression de ses mesures, sinon Ctrl+Z les rétablirait avec un autre calage. La case du panneau montre cet état.
 - `mesures/dessin_hauteur.rs` (`enregistrer`) : appuyer sur le curseur en attente sans le déplacer ne doit pas poser de sommet. Le cas d'un sommet voulu à moins d'1 mm de 2,00 m se règle en le déplaçant d'un cran.
@@ -457,9 +460,12 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
 ### Lot 4 — Module `crates/coeur/src/sig`
 
 - [x] `crates/coeur/src/sig/mod.rs` : sécuriser `formater_nombre_fr` contre les très grands nombres (`|x| >= 1e16`) et le report `centiemes == 100` (calcul entier en centièmes + test de régression).
-- [ ] `crates/coeur/src/sig/shapefile.rs` : filtrer/rejeter les coordonnées non finies dans `PolyLine`/`Polygon`, utiliser `checked_add` dans `extraire_zip` et ne décompresser que les entrées utiles (`.shp`/`.dbf`/`.prj`/`.cpg`).
-- [ ] `crates/coeur/src/sig/projection.rs` : regrouper les paramètres de photo dans une struct `ContextePhoto<'a>` pour supprimer les 4 `#[allow(clippy::too_many_arguments)]`, clarifier ou étendre le rôle de `cameras` dans `points_proches_sans_z`, garder les angles non finis dans `cadrer_directions`.
-- [ ] `crates/coeur/src/sig/style.rs` et `csv.rs` : découper `calculer_style` (190 L) en helpers lisibles, éviter le doublon de colonnes `lon`/`lat`/`wkt` à l'export CSV.
+- [x] `crates/coeur/src/sig/shapefile.rs` : filtrer/rejeter les coordonnées non finies dans `PolyLine`/`Polygon`, utiliser `checked_add` dans `extraire_zip` et ne décompresser que les entrées utiles (`.shp`/`.dbf`/`.prj`/`.cpg`).
+  - *Fait : une ligne ou un polygone au sommet non fini est ignoré en entier et compté parmi les objets ignorés ; seuls les fichiers utiles de l'archive sont décompressés. `checked_add` écarté, voir « Suivi des corrections ».*
+- [x] `crates/coeur/src/sig/projection.rs` : regrouper les paramètres de photo dans une struct `ContextePhoto<'a>` pour supprimer les 4 `#[allow(clippy::too_many_arguments)]`, clarifier ou étendre le rôle de `cameras` dans `points_proches_sans_z`, garder les angles non finis dans `cadrer_directions`.
+  - *Fait : struct `PhotoDeProjection`, les 4 `allow` sont supprimés ; rôle de `cameras` documenté. Angles non finis écartés, voir « Suivi des corrections ».*
+- [x] `crates/coeur/src/sig/style.rs` et `csv.rs` : découper `calculer_style` (190 L) en helpers lisibles, éviter le doublon de colonnes `lon`/`lat`/`wkt` à l'export CSV.
+  - *Fait : `calculer_style` découpé par mode (même résultat que l'ancien code sur 5 000 couches tirées au hasard) ; à l'export CSV, la position passe devant une colonne de la couche au nom de position, sinon les objets étaient relus au mauvais endroit ; séparateur cherché hors guillemets, « ; » préféré à égalité.*
 
 ### Lot 5 — Module `crates/coeur` (racine : sûreté numérique et logique métier)
 
