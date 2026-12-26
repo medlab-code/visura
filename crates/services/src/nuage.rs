@@ -23,12 +23,19 @@ use crate::{ClientWeb, URL_WFS, attente_apres_429, cache};
 
 /// En-tête LAS 1.4 (375 octets) + en-tête du premier VLR (54) + info COPC (160).
 const TAILLE_EN_TETE: u64 = 589;
+/// Fin du dernier champ lu dans l'en-tête COPC (`racine.taille`, offset 477 + 8).
+const TAILLE_COPC_MIN: usize = 485;
+/// Nombre de VLRs annoncé dans l'en-tête LAS 1.4.
+const NB_VLRS: usize = 100;
 /// Début des données de points (champ de l'en-tête) : les VLRs se lisent avant lui.
 const DEBUT_DONNEES: usize = 96;
 /// En-tête fixe d'un VLR, puis : identifiant (2), numéro (18), longueur des données (20).
 const EN_TETE_VLR: usize = 54;
 /// Une entrée de la hiérarchie : profondeur, x, y, z (i32), offset (u64), taille et points (i32).
 const TAILLE_ENTREE: usize = 32;
+/// Profondeur maximale et nombre maximal de pages lues dans une hiérarchie COPC.
+const PROFONDEUR_MAX: i32 = 30;
+const PAGES_MAX: usize = 512;
 /// Quota du service : une requête par seconde au plus (en-tête x-ratelimit-limit-second).
 const ECART_REQUETES: Duration = Duration::from_millis(1100);
 const NB_TENTATIVES_429: usize = 6;
@@ -120,9 +127,11 @@ pub fn dalles_autour(
 &TYPENAMES=IGNF_LIDAR-HD_METADONNEE:metadata&BBOX={bbox}"
     );
     let mut probleme = String::new();
+    let mut attente = Duration::from_secs(2);
     for essai in 1..=3 {
         if essai > 1 {
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(attente);
+            attente = Duration::from_secs(2);
         }
         let reponse = client
             .http()
@@ -133,6 +142,9 @@ pub fn dalles_autour(
             Ok(reponse) if reponse.status().is_success() => reponse::texte(reponse)
                 .map_err(|erreur| format!("lecture des dalles impossible : {erreur}")),
             Ok(reponse) => {
+                if reponse.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    attente = attente_apres_429(&reponse);
+                }
                 probleme = format!("HTTP {}", reponse.status());
                 continue;
             }
@@ -199,27 +211,42 @@ pub fn ouvrir(client: &ClientWeb, url: &str, suivi: Suivi) -> Result<Dalle, Stri
     if debut_donnees > entete.len() {
         entete = plage(client, url, 0, debut_donnees as u64, suivi)?.0;
     }
-    if entete.len() < TAILLE_EN_TETE as usize || debut_donnees < 375 || debut_donnees > entete.len()
-    {
+    parser_entete(url, &entete)
+}
+
+/// Analyse l'en-tête LAS 1.4 et les VLRs d'une dalle COPC déjà lus.
+fn parser_entete(url: &str, entete: &[u8]) -> Result<Dalle, String> {
+    if entete.len() < TAILLE_EN_TETE as usize {
+        return Err("nuage LiDAR : en-tête COPC incomplet".to_owned());
+    }
+    if &entete[0..4] != b"LASF" {
+        return Err("nuage LiDAR : dalle illisible (signature LASF absente)".to_owned());
+    }
+    let debut_donnees = u32_le(entete, DEBUT_DONNEES) as usize;
+    if debut_donnees < TAILLE_COPC_MIN || debut_donnees > entete.len() {
         return Err("nuage LiDAR : en-tête COPC incomplet".to_owned());
     }
     if &entete[377..381] != b"copc" {
         return Err("nuage LiDAR : dalle illisible (pas au format COPC)".to_owned());
     }
     let format = entete[104] & 0x3f;
-    let longueur_point = u16_le(&entete, 105);
+    let longueur_point = u16_le(entete, 105);
     let min_longueur = if format >= 6 { 17 } else { 16 };
     if usize::from(longueur_point) < min_longueur {
         return Err("nuage LiDAR : format de point COPC invalide".to_owned());
     }
+    let nb_vlrs = u32_le(entete, NB_VLRS) as usize;
     let mut vlr_laszip = Vec::new();
     let mut position = 375;
-    while position + EN_TETE_VLR <= debut_donnees {
+    for _ in 0..nb_vlrs {
+        if position + EN_TETE_VLR > debut_donnees {
+            break;
+        }
         let identifiant = String::from_utf8_lossy(&entete[position + 2..position + 18])
             .trim_end_matches('\0')
             .to_owned();
-        let numero = u16_le(&entete, position + 18);
-        let longueur = u16_le(&entete, position + 20) as usize;
+        let numero = u16_le(entete, position + 18);
+        let longueur = u16_le(entete, position + 20) as usize;
         let fin_vlr = position
             .checked_add(EN_TETE_VLR)
             .and_then(|d| d.checked_add(longueur))
@@ -235,18 +262,18 @@ pub fn ouvrir(client: &ClientWeb, url: &str, suivi: Suivi) -> Result<Dalle, Stri
         format,
         longueur_point,
         echelle: [
-            f64_le(&entete, 131),
-            f64_le(&entete, 139),
-            f64_le(&entete, 147),
+            f64_le(entete, 131),
+            f64_le(entete, 139),
+            f64_le(entete, 147),
         ],
         origine: [
-            f64_le(&entete, 155),
-            f64_le(&entete, 163),
-            f64_le(&entete, 171),
+            f64_le(entete, 155),
+            f64_le(entete, 163),
+            f64_le(entete, 171),
         ],
-        centre: [f64_le(&entete, 429), f64_le(&entete, 437)],
-        demi: f64_le(&entete, 453),
-        racine: (u64_le(&entete, 469), u64_le(&entete, 477)),
+        centre: [f64_le(entete, 429), f64_le(entete, 437)],
+        demi: f64_le(entete, 453),
+        racine: (u64_le(entete, 469), u64_le(entete, 477)),
         vlr_laszip,
     };
     dalle
@@ -295,10 +322,16 @@ fn pages(
         let (entrees, _) = plage(client, &dalle.url, at, taille, recherche.suivi)?;
         for entree in entrees.as_chunks::<TAILLE_ENTREE>().0 {
             let (profondeur, x, y) = (i32_le(entree, 0), i32_le(entree, 4), i32_le(entree, 8));
+            if !(0..=PROFONDEUR_MAX).contains(&profondeur) {
+                continue;
+            }
             let at = u64_le(entree, 16);
             let taille = i32_le(entree, 24);
             let points = i32_le(entree, 28);
             let cote = 2.0 * dalle.demi / 2f64.powi(profondeur);
+            if !cote.is_finite() || cote <= 0.0 {
+                continue;
+            }
             let x0 = dalle.centre[0] - dalle.demi + f64::from(x) * cote;
             let y0 = dalle.centre[1] - dalle.demi + f64::from(y) * cote;
             let touche = x0 <= recherche.boite[2]
@@ -310,8 +343,17 @@ fn pages(
                 continue;
             }
             if points == -1 {
+                let Ok(taille) = u64::try_from(taille) else {
+                    continue;
+                };
+                if taille == 0 {
+                    continue;
+                }
                 if vues.insert(at) {
-                    a_lire.push((at, u64::try_from(taille).unwrap_or(0)));
+                    if vues.len() > PAGES_MAX {
+                        return Err("nuage LiDAR : hiérarchie COPC trop profonde".to_owned());
+                    }
+                    a_lire.push((at, taille));
                 }
             } else if points > 0 {
                 noeuds.push(Noeud {
@@ -328,18 +370,8 @@ fn pages(
     Ok(())
 }
 
-/// Points des classes demandées d'un nœud, décompressés et filtrés.
-pub fn lire_points(
-    client: &ClientWeb,
-    dalle: &Dalle,
-    noeud: &Noeud,
-    classes: &[u8],
-    suivi: Suivi,
-) -> Result<Vec<PointNuage>, String> {
-    if noeud.points <= 0 || noeud.taille <= 0 {
-        return Ok(Vec::new());
-    }
-    let (morceau, _) = plage(client, &dalle.url, noeud.at, noeud.taille as u64, suivi)?;
+/// Construit le VLR LASzip d'une dalle et vérifie qu'il correspond à la longueur d'un point.
+fn construire_vlr_laz(dalle: &Dalle) -> Result<laz::LazVlr, String> {
     // Le vlr laszip peut manquer d'une dalle à l'autre : alors, items par défaut du format de point.
     let vlr = match laz::LazVlr::from_buffer(&dalle.vlr_laszip) {
         Ok(vlr) => vlr,
@@ -353,6 +385,25 @@ pub fn lire_points(
                 .build(),
         ),
     };
+    if vlr.items_size() != u64::from(dalle.longueur_point) {
+        return Err("nuage LiDAR : format de point LAZ incohérent".to_owned());
+    }
+    Ok(vlr)
+}
+
+/// Points des classes demandées d'un nœud, décompressés et filtrés.
+pub fn lire_points(
+    client: &ClientWeb,
+    dalle: &Dalle,
+    noeud: &Noeud,
+    classes: &[u8],
+    suivi: Suivi,
+) -> Result<Vec<PointNuage>, String> {
+    if noeud.points <= 0 || noeud.taille <= 0 {
+        return Ok(Vec::new());
+    }
+    let vlr = construire_vlr_laz(dalle)?;
+    let (morceau, _) = plage(client, &dalle.url, noeud.at, noeud.taille as u64, suivi)?;
     let taille_decomprimee = (noeud.points as usize)
         .checked_mul(usize::from(dalle.longueur_point))
         .filter(|&taille| taille <= NOEUD_MAX_OCTETS)
@@ -427,12 +478,17 @@ impl Read for CurseurSansFin {
 
 impl Seek for CurseurSansFin {
     fn seek(&mut self, depuis: SeekFrom) -> std::io::Result<u64> {
-        let nouvelle = match depuis {
-            SeekFrom::Start(position) => position as i64,
-            SeekFrom::Current(ecart) => self.position as i64 + ecart,
+        self.position = match depuis {
+            SeekFrom::Start(position) => usize::try_from(position).unwrap_or(usize::MAX),
+            SeekFrom::Current(ecart) => {
+                if ecart >= 0 {
+                    self.position.saturating_add(ecart as usize)
+                } else {
+                    self.position.saturating_sub(ecart.unsigned_abs() as usize)
+                }
+            }
             SeekFrom::End(_) => return Err(std::io::Error::other("pas de fin")),
         };
-        self.position = nouvelle.max(0) as usize;
         Ok(self.position as u64)
     }
 }
@@ -735,5 +791,72 @@ mod tests {
         pages.insert((10, 20), vec![1]);
         pages.insert((10, 30), vec![2]);
         assert_eq!(pages.len(), 2);
+    }
+
+    fn entete_copc_valide() -> Vec<u8> {
+        let mut entete = vec![0u8; TAILLE_EN_TETE as usize];
+        entete[0..4].copy_from_slice(b"LASF");
+        entete[DEBUT_DONNEES..DEBUT_DONNEES + 4].copy_from_slice(&(589u32).to_le_bytes());
+        entete[NB_VLRS..NB_VLRS + 4].copy_from_slice(&(1u32).to_le_bytes());
+        entete[104] = 6;
+        entete[105..107].copy_from_slice(&30u16.to_le_bytes());
+        entete[131..139].copy_from_slice(&0.01f64.to_le_bytes());
+        entete[139..147].copy_from_slice(&0.01f64.to_le_bytes());
+        entete[147..155].copy_from_slice(&0.01f64.to_le_bytes());
+        entete[377..381].copy_from_slice(b"copc");
+        entete[393..395].copy_from_slice(&1u16.to_le_bytes());
+        entete[395..397].copy_from_slice(&160u16.to_le_bytes());
+        entete[453..461].copy_from_slice(&500.0f64.to_le_bytes());
+        entete
+    }
+
+    #[test]
+    fn l_en_tete_sans_lasf_ou_trop_court_est_refuse_et_le_remplissage_est_ignore() {
+        let valide = entete_copc_valide();
+        assert!(parser_entete("https://exemple/d.copc.laz", &valide).is_ok());
+
+        let mut sans_lasf = valide.clone();
+        sans_lasf[0..4].copy_from_slice(b"XXXX");
+        let err = parser_entete("https://exemple/d.copc.laz", &sans_lasf)
+            .err()
+            .unwrap();
+        assert!(err.contains("LASF"), "{err}");
+
+        let mut trop_court = valide.clone();
+        trop_court[DEBUT_DONNEES..DEBUT_DONNEES + 4].copy_from_slice(&(400u32).to_le_bytes());
+        assert!(parser_entete("https://exemple/d.copc.laz", &trop_court).is_err());
+
+        // Remplissage non nul après l'unique VLR annoncé : ignoré sans erreur « VLR tronqué ».
+        let mut avec_remplissage = valide;
+        avec_remplissage.extend_from_slice(&[0xFF; 64]);
+        let fin = avec_remplissage.len() as u32;
+        avec_remplissage[DEBUT_DONNEES..DEBUT_DONNEES + 4].copy_from_slice(&fin.to_le_bytes());
+        assert!(parser_entete("https://exemple/d.copc.laz", &avec_remplissage).is_ok());
+    }
+
+    #[test]
+    fn le_curseur_sans_fin_borne_les_sauts_extremes() {
+        let mut curseur = CurseurSansFin {
+            morceau: vec![1, 2, 3],
+            position: 5,
+        };
+        assert_eq!(curseur.seek(SeekFrom::Current(-100)).unwrap(), 0);
+        assert_eq!(
+            curseur.seek(SeekFrom::Start(u64::MAX)).unwrap(),
+            usize::MAX as u64
+        );
+        assert_eq!(
+            curseur.seek(SeekFrom::Current(i64::MAX)).unwrap(),
+            usize::MAX as u64
+        );
+    }
+
+    #[test]
+    fn un_vlr_laz_de_mauvaise_taille_est_refuse() {
+        let mut dalle = dalle_d_essai((0, 0));
+        dalle.longueur_point = 36;
+        assert!(construire_vlr_laz(&dalle).is_err());
+        dalle.longueur_point = 30;
+        assert!(construire_vlr_laz(&dalle).is_ok());
     }
 }

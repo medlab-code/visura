@@ -49,6 +49,7 @@ impl Visura {
 
         let mut reponse_boite = ReponseBoite::default();
         let (mut action_photo, mut carte) = (None, None);
+        let mut photo_affichee = false;
         if let Some(Zones { vue, boite, .. }) = zones {
             reponse_boite = zone(ui, "boite", boite, |ui| {
                 if detachee {
@@ -59,6 +60,7 @@ impl Visura {
             if let Some(vue) = vue {
                 zone(ui, "petite_vue", vue, |ui| {
                     if echangees {
+                        photo_affichee = true;
                         action_photo = self.panneau_photo(ui, 0.0);
                     } else {
                         carte = Some(self.afficher_la_carte(ui));
@@ -81,9 +83,16 @@ impl Visura {
             if echangees {
                 carte = Some(self.afficher_la_carte(ui));
             } else {
+                photo_affichee = true;
                 action_photo = self.panneau_photo(ui, clavier.rotation);
             }
         });
+        if carte.is_none() {
+            self.carte.effacer_zone();
+        }
+        if !photo_affichee {
+            self.derniere_zone_photo = None;
+        }
         if let Some(zones) = &zones {
             self.affichage
                 .partage

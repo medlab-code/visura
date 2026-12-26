@@ -334,13 +334,28 @@ impl SousLeVehicule<'_> {
                 avant = apres;
                 continue;
             }
+            let mut cote_precedent = 0i8;
             for _ in 0..RESSERREMENTS {
                 let portee = croisement(avant, apres);
                 let ecart = au_dessus(portee);
-                if ecart > 0.0 {
+                let cote = if ecart > 0.0 {
                     avant = (portee, ecart);
+                    1
                 } else {
                     apres = (portee, ecart);
+                    -1
+                };
+                if cote == cote_precedent {
+                    let milieu = 0.5 * (avant.0 + apres.0);
+                    let ecart_milieu = au_dessus(milieu);
+                    if ecart_milieu > 0.0 {
+                        avant = (milieu, ecart_milieu);
+                    } else {
+                        apres = (milieu, ecart_milieu);
+                    }
+                    cote_precedent = 0;
+                } else {
+                    cote_precedent = cote;
                 }
             }
             return Some(point(croisement(avant, apres)));
@@ -692,5 +707,44 @@ mod tests {
             }
         }
         assert!(combles > 0, "l'essai a une bande cachée");
+    }
+
+    #[test]
+    fn point_du_sol_converge_sur_talus_convexe() {
+        use crate::dessus::terrain::{COTE_LECTURE, Grille, PAS};
+
+        // Talus raide qui rend la regula falsi pure lente d'un côté.
+        let n = COTE_LECTURE;
+        let altitudes = (0..n * n)
+            .map(|k| {
+                let nord = (k / n) as f64 * PAS - (n / 2) as f64 * PAS;
+                if nord > 3.0 {
+                    0.5 * (nord - 3.0).powi(2)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let talus = Grille::nouvelle(n, altitudes).unwrap();
+        let mut pose = une_pose(2.0, 0.0, 0.0, 0.0);
+        pose.niveau_sol = Some(0.0);
+        let sol = SousLeVehicule {
+            photos: Photos {
+                affichee: PhotoDessus::nouvelle(point(0.0, 0.0), &pose, &CLIO.0),
+                voisines: &[],
+                sol: Some(&talus),
+            },
+            limite: None,
+        };
+        let rayon = [0.0, 0.99, -0.141_067_359_796_658_85];
+        let p = sol.point_du_sol(rayon).expect("intersection trouvée");
+        let t = p.nord / rayon[1];
+        let z_rayon = 2.0 + t * rayon[2];
+        let z_sol = sol.hauteur_du_sol(p);
+        assert!(
+            (z_rayon - z_sol).abs() < 0.005,
+            "écart vertical trop fort : {} m",
+            (z_rayon - z_sol).abs()
+        );
     }
 }

@@ -704,7 +704,9 @@ impl Place<'_> {
 
     /// Nom blanc détouré de noir, comme [`Self::nom`].
     fn ecrire_sur_ligne(&self, mise_en_page: &Galley, texte: &TexteSurLigne) {
-        let courbe = Arc::new(courber(mise_en_page, texte));
+        let Some(courbe) = courber(mise_en_page, texte).map(Arc::new) else {
+            return;
+        };
         for (dx, dy) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
             self.peintre.galley_with_override_text_color(
                 texte.centre + Vec2::new(dx, dy),
@@ -752,30 +754,45 @@ impl Place<'_> {
 /// Texte d'une seule rangée dont chaque lettre est tournée à sa place, autour de `texte.centre` pris pour origine.
 ///
 /// Un seul texte plutôt qu'un par lettre : egui cale chaque texte sur un pixel entier, et les lettres trembleraient les
-/// unes par rapport aux autres quand la carte bouge.
-fn courber(mise_en_page: &Galley, texte: &TexteSurLigne) -> Galley {
-    let mut courbe = mise_en_page.clone();
-    for rangee in &mut courbe.rows {
-        rangee.pos = Pos2::ZERO;
-        let rangee = Arc::make_mut(&mut rangee.row);
-        let milieu = rangee.size.y / 2.0;
-        let mut sommets = rangee.visuals.mesh.vertices.iter_mut();
-        for (glyphe, &(centre, angle)) in rangee.glyphs.iter().zip(&texte.lettres) {
-            // Une espace n'a pas de dessin ; toute autre lettre est un rectangle de quatre sommets.
-            if glyphe.uv_rect.is_nothing() {
-                continue;
-            }
-            let pivot = Pos2::new(glyphe.pos.x + glyphe.advance_width / 2.0, milieu);
-            let rotation = Rot2::from_angle(angle);
-            for sommet in sommets.by_ref().take(4) {
-                sommet.pos = (centre - texte.centre).to_pos2() + rotation * (sommet.pos - pivot);
-            }
-        }
-        rangee.visuals.mesh_bounds = rangee.visuals.mesh.calc_bounds();
-        courbe.rect = rangee.visuals.mesh_bounds;
-        courbe.mesh_bounds = courbe.rect;
+/// unes par rapport aux autres quand la carte bouge. Retourne `None` si la représentation interne d'egui ne correspond
+/// plus (multi-rangées ou nombre de sommets inattendu).
+fn courber(mise_en_page: &Galley, texte: &TexteSurLigne) -> Option<Galley> {
+    if mise_en_page.rows.len() != 1 {
+        return None;
     }
-    courbe
+    let mut courbe = mise_en_page.clone();
+    let rangee = &mut courbe.rows[0];
+    rangee.pos = Pos2::ZERO;
+    let rangee = Arc::make_mut(&mut rangee.row);
+    let sommets_attendus = rangee
+        .glyphs
+        .iter()
+        .filter(|glyphe| !glyphe.uv_rect.is_nothing())
+        .count()
+        .saturating_mul(4);
+    let coherent = rangee.glyphs.len() == texte.lettres.len()
+        && sommets_attendus == rangee.visuals.mesh.vertices.len();
+    debug_assert!(coherent, "maillage de texte egui inattendu dans courber");
+    if !coherent {
+        return None;
+    }
+    let milieu = rangee.size.y / 2.0;
+    let mut sommets = rangee.visuals.mesh.vertices.iter_mut();
+    for (glyphe, &(centre, angle)) in rangee.glyphs.iter().zip(&texte.lettres) {
+        // Une espace n'a pas de dessin ; toute autre lettre est un rectangle de quatre sommets.
+        if glyphe.uv_rect.is_nothing() {
+            continue;
+        }
+        let pivot = Pos2::new(glyphe.pos.x + glyphe.advance_width / 2.0, milieu);
+        let rotation = Rot2::from_angle(angle);
+        for sommet in sommets.by_ref().take(4) {
+            sommet.pos = (centre - texte.centre).to_pos2() + rotation * (sommet.pos - pivot);
+        }
+    }
+    rangee.visuals.mesh_bounds = rangee.visuals.mesh.calc_bounds();
+    courbe.rect = rangee.visuals.mesh_bounds;
+    courbe.mesh_bounds = courbe.rect;
+    Some(courbe)
 }
 
 /// Petit carré qu'occupe une lettre d'un nom de voie : un grand cadre autour d'un nom en biais bloquerait trop.
@@ -1230,7 +1247,7 @@ mod tests {
                     .map(|dy| (centre + Vec2::new(0.0, dy), std::f32::consts::FRAC_PI_2))
                     .to_vec(),
             };
-            let courbe = courber(&droit, &texte);
+            let courbe = courber(&droit, &texte).expect("texte courbé");
             let sommets = &courbe.rows[0].visuals.mesh.vertices;
             assert_eq!(sommets.len(), 8, "deux lettres, et rien pour l'espace");
             let boite =

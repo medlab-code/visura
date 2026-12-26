@@ -631,9 +631,13 @@ fn ajuster(segments: &[Segment], cap: f64) -> Option<Verticales> {
     // Une arête donne un segment par bande qu'elle traverse : leurs erreurs ne sont pas indépendantes, on compte les
     // arêtes distinctes (cap à LARGEUR_ARETE° près).
     let lambda = (a11 + a22) / 2.0 - (((a11 - a22) / 2.0).powi(2) + a12 * a12).sqrt();
+    let nb_classes = (360.0 / LARGEUR_ARETE).round() as i64;
     let mut classes: Vec<i64> = gardes
         .iter()
-        .map(|&i| (azimuts[i] / LARGEUR_ARETE).round_ties_even() as i64)
+        .map(|&i| {
+            ((azimuts[i].rem_euclid(360.0) / LARGEUR_ARETE).round_ties_even() as i64)
+                .rem_euclid(nb_classes)
+        })
         .collect();
     classes.sort_unstable();
     classes.dedup();
@@ -882,6 +886,36 @@ mod tests {
         assert_eq!(
             estimer_bande(&vide, 0.0),
             Estimation::echec(RaisonEchec::PhotoIllisible)
+        );
+    }
+
+    #[test]
+    fn classes_d_aretes_bouclent_entre_359_et_0_degres() {
+        let segment = |azimut: f64| Segment {
+            bas: (azimut, -10.0),
+            haut: (azimut + 0.2, 10.0),
+        };
+        let pres_de_zero = [
+            segment(0.2),
+            segment(359.8),
+            segment(90.0),
+            segment(180.0),
+            segment(270.0),
+        ];
+        let tournes = [
+            segment(10.2),
+            segment(9.8),
+            segment(100.0),
+            segment(190.0),
+            segment(280.0),
+        ];
+        let v0 = ajuster(&pres_de_zero, 0.0).expect("ajustement 0°");
+        let v10 = ajuster(&tournes, 10.0).expect("ajustement 10°");
+        assert!(
+            (v0.sigma - v10.sigma).abs() < 1e-6,
+            "{} vs {}",
+            v0.sigma,
+            v10.sigma
         );
     }
 }

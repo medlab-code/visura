@@ -1027,6 +1027,10 @@ impl Carte {
         self.derniere_zone
     }
 
+    pub fn effacer_zone(&mut self) {
+        self.derniere_zone = None;
+    }
+
     /// Vrai si la dernière image a réutilisé les couches fixes en cache (pour le chronomètre).
     pub fn couches_fixes_reutilisees(&self) -> bool {
         self.couches_fixes.reutilises()

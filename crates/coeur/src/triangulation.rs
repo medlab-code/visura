@@ -674,8 +674,17 @@ pub fn trianguler_avec_sol_lu(
     else {
         return Ok(avec_sol_des_photos);
     };
-    let avec_sol_lu = trianguler(visees, au_sol, Some(lu.sol))?;
     let proche = |t: &Triangulation| lu.distance_a(t.position) < REUTILISATION_SOL;
+    let avec_sol_lu = match trianguler(visees, au_sol, Some(lu.sol)) {
+        Ok(t) => t,
+        Err(erreur) => {
+            return if proche(&avec_sol_des_photos) {
+                Err(erreur)
+            } else {
+                Ok(avec_sol_des_photos)
+            };
+        }
+    };
     if proche(&avec_sol_des_photos) || proche(&avec_sol_lu) {
         Ok(avec_sol_lu)
     } else {
@@ -888,9 +897,10 @@ fn resultat_3d(
     let mut incertitude = demi_grand_axe(horizontale[0], horizontale[1], horizontale[2]);
     let mut relative = incertitude;
     if meme_sequence(visees) {
-        // Part commune aux photos d'une séquence (voir `resultat_en_plan`)
+        // Part commune aux photos d'une séquence (voir `resultat_en_plan`).
+        // `incertitude` garde la formule de web-measures (parité `triangulation.json`).
         incertitude = plus_grand(incertitude, moyenne(&precisions));
-        relative = incertitude_relative(visees, distances, horizontale);
+        relative = incertitude_relative(visees, distances, horizontale).min(incertitude);
     }
     let mut residus = Vec::new();
     let mut ecarts = Vec::new();
@@ -1487,6 +1497,52 @@ mod tests {
                 ..Visee::new(DIJON, 20.0)
             };
             assert_eq!(trianguler_3d(&[v.clone(), v], false, None), None);
+        }
+
+        #[test]
+        fn sol_lu_eloigne_qui_echoue_n_empeche_pas_la_triangulation() {
+            let cible = point(0.0, 15.0);
+            let p1 = point(-2.0, 0.0);
+            let p2 = point(2.0, 0.0);
+            let v = |p: LonLat| Visee {
+                precision_gps: Some(0.5),
+                inclinaison: Some((-2.0_f64).atan2(15.0).to_degrees()),
+                altitude: Some(302.0),
+                altitude_sol: Some(300.0),
+                ..visee_vers(p, cible)
+            };
+            let visees = [v(p1), v(p2)];
+            let sol_loin = SolAuPoint {
+                position: point(0.0, 45.0),
+                // Sol absurde : forcerait le point derrière les photos s'il était utilisé.
+                sol: AltitudeSol::lidar(350.0),
+            };
+            let sans = trianguler_avec_sol_lu(&visees, true, None).expect("sans sol lu");
+            let avec =
+                trianguler_avec_sol_lu(&visees, true, Some(&sol_loin)).expect("sol éloigné ignoré");
+            assert_eq!(avec.position, sans.position);
+        }
+
+        #[test]
+        fn incertitude_relative_ne_depasse_pas_incertitude_en_3d() {
+            let cible = point(0.0, 30.0);
+            let p1 = point(-3.0, 0.0);
+            let p2 = point(3.0, 0.0);
+            let v = |p: LonLat| Visee {
+                precision_gps: Some(0.05),
+                gps_de_releve: true,
+                sequence: Some("seq-rtk".to_owned()),
+                erreur_cap: Some(5.0),
+                inclinaison: Some((-2.0_f64).atan2(30.0).to_degrees()),
+                altitude: Some(302.0),
+                erreur_inclinaison: Some(0.1),
+                ..visee_vers(p, cible)
+            };
+            let res = trianguler(&[v(p1), v(p2)], false, None).expect("triangulation 3D");
+            assert_eq!(res.methode, Methode::Espace);
+            let abs = res.incertitude.expect("incertitude absolue");
+            let rel = res.incertitude_relative.expect("incertitude relative");
+            assert!(rel <= abs, "relative {rel} > absolue {abs}");
         }
     }
 }

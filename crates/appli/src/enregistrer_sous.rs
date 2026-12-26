@@ -30,7 +30,7 @@ pub fn enregistrer_sous(
 
 /// Chemin choisi, avec `extension` ajoutée s'il ne finit pas par elle : « PR 12.5 » n'a pas d'extension. Erreur si ce nom
 /// complété existe déjà : la fenêtre n'a demandé de confirmer le remplacement que pour le nom saisi.
-fn avec_extension(choisi: PathBuf, extension: &str) -> Result<PathBuf, String> {
+pub fn avec_extension(choisi: PathBuf, extension: &str) -> Result<PathBuf, String> {
     let presente = choisi
         .extension()
         .is_some_and(|saisie| saisie.eq_ignore_ascii_case(extension));

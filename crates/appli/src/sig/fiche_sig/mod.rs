@@ -22,7 +22,7 @@ use coeur::sig::projection::{
 use coeur::sig::{ObjetSig, attributs_fiche};
 use coeur::vue::normaliser_angle;
 use eframe::egui::{
-    Align2, Area, Color32, ColorImage, Context, Id, Modal, Order, Rect, RichText, UiKind, pos2,
+    Align2, Area, Color32, ColorImage, Context, Id, Key, Modal, Order, Rect, RichText, UiKind, pos2,
 };
 use geo::geodesie::LonLat;
 use interface::tache::Tache;
@@ -395,6 +395,7 @@ impl SessionFichesSig {
             Ok(Some(photo)) => {
                 let affichee = app.photo.as_ref().is_some_and(|p| p.fiche.id == photo.id);
                 preparation.photo_cible = Some(Box::new(photo.clone()));
+                preparation.debut = Instant::now();
                 return (!affichee).then_some(ActionFiches::OuvrirPhoto(photo));
             }
             Ok(None) => {
@@ -418,6 +419,14 @@ impl SessionFichesSig {
             return Etat::Inactif;
         }
         let premier = preparation.demande.ids[0];
+        if app
+            .sig
+            .couche()
+            .and_then(|c| c.couche.objets.get(premier))
+            .is_none()
+        {
+            return self.abandonner("Cadrage type impossible : objet retiré.");
+        }
         if let Some(cible) = &preparation.photo_cible
             && let Some(photo) = app.photo
             && photo.fiche.id == cible.id
@@ -445,6 +454,7 @@ impl SessionFichesSig {
         if dessiner_bandeau_attente(app.ctx, app.zone_photo, texte, true) {
             return self.abandonner("Cadrage type annulé.");
         }
+        app.ctx.request_repaint_after(Duration::from_millis(100));
         Etat::PreparationCadrageType(preparation)
     }
 
@@ -465,6 +475,9 @@ impl SessionFichesSig {
                 demarrer_choix_fichier(&app, recadrage.demande, ModeCadrage::Type(cadrage))
             }
             Some(ReponseCadrage::Valider) => {
+                if app.photo.is_none() {
+                    return self.abandonner("Aucune photo affichée.");
+                }
                 demarrer_choix_fichier(&app, recadrage.demande, ModeCadrage::VueActuelle)
             }
         }
@@ -472,9 +485,12 @@ impl SessionFichesSig {
 
     fn avancer_choix_fichier(&mut self, mut choix: ChoixFichier, app: ContexteFiches<'_>) -> Etat {
         match choix.tache.relever() {
-            Some(Some(chemin)) => {
-                Etat::ExportEnCours(Box::new(self.demarrer_le_lot(choix, chemin, &app)))
-            }
+            Some(Some(chemin)) => match crate::enregistrer_sous::avec_extension(chemin, "pdf") {
+                Ok(chemin) => {
+                    Etat::ExportEnCours(Box::new(self.demarrer_le_lot(choix, chemin, &app)))
+                }
+                Err(e) => self.abandonner(format!("Fiche PDF impossible : {e}")),
+            },
             Some(None) => Etat::Inactif,
             None if !choix.tache.en_cours() => {
                 self.abandonner("Le choix du fichier s'est interrompu.")
@@ -491,12 +507,9 @@ impl SessionFichesSig {
     fn demarrer_le_lot(
         &self,
         choix: ChoixFichier,
-        mut chemin: PathBuf,
+        chemin: PathBuf,
         app: &ContexteFiches<'_>,
     ) -> LotExport {
-        if chemin.extension().is_none() {
-            chemin.set_extension("pdf");
-        }
         let ChoixFichier {
             demande: Demande { ids, champs, titre },
             nom_couche,
@@ -576,6 +589,7 @@ impl SessionFichesSig {
 
             let mut seq_ret = sequence_commune.clone();
             let mut dec_ret = decalage_rang.unwrap_or(0);
+            let mut photo_type_objet0 = None;
 
             if propre_photo
                 && seq_ret.is_none()
@@ -590,8 +604,10 @@ impl SessionFichesSig {
                 {
                     dec_ret = distance_en_rangs(&client, &api, &p_base, &p_choisie);
                 }
+                photo_type_objet0 = Some(p_choisie);
             }
 
+            let deja_decalee = photo_type_objet0.is_some();
             let id_recalage = obj.photo_de_recalage().map(str::to_owned);
             let photo_proximite = (!propre_photo)
                 .then_some(photo_affichee.as_ref())
@@ -599,7 +615,9 @@ impl SessionFichesSig {
                 .filter(|p| distance_m(p.position, sommet.lon_lat()) <= RAYON_PHOTO_OBJET_M)
                 .cloned();
 
-            let mut photo_trouvee = if seq_ret.is_some() {
+            let mut photo_trouvee = if let Some(p) = photo_type_objet0 {
+                Some(p)
+            } else if seq_ret.is_some() {
                 trouver_photo_objet(
                     &client,
                     &api,
@@ -620,7 +638,8 @@ impl SessionFichesSig {
                 seq_ret = photo_trouvee.as_ref().and_then(|p| p.sequence.clone());
             }
 
-            if dec_ret != 0
+            if !deja_decalee
+                && dec_ret != 0
                 && let Some(p) = photo_trouvee.take()
             {
                 photo_trouvee = Some(decaler_photo_sequence(&client, &api, p, dec_ret));
@@ -922,7 +941,9 @@ fn attendre_le_rendu(
         .photo
         .as_ref()
         .is_some_and(|p| !p.en_chargement() && !p.hd_en_cours() && !p.envois_en_attente());
-    let carte_prete = app.disposition == Disposition::Detachee || !app.carte.en_cours();
+    let carte_prete = app.disposition == Disposition::Detachee
+        || app.carte.derniere_zone().is_none()
+        || !app.carte.en_cours();
     let delai_passe = debut.elapsed() >= DELAI_RENDU_S;
     // Une carte incomplète n'empêche pas la fiche, une photo incomplète si.
     if *images_propres == 0 && delai_passe && !photo_prete {
@@ -1027,7 +1048,7 @@ fn dessiner_bandeau_attente(
         .order(Order::Foreground)
         .pivot(Align2::CENTER_BOTTOM)
         .fixed_pos(pos);
-    Modal::new(Id::unique("bandeau_fiche_sig"))
+    let modal = Modal::new(Id::unique("bandeau_fiche_sig"))
         .area(area)
         .backdrop_color(Color32::TRANSPARENT)
         .show(ctx, |ui| {
@@ -1037,8 +1058,8 @@ fn dessiner_bandeau_attente(
                 annulable && ui.button("Annuler").clicked()
             })
             .inner
-        })
-        .inner
+        });
+    modal.inner || (annulable && ctx.input(|i| i.key_pressed(Key::Escape)))
 }
 
 #[allow(clippy::too_many_arguments)]

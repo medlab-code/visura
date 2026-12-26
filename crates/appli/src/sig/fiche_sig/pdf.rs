@@ -965,6 +965,11 @@ fn preparer_pied(polices: &Polices, fiche: &FicheObjetPdf) -> PiedDePage {
     let taille = 11.5_f32;
     let hauteur_ligne = taille * INTERLIGNE;
 
+    let texte_fin = if fiche.legende_photo.is_empty() {
+        format!(" · instance {}", fiche.instance)
+    } else {
+        format!(" · {} · instance {}", fiche.legende_photo, fiche.instance)
+    };
     let info_segments = [
         SegmentTexte {
             texte: "Photo ".to_owned(),
@@ -977,7 +982,7 @@ fn preparer_pied(polices: &Polices, fiche: &FicheObjetPdf) -> PiedDePage {
             couleur: ENCRE,
         },
         SegmentTexte {
-            texte: format!(" · {} · instance {}", fiche.legende_photo, fiche.instance),
+            texte: texte_fin,
             gras: false,
             couleur: GRIS,
         },
@@ -1480,5 +1485,20 @@ mod tests {
         let texte = String::from_utf8_lossy(&pdf);
         assert!(texte.starts_with("%PDF-"));
         assert!(texte.contains("/Count 2"));
+    }
+
+    #[test]
+    fn pied_sans_legende_ne_double_pas_le_separateur() {
+        let mut fiche = fiche_exemple(1, false);
+        fiche.legende_photo.clear();
+        let polices = Polices::charger().expect("polices");
+        let pied = preparer_pied(polices, &fiche);
+        let texte: String = pied
+            .lignes_info
+            .iter()
+            .flat_map(|ligne| ligne.iter().map(|s| s.texte.as_str()))
+            .collect();
+        assert!(!texte.contains("·  ·"), "séparateur doublé : {texte}");
+        assert!(texte.contains(&format!(" · instance {}", fiche.instance)));
     }
 }

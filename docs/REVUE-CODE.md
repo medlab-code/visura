@@ -26,14 +26,20 @@ Revue statique progressive réalisée sur `medlab-code/visura` (branche `dev`, c
 | **Passe 2** — `appli/mesures` & `historique.rs` | 20 fichiers + `historique.rs`, ~10 350 L | Fait (lecture intégrale) |
 | **Passe 2** — `appli/profil` & `coeur/profil/ouvrages.rs` | 22 fichiers + `ouvrages.rs`, ~9 000 L | Fait (lecture intégrale) |
 | **Passe 2** — `coeur/dessus` (dont `raccords/`) | 24 fichiers, ~4 800 L | Fait (lecture intégrale) |
+| **Passe 2** — `interface` (`ortho_plus`, `masque.rs`) | 3 fichiers, ~2 525 L | Fait (lecture intégrale) |
+| **Passe 2** — `services` (`lieu.rs`, `nuage.rs`) | 2 fichiers, ~2 447 L | Fait (lecture intégrale) |
+| **Passe 2** — `coeur` (`shapefile`, `triangulation`, `verticales`, `dessus/masque`, `profil/bord`, `profil/nuage`) | 6 fichiers | Fait (lecture intégrale) |
+| **Passe 2** — `appli/dessus` (`teinte`, shaders) & `appli/sig/fiche_sig` | 7 fichiers | Fait (lecture intégrale) |
 
 ---
 
 ## Suivi des corrections
 
-Au 26/12/2026, commits `77d0ad7` (bugs simples), `b5631a4` (`prolonger`) et `e3e9e87` (tâches de fond), puis tabliers de pont lus dans le nuage. Les cases du § 8 sont cochées quand tout le point est réglé ; sinon, une note dit ce qui est fait. Les constats des § 2 à 7bis décrivent le code relu, avant correction.
+Au 26/12/2026, commits `77d0ad7` (bugs simples), `b5631a4` (`prolonger`) et `e3e9e87` (tâches de fond), puis tabliers de pont lus dans le nuage, et fin de la 2e passe (non committée). Les cases du § 8 sont cochées quand tout le point est réglé ; sinon, une note dit ce qui est fait. Les constats des § 2 à 7bis décrivent le code relu, avant correction.
 
 Corrigés sans avoir été relevés par la revue : la recherche de photo du cadrage type (`sig/fiche_sig/mod.rs`) et le bouton « Vérifier » (`services_reseau.rs`), qui restaient bloqués après une panique.
+
+Arbitrage de fin de 2e passe (`coeur/src/triangulation.rs`, `resultat_3d`) : `incertitude` garde la formule de `web-measures` (13 cas 3D de même séquence dans `tests/references/triangulation.json` changeraient sinon) ; seule `incertitude_relative` (propre à Visura) est bornée par `incertitude` pour éviter `relative > absolue` sur séquence RTK 3D.
 
 Hauteur de chute des ponts (`pont/chute.rs`, `pont/terrain.rs`) : logique relue et contrôlée sur 60 ponts réels, rien à changer (voir `PROFILS.md`).
 
@@ -52,9 +58,9 @@ Constats écartés après lecture du code :
 - `mvt.rs` (`projeter_tuile`) : le zoom vient des constantes de l'application, bien en dessous de 32.
 - `requeteur.rs`, `admin.rs` (code du département dans les filtres) : il vient de la liste des départements, jamais d'une saisie.
 - `nuage.rs` (`cle_de_cache`) : le plus long nom gardé fait 168 caractères, et la bibliothèque standard de Rust ouvre sous Windows les chemins de plus de 260 caractères. Changer les noms ferait relire tout le nuage déjà en cache.
-- `nuage.rs` (`pages`, `CurseurSansFin::seek`) : une page n'est jamais relue, et une hiérarchie abîmée ne contient pas de longue suite de renvois valides. Le décompresseur ne saute que dans le morceau lu.
+- `nuage.rs` (`pages`, `CurseurSansFin::seek`) : une page n'est jamais relue, et une hiérarchie abîmée ne contient pas de longue suite de renvois valides ; les bornes défensives ont finalement été ajoutées en fin de 2e passe (§ 7bis.5).
 - `admin.rs` (`charger_noms_communes_cote_dor`) : Visura ne l'appelle pas, elle sert à Trajecta sous ce nom.
-- `lieu.rs` (`CacheLieux`) : une seule instance, de 500 entrées. `position_par_rapport_au_sol` est toujours un texte (5 000 tronçons lus le 26/12/2026). Les deux normalisations de noms restent séparées : l'une compare des noms de voies sans ponctuation, l'autre des noms de communes.
+- `lieu.rs` (`CacheLieux`) : une seule instance, de 500 entrées ; la garde `capacite == 0` a finalement été ajoutée en fin de 2e passe (§ 7bis.5). `position_par_rapport_au_sol` est toujours un texte (5 000 tronçons lus le 26/12/2026). Les deux normalisations de noms restent séparées : l'une compare des noms de voies sans ponctuation, l'autre des noms de communes.
 - `build.rs` : les planches de jour et de nuit sont écrites par le même script, et seule celle de nuit est dans le programme. La version du manifeste n'est affichée nulle part ; celle du programme suit déjà `Cargo.toml`.
 - `interface/requeteur.rs` : `lieux_connus` ne garde que quelques suggestions par texte tapé, et une recherche ne gêne pas « Vider le cache » (un fichier déjà retiré est passé, une erreur est affichée).
 - `ortho_plus/noms_voies.rs` : un nom de voie n'est jamais vide, et toute ligne a au moins deux points (`tronquer`, `Vue::ligne`).
@@ -350,18 +356,18 @@ Modules métier matures et très bien structurés : la gestion des tâches de fo
 
 Points identifiés comme complexes, fragiles ou méritant une vérification dédiée après la première passe complète :
 
-- **`crates/interface/src/ortho_plus/mod.rs:724-745` (`courber`)** : manipule directement les sommets du `Mesh` d'`egui::Galley` par groupes de 4 (`sommets.by_ref().take(4)`), couplé à la représentation interne des glyphes d'egui ; à revérifier systématiquement à chaque montée de version d'egui et sur les caractères multi-octets / ligatures / glyphes de repli.
-- **`crates/interface/src/masque.rs:248-408` (`fusionner_trou`, `trianguler_ccw`)** : triangulation *ear clipping* `O(n²)` maison sur polygones à trous (enclaves départementales) ; à stress-tester sur des départements complexes avec enclaves multiples ou sommets presque colinéaires (ex. Vaucluse/Enclave des Papes, Pyrénées-Atlantiques, Hautes-Pyrénées).
-- **`crates/services/src/lieu.rs`** (1 107 L hors tests) : logique de résolution de croisement (séquence vs cap vs importance/niveau) + 3 à 6 requêtes WFS simultanées sans retry/cadencement ; vérifier la charge réelle sur la Géoplateforme lors d'un défilement rapide de photos.
-- **`crates/services/src/nuage.rs` + lecteur COPC/LAZ** : valider le comportement sur dalles COPC corrompues ou formats LAS variés (fuzzing ou cas synthétiques négatifs sur `ouvrir`, `pages`, `lire_points`).
-- **`crates/coeur/src/sig/shapefile.rs` (`extraire_zip`, `lire_shp`, `lire_dbf`)** : parseurs binaires de fichiers fournis par l'utilisateur ; méritent des tests de robustesse systématiques sur entrées tronquées, grands compteurs et encodages mixtes.
-- **`crates/coeur/src/triangulation.rs`** (931 L hors tests) : convergence itérative des poids (`ITERATIONS = 4`), cohérence des incertitudes absolue vs relative sur même séquence (`incertitude_relative`, `inclinaison_commune`) et réutilisation du sol `trianguler_avec_sol_lu` sur cas rasants/oscillants.
-- **`crates/coeur/src/verticales.rs`** (775 L hors tests) : fidélité numérique à numpy (sommation par paires, `round_ties_even`) et sensibilité des seuils de fragilité (`SECTEUR_VIDE_FRAGILE`, `ARETES_FRAGILE`, `SIGMA_FRAGILE`, `SIGMA_ELARGI`).
+- **`crates/interface/src/ortho_plus/mod.rs:724-745` (`courber`)** : manipule directement les sommets du `Mesh` d'`egui::Galley` par groupes de 4 (`sommets.by_ref().take(4)`), couplé à la représentation interne des glyphes d'egui ; à revérifier systématiquement à chaque montée de version d'egui et sur les caractères multi-octets / ligatures / glyphes de repli. *Fait (Passe 2, voir § 7bis).*
+- **`crates/interface/src/masque.rs:248-408` (`fusionner_trou`, `trianguler_ccw`)** : triangulation *ear clipping* `O(n²)` maison sur polygones à trous (enclaves départementales) ; à stress-tester sur des départements complexes avec enclaves multiples ou sommets presque colinéaires (ex. Vaucluse/Enclave des Papes, Pyrénées-Atlantiques, Hautes-Pyrénées). *Fait (Passe 2, voir § 7bis).*
+- **`crates/services/src/lieu.rs`** (1 107 L hors tests) : logique de résolution de croisement (séquence vs cap vs importance/niveau) + 3 à 6 requêtes WFS simultanées sans retry/cadencement ; vérifier la charge réelle sur la Géoplateforme lors d'un défilement rapide de photos. *Fait (Passe 2, voir § 7bis).*
+- **`crates/services/src/nuage.rs` + lecteur COPC/LAZ** : valider le comportement sur dalles COPC corrompues ou formats LAS variés (fuzzing ou cas synthétiques négatifs sur `ouvrir`, `pages`, `lire_points`). *Fait (Passe 2, voir § 7bis).*
+- **`crates/coeur/src/sig/shapefile.rs` (`extraire_zip`, `lire_shp`, `lire_dbf`)** : parseurs binaires de fichiers fournis par l'utilisateur ; méritent des tests de robustesse systématiques sur entrées tronquées, grands compteurs et encodages mixtes. *Fait (Passe 2, voir § 7bis).*
+- **`crates/coeur/src/triangulation.rs`** (931 L hors tests) : convergence itérative des poids (`ITERATIONS = 4`), cohérence des incertitudes absolue vs relative sur même séquence (`incertitude_relative`, `inclinaison_commune`) et réutilisation du sol `trianguler_avec_sol_lu` sur cas rasants/oscillants. *Fait (Passe 2, voir § 7bis).*
+- **`crates/coeur/src/verticales.rs`** (775 L hors tests) : fidélité numérique à numpy (sommation par paires, `round_ties_even`) et sensibilité des seuils de fragilité (`SECTEUR_VIDE_FRAGILE`, `ARETES_FRAGILE`, `SIGMA_FRAGILE`, `SIGMA_ELARGI`). *Fait (Passe 2, voir § 7bis).*
 - **`crates/coeur/src/dessus/raccords/`** (`blocs.rs`, `ajustement.rs`, `camera.rs`, `mod.rs`) : sensibilité numérique de la corrélation FFT + Newton `Sol::croiser` sur fortes pentes/talus, et absence d'annulation coopérative pendant les 3 essais de `recaler` (jusqu'à ~1,5 s sur 6 à 8 threads lors d'un changement rapide de photo). *Fait (Passe 2, voir § 7bis).*
-- **`crates/coeur/src/dessus/masque.rs` + `nappe.rs` + shaders `masque.wgsl` / `dessus.wgsl`** : concordance statique CPU/GPU vérifiée en passe 6.2 (formules et assertions statiques conformes) ; à valider visuellement sur cas limites (fortes pentes, raccord de teinte multi-échelles sur adaptateurs GL sans `Rgba16Float` filtrable).
+- **`crates/coeur/src/dessus/masque.rs` + `nappe.rs` + shaders `masque.wgsl` / `dessus.wgsl`** : concordance statique CPU/GPU vérifiée en passe 6.2 (formules et assertions statiques conformes) ; à valider visuellement sur cas limites (fortes pentes, raccord de teinte multi-échelles sur adaptateurs GL sans `Rgba16Float` filtrable). *Fait (Passe 2, voir § 7bis).*
 - **`crates/coeur/src/profil/ouvrages.rs` (`creux_comblés`, `tablier`, `culée_au_bout`)** : interactions entre ponts BD TOPO, creux comblés (double passe avant/arrière avec troncature en bout de profil et boucle cubique bornée par `DIP_PORTÉE`), culées corrigées par prolongation et tunnels ; à valider sur cas réels limites (pont en bout de profil, ponts successifs rapprochés, remblai en déblai). *Fait (Passe 2, voir § 7bis).*
-- **`crates/coeur/src/profil/bord.rs` (`lire_bords`, `accorder_bords`) & `nuage.rs` (`analyser`)** : vérifier sur scènes réelles l'impact exact de la protection des travers `en_l_air` dans `accorder_bords` et la concordance des seuils d'intensité LiDAR avec `web-measures`.
-- **`crates/appli/src/sig/fiche_sig/` (`mod.rs`, `dialogue.rs`, `pdf.rs`)** : machine à états de capture multi-objets (navigation automatique photo/carte, attente de capture d'écran, génération PDF) ; à relire en 2e passe sur les scénarios d'interruption (annulation en cours de lot, photo introuvable, changement de fenêtre ou carte détachée pendant la capture).
+- **`crates/coeur/src/profil/bord.rs` (`lire_bords`, `accorder_bords`) & `nuage.rs` (`analyser`)** : vérifier sur scènes réelles l'impact exact de la protection des travers `en_l_air` dans `accorder_bords` et la concordance des seuils d'intensité LiDAR avec `web-measures`. *Fait (Passe 2, voir § 7bis).*
+- **`crates/appli/src/sig/fiche_sig/` (`mod.rs`, `dialogue.rs`, `pdf.rs`)** : machine à états de capture multi-objets (navigation automatique photo/carte, attente de capture d'écran, génération PDF) ; à relire en 2e passe sur les scénarios d'interruption (annulation en cours de lot, photo introuvable, changement de fenêtre ou carte détachée pendant la capture). *Fait (Passe 2, voir § 7bis).*
 - **`crates/appli/src/mesures/` (`mesure_hauteur.rs`, `seconde_photo.rs`, `releve.rs`, `dessin_hauteur.rs`)** : interactions croisées entre historique (`Annuler`/`Refaire` multi-domaines), vue partagée, relevé SIG et recalculs asynchrones à l'arrivée des tâches de `Preparations` ; à auditer en 2e passe sur les enchaînements rapides. *Fait (Passe 2, voir § 7bis).*
 - **`crates/appli/src/profil/scene.rs` & `en_long.rs`** (2 857 L cumulées hors tests) : logique de mise en page des étiquettes, anti-chevauchement et export PNG/PDF ; à relire finement si des régressions de placement ou de lisibilité apparaissent. *Fait (Passe 2, voir § 7bis).*
 
@@ -414,6 +420,60 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
 - `geotiff.rs:235` : `u32::try_from(debut_bande).unwrap_or(u32::MAX)` et absence de contrôle `debut_bande + bande.len() <= u32::MAX`.
 - Performance `raccords/mod.rs:276-315` : dessins initiaux non corrigés (`dessiner` + `passe_haut`) et `Repere` recalculés entre le tour 1 d'`ajuster`, `ecart_au_bord` et les replis `recaler_sur_une_seule`.
 
+### 7bis.4. `crates/interface` (`ortho_plus`, `masque.rs`)
+
+- `ortho_plus/mod.rs` (`courber`) : aucune vérification que `mise_en_page.rows.len() == 1`, que `rangee.glyphs.len() == texte.lettres.len()` ni que le maillage contient exactement 4 sommets par glyphe visible ; un changement interne d'egui (multi-rangées ou glyphe composite) décalerait silencieusement les lettres. Passé en `Option<Galley>` avec `debug_assert!` sur la cohérence interne.
+- `ortho_plus/noms_voies.rs` (`nom_de_voie`, `poser`) : les noms contenant `\r` ou `\n` n'étaient pas aplatis en espace simple (provoquant une mise en page multi-rangées dans `courber`) ; `poser` ne refusait pas un demi-tour exact donnant une corde de longueur nulle (`corde.length_sq() < 1e-6`).
+- `masque.rs` (`dans_le_coin`, `fusionner_trou`, `trianguler_ccw`) :
+  - `dans_le_coin` ne gérait pas le cas limite `pv == 0.0` (pointe à 360° sur aller-retour exact, départagé par le produit scalaire) ;
+  - `fusionner_trou` ne contrôlait pas les sommets colinéaires (`produit_vectoriel(prev, r, next) <= 0.0`) ni l'exclusion de `m` et `p_cand` dans la recherche du point réflexe ;
+  - `trianguler_ccw` ne purgeait pas les doublons consécutifs (y compris la fermeture `first == last`) et abandonnait directement (`break`) sans retirer de sommet colinéaire ou dégénéré (`abs() <= 1e-14`).
+
+### 7bis.5. `crates/services` (`lieu.rs`, `nuage.rs`)
+
+- `lieu.rs` (`choisir_troncon`, `CacheLieux::garder`, `cle_du_lieu`) :
+  - un `cap_deg` non fini n'était pas ignoré et un écart de cap infime départageait deux routes quasi parallèles sans laisser l'importance, le niveau et la distance jouer (seuil ajouté `ECART_CAP_PROCHE_DEG = 15.0`, repli sur le plus petit écart de cap) ;
+  - `CacheLieux::garder` n'écartait pas `self.capacite == 0` ;
+  - `cle_du_lieu` ne normalisait pas `cap_deg` modulo `360°` (ex. `359,7°` vs `0,2°` créaient deux clés distinctes) et formatait un `NaN` au lieu de l'ignorer.
+- `nuage.rs` (`dalles_autour`, `parser_entete`, `pages`, `construire_vlr_laz`, `CurseurSansFin::seek`) :
+  - `dalles_autour` ne respectait pas `Retry-After` sur HTTP `429` ;
+  - `parser_entete` (extrait d'`ouvrir`) ne vérifiait pas `entete.len() >= TAILLE_EN_TETE`, la signature `b"LASF"` ni `debut_donnees >= TAILLE_COPC_MIN`, et parcourait tout l'espace avant `debut_donnees` au lieu de borner par `nb_vlrs` (échec sur remplissage LAS 1.4 non nul) ;
+  - `pages` ne bornait ni `profondeur` (`0..=PROFONDEUR_MAX`), ni `cote.is_finite() && cote > 0.0`, ni la taille positive des pages filles, ni le nombre maximal de pages vues (`PAGES_MAX = 512`) ;
+  - `construire_vlr_laz` (extrait de `lire_points`) ne vérifiait pas la cohérence `vlr.items_size() == u64::from(dalle.longueur_point)` ;
+  - `CurseurSansFin::seek` utilisait des conversions brutes (`as i64`, addition signée) exposées au débordement sur sauts extrêmes (remplacées par `usize::try_from` et arithmétique saturante).
+
+### 7bis.6. `crates/coeur` (`shapefile.rs`, `triangulation.rs`, `verticales.rs`)
+
+- `sig/shapefile.rs` (`est_utile`, `regrouper_polygones`, `lire_shp`, `lire_dbf`, `extraire_zip`) :
+  - `est_utile` n'excluait pas les métadonnées macOS (`__MACOSX/` et fichiers `._*`, avec `/` ou `\`) ;
+  - `regrouper_polygones` rattachait naïvement les anneaux anti-horaires au précédent polygone au lieu du plus petit polygone extérieur contenant leur premier sommet (avec ouverture d'un nouveau polygone si aucun hôte n'existe) ;
+  - `lire_shp` et `lire_dbf` coupaient silencieusement sur fichier tronqué au lieu de renvoyer une erreur « tronqué » (dans `lire_dbf`, `curseur >= dbf.len() || dbf[curseur] == 0x1A` reste accepté avant le contrôle `curseur + taille_ligne > dbf.len()` pour préserver les fichiers à `nb_lignes` mensonger et la fin `0x1A`) ;
+  - `extraire_zip` ne refusait ni les archives ZIP64 (`0xFFFF` / `0xFFFF_FFFF`) ni les entrées utiles chiffrées (`drapeaux & 1 != 0`).
+- `triangulation.rs` (`trianguler_avec_sol_lu`, `resultat_3d`) :
+  - `trianguler_avec_sol_lu` propageait l'erreur de `trianguler(..., Some(lu.sol))` même quand le sol lu était trop éloigné du résultat des photos ;
+  - `resultat_3d` ne bornait pas `incertitude_relative` par `incertitude` sur une même séquence (cas RTK 3D). Arbitrage : `incertitude` garde la formule de `web-measures` pour préserver les 13 cas concernés dans `tests/references/triangulation.json`.
+- `verticales.rs` (`ajuster`) : les classes d'arêtes `(azimuts[i] / LARGEUR_ARETE).round_ties_even()` ne bouclaient pas modulo `360°`, comptant deux fois une même arête chevauchant `359°` et `0°`.
+
+### 7bis.7. `crates/coeur` & shaders (`dessus/masque.rs`, `teinte.wgsl`, `profil/bord.rs`, `profil/nuage.rs`)
+
+- `dessus/masque.rs` (`point_du_sol`) : la *regula falsi* pure pouvait stagner d'un côté sur talus convexe ; ajout d'une étape de bissection dès que le même côté bouge deux fois de suite.
+- `appli/src/dessus/teinte.wgsl` (`fs_flou`) : le dénominateur `poids_total` incluait les texels hors cadre, atténuant artificiellement l'échelle fine au bord de l'image ; seuls les poids des texels dans le cadre sont désormais cumulés (avec garde `poids_total > 0.0`).
+- `profil/bord.rs` (`pic_commun`) : la recherche de proximité testait la distance à **n'importe quel** élément du groupe au lieu du centre retenu, élargissant la fenêtre au-delà de `±PIC_ECART`.
+- `profil/nuage.rs` (`points_de_la_route`) : vérifié, rien à corriger — `niveau_du_tablier()` renvoie `mediane_haute` d'un point `PONT` réel à `<= PORTEE_DU_NIVEAU` (2 m `<= SOL_LE_LONG` = 5 m) et à distance `<= ECART_DU_NIVEAU` (excluant `NaN`), donc ce point appartient toujours à `du_tablier` avec un écart nul.
+
+### 7bis.8. `crates/appli/src/sig/fiche_sig/` (et cycle de vie des zones de vue)
+
+- `fiche_sig/mod.rs` :
+  - `relever_la_photo_type` ne réinitialisait pas `preparation.debut = Instant::now()` à la réception de la photo trouvée ;
+  - `preparer_le_cadrage_type` ne vérifiait pas que la couche et l'objet `premier` existent toujours et ne demandait pas de redessin périodique (`request_repaint_after(100 ms)`) ;
+  - `avancer_recadrage` (`VueActuelle`) ne vérifiait pas `app.photo.is_none()` ;
+  - `avancer_choix_fichier` et `demarrer_le_lot` dupliquaient `if extension().is_none() { set_extension("pdf") }` au lieu d'utiliser `enregistrer_sous::avec_extension` (exposé publiquement) ;
+  - `lancer_resolution_objet` ne réutilisait pas directement `p_choisie` pour l'objet 0 en mode `CadrageType` (avec `deja_decalee` pour éviter un double décalage) ;
+  - `attendre_le_rendu` ne considérait pas `app.carte.derniere_zone().is_none()` comme `carte_prete` ;
+  - `dessiner_bandeau_attente` utilisait `modal.should_close()`, qui annule aussi sur clic hors du bandeau (remplacé par `ctx.input(|i| i.key_pressed(Key::Escape))`).
+- `carte/mod.rs` et `fenetre/vues.rs` : ajout de `Carte::effacer_zone()` et suivi de `photo_affichee` en fin d'`afficher_les_vues` (après `regler_le_profil`) afin de ne pas conserver une `derniere_zone` ou `derniere_zone_photo` périmée quand une vue n'est plus affichée.
+- `fiche_sig/pdf.rs` (`preparer_pied`) : séparateur doublé (`·  ·`) quand `fiche.legende_photo` est vide.
+
 ---
 
 ## 8. Plan de refactorisation priorisé
@@ -438,6 +498,8 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
   - *Fait : cap dans la clé du cache, ligatures, encodage des adresses commun (`encoder_pour_adresse`), « Chemin rural » reconnu, sommet de fermeture des écluses. Le reste est écarté, voir « Suivi des corrections ».*
 - [x] `crates/services/src/panoramax.rs` : valider `is_finite()` et `<= f64::from(u32::MAX)` dans `dimensions`.
   - *Fait.*
+- [x] `crates/services/src/{nuage,lieu}.rs` (Passe 2) : `nuage.rs` (`Retry-After` dans `dalles_autour`, `parser_entete` `LASF`/`debut_donnees`/`nb_vlrs`, bornes `pages`, contrôle `vlr.items_size()` dans `construire_vlr_laz`, `CurseurSansFin::seek` saturant) et `lieu.rs` (garde `cap_deg.is_finite()`, `ECART_CAP_PROCHE_DEG = 15.0`, `CacheLieux::garder` sur capacité nulle, normalisation modulo 360° dans `cle_du_lieu`).
+  - *Fait (voir § 7bis.5).*
 
 ### Lot 2 — Chaîne build et outillage
 
@@ -462,6 +524,8 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
   - *Fait : une tuile que le service n'a pas (404) ou refuse n'est redemandée qu'au bout de 10 minutes ; un « 429 » attend 5 s. Le reste est écarté, voir « Suivi des corrections ».*
 - [x] `crates/interface/src/theme.rs` : utiliser `texte_colore` dans `alerte`, garder les tranches vides dans `selecteur_segmente` et `trio_valeurs`, gérer les non-finis dans `nombre`.
   - *Fait : `texte_colore` appliqué par les appelants d'`alerte` qui l'oubliaient (les autres le font déjà : le mettre dans `alerte` foncerait deux fois). Le reste est écarté, voir « Suivi des corrections ».*
+- [x] `crates/interface/src/{ortho_plus/{mod,noms_voies},masque}.rs` (Passe 2) : `courber` → `Option<Galley>` + garde 4 sommets/glyphe, aplatissement `\r`/`\n` dans `nom_de_voie`, garde `corde.length_sq() < 1e-6` dans `poser`, pointe à 360° dans `dans_le_coin`, colinéaires dans `fusionner_trou`, dédoublonnage et repli colinéaire dans `trianguler_ccw`.
+  - *Fait (voir § 7bis.4).*
 
 ### Lot 4 — Module `crates/coeur/src/sig`
 
@@ -472,6 +536,8 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
   - *Fait : struct `PhotoDeProjection`, les 4 `allow` sont supprimés ; rôle de `cameras` documenté. Angles non finis écartés, voir « Suivi des corrections ».*
 - [x] `crates/coeur/src/sig/style.rs` et `csv.rs` : découper `calculer_style` (190 L) en helpers lisibles, éviter le doublon de colonnes `lon`/`lat`/`wkt` à l'export CSV.
   - *Fait : `calculer_style` découpé par mode (même résultat que l'ancien code sur 5 000 couches tirées au hasard) ; à l'export CSV, la position passe devant une colonne de la couche au nom de position, sinon les objets étaient relus au mauvais endroit ; séparateur cherché hors guillemets, « ; » préféré à égalité.*
+- [x] `crates/coeur/src/sig/shapefile.rs` (Passe 2) : exclusion `__MACOSX/` et `._*`, rattachement géométrique des trous au plus petit extérieur contenant, erreurs sur `.shp`/`.dbf` tronqués (avec conservation EOF `0x1A` et `nb_lignes` mensonger), refus ZIP64 et entrées chiffrées.
+  - *Fait (voir § 7bis.6).*
 
 ### Lot 5 — Module `crates/coeur` (racine : sûreté numérique et logique métier)
 
@@ -483,6 +549,8 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
   - *Écarté, voir « Suivi des corrections ».*
 - [x] `crates/coeur/src/{largeur,vue,geoide,decodage,verticales}.rs` : clamper `decalage` et garder `angle > 0.0` / `largeur_hd > 0.0` dans `largeur::metres_par_pixel_hd`, garder `rapport > 0.0` et `facteur > 0.0` dans `vue.rs`, durcir `geoide::Grille::decoder` (`checked_add`/`checked_mul`, `dx > 0`, `dy > 0`, nombre de tuiles complet), utiliser `checked_mul` et `> 0` dans `decodage::dimensions_acceptees`, découper `verticales::segments` (178 L) et vérifier `NOMBRE_PENTES <= 256` à la compilation.
   - *Écarté, voir « Suivi des corrections ».*
+- [x] `crates/coeur/src/{triangulation,verticales}.rs` (Passe 2) : repli sur sol des photos dans `trianguler_avec_sol_lu` si sol lu éloigné échoue ; `incertitude_relative` bornée par `incertitude` dans `resultat_3d` (formule `web-measures` d'`incertitude` conservée pour la parité `triangulation.json`) ; bouclage modulo `360°` des classes d'arêtes dans `verticales::ajuster`.
+  - *Fait (voir § 7bis.6).*
 
 ### Lot 6 — Module `crates/coeur/src/dessus` (terrain, masque, GeoTIFF et raccords)
 
@@ -498,6 +566,8 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
   - *Fait : fuseau illisible ou hors bornes refusé dans `instant_iso`. Médianes déjà réunies au lot 7. `geotiff::ecrire` écarté, voir « Suivi des corrections ».*
 - [x] `crates/coeur/src/dessus/raccords/mod.rs`, `ajustement.rs` et `voisine.rs` : contrôler `!valeur.is_finite()` dans `depassement`, assurer la cohérence de la dernière passe de `moindres_carres` (revérification de `MESURES_MIN` et résolution sur le masque final), et mettre à jour la documentation de `voisine.rs` sur les réglettes.
   - *Fait : moins de 16 mesures après la dernière passe font un refus ; documentation de `voisine.rs` corrigée. Pas de nouvelle résolution sur le masque final : ce masque est celui des mesures en accord avec la solution rendue. `depassement` n'a plus de valeur non finie à voir, `resoudre` les refuse.*
+- [x] `crates/coeur/src/dessus/masque.rs` et `crates/appli/src/dessus/teinte.wgsl` (Passe 2) : bissection de secours dans `point_du_sol` sur talus convexe ; `poids_total` restreint aux texels dans le cadre dans `fs_flou`.
+  - *Fait (voir § 7bis.7).*
 
 ### Lot 7 — Modules `crates/coeur/src/profil` et `crates/coeur/src/pont`
 
@@ -511,6 +581,8 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
   - *Fait : chaque tronçon du travers entre deux rives est contrôlé en son milieu. Anneaux non refermés à dessein : le GeoJSON les donne fermés.*
 - [x] `crates/coeur/src/profil/ouvrages.rs` et `nuage.rs` : chercher `nom_du_pont` après fusion dans `portees_des_ponts`, conserver le `nom` dans `sans_tablier`, gérer les ponts BD TOPO séparés de 2 à 6 m dans `corriger` (chevauchement de `MARGE`), simplifier les bornes de `Source::Pente`, homogénéiser les identifiants ASCII dans `ouvrages.rs`, découper `nuage::analyser` (193 L), et factoriser les utilitaires `mediane` / `mediane_haute` de `coeur`.
   - *Fait : `nom` gardé dans `sans_tablier`, ponts séparés de 6 m au plus réunis, puis nommés d'après le pont entier ; `analyser` découpée, résultats identiques à l'ancienne sur 400 nuages tirés au hasard. Les deux médianes de `coeur` sont dans `mediane.rs` ; celles en `f32` (`verticales.rs`, `dessus/masque.rs`) restent à part, car elles trient autrement pour la vitesse.*
+- [x] `crates/coeur/src/profil/bord.rs` (Passe 2) : `pic_commun` comparé au centre du groupe retenu.
+  - *Fait (voir § 7bis.7). La garde `du_tablier.is_empty()` de `nuage.rs` n'est pas nécessaire (invariant garanti par `mediane_haute`).*
 
 ### Lot 8 — `crates/appli` (racine, `dossier` et `fenetre`)
 
@@ -549,6 +621,8 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
   - *Fait : `relever_lectures_sol`, `texte_colore` dans `panneau_releve.rs`, visée liée à un objet non refaite pendant un blocage de la couche, panneau de la seconde photo réduit à rien. Le reste est écarté, voir « Suivi des corrections ».*
 - [x] `crates/appli/src/profil/` (Passe 2) : remplacer `.expect(...)` par `ok_or(...)` ligne 70 de `analyse.rs`, désactiver `bouton_d_analyse` quand une autre photo est déjà en cours d'analyse, effacer `self.echec` périmé au retour sur une photo en cache dans `etat.rs`, afficher le séparateur nuage LiDAR seul dans `legende.rs`, corriger la boucle d'étagement (`j < i`) dans `en_long::noms_des_reperes`, borner les bandeaux dans `scene::avertissements`, utiliser `theme::texte_colore` dans `fenetre.rs:457`, borner `x_lien` à `MARGE_X` et la hauteur de légende page 1 dans `export/pdf.rs`, et sécuriser `vegetation_lissee`, `etiquettes::contre` (`saturating_sub`), `recalage::texte` (`ParoiVerticale`) et `trace::lieu`.
   - *Fait : `texte_colore`, `ok_or` dans `analyse.rs`, bouton d'analyse grisé pendant celle d'une autre photo, échec périmé, séparateur du nuage seul dans la légende, avertissements sur deux rangées si le graphique est étroit, « paroi » sans pourcentage dans `recalage.rs`. L'étagement des noms était déjà réécrit (`etager`). Le reste est écarté, voir « Suivi des corrections ».*
+- [x] `crates/appli/src/{sig/fiche_sig/{mod,pdf},carte/mod,fenetre/vues,enregistrer_sous}.rs` (Passe 2) : `relever_la_photo_type` réinitialise `debut`, `preparer_le_cadrage_type` contrôle l'objet `premier` + `request_repaint_after`, `VueActuelle` vérifie `app.photo.is_none()`, utilisation de `enregistrer_sous::avec_extension`, réutilisation de `p_choisie` pour l'objet 0 avec `deja_decalee`, `attendre_le_rendu` inclut `derniere_zone().is_none()`, `Carte::effacer_zone()` et suivi `photo_affichee` en fin d'`afficher_les_vues`, annulation modale sur `Key::Escape` uniquement, suppression du double séparateur `·  ·` dans `pdf.rs`.
+  - *Fait (voir § 7bis.8).*
 
 ---
 

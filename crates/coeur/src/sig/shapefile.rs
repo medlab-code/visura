@@ -69,8 +69,15 @@ pub fn lire_shapefile(
 const EXTENSIONS_UTILES: [&str; 4] = [".shp", ".dbf", ".prj", ".cpg"];
 
 fn est_utile(nom: &str) -> bool {
-    let nom = nom.to_ascii_lowercase();
-    EXTENSIONS_UTILES.iter().any(|ext| nom.ends_with(ext))
+    let nom = nom.to_ascii_lowercase().replace('\\', "/");
+    if nom.split('/').any(|morceau| morceau == "__macosx") {
+        return false;
+    }
+    let fichier = nom.rsplit('/').next().unwrap_or(&nom);
+    if fichier.starts_with("._") {
+        return false;
+    }
+    EXTENSIONS_UTILES.iter().any(|ext| fichier.ends_with(ext))
 }
 
 /// Lit un Shapefile depuis une archive `.zip` (méthodes `Stored` et `Deflate`).
@@ -137,6 +144,22 @@ impl GeometrieShp {
     }
 }
 
+fn point_dans_anneau_shp(p: (f64, f64), anneau: &[SommetShp]) -> bool {
+    let mut dedans = false;
+    let n = anneau.len();
+    for i in 0..n {
+        let (x1, y1, _) = anneau[i];
+        let (x2, y2, _) = anneau[(i + 1) % n];
+        if (y1 > p.1) != (y2 > p.1) {
+            let x_inter = x1 + (p.1 - y1) * (x2 - x1) / (y2 - y1);
+            if p.0 < x_inter {
+                dedans = !dedans;
+            }
+        }
+    }
+    dedans
+}
+
 /// Regroupe les anneaux d'un polygone Shapefile (extérieur horaire = aire négative, trous anti-horaires).
 fn regrouper_polygones(anneaux: Vec<Vec<SommetShp>>, crs: Crs) -> Geometrie {
     let conv_anneau = |pts: Vec<SommetShp>| -> Vec<PointGeo> {
@@ -144,20 +167,37 @@ fn regrouper_polygones(anneaux: Vec<Vec<SommetShp>>, crs: Crs) -> Geometrie {
             .map(|p| convertir_point(p.0, p.1, p.2, crs))
             .collect()
     };
-    let mut polygones: Vec<Vec<Vec<PointGeo>>> = Vec::new();
+    let mut polygones: Vec<Vec<Vec<SommetShp>>> = Vec::new();
     for anneau in anneaux {
         let aire = aire_signee(&anneau);
-        let converti = conv_anneau(anneau);
         if aire <= 0.0 || polygones.is_empty() {
-            polygones.push(vec![converti]);
-        } else if let Some(dernier) = polygones.last_mut() {
-            dernier.push(converti);
+            polygones.push(vec![anneau]);
+        } else if let Some(premier) = anneau.first().map(|p| (p.0, p.1))
+            && let Some(hote) = polygones
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| point_dans_anneau_shp(premier, &p[0]))
+                .min_by(|(_, a), (_, b)| {
+                    aire_signee(&a[0])
+                        .abs()
+                        .total_cmp(&aire_signee(&b[0]).abs())
+                })
+                .map(|(i, _)| i)
+        {
+            polygones[hote].push(anneau);
+        } else {
+            // Anneau anti-horaire hors de tout extérieur connu : traité comme un polygone à part.
+            polygones.push(vec![anneau]);
         }
     }
-    if polygones.len() == 1 {
-        Geometrie::Polygone(polygones.remove(0))
+    let mut convertis: Vec<Vec<Vec<PointGeo>>> = polygones
+        .into_iter()
+        .map(|poly| poly.into_iter().map(conv_anneau).collect())
+        .collect();
+    if convertis.len() == 1 {
+        Geometrie::Polygone(convertis.remove(0))
     } else {
-        Geometrie::MultiPolygone(polygones)
+        Geometrie::MultiPolygone(convertis)
     }
 }
 
@@ -209,10 +249,12 @@ fn lire_shp(shp: &[u8]) -> Result<Vec<Option<GeometrieShp>>, String> {
         let mots = lire_u32_be(shp, pos + 4)? as usize;
         let taille = mots.saturating_mul(2);
         pos += 8;
-        let Some(bloc) = shp.get(pos..pos + taille) else {
-            break;
-        };
-        pos += taille;
+        let fin = pos
+            .checked_add(taille)
+            .filter(|&fin| fin <= shp.len())
+            .ok_or_else(|| "fichier .shp tronqué".to_owned())?;
+        let bloc = &shp[pos..fin];
+        pos = fin;
         if bloc.len() < 4 {
             out.push(None);
             continue;
@@ -378,8 +420,11 @@ fn lire_dbf(dbf: &[u8], cpg: Option<&str>) -> Result<ChampsEtLignes, String> {
     let mut curseur = taille_entete;
 
     for _ in 0..nb_lignes {
-        if curseur + taille_ligne > dbf.len() {
+        if curseur >= dbf.len() || dbf[curseur] == 0x1A {
             break;
+        }
+        if curseur + taille_ligne > dbf.len() {
+            return Err("fichier .dbf tronqué".to_owned());
         }
         let enreg = &dbf[curseur..curseur + taille_ligne];
         curseur += taille_ligne;
@@ -452,13 +497,18 @@ fn extraire_zip(octets: &[u8], maximum: usize) -> Result<Vec<(String, Vec<u8>)>,
         .find(|&i| octets[i..i + 4] == [0x50, 0x4B, 0x05, 0x06])
         .ok_or_else(|| "archive ZIP invalide (fin de répertoire introuvable)".to_owned())?;
 
-    let nb_entrees = u16::from_le_bytes([octets[eocd_pos + 10], octets[eocd_pos + 11]]) as usize;
-    let cd_offset = u32::from_le_bytes([
+    let nb_entrees_u16 = u16::from_le_bytes([octets[eocd_pos + 10], octets[eocd_pos + 11]]);
+    let cd_offset_u32 = u32::from_le_bytes([
         octets[eocd_pos + 16],
         octets[eocd_pos + 17],
         octets[eocd_pos + 18],
         octets[eocd_pos + 19],
-    ]) as usize;
+    ]);
+    if nb_entrees_u16 == 0xFFFF || cd_offset_u32 == 0xFFFF_FFFF {
+        return Err("archives ZIP64 non prises en charge".to_owned());
+    }
+    let nb_entrees = nb_entrees_u16 as usize;
+    let cd_offset = cd_offset_u32 as usize;
 
     let mut pos = cd_offset;
     let mut sorties = Vec::with_capacity(nb_entrees);
@@ -468,22 +518,23 @@ fn extraire_zip(octets: &[u8], maximum: usize) -> Result<Vec<(String, Vec<u8>)>,
         if pos + 46 > octets.len() || octets[pos..pos + 4] != [0x50, 0x4B, 0x01, 0x02] {
             break;
         }
+        let drapeaux = u16::from_le_bytes([octets[pos + 8], octets[pos + 9]]);
         let methode = u16::from_le_bytes([octets[pos + 10], octets[pos + 11]]);
-        let taille_comp = u32::from_le_bytes([
+        let taille_comp_u32 = u32::from_le_bytes([
             octets[pos + 20],
             octets[pos + 21],
             octets[pos + 22],
             octets[pos + 23],
-        ]) as usize;
+        ]);
         let len_nom = u16::from_le_bytes([octets[pos + 28], octets[pos + 29]]) as usize;
         let len_extra = u16::from_le_bytes([octets[pos + 30], octets[pos + 31]]) as usize;
         let len_comm = u16::from_le_bytes([octets[pos + 32], octets[pos + 33]]) as usize;
-        let loc_offset = u32::from_le_bytes([
+        let loc_offset_u32 = u32::from_le_bytes([
             octets[pos + 42],
             octets[pos + 43],
             octets[pos + 44],
             octets[pos + 45],
-        ]) as usize;
+        ]);
         let nom = String::from_utf8_lossy(octets.get(pos + 46..pos + 46 + len_nom).unwrap_or(&[]))
             .into_owned();
         pos += 46 + len_nom + len_extra + len_comm;
@@ -491,6 +542,14 @@ fn extraire_zip(octets: &[u8], maximum: usize) -> Result<Vec<(String, Vec<u8>)>,
         if !est_utile(&nom) {
             continue;
         }
+        if taille_comp_u32 == 0xFFFF_FFFF || loc_offset_u32 == 0xFFFF_FFFF {
+            return Err("archives ZIP64 non prises en charge".to_owned());
+        }
+        if drapeaux & 1 != 0 {
+            return Err(format!("archive ZIP chiffrée non prise en charge ({nom})"));
+        }
+        let taille_comp = taille_comp_u32 as usize;
+        let loc_offset = loc_offset_u32 as usize;
         if loc_offset + 30 > octets.len()
             || octets[loc_offset..loc_offset + 4] != [0x50, 0x4B, 0x03, 0x04]
         {
@@ -776,5 +835,111 @@ mod tests {
         assert!(lire_dbf(&dbf, None).is_ok());
         dbf[10] = 1; // une ligne d'un seul octet
         assert!(lire_dbf(&dbf, None).is_err());
+    }
+
+    #[test]
+    fn zip_ignore_les_metadonnees_macos() {
+        let shp = construire_shp_points(&[(5.0, 47.0)]);
+        let dbf = construire_dbf_simple("nom", &[(false, "A")]);
+        let zip = construire_zip_deflate(&[
+            ("__MACOSX/._couche.shp", b"faux"),
+            ("couche.shp", &shp),
+            ("couche.dbf", &dbf),
+        ]);
+        let couche = lire_shapefile_zip(&zip).expect("archive lisible");
+        assert_eq!(couche.objets.len(), 1);
+    }
+
+    #[test]
+    fn zip64_et_entree_chiffree_sont_refuses() {
+        let shp = construire_shp_points(&[(5.0, 47.0)]);
+        let dbf = construire_dbf_simple("nom", &[(false, "A")]);
+        let mut zip64 = construire_zip_deflate(&[("a.shp", &shp), ("a.dbf", &dbf)]);
+        let eocd = zip64.len() - 22;
+        zip64[eocd + 10..eocd + 12].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        let err = extraire_zip(&zip64, ZIP_MAX_OCTETS).unwrap_err();
+        assert!(err.contains("ZIP64"), "{err}");
+
+        let mut chiffre = construire_zip_deflate(&[("a.shp", &shp), ("a.dbf", &dbf)]);
+        let repertoire = chiffre
+            .windows(4)
+            .position(|o| o == [0x50, 0x4B, 0x01, 0x02])
+            .expect("répertoire");
+        chiffre[repertoire + 8] |= 1;
+        let err = extraire_zip(&chiffre, ZIP_MAX_OCTETS).unwrap_err();
+        assert!(err.contains("chiffrée"), "{err}");
+    }
+
+    #[test]
+    fn shp_tronque_et_dbf_tronque_sont_refuses_mais_eof_1a_est_accepte() {
+        let mut shp = construire_shp_points(&[(5.0, 47.0), (5.1, 47.1)]);
+        shp.truncate(shp.len() - 4);
+        assert!(
+            lire_shp(&shp)
+                .err()
+                .expect("erreur .shp tronqué")
+                .contains("tronqué")
+        );
+
+        let mut dbf = construire_dbf_simple("nom", &[(false, "A"), (false, "B")]);
+        dbf.truncate(dbf.len() - 3);
+        assert!(lire_dbf(&dbf, None).unwrap_err().contains("tronqué"));
+
+        let mut dbf_eof = construire_dbf_simple("nom", &[(false, "A")]);
+        dbf_eof[4..8].copy_from_slice(&3u32.to_le_bytes());
+        dbf_eof.push(0x1A);
+        dbf_eof.extend_from_slice(&[b' '; 20]);
+        let (_, lignes) = lire_dbf(&dbf_eof, None).expect("EOF 0x1A accepté");
+        assert_eq!(lignes.len(), 1);
+    }
+
+    #[test]
+    fn regrouper_polygones_rattache_le_trou_a_son_hote_et_separe_les_exterieurs_ccw() {
+        let ext1 = vec![
+            (0.0, 0.0, None),
+            (0.0, 10.0, None),
+            (10.0, 10.0, None),
+            (10.0, 0.0, None),
+            (0.0, 0.0, None),
+        ]; // horaire (aire < 0)
+        let ext2 = vec![
+            (20.0, 0.0, None),
+            (20.0, 10.0, None),
+            (30.0, 10.0, None),
+            (30.0, 0.0, None),
+            (20.0, 0.0, None),
+        ]; // horaire (aire < 0)
+        let trou_de_ext1 = vec![
+            (2.0, 2.0, None),
+            (4.0, 2.0, None),
+            (4.0, 4.0, None),
+            (2.0, 4.0, None),
+            (2.0, 2.0, None),
+        ]; // anti-horaire (aire > 0)
+        match regrouper_polygones(vec![ext1, ext2, trou_de_ext1], Crs::Wgs84) {
+            Geometrie::MultiPolygone(polys) => {
+                assert_eq!(polys.len(), 2);
+                assert_eq!(polys[0].len(), 2, "trou rattaché à ext1");
+                assert_eq!(polys[1].len(), 1, "ext2 sans trou");
+            }
+            _ => panic!("multipolygone attendu"),
+        }
+
+        let ccw1 = vec![
+            (0.0, 0.0, None),
+            (5.0, 0.0, None),
+            (5.0, 5.0, None),
+            (0.0, 5.0, None),
+        ];
+        let ccw2 = vec![
+            (10.0, 0.0, None),
+            (15.0, 0.0, None),
+            (15.0, 5.0, None),
+            (10.0, 5.0, None),
+        ];
+        match regrouper_polygones(vec![ccw1, ccw2], Crs::Wgs84) {
+            Geometrie::MultiPolygone(polys) => assert_eq!(polys.len(), 2),
+            _ => panic!("deux polygones attendus"),
+        }
     }
 }

@@ -42,9 +42,13 @@ pub fn nom_de_voie(
     collaboratif_droite: &str,
 ) -> String {
     let premier = |noms: [&str; 2]| {
-        noms.into_iter()
-            .find(|nom| !nom.is_empty())
-            .map(str::to_owned)
+        noms.into_iter().find(|nom| !nom.is_empty()).map(|nom| {
+            if nom.contains(['\r', '\n']) {
+                nom.split_whitespace().collect::<Vec<_>>().join(" ")
+            } else {
+                nom.to_owned()
+            }
+        })
     };
     premier([ban_gauche, ban_droite])
         .or_else(|| premier([collaboratif_gauche, collaboratif_droite]).map(|nom| en_clair(&nom)))
@@ -283,6 +287,9 @@ fn poser(ligne: &LigneEcran, avances: &[f32], depart: f32, largeur: f32) -> Opti
         let s = origine + sens * (parcouru + avance / 2.0);
         parcouru += avance;
         let corde = ligne.point(s + sens * DEMI_CORDE) - ligne.point(s - sens * DEMI_CORDE);
+        if corde.length_sq() < 1e-6 {
+            return None;
+        }
         let angle = corde.angle();
         if let Some(&(_, precedent)) = lettres.last() {
             let ecart = (angle - precedent + PI).rem_euclid(TAU) - PI;
@@ -414,5 +421,17 @@ mod tests {
             assert!((a.0 + deplacement).distance(b.0) < 1e-3);
             assert!((a.1 - b.1).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn nom_de_voie_aplatit_les_retours_a_la_ligne() {
+        assert_eq!(nom_de_voie("Rue\nA", "", "", ""), "Rue A");
+        assert_eq!(nom_de_voie("", "", "R\r\nSAINT-JEAN", ""), "Rue Saint-Jean");
+    }
+
+    #[test]
+    fn poser_refuse_un_demi_tour_a_corde_nulle() {
+        let ligne = LigneEcran::new(vec![pos2(0.0, 0.0), pos2(100.0, 0.0), pos2(0.0, 0.0)]);
+        assert!(poser(&ligne, &[10.0], 95.0, 10.0).is_none());
     }
 }

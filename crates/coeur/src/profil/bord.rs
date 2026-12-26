@@ -380,6 +380,7 @@ fn pic_commun(a_lire: &[ALire], groupe: &[usize]) -> Option<f64> {
     let mut tous: Vec<f64> = par_travers.iter().flatten().copied().collect();
     tous.sort_by(f64::total_cmp);
     let mut groupe: Vec<f64> = Vec::new();
+    let mut centre_groupe = None;
     for &centre in &tous {
         let voisins: Vec<f64> = tous
             .iter()
@@ -388,9 +389,11 @@ fn pic_commun(a_lire: &[ALire], groupe: &[usize]) -> Option<f64> {
             .collect();
         if voisins.len() > groupe.len() {
             groupe = voisins;
+            centre_groupe = Some(centre);
         }
     }
-    let proche_du_groupe = |p: &f64| groupe.iter().any(|g| (g - p).abs() <= PIC_ECART);
+    let centre = centre_groupe?;
+    let proche_du_groupe = |p: &f64| (*p - centre).abs() <= PIC_ECART;
     let nombre = par_travers
         .iter()
         .filter(|pics| pics.iter().any(proche_du_groupe))
@@ -434,5 +437,59 @@ mod tests {
         assert_eq!(chercher_bord(&[], 7.0, 0.0, None), None);
         assert_eq!(chercher_bord(&[None; 20], 7.0, 0.0, None), None);
         assert_eq!(chercher_bord(&[Some(1.0); 2], 7.0, 0.0, None), None);
+    }
+
+    #[test]
+    fn pic_commun_n_elargit_pas_la_fenetre_au_dela_de_son_centre() {
+        use crate::profil::Origine;
+        use crate::profil::route::{Route, Troncon};
+        use crate::profil::travers::Lecture;
+        use crate::repere::PointLocal;
+
+        let chaussee = |est: f64| Troncon {
+            ligne: vec![
+                PointLocal { est, nord: -100.0 },
+                PointLocal { est, nord: 100.0 },
+            ],
+            nom: Some("A6".to_owned()),
+            rue: None,
+            nature: "Route à 2 chaussées".to_owned(),
+            importance: "1".to_owned(),
+            niveau: 0,
+            carrossable: true,
+        };
+        let route =
+            Route::de_la_photo(&[chaussee(0.0), chaussee(14.0)], Some(0.0)).expect("route 2x2");
+        let lecture = Lecture::preparer(&route, Origine::Axe);
+        let travers = lecture
+            .travers
+            .iter()
+            .find(|t| t.cote == Cote::Droit && t.le_long == 0.0)
+            .expect("demi-travers droit");
+        assert_eq!(travers.separateur_type, Some((3.5, 10.5)));
+
+        // Travers 0 : pics à 5,0 m, 6,0 m et 7,0 m (centre retenu : 6,0 m).
+        // Travers 1 : pic à 7,5 m (à 0,5 m de 7,0 m mais à 1,5 m > 1,0 m de 6,0 m).
+        let mut z0 = vec![Some(0.0); 25];
+        z0[10] = Some(0.10); // 5,0 m
+        z0[12] = Some(0.10); // 6,0 m
+        z0[14] = Some(0.10); // 7,0 m
+        let mut z1 = vec![Some(0.0); 25];
+        z1[15] = Some(0.10); // 7,5 m
+        let a_lire = [
+            ALire {
+                travers,
+                altitudes: Cow::Owned(z0),
+                en_l_air: false,
+                bord_du_tablier: None,
+            },
+            ALire {
+                travers,
+                altitudes: Cow::Owned(z1),
+                en_l_air: false,
+                bord_du_tablier: None,
+            },
+        ];
+        assert_eq!(pic_commun(&a_lire, &[0, 1]), None);
     }
 }

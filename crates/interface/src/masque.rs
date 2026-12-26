@@ -236,10 +236,19 @@ fn point_dans_triangle(p: LonLat, a: LonLat, b: LonLat, c: LonLat) -> bool {
 fn dans_le_coin(precedent: LonLat, sommet: LonLat, suivant: LonLat, vers: LonLat) -> bool {
     let apres_l_entrante = produit_vectoriel(precedent, sommet, vers) >= 0.0;
     let apres_la_sortante = produit_vectoriel(sommet, suivant, vers) >= 0.0;
-    if produit_vectoriel(precedent, sommet, suivant) >= 0.0 {
-        apres_l_entrante && apres_la_sortante
+    let pv = produit_vectoriel(precedent, sommet, suivant);
+    let reflexe = if pv == 0.0 {
+        // Rebroussement anti-parallèle (pointe à 360°, fréquente sur un sommet portant déjà un pont).
+        let dot = (sommet.lon - precedent.lon) * (suivant.lon - sommet.lon)
+            + (sommet.lat - precedent.lat) * (suivant.lat - sommet.lat);
+        dot < 0.0
     } else {
+        pv < 0.0
+    };
+    if reflexe {
         apres_l_entrante || apres_la_sortante
+    } else {
+        apres_l_entrante && apres_la_sortante
     }
 }
 
@@ -285,21 +294,23 @@ fn fusionner_trou(exterieur: &mut Vec<LonLat>, trou: &[LonLat]) {
         lat: m.lat,
     };
 
-    // Vérifie qu'aucun sommet réflexe de `exterieur` ne tombe dans le triangle (M, I, P).
+    // Vérifie qu'aucun sommet réflexe ou colinéaire de `exterieur` ne tombe dans le triangle (M, I, P).
     let (ta, tb, tc) = if produit_vectoriel(m, i_inter, p_cand) >= 0.0 {
         (m, i_inter, p_cand)
     } else {
         (m, p_cand, i_inter)
     };
+    let confondu =
+        |p: LonLat, q: LonLat| (p.lon - q.lon).abs() < 1e-12 && (p.lat - q.lat).abs() < 1e-12;
     let mut meilleur_angle = f64::INFINITY;
     let mut reflexe_choisi = None;
     for (j, &r) in exterieur.iter().enumerate() {
-        if j == idx_p || r.lon < m.lon - 1e-12 {
+        if j == idx_p || r.lon < m.lon - 1e-12 || confondu(r, m) || confondu(r, p_cand) {
             continue;
         }
         let prev = exterieur[(j + n - 1) % n];
         let next = exterieur[(j + 1) % n];
-        if produit_vectoriel(prev, r, next) < 0.0 && point_dans_triangle(r, ta, tb, tc) {
+        if produit_vectoriel(prev, r, next) <= 0.0 && point_dans_triangle(r, ta, tb, tc) {
             let d = (r.lon - m.lon).hypot(r.lat - m.lat);
             let angle = (r.lat - m.lat).abs().atan2((r.lon - m.lon).max(1e-15));
             if angle < meilleur_angle
@@ -340,9 +351,29 @@ fn trianguler_ccw(sommets: &[LonLat]) -> Vec<u32> {
     if n < 3 {
         return Vec::new();
     }
-    let mut restants: Vec<usize> = (0..n).collect();
-    let mut indices = Vec::with_capacity((n - 2) * 3);
-    let mut garde = n * n + n;
+    let meme_point =
+        |p: LonLat, q: LonLat| (p.lon - q.lon).abs() < 1e-12 && (p.lat - q.lat).abs() < 1e-12;
+    let mut restants: Vec<usize> = Vec::with_capacity(n);
+    for i in 0..n {
+        if restants
+            .last()
+            .is_some_and(|&prev| meme_point(sommets[prev], sommets[i]))
+        {
+            continue;
+        }
+        restants.push(i);
+    }
+    while restants.len() > 1
+        && let Some(&dernier) = restants.last()
+        && meme_point(sommets[restants[0]], sommets[dernier])
+    {
+        restants.pop();
+    }
+    if restants.len() < 3 {
+        return Vec::new();
+    }
+    let mut indices = Vec::with_capacity((restants.len() - 2) * 3);
+    let mut garde = restants.len() * restants.len() + restants.len();
 
     while restants.len() > 3 && garde > 0 {
         garde -= 1;
@@ -358,9 +389,6 @@ fn trianguler_ccw(sommets: &[LonLat]) -> Vec<u32> {
             if produit_vectoriel(a, b, c) <= 1e-14 {
                 continue;
             }
-            let meme_point = |p: LonLat, q: LonLat| {
-                (p.lon - q.lon).abs() < 1e-12 && (p.lat - q.lat).abs() < 1e-12
-            };
             let contient_autre = restants.iter().any(|&k| {
                 k != ip
                     && k != ic
@@ -380,7 +408,19 @@ fn trianguler_ccw(sommets: &[LonLat]) -> Vec<u32> {
             }
         }
         if !trouve {
-            break;
+            // Repli : retire un sommet colinéaire ou dégénéré avant d'abandonner.
+            let colineaire = (0..m).find(|&i| {
+                let ip = restants[(i + m - 1) % m];
+                let ic = restants[i];
+                let inx = restants[(i + 1) % m];
+                produit_vectoriel(sommets[ip], sommets[ic], sommets[inx]).abs() <= 1e-14
+            });
+            match colineaire {
+                Some(i) => {
+                    restants.remove(i);
+                }
+                None => break,
+            }
         }
     }
 
@@ -795,5 +835,96 @@ mod tests {
         ];
         let maillage = construire_masque_interieur(&[carre1, carre2]);
         assert!((aire_maillage(&maillage) - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dans_le_coin_reconnait_une_pointe_a_360_degres() {
+        let precedent = LonLat { lon: 1.0, lat: 0.0 };
+        let sommet = LonLat { lon: 0.0, lat: 0.0 };
+        let vers = LonLat { lon: 0.0, lat: 1.0 };
+        // Aller-retour exact : l'intérieur couvre 360° autour du sommet.
+        assert!(dans_le_coin(precedent, sommet, precedent, vers));
+    }
+
+    #[test]
+    fn anneau_ferme_et_sommets_colineaires_conservent_l_aire() {
+        let carre_ferme = vec![
+            LonLat {
+                lon: 0.0,
+                lat: 44.0,
+            },
+            LonLat {
+                lon: 1.0,
+                lat: 44.0,
+            },
+            LonLat {
+                lon: 2.0,
+                lat: 44.0,
+            },
+            LonLat {
+                lon: 2.0,
+                lat: 45.0,
+            },
+            LonLat {
+                lon: 2.0,
+                lat: 46.0,
+            },
+            LonLat {
+                lon: 0.0,
+                lat: 46.0,
+            },
+            LonLat {
+                lon: 0.0,
+                lat: 44.0,
+            },
+        ];
+        let interieur = construire_masque_interieur(std::slice::from_ref(&carre_ferme));
+        assert!((aire_maillage(&interieur) - 4.0).abs() < 1e-9);
+
+        let exterieur = construire_masque_exterieur(&[carre_ferme]);
+        let aire_attendue = aire_signee(&RECTANGLE_MASQUE.anneau()).abs() - 4.0;
+        assert!((aire_maillage(&exterieur) - aire_attendue).abs() < 1e-9);
+    }
+
+    #[test]
+    fn fusionner_trou_prend_en_compte_un_sommet_colineaire_dans_le_triangle() {
+        let mut exterieur = vec![
+            LonLat { lon: 0.0, lat: 0.0 },
+            LonLat {
+                lon: 10.0,
+                lat: 0.0,
+            },
+            LonLat {
+                lon: 10.0,
+                lat: 5.0,
+            },
+            LonLat { lon: 7.0, lat: 2.0 },
+            LonLat { lon: 6.0, lat: 1.0 },
+            LonLat {
+                lon: 10.0,
+                lat: 10.0,
+            },
+            LonLat {
+                lon: 0.0,
+                lat: 10.0,
+            },
+        ];
+        let exterieur = orienter_ccw(std::mem::take(&mut exterieur));
+        let aire_ext = aire_signee(&exterieur).abs();
+        let trou = orienter_cw(vec![
+            LonLat { lon: 2.0, lat: 2.0 },
+            LonLat { lon: 4.0, lat: 2.0 },
+            LonLat { lon: 4.0, lat: 4.0 },
+            LonLat { lon: 2.0, lat: 4.0 },
+        ]);
+        let aire_trou = aire_signee(&trou).abs();
+        let mut fusion = exterieur;
+        fusionner_trou(&mut fusion, &trou);
+        let indices = trianguler_ccw(&fusion);
+        let maillage = MasqueMaillage {
+            sommets: fusion,
+            indices,
+        };
+        assert!((aire_maillage(&maillage) - (aire_ext - aire_trou)).abs() < 1e-9);
     }
 }

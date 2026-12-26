@@ -344,18 +344,22 @@ fn est_croisement(troncons: &[Troncon]) -> bool {
         .any(|t| t.identite() != candidats[0].identite())
 }
 
+/// Écart angulaire (degrés) sous lequel deux routes d'un croisement sont jugées presque parallèles au cap :
+/// niveau, importance et distance les départagent alors avant l'angle exact.
+const ECART_CAP_PROCHE_DEG: f64 = 15.0;
+
 /// Route de la photo parmi les tronçons triés par distance. Seuls comptent ceux de `candidats`. S'ils sont de routes
 /// différentes (croisement), par ordre de préférence : la route que suit la séquence de la photo avant et après le
 /// croisement (`suivie`, `followedRoad` de `lieu.js`) ; celle dont la direction s'approche le plus du cap de la photo
-/// (ajout de Visura, quand la séquence ne tranche pas ou n'est pas connue) ; sans cap (règle de `lieu.js`), au même
-/// niveau la plus importante (importance de la BD TOPO, 1 la plus forte), à niveaux différents (pont, tunnel) la
-/// plus proche.
+/// (ajout de Visura, quand la séquence ne tranche pas ou n'est pas connue) ; sans cap ou entre routes quasi parallèles
+/// (règle de `lieu.js`), au même niveau la plus importante (importance de la BD TOPO, 1 la plus forte), à niveaux
+/// différents (pont, tunnel) la plus proche.
 fn choisir_troncon<'a>(
     troncons: &'a [Troncon],
     suivie: Option<&str>,
     cap_deg: Option<f64>,
 ) -> Option<&'a Troncon> {
-    let candidats = candidats(troncons);
+    let mut candidats = candidats(troncons);
     let plus_proche = *candidats.first()?;
     if !est_croisement(troncons) {
         return Some(plus_proche);
@@ -365,20 +369,37 @@ fn choisir_troncon<'a>(
     {
         return Some(trouve);
     }
-    if let Some(cap) = cap_deg {
+    let mut ecart_min = None;
+    if let Some(cap) = cap_deg.filter(|c| c.is_finite()) {
         let ecart = |t: &&Troncon| t.cap().map_or(f64::INFINITY, |c| ecart_de_cap(c, cap));
-        return candidats
-            .into_iter()
-            .min_by(|a, b| ecart(a).total_cmp(&ecart(b)));
+        let meilleur = candidats.iter().map(ecart).fold(f64::INFINITY, f64::min);
+        if meilleur.is_finite() {
+            candidats.retain(|t| ecart(t) <= meilleur + ECART_CAP_PROCHE_DEG);
+            if candidats
+                .iter()
+                .all(|t| t.identite() == candidats[0].identite())
+            {
+                return Some(candidats[0]);
+            }
+            ecart_min = Some(cap);
+        }
     }
-    if candidats.iter().all(|t| t.niveau == plus_proche.niveau) {
+    let reference = *candidats.first()?;
+    if candidats.iter().all(|t| t.niveau == reference.niveau) {
         return candidats.into_iter().min_by(|a, b| {
-            a.importance
+            let cmp = a
+                .importance
                 .cmp(&b.importance)
-                .then(a.distance.total_cmp(&b.distance))
+                .then(a.distance.total_cmp(&b.distance));
+            if let Some(cap) = ecart_min {
+                let ecart = |t: &Troncon| t.cap().map_or(f64::INFINITY, |c| ecart_de_cap(c, cap));
+                cmp.then_with(|| ecart(a).total_cmp(&ecart(b)))
+            } else {
+                cmp
+            }
         });
     }
-    Some(plus_proche)
+    Some(reference)
 }
 
 /// Route retenue : numéro de la BD TOPO et nom de la voie, tous deux possiblement vides.
@@ -938,6 +959,9 @@ impl CacheLieux {
     }
 
     fn garder(&self, cle: String, lieu: Lieu) {
+        if self.capacite == 0 {
+            return;
+        }
         let mut entrees = self.entrees.lock().unwrap_or_else(|e| e.into_inner());
         entrees.retain(|(c, _)| *c != cle);
         if entrees.len() >= self.capacite {
@@ -1065,7 +1089,10 @@ pub fn decrire_lieu(
 
 /// Clé du cache des lieux. Le cap y est : deux photos d'un même croisement peuvent suivre deux routes.
 fn cle_du_lieu(lon: f64, lat: f64, cap_deg: Option<f64>, sequence: Option<&str>) -> String {
-    let cap = cap_deg.map(|cap| format!("{cap:.0}")).unwrap_or_default();
+    let cap = cap_deg
+        .filter(|c| c.is_finite())
+        .map(|cap| format!("{}", (cap.rem_euclid(360.0).round() as u32) % 360))
+        .unwrap_or_default();
     format!("{lon:.5},{lat:.5},{cap},{}", sequence.unwrap_or(""))
 }
 
@@ -1648,6 +1675,51 @@ mod tests {
         assert_ne!(cle(Some(0.0)), cle(Some(90.0)));
         assert_ne!(cle(Some(0.0)), cle(None));
         assert_eq!(cle(Some(90.0)), cle(Some(90.2)));
+        assert_eq!(cle(Some(359.7)), cle(Some(0.2)));
+        assert_eq!(cle(Some(f64::NAN)), cle(None));
+    }
+
+    #[test]
+    fn routes_quasi_paralleles_departagees_par_importance() {
+        let photo = p(0.0, 0.0);
+        let angle = 5.0_f64.to_radians();
+        let troncons = vec![
+            troncon("C1", 5, "0", vec![p(0.2, -50.0), p(0.2, 50.0)], photo),
+            troncon(
+                "D974",
+                2,
+                "0",
+                vec![
+                    p(0.4 - 50.0 * angle.sin(), -50.0 * angle.cos()),
+                    p(0.4 + 50.0 * angle.sin(), 50.0 * angle.cos()),
+                ],
+                photo,
+            ),
+        ];
+        // Au cap 0°, C1 est exactement aligné mais D974 (à 5°) est bien plus importante au même niveau.
+        assert_eq!(
+            choisir_troncon(&troncons, None, Some(0.0)).unwrap().numero,
+            "D974"
+        );
+        // Un cap non fini retombe sur l'importance au lieu de choisir au hasard.
+        assert_eq!(
+            choisir_troncon(&troncons, None, Some(f64::NAN))
+                .unwrap()
+                .numero,
+            "D974"
+        );
+    }
+
+    #[test]
+    fn le_cache_de_capacite_nulle_ne_panique_pas() {
+        let cache = CacheLieux::new(0);
+        let lieu = Lieu {
+            commune: Some("Dijon".to_owned()),
+            complet: true,
+            ..Lieu::default()
+        };
+        cache.garder("a".to_owned(), lieu);
+        assert_eq!(cache.lire("a"), None);
     }
 
     #[test]
