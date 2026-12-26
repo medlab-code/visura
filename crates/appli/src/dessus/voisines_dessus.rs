@@ -7,7 +7,8 @@
 //! Dès que la vue du dessus est allumée, chaque côté utilisable est tenu : fiche, SD, position, contour et pose d'origine,
 //! de quoi recaler les photos (`raccords_dessus`). Si le véhicule est masqué, dans la vue ou dans la photo, il a aussi son dessin : table
 //! des couches, file d'envois à la carte graphique, échecs et tuiles HD utiles. Les poses en usage sont celles du recalage
-//! retenu, sinon celles d'origine ; les tuiles HD ne se demandent qu'une fois le recalage décidé. La fiche et la SD viennent
+//! retenu, sinon celles d'origine ; pour la vue du dessus, les tuiles HD ne se demandent qu'une fois le recalage décidé ; pour
+//! la visionneuse, tout de suite. La fiche et la SD viennent
 //! de `Voisines` (déjà préparées : aucune requête nouvelle pour les SD) ; seules les tuiles HD utiles sont demandées, par le
 //! téléchargeur de la photo affichée. Aucun calcul ici : la pose, le contour, le choix de la photo et les tuiles utiles
 //! viennent de `coeur::dessus`.
@@ -388,6 +389,7 @@ struct ClePoses {
 /// terrain, et les voisines qui ont un dessin (numéro, position, pose).
 #[derive(Clone, Debug, PartialEq)]
 struct CleTuiles {
+    /// La vue n'y est qu'une fois le recalage décidé.
     usages: Usages,
     pose: PoseDessus,
     cadre: Cadre,
@@ -736,7 +738,7 @@ impl VoisinesDessus {
 
     /// Prend en usage les poses du recalage retenu, ou celles d'origine, penchées de plus par les réglettes (les mêmes pour
     /// toutes : le véhicule est le même, et les raccords entre photos en sont peu changés), puis calcule les tuiles utiles et leurs demandes.
-    /// Les tuiles ne se calculent qu'une fois le recalage décidé ([`Avancement::decide`]) : avant, aucune n'est demandée.
+    /// Avant la décision du recalage ([`Avancement::decide`]), seules les tuiles de la visionneuse sont demandées.
     pub fn utiliser(&mut self, affichee: &Affichee, avancement: &Avancement, reglage: Reglage) {
         let recalage = avancement
             .recalage()
@@ -806,17 +808,22 @@ impl VoisinesDessus {
     }
 
     /// Recalcule les tuiles utiles avec les poses en usage, seulement si elles, le cadre, le terrain ou les voisines ont
-    /// changé (le calcul prend quelques millisecondes). Sans dessin, ou avant la décision du recalage, rien ne change.
+    /// changé (le calcul prend quelques millisecondes). Sans dessin, rien ne change. Avant la décision du recalage, qui
+    /// attend le terrain, seule la visionneuse a ses tuiles : elle montre déjà le sol, flou, et les poses bougent peu.
     fn calculer_les_tuiles(&mut self, affichee: &Affichee, pose: &PoseDessus, decide: bool) {
         if self.dessins().next().is_none() {
             self.cle_tuiles = None;
             return;
         }
-        if !decide {
+        let usages = Usages {
+            vue: self.usages.vue && decide,
+            ..self.usages
+        };
+        if usages.aucun() {
             return;
         }
         let cle = CleTuiles {
-            usages: self.usages,
+            usages,
             pose: *pose,
             cadre: *affichee.cadre,
             terrain: affichee.version_du_maillage(),
@@ -841,7 +848,7 @@ impl VoisinesDessus {
         if let Some((_, nappe)) = &self.nappe {
             utiles = nappe.tuiles(&affichee.sous_le_vehicule(pose, &photos), &grilles);
         }
-        if self.usages.vue {
+        if usages.vue {
             let de_la_vue = tuiles_utiles(
                 &posee,
                 &photos,
@@ -999,6 +1006,22 @@ mod tests {
         resultats: Vec<Resultat>,
         avancement: &Avancement,
     ) {
+        let usages = Usages {
+            vue: voulues,
+            photo: false,
+        };
+        avancer_pour(etat, fiche, voisines, usages, resultats, avancement);
+    }
+
+    /// Comme [`avancer_avec`], pour les images `usages`.
+    fn avancer_pour(
+        etat: &mut VoisinesDessus,
+        fiche: &Photo,
+        voisines: &mut Voisines,
+        usages: Usages,
+        resultats: Vec<Resultat>,
+        avancement: &Avancement,
+    ) {
         let connu = connu();
         let pose = poser(&connu);
         let cadre = coeur::dessus::cadre::cadre(CENTRE, 0.0, false, false);
@@ -1009,10 +1032,6 @@ mod tests {
             contour: Contour::choisir(&fiche.fournisseurs, None),
             cadre: &cadre,
             terrain: None,
-        };
-        let usages = Usages {
-            vue: voulues,
-            photo: false,
         };
         etat.mettre_a_jour(usages, Some(&affichee), voisines, 2048, resultats);
         etat.utiliser(&affichee, avancement, Reglage::default());
@@ -1413,7 +1432,7 @@ mod tests {
     }
 
     #[test]
-    fn aucune_tuile_n_est_demandee_avant_la_decision_du_recalage() {
+    fn aucune_tuile_de_la_vue_n_est_demandee_avant_la_decision_du_recalage() {
         let fiche = fiche_affichee();
         let mut voisines = voisines_pretes(vec![
             fiche_voisine("prec", -5.0),
@@ -1434,6 +1453,35 @@ mod tests {
             avancer_avec(&mut etat, &fiche, &mut voisines, true, Vec::new(), &decidee);
             assert!(!etat.demandes().is_empty(), "{decidee:?}");
             assert!(etat.hd_en_cours());
+        }
+    }
+
+    #[test]
+    fn la_visionneuse_demande_ses_tuiles_sans_attendre_le_recalage() {
+        let fiche = fiche_affichee();
+        let mut voisines = voisines_pretes(vec![
+            fiche_voisine("prec", -5.0),
+            fiche_voisine("suiv", 5.0),
+        ]);
+        let mut demandees = |vue, avancement: &Avancement| {
+            let mut etat = VoisinesDessus::default();
+            let usages = Usages { vue, photo: true };
+            avancer_pour(
+                &mut etat,
+                &fiche,
+                &mut voisines,
+                usages,
+                Vec::new(),
+                avancement,
+            );
+            etat.demandes().to_vec()
+        };
+        let de_la_photo = demandees(false, &decide());
+        assert!(!de_la_photo.is_empty());
+        for attente in [Avancement::EnAttente, Avancement::Calcul] {
+            for vue in [false, true] {
+                assert_eq!(demandees(vue, &attente), de_la_photo, "{attente:?}, {vue}");
+            }
         }
     }
 

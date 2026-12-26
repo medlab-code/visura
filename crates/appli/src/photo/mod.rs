@@ -95,6 +95,9 @@ pub fn regarde_vers_l_arriere(lacet: f64) -> bool {
 
 /// Deux ouvertures plus rapprochées que ceci sont un défilement. La lecture à 1 photo par seconde n'en est pas un.
 const ENCHAINEMENT: Duration = Duration::from_millis(900);
+/// Élévation (degrés) sous laquelle le centre de la vue est sur le véhicule, dont le contour commence vers −25° à l'avant
+/// et à l'arrière : valeur de départ, à ajuster à l'essai.
+const REGARD_VERS_LE_VEHICULE_DEG: f64 = -25.0;
 /// Pendant un défilement, la haute définition n'est demandée que si l'on reste ce temps sur la photo.
 const ATTENTE_HD: Duration = Duration::from_millis(600);
 
@@ -323,7 +326,8 @@ impl PhotoOuverte {
     }
 
     /// Remplace les demandes de tuiles HD des photos voisines (vue du dessus), de la plus à la moins urgente. Elles partent
-    /// après celles de la photo, et seulement une fois sa SD reçue ; elles sont abandonnées avec elle si la photo change.
+    /// une fois la SD de la photo reçue, après ses tuiles visibles ou en alternance avec elles
+    /// (`demandes_avec_les_voisines`) ; elles sont abandonnées avec elle si la photo change.
     /// Une liste vide les retire.
     pub fn definir_demandes_voisines(&mut self, demandes: Vec<Demande>) {
         self.demandes_voisines = demandes;
@@ -526,15 +530,23 @@ impl PhotoOuverte {
         demandes
     }
 
-    /// Toutes les demandes de cette image, en une seule liste : celles de la photo d'abord, celles des voisines ensuite
-    /// (et seulement une fois la SD reçue). `hd_manquante` ne compte que les demandes de la photo : celles des voisines ne
-    /// retardent pas sa « fin du HD ».
+    /// Toutes les demandes de cette image, en une seule liste : ce que la photo montre, les voisines (seulement une fois la
+    /// SD reçue), puis le reste du sol, que seule la vue du dessus lit. Vue tournée vers le véhicule, les voisines
+    /// alternent avec la photo : ce sont elles que l'on regarde. `hd_manquante` ne compte que les demandes de la photo :
+    /// celles des voisines ne retardent pas sa « fin du HD ».
     fn demandes_avec_les_voisines(&mut self, rapport: f64) -> Vec<Demande> {
-        let mut demandes = self.demandes(rapport);
-        self.hd_manquante = self.sd_recue && !demandes.is_empty();
-        if self.sd_recue {
-            demandes.extend(self.demandes_voisines.iter().cloned());
+        let (visibles, reste_du_sol) = self.demandes_de_la_photo(rapport);
+        self.hd_manquante = self.sd_recue && !(visibles.is_empty() && reste_du_sol.is_empty());
+        if !self.sd_recue {
+            return visibles;
         }
+        let voisines = self.demandes_voisines.iter().cloned();
+        let mut demandes = if self.vue.tangage < REGARD_VERS_LE_VEHICULE_DEG.to_radians() {
+            alterner(visibles, voisines)
+        } else {
+            visibles.into_iter().chain(voisines).collect()
+        };
+        demandes.extend(reste_du_sol);
         demandes
     }
 
@@ -602,19 +614,31 @@ impl PhotoOuverte {
         }
     }
 
-    /// Images à télécharger, de la plus urgente à la moins urgente.
+    /// Toutes les images de la photo à télécharger.
+    #[cfg(test)]
     fn demandes(&mut self, rapport: f64) -> Vec<Demande> {
+        let (mut demandes, reste_du_sol) = self.demandes_de_la_photo(rapport);
+        demandes.extend(reste_du_sol);
+        demandes
+    }
+
+    /// Images de la photo à télécharger, de la plus urgente à la moins urgente : ce que la vue montre, puis le reste du
+    /// sol si la vue du dessus le demande.
+    fn demandes_de_la_photo(&mut self, rapport: f64) -> (Vec<Demande>, Vec<Demande>) {
         if !self.sd_recue {
-            return vec![Demande {
+            let sd = Demande {
                 contenu: Contenu::Sd,
                 url: self.fiche.url_sd.clone(),
-            }];
+            };
+            return (vec![sd], Vec::new());
         }
         let mut demandes = Vec::new();
+        let mut reste_du_sol = Vec::new();
         if let (Some(table), Some(grille)) = (&mut self.table, &self.fiche.grille) {
             let mut visibles = self
                 .vue
                 .tuiles_visibles(rapport, grille.colonnes, grille.lignes);
+            let nombre_visibles = visibles.len();
             if self.sol_demande {
                 let sol = tuiles_du_sol(grille.colonnes, grille.lignes);
                 let en_plus: Vec<_> = sol.filter(|tuile| !visibles.contains(tuile)).collect();
@@ -622,17 +646,21 @@ impl PhotoOuverte {
             }
             visibles.truncate(table.capacite());
             table.marquer_visibles(&visibles);
-            demandes.extend(
-                visibles
-                    .into_iter()
-                    .filter(|&(c, l)| {
-                        !table.contient((c, l)) && !self.echecs.contains(&Contenu::Tuile(c, l))
-                    })
-                    .map(|(c, l)| Demande {
-                        contenu: Contenu::Tuile(c, l),
-                        url: grille.url(c, l),
-                    }),
-            );
+            for (rang, (c, l)) in visibles.into_iter().enumerate() {
+                let contenu = Contenu::Tuile(c, l);
+                if table.contient((c, l)) || self.echecs.contains(&contenu) {
+                    continue;
+                }
+                let liste = if rang < nombre_visibles {
+                    &mut demandes
+                } else {
+                    &mut reste_du_sol
+                };
+                liste.push(Demande {
+                    contenu,
+                    url: grille.url(c, l),
+                });
+            }
         } else if self.hd_entiere_possible()
             && !self.hd_entiere_recue
             && !self.echecs.contains(&Contenu::HdEntiere)
@@ -643,8 +671,20 @@ impl PhotoOuverte {
                 url: url.clone(),
             });
         }
-        demandes
+        (demandes, reste_du_sol)
     }
+}
+
+/// Une demande de `premieres`, une de `secondes`, et ainsi de suite ; la fin de la plus longue suit.
+fn alterner(premieres: Vec<Demande>, secondes: impl Iterator<Item = Demande>) -> Vec<Demande> {
+    let mut secondes = secondes.fuse();
+    let mut demandes = Vec::new();
+    for premiere in premieres {
+        demandes.push(premiere);
+        demandes.extend(secondes.next());
+    }
+    demandes.extend(secondes);
+    demandes
 }
 
 /// Tuiles (colonne, ligne) du sol vu d'une caméra basse : les lignes de la moitié basse du panorama sous −7°, toutes les
@@ -1143,6 +1183,37 @@ mod tests {
         // Une liste vide les retire
         photo.definir_demandes_voisines(Vec::new());
         assert_eq!(photo.demandes_avec_les_voisines(1.5), propres);
+    }
+
+    #[test]
+    fn les_voisines_passent_avant_le_sol_que_la_photo_ne_montre_pas() {
+        let mut photo = essais::photo_prete_pour_essai(Some(0.0));
+        let visibles = photo.demandes(1.5);
+        photo.demander_le_sol(true);
+        let voisine = demande_voisine(Cote::Suivante, 4, 3);
+        photo.definir_demandes_voisines(vec![voisine.clone()]);
+        let toutes = photo.demandes_avec_les_voisines(1.5);
+        assert_eq!(toutes[..visibles.len()], visibles[..]);
+        assert_eq!(toutes[visibles.len()], voisine);
+        assert!(toutes.len() > visibles.len() + 1, "le reste du sol suit");
+    }
+
+    #[test]
+    fn vue_vers_le_vehicule_les_voisines_alternent_avec_la_photo() {
+        let mut photo = essais::photo_prete_pour_essai(Some(0.0));
+        photo.vue.tangage = -60.0_f64.to_radians();
+        let voisines = [
+            demande_voisine(Cote::Precedente, 3, 3),
+            demande_voisine(Cote::Suivante, 4, 3),
+        ];
+        photo.definir_demandes_voisines(voisines.to_vec());
+        let propres = photo.demandes(1.5);
+        assert!(propres.len() > 2);
+        let toutes = photo.demandes_avec_les_voisines(1.5);
+        assert_eq!(toutes.len(), propres.len() + 2, "aucune perdue");
+        assert_eq!([&toutes[0], &toutes[2]], [&propres[0], &propres[1]]);
+        assert_eq!([&toutes[1], &toutes[3]], [&voisines[0], &voisines[1]]);
+        assert_eq!(toutes[4..], propres[2..]);
     }
 
     #[test]

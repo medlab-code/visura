@@ -565,6 +565,9 @@ un groupe 2 dans `dessus.wgsl`.
   suivante ou précédente (les mêmes, de voisines décalées d'un rang : `adresses_d_avance`) se téléchargent en mémoire une fois
   la file vide. Une image déjà en mémoire passe devant celles à télécharger. Le sol sous le véhicule est net environ 0,085 s
   après le changement de photo, contre 0,4 à 0,8 s (route d'Orches, une photo toutes les 6 s puis toutes les 1 à 2 s).
+- Ordre des tuiles HD (26/12/2026) : celles du sol sous le véhicule n'attendent plus le recalage, ni le terrain dont il dépend, quand
+  la visionneuse masque le véhicule. Elles partent après les tuiles visibles de la photo, avant le reste du sol que lit la vue du
+  dessus ; elles alternent avec celles de la photo si le centre de la vue est à plus de 25° sous l'horizon.
 
 ## 3quinquies. Lot D4 : raccords et recalages (validé le 18/12/2026)
 
@@ -725,7 +728,8 @@ s'ajoute après le recalage, la même pour la photo affichée et ses voisines (m
 § 3sexies), sans nouveau calcul (demande de l'auteur, 19/12/2026 : régler aussi quand l'inclinaison est lue sur les raccords). Les voisines se posent toujours d'après la pose d'origine de la photo affichée.
 
 Voisines : tenues (fiche, SD, position, contour, pose d'origine) dès que la vue est allumée ; grille, table des couches, envois,
-échecs et tuiles utiles (`DessinVoisine`) seulement si la case est cochée. Les tuiles HD des voisines ne sont demandées qu'une fois
+échecs et tuiles utiles (`DessinVoisine`) seulement si la case est cochée. Pour la vue du dessus (la visionneuse n'attend pas,
+§ 3quater), les tuiles HD des voisines ne sont demandées qu'une fois
 le recalage décidé (retenu, refusé, interrompu, ou aucune voisine), avec les poses en usage : la photo affichée peut ainsi attendre
 quelques centaines de millisecondes ses tuiles de voisines (coût d'une demande en moins, pas de tuile de trop). Les mesures utilisent l'incertitude
 recalée (`erreur_affichee_recalee`, avec `Recalage::ecart_apres`) quand des voisines ont servi et que les photos sont recalées,
