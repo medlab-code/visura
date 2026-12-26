@@ -368,7 +368,7 @@ impl Filtres {
             instance: lu.instance.filter(|s| !s.trim().is_empty()),
             criteres: FiltrePhotos {
                 producteur: lu.producteur,
-                precision_gps_max: lu.precision_gps_max,
+                precision_gps_max: lu.precision_gps_max.filter(|&max| max > 0.0),
                 type_photo: lu.type_photo,
                 depuis: lu.depuis.and_then(|d| valider_date(&d)),
                 sequence: None,
@@ -546,18 +546,20 @@ impl Filtres {
         }
     }
 
-    /// Libellé lisible de l'instance sélectionnée.
     /// Instance d'un dossier de travail, telle qu'elle sera choisie : une adresse inconnue venue d'un fichier n'est jamais
-    /// interrogée, toutes les instances la remplacent.
+    /// interrogée, toutes les instances la remplacent. Une barre oblique finale ne fait pas une autre instance.
     pub fn instance_sure(&self, site: Option<&str>) -> Option<String> {
-        site.filter(|site| {
-            site.trim_end_matches('/') == SITE_IGN
-                || self.instance.as_deref() == Some(site)
-                || self.instance_connue(site).is_some()
-        })
-        .map(str::to_owned)
+        let site = site?.trim_end_matches('/');
+        let connue = self.instance_connue(site).map(|connue| &connue.url);
+        [self.instance.as_ref(), connue]
+            .into_iter()
+            .flatten()
+            .find(|url| url.trim_end_matches('/') == site)
+            .cloned()
+            .or_else(|| (site == SITE_IGN).then(|| SITE_IGN.to_owned()))
     }
 
+    /// Libellé lisible de l'instance sélectionnée.
     pub fn nom_instance_courante(&self) -> String {
         let Some(url) = &self.instance else {
             return "Toutes les instances (méta-catalogue)".to_owned();
@@ -609,6 +611,34 @@ mod tests {
             url: format!("{osm}/"),
         }];
         assert_eq!(filtres.nom_du_site(osm), "OSM-FR");
+    }
+
+    #[test]
+    fn une_barre_finale_ne_change_pas_l_instance_d_un_dossier() {
+        let mut filtres = Filtres::par_defaut();
+        filtres.instance = Some("https://a.fr".to_owned());
+        filtres.instances_connues = vec![Instance {
+            nom: "B".to_owned(),
+            url: "https://b.fr/".to_owned(),
+        }];
+        let sure = |site: &str| filtres.instance_sure(Some(site));
+        assert_eq!(sure("https://a.fr/").as_deref(), Some("https://a.fr"));
+        assert_eq!(sure("https://b.fr").as_deref(), Some("https://b.fr/"));
+        assert_eq!(sure(&format!("{SITE_IGN}/")).as_deref(), Some(SITE_IGN));
+        assert_eq!(sure("https://inconnue.fr"), None);
+        assert_eq!(filtres.instance_sure(None), None);
+    }
+
+    #[test]
+    fn une_precision_gps_nulle_ou_negative_n_est_pas_reprise() {
+        let lue = |max| {
+            Filtres::lire(&format!(r#"{{"precision_gps_max":{max}}}"#))
+                .criteres
+                .precision_gps_max
+        };
+        assert_eq!(lue("2.0"), Some(2.0));
+        assert_eq!(lue("0.0"), None);
+        assert_eq!(lue("-1.0"), None);
     }
 
     fn entite(couche: &str, attributs: &[(&str, &str)]) -> (&'static str, EntiteMvt) {

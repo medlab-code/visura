@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 
 use eframe::egui::Context;
@@ -16,16 +17,18 @@ use rfd::FileDialog;
 use serde::Serialize;
 use serde_json::Value;
 use services::ClientWeb;
-use services::fichier::ecrire_atomique;
 use services::lieu::{Lieu, decrire_lieu, texte_pr};
 use services::panoramax::Photo;
 
+use crate::enregistrer_sous::enregistrer_sous;
 use crate::photo::PhotoOuverte;
 
 /// Taille maximale du nom automatique et du titre choisi à la main.
 const LIMITE_NOM: usize = 200;
 /// Taille maximale des communes et des voies gardées à l'ajout.
 const LIMITE_COMMUNE_VOIE: usize = 100;
+/// Taille maximale d'un fichier importé (octets), plus de 10 000 favoris : au-delà, un autre fichier JSON a été choisi.
+const TAILLE_MAX_FICHIER: u64 = 10 * 1024 * 1024;
 
 /// Un favori : une photo, son nom automatique de lieu, un titre éventuel choisi à la main et le cap regardé à
 /// l'ajout. Les noms de champs JSON sont ceux de web-measures, pour que les fichiers passent d'une application
@@ -64,7 +67,7 @@ impl Favori {
                 .and_then(|lieu| lieu.voie.clone().or_else(|| lieu.rue.clone()))
                 .unwrap_or_default(),
             nom: nom_de_lieu(lieu, date),
-            id,
+            id: id.to_lowercase(),
             titre: None,
             cap,
         }
@@ -350,6 +353,14 @@ enum FichierFavoris {
     Annule,
 }
 
+fn lire_le_fichier(chemin: &Path) -> Result<String, String> {
+    let en_erreur = |erreur| format!("lecture impossible : {erreur}");
+    if fs::metadata(chemin).map_err(en_erreur)?.len() > TAILLE_MAX_FICHIER {
+        return Err("Fichier trop gros pour être un fichier de favoris.".to_owned());
+    }
+    fs::read_to_string(chemin).map_err(en_erreur)
+}
+
 /// Les favoris et ce qui est en cours sur eux.
 #[derive(Default)]
 pub struct SessionFavoris {
@@ -420,11 +431,10 @@ impl SessionFavoris {
             .add_filter("Favoris JSON", &["json"])
             .set_parent(cadre);
         self.fichier = Some(Tache::lancer(contexte, move || {
-            let Some(chemin) = dialogue.save_file() else {
-                return Ok(FichierFavoris::Annule);
-            };
-            ecrire_atomique(&chemin, texte.as_bytes())?;
-            Ok(FichierFavoris::Exporte(chemin.display().to_string()))
+            let ecrit = enregistrer_sous(dialogue, "json", || Ok(texte.into_bytes()))?;
+            Ok(ecrit.map_or(FichierFavoris::Annule, |chemin| {
+                FichierFavoris::Exporte(chemin.display().to_string())
+            }))
         }));
     }
 
@@ -442,9 +452,7 @@ impl SessionFavoris {
             let Some(chemin) = dialogue.pick_file() else {
                 return Ok(FichierFavoris::Annule);
             };
-            let texte = fs::read_to_string(&chemin)
-                .map_err(|erreur| format!("lecture impossible : {erreur}"))?;
-            Ok(FichierFavoris::Importe(texte))
+            lire_le_fichier(&chemin).map(FichierFavoris::Importe)
         }));
     }
 
@@ -685,6 +693,28 @@ mod tests {
         assert_eq!(cap_de_la_vision(std::f64::consts::FRAC_PI_2), 90.0);
         assert_eq!(cap_de_la_vision((-10.0f64).to_radians()), 350.0);
         assert_eq!(cap_de_la_vision((123.456_f64).to_radians()), 123.5);
+    }
+
+    #[test]
+    fn une_photo_en_majuscules_ne_devient_pas_un_second_favori() {
+        let id = "0A1B2C3D-0000-4000-8000-00000000ABCD";
+        let mut favoris = Favoris::default();
+        favoris.ajouter(Favori::de_la_photo(id.to_owned(), None, None, None));
+        let importes = favoris.importer(&format!(r#"[{{"id":"{id}"}}]"#));
+        assert_eq!(importes, Ok(0));
+    }
+
+    #[test]
+    fn un_fichier_trop_gros_n_est_pas_lu() {
+        let chemin =
+            std::env::temp_dir().join(format!("visura-essai-favoris-{}.json", std::process::id()));
+        fs::write(&chemin, "[]").unwrap();
+        assert_eq!(lire_le_fichier(&chemin), Ok("[]".to_owned()));
+        let fichier = fs::File::create(&chemin).unwrap();
+        fichier.set_len(TAILLE_MAX_FICHIER + 1).unwrap();
+        let erreur = lire_le_fichier(&chemin).unwrap_err();
+        fs::remove_file(&chemin).unwrap();
+        assert!(erreur.contains("trop gros"), "{erreur}");
     }
 
     #[test]

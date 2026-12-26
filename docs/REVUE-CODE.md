@@ -41,6 +41,9 @@ Constats écartés après lecture du code :
 
 - `admin.rs` (`charger_pr_emprise`) : pas de confusion de cache. Le seul appelant demande des mailles fixes de 0,1°, que 2 décimales distinguent.
 - `cache.rs` (`vider_dossier`) : `remove_dir_all` ne suit pas les liens symboliques, il retire le lien lui-même.
+- `cache.rs` (`limiter_taille`) : le nettoyage de démarrage peut croiser « Vider le cache » sans dommage. Chacun passe les fichiers déjà retirés par l'autre, et un fichier de cache retiré en trop est relu sur le réseau.
+- `main.rs` (`avec_cache_defaut`) : l'avertissement n'est pas perdu. La carte fait le même contrôle, sur le même disque, et affiche « Cache disque inactif » avec la raison.
+- `dossier/mod.rs` (`lire_le_fichier`) : pas de taille maximale. Un dossier peut contenir une grosse couche SIG : une limite refuserait de rouvrir un travail enregistré. La lecture se fait sur un fil de fond.
 - `mesure_largeur.rs` (`relire_les_largeurs_de_la_photo`) : pas de largeur négative. `decalages_permis` garde le bord droit à `ECART_MIN_ENTRE_BORDS` au moins du gauche.
 - `releve.rs` (`renoncer_a_placer`) : remettre `a_placer` à `false` ferait abandonner les visées par `suivre_l_objet` après « Refaire ». La question reposée est préférable.
 - `profil/` et `pont/`, divisions par zéro et valeurs non finies : pas de garde ajoutée dans les calculs, les données sont contrôlées à l'entrée. Les altitudes non finies deviennent des manques (`altimetrie.rs`), une ligne a au moins 2 points finis (`extraire_ligne`), les points d'un travers ou du profil en long sont à des distances toutes différentes, et `Tablier::niveau` ne divise que si `d0 < d <= d1`. L'intensité de référence nulle était déjà refusée dans `analyser`.
@@ -445,11 +448,14 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
 
 ### Lot 8 — `crates/appli` (racine, `dossier` et `fenetre`)
 
-- [ ] `crates/appli/src/main.rs` : conserver et afficher l'avertissement renvoyé par `ClientWeb::avec_cache_defaut` (cache désactivé / < 3 Go libres) ; gérer `!tache.en_cours()` sur `vidage_cache`, `recherches` et `filtres` (ou via une aide commune sur `interface::tache::Tache`) ; sérialiser ou sécuriser le nettoyage de démarrage `limiter_taille` vis-à-vis de `lancer_vidage_cache`.
-  - *Fait en partie : tâches interrompues de `vidage_cache`, `recherches` et `filtres`.*
-- [ ] `crates/appli/src/dossier/passage.rs` et `mod.rs` : arrêter proprement le fil de `Reception` dans `Drop` (`Arc<AtomicBool>`), borner la taille de fichier avant `fs::read_to_string` dans `dossier::lire_le_fichier` et `favoris::SessionFavoris::importer`.
-- [ ] `crates/appli/src/favoris.rs` : passer `SessionFavoris::exporter` par `enregistrer_sous::enregistrer_sous`, normaliser `id` en minuscules dans `Favori::de_la_photo` / `Favoris::completer`.
-- [ ] `crates/appli/src/filtres.rs`, `services_reseau.rs` et `chrono.rs` : valider `precision_gps_max` (`is_finite() && > 0.0`) dans `Filtres::lire`, homogénéiser `trim_end_matches('/')` dans `instance_sure`, ignorer un clic `VerificationServices::lancer` déjà en cours, réutiliser `horloge` dans `chrono::nom_fichier`.
+- [x] `crates/appli/src/main.rs` : conserver et afficher l'avertissement renvoyé par `ClientWeb::avec_cache_defaut` (cache désactivé / < 3 Go libres) ; gérer `!tache.en_cours()` sur `vidage_cache`, `recherches` et `filtres` (ou via une aide commune sur `interface::tache::Tache`) ; sérialiser ou sécuriser le nettoyage de démarrage `limiter_taille` vis-à-vis de `lancer_vidage_cache`.
+  - *Fait : tâches interrompues de `vidage_cache`, `recherches` et `filtres`. Avertissement et nettoyage de démarrage : rien à faire, voir « Suivi des corrections ».*
+- [x] `crates/appli/src/dossier/passage.rs` et `mod.rs` : arrêter proprement le fil de `Reception` dans `Drop` (`Arc<AtomicBool>`), borner la taille de fichier avant `fs::read_to_string` dans `dossier::lire_le_fichier` et `favoris::SessionFavoris::importer`.
+  - *Fait : le fil s'arrête avec la réception, avant que le verrou soit rendu ; favoris importés jusqu'à 10 Mo. Pas de limite pour un dossier de travail, voir « Suivi des corrections ».*
+- [x] `crates/appli/src/favoris.rs` : passer `SessionFavoris::exporter` par `enregistrer_sous::enregistrer_sous`, normaliser `id` en minuscules dans `Favori::de_la_photo` / `Favoris::completer`.
+  - *Fait : `id` en minuscules dans `de_la_photo`, seule entrée qui ne le faisait pas.*
+- [x] `crates/appli/src/filtres.rs`, `services_reseau.rs` et `chrono.rs` : valider `precision_gps_max` (`is_finite() && > 0.0`) dans `Filtres::lire`, homogénéiser `trim_end_matches('/')` dans `instance_sure`, ignorer un clic `VerificationServices::lancer` déjà en cours, réutiliser `horloge` dans `chrono::nom_fichier`.
+  - *Fait, sauf `lancer` : voir « Suivi des corrections ».*
 
 ### Lot 9 — `crates/appli` (`carte`, `photo` et `dessus`)
 

@@ -37,10 +37,11 @@ pub enum Lancement {
 
 /// Demandes d'autres lancements, tant que ce Visura tient le verrou.
 pub struct Reception {
-    _verrou: File,
-    dossiers: Receiver<PathBuf>,
-    /// Fenêtre à ramener devant, une fois créée.
+    /// Fenêtre à ramener devant, une fois créée. Le fil des demandes s'arrête quand elle n'est plus là : libérée avant le
+    /// verrou, pour qu'il ne prenne pas les demandes du Visura suivant.
     contexte: Arc<OnceLock<Context>>,
+    dossiers: Receiver<PathBuf>,
+    _verrou: File,
 }
 
 /// Prend le verrou ou passe `dossier` au Visura qui le tient. `donnees` : dossier de données de l'application.
@@ -60,9 +61,9 @@ impl Reception {
     fn commencer(donnees: &Path, verrou: File) -> Self {
         let (envoi, dossiers) = mpsc::channel();
         let contexte = Arc::new(OnceLock::<Context>::new());
-        let (demandes, fenetre) = (donnees.join(DEMANDES), Arc::clone(&contexte));
+        let (demandes, fenetre) = (donnees.join(DEMANDES), Arc::downgrade(&contexte));
         thread::spawn(move || {
-            loop {
+            while let Some(fenetre) = fenetre.upgrade() {
                 for dossier in prendre_les_demandes(&demandes) {
                     if let Some(dossier) = dossier
                         && envoi.send(dossier).is_err()
@@ -73,13 +74,14 @@ impl Reception {
                         ramener_devant(contexte);
                     }
                 }
+                drop(fenetre);
                 thread::sleep(INTERVALLE);
             }
         });
         Self {
-            _verrou: verrou,
-            dossiers,
             contexte,
+            dossiers,
+            _verrou: verrou,
         }
     }
 
@@ -190,6 +192,20 @@ mod tests {
         drop(reception);
         drop(ouvrir(&donnees));
         let _ = fs::remove_dir_all(&donnees);
+    }
+
+    #[test]
+    fn un_visura_ferme_ne_prend_plus_les_demandes() {
+        let donnees = donnees("ferme");
+        drop(ouvrir(&donnees));
+        let demande = donnees.join(DEMANDES).join("1.txt");
+        fs::create_dir_all(donnees.join(DEMANDES)).unwrap();
+        // Le fil peut finir le tour commencé avant la fermeture
+        thread::sleep(INTERVALLE / 3);
+        fs::write(&demande, "/a.visura").unwrap();
+        thread::sleep(INTERVALLE * 2);
+        assert!(demande.exists(), "elle attend le Visura suivant");
+        fs::remove_dir_all(&donnees).unwrap();
     }
 
     #[test]

@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::horloge::date_heure_utc;
+
 /// Durée des mesures gardées : valeur de départ, à ajuster à l'essai.
 const FENETRE: Duration = Duration::from_secs(2);
 /// Délai entre deux vidages du fichier sur le disque : valeur de départ, à ajuster à l'essai.
@@ -459,31 +461,8 @@ fn ligne_csv(
 
 /// Nom du fichier, `chrono-AAAAMMJJ-HHMMSS.csv`, à l'heure UTC de `secondes_unix`.
 fn nom_fichier(secondes_unix: u64) -> String {
-    let jours = (secondes_unix / 86_400) as i64;
-    let reste = secondes_unix % 86_400;
-    // Jour du calendrier grégorien depuis le nombre de jours écoulés depuis 1970 (algorithme de H. Hinnant).
-    let z = jours + 719_468;
-    let ere = z.div_euclid(146_097);
-    let jour_de_l_ere = z.rem_euclid(146_097);
-    let annee_de_l_ere = (jour_de_l_ere - jour_de_l_ere / 1460 + jour_de_l_ere / 36_524
-        - jour_de_l_ere / 146_096)
-        / 365;
-    let jour_de_l_annee =
-        jour_de_l_ere - (365 * annee_de_l_ere + annee_de_l_ere / 4 - annee_de_l_ere / 100);
-    let mois_decale = (5 * jour_de_l_annee + 2) / 153;
-    let jour = jour_de_l_annee - (153 * mois_decale + 2) / 5 + 1;
-    let mois = if mois_decale < 10 {
-        mois_decale + 3
-    } else {
-        mois_decale - 9
-    };
-    let annee = annee_de_l_ere + ere * 400 + i64::from(mois <= 2);
-    format!(
-        "chrono-{annee:04}{mois:02}{jour:02}-{:02}{:02}{:02}.csv",
-        reste / 3600,
-        reste % 3600 / 60,
-        reste % 60
-    )
+    let [annee, mois, jour, heure, minute, seconde] = date_heure_utc(secondes_unix);
+    format!("chrono-{annee:04}{mois:02}{jour:02}-{heure:02}{minute:02}{seconde:02}.csv")
 }
 
 /// `chemin` raccourci à `longueur` caractères au plus, en gardant la fin et en le faisant précéder de « … ».

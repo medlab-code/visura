@@ -45,7 +45,7 @@ fn est_heure_d_ete(secondes: u64) -> bool {
 }
 
 /// Date civile (calendrier grégorien) de `secondes` depuis le 1er janvier 1970 UTC.
-fn date_heure_utc(secondes: u64) -> DateHeure {
+pub fn date_heure_utc(secondes: u64) -> DateHeure {
     let jours = (secondes / 86_400) as i64;
     let dans_le_jour = (secondes % 86_400) as u32;
     // Jours depuis le 1er mars 0000, par cycles de 400 ans (146 097 jours).
