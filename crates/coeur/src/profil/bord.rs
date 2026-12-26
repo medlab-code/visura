@@ -7,6 +7,8 @@
 //! travers voisins, sinon la largeur type. Porté de `web-measures` (`py/web_chutes.py`) : seuils réglés sur des photos
 //! réelles. Différence : le bord de la largeur type garde sa vraie distance, le site l'arrondissait au demi-mètre.
 
+use std::borrow::Cow;
+
 use super::Cote;
 use super::travers::{DemiTravers, PAS};
 
@@ -46,12 +48,21 @@ const EPS: f64 = 1e-6;
 pub enum OrigineBord {
     /// Rupture de pente ou marche du terrain sur ce travers.
     Relief,
+    /// Sur un pont : bordure du tablier, ou sa fin, lue dans le nuage LiDAR HD.
+    Tablier,
     /// Bord médian des autres travers.
     Voisins,
     /// Demi-largeur type de la route : une hypothèse.
     LargeurType,
     /// Réglé par l'utilisateur.
     Manuel,
+}
+
+impl OrigineBord {
+    /// Le bord est lu là où il est, et non supposé ni réglé.
+    pub fn est_lu(self) -> bool {
+        matches!(self, Self::Relief | Self::Tablier)
+    }
 }
 
 /// Bord de la chaussée (m depuis l'origine du travers).
@@ -87,56 +98,49 @@ pub(super) struct BordLu {
     pub separateur: Option<Separateur>,
 }
 
-/// Bords et séparateurs des demi-travers, dans leur ordre ; `None` sans terrain sous l'origine.
-/// Sur un tablier (travers en l'air, même ordre que les travers), le relief lu est celui du fond franchi : bords et
-/// séparateurs restent à la largeur type.
-pub(super) fn lire_bords(
-    travers: &[(&DemiTravers, &[Option<f64>])],
-    en_l_air: &[bool],
-) -> Vec<Option<BordLu>> {
-    let mut lus: Vec<Option<BordLu>> = travers
-        .iter()
-        .zip(en_l_air)
-        .map(|((t, z), &en_l_air)| {
-            z.first()
-                .copied()
-                .flatten()
-                .map(|_| lire_seul(t, z, en_l_air))
-        })
-        .collect();
+/// Demi-travers et les altitudes de la route sous lui : le terrain, ou le tablier si le travers est en l'air (vides alors
+/// sans nuage). Le fond franchi n'en fait jamais partie : il ne dit rien de la route.
+pub(super) struct ALire<'a> {
+    pub travers: &'a DemiTravers,
+    pub altitudes: Cow<'a, [Option<f64>]>,
+    pub en_l_air: bool,
+    /// Bord lu sur le tablier (m depuis l'origine).
+    pub bord_du_tablier: Option<f64>,
+}
+
+/// Bords et séparateurs des demi-travers, dans leur ordre ; `None` sans terrain sous l'origine. Les travers à terre et ceux
+/// d'un tablier s'accordent chacun de leur côté : l'accotement ne donne pas la largeur du pont.
+pub(super) fn lire_bords(a_lire: &[ALire]) -> Vec<Option<BordLu>> {
+    let mut lus: Vec<Option<BordLu>> = a_lire.iter().map(lire_seul).collect();
     for cote in Cote::TOUS {
-        accorder_bords(travers, &mut lus, cote);
-        accorder_separateurs(travers, &mut lus, cote);
+        for en_l_air in [false, true] {
+            let groupe: Vec<usize> = (0..a_lire.len())
+                .filter(|&i| a_lire[i].travers.cote == cote && a_lire[i].en_l_air == en_l_air)
+                .collect();
+            // Un tablier garde sa largeur : un seul travers lu suffit à le connaître
+            let assez = if en_l_air { 1 } else { ACCORD_TRAVERS };
+            accorder_bords(&groupe, &mut lus, assez);
+            accorder_separateurs(a_lire, &groupe, &mut lus);
+        }
     }
     lus
 }
 
-/// Bord et séparateur d'après le seul relief de ce travers.
-fn lire_seul(travers: &DemiTravers, z: &[Option<f64>], en_l_air: bool) -> BordLu {
-    if en_l_air {
-        return BordLu {
-            bord: Bord {
-                distance: travers.bord_type,
-                origine: OrigineBord::LargeurType,
-            },
-            separateur: travers.separateur_type.map(|(debut, fin)| Separateur {
-                debut,
-                fin,
-                origine: OrigineSeparateur::LargeurType,
-            }),
-        };
-    }
+/// Bord et séparateur d'après les seules altitudes de ce travers.
+fn lire_seul(a_lire: &ALire) -> Option<BordLu> {
+    let (travers, z) = (a_lire.travers, &a_lire.altitudes[..]);
     let au_dela = travers.autre_axe.unwrap_or(0.0);
-    let bord = match chercher_bord(z, travers.portee_bord, au_dela, travers.axe) {
-        Some(i) => Bord {
-            distance: distance(i),
-            origine: OrigineBord::Relief,
-        },
-        None => Bord {
-            distance: travers.bord_type,
-            origine: OrigineBord::LargeurType,
-        },
+    let lu = if a_lire.en_l_air {
+        a_lire
+            .bord_du_tablier
+            .map(|distance| (distance, OrigineBord::Tablier))
+    } else {
+        z.first().copied().flatten()?;
+        chercher_bord(z, travers.portee_bord, au_dela, travers.axe)
+            .map(|i| (distance(i), OrigineBord::Relief))
     };
+    let (distance, origine) = lu.unwrap_or((travers.bord_type, OrigineBord::LargeurType));
+    let bord = Bord { distance, origine };
     let separateur = travers.separateur_type.map(|(debut, fin)| {
         chercher_separateur(z, (debut + fin) / 2.0, au_dela).unwrap_or(Separateur {
             debut,
@@ -144,7 +148,7 @@ fn lire_seul(travers: &DemiTravers, z: &[Option<f64>], en_l_air: bool) -> BordLu
             origine: OrigineSeparateur::LargeurType,
         })
     });
-    BordLu { bord, separateur }
+    Some(BordLu { bord, separateur })
 }
 
 fn distance(i: usize) -> f64 {
@@ -299,56 +303,42 @@ fn chercher_pics(z: &[Option<f64>], milieu: f64, autre_axe: f64) -> Vec<f64> {
         .collect()
 }
 
-/// Ramène à la médiane des bords trouvés dans le relief ceux qui s'en écartent et ceux qui n'ont pas été trouvés.
-fn accorder_bords(
-    travers: &[(&DemiTravers, &[Option<f64>])],
-    lus: &mut [Option<BordLu>],
-    cote: Cote,
-) {
-    let du_cote = |lus: &mut [Option<BordLu>], action: &mut dyn FnMut(&mut Bord)| {
-        for (_, lu) in travers.iter().zip(lus).filter(|((t, _), _)| t.cote == cote) {
-            if let Some(lu) = lu {
-                action(&mut lu.bord);
-            }
-        }
-    };
-    let mut trouves = Vec::new();
-    du_cote(lus, &mut |bord| {
-        if bord.origine == OrigineBord::Relief {
-            trouves.push(bord.distance);
-        }
-    });
-    if trouves.len() < ACCORD_TRAVERS {
+/// Ramène à la médiane des bords lus du `groupe`, s'il y en a `assez`, ceux qui s'en écartent et ceux qui n'ont pas été lus.
+fn accorder_bords(groupe: &[usize], lus: &mut [Option<BordLu>], assez: usize) {
+    let mut trouves: Vec<f64> = groupe
+        .iter()
+        .filter_map(|&i| Some(lus[i]?.bord))
+        .filter(|bord| bord.origine.est_lu())
+        .map(|bord| bord.distance)
+        .collect();
+    if trouves.len() < assez {
         return;
     }
     trouves.sort_by(f64::total_cmp);
     let mediane = trouves[(trouves.len() - 1) / 2]; // médiane basse : le bord le plus proche
-    du_cote(lus, &mut |bord| {
-        if bord.origine != OrigineBord::Relief || (bord.distance - mediane).abs() > ACCORD {
+    let ecarter = trouves.len() >= ACCORD_TRAVERS;
+    for &i in groupe {
+        let Some(BordLu { bord, .. }) = &mut lus[i] else {
+            continue;
+        };
+        if !bord.origine.est_lu() || (ecarter && (bord.distance - mediane).abs() > ACCORD) {
             *bord = Bord {
                 distance: mediane,
                 origine: OrigineBord::Voisins,
             };
         }
-    });
+    }
 }
 
 /// Même accord pour les séparateurs ; sans marches sur aucun travers, un pic étroit qui revient de l'un à l'autre.
-fn accorder_separateurs(
-    travers: &[(&DemiTravers, &[Option<f64>])],
-    lus: &mut [Option<BordLu>],
-    cote: Cote,
-) {
-    let du_cote: Vec<usize> = (0..travers.len())
-        .filter(|&i| travers[i].0.cote == cote)
-        .collect();
-    let trouves: Vec<Separateur> = du_cote
+fn accorder_separateurs(a_lire: &[ALire], groupe: &[usize], lus: &mut [Option<BordLu>]) {
+    let trouves: Vec<Separateur> = groupe
         .iter()
         .filter_map(|&i| lus[i]?.separateur)
         .filter(|s| s.origine == OrigineSeparateur::Marches)
         .collect();
     let commun = if trouves.is_empty() {
-        pic_commun(travers, lus, &du_cote).map(|pic| Separateur {
+        pic_commun(a_lire, groupe).map(|pic| Separateur {
             debut: pic - PIC_DEMI_LARGEUR,
             fin: pic + PIC_DEMI_LARGEUR,
             origine: OrigineSeparateur::Bosse,
@@ -361,7 +351,7 @@ fn accorder_separateurs(
         })
     };
     let Some(commun) = commun else { return };
-    for &i in &du_cote {
+    for &i in groupe {
         let Some(separateur) = lus[i].as_mut().and_then(|lu| lu.separateur.as_mut()) else {
             continue;
         };
@@ -381,16 +371,11 @@ fn mediane_haute(valeurs: impl Iterator<Item = f64>) -> f64 {
 }
 
 /// Position d'un pic retrouvé au même endroit sur assez de travers : la médiane du groupe le plus nombreux.
-fn pic_commun(
-    travers: &[(&DemiTravers, &[Option<f64>])],
-    lus: &[Option<BordLu>],
-    du_cote: &[usize],
-) -> Option<f64> {
-    let par_travers: Vec<Vec<f64>> = du_cote
+fn pic_commun(a_lire: &[ALire], groupe: &[usize]) -> Option<f64> {
+    let par_travers: Vec<Vec<f64>> = groupe
         .iter()
-        .filter(|&&i| lus[i].is_some())
         .filter_map(|&i| {
-            let (t, z) = travers[i];
+            let (t, z) = (a_lire[i].travers, &a_lire[i].altitudes);
             let (debut, fin) = t.separateur_type?;
             Some(chercher_pics(z, (debut + fin) / 2.0, t.autre_axe?))
         })

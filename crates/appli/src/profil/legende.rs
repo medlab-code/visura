@@ -64,14 +64,15 @@ pub fn resultats(sujet: &Sujet) -> Vec<Ligne> {
             )
         });
     }
-    if sujet.sur_un_pont {
+    if let Some(photo) = sujet.photo().filter(|photo| photo.tablier.is_some()) {
+        let lecture = if photo.surface.is_empty() {
+            "plateforme posée à l'altitude du tablier, chutes de bord et dévers non mesurés"
+        } else {
+            "bords et dévers lus dans le nuage LiDAR HD, chutes de bord non mesurées"
+        };
         lignes.push(Ligne {
             vigilance: true,
-            ..Ligne::new(
-                "Sur le tablier",
-                "plateforme posée à l'altitude du tablier, chutes de bord et dévers non mesurés"
-                    .to_owned(),
-            )
+            ..Ligne::new("Sur le tablier", lecture.to_owned())
         });
     }
     if let Some(largeur) = sujet.profil.largeur {
@@ -492,6 +493,7 @@ fn lecture_en_long(sujet: &Sujet, long: &EnLong) -> String {
             let mut sources: Vec<&str> = tabliers
                 .iter()
                 .filter_map(|o| match o.tablier.as_ref().map(|t| t.source) {
+                    Some(SourceTablier::Nuage) => Some("nuage LiDAR HD"),
                     Some(SourceTablier::Rtk) => Some("altitude RTK de la photo"),
                     Some(SourceTablier::Droite) => Some("droite entre les culées"),
                     Some(SourceTablier::Pente) => Some("pente de l'approche prolongée"),
@@ -546,8 +548,12 @@ fn phrase_des_bords(sujet: &Sujet) -> String {
             .filter_map(|&cote| photo.bords.du(cote).map(|b| b.origine))
             .collect()
     });
-    let mut texte =
-        "Bord en trait plein : lu à la rupture de pente. En tirets : supposé".to_owned();
+    let lu = if origines.contains(&OrigineBord::Tablier) {
+        "à la bordure du tablier, ou à sa fin, dans le nuage LiDAR HD"
+    } else {
+        "à la rupture de pente"
+    };
+    let mut texte = format!("Bord en trait plein : lu {lu}. En tirets : supposé");
     if origines.contains(&OrigineBord::Voisins) {
         texte.push_str(", ici d'après les travers voisins");
     }

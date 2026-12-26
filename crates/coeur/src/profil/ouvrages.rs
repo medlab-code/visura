@@ -19,8 +19,9 @@ use super::route::Route;
 const MARGE: f64 = 3.0;
 /// Longueur d'approche (m) dont la pente prolonge le tablier quand une culée est illisible.
 const APPROCHE: f64 = 20.0;
-/// Tronçons en pont bout à bout (un pont coupé en plusieurs tronçons) réunis jusqu'à cette distance (m).
-const RACCORD: f64 = 2.0;
+/// Ponts réunis jusqu'à cette distance (m) : tronçons d'un même pont, ou ponts trop proches pour que la culée de l'un, lue à
+/// [`MARGE`] m, ne tombe pas sur le fond franchi par l'autre.
+const RACCORD: f64 = 2.0 * MARGE;
 /// Écart latéral au plus (m) entre la route et un toponyme « Pont » pour qu'il nomme le pont : le toponyme est posé
 /// sur la route qui porte, la marge couvre un grand carrefour voisin.
 const PORTEE_NOM_DE_PONT: f64 = 40.0;
@@ -51,6 +52,8 @@ pub enum Genre {
 /// D'où vient l'altitude du tablier d'un pont.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
+    /// Points classés pont du nuage LiDAR HD : mesurée.
+    Nuage,
     /// Altitude du sol sous la caméra d'une photo de la séquence posée dessus, position vérifiée précise : mesurée,
     /// non déduite du terrain.
     Rtk,
@@ -59,6 +62,18 @@ pub enum Source {
     /// Une seule culée lue : pente de l'approche prolongée sur le pont.
     Pente,
 }
+
+/// Altitudes mesurées d'un tablier.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Appuis {
+    pub source: Source,
+    /// (distance devant la photo, altitude), par distance croissante.
+    pub points: Vec<(f64, f64)>,
+}
+
+/// Écart (m) au plus entre une altitude mesurée et la droite des culées : 1,7 m au plus sur les ponts essayés (long pont
+/// bombé). Au-delà, c'est un autre pont, passant au-dessus ou au-dessous.
+const ECART_AUX_CULÉES: f64 = 3.0;
 
 /// Ce que le LiDAR donne sous un pont.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,41 +318,45 @@ fn ajustés(points: &[(f64, f64)], d: f64) -> (f64, f64) {
     (mz + pente * (d - md), pente)
 }
 
-/// Tablier du pont (lo, hi) : altitude RTK du sol sous la caméra d'une photo posée dessus (`rtk`, jointe aux culées),
+/// Tablier du pont (lo, hi) : altitudes mesurées sur lui (`appuis`, jointes aux culées),
 /// ou droite entre les deux culées, ou pente de l'approche prolongée ; `None` sans aucun bout lisible.
 pub fn tablier(
     lo: f64,
     hi: f64,
     points: &[(f64, f64)],
     extra: &[(f64, f64)],
-    rtk: Option<f64>,
+    appuis: Option<&Appuis>,
 ) -> Option<Tablier> {
     let za = culée_au_bout(lo - MARGE, false, points, extra);
     let zb = culée_au_bout(hi + MARGE, true, points, extra);
-    // Altitude mesurée sous la photo, si elle est sur le pont : le site en exigeait deux photos (sans vérification de
-    // la position) ; ici le point ne vaut que pour une séquence vérifiée précise
-    let sur_le_pont: Vec<(f64, f64)> = rtk
-        .map(|z| vec![(0.0, z)])
-        .unwrap_or_default()
+    let culées: Vec<(f64, f64)> = [za.map(|z| (lo - MARGE, z)), zb.map(|z| (hi + MARGE, z))]
         .into_iter()
-        .filter(|&(d, _)| lo <= d && d <= hi)
+        .flatten()
         .collect();
-    if !sur_le_pont.is_empty() {
-        let mut ancres: Vec<(f64, f64)> = Vec::new();
-        if let Some(za) = za {
-            ancres.push((lo - MARGE, za));
+    if let Some(appuis) = appuis {
+        let mut ancres: Vec<(f64, f64)> = appuis
+            .points
+            .iter()
+            .filter(|&&(d, _)| lo <= d && d <= hi)
+            .filter(|&&(d, z)| match culées[..] {
+                [(d0, z0), (d1, z1)] => {
+                    (z - z0 - (z1 - z0) * (d - d0) / (d1 - d0)).abs() <= ECART_AUX_CULÉES
+                }
+                _ => true,
+            })
+            .copied()
+            .collect();
+        if !ancres.is_empty() {
+            ancres.extend(&culées);
+            ancres.sort_by(|a, b| a.0.total_cmp(&b.0));
+            return Some(Tablier {
+                de: lo - MARGE,
+                a: hi + MARGE,
+                source: appuis.source,
+                ancres,
+                pente: None,
+            });
         }
-        ancres.extend(sur_le_pont);
-        if let Some(zb) = zb {
-            ancres.push((hi + MARGE, zb));
-        }
-        return Some(Tablier {
-            de: lo - MARGE,
-            a: hi + MARGE,
-            source: Source::Rtk,
-            ancres,
-            pente: None,
-        });
     }
     if let (Some(za), Some(zb)) = (za, zb) {
         return Some(Tablier {
@@ -379,7 +398,7 @@ pub fn corriger(
     points: &[(f64, f64)],
     extra: &[(f64, f64)],
     lue: &Lue,
-    rtk: Option<f64>,
+    appuis: Option<&Appuis>,
 ) -> (Vec<(f64, f64)>, Vec<Ouvrage>) {
     if points.is_empty() {
         return (points.to_vec(), Vec::new());
@@ -387,14 +406,14 @@ pub fn corriger(
     let (premier, dernier) = (points[0].0, points[points.len() - 1].0);
     let mut points = points.to_vec();
     let mut ouvrages: Vec<Ouvrage> = Vec::new();
-    let mut sans_tablier: Vec<(f64, f64)> = Vec::new();
+    let mut sans_tablier: Vec<(f64, f64, Option<String>)> = Vec::new();
     // Ponts de la BD TOPO : le tablier remplace le fond franchi, le relief brut est gardé pour le dessin
     for (lo, hi, nom) in portees_des_ponts(route) {
         if hi < premier || lo > dernier {
             continue;
         }
-        let Some(t) = tablier(lo, hi, &points, extra, rtk) else {
-            sans_tablier.push((lo, hi));
+        let Some(t) = tablier(lo, hi, &points, extra, appuis) else {
+            sans_tablier.push((lo, hi, nom));
             continue;
         };
         let relief: Vec<(f64, f64)> = points
@@ -422,15 +441,18 @@ pub fn corriger(
     let (points_corriges, creux) = creux_comblés(points, &sans_tablier);
     points = points_corriges;
     for (lo, hi) in creux {
+        let pont = sans_tablier
+            .iter()
+            .find(|(b0, b1, _)| *b0 <= hi && *b1 >= lo);
         ouvrages.push(Ouvrage {
             de: arrondi(lo),
             a: arrondi(hi),
-            genre: if sans_tablier.iter().any(|&(b0, b1)| b0 <= hi && b1 >= lo) {
+            genre: if pont.is_some() {
                 Genre::Pont
             } else {
                 Genre::Creux
             },
-            nom: None,
+            nom: pont.and_then(|(_, _, nom)| nom.clone()),
             tablier: None,
             relief: Vec::new(),
             fond: None,
@@ -479,7 +501,10 @@ pub fn corriger(
 /// Profil sans ses creux (le MNT n'a pas les ponts : il donne le fond franchi) : enveloppe haute du terrain par des
 /// cordes de [`DIP_PORTÉE`] m au plus, creux comblés là où elle passe à plus de [`DIP_TOL`] m au-dessus, gardés s'ils
 /// recouvrent un pont sans tablier ou une plongée de plus de [`DIP_PENTE`]. Rend (profil, creux [(de, à)]).
-fn creux_comblés(mut points: Points, ponts: &[(f64, f64)]) -> (Points, Vec<(f64, f64)>) {
+fn creux_comblés(
+    mut points: Points,
+    ponts: &[(f64, f64, Option<String>)],
+) -> (Points, Vec<(f64, f64)>) {
     let mut creux: Vec<(f64, f64)> = Vec::new();
     if points.len() < 3 {
         return (points, creux);
@@ -542,7 +567,7 @@ fn creux_comblés(mut points: Points, ponts: &[(f64, f64)]) -> (Points, Vec<(f64
             b -= 1;
         }
         let (lo, hi) = (points[a].0, points[b].0);
-        if ponts.iter().any(|&(b0, b1)| b0 <= hi && b1 >= lo)
+        if ponts.iter().any(|(b0, b1, _)| *b0 <= hi && *b1 >= lo)
             || (a..b).any(|m| plonge(&points, m, m + 1))
         {
             let (da, za) = points[a];
@@ -760,12 +785,12 @@ mod tests {
         let r = route(&[
             troncon(Some("D16"), &[(0.0, -10.0), (0.0, 20.0)]),
             pont("D16", &[(0.0, 20.0), (0.0, 30.0)]),
-            troncon(Some("D16"), &[(0.0, 30.0), (0.0, 33.0)]),
-            pont("D16", &[(0.0, 33.0), (0.0, 45.0)]),
+            troncon(Some("D16"), &[(0.0, 30.0), (0.0, 37.0)]),
+            pont("D16", &[(0.0, 37.0), (0.0, 45.0)]),
         ]);
         assert_eq!(
             portees_des_ponts(&r),
-            vec![(20.0, 30.0, None), (33.0, 45.0, None)]
+            vec![(20.0, 30.0, None), (37.0, 45.0, None)]
         );
     }
 
@@ -797,12 +822,19 @@ mod tests {
         assert_eq!(terrain_a(43.0, &points, &extra), None);
     }
 
+    fn rtk(altitude: f64) -> Appuis {
+        Appuis {
+            source: Source::Rtk,
+            points: vec![(0.0, altitude)],
+        }
+    }
+
     /// La photo est posée sur le pont : son altitude RTK (sol sous la caméra) pose le tablier, raccordée aux culées.
     #[test]
     fn tablier_pose_par_l_altitude_rtk_du_sol_sous_la_photo() {
         // Culées lues à 0.0 des deux côtés : la droite des culées passerait à plat
         let points: Vec<(f64, f64)> = (-12..=45).map(|k| (k as f64, 0.0)).collect();
-        let t = tablier(-8.0, 8.0, &points, &[], Some(0.5)).unwrap();
+        let t = tablier(-8.0, 8.0, &points, &[], Some(&rtk(0.5))).unwrap();
         assert_eq!(t.source, Source::Rtk);
         assert_eq!((t.de, t.a), (-11.0, 11.0));
         // L'altitude mesurée commande sous la photo, les culées la raccordent
@@ -814,7 +846,9 @@ mod tests {
             Source::Droite
         );
         assert_eq!(
-            tablier(20.0, 40.0, &points, &[], Some(0.5)).unwrap().source,
+            tablier(20.0, 40.0, &points, &[], Some(&rtk(0.5)))
+                .unwrap()
+                .source,
             Source::Droite
         );
     }
@@ -864,7 +898,7 @@ mod tests {
     #[test]
     fn le_tablier_rtk_se_raccorde_a_la_route_et_pas_au_talus_de_la_culée() {
         let points = scène_talus();
-        let t = tablier(-20.0, 20.0, &points, &[], Some(100.0)).unwrap();
+        let t = tablier(-20.0, 20.0, &points, &[], Some(&rtk(100.0))).unwrap();
         assert_eq!(t.source, Source::Rtk);
         assert_eq!(t.ancres, vec![(-23.0, 100.0), (0.0, 100.0), (23.0, 100.0)]);
         assert_eq!(t.niveau(-23.0), 100.0);
@@ -981,12 +1015,37 @@ mod tests {
         );
     }
 
+    /// Deux ponts à 4 m l'un de l'autre : la culée de l'un tomberait sur le fond franchi par l'autre.
+    #[test]
+    fn deux_ponts_presque_bout_a_bout_gardent_un_tablier_droit() {
+        let r = route(&[
+            troncon(Some("D16"), &[(0.0, -60.0), (0.0, 10.0)]),
+            pont("D16", &[(0.0, 10.0), (0.0, 20.0)]),
+            troncon(Some("D16"), &[(0.0, 20.0), (0.0, 24.0)]),
+            pont("D16", &[(0.0, 24.0), (0.0, 34.0)]),
+            troncon(Some("D16"), &[(0.0, 34.0), (0.0, 100.0)]),
+        ]);
+        let points: Vec<(f64, f64)> = (-25..=30)
+            .map(|k| f64::from(k) * 2.0)
+            .map(|d| {
+                let en_l_air = (11.0..19.0).contains(&d) || (23.0..33.0).contains(&d);
+                (d, if en_l_air { 90.0 } else { 100.0 })
+            })
+            .collect();
+        let (corrige, ouvrages) = corriger(&r, &points, &[], &Lue::default(), None);
+        assert!(a_plat(&corrige, 100.0));
+        for ouvrage in ouvrages {
+            let tablier = ouvrage.tablier.as_ref().expect("tablier posé");
+            for d in [ouvrage.de, ouvrage.a] {
+                let niveau = tablier.niveau(d);
+                assert!((niveau - 100.0).abs() < 0.1, "{niveau} à {d} m");
+            }
+        }
+    }
+
     #[test]
     fn corriger_garde_le_pont_sans_tablier_comme_un_creux_comble() {
-        let r = route(&[
-            troncon(Some("D16"), &[(0.0, -10.0), (0.0, 20.0)]),
-            pont("D16", &[(0.0, 20.0), (0.0, 40.0)]),
-        ]);
+        let r = route_nommée(30.0, 0.0);
         // Fenêtre raccourcie (fins de route, lectures manquées) : les deux culées sont hors de lecture
         let points: Vec<(f64, f64)> = (10..=20)
             .map(|k| {
@@ -1007,7 +1066,7 @@ mod tests {
         assert_eq!(
             ouvrages,
             vec![Ouvrage {
-                nom: None,
+                nom: Some("pont de la Vouge".to_owned()),
                 de: 20.0,
                 a: 40.0,
                 genre: Genre::Pont,

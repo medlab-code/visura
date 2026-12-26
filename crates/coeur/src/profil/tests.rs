@@ -25,6 +25,8 @@ struct Scene<'a> {
     pont: Option<(f64, f64)>,
     /// Altitude NGF du sol sous la caméra (m), mesurée quand la photo est posée sur le tablier.
     rtk: Option<f64>,
+    /// Dessus du tablier dans le nuage : son altitude en (x, y), `None` hors de lui.
+    nuage: Option<&'a dyn Fn(f64, f64) -> Option<f64>>,
 }
 
 impl<'a> Scene<'a> {
@@ -40,6 +42,7 @@ impl<'a> Scene<'a> {
             sur_un_pont: false,
             pont: None,
             rtk: None,
+            nuage: None,
         }
     }
 
@@ -113,17 +116,31 @@ impl<'a> Scene<'a> {
     fn calculer(&self, reglages: &Reglages) -> Profil {
         let route = self.route();
         let lecture = Lecture::preparer(&route, self.origine);
+        let surface = self
+            .nuage
+            .and_then(|z| SurfaceDuTablier::lire(&lecture, &points_du_nuage(z)));
         calculer(
             &lecture,
             &self.terrain(&lecture),
             reglages,
             &route,
             &Lue::default(),
-            self.sur_un_pont,
-            self.rtk,
+            self.sur_un_pont.then_some(PontSousLaPhoto {
+                altitude_rtk: self.rtk,
+                surface: surface.as_ref(),
+            }),
         )
         .expect("terrain lu")
     }
+}
+
+/// Points classés pont, tous les 20 cm, à 30 m au plus de la photo.
+fn points_du_nuage(z: &dyn Fn(f64, f64) -> Option<f64>) -> Vec<PointDuTablier> {
+    let pas = |k: i32| f64::from(k) * 0.2 + 0.05;
+    (-150..150)
+        .flat_map(|i| (-150..150).map(move |j| (pas(i), pas(j))))
+        .filter_map(|(est, nord)| Some((PointLocal { est, nord }, z(est, nord)?)))
+        .collect()
 }
 
 fn jusqu_a(zone: f64) -> Reglages {
@@ -649,7 +666,6 @@ fn la_chute_suit_le_bord_au_centimetre() {
             &reglages,
             &scene.route(),
             &Lue::default(),
-            false,
             None,
         )
         .unwrap();
@@ -678,16 +694,7 @@ fn bords_automatiques_retrouves_sans_relire_le_terrain() {
     let terrain = scene.terrain(&lecture);
     let route = scene.route();
     let auto = |reglages: &Reglages| {
-        calculer(
-            &lecture,
-            &terrain,
-            reglages,
-            &route,
-            &Lue::default(),
-            false,
-            None,
-        )
-        .unwrap()
+        calculer(&lecture, &terrain, reglages, &route, &Lue::default(), None).unwrap()
     };
     let avant = auto(&jusqu_a(17.0));
     let regle = auto(&Reglages {
@@ -851,7 +858,6 @@ fn rge_alti_seulement_si_le_lidar_hd_manque_dans_la_distance_examinee() {
             &jusqu_a(zone),
             &route,
             &Lue::default(),
-            false,
             None,
         )
         .unwrap()
@@ -882,8 +888,7 @@ fn sans_altitude_pas_de_profil() {
                 &Reglages::default(),
                 &route,
                 &Lue::default(),
-                false,
-                None
+                None,
             ),
             None
         );
@@ -915,20 +920,146 @@ fn chute_et_talus_manuels_au_dela_de_la_zone_restent_actifs() {
         },
         ..Reglages::default()
     };
-    let profil = calculer(
-        &lecture,
-        &terrain,
-        &reglages,
-        &route,
-        &Lue::default(),
-        false,
-        None,
-    )
-    .expect("profil calculé");
+    let profil = calculer(&lecture, &terrain, &reglages, &route, &Lue::default(), None)
+        .expect("profil calculé");
     let chute = profil.cotes.droit.chute.expect("chute droite");
     assert!(chute.manuel);
     proche(chute.distance, 9.0, 1e-6);
     let talus = profil.cotes.droit.talus.expect("talus droit");
     assert!(talus.manuel);
     proche(talus.pente.pied.distance, 9.0, 1e-6);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Tablier lu dans le nuage
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Accotements au bout d'une route de 10 m, et sous un pont de 8 m le fond franchi, 10 m plus bas.
+fn route_large_et_fond_franchi(x: f64, le_long: f64) -> f64 {
+    if le_long.abs() <= 4.0 {
+        -10.0 + 0.05 * x
+    } else {
+        talus_simple(5.0, 0.5, 1.0)(x, le_long)
+    }
+}
+
+/// Tablier de 8 m de long : chaussée penchée de 2 % vers la droite, bordures de 12 cm à 3 m de l'axe, trottoirs jusqu'à
+/// 4,2 m ; il monte de 3 % dans le sens de la photo, de `niveau` à l'origine.
+fn tablier_a_bordures(niveau: f64) -> impl Fn(f64, f64) -> Option<f64> {
+    move |x, le_long| {
+        let bordure = if x.abs() > 3.1 { 0.12 } else { 0.0 };
+        (le_long.abs() <= 4.0 && x.abs() <= 4.2)
+            .then_some(niveau - 0.02 * x + 0.03 * le_long + bordure)
+    }
+}
+
+/// Le tablier du nuage donne son altitude, ses bords et son dévers, là où le terrain n'a que le fond franchi.
+#[test]
+fn le_nuage_donne_les_bords_et_le_devers_du_tablier() {
+    let nuage = tablier_a_bordures(0.2);
+    let scene = Scene {
+        sur_un_pont: true,
+        pont: Some((-4.0, 4.0)),
+        nuage: Some(&nuage),
+        ..Scene::nouvelle(&route_large_et_fond_franchi)
+    };
+    let profil = scene.calculer(&jusqu_a(14.0));
+    for cote in Cote::TOUS {
+        assert_eq!(bord(&profil, 0.0, cote), (3.0, OrigineBord::Tablier));
+        // À terre, chacun garde le bord de son terrain
+        assert_eq!(bord(&profil, 10.0, cote), (5.0, OrigineBord::Relief));
+        assert_eq!(*profil.cotes.du(cote), ResultatCote::default());
+    }
+    let largeur = profil.largeur.expect("deux bords");
+    assert_eq!(largeur.valeur, 6.0);
+    assert!(largeur.incertitude.is_some());
+    match profil.devers {
+        Some(Devers::Unique(pente)) => proche(pente, 2.0, 0.1),
+        autre => panic!("dévers {autre:?}"),
+    }
+    let droit = profil.demi(0.0, Cote::Droit).expect("travers lu");
+    proche(droit.tablier.expect("tablier posé"), 0.2, 0.01);
+    proche(droit.surface.last().expect("surface lue").0, 4.0, 1e-9);
+    let long = profil.en_long.as_ref().expect("profil en long");
+    let tablier = long.ouvrages[0].tablier.as_ref().expect("tablier posé");
+    assert_eq!(tablier.source, SourceTablier::Nuage);
+}
+
+/// Sans bordure, la chaussée va jusqu'au bout du tablier.
+#[test]
+fn sans_bordure_le_bord_est_la_fin_du_tablier() {
+    let nuage = |x: f64, le_long: f64| (le_long.abs() <= 4.0 && x.abs() <= 3.6).then_some(0.0);
+    let profil = Scene {
+        sur_un_pont: true,
+        pont: Some((-4.0, 4.0)),
+        nuage: Some(&nuage),
+        ..Scene::nouvelle(&route_large_et_fond_franchi)
+    }
+    .calculer(&jusqu_a(14.0));
+    for cote in Cote::TOUS {
+        assert_eq!(bord(&profil, 0.0, cote), (3.5, OrigineBord::Tablier));
+    }
+}
+
+/// Un travers du pont que le nuage ne couvre pas prend la largeur du reste du tablier, pas celle de l'accotement.
+#[test]
+fn un_travers_non_lu_prend_la_largeur_du_tablier() {
+    let z = |x: f64, le_long: f64| route_large_et_fond_franchi(x, le_long * 4.0 / 7.0);
+    let nuage = |x: f64, le_long: f64| {
+        let bordure = if x.abs() > 3.1 { 0.12 } else { 0.0 };
+        ((-7.0..=-1.0).contains(&le_long) && x.abs() <= 4.2).then_some(bordure)
+    };
+    let profil = Scene {
+        sur_un_pont: true,
+        pont: Some((-7.0, 7.0)),
+        nuage: Some(&nuage),
+        ..Scene::nouvelle(&z)
+    }
+    .calculer(&jusqu_a(14.0));
+    for cote in Cote::TOUS {
+        assert_eq!(bord(&profil, -5.0, cote), (3.0, OrigineBord::Tablier));
+        assert_eq!(bord(&profil, 5.0, cote), (3.0, OrigineBord::Voisins));
+    }
+}
+
+/// Un pont qui passe 6 m au-dessus n'est pas le tablier de la photo.
+#[test]
+fn le_pont_qui_passe_au_dessus_est_ecarte() {
+    let nuage = tablier_a_bordures(6.0);
+    let profil = Scene {
+        sur_un_pont: true,
+        pont: Some((-4.0, 4.0)),
+        nuage: Some(&nuage),
+        ..Scene::nouvelle(&route_large_et_fond_franchi)
+    }
+    .calculer(&jusqu_a(14.0));
+    let droit = profil.demi(0.0, Cote::Droit).expect("travers lu");
+    proche(droit.tablier.expect("tablier posé"), 0.0, 1e-9);
+    assert!(droit.surface.is_empty());
+    assert_ne!(droit.bord.origine, OrigineBord::Tablier);
+}
+
+/// Un muret dans le fond franchi n'est pas le séparateur des chaussées du pont.
+#[test]
+fn le_fond_franchi_ne_donne_pas_de_separateur() {
+    let z = |x: f64, le_long: f64| {
+        let muret = if (4.9..=5.1).contains(&x) { 0.5 } else { 0.0 };
+        if le_long.abs() <= 7.0 {
+            muret - 10.0
+        } else {
+            0.0
+        }
+    };
+    let profil = Scene {
+        sur_un_pont: true,
+        pont: Some((-9.0, 9.0)),
+        autre: Some((10.0, 7.0)),
+        largeur: 7.0,
+        ..Scene::nouvelle(&z)
+    }
+    .calculer(&jusqu_a(20.0));
+    let droit = profil.demi(0.0, Cote::Droit).expect("travers lu");
+    assert!(droit.tablier.is_some());
+    let separateur = droit.separateur.expect("séparateur type");
+    assert_eq!(separateur.origine, OrigineSeparateur::LargeurType);
 }

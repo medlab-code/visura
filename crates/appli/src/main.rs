@@ -1851,6 +1851,9 @@ impl eframe::App for Visura {
                 &mut self.hauteur.preparations,
                 self.hauteur.mesures.recalages(),
             ),
+            self.photo
+                .as_ref()
+                .and_then(|photo| self.ponts.points_du_tablier(&photo.fiche.id)),
             self.lecture.en_cours(),
         );
         self.suivre_la_parcelle_visee(&contexte);

@@ -177,8 +177,7 @@ mod tests {
             &Preferences::default().reglages(),
             &releve.route,
             &releve.eau,
-            releve.sur_un_pont,
-            releve.tablier_rtk,
+            releve.pont(),
         )
         .expect("profil complet");
         let coupe0 = Coupe::du_profil(&profil, 0.0).expect("travers de la photo");

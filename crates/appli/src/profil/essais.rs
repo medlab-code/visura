@@ -5,10 +5,11 @@
 
 use coeur::precision::position_inconnue;
 use coeur::profil::{Carrefour, Lecture, Lue, Origine, Profil, Route, Terrain, Troncon};
-use coeur::repere::PointLocal;
+use coeur::repere::{PointLocal, vers_geographique};
+use geo::geodesie::wgs84_vers_lambert93;
 
 use super::etat::{Calcule, calculer_le_releve};
-use super::lecture::Releve;
+use super::lecture::{Releve, TablierDuNuage};
 use super::preferences::Preferences;
 use super::recalage::{Poignee, Recalage, Reperes};
 use super::scene::{Police, Sujet};
@@ -74,6 +75,7 @@ fn releve_nomme(
     Releve {
         sur_un_pont,
         tablier_rtk: None,
+        tablier_du_nuage: TablierDuNuage::Attendu,
         photo: fiche_a_360(Some(0.0)),
         position: position_inconnue(),
         route,
@@ -131,6 +133,22 @@ pub fn releve_sur_le_tablier() -> Releve {
         altitude_au_creux_centre,
         true,
     )
+}
+
+/// Points du tablier de ce pont, en Lambert 93 : 8 m de large, bordures de 12 cm à 3 m de l'axe de la route.
+pub fn points_du_tablier(releve: &Releve) -> Vec<[f64; 3]> {
+    let pas = |k: i32| f64::from(k) * 0.2;
+    (-20..=20)
+        .flat_map(|i| (-40..=40).map(move |j| (pas(i), pas(j))))
+        .map(|(est, nord)| {
+            let p = wgs84_vers_lambert93(vers_geographique(
+                PointLocal { est, nord },
+                releve.photo.position,
+            ));
+            let bordure = if est.abs() > 3.1 { 0.12 } else { 0.0 };
+            [p.x, p.y, altitude(PointLocal { est: 0.0, nord }) + bordure]
+        })
+        .collect()
 }
 
 /// Le même pont, nommé dans la BD TOPO (le toponyme posé au milieu) : son nom apparaît aux graphiques.

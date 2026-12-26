@@ -832,11 +832,7 @@ impl Atelier<'_> {
     /// Bande grise entre les bords, et au-dessous sa largeur et son dévers.
     fn plateforme(&mut self) {
         let (gauche, droite) = self.photo.plateforme();
-        // Sur un tablier, la plateforme est posée à son altitude : le terrain dessous est le fond franchi
-        let points = match self.photo.tablier {
-            Some(t) => self.cadre.ligne(&[(gauche, t), (droite, t)]),
-            None => self.cadre.ligne(&self.photo.entre(gauche, droite)),
-        };
+        let points = self.cadre.ligne(&self.photo.dessus());
         if droite <= gauche || points.len() < 2 {
             return;
         }
@@ -1452,9 +1448,13 @@ impl Atelier<'_> {
             self.sujet
                 .abords_de_pont
                 .then_some("Abords d'un pont : relief peut-être faux"),
-            self.sujet
-                .sur_un_pont
-                .then_some("Sur le tablier : chutes de bord et dévers non mesurés"),
+            self.photo.tablier.map(|_| {
+                if self.photo.surface.is_empty() {
+                    "Sur le tablier : chutes de bord et dévers non mesurés"
+                } else {
+                    "Sur le tablier : chutes de bord non mesurées"
+                }
+            }),
         ];
         let mut droite = self.cadre.boite.droite - 2.0;
         for texte in textes.into_iter().flatten() {
@@ -1794,12 +1794,13 @@ fn nom_de_la_pente(pente: &Pente) -> String {
 
 /// Le bord a été lu sur ce travers, ou placé par l'utilisateur ; sinon, c'est une hypothèse.
 fn est_mesure(origine: OrigineBord) -> bool {
-    matches!(origine, OrigineBord::Relief | OrigineBord::Manuel)
+    origine.est_lu() || origine == OrigineBord::Manuel
 }
 
 fn nom_du_bord(origine: OrigineBord) -> (&'static str, &'static str) {
     match origine {
         OrigineBord::Relief => ("bord", "rupture de pente"),
+        OrigineBord::Tablier => ("bord", "lu sur le tablier"),
         OrigineBord::Voisins => ("bord supposé", "travers voisins"),
         OrigineBord::LargeurType => ("bord supposé", "largeur type"),
         OrigineBord::Manuel => ("bord", "réglé"),
@@ -2070,22 +2071,38 @@ mod tests {
 
     #[test]
     fn le_tablier_previent_que_chutes_et_devers_ne_sont_pas_mesures() {
-        let mut cas = Cas::sur_un_pont();
-        cas.releve.sur_un_pont = true;
-        cas.recalculer();
-        let scene = composee_haute(&cas);
+        let scene = composee_haute(&Cas::sur_le_tablier());
         assert!(scene.textes.iter().any(|t| {
             t.ligne
                 .texte
                 .contains("Sur le tablier : chutes de bord et dévers non mesurés")
         }));
-        // Sans le drapeau, pas d'avertissement.
+        // Pont plus loin sur la route : pas d'avertissement.
         assert!(
             !composee_haute(&Cas::sur_un_pont())
                 .textes
                 .iter()
                 .any(|t| t.ligne.texte.contains("Sur le tablier"))
         );
+    }
+
+    /// Tablier lu dans le nuage : bords mesurés, dévers écrit, et l'avertissement ne parle plus que des chutes.
+    #[test]
+    fn le_tablier_du_nuage_montre_ses_bords_et_son_devers() {
+        let mut cas = Cas::sur_le_tablier();
+        let points = crate::profil::essais::points_du_tablier(&cas.releve);
+        assert!(cas.releve.poser_le_tablier(&points));
+        cas.recalculer();
+        let scene = composee_haute(&cas);
+        let ecrit = |mots: &str| scene.textes.iter().any(|t| t.ligne.texte.contains(mots));
+        for attendu in [
+            "Sur le tablier : chutes de bord non mesurées",
+            "lu sur le tablier",
+            "dévers",
+        ] {
+            assert!(ecrit(attendu), "{attendu}");
+        }
+        assert!(!ecrit("largeur type"));
     }
 
     /// Sur un tablier, la plateforme est celle du pont : les accotements n'ont pas de sens, ni trait, ni

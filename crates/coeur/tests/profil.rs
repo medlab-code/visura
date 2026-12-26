@@ -136,16 +136,8 @@ impl Comparaison {
             &entree["altitudes_long"],
             &entree["lectures_en_plus"],
         );
-        let profil = calculer(
-            &lecture,
-            &terrain,
-            &reglages,
-            &route,
-            &Lue::default(),
-            false,
-            None,
-        )
-        .expect("profil");
+        let profil =
+            calculer(&lecture, &terrain, &reglages, &route, &Lue::default(), None).expect("profil");
         self.comparer_bords(&lecture, &profil, &sortie["travers"]);
         self.comparer_en_long(&profil, &sortie["en_long"]);
         for cote in Cote::TOUS {
@@ -203,6 +195,7 @@ impl Comparaison {
                 OrigineBord::Relief => "relief",
                 OrigineBord::Voisins => "voisins",
                 OrigineBord::LargeurType => "largeur",
+                OrigineBord::Tablier => "tablier",
                 OrigineBord::Manuel => "manuel",
             };
             assert_eq!(origine, texte(&attendu["origine"]));

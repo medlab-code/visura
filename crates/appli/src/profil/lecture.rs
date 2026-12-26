@@ -9,9 +9,13 @@ use coeur::dessus::cadre::axe_de_la_route;
 use coeur::dessus::profils::hauteur_camera;
 use coeur::geoide::altitude_ngf;
 use coeur::precision::Resultat;
-use coeur::profil::{Lecture, Lue, Origine, Route, SansRoute, Terrain, Troncon};
+use coeur::profil::{
+    Lecture, Lue, Origine, PointDuTablier, PontSousLaPhoto, Route, SansRoute, SurfaceDuTablier,
+    Terrain, Troncon,
+};
 use coeur::repere::{vers_geographique, vers_local};
-use geo::geodesie::LonLat;
+use geo::Point2;
+use geo::geodesie::{LonLat, lambert93_vers_wgs84, wgs84_vers_lambert93};
 use services::ClientWeb;
 use services::altimetrie::{SourceAltimetrie, altitudes_du_modele};
 use services::eau::{self as services_eau};
@@ -28,6 +32,8 @@ const RAYON_EAU: f64 = 300.0;
 /// Rayon où les toponymes « Pont » de la BD TOPO sont lus (m) : de quoi couvrir un grand pont, le toponyme étant posé
 /// au milieu de celui-ci.
 const RAYON_PONTS: f64 = 300.0;
+/// Points du tablier utiles autour de la photo (m) : les travers, à 10 m au plus devant elle et larges de 30 m.
+const PORTEE_DU_TABLIER: f64 = 40.0;
 
 /// Ce qui a été lu pour une photo.
 pub struct Releve {
@@ -43,6 +49,48 @@ pub struct Releve {
     /// Altitude NGF du sol sous la caméra, quand la photo est posée sur un tablier et que sa position est vérifiée
     /// précise avec l'écart RTK − sol de la séquence : l'altitude mesurée du tablier. `None` sinon.
     pub tablier_rtk: Option<f64>,
+    /// Le tablier sous la photo, lu dans le nuage par la fiche du pont.
+    pub tablier_du_nuage: TablierDuNuage,
+}
+
+/// Le tablier sous une photo, que la fiche du pont lit dans le nuage après l'affichage du profil.
+pub enum TablierDuNuage {
+    Attendu,
+    /// `None` : la photo n'est pas au-dessus de ses points.
+    Lu(Option<SurfaceDuTablier>),
+}
+
+impl Releve {
+    /// Ce qui est mesuré du pont sous la photo ; `None` hors d'un pont.
+    pub fn pont(&self) -> Option<PontSousLaPhoto<'_>> {
+        self.sur_un_pont.then_some(PontSousLaPhoto {
+            altitude_rtk: self.tablier_rtk,
+            surface: match &self.tablier_du_nuage {
+                TablierDuNuage::Attendu => None,
+                TablierDuNuage::Lu(surface) => surface.as_ref(),
+            },
+        })
+    }
+
+    /// Retient les points du tablier (Lambert 93), une seule fois ; vrai si le profil en est changé.
+    pub fn poser_le_tablier(&mut self, points: &[[f64; 3]]) -> bool {
+        if !self.sur_un_pont || matches!(self.tablier_du_nuage, TablierDuNuage::Lu(_)) {
+            return false;
+        }
+        let ici = wgs84_vers_lambert93(self.photo.position);
+        let points: Vec<PointDuTablier> = points
+            .iter()
+            .filter(|[x, y, _]| (x - ici.x).hypot(y - ici.y) <= PORTEE_DU_TABLIER)
+            .map(|&[x, y, z]| {
+                let p = lambert93_vers_wgs84(Point2 { x, y });
+                (vers_local(p, self.photo.position), z)
+            })
+            .collect();
+        let surface = SurfaceDuTablier::lire(&self.lecture, &points);
+        let change = surface.is_some();
+        self.tablier_du_nuage = TablierDuNuage::Lu(surface);
+        change
+    }
 }
 
 /// Pourquoi il n'y a pas de profil.
@@ -132,6 +180,7 @@ pub fn lire(
         eau,
         sur_un_pont,
         tablier_rtk,
+        tablier_du_nuage: TablierDuNuage::Attendu,
     })
 }
 

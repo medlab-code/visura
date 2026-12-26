@@ -58,6 +58,8 @@ pub struct Chute {
 pub struct Tablier {
     /// Centres de ses cases (m) : le nuage est à lire jusqu'à [`MARGE_DE_LECTURE`] autour d'eux.
     pub cases: Vec<[f64; 2]>,
+    /// Points classés pont de ces cases : est, nord, altitude.
+    pub points: Vec<[f64; 3]>,
     /// La plus grande chute ; `None` si rien n'est lu dessous.
     pub chute: Option<Chute>,
 }
@@ -73,10 +75,16 @@ pub fn mesurer(
     let cases = tablier_du_pont(&hauteurs, lignes, voisins)?;
     let dessous = altitudes_du_dessous(points);
     let chute = chute_maximale(&sans_le_bord(&cases), &hauteurs, &dessous);
+    let points = points
+        .iter()
+        .filter(|p| p[4] == f64::from(PONT) && cases.contains(&case_de(p)))
+        .map(|p| [p[0], p[1], p[2]])
+        .collect();
     let mut centres: Vec<[f64; 2]> = cases.into_iter().map(centre).collect();
     centres.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
     Some(Tablier {
         cases: centres,
+        points,
         chute,
     })
 }
@@ -182,11 +190,15 @@ fn chute_maximale(
         .max_by(|a, b| a.hauteur.total_cmp(&b.hauteur))
 }
 
+fn case_de(point: &Point) -> Case {
+    let [i, j] = [point[0], point[1]].map(|v| (v / CASE).floor() as i64);
+    (i, j)
+}
+
 fn par_case(points: &[Point], classe: u8) -> HashMap<Case, Vec<f64>> {
     let mut cases: HashMap<Case, Vec<f64>> = HashMap::new();
     for point in points.iter().filter(|p| p[4] == f64::from(classe)) {
-        let case = [point[0], point[1]].map(|v| (v / CASE).floor() as i64);
-        cases.entry((case[0], case[1])).or_default().push(point[2]);
+        cases.entry(case_de(point)).or_default().push(point[2]);
     }
     cases
 }

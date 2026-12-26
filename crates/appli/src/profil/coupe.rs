@@ -20,26 +20,19 @@ pub struct Coupe {
     pub separateur: Option<Separateur>,
     /// Altitude de la plateforme posée sur le tablier d'un pont (m) ; `None` si le travers est mesuré sur le terrain.
     pub tablier: Option<f64>,
+    /// Dessus du tablier lu dans le nuage (abscisse, altitude), de gauche à droite ; vide sans lui.
+    pub surface: Vec<(f64, f64)>,
 }
 
 impl Coupe {
     /// Travers situé à `le_long` mètres devant la photo ; `None` s'il n'a pas été lu ou pas retenu.
     pub fn du_profil(profil: &Profil, le_long: f64) -> Option<Self> {
         let [gauche, droit] = Cote::TOUS.map(|cote| profil.demi(le_long, cote));
-        let mut points = Vec::new();
-        if let Some(demi) = gauche {
-            points.extend(demi.points.iter().rev().map(|&(d, z)| (-d, z)));
-        }
-        if let Some(demi) = droit {
-            // L'origine est commune aux deux moitiés.
-            let deja = points.last().is_some_and(|&(x, _)| x > -EPS);
-            points.extend(
-                demi.points
-                    .iter()
-                    .copied()
-                    .filter(|&(d, _)| !deja || d > EPS),
-            );
-        }
+        let points = entiers(gauche.map(|d| &d.points[..]), droit.map(|d| &d.points[..]));
+        let surface = entiers(
+            gauche.map(|d| &d.surface[..]),
+            droit.map(|d| &d.surface[..]),
+        );
         let separateur = droit.and_then(|d| d.separateur).or_else(|| {
             let s = gauche?.separateur?;
             Some(Separateur {
@@ -59,6 +52,7 @@ impl Coupe {
             tablier: droit
                 .and_then(|d| d.tablier)
                 .or_else(|| gauche.and_then(|g| g.tablier)),
+            surface,
         })
     }
 
@@ -72,28 +66,22 @@ impl Coupe {
 
     /// Altitude du terrain à l'abscisse `x`, interpolée ; `None` hors du terrain lu.
     pub fn altitude(&self, x: f64) -> Option<f64> {
-        let k = self.points.partition_point(|p| p.0 < x - EPS);
-        let &(xb, zb) = self.points.get(k)?;
-        if (xb - x).abs() <= EPS {
-            return Some(zb);
-        }
-        let &(xa, za) = self.points.get(k.checked_sub(1)?)?;
-        Some(za + (zb - za) * (x - xa) / (xb - xa))
+        altitude_sur(&self.points, x)
     }
 
     /// Terrain entre deux abscisses, coupé exactement à elles quand il va jusque-là.
     pub fn entre(&self, debut: f64, fin: f64) -> Vec<(f64, f64)> {
-        let bout = |x: f64| self.altitude(x).map(|z| (x, z));
-        let dedans = self
-            .points
-            .iter()
-            .copied()
-            .filter(|&(x, _)| x > debut + EPS && x < fin - EPS);
-        bout(debut)
-            .into_iter()
-            .chain(dedans)
-            .chain(bout(fin))
-            .collect()
+        entre_sur(&self.points, debut, fin)
+    }
+
+    /// Dessus de la plateforme, d'un bord à l'autre : le terrain, ou le tablier, à plat si le nuage ne le donne pas.
+    pub fn dessus(&self) -> Vec<(f64, f64)> {
+        let (gauche, droite) = self.plateforme();
+        match self.tablier {
+            None => self.entre(gauche, droite),
+            Some(niveau) if self.surface.is_empty() => vec![(gauche, niveau), (droite, niveau)],
+            Some(_) => entre_sur(&self.surface, gauche, droite),
+        }
     }
 
     /// Abscisse du bord d'un côté.
@@ -106,6 +94,40 @@ impl Coupe {
         let [gauche, droit] = Cote::TOUS.map(|cote| self.bord(cote).unwrap_or(0.0));
         (gauche, droit)
     }
+}
+
+/// Points des deux moitiés d'un travers, de gauche à droite.
+fn entiers(gauche: Option<&[(f64, f64)]>, droit: Option<&[(f64, f64)]>) -> Vec<(f64, f64)> {
+    let gauche = gauche.unwrap_or_default().iter().rev();
+    let mut points: Vec<(f64, f64)> = gauche.map(|&(d, z)| (-d, z)).collect();
+    // L'origine est commune aux deux moitiés.
+    let deja = points.last().is_some_and(|&(x, _)| x > -EPS);
+    let droit = droit.unwrap_or_default().iter().copied();
+    points.extend(droit.filter(|&(d, _)| !deja || d > EPS));
+    points
+}
+
+fn altitude_sur(points: &[(f64, f64)], x: f64) -> Option<f64> {
+    let k = points.partition_point(|p| p.0 < x - EPS);
+    let &(xb, zb) = points.get(k)?;
+    if (xb - x).abs() <= EPS {
+        return Some(zb);
+    }
+    let &(xa, za) = points.get(k.checked_sub(1)?)?;
+    Some(za + (zb - za) * (x - xa) / (xb - xa))
+}
+
+fn entre_sur(points: &[(f64, f64)], debut: f64, fin: f64) -> Vec<(f64, f64)> {
+    let bout = |x: f64| altitude_sur(points, x).map(|z| (x, z));
+    let dedans = points
+        .iter()
+        .copied()
+        .filter(|&(x, _)| x > debut + EPS && x < fin - EPS);
+    bout(debut)
+        .into_iter()
+        .chain(dedans)
+        .chain(bout(fin))
+        .collect()
 }
 
 /// Ce que le graphique doit montrer. Tirée du profil automatique avec tous ses travers, elle ne dépend que de la distance
@@ -131,7 +153,6 @@ impl Etendue {
     pub fn new(coupes: &[Coupe], zone: f64) -> Option<Self> {
         let photo = coupes.iter().find(|c| c.le_long == 0.0)?;
         let zero = photo.tablier.or_else(|| photo.altitude(0.0))?;
-        let (a, b) = photo.plateforme();
         let (gauche, droite) = coupes
             .iter()
             .map(|coupe| {
@@ -149,12 +170,7 @@ impl Etendue {
             })
         };
         let (bas, haut) = bornes(&mut coupes.iter().flat_map(|c| c.entre(gauche, droite)));
-        // Sur un tablier, la plateforme est posée à la hauteur 0 du graphique : le terrain dessous est le fond franchi
-        let (plateforme_bas, _) = if photo.tablier.is_some() {
-            (0.0, 0.0)
-        } else {
-            bornes(&mut photo.entre(a, b).into_iter())
-        };
+        let (plateforme_bas, _) = bornes(&mut photo.dessus().into_iter());
         Some(Self {
             gauche,
             droite,
@@ -200,6 +216,7 @@ mod tests {
                 },
                 separateur: None,
                 tablier: None,
+                surface: Vec::new(),
             }
         };
         let etendue = Etendue::new(&[coupe(0.0, 3.0), coupe(5.0, 6.0)], 10.0).expect("terrain");
@@ -214,6 +231,7 @@ mod tests {
             bords: ParCote::default(),
             separateur: None,
             tablier: None,
+            surface: Vec::new(),
         };
         assert_eq!(
             coupe.entre(-0.5, 0.25),

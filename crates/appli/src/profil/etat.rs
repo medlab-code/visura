@@ -200,13 +200,15 @@ impl ProfilEnTravers {
     }
 
     /// À chaque image : relève la lecture arrivée, lance celle de la photo affichée quand il est temps, et tient le profil
-    /// calculé à jour. `en_lecture` : la séquence défile, aucune lecture n'est lancée.
+    /// calculé à jour. `tablier` : points du pont sous la photo, une fois lus. `en_lecture` : la
+    /// séquence défile, aucune lecture n'est lancée.
     pub fn avancer(
         &mut self,
         contexte: &Context,
         client: &Arc<ClientWeb>,
         photo: Option<&Photo>,
         (preparations, recalages): (&mut Preparations, &Recalages),
+        tablier: Option<&[[f64; 3]]>,
         en_lecture: bool,
     ) {
         self.export.relever();
@@ -218,6 +220,12 @@ impl ProfilEnTravers {
         };
         if !en_lecture {
             self.lire_si_besoin(contexte, client, photo, preparations);
+        }
+        if let Some(points) = tablier
+            && let Some(releve) = self.releves.iter_mut().find(|r| r.photo.id == photo.id)
+            && releve.poser_le_tablier(points)
+        {
+            self.calcule = None;
         }
         self.hauteur_camera = hauteur_camera(preparations, photo);
         self.calculer_si_besoin(&photo.id, &recalages.de(&photo.id));
@@ -477,8 +485,7 @@ pub fn calculer_le_releve(
         &complet.reglages(),
         &releve.route,
         &releve.eau,
-        releve.sur_un_pont,
-        releve.tablier_rtk,
+        releve.pont(),
     )?;
     let etendue = Etendue::new(&Coupe::toutes(&automatique), zone)?;
     let profil = calculer(
@@ -487,8 +494,7 @@ pub fn calculer_le_releve(
         &recalage.reglages(preferences),
         &releve.route,
         &releve.eau,
-        releve.sur_un_pont,
-        releve.tablier_rtk,
+        releve.pont(),
     )?;
     let coupes = Coupe::toutes(&profil);
     let trace = Trace::new(releve, &profil, &coupes, &etendue, preferences);
@@ -624,14 +630,35 @@ mod tests {
             bords: ParCote::default(),
             separateur: None,
             tablier: Some(250.0),
+            surface: Vec::new(),
         };
         assert_eq!(hauteur_sur_le_tablier(1.9, Some(&coupe)), 0.5);
         // Sans tablier, ni sans fond lu, la hauteur mesurée reste la sienne
         assert_eq!(hauteur_sur_le_tablier(1.9, None), 1.9);
         let au_sol = Coupe {
             tablier: None,
+            surface: Vec::new(),
             ..coupe
         };
         assert_eq!(hauteur_sur_le_tablier(1.9, Some(&au_sol)), 1.9);
+    }
+
+    /// Les points du pont arrivent après le profil : ils le refont une fois, avec les bords et le dévers du tablier.
+    #[test]
+    fn le_tablier_du_nuage_complete_le_profil_deja_affiche() {
+        let mut releve = crate::profil::essais::releve_sur_le_tablier();
+        let calculer = |releve: &Releve| {
+            calculer_le_releve(releve, &Preferences::default(), &Recalage::default())
+                .expect("profil")
+                .profil
+        };
+        assert_eq!(calculer(&releve).devers, None);
+        let points = crate::profil::essais::points_du_tablier(&releve);
+        assert!(releve.poser_le_tablier(&points));
+        assert!(!releve.poser_le_tablier(&points), "une seule fois");
+        let profil = calculer(&releve);
+        assert!(profil.devers.is_some());
+        let largeur = profil.largeur.expect("deux bords");
+        assert!((largeur.valeur - 6.0).abs() <= 0.5, "{}", largeur.valeur);
     }
 }

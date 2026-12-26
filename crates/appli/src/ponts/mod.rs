@@ -11,7 +11,7 @@ mod lecture;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use coeur::pont::chute::Chute as ChuteDuNuage;
+use coeur::pont::chute::Tablier as TablierDuNuage;
 use coeur::pont::{self, Identite};
 use coeur::profil::Troncon;
 use coeur::triangulation::{ERREUR_LIDAR, ERREUR_RGE_ALTI};
@@ -136,7 +136,8 @@ pub struct Pont {
     identite: Option<Identite>,
     lecture_de_l_identite: Lecture<()>,
     terrain: Lecture<ChuteLue>,
-    nuage: Lecture<Option<ChuteDuNuage>>,
+    /// Le tablier lu dans le nuage et sa chute ; `None` si le nuage n'a pas de points de pont.
+    nuage: Lecture<Option<TablierDuNuage>>,
     /// La chute a été demandée ; pendant que la séquence défile, elle ne l'est pas.
     mesure_demandee: bool,
 }
@@ -176,7 +177,7 @@ pub struct Ponts {
     connus: Vec<Pont>,
     identites: Atelier<(Identite, bool)>,
     terrains: Atelier<ChuteLue>,
-    nuages: Atelier<Option<ChuteDuNuage>>,
+    nuages: Atelier<Option<TablierDuNuage>>,
 }
 
 impl Ponts {
@@ -205,6 +206,17 @@ impl Ponts {
         match self.situation(id)? {
             Situation::Hors => None,
             Situation::Sur(rang) => Some(&self.connus[*rang]).filter(|p| p.identite.is_some()),
+        }
+    }
+
+    /// Points du tablier sous la photo `id` (Lambert 93, altitude IGN69), une fois lus dans le nuage.
+    pub fn points_du_tablier(&self, id: &str) -> Option<&[[f64; 3]]> {
+        let Situation::Sur(rang) = self.situation(id)? else {
+            return None;
+        };
+        match &self.connus[*rang].nuage {
+            Lecture::Faite(Some(tablier)) => Some(&tablier.points),
+            _ => None,
         }
     }
 
@@ -405,8 +417,7 @@ impl Ponts {
             let client = Arc::clone(&self.client);
             let (lignes, voisins) = (pont.lignes.clone(), pont.voisins.clone());
             self.nuages.lancer(contexte, rang, move || {
-                let tablier = lecture::tablier_du_nuage(&client, position, &lignes, &voisins)?;
-                Ok(tablier.and_then(|tablier| tablier.chute))
+                lecture::tablier_du_nuage(&client, position, &lignes, &voisins)
             });
         }
     }
@@ -455,7 +466,10 @@ impl Pont {
     /// La chute lue dans le nuage, sinon dans le terrain.
     pub fn chute(&self) -> Chute {
         let nuage_attendu = matches!(self.nuage, Lecture::AFaire);
-        if let Lecture::Faite(Some(chute)) = &self.nuage {
+        if let Lecture::Faite(Some(TablierDuNuage {
+            chute: Some(chute), ..
+        })) = &self.nuage
+        {
             return mesuree(
                 chute.hauteur,
                 Some(INCERTITUDE_DU_NUAGE),
@@ -576,9 +590,13 @@ pub mod essais {
             }),
             lecture_de_l_identite: Lecture::Faite(()),
             terrain: Lecture::AFaire,
-            nuage: Lecture::Faite(Some(ChuteDuNuage {
-                hauteur: 12.4,
-                dessous: coeur::pont::chute::Dessous::Sol,
+            nuage: Lecture::Faite(Some(TablierDuNuage {
+                cases: Vec::new(),
+                points: Vec::new(),
+                chute: Some(coeur::pont::chute::Chute {
+                    hauteur: 12.4,
+                    dessous: coeur::pont::chute::Dessous::Sol,
+                }),
             })),
             mesure_demandee: true,
         }

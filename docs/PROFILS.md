@@ -49,7 +49,7 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | Clé de lecture | un échantillon et un mot par élément dessiné | P2 |
 | Légende en clair | résultats par côté et lecture de chaque élément, repliable | P2 |
 | Eau BD TOPO | cours d'eau (triangle bleu nommé), surfaces traversées (bande bleue nommée, toponyme de la surface ou du cours d'eau qui la traverse) | P4 |
-| Tablier | plateforme plate posée à l'altitude du tablier (RTK, culées ou pente), au-dessus du fond franchi dessiné dessous ; hauteur de chute cotée du tablier au point le plus bas du fond sous la plateforme | P5, cotation ajoutée après P6 ; bloc de béton et garde-corps plus tard |
+| Tablier | plateforme lue dans le nuage LiDAR HD, bordures et dévers compris ; à plat à l'altitude du tablier (RTK, culées ou pente) tant qu'il n'est pas lu ; au-dessus du fond franchi dessiné dessous ; hauteur de chute cotée du tablier au point le plus bas du fond sous la plateforme | P5, cotation ajoutée après P6 ; bloc de béton et garde-corps plus tard |
 | Herbe | pointillé vert clair posé sur le terrain | P6, fait |
 | Végétation | ligne vert forêt de hauteur maximale, lissée | P6, fait |
 | Canopée | « canopée +18 m » si elle sort du cadre, un texte par côté ; dite à la légende | P6, fait |
@@ -166,6 +166,7 @@ coeur/src/profil/chute.rs        chute, talus, rupture en deux pentes, talus et 
 coeur/src/profil/plateforme.rs   dévers de la plateforme
 coeur/src/profil/eau.rs          eau du travers (cours, traversées) et franchissements du long (P4)
 coeur/src/profil/long.rs         profil en long, pente, cassure (P4) ; ouvrages.rs (P5)
+coeur/src/profil/surface.rs      dessus d'un tablier lu dans le nuage : altitudes, bords
 coeur/src/profil/nuage.rs        analyse fine du nuage : cases d'intensité, herbe, végétation, eau (P6)
 services/src/nuage.rs            dalles COPC, hiérarchie, plages LAZ décompressées, cache (P6)
 appli/src/profil/lecture.rs      route, position et terrain d'une photo, lus en tâche de fond
@@ -236,7 +237,7 @@ abords sont signalés.
 
 - le fond sous un tablier est déduit de l'eau déjà lue autour de la photo (`Lue`), sans seconde requête BD TOPO (le site
   relit la BD TOPO sous chaque pont) ;
-- le tablier vient, par ordre de préférence : de l'altitude RTK du sol sous la caméra (« altitude RTK de la photo » :
+- le tablier vient, par ordre de préférence : du nuage LiDAR HD (points classés pont), de l'altitude RTK du sol sous la caméra (« altitude RTK de la photo » :
   la photo posée dessus, séquence vérifiée précise, raccordée aux culées lues — le site en exigeait deux, non vérifiées),
   des deux culées (« droite entre les culées ») ou d'une seule (« pente de l'approche prolongée ») ;
 - un pont dont aucune culée n'est lisible reste un pont (il recouvre le creux comblé du terrain), sans tablier posé ;
@@ -244,10 +245,18 @@ abords sont signalés.
 - sous un tablier (option « Autoriser le profil sur les ponts »), la route suit le pont et le terrain lu reste celui du
   fond franchi. Écart voulu avec le site (bugué sur cette fonction) : quand le MNT lit le fond, c'est le profil en long
   qui pose la plateforme des travers couverts à l'altitude du tablier — posée en l'air au-dessus du cours d'eau ou de la
-  voie enjambée, qui reste dessiné dessous avec son remplissage ; bords et séparateurs restent à la largeur type (sauf
-  réglés à la main), chutes, talus, arrêts et dévers ne sont pas mesurés (ils décriraient le fond, pas la route portée),
-  et la caméra est remontée au-dessus du tablier. Quand le MNT lit le tablier lui-même (pas de creux dessous), le pont
+  voie enjambée, qui reste dessiné dessous avec son remplissage ; chutes, talus et arrêts ne sont pas mesurés (ils
+  décriraient le fond, pas la route portée), et la caméra est remontée au-dessus du tablier. Quand le MNT lit le tablier lui-même (pas de creux dessous), le pont
   ne change rien : travers mesurés normalement sur le relief ;
+- bords, séparateur et dévers sur un tablier : lus dans les points classés pont du nuage (`surface.rs`), que la fiche du pont
+  lit déjà pour la hauteur de chute ; le profil s'affiche d'abord sans eux, bords à la largeur type et dévers non mesuré,
+  puis se refait à leur arrivée. Le fond franchi ne sert jamais à les chercher, ni les travers à terre (l'accotement ne
+  donne pas la largeur du pont). Un tablier garde sa largeur : chaque travers réunit 10 m de pont, et un travers non lu
+  reprend les bords des autres.
+  Essai du 26/12/2026 sur 60 ponts de 3 à 16 m à une chaussée, tirés au sort en Côte-d'Or : le MNT lit le fond franchi sous
+  42 d'entre eux, tous ont des points classés pont, et les 84 bords sont lus. Écart moyen à 31 bords relevés à l'œil dans le
+  nuage : 0,13 m, contre 0,81 m pour la largeur type. Le niveau déduit des culées était déjà bon : 0,02 m d'écart médian
+  avec le nuage, 0,24 m au plus ;
 - les culées d'un pont plus long que la fenêtre sont lues en plus, hors fenêtre (`lectures_en_plus`, porté du site) ;
   une coquille les perdait au montage des lectures : le pont du D968 n'avait ainsi aucun tablier posé ;
 - le nom du pont (toponyme de nature « Pont » de la BD TOPO, posé au milieu du pont) remplace le mot « pont » au
@@ -256,7 +265,8 @@ abords sont signalés.
 - au travers, les étiquettes posées sur le fond franchi (l'eau traversée, le cours d'eau) ne montent pas au-dessus du
   tablier : elles s'écartent sur les côtés où le terrain laisse la place ;
 
-La hauteur de chute des ponts (fiche du pont, `py/web_ponts.py`) vient après P6, avec sa propre étude.
+La hauteur de chute des ponts (fiche du pont, `py/web_ponts.py`) a été recontrôlée sur les mêmes 60 ponts : terrain et nuage
+s'accordent à 0,35 m au plus (écart médian : 0,04 m tablier déduit, 0,10 m tablier lu). Sa logique est gardée.
 
 À vérifier avant d'ajouter une dépendance, sous Linux et Windows : lecture COPC et LAZ en Rust pur (P6),
 PDF vectoriel avec police intégrée et QR code (P7) : `krilla` (`simple-text`, Rust pur via `rustybuzz`) et `qrcode` (`default-features = false`), avec `tiny-skia` et `ab_glyph` pour le PNG. Aucune dépendance C ajoutée.

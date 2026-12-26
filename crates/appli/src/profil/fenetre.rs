@@ -385,8 +385,8 @@ fn contenu_des_options(
             "Autoriser le profil sur les ponts",
         ))
         .on_hover_text(
-            "La route suit le tablier : le terrain du fond franchi reste dessous, \
-                     bords à la largeur type, chutes de bord et dévers non mesurés",
+            "La route suit le tablier, le terrain du fond franchi reste dessous. Bords et dévers sont lus dans le nuage \
+             LiDAR HD quand il donne le tablier ; chutes de bord non mesurées",
         )
         .changed()
     {

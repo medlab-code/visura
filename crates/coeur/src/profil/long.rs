@@ -10,7 +10,7 @@
 use crate::repere::PointLocal;
 
 use super::eau::Lue;
-use super::ouvrages::{self, Ouvrage};
+use super::ouvrages::{self, Appuis, Ouvrage};
 use super::route::Route;
 
 /// Terrain examiné de part et d'autre de la photo (m).
@@ -146,14 +146,14 @@ pub fn points_a_lire(route: &Route, decalage: f64) -> Vec<(f64, PointLocal)> {
 
 /// Profil en long d'après le terrain lu ; `None` sans assez de points. Les ponts de la BD TOPO y sont remplacés par
 /// leur tablier, les creux sans pont comblés, les tunnels par la droite de leurs têtes (`ouvrages::corriger`) ; la
-/// pente et la cassure sont calculées sur le profil corrigé. `rtk` : altitude du sol sous la caméra quand la photo
-/// est posée sur un tablier (position vérifiée précise) : il pose le tablier du pont couvrant la photo.
+/// pente et la cassure sont calculées sur le profil corrigé. `appuis` : altitudes mesurées du tablier sous la photo, si elle
+/// est sur un pont.
 pub fn calculer(
     route: &Route,
     altitudes: &[(f64, Option<f64>)],
     nom_de_la_route: Option<&str>,
     lue: &Lue,
-    rtk: Option<f64>,
+    appuis: Option<&Appuis>,
 ) -> Option<EnLong> {
     let mut lus: Vec<(f64, f64)> = altitudes
         .iter()
@@ -172,7 +172,7 @@ pub fn calculer(
         .filter(|(d, _)| !sur_la_grille(*d))
         .copied()
         .collect();
-    let (points, ouvrages) = ouvrages::corriger(route, &fenetre, &extra, lue, rtk);
+    let (points, ouvrages) = ouvrages::corriger(route, &fenetre, &extra, lue, appuis);
     let reperes = reperes(route, nom_de_la_route, &points);
     let pente = pente_moyenne(&points)?;
     Some(EnLong {
