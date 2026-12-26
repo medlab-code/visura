@@ -12,6 +12,8 @@
 
 use std::collections::HashMap;
 
+use crate::mediane::mediane_haute;
+
 use super::{Cote, Origine, ParCote};
 
 /// ± m en travers du travers, pour l'analyse (le MNT du calcul va au-delà).
@@ -128,7 +130,7 @@ impl Demande<'_> {
                 && en_travers.hypot(le_long) <= PORTEE_DU_NIVEAU
                 && (p[2] - deduit).abs() <= ECART_DU_NIVEAU
         });
-        mediane(proches.map(|p| p[2]))
+        mediane_haute(proches.map(|p| p[2]))
     }
 
     /// Points à analyser. Sur un pont, le tablier y est le sol, et ce qui est sous lui n'y est plus, sauf l'eau. Les autres
@@ -205,10 +207,22 @@ struct Case {
 }
 
 impl Case {
+    /// Case sans points de végétation, encore à qualifier.
+    fn nue(x: f64, intensite: f64) -> Self {
+        Self {
+            x,
+            intensite,
+            mix: Vec::new(),
+            tot: 0,
+            veg: 0,
+            genre: Genre::Enrobe,
+        }
+    }
+
     /// Part de végétation de la case : retours multiples, ou végétation basse près du sol de la case.
     fn compter_la_vegetation(&mut self) {
         self.tot = self.mix.len();
-        let sol = mediane(
+        let sol = mediane_haute(
             self.mix
                 .iter()
                 .filter(|(_, cls, _)| *cls == 2)
@@ -225,73 +239,130 @@ impl Case {
     }
 }
 
+/// Points de la route rangés par case, sur l'axe en travers.
+#[derive(Default)]
+struct Classement {
+    /// Points du sol lus dans la bande du travers.
+    points_sol: usize,
+    /// Intensités du sol.
+    intensites: HashMap<i64, Vec<f64>>,
+    /// Sol et végétation basse : (altitude, classe, retours).
+    mix: HashMap<i64, Vec<(f64, u8, u8)>>,
+    /// Altitude maximale de la végétation.
+    plantes: HashMap<i64, f64>,
+    /// Altitudes des points d'eau.
+    eau: HashMap<i64, Vec<f64>>,
+    /// Sol des travers voisins, pour les tirets : (le long, en travers, intensité).
+    sol_voisins: Vec<(f64, f64, f64)>,
+}
+
+impl Classement {
+    fn lire(demande: &Demande) -> Self {
+        let mut lu = Self::default();
+        for point in demande.points_de_la_route() {
+            let (en_travers, le_long) = demande.reperer(&point);
+            let [_, _, z, intensite, classe, retours] = point;
+            let (classe, retours) = (classe as u8, retours as u8);
+            // Sol des travers voisins seulement : le reste des blocs lus n'y sert pas.
+            if classe == SOL && en_travers.abs() <= DEMI_ETENDUE && le_long.abs() <= SOL_LE_LONG {
+                lu.sol_voisins.push((le_long, en_travers, intensite));
+            }
+            if le_long.abs() > DEMI_BANDE || en_travers.abs() > DEMI_ETENDUE {
+                continue;
+            }
+            let k = case_de(en_travers);
+            if classe == EAU {
+                lu.eau.entry(k).or_default().push(z);
+                continue;
+            }
+            if classe <= 5 {
+                lu.mix.entry(k).or_default().push((z, classe, retours));
+            }
+            if classe != SOL {
+                let haut = lu.plantes.entry(k).or_insert(f64::MIN);
+                *haut = (*haut).max(z);
+                continue;
+            }
+            lu.intensites.entry(k).or_default().push(intensite);
+            lu.points_sol += 1;
+        }
+        lu
+    }
+
+    /// Cases du sol, par abscisse croissante, avec leur part de végétation.
+    fn cases(&self) -> Vec<Case> {
+        let mut cases: Vec<Case> = self
+            .intensites
+            .iter()
+            .map(|(&k, valeurs)| Case {
+                mix: self.mix.get(&k).cloned().unwrap_or_default(),
+                ..Case::nue(
+                    k as f64 * CASE,
+                    mediane_haute(valeurs.iter().copied()).unwrap_or_default(),
+                )
+            })
+            .collect();
+        cases.sort_by(|a, b| a.x.total_cmp(&b.x));
+        for case in &mut cases {
+            case.compter_la_vegetation();
+        }
+        cases
+    }
+}
+
 /// Analyse fine du travers : voir [`AnalyseFine`]. `Err` sans points du sol sous l'origine.
 pub fn analyser(demande: &Demande) -> Result<AnalyseFine, String> {
     let rayon_reference = match demande.origine_photo {
         Origine::Camera => REFERENCE_CAMERA,
         Origine::Axe => REFERENCE_AXE,
     };
-    // Cases d'intensité du sol, altitude maximale de la végétation, altitudes des points d'eau ; sol des
-    // travers voisins (pour les tirets), gardé à part.
-    let mut intensites: HashMap<i64, Vec<f64>> = HashMap::new();
-    let mut mix: HashMap<i64, Vec<(f64, u8, u8)>> = HashMap::new();
-    let mut plantes: HashMap<i64, f64> = HashMap::new();
-    let mut eau: HashMap<i64, Vec<f64>> = HashMap::new();
-    let mut sol_voisins: Vec<(f64, f64, f64)> = Vec::new();
-    let mut points_sol = 0usize;
-    for point in demande.points_de_la_route() {
-        let (en_travers, le_long) = demande.reperer(&point);
-        let [_, _, z, intensite, classe, retours] = point;
-        let (classe, retours) = (classe as u8, retours as u8);
-        // Sol des travers voisins seulement : le reste des blocs lus n'y sert pas.
-        if classe == 2 && en_travers.abs() <= DEMI_ETENDUE && le_long.abs() <= SOL_LE_LONG {
-            sol_voisins.push((le_long, en_travers, intensite));
-        }
-        if le_long.abs() > DEMI_BANDE || en_travers.abs() > DEMI_ETENDUE {
-            continue;
-        }
-        let k = case_de(en_travers);
-        if classe == 9 {
-            eau.entry(k).or_default().push(z);
-            continue;
-        }
-        if classe <= 5 {
-            mix.entry(k).or_default().push((z, classe, retours));
-        }
-        if classe != 2 {
-            let haut = plantes.entry(k).or_insert(f64::MIN);
-            *haut = (*haut).max(z);
-            continue;
-        }
-        intensites.entry(k).or_default().push(intensite);
-        points_sol += 1;
-    }
-    let mut cases: Vec<Case> = intensites
-        .iter()
-        .map(|(&k, valeurs)| Case {
-            x: k as f64 * CASE,
-            intensite: mediane(valeurs.iter().copied()).unwrap_or_default(),
-            mix: mix.get(&k).cloned().unwrap_or_default(),
-            tot: 0,
-            veg: 0,
-            genre: Genre::Enrobe,
-        })
-        .collect();
-    cases.sort_by(|a, b| a.x.total_cmp(&b.x));
-    for case in &mut cases {
-        case.compter_la_vegetation();
-    }
-    let Some(reference) = mediane(
-        cases
-            .iter()
-            .filter(|case| case.x.abs() <= rayon_reference)
-            .map(|case| case.intensite),
-    )
-    .filter(|&reference| reference > 0.0) else {
+    let lu = Classement::lire(demande);
+    let mut cases = lu.cases();
+    let Some(reference) = reference_d_enrobe(&cases, rayon_reference) else {
         return Err("nuage LiDAR : pas de points du sol sous l'origine".to_owned());
     };
-    // Nature du sol : enrobé, peinture (bande claire étroite), autre (herbe, gravillons, béton).
-    for case in &mut cases {
+    let mut lignes = qualifier_le_sol(&mut cases, reference);
+    let herbe = bandes_d_herbe(&cases, reference);
+    let separateur = demande
+        .separateur
+        .and_then(|calcule| separateur_lu(&cases, calcule));
+    let tirets = tirets_des_voisins(&lu.sol_voisins, rayon_reference);
+    ajouter_les_tirets(demande, &tirets, separateur, &mut lignes, &mut cases);
+    let eau = lu
+        .eau
+        .into_iter()
+        .filter_map(|(k, zs)| Some((k, mediane_haute(zs)?)));
+    Ok(AnalyseFine {
+        points_sol: lu.points_sol,
+        reference,
+        lignes,
+        herbe,
+        separateur,
+        vegetation: par_abscisse(lu.plantes),
+        eau: par_abscisse(eau),
+    })
+}
+
+/// Valeurs de cases mises en (abscisse, valeur), par abscisse croissante.
+fn par_abscisse(cases: impl IntoIterator<Item = (i64, f64)>) -> Vec<(f64, f64)> {
+    let mut valeurs: Vec<(f64, f64)> = cases
+        .into_iter()
+        .map(|(k, valeur)| (k as f64 * CASE, valeur))
+        .collect();
+    valeurs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    valeurs
+}
+
+/// Intensité de l'enrobé : médiane des cases à `rayon` mètres au plus de l'origine.
+fn reference_d_enrobe(cases: &[Case], rayon: f64) -> Option<f64> {
+    let proches = cases.iter().filter(|case| case.x.abs() <= rayon);
+    mediane_haute(proches.map(|case| case.intensite)).filter(|&reference| reference > 0.0)
+}
+
+/// Donne à chaque case sa nature : enrobé, peinture (bande claire étroite), autre (herbe, gravillons, béton). Rend les
+/// milieux des lignes blanches.
+fn qualifier_le_sol(cases: &mut [Case], reference: f64) -> Vec<f64> {
+    for case in cases.iter_mut() {
         case.genre = if case.intensite < ENROBE * reference {
             Genre::Enrobe
         } else {
@@ -299,7 +370,7 @@ pub fn analyser(demande: &Demande) -> Result<AnalyseFine, String> {
         };
     }
     let mut lignes = Vec::new();
-    for (debut, fin, etroite) in bandes_claires(&cases, reference) {
+    for (debut, fin, etroite) in bandes_claires(cases, reference) {
         if !etroite {
             continue;
         }
@@ -308,87 +379,73 @@ pub fn analyser(demande: &Demande) -> Result<AnalyseFine, String> {
         }
         lignes.push((cases[debut].x + cases[fin].x) / 2.0);
     }
-    let herbe = bandes_d_herbe(&cases, reference);
-    // Séparateur : bande continue non revêtue (peinture comprise) autour du milieu de celui du calcul.
-    let mut separateur = None;
-    if let Some((debut, fin)) = demande.separateur {
-        let milieu = (debut + fin) / 2.0;
-        let proches: Vec<(f64, f64)> = bandes_non_revetues(&cases)
-            .into_iter()
-            .filter(|&(debut, fin)| {
-                SEPARATEUR_LARGEUR.contains(&(fin - debut))
-                    && ecart_au_milieu(debut, fin, milieu) <= SEPARATEUR_ECART
-            })
-            .collect();
-        separateur = proches.into_iter().min_by(|a, b| {
-            let da = ecart_au_milieu(a.0, a.1, milieu);
-            let db = ecart_au_milieu(b.0, b.1, milieu);
-            da.total_cmp(&db)
-        });
-    }
-    // Tirets (lignes blanches vues sur les travers voisins), puis retenus de chaque côté, sur la
-    // chaussée seulement (hors séparateur) : l'herbe est mouchetée de cases claires.
+    lignes
+}
+
+/// Séparateur : bande continue non revêtue (peinture comprise) autour du milieu de celui du calcul.
+fn separateur_lu(cases: &[Case], (debut, fin): (f64, f64)) -> Option<(f64, f64)> {
+    let milieu = (debut + fin) / 2.0;
+    let ecart = |&(debut, fin): &(f64, f64)| ecart_au_milieu(debut, fin, milieu);
+    bandes_non_revetues(cases)
+        .into_iter()
+        .filter(|bande| {
+            SEPARATEUR_LARGEUR.contains(&(bande.1 - bande.0)) && ecart(bande) <= SEPARATEUR_ECART
+        })
+        .min_by(|a, b| ecart(a).total_cmp(&ecart(b)))
+}
+
+/// Tirets : lignes blanches vues sur les travers voisins.
+fn tirets_des_voisins(sol_voisins: &[(f64, f64, f64)], rayon_reference: f64) -> Vec<f64> {
     let mut sections: Vec<(f64, Vec<f64>)> = Vec::new();
     for &at in &TRAVERS_TIRETS {
-        let mut ranges: HashMap<i64, Vec<f64>> = HashMap::new();
-        for &(le_long, en_travers, intensite) in &sol_voisins {
-            if (le_long - at).abs() > DEMI_BANDE {
-                continue;
+        let mut intensites: HashMap<i64, Vec<f64>> = HashMap::new();
+        for &(le_long, en_travers, intensite) in sol_voisins {
+            if (le_long - at).abs() <= DEMI_BANDE {
+                let case = intensites.entry(case_de(en_travers)).or_default();
+                case.push(intensite);
             }
-            ranges
-                .entry(case_de(en_travers))
-                .or_default()
-                .push(intensite);
         }
-        let mut ranges: Vec<(f64, f64)> = ranges
+        let medianes = intensites
             .into_iter()
-            .filter_map(|(k, valeurs)| {
-                mediane(valeurs.into_iter()).map(|mediane| (k as f64 * CASE, mediane))
-            })
+            .filter_map(|(k, valeurs)| Some((k, mediane_haute(valeurs)?)));
+        let cases: Vec<Case> = par_abscisse(medianes)
+            .into_iter()
+            .map(|(x, intensite)| Case::nue(x, intensite))
             .collect();
-        ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let reference_voisine = mediane(
-            ranges
-                .iter()
-                .filter(|(x, _)| x.abs() <= rayon_reference)
-                .map(|&(_, intensite)| intensite),
-        );
-        if let Some(reference_voisine) = reference_voisine.filter(|&r| r > 0.0) {
-            let cases_voisines: Vec<Case> = ranges
-                .into_iter()
-                .map(|(x, intensite)| Case {
-                    x,
-                    intensite,
-                    mix: Vec::new(),
-                    tot: 0,
-                    veg: 0,
-                    genre: Genre::Enrobe,
-                })
-                .collect();
-            let tirets = bandes_claires(&cases_voisines, reference_voisine)
+        if let Some(reference) = reference_d_enrobe(&cases, rayon_reference) {
+            let tirets = bandes_claires(&cases, reference)
                 .into_iter()
                 .filter(|&(_, _, etroite)| etroite)
-                .map(|(debut, fin, _)| (cases_voisines[debut].x + cases_voisines[fin].x) / 2.0);
+                .map(|(debut, fin, _)| (cases[debut].x + cases[fin].x) / 2.0);
             sections.push((at, tirets.collect()));
         }
     }
-    let tirets = lignes_a_tirets(&sections);
+    lignes_a_tirets(&sections)
+}
+
+/// Ajoute aux lignes blanches les tirets de chaque côté, sur la chaussée seulement (hors séparateur) : l'herbe est
+/// mouchetée de cases claires.
+fn ajouter_les_tirets(
+    demande: &Demande,
+    tirets: &[f64],
+    separateur: Option<(f64, f64)>,
+    lignes: &mut Vec<f64>,
+    cases: &mut [Case],
+) {
     for cote in Cote::TOUS {
         let Some(bord) = demande.bords.du(cote) else {
             continue;
         };
         let signe = cote.signe();
         let portee = bord + 1.0;
-        for &tiret in &tirets {
-            if signe * tiret < 0.0
-                || signe * tiret > portee
-                || lignes
-                    .iter()
-                    .any(|ligne| (ligne - tiret).abs() <= ACCORD_TIRETS)
-            {
-                continue;
-            }
-            if separateur.is_some_and(|(debut, fin)| tiret >= debut && tiret <= fin) {
+        for &tiret in tirets {
+            let hors_chaussee = signe * tiret < 0.0 || signe * tiret > portee;
+            let deja_lue = lignes
+                .iter()
+                .any(|ligne| (ligne - tiret).abs() <= ACCORD_TIRETS);
+            let dans_le_separateur =
+                separateur.is_some_and(|(debut, fin)| tiret >= debut && tiret <= fin);
+            if hors_chaussee || deja_lue || dans_le_separateur {
                 continue;
             }
             lignes.push(tiret);
@@ -401,40 +458,11 @@ pub fn analyser(demande: &Demande) -> Result<AnalyseFine, String> {
             }
         }
     }
-    let mut vegetation: Vec<(f64, f64)> = plantes
-        .into_iter()
-        .map(|(k, z)| (k as f64 * CASE, z))
-        .collect();
-    vegetation.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut eau: Vec<(f64, f64)> = eau
-        .into_iter()
-        .filter_map(|(k, zs)| mediane(zs.into_iter()).map(|niveau| (k as f64 * CASE, niveau)))
-        .collect();
-    eau.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Ok(AnalyseFine {
-        points_sol,
-        reference,
-        lignes,
-        herbe,
-        separateur,
-        vegetation,
-        eau,
-    })
 }
 
 /// Rang de la case d'une abscisse : comme `Math.round` du site (les demi-cases montent vers plus l'infini).
 fn case_de(en_travers: f64) -> i64 {
     (en_travers / CASE + 0.5).floor() as i64
-}
-
-/// Médiane d'une série, telle celle du site : l'élément du milieu d'une série triée, sans interpolation.
-fn mediane(valeurs: impl Iterator<Item = f64>) -> Option<f64> {
-    let mut valeurs: Vec<f64> = valeurs.collect();
-    if valeurs.is_empty() {
-        return None;
-    }
-    valeurs.sort_by(f64::total_cmp);
-    Some(valeurs[valeurs.len() / 2])
 }
 
 /// Écart d'une bande (début, fin) à un milieu : nul s'il est dedans, sinon la distance à son bord le plus proche.
@@ -508,10 +536,10 @@ fn bandes_d_herbe(cases: &[Case], reference: f64) -> Vec<(f64, f64)> {
                 .iter()
                 .filter(|case| case.tot >= POINTS_HERBE)
                 .collect();
-            let claire = mediane(cases[debut..=fin].iter().map(|case| case.intensite))
+            let claire = mediane_haute(cases[debut..=fin].iter().map(|case| case.intensite))
                 .is_some_and(|intensite| intensite >= HERBE * reference);
             let feuillee = riches.len() * 2 > fin - debut
-                && mediane(riches.iter().map(|case| case.veg as f64 / case.tot as f64))
+                && mediane_haute(riches.iter().map(|case| case.veg as f64 / case.tot as f64))
                     .is_some_and(|part| part >= PART_VEG);
             if claire || feuillee {
                 let a = cases[debut].x - CASE / 2.0;
@@ -832,17 +860,5 @@ mod tests {
         demande.origine_photo = Origine::Camera;
         let fine = analyser(&demande).expect("analyse");
         assert_eq!(fine.reference, 40.0);
-    }
-
-    #[test]
-    fn la_mediane_sans_interpolation_vaut_l_element_du_milieu() {
-        assert_eq!(mediane([3.0, 1.0, 2.0].into_iter()), Some(2.0));
-        // Série paire : l'élément du haut, comme la médiane du site.
-        assert_eq!(mediane([1.0, 2.0, 3.0, 4.0].into_iter()), Some(3.0));
-        assert_eq!(medinee_vide(), None);
-    }
-
-    fn medinee_vide() -> Option<f64> {
-        mediane(std::iter::empty::<f64>())
     }
 }

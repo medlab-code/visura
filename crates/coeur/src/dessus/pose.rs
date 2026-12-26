@@ -15,6 +15,7 @@ use crate::calage::NON_CALEE;
 use crate::dessus::profils::Profil;
 use crate::dessus::terrain::PlanRoute;
 use crate::inclinaison::{composantes, unitaire, verticale_depuis_composantes};
+use crate::mediane::mediane;
 use crate::points::Vecteur;
 use crate::verticales::Verticales;
 
@@ -220,18 +221,6 @@ impl PoseDessus {
     }
 }
 
-/// Médiane d'une liste non vide (moyenne des deux valeurs du milieu si le nombre est pair).
-fn mediane(valeurs: &[f64]) -> f64 {
-    let mut triees = valeurs.to_vec();
-    triees.sort_by(f64::total_cmp);
-    let milieu = triees.len() / 2;
-    if triees.len() % 2 == 1 {
-        triees[milieu]
-    } else {
-        (triees[milieu - 1] + triees[milieu]) / 2.0
-    }
-}
-
 /// Hauteur de la caméra et son origine : profil de campagne, puis médiane des hauteurs vérifiées de la séquence (dès
 /// [`PHOTOS_MIN_MEDIANE`] photos), puis hauteur vérifiée de la photo, puis hauteur supposée. L'écart RTK − sol n'est
 /// qu'une borne (dérive de ±10 à 15 cm dans la journée) : il ne passe jamais devant le profil.
@@ -243,8 +232,10 @@ pub fn choisir_hauteur(
     if let Some(profil) = profil {
         return (profil.hauteur, OrigineHauteur::Profil);
     }
-    if hauteurs_sequence.len() >= PHOTOS_MIN_MEDIANE {
-        return (mediane(hauteurs_sequence), OrigineHauteur::MedianeSequence);
+    if hauteurs_sequence.len() >= PHOTOS_MIN_MEDIANE
+        && let Some(hauteur) = mediane(hauteurs_sequence.iter().copied())
+    {
+        return (hauteur, OrigineHauteur::MedianeSequence);
     }
     match hauteur_photo {
         Some(hauteur) => (hauteur, OrigineHauteur::VerifieePhoto),
@@ -504,7 +495,7 @@ mod tests {
 
     #[test]
     fn la_mediane_d_un_nombre_pair_est_la_moyenne_du_milieu() {
-        assert_eq!(mediane(&[3.0, 1.0, 2.0, 10.0]), 2.5);
+        assert_eq!(mediane([3.0, 1.0, 2.0, 10.0]), Some(2.5));
     }
 
     #[test]

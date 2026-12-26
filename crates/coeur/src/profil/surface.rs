@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::mediane::mediane_haute;
 use crate::repere::PointLocal;
 
 use super::route::scalaire;
@@ -151,16 +152,16 @@ fn altitudes(travers: &DemiTravers, points: &[PointDuTablier]) -> Option<Vec<f64
                 .push(z - pente * le_long);
         }
     }
-    let nombre_median = mediane(colonnes.values().map(|c| c.len() as f64).collect())?;
+    let nombre_median = mediane_haute(colonnes.values().map(|c| c.len() as f64))?;
     let assez = (PART_MIN * nombre_median).max(POINTS_MIN as f64);
     colonnes.retain(|_, c| c.len() as f64 >= assez);
 
     let mut colonnes = colonnes.into_iter();
     let (_, a_l_origine) = colonnes.next().filter(|(colonne, _)| *colonne == 0)?;
-    let mut derniere = mediane(a_l_origine)?;
+    let mut derniere = mediane_haute(a_l_origine)?;
     let mut altitudes = vec![derniere];
     for (colonne, colonne_lue) in colonnes {
-        let altitude = mediane(colonne_lue)?;
+        let altitude = mediane_haute(colonne_lue)?;
         let trou = colonne as usize - altitudes.len();
         if trou > TROU || derniere - altitude > FLANC {
             break;
@@ -234,11 +235,6 @@ fn pente_en_long(points: &[(i64, f64, f64)]) -> f64 {
     } else {
         0.0
     }
-}
-
-fn mediane(mut valeurs: Vec<f64>) -> Option<f64> {
-    valeurs.sort_by(f64::total_cmp);
-    valeurs.get(valeurs.len() / 2).copied()
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::mediane::mediane_haute;
 use crate::profil::projeter;
 use crate::repere::PointLocal;
 
@@ -94,7 +95,7 @@ fn altitudes_du_pont(points: &[Point]) -> HashMap<Case, f64> {
     par_case(points, PONT)
         .into_iter()
         .filter(|(_, z)| z.len() >= POINTS_PAR_CASE)
-        .map(|(case, z)| (case, mediane(z)))
+        .filter_map(|(case, z)| Some((case, mediane_haute(z)?)))
         .collect()
 }
 
@@ -159,7 +160,9 @@ fn altitudes_du_dessous(points: &[Point]) -> HashMap<Case, (f64, Dessous)> {
         })
         .collect();
     for (case, z) in par_case(points, EAU) {
-        let eau = mediane(z);
+        let Some(eau) = mediane_haute(z) else {
+            continue;
+        };
         if dessous.get(&case).is_none_or(|(sol, _)| eau < *sol) {
             dessous.insert(case, (eau, Dessous::Eau));
         }
@@ -214,12 +217,6 @@ fn cases_a_moins_de(portee: f64) -> Vec<Case> {
 
 fn centre((i, j): Case) -> [f64; 2] {
     [(i as f64 + 0.5) * CASE, (j as f64 + 0.5) * CASE]
-}
-
-/// Médiane haute, comme le site.
-fn mediane(mut valeurs: Vec<f64>) -> f64 {
-    valeurs.sort_by(f64::total_cmp);
-    valeurs[valeurs.len() / 2]
 }
 
 #[cfg(test)]

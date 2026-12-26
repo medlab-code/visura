@@ -13,6 +13,7 @@ pub mod geoide;
 pub mod hauteur;
 pub mod inclinaison;
 pub mod largeur;
+mod mediane;
 pub mod points;
 pub mod pont;
 pub mod precision;

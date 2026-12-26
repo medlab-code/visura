@@ -7,6 +7,7 @@
 //! travers voisins, sinon la largeur type. Porté de `web-measures` (`py/web_chutes.py`) : seuils réglés sur des photos
 //! réelles. Différence : le bord de la largeur type garde sa vraie distance, le site l'arrondissait au demi-mètre.
 
+use crate::mediane::mediane_haute;
 use std::borrow::Cow;
 
 use super::Cote;
@@ -344,11 +345,13 @@ fn accorder_separateurs(a_lire: &[ALire], groupe: &[usize], lus: &mut [Option<Bo
             origine: OrigineSeparateur::Bosse,
         })
     } else {
-        Some(Separateur {
-            debut: mediane_haute(trouves.iter().map(|s| s.debut)),
-            fin: mediane_haute(trouves.iter().map(|s| s.fin)),
-            origine: OrigineSeparateur::Marches,
-        })
+        mediane_haute(trouves.iter().map(|s| s.debut))
+            .zip(mediane_haute(trouves.iter().map(|s| s.fin)))
+            .map(|(debut, fin)| Separateur {
+                debut,
+                fin,
+                origine: OrigineSeparateur::Marches,
+            })
     };
     let Some(commun) = commun else { return };
     for &i in groupe {
@@ -362,12 +365,6 @@ fn accorder_separateurs(a_lire: &[ALire], groupe: &[usize], lus: &mut [Option<Bo
             *separateur = commun;
         }
     }
-}
-
-fn mediane_haute(valeurs: impl Iterator<Item = f64>) -> f64 {
-    let mut triees: Vec<f64> = valeurs.collect();
-    triees.sort_by(f64::total_cmp);
-    triees[triees.len() / 2]
 }
 
 /// Position d'un pic retrouvé au même endroit sur assez de travers : la médiane du groupe le plus nombreux.

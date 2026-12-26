@@ -20,6 +20,7 @@ mod route;
 mod surface;
 mod travers;
 
+use crate::mediane::mediane_haute;
 use crate::sol_vehicule::SourceSol;
 use crate::triangulation::{ERREUR_LIDAR, ERREUR_RGE_ALTI};
 use serde::{Deserialize, Serialize};
@@ -397,9 +398,7 @@ fn lire_au_dela(
 }
 
 fn arret_median(travers: &[AuDelaDuBord]) -> Option<f64> {
-    let mut arrets: Vec<f64> = travers.iter().filter_map(|t| t.arret).collect();
-    arrets.sort_by(f64::total_cmp);
-    arrets.get(arrets.len() / 2).copied()
+    mediane_haute(travers.iter().filter_map(|t| t.arret))
 }
 
 /// Dévers de la route : celui du tablier si la photo est dessus et que le nuage le donne, sinon celui du terrain, trop

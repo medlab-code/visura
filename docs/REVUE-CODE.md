@@ -432,16 +432,16 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
 
 ### Lot 7 — Modules `crates/coeur/src/profil` et `crates/coeur/src/pont`
 
-- [ ] `crates/coeur/src/profil/route.rs` : sortir `restants` de la boucle `for _ in 0..2` dans `prolonger` (éviter la duplication sur boucle/giratoire), filtrer `ligne.len() >= 2` dans `suite_de_la_route`/`voies_au`/`point_a`, éviter le double appel à `troncon_sur_le_pont` dans `de_la_photo_avec` et ignorer les sommets consécutifs confondus au calcul de tangente.
-  - *Fait en partie : `restants` commun aux deux bouts dans `prolonger`, écart voulu avec `web-measures`.*
+- [x] `crates/coeur/src/profil/route.rs` : sortir `restants` de la boucle `for _ in 0..2` dans `prolonger` (éviter la duplication sur boucle/giratoire), filtrer `ligne.len() >= 2` dans `suite_de_la_route`/`voies_au`/`point_a`, éviter le double appel à `troncon_sur_le_pont` dans `de_la_photo_avec` et ignorer les sommets consécutifs confondus au calcul de tangente.
+  - *Fait : `restants` commun aux deux bouts dans `prolonger`, écart voulu avec `web-measures` ; un seul appel à `troncon_sur_le_pont`. Les sommets répétés à la suite sont retirés à la lecture (`extraire_ligne`, dans `services`), qui refusait déjà les lignes de moins de 2 points.*
 - [x] `crates/coeur/src/profil/bord.rs` : ne pas écraser par `OrigineBord::Voisins` les travers marqués `en_l_air` (tablier) dans `accorder_bords` et `accorder_separateurs`.
   - *Fait, autrement que sur le site : bords et dévers du tablier lus dans le nuage LiDAR HD (`profil/surface.rs`) ; le fond franchi et les travers à terre n'y servent plus. Essai sur 60 ponts réels : voir `PROFILS.md`.*
 - [x] `crates/coeur/src/profil/{plateforme,chute,ouvrages,long,travers,nuage}.rs` et `pont/{mod,terrain,chute}.rs` : garder `sxx > 0.0` et `d1 > d0` contre les divisions par zéro (`pente_vers_la_droite`, `ajuster_droite`, `ajustés`, `Tablier::niveau`, `creux_comblés`), filtrer les coordonnées/altitudes non finies (`nuage::analyser`, `pont/chute::par_case`, `long::ajuster`, `travers::altitude_a`), protéger `pont/{mod,terrain}.rs` contre les lignes vides ou à 1 point.
   - *Fait, à l'entrée des données : une dalle du nuage sans échelle ni position valables est refusée (`services/nuage.rs`). Le reste est hors d'atteinte, voir « Suivi des corrections ».*
 - [x] `crates/coeur/src/profil/eau.rs` : dédupliquer les intersections au passage exact d'un sommet de polygone (ou utiliser la règle standard demi-ouverte sur les arêtes) et fermer explicitement l'anneau dans `dans_les_anneaux`.
   - *Fait : chaque tronçon du travers entre deux rives est contrôlé en son milieu. Anneaux non refermés à dessein : le GeoJSON les donne fermés.*
-- [ ] `crates/coeur/src/profil/ouvrages.rs` et `nuage.rs` : chercher `nom_du_pont` après fusion dans `portees_des_ponts`, conserver le `nom` dans `sans_tablier`, gérer les ponts BD TOPO séparés de 2 à 6 m dans `corriger` (chevauchement de `MARGE`), simplifier les bornes de `Source::Pente`, homogénéiser les identifiants ASCII dans `ouvrages.rs`, découper `nuage::analyser` (193 L), et factoriser les utilitaires `mediane` / `mediane_haute` de `coeur`.
-  - *Fait en partie : `nom` gardé dans `sans_tablier`, ponts séparés de 6 m au plus réunis.*
+- [x] `crates/coeur/src/profil/ouvrages.rs` et `nuage.rs` : chercher `nom_du_pont` après fusion dans `portees_des_ponts`, conserver le `nom` dans `sans_tablier`, gérer les ponts BD TOPO séparés de 2 à 6 m dans `corriger` (chevauchement de `MARGE`), simplifier les bornes de `Source::Pente`, homogénéiser les identifiants ASCII dans `ouvrages.rs`, découper `nuage::analyser` (193 L), et factoriser les utilitaires `mediane` / `mediane_haute` de `coeur`.
+  - *Fait : `nom` gardé dans `sans_tablier`, ponts séparés de 6 m au plus réunis, puis nommés d'après le pont entier ; `analyser` découpée, résultats identiques à l'ancienne sur 400 nuages tirés au hasard. Les deux médianes de `coeur` sont dans `mediane.rs` ; celles en `f32` (`verticales.rs`, `dessus/masque.rs`) restent à part, car elles trient autrement pour la vitesse.*
 
 ### Lot 8 — `crates/appli` (racine, `dossier` et `fenetre`)
 

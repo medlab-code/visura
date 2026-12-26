@@ -145,13 +145,11 @@ impl Route {
         if !ponts_autorises && troncons.iter().any(|t| porte_sur_un_pont(t, cap)) {
             return Err(SansRoute::SurUnPont);
         }
-        let sur_le_pont = ponts_autorises && troncon_sur_le_pont(troncons, cap).is_some();
-        let choisi = if ponts_autorises {
-            troncon_sur_le_pont(troncons, cap).or_else(|| troncon_de_la_photo(troncons, cap))
-        } else {
-            troncon_de_la_photo(troncons, cap)
-        }
-        .ok_or(SansRoute::TropLoin)?;
+        let pont = troncon_sur_le_pont(troncons, cap).filter(|_| ponts_autorises);
+        let sur_le_pont = pont.is_some();
+        let choisi = pont
+            .or_else(|| troncon_de_la_photo(troncons, cap))
+            .ok_or(SansRoute::TropLoin)?;
         let troncon = &troncons[choisi];
         let mut prolongee = prolonger(troncons, choisi);
         if cap.is_some_and(|cap| !va_vers(&prolongee.ligne, cap)) {

@@ -16,7 +16,8 @@ use crate::dessus::raccords::blocs::{self, POUR_L_AJUSTEMENT};
 use crate::dessus::raccords::camera::{Camera, Correction, INCONNUES};
 use crate::dessus::raccords::dessin::{Dessin, PORTEE_SURE, Repere, dessiner};
 use crate::dessus::raccords::gris::Panorama;
-use crate::dessus::raccords::outils::{en_parallele, mediane, resoudre};
+use crate::dessus::raccords::outils::{en_parallele, resoudre};
+use crate::mediane::mediane;
 use crate::repere::PointLocal;
 
 /// Tours de l'ajustement : un premier, puis un second sur les images redessinées avec la correction du premier.

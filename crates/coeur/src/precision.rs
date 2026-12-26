@@ -33,6 +33,7 @@
 use geo::geodesie::LonLat;
 use serde::{Deserialize, Serialize};
 
+use crate::mediane::mediane;
 use crate::repere::vers_local;
 use crate::sol_vehicule::SourceSol;
 use crate::somme::somme;
@@ -337,16 +338,8 @@ pub fn verifier_portion(photos: &[PhotoAvecAltitude], sol: Result<SolLu, String>
     ))
 }
 
-/// Médiane de valeurs, comme `statistics.median` (moyenne des deux valeurs centrales si le nombre est pair).
-fn mediane(valeurs: impl IntoIterator<Item = f64>) -> f64 {
-    let mut triees: Vec<f64> = valeurs.into_iter().collect();
-    triees.sort_by(|a, b| a.total_cmp(b));
-    let n = triees.len();
-    match n {
-        0 => f64::NAN,
-        _ if n % 2 == 1 => triees[n / 2],
-        _ => (triees[n / 2 - 1] + triees[n / 2]) / 2.0,
-    }
+fn mediane_ou_nan(valeurs: impl IntoIterator<Item = f64>) -> f64 {
+    mediane(valeurs).unwrap_or(f64::NAN)
 }
 
 /// Vérification d'une séquence d'après la hauteur de caméra (altitude GPS NGF moins sol) de photos voisines. `source` :
@@ -357,9 +350,9 @@ fn mediane(valeurs: impl IntoIterator<Item = f64>) -> f64 {
 /// [`ECART_TYPE_MAX`]. La hauteur doit aussi être la même sur les deux moitiés de la portion vérifiée (à
 /// [`DERIVE_MAX`] près) : un GPS non recalé peut être lisse sur quelques photos, mais il dérive.
 pub fn verifier_hauteurs(photos: &[PhotoAvecHauteur], source: SourceSol) -> Resultat {
-    let mediane_hauteurs = mediane(photos.iter().map(|p| p.hauteur));
+    let mediane_hauteurs = mediane_ou_nan(photos.iter().map(|p| p.hauteur));
     let ecart_median =
-        1.4826 * mediane(photos.iter().map(|p| (p.hauteur - mediane_hauteurs).abs()));
+        1.4826 * mediane_ou_nan(photos.iter().map(|p| (p.hauteur - mediane_hauteurs).abs()));
     let gardees: Vec<&PhotoAvecHauteur> = photos
         .iter()
         .filter(|p| {
@@ -379,7 +372,7 @@ pub fn verifier_hauteurs(photos: &[PhotoAvecHauteur], source: SourceSol) -> Resu
     let n = gardees.len() as f64;
     let moyenne = somme(gardees.iter().map(|p| p.hauteur)) / n;
     let dispersion = (somme(gardees.iter().map(|p| (p.hauteur - moyenne).powi(2))) / n).sqrt();
-    let hauteur = mediane(gardees.iter().map(|p| p.hauteur));
+    let hauteur = mediane_ou_nan(gardees.iter().map(|p| p.hauteur));
     let derive = derive_entre_moities(&gardees);
     let precise = dispersion <= ECART_TYPE_MAX
         && derive <= DERIVE_MAX
@@ -438,7 +431,7 @@ fn derive_entre_moities(photos: &[&PhotoAvecHauteur]) -> f64 {
     let abscisse = |i: usize| xy[i].0 * a.cos() + xy[i].1 * a.sin();
     ordre.sort_by(|&i, &j| abscisse(i).total_cmp(&abscisse(j)));
     let moitie = ordre.len() / 2;
-    let hauteurs = |indices: &[usize]| mediane(indices.iter().map(|&i| photos[i].hauteur));
+    let hauteurs = |indices: &[usize]| mediane_ou_nan(indices.iter().map(|&i| photos[i].hauteur));
     (hauteurs(&ordre[..moitie]) - hauteurs(&ordre[moitie..])).abs()
 }
 

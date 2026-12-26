@@ -30,9 +30,9 @@ const DIP_PENTE: f64 = 0.2;
 /// Écart (m) sous le tablier à partir duquel le MNT lit le fond franchi et non le tablier (le bruit du MNT est de
 /// l'ordre du décimètre) : c'est lui qui décide si la plateforme du travers se pose sur le tablier.
 pub const FOND_SOUS: f64 = 0.5;
-/// Tablier : enveloppe haute du terrain par des cordes de DIP_PORTÉE m au plus (le fond d'un creux plus large n'est pas
+/// Tablier : enveloppe haute du terrain par des cordes de DIP_PORTEE m au plus (le fond d'un creux plus large n'est pas
 /// un pont) ; gardée là où elle passe à plus de DIP_TOL m du terrain.
-const DIP_PORTÉE: f64 = 40.0;
+const DIP_PORTEE: f64 = 40.0;
 const DIP_TOL: f64 = 0.1;
 
 /// Le terrain le long de la route : (distance devant la photo, altitude).
@@ -73,7 +73,7 @@ pub struct Appuis {
 
 /// Écart (m) au plus entre une altitude mesurée et la droite des culées : 1,7 m au plus sur les ponts essayés (long pont
 /// bombé). Au-delà, c'est un autre pont, passant au-dessus ou au-dessous.
-const ECART_AUX_CULÉES: f64 = 3.0;
+const ECART_AUX_CULEES: f64 = 3.0;
 
 /// Ce que le LiDAR donne sous un pont.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,34 +164,36 @@ impl Tablier {
     }
 }
 
-/// Spans des ponts de la route [(de, à, nom BD TOPO), d croissant] : tronçons en pont réunis quand ils se touchent ;
-/// le nom est celui du toponyme « Pont » posé sur le tronçon, sinon `None`.
+/// Étendues des ponts de la route [(de, à, nom BD TOPO), d croissant] : tronçons en pont réunis quand ils se touchent ;
+/// le nom est celui du toponyme « Pont » posé sur le pont entier, sinon `None`.
 pub fn portees_des_ponts(route: &Route) -> Vec<(f64, f64, Option<String>)> {
-    let mut spans: Vec<(f64, f64, Option<String>)> = route
-        .ouvrages
-        .iter()
-        .filter(|(niveau, _, _)| *niveau > 0)
-        .map(|(_, debut, fin)| {
-            let (s0, _) = projeter_de(route, *debut);
-            let (s1, _) = projeter_de(route, *fin);
-            let (de, a) = (s0.min(s1), s0.max(s1));
-            (de, a, nom_du_pont(route, de, a))
-        })
-        .collect();
-    spans.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    let mut reunis: Vec<(f64, f64, Option<String>)> = Vec::new();
-    for (lo, hi, nom) in spans {
+    let mut reunis: Vec<(f64, f64)> = Vec::new();
+    for (lo, hi) in portees(route, |niveau| niveau > 0) {
         match reunis.last_mut() {
-            Some(dernier) if lo <= dernier.1 + RACCORD => {
-                dernier.1 = dernier.1.max(hi);
-                if dernier.2.is_none() {
-                    dernier.2 = nom;
-                }
-            }
-            _ => reunis.push((lo, hi, nom)),
+            Some(dernier) if lo <= dernier.1 + RACCORD => dernier.1 = dernier.1.max(hi),
+            _ => reunis.push((lo, hi)),
         }
     }
     reunis
+        .into_iter()
+        .map(|(de, a)| (de, a, nom_du_pont(route, de, a)))
+        .collect()
+}
+
+/// Étendues [(de, à), d croissant] des tronçons d'ouvrage dont le niveau convient, un à un.
+fn portees(route: &Route, convient: impl Fn(i32) -> bool) -> Vec<(f64, f64)> {
+    let mut portees: Vec<(f64, f64)> = route
+        .ouvrages
+        .iter()
+        .filter(|(niveau, _, _)| convient(*niveau))
+        .map(|(_, debut, fin)| {
+            let (s0, _) = projeter_de(route, *debut);
+            let (s1, _) = projeter_de(route, *fin);
+            (s0.min(s1), s0.max(s1))
+        })
+        .collect();
+    portees.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    portees
 }
 
 /// Nom du pont posé sur la portée [de, a] : le toponyme « Pont » projeté sur la route dans la portée, au plus près
@@ -212,18 +214,7 @@ fn nom_du_pont(route: &Route, de: f64, a: f64) -> Option<String> {
 
 /// Spans des tunnels de la route [(de, à), d croissant], sans rassemblement (le site les rend un à un).
 pub fn portees_des_tunnels(route: &Route) -> Vec<(f64, f64)> {
-    let mut spans: Vec<(f64, f64)> = route
-        .ouvrages
-        .iter()
-        .filter(|(niveau, _, _)| *niveau < 0)
-        .map(|(_, debut, fin)| {
-            let (s0, _) = projeter_de(route, *debut);
-            let (s1, _) = projeter_de(route, *fin);
-            (s0.min(s1), s0.max(s1))
-        })
-        .collect();
-    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-    spans
+    portees(route, |niveau| niveau < 0)
 }
 
 /// Distances du terrain à lire en plus de la fenêtre, pour les ponts qui y entrent : à [`MARGE`] m hors de chaque bout
@@ -283,43 +274,43 @@ pub fn terrain_a(d: f64, points: &[(f64, f64)], extra: &[(f64, f64)]) -> Option<
 }
 
 /// Début (m) de l'approche lue pour juger une culée : au-delà des abords de l'ouvrage, que le MNT y perturbe.
-const CULÉE_DÉBUT: f64 = 4.0;
+const CULEE_DEBUT: f64 = 4.0;
 /// Écart (m) au-dessous du prolongement de la route à partir duquel la lecture d'une culée est remplacée par lui.
-const CULÉE_TOL: f64 = 0.5;
+const CULEE_TOL: f64 = 0.5;
 
-/// La culée au bout d'un pont (`bout`, à [`MARGE`] m hors du pont ; `après` : bout droit, approche vers les distances
-/// croissantes) : la lecture du terrain au bout, sauf si elle est plus basse de plus de [`CULÉE_TOL`] que le
-/// prolongement de la route lue de [`CULÉE_DÉBUT`] à [`APPROCHE`] m du bout — alors ce prolongement. Une lecture au
+/// La culée au bout d'un pont (`bout`, à [`MARGE`] m hors du pont ; `apres` : bout droit, approche vers les distances
+/// croissantes) : la lecture du terrain au bout, sauf si elle est plus basse de plus de [`CULEE_TOL`] que le
+/// prolongement de la route lue de [`CULEE_DEBUT`] à [`APPROCHE`] m du bout — alors ce prolongement. Une lecture au
 /// seul bout peut tomber sur le talus ou l'arrière du tablier au lieu de la route : le tablier se raccorde à la
 /// route, qui ne peut être plus basse que sa propre prolongation ; à l'envers (route qui descend), la lecture du bout
 /// est la bonne et reste.
-fn culée_au_bout(
+fn culee_au_bout(
     bout: f64,
-    après: bool,
+    apres: bool,
     points: &[(f64, f64)],
     extra: &[(f64, f64)],
 ) -> Option<f64> {
     let z = terrain_a(bout, points, extra)?;
-    let sens = if après { 1.0 } else { -1.0 };
+    let sens = if apres { 1.0 } else { -1.0 };
     let approche: Vec<(f64, f64)> = points
         .iter()
         .chain(extra.iter())
-        .filter(|&&(d, _)| (CULÉE_DÉBUT..=APPROCHE).contains(&(sens * (d - bout))))
+        .filter(|&&(d, _)| (CULEE_DEBUT..=APPROCHE).contains(&(sens * (d - bout))))
         .copied()
         .collect();
     if approche.len() < 3 {
         return Some(z);
     }
-    let (prolongé, _) = ajustés(&approche, bout);
-    Some(if z < prolongé - CULÉE_TOL {
-        prolongé
+    let (prolonge, _) = ajustes(&approche, bout);
+    Some(if z < prolonge - CULEE_TOL {
+        prolonge
     } else {
         z
     })
 }
 
 /// Droite des moindres carrés des points : son altitude à la distance `d` et sa pente (m par m).
-fn ajustés(points: &[(f64, f64)], d: f64) -> (f64, f64) {
+fn ajustes(points: &[(f64, f64)], d: f64) -> (f64, f64) {
     let n = points.len() as f64;
     let md = points.iter().map(|&(x, _)| x).sum::<f64>() / n;
     let mz = points.iter().map(|&(_, z)| z).sum::<f64>() / n;
@@ -343,9 +334,9 @@ pub fn tablier(
     extra: &[(f64, f64)],
     appuis: Option<&Appuis>,
 ) -> Option<Tablier> {
-    let za = culée_au_bout(lo - MARGE, false, points, extra);
-    let zb = culée_au_bout(hi + MARGE, true, points, extra);
-    let culées: Vec<(f64, f64)> = [za.map(|z| (lo - MARGE, z)), zb.map(|z| (hi + MARGE, z))]
+    let za = culee_au_bout(lo - MARGE, false, points, extra);
+    let zb = culee_au_bout(hi + MARGE, true, points, extra);
+    let culees: Vec<(f64, f64)> = [za.map(|z| (lo - MARGE, z)), zb.map(|z| (hi + MARGE, z))]
         .into_iter()
         .flatten()
         .collect();
@@ -354,16 +345,16 @@ pub fn tablier(
             .points
             .iter()
             .filter(|&&(d, _)| lo <= d && d <= hi)
-            .filter(|&&(d, z)| match culées[..] {
+            .filter(|&&(d, z)| match culees[..] {
                 [(d0, z0), (d1, z1)] => {
-                    (z - z0 - (z1 - z0) * (d - d0) / (d1 - d0)).abs() <= ECART_AUX_CULÉES
+                    (z - z0 - (z1 - z0) * (d - d0) / (d1 - d0)).abs() <= ECART_AUX_CULEES
                 }
                 _ => true,
             })
             .copied()
             .collect();
         if !ancres.is_empty() {
-            ancres.extend(&culées);
+            ancres.extend(&culees);
             ancres.sort_by(|a, b| a.0.total_cmp(&b.0));
             return Some(Tablier {
                 de: lo - MARGE,
@@ -394,10 +385,10 @@ pub fn tablier(
         if proche.len() < 3 {
             continue;
         }
-        let (_, pente) = ajustés(&proche, end);
+        let (_, pente) = ajustes(&proche, end);
         return Some(Tablier {
-            de: if way > 0.0 { end } else { lo - MARGE },
-            a: if way > 0.0 { hi + MARGE } else { end },
+            de: lo - MARGE,
+            a: hi + MARGE,
             source: Source::Pente,
             ancres: vec![(end, z0)],
             pente: Some(pente),
@@ -454,7 +445,7 @@ pub fn corriger(
     }
     // Creux sans pont BD TOPO (ou dont le tablier n'a pas pu être posé) : terrain remplacé par la droite d'une culée
     // à l'autre
-    let (points_corriges, creux) = creux_comblés(points, &sans_tablier);
+    let (points_corriges, creux) = creux_combles(points, &sans_tablier);
     points = points_corriges;
     for (lo, hi) in creux {
         let pont = sans_tablier
@@ -515,9 +506,9 @@ pub fn corriger(
 }
 
 /// Profil sans ses creux (le MNT n'a pas les ponts : il donne le fond franchi) : enveloppe haute du terrain par des
-/// cordes de [`DIP_PORTÉE`] m au plus, creux comblés là où elle passe à plus de [`DIP_TOL`] m au-dessus, gardés s'ils
+/// cordes de [`DIP_PORTEE`] m au plus, creux comblés là où elle passe à plus de [`DIP_TOL`] m au-dessus, gardés s'ils
 /// recouvrent un pont sans tablier ou une plongée de plus de [`DIP_PENTE`]. Rend (profil, creux [(de, à)]).
-fn creux_comblés(
+fn creux_combles(
     mut points: Points,
     ponts: &[(f64, f64, Option<String>)],
 ) -> (Points, Vec<(f64, f64)>) {
@@ -532,7 +523,7 @@ fn creux_comblés(
         let (da, za) = points[i];
         for j in i + 2..points.len() {
             let (db, _) = points[j];
-            if db - da > DIP_PORTÉE {
+            if db - da > DIP_PORTEE {
                 break;
             }
             let zb = points[j].1;
@@ -553,22 +544,22 @@ fn creux_comblés(
     fn plonge(points: &[(f64, f64)], a: usize, b: usize) -> bool {
         (points[b].1 - points[a].1).abs() > DIP_PENTE * (points[b].0 - points[a].0)
     }
-    let mut montée = vec![0.0; points.len()];
+    let mut montee = vec![0.0; points.len()];
     for k in 0..points.len() {
-        montée[k] = haut[k].0 - points[k].1;
+        montee[k] = haut[k].0 - points[k].1;
     }
     let mut k = 1;
     while k < points.len() - 1 {
-        if montée[k] <= DIP_TOL {
+        if montee[k] <= DIP_TOL {
             k += 1;
             continue;
         }
         let coeur = k;
-        while k < points.len() - 1 && montée[k] > DIP_TOL {
+        while k < points.len() - 1 && montee[k] > DIP_TOL {
             k += 1;
         }
         // Creux : la corde la plus haute au-dessus de son point le plus profond, d'une culée (appui) à l'autre
-        let Some(creux_profond) = (coeur..k).max_by(|&m, &n| montée[m].total_cmp(&montée[n]))
+        let Some(creux_profond) = (coeur..k).max_by(|&m, &n| montee[m].total_cmp(&montee[n]))
         else {
             continue;
         };
@@ -591,8 +582,8 @@ fn creux_comblés(
             for (d, z) in points.iter_mut().take(b).skip(a + 1) {
                 *z = za + (zb - za) * (*d - da) / (db - da);
             }
-            for montée_k in montée.iter_mut().take(b).skip(a) {
-                *montée_k = 0.0;
+            for montee_k in montee.iter_mut().take(b).skip(a) {
+                *montee_k = 0.0;
             }
             creux.push((lo, hi));
             k = k.max(b);
@@ -600,8 +591,8 @@ fn creux_comblés(
     }
     // Plongée de plus de DIP_PENTE qui reste : droite du bord jusqu'où le terrain revient au niveau de la route,
     // dans les deux sens (un creux ouvert au bout du profil y est coupé)
-    for à_rebours in [false, true] {
-        if à_rebours {
+    for a_rebours in [false, true] {
+        if a_rebours {
             points = points.iter().rev().map(|&(d, z)| (-d, z)).collect();
             creux = creux.iter().map(|&(lo, hi)| (-hi, -lo)).collect();
         }
@@ -631,7 +622,7 @@ fn creux_comblés(
             creux.push((da, d1));
             k = j;
         }
-        if à_rebours {
+        if a_rebours {
             points = points.iter().rev().map(|&(d, z)| (-d, z)).collect();
             creux = creux.iter().map(|&(lo, hi)| (-hi, -lo)).collect();
         }
@@ -763,14 +754,14 @@ mod tests {
     }
 
     /// Le pont de 20 à 40 m, nommé par un toponyme « Pont » posé à `nord` sur la route (m).
-    fn route_nommée(nord: f64, écart: f64) -> Route {
+    fn route_nommee(nord: f64, ecart: f64) -> Route {
         let troncons = [
             troncon(Some("D16"), &[(0.0, -10.0), (0.0, 20.0)]),
             pont("D16", &[(0.0, 20.0), (0.0, 40.0)]),
         ];
         let mut r = Route::de_la_photo(&troncons, Some(0.0)).unwrap();
         r.noms_de_ponts = vec![(
-            PointLocal { est: écart, nord },
+            PointLocal { est: ecart, nord },
             "pont de la Vouge".to_owned(),
         )];
         r
@@ -779,16 +770,37 @@ mod tests {
     #[test]
     fn le_pont_est_nomme_par_le_toponyme_pose_sur_lui() {
         // Le toponyme posé au milieu du pont nomme l'ouvrage
-        let r = route_nommée(30.0, 0.0);
+        let r = route_nommee(30.0, 0.0);
         assert_eq!(
             portees_des_ponts(&r),
             vec![(20.0, 40.0, Some("pont de la Vouge".to_owned()))]
         );
         // Hors de la portée, ou loin latéralement : pas de nom
-        let hors = route_nommée(0.0, 0.0);
+        let hors = route_nommee(0.0, 0.0);
         assert_eq!(portees_des_ponts(&hors)[0].2, None);
-        let loin = route_nommée(30.0, 100.0);
+        let loin = route_nommee(30.0, 100.0);
         assert_eq!(portees_des_ponts(&loin)[0].2, None);
+    }
+
+    /// Le toponyme tombe dans l'intervalle entre deux tronçons du même pont.
+    #[test]
+    fn un_pont_en_deux_troncons_est_nomme_par_un_toponyme_pose_entre_eux() {
+        let mut r = route(&[
+            troncon(Some("D16"), &[(0.0, -10.0), (0.0, 20.0)]),
+            pont("D16", &[(0.0, 20.0), (0.0, 30.0)]),
+            pont("D16", &[(0.0, 31.5), (0.0, 40.0)]),
+        ]);
+        r.noms_de_ponts = vec![(
+            PointLocal {
+                est: 0.0,
+                nord: 30.8,
+            },
+            "pont de la Vouge".to_owned(),
+        )];
+        assert_eq!(
+            portees_des_ponts(&r),
+            vec![(20.0, 40.0, Some("pont de la Vouge".to_owned()))]
+        );
     }
 
     /// La fenêtre du profil en long (grille de 2 m bornée par la route), avec son terrain.
@@ -918,7 +930,7 @@ mod tests {
 
     /// Route à plat à 100, talus lu à 90 le long des deux culées d'un pont de −20 à 20 (le MNT y est perturbé par
     /// l'ouvrage), fond franchi à 80 dessous.
-    fn scène_talus() -> Vec<(f64, f64)> {
+    fn scene_talus() -> Vec<(f64, f64)> {
         (-20..=20)
             .map(|k| {
                 let d = k as f64 * 2.0;
@@ -937,8 +949,8 @@ mod tests {
     /// La culée lue au seul bord du pont tomberait sur le talus : le tablier RTK se raccorde à la route, plus haut,
     /// prolongée depuis son approche (photo 8b2c8422-3467-4b43-bce8-067916b9487c : le tablier plongeait à droite).
     #[test]
-    fn le_tablier_rtk_se_raccorde_a_la_route_et_pas_au_talus_de_la_culée() {
-        let points = scène_talus();
+    fn le_tablier_rtk_se_raccorde_a_la_route_et_pas_au_talus_de_la_culee() {
+        let points = scene_talus();
         let t = tablier(-20.0, 20.0, &points, &[], Some(&rtk(100.0))).unwrap();
         assert_eq!(t.source, Source::Rtk);
         assert_eq!(t.ancres, vec![(-23.0, 100.0), (0.0, 100.0), (23.0, 100.0)]);
@@ -948,8 +960,8 @@ mod tests {
 
     /// Sans RTK, la droite entre les culées pose le tablier sur la route, pas sur le talus des bords.
     #[test]
-    fn le_tablier_droit_se_pose_sur_la_route_et_pas_sur_le_talus_de_la_culée() {
-        let points = scène_talus();
+    fn le_tablier_droit_se_pose_sur_la_route_et_pas_sur_le_talus_de_la_culee() {
+        let points = scene_talus();
         let t = tablier(-20.0, 20.0, &points, &[], None).unwrap();
         assert_eq!(t.source, Source::Droite);
         assert_eq!(t.ancres, vec![(-23.0, 100.0), (23.0, 100.0)]);
@@ -1086,7 +1098,7 @@ mod tests {
 
     #[test]
     fn corriger_garde_le_pont_sans_tablier_comme_un_creux_comble() {
-        let r = route_nommée(30.0, 0.0);
+        let r = route_nommee(30.0, 0.0);
         // Fenêtre raccourcie (fins de route, lectures manquées) : les deux culées sont hors de lecture
         let points: Vec<(f64, f64)> = (10..=20)
             .map(|k| {

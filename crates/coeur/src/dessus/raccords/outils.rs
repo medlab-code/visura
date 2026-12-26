@@ -35,21 +35,6 @@ pub fn resoudre(mut a: Vec<f64>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     Some(b)
 }
 
-/// Médiane d'une suite non vide (moyenne des deux valeurs du milieu si le nombre est pair), `None` si elle est vide.
-pub fn mediane(valeurs: impl IntoIterator<Item = f64>) -> Option<f64> {
-    let mut triees: Vec<f64> = valeurs.into_iter().collect();
-    if triees.is_empty() {
-        return None;
-    }
-    triees.sort_by(f64::total_cmp);
-    let milieu = triees.len() / 2;
-    Some(if triees.len() % 2 == 1 {
-        triees[milieu]
-    } else {
-        (triees[milieu - 1] + triees[milieu]) / 2.0
-    })
-}
-
 /// Applique `f` à chaque élément de `elements`, chacun dans son fil, et rend les résultats dans l'ordre.
 pub fn en_parallele<T: Sync, R: Send>(elements: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     std::thread::scope(|portee| {
@@ -106,12 +91,5 @@ mod tests {
             en_meme_temps(|| 2 + 3, || "a".repeat(2)),
             (5, "aa".to_owned())
         );
-    }
-
-    #[test]
-    fn mediane_impaire_paire_et_vide() {
-        assert_eq!(mediane([3.0, 1.0, 2.0]), Some(2.0));
-        assert_eq!(mediane([4.0, 1.0, 2.0, 3.0]), Some(2.5));
-        assert_eq!(mediane([]), None);
     }
 }

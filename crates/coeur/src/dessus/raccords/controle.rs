@@ -12,7 +12,8 @@ use crate::dessus::raccords::ajustement::{EcartRestant, Entree};
 use crate::dessus::raccords::blocs::{self, POUR_LE_CONTROLE};
 use crate::dessus::raccords::camera::Correction;
 use crate::dessus::raccords::dessin::{Dessin, PIXEL, PORTEE_DU_CONTROLE, Repere, dessiner};
-use crate::dessus::raccords::outils::{en_parallele, mediane};
+use crate::dessus::raccords::outils::en_parallele;
+use crate::mediane::mediane;
 use crate::repere::PointLocal;
 
 /// Largeur (m) de la bande hors du véhicule masqué où l'écart est jugé : banc de l'étude D4 (`bande`, `k = 1,2 / res`).

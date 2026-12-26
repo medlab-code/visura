@@ -194,6 +194,7 @@ fn extraire_anneaux_exterieurs(geom: &GeometrieGeoJson) -> Vec<Vec<LonLat>> {
     anneaux
 }
 
+/// Ligne d'au moins deux sommets, sans sommet répété à la suite : la direction d'un côté se lit entre deux sommets.
 pub(crate) fn extraire_ligne(valeur: &serde_json::Value) -> Option<Vec<LonLat>> {
     let tableau = valeur.as_array()?;
     let mut points = Vec::with_capacity(tableau.len());
@@ -209,6 +210,7 @@ pub(crate) fn extraire_ligne(valeur: &serde_json::Value) -> Option<Vec<LonLat>> 
         }
         points.push(LonLat { lon, lat });
     }
+    points.dedup();
     (points.len() >= 2).then_some(points)
 }
 
@@ -730,6 +732,17 @@ fn point_pr(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn une_ligne_perd_ses_sommets_repetes_a_la_suite() {
+        let lire = |json: &str| extraire_ligne(&serde_json::from_str(json).unwrap());
+        let point = |lon, lat| LonLat { lon, lat };
+        assert_eq!(
+            lire("[[5, 47], [5, 47], [5, 48], [5, 47]]"),
+            Some(vec![point(5.0, 47.0), point(5.0, 48.0), point(5.0, 47.0)])
+        );
+        assert_eq!(lire("[[5, 47], [5, 47]]"), None);
+    }
 
     #[test]
     fn la_cle_des_prs_est_un_nom_de_fichier() {
