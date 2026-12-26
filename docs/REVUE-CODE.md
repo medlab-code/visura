@@ -35,11 +35,11 @@ Revue statique progressive réalisée sur `medlab-code/visura` (branche `dev`, c
 
 ## Suivi des corrections
 
-Au 26/12/2026, commits `77d0ad7` (bugs simples), `b5631a4` (`prolonger`) et `e3e9e87` (tâches de fond), puis tabliers de pont lus dans le nuage, et fin de la 2e passe (non committée). Les cases du § 8 sont cochées quand tout le point est réglé ; sinon, une note dit ce qui est fait. Les constats des § 2 à 7bis décrivent le code relu, avant correction.
+Au 26/12/2026, commits `77d0ad7` (bugs simples), `b5631a4` (`prolonger`) et `e3e9e87` (tâches de fond), puis tabliers de pont lus dans le nuage, et fin de la 2e passe (`c2d66ea`, `93869d3`), relue le même jour. Les cases du § 8 sont cochées quand tout le point est réglé ; sinon, une note dit ce qui est fait. Les constats des § 2 à 7bis décrivent le code relu, avant correction.
 
 Corrigés sans avoir été relevés par la revue : la recherche de photo du cadrage type (`sig/fiche_sig/mod.rs`) et le bouton « Vérifier » (`services_reseau.rs`), qui restaient bloqués après une panique.
 
-Arbitrage de fin de 2e passe (`coeur/src/triangulation.rs`, `resultat_3d`) : `incertitude` garde la formule de `web-measures` (13 cas 3D de même séquence dans `tests/references/triangulation.json` changeraient sinon) ; seule `incertitude_relative` (propre à Visura) est bornée par `incertitude` pour éviter `relative > absolue` sur séquence RTK 3D.
+Arbitrage de fin de 2e passe (`coeur/src/triangulation.rs`, `resultat_3d`), revu à la relecture : sur une même séquence en 3D, `incertitude` ne descend plus sous `incertitude_relative`, qui compte seule l'erreur de cap commune. Écart voulu avec `web-measures` : 7 cas de `tests/references/triangulation.json`, de 4 cm au plus.
 
 Hauteur de chute des ponts (`pont/chute.rs`, `pont/terrain.rs`) : logique relue et contrôlée sur 60 ponts réels, rien à changer (voir `PROFILS.md`).
 
@@ -446,12 +446,12 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
 
 - `sig/shapefile.rs` (`est_utile`, `regrouper_polygones`, `lire_shp`, `lire_dbf`, `extraire_zip`) :
   - `est_utile` n'excluait pas les métadonnées macOS (`__MACOSX/` et fichiers `._*`, avec `/` ou `\`) ;
-  - `regrouper_polygones` rattachait naïvement les anneaux anti-horaires au précédent polygone au lieu du plus petit polygone extérieur contenant leur premier sommet (avec ouverture d'un nouveau polygone si aucun hôte n'existe) ;
+  - `regrouper_polygones` rattachait naïvement les anneaux anti-horaires au précédent polygone au lieu du plus petit polygone extérieur qui les contient, contact avec son contour admis (avec ouverture d'un nouveau polygone si aucun hôte n'existe) ;
   - `lire_shp` et `lire_dbf` coupaient silencieusement sur fichier tronqué au lieu de renvoyer une erreur « tronqué » (dans `lire_dbf`, `curseur >= dbf.len() || dbf[curseur] == 0x1A` reste accepté avant le contrôle `curseur + taille_ligne > dbf.len()` pour préserver les fichiers à `nb_lignes` mensonger et la fin `0x1A`) ;
   - `extraire_zip` ne refusait ni les archives ZIP64 (`0xFFFF` / `0xFFFF_FFFF`) ni les entrées utiles chiffrées (`drapeaux & 1 != 0`).
 - `triangulation.rs` (`trianguler_avec_sol_lu`, `resultat_3d`) :
   - `trianguler_avec_sol_lu` propageait l'erreur de `trianguler(..., Some(lu.sol))` même quand le sol lu était trop éloigné du résultat des photos ;
-  - `resultat_3d` ne bornait pas `incertitude_relative` par `incertitude` sur une même séquence (cas RTK 3D). Arbitrage : `incertitude` garde la formule de `web-measures` pour préserver les 13 cas concernés dans `tests/references/triangulation.json`.
+  - `resultat_3d` ne bornait pas `incertitude_relative` par `incertitude` sur une même séquence (cas RTK 3D). Corrigé en relevant `incertitude` plutôt qu'en abaissant `incertitude_relative` (voir § 1).
 - `verticales.rs` (`ajuster`) : les classes d'arêtes `(azimuts[i] / LARGEUR_ARETE).round_ties_even()` ne bouclaient pas modulo `360°`, comptant deux fois une même arête chevauchant `359°` et `0°`.
 
 ### 7bis.7. `crates/coeur` & shaders (`dessus/masque.rs`, `teinte.wgsl`, `profil/bord.rs`, `profil/nuage.rs`)
@@ -469,9 +469,9 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
   - `avancer_recadrage` (`VueActuelle`) ne vérifiait pas `app.photo.is_none()` ;
   - `avancer_choix_fichier` et `demarrer_le_lot` dupliquaient `if extension().is_none() { set_extension("pdf") }` au lieu d'utiliser `enregistrer_sous::avec_extension` (exposé publiquement) ;
   - `lancer_resolution_objet` ne réutilisait pas directement `p_choisie` pour l'objet 0 en mode `CadrageType` (avec `deja_decalee` pour éviter un double décalage) ;
-  - `attendre_le_rendu` ne considérait pas `app.carte.derniere_zone().is_none()` comme `carte_prete` ;
+  - `attendre_le_rendu` ne considérait pas `app.carte.zone_visible().is_none()` comme `carte_prete` ;
   - `dessiner_bandeau_attente` utilisait `modal.should_close()`, qui annule aussi sur clic hors du bandeau (remplacé par `ctx.input(|i| i.key_pressed(Key::Escape))`).
-- `carte/mod.rs` et `fenetre/vues.rs` : ajout de `Carte::effacer_zone()` et suivi de `photo_affichee` en fin d'`afficher_les_vues` (après `regler_le_profil`) afin de ne pas conserver une `derniere_zone` ou `derniere_zone_photo` périmée quand une vue n'est plus affichée.
+- `carte/mod.rs` et `fenetre/vues.rs` : une carte cachée n'a plus de `zone_visible()` (la fiche ne la découpe pas), mais garde sa `derniere_zone`, dont se servent les cadrages ; suivi de `photo_affichee` en fin d'`afficher_les_vues` pour ne pas conserver une `derniere_zone_photo` périmée.
 - `fiche_sig/pdf.rs` (`preparer_pied`) : séparateur doublé (`·  ·`) quand `fiche.legende_photo` est vide.
 
 ---
@@ -549,7 +549,7 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
   - *Écarté, voir « Suivi des corrections ».*
 - [x] `crates/coeur/src/{largeur,vue,geoide,decodage,verticales}.rs` : clamper `decalage` et garder `angle > 0.0` / `largeur_hd > 0.0` dans `largeur::metres_par_pixel_hd`, garder `rapport > 0.0` et `facteur > 0.0` dans `vue.rs`, durcir `geoide::Grille::decoder` (`checked_add`/`checked_mul`, `dx > 0`, `dy > 0`, nombre de tuiles complet), utiliser `checked_mul` et `> 0` dans `decodage::dimensions_acceptees`, découper `verticales::segments` (178 L) et vérifier `NOMBRE_PENTES <= 256` à la compilation.
   - *Écarté, voir « Suivi des corrections ».*
-- [x] `crates/coeur/src/{triangulation,verticales}.rs` (Passe 2) : repli sur sol des photos dans `trianguler_avec_sol_lu` si sol lu éloigné échoue ; `incertitude_relative` bornée par `incertitude` dans `resultat_3d` (formule `web-measures` d'`incertitude` conservée pour la parité `triangulation.json`) ; bouclage modulo `360°` des classes d'arêtes dans `verticales::ajuster`.
+- [x] `crates/coeur/src/{triangulation,verticales}.rs` (Passe 2) : repli sur sol des photos dans `trianguler_avec_sol_lu` si sol lu éloigné échoue ; `incertitude` jamais sous `incertitude_relative` dans `resultat_3d` ; bouclage modulo `360°` des classes d'arêtes dans `verticales::ajuster`.
   - *Fait (voir § 7bis.6).*
 
 ### Lot 6 — Module `crates/coeur/src/dessus` (terrain, masque, GeoTIFF et raccords)
@@ -621,7 +621,7 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
   - *Fait : `relever_lectures_sol`, `texte_colore` dans `panneau_releve.rs`, visée liée à un objet non refaite pendant un blocage de la couche, panneau de la seconde photo réduit à rien. Le reste est écarté, voir « Suivi des corrections ».*
 - [x] `crates/appli/src/profil/` (Passe 2) : remplacer `.expect(...)` par `ok_or(...)` ligne 70 de `analyse.rs`, désactiver `bouton_d_analyse` quand une autre photo est déjà en cours d'analyse, effacer `self.echec` périmé au retour sur une photo en cache dans `etat.rs`, afficher le séparateur nuage LiDAR seul dans `legende.rs`, corriger la boucle d'étagement (`j < i`) dans `en_long::noms_des_reperes`, borner les bandeaux dans `scene::avertissements`, utiliser `theme::texte_colore` dans `fenetre.rs:457`, borner `x_lien` à `MARGE_X` et la hauteur de légende page 1 dans `export/pdf.rs`, et sécuriser `vegetation_lissee`, `etiquettes::contre` (`saturating_sub`), `recalage::texte` (`ParoiVerticale`) et `trace::lieu`.
   - *Fait : `texte_colore`, `ok_or` dans `analyse.rs`, bouton d'analyse grisé pendant celle d'une autre photo, échec périmé, séparateur du nuage seul dans la légende, avertissements sur deux rangées si le graphique est étroit, « paroi » sans pourcentage dans `recalage.rs`. L'étagement des noms était déjà réécrit (`etager`). Le reste est écarté, voir « Suivi des corrections ».*
-- [x] `crates/appli/src/{sig/fiche_sig/{mod,pdf},carte/mod,fenetre/vues,enregistrer_sous}.rs` (Passe 2) : `relever_la_photo_type` réinitialise `debut`, `preparer_le_cadrage_type` contrôle l'objet `premier` + `request_repaint_after`, `VueActuelle` vérifie `app.photo.is_none()`, utilisation de `enregistrer_sous::avec_extension`, réutilisation de `p_choisie` pour l'objet 0 avec `deja_decalee`, `attendre_le_rendu` inclut `derniere_zone().is_none()`, `Carte::effacer_zone()` et suivi `photo_affichee` en fin d'`afficher_les_vues`, annulation modale sur `Key::Escape` uniquement, suppression du double séparateur `·  ·` dans `pdf.rs`.
+- [x] `crates/appli/src/{sig/fiche_sig/{mod,pdf},carte/mod,fenetre/vues,enregistrer_sous}.rs` (Passe 2) : `relever_la_photo_type` réinitialise `debut`, `preparer_le_cadrage_type` contrôle l'objet `premier` + `request_repaint_after`, `VueActuelle` vérifie `app.photo.is_none()`, utilisation de `enregistrer_sous::avec_extension`, réutilisation de `p_choisie` pour l'objet 0 avec `deja_decalee`, `attendre_le_rendu` inclut `zone_visible().is_none()`, `Carte::noter_cachee()` et suivi `photo_affichee` en fin d'`afficher_les_vues`, annulation modale sur `Key::Escape` uniquement, suppression du double séparateur `·  ·` dans `pdf.rs`.
   - *Fait (voir § 7bis.8).*
 
 ---

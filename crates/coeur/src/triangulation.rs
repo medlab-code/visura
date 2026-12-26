@@ -898,9 +898,10 @@ fn resultat_3d(
     let mut relative = incertitude;
     if meme_sequence(visees) {
         // Part commune aux photos d'une séquence (voir `resultat_en_plan`).
-        // `incertitude` garde la formule de web-measures (parité `triangulation.json`).
-        incertitude = plus_grand(incertitude, moyenne(&precisions));
-        relative = incertitude_relative(visees, distances, horizontale).min(incertitude);
+        // `web-measures` n'y compte pas l'erreur de cap commune : la position sur la carte passait alors pour plus sûre
+        // que la position par rapport aux photos.
+        relative = incertitude_relative(visees, distances, horizontale);
+        incertitude = plus_grand(plus_grand(incertitude, moyenne(&precisions)), relative);
     }
     let mut residus = Vec::new();
     let mut ecarts = Vec::new();
@@ -1524,25 +1525,35 @@ mod tests {
         }
 
         #[test]
-        fn incertitude_relative_ne_depasse_pas_incertitude_en_3d() {
-            let cible = point(0.0, 30.0);
-            let p1 = point(-3.0, 0.0);
-            let p2 = point(3.0, 0.0);
-            let v = |p: LonLat| Visee {
-                precision_gps: Some(0.05),
-                gps_de_releve: true,
-                sequence: Some("seq-rtk".to_owned()),
-                erreur_cap: Some(5.0),
-                inclinaison: Some((-2.0_f64).atan2(30.0).to_degrees()),
-                altitude: Some(302.0),
-                erreur_inclinaison: Some(0.1),
-                ..visee_vers(p, cible)
-            };
-            let res = trianguler(&[v(p1), v(p2)], false, None).expect("triangulation 3D");
-            assert_eq!(res.methode, Methode::Espace);
-            let abs = res.incertitude.expect("incertitude absolue");
-            let rel = res.incertitude_relative.expect("incertitude relative");
-            assert!(rel <= abs, "relative {rel} > absolue {abs}");
+        fn l_incertitude_en_3d_compte_l_erreur_de_cap_commune() {
+            let mut depassements = 0;
+            for (demi_ecart, distance) in [(1.0, 10.0), (2.0, 20.0), (3.0, 30.0), (4.0, 30.0)] {
+                let cible = point(0.0, distance);
+                let visees = [-demi_ecart, demi_ecart].map(|est| Visee {
+                    precision_gps: Some(0.05),
+                    gps_de_releve: true,
+                    sequence: Some("seq-rtk".to_owned()),
+                    erreur_cap: Some(5.0),
+                    inclinaison: Some((-2.0_f64).atan2(distance).to_degrees()),
+                    altitude: Some(302.0),
+                    erreur_inclinaison: Some(0.1),
+                    ..visee_vers(point(est, 0.0), cible)
+                });
+                let r = trianguler(&visees, false, None).expect("triangulation 3D");
+                assert_eq!(r.methode, Methode::Espace);
+                let covariance = r.covariance.expect("covariance");
+                let [c11, c12, c22] = covariance;
+                let inclinaison = r.inclinaison_commune.expect("inclinaison commune");
+                let avec_cap_commun = incertitude_relative(&visees, &r.distances, covariance);
+                if avec_cap_commun > demi_grand_axe(c11, c12, c22).max(0.05) {
+                    depassements += 1;
+                    let attendue = avec_cap_commun.hypot(inclinaison);
+                    assert!((r.incertitude.unwrap() - attendue).abs() < 1e-9);
+                    assert!((r.incertitude_relative.unwrap() - attendue).abs() < 1e-9);
+                }
+                assert!(r.incertitude_relative <= r.incertitude);
+            }
+            assert!(depassements > 0, "l'essai doit couvrir le cas");
         }
     }
 }

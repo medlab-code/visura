@@ -118,12 +118,19 @@ fn comparer_resultat(ecarts: &mut Ecarts, r: &coeur::triangulation::Triangulatio
     ecarts.comparer_vecteur("distances (m)", &r.distances, &s["distances"], LONGUEUR);
     ecarts.comparer("angle (°)", r.angle, nombre(&s["angle"]), ANGLE);
     ecarts.comparer("écart moyen (m)", r.rms, nombre(&s["rms"]), LONGUEUR);
-    ecarts.comparer_option(
-        "incertitude (m)",
-        r.incertitude,
-        &s["incertitude"],
-        LONGUEUR,
-    );
+    // Écart voulu : en 3D, l'incertitude du site ne compte pas l'erreur de cap commune à une séquence et peut passer sous
+    // `incertitude_relative` ; Visura prend alors celle-ci.
+    match (r.methode, r.incertitude_relative, s["incertitude"].as_f64()) {
+        (Methode::Espace, Some(relative), Some(du_site)) if relative > du_site => {
+            assert_eq!(r.incertitude, Some(relative));
+        }
+        _ => ecarts.comparer_option(
+            "incertitude (m)",
+            r.incertitude,
+            &s["incertitude"],
+            LONGUEUR,
+        ),
+    }
     match (&r.covariance, s["covariance"].is_null()) {
         (Some(c), false) => {
             let plus_grande = nombres(&s["covariance"])

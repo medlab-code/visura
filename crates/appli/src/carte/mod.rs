@@ -272,7 +272,10 @@ pub struct Carte {
     version_contour_recherche: u64,
     /// Filaire, masque et contours, déjà triangulés.
     couches_fixes: CacheCouches,
+    /// Place de la carte la dernière fois qu'elle a été dessinée, gardée quand elle est cachée : les cadrages s'en servent.
     derniere_zone: Option<Rect>,
+    /// La carte est cachée (photo en plein écran).
+    cachee: bool,
     /// État du glissement doux de la carte vers la photo affichée.
     suivi: Option<SuiviCarte>,
     glissement_marqueur: Option<GlissementMarqueur>,
@@ -744,6 +747,7 @@ impl Carte {
             version_contour_recherche: 0,
             couches_fixes: CacheCouches::default(),
             derniere_zone: None,
+            cachee: false,
             suivi: None,
             glissement_marqueur: None,
             saisie_du_profil: Saisie::default(),
@@ -1027,8 +1031,14 @@ impl Carte {
         self.derniere_zone
     }
 
-    pub fn effacer_zone(&mut self) {
-        self.derniere_zone = None;
+    /// Place de la carte à l'écran ; `None` si elle est cachée.
+    pub fn zone_visible(&self) -> Option<Rect> {
+        self.derniere_zone.filter(|_| !self.cachee)
+    }
+
+    /// À appeler à chaque image où la carte n'est pas dessinée.
+    pub fn noter_cachee(&mut self) {
+        self.cachee = true;
     }
 
     /// Vrai si la dernière image a réutilisé les couches fixes en cache (pour le chronomètre).
@@ -1262,6 +1272,7 @@ impl Carte {
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
         self.derniere_zone = Some(reponse.response.rect);
+        self.cachee = false;
         reglage.map(ActionCarte::ReglerLeProfil).or(reponse.inner)
     }
 
@@ -1655,6 +1666,17 @@ mod tests {
         carte.suivre_la_photo(DIJON);
         assert_eq!(carte.suivi, None);
         assert!(carte.memoire.detached().is_none());
+    }
+
+    #[test]
+    fn la_carte_cachee_par_le_plein_ecran_garde_son_cadrage() {
+        let mut carte = carte_sur_dijon(10.0);
+        carte.noter_cachee();
+        assert_eq!(carte.zone_visible(), None);
+        carte.suivre_la_photo(DIJON);
+        assert_eq!(carte.suivi, None, "vue éloignée : la carte reste en place");
+        carte.centrer_sur_largeur(DIJON, 40.0);
+        assert!(carte.memoire.zoom() > 15.0, "zoom de la vue du dessus");
     }
 
     #[test]

@@ -942,7 +942,7 @@ fn attendre_le_rendu(
         .as_ref()
         .is_some_and(|p| !p.en_chargement() && !p.hd_en_cours() && !p.envois_en_attente());
     let carte_prete = app.disposition == Disposition::Detachee
-        || app.carte.derniere_zone().is_none()
+        || app.carte.zone_visible().is_none()
         || !app.carte.en_cours();
     let delai_passe = debut.elapsed() >= DELAI_RENDU_S;
     // Une carte incomplète n'empêche pas la fiche, une photo incomplète si.
@@ -1139,7 +1139,7 @@ fn construire_fiche_depuis_capture(
     let photo_jpeg = encoder_jpeg_rgb(cw, ch, &rgba_vers_rgb(&rgba_photo))?;
 
     let carte_jpeg = if app.disposition != Disposition::Detachee
-        && let Some(zone_carte) = app.carte.derniere_zone()
+        && let Some(zone_carte) = app.carte.zone_visible()
         && let Some(rect_carte_px) =
             rectangle_en_pixels(zone_carte, ppp, [img.width(), img.height()])
         && let Some((mx, my, mw, mh)) = boite_recadrage(
@@ -1369,7 +1369,7 @@ fn afficher_le_recadrage(
     let zone_carte = if app.disposition == Disposition::Detachee {
         None
     } else {
-        app.carte.derniere_zone()
+        app.carte.zone_visible()
     };
     let (libelle_photo, consigne) = if recadrage.mode_type {
         let libelle = format!("Cadrage type (objet {})", recadrage.nom_premier);
@@ -1417,7 +1417,7 @@ fn cadrage_type(
 /// Zoom de la carte et place de l'objet par rapport à son centre.
 fn cadrage_de_la_carte(carte: &Carte, obj: &ObjetSig) -> Option<CadrageCarteType> {
     let sommet = obj.premier_sommet()?;
-    let centre = carte.derniere_zone()?.center();
+    let centre = carte.zone_visible()?.center();
     let place = carte.projet_ecran(sommet.lon_lat())?;
     let (_, zoom) = carte.vue_actuelle();
     Some(CadrageCarteType {

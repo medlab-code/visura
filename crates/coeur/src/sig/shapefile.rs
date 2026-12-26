@@ -160,6 +160,39 @@ fn point_dans_anneau_shp(p: (f64, f64), anneau: &[SommetShp]) -> bool {
     dedans
 }
 
+/// Distance au contour, rapportée aux coordonnées, sous laquelle un point est dessus : quelques millimètres en mètres
+/// Lambert, moins d'un millimètre en degrés.
+const TOLERANCE_CONTOUR: f64 = 1e-9;
+
+fn sur_le_contour(p: (f64, f64), anneau: &[SommetShp]) -> bool {
+    let tolerance = TOLERANCE_CONTOUR * p.0.abs().max(p.1.abs());
+    (0..anneau.len()).any(|i| {
+        let (x1, y1, _) = anneau[i];
+        let (x2, y2, _) = anneau[(i + 1) % anneau.len()];
+        let (dx, dy) = (x2 - x1, y2 - y1);
+        let carre = dx * dx + dy * dy;
+        let t = if carre > 0.0 {
+            (((p.0 - x1) * dx + (p.1 - y1) * dy) / carre).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (p.0 - x1 - t * dx).hypot(p.1 - y1 - t * dy) <= tolerance
+    })
+}
+
+/// Vrai si `trou` est dans `exterieur`. Un trou peut toucher le contour : le premier de ses points qui n'est pas dessus
+/// décide (sommets, puis milieux des côtés).
+fn anneau_dans_anneau(trou: &[SommetShp], exterieur: &[SommetShp]) -> bool {
+    let sommets = trou.iter().map(|p| (p.0, p.1));
+    let milieux = trou
+        .windows(2)
+        .map(|c| (0.5 * (c[0].0 + c[1].0), 0.5 * (c[0].1 + c[1].1)));
+    sommets
+        .chain(milieux)
+        .find(|&p| !sur_le_contour(p, exterieur))
+        .is_some_and(|p| point_dans_anneau_shp(p, exterieur))
+}
+
 /// Regroupe les anneaux d'un polygone Shapefile (extérieur horaire = aire négative, trous anti-horaires).
 fn regrouper_polygones(anneaux: Vec<Vec<SommetShp>>, crs: Crs) -> Geometrie {
     let conv_anneau = |pts: Vec<SommetShp>| -> Vec<PointGeo> {
@@ -167,27 +200,25 @@ fn regrouper_polygones(anneaux: Vec<Vec<SommetShp>>, crs: Crs) -> Geometrie {
             .map(|p| convertir_point(p.0, p.1, p.2, crs))
             .collect()
     };
-    let mut polygones: Vec<Vec<Vec<SommetShp>>> = Vec::new();
-    for anneau in anneaux {
-        let aire = aire_signee(&anneau);
-        if aire <= 0.0 || polygones.is_empty() {
-            polygones.push(vec![anneau]);
-        } else if let Some(premier) = anneau.first().map(|p| (p.0, p.1))
-            && let Some(hote) = polygones
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| point_dans_anneau_shp(premier, &p[0]))
-                .min_by(|(_, a), (_, b)| {
-                    aire_signee(&a[0])
-                        .abs()
-                        .total_cmp(&aire_signee(&b[0]).abs())
-                })
-                .map(|(i, _)| i)
-        {
-            polygones[hote].push(anneau);
-        } else {
+    // Les extérieurs d'abord : un trou peut être écrit avant le sien.
+    let (exterieurs, trous): (Vec<_>, Vec<_>) = anneaux
+        .into_iter()
+        .partition(|anneau| aire_signee(anneau) <= 0.0);
+    let mut polygones: Vec<Vec<Vec<SommetShp>>> =
+        exterieurs.into_iter().map(|anneau| vec![anneau]).collect();
+    for trou in trous {
+        let hote = polygones
+            .iter_mut()
+            .filter(|polygone| anneau_dans_anneau(&trou, &polygone[0]))
+            .min_by(|a, b| {
+                aire_signee(&a[0])
+                    .abs()
+                    .total_cmp(&aire_signee(&b[0]).abs())
+            });
+        match hote {
+            Some(polygone) => polygone.push(trou),
             // Anneau anti-horaire hors de tout extérieur connu : traité comme un polygone à part.
-            polygones.push(vec![anneau]);
+            None => polygones.push(vec![trou]),
         }
     }
     let mut convertis: Vec<Vec<Vec<PointGeo>>> = polygones
@@ -941,5 +972,47 @@ mod tests {
             Geometrie::MultiPolygone(polys) => assert_eq!(polys.len(), 2),
             _ => panic!("deux polygones attendus"),
         }
+    }
+
+    fn carre(x: f64, y: f64, cote: f64) -> Vec<SommetShp> {
+        [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
+            .map(|(u, v)| (x + u * cote, y + v * cote, None))
+            .to_vec()
+    }
+
+    fn anneaux_par_polygone(anneaux: Vec<Vec<SommetShp>>) -> Vec<usize> {
+        match regrouper_polygones(anneaux, Crs::Wgs84) {
+            Geometrie::Polygone(anneaux) => vec![anneaux.len()],
+            Geometrie::MultiPolygone(polygones) => polygones.iter().map(Vec::len).collect(),
+            _ => panic!("polygone attendu"),
+        }
+    }
+
+    #[test]
+    fn un_trou_qui_touche_le_contour_reste_un_trou() {
+        for (x, y) in [(5.0, 10.0), (10.0, 5.0), (5.0, 0.0), (0.0, 5.0)] {
+            let mut trou = vec![
+                (x, y, None),
+                (4.0, 5.0, None),
+                (6.0, 4.0, None),
+                (x, y, None),
+            ];
+            if aire_signee(&trou) < 0.0 {
+                trou.reverse();
+            }
+            assert_eq!(
+                anneaux_par_polygone(vec![carre(0.0, 0.0, 10.0), trou]),
+                [2],
+                "contact en ({x}, {y})"
+            );
+        }
+    }
+
+    #[test]
+    fn un_trou_ecrit_avant_son_exterieur_le_rejoint() {
+        let mut trou = carre(22.0, 2.0, 2.0);
+        trou.reverse();
+        let anneaux = vec![carre(0.0, 0.0, 10.0), trou, carre(20.0, 0.0, 10.0)];
+        assert_eq!(anneaux_par_polygone(anneaux), [1, 2]);
     }
 }

@@ -88,7 +88,7 @@ impl Visura {
             }
         });
         if carte.is_none() {
-            self.carte.effacer_zone();
+            self.carte.noter_cachee();
         }
         if !photo_affichee {
             self.derniere_zone_photo = None;
