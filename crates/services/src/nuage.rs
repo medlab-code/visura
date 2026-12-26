@@ -19,7 +19,7 @@ use geo::geodesie::LonLat;
 use serde::Deserialize;
 
 use crate::reponse;
-use crate::{ClientWeb, URL_WFS, cache};
+use crate::{ClientWeb, URL_WFS, attente_apres_429, cache};
 
 /// En-tête LAS 1.4 (375 octets) + en-tête du premier VLR (54) + info COPC (160).
 const TAILLE_EN_TETE: u64 = 589;
@@ -503,7 +503,7 @@ fn telecharger(
             .send()
             .map_err(|erreur| format!("nuage LiDAR : requête impossible : {erreur}"))?;
         if reponse.status() == reqwest::StatusCode::TOO_MANY_REQUESTS && essai < NB_TENTATIVES_429 {
-            client.repousser_nuage(Duration::from_secs(2));
+            client.repousser_nuage(attente_apres_429(&reponse));
             continue;
         }
         if reponse.status() != reqwest::StatusCode::PARTIAL_CONTENT {

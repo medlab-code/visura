@@ -5,7 +5,7 @@
 
 À lancer avant chaque version. Seuls les noms et versions des bibliothèques sont envoyés. Un avis « informatif »
 (bibliothèque plus maintenue, défaut de sûreté non exploitable en soi) est affiché sans faire échouer ; code de sortie 1
-pour toute vraie faille.
+pour toute vraie faille, 2 si la base n'a pas pu être lue.
 """
 
 import json
@@ -25,6 +25,14 @@ def lire(adresse, demande=None):
         return json.load(reponse)
 
 
+def references(demande, resultat):
+    """Avis d'une bibliothèque ; ceux des pages suivantes, s'il y en a, sont demandés à part."""
+    yield from resultat.get("vulns", [])
+    while jeton := resultat.get("next_page_token"):
+        resultat = lire(f"{OSV}/query", {**demande, "page_token": jeton})
+        yield from resultat.get("vulns", [])
+
+
 def est_informatif(avis):
     return any(a.get("database_specific", {}).get("informational") for a in avis.get("affected", []))
 
@@ -36,8 +44,8 @@ def main():
     ]
     resultats = lire(f"{OSV}/querybatch", {"queries": demandes})["results"]
     failles = 0
-    for paquet, resultat in zip(paquets, resultats, strict=True):
-        for reference in resultat.get("vulns", []):
+    for paquet, demande, resultat in zip(paquets, demandes, resultats, strict=True):
+        for reference in references(demande, resultat):
             avis = lire(f"{OSV}/vulns/{reference['id']}")
             informatif = est_informatif(avis)
             failles += not informatif
@@ -48,4 +56,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except OSError as erreur:  # réseau coupé, délai dépassé ou réponse HTTP en erreur
+        print(f"Base OSV illisible, aucun avis vérifié : {erreur}", file=sys.stderr)
+        sys.exit(2)

@@ -219,7 +219,7 @@ fn est_carrossable(proprietes: &Value, nature: &str, nom: Option<&str>) -> bool 
     let acces = texte_propriete(proprietes, "acces_vehicule_leger");
     let chemin = nom
         .and_then(|nom| nom.split(' ').next())
-        .is_some_and(|mot| NOMS_DE_CHEMINS.contains(&mot));
+        .is_some_and(|mot| NOMS_DE_CHEMINS.iter().any(|c| c.eq_ignore_ascii_case(mot)));
     NATURES_CARROSSABLES.contains(&nature)
         && !proprietes["prive"].as_bool().unwrap_or(false)
         && !ACCES_FERMES.contains(&acces.as_str())
@@ -281,6 +281,7 @@ mod tests {
             r#""nature":"Route à 1 chaussée","prive":true"#,
             r#""nature":"Route à 1 chaussée","acces_vehicule_leger":"Physiquement impossible""#,
             r#""nature":"Route à 1 chaussée","nom_collaboratif_gauche":"CHE DE L ARGENTALET""#,
+            r#""nature":"Route à 1 chaussée","nom_collaboratif_gauche":"Chemin rural n°37""#,
         ] {
             let troncons = lire_troncons(&collection(proprietes, LIGNE)).unwrap();
             assert!(!troncons[0].carrossable, "{proprietes}");

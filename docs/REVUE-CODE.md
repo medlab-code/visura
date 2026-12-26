@@ -48,6 +48,14 @@ Constats écartés après lecture du code :
 - `photo/` (grilles et images vides) : `services::panoramax::grille` exige des nombres d'au moins 1 et des produits qui tiennent dans un `u32`. Le décodeur JPEG refuse une image de largeur ou de hauteur nulle (essayé sur des fichiers modifiés).
 - `dessus/rendu_dessus.rs` (`rendre`) : il n'y a que deux côtés, donc deux voisines au plus, et une assertion à la compilation lie `DESSINS_MAX` à ce nombre.
 - `dessus/vue_dessus.rs` : l'accord copié à chaque image a deux éléments au plus. Les sept paramètres d'`avancer` restent : un seul appel dans l'application, et les réunir dans une structure n'éclaircirait rien.
+- `geodesie.rs` (`EmpriseWgs84::elargie`) : seules les emprises des départements de métropole l'appellent, loin des pôles.
+- `mvt.rs` (`projeter_tuile`) : le zoom vient des constantes de l'application, bien en dessous de 32.
+- `requeteur.rs`, `admin.rs` (code du département dans les filtres) : il vient de la liste des départements, jamais d'une saisie.
+- `nuage.rs` (`cle_de_cache`) : le plus long nom gardé fait 168 caractères, et la bibliothèque standard de Rust ouvre sous Windows les chemins de plus de 260 caractères. Changer les noms ferait relire tout le nuage déjà en cache.
+- `nuage.rs` (`pages`, `CurseurSansFin::seek`) : une page n'est jamais relue, et une hiérarchie abîmée ne contient pas de longue suite de renvois valides. Le décompresseur ne saute que dans le morceau lu.
+- `admin.rs` (`charger_noms_communes_cote_dor`) : Visura ne l'appelle pas, elle sert à Trajecta sous ce nom.
+- `lieu.rs` (`CacheLieux`) : une seule instance, de 500 entrées. `position_par_rapport_au_sol` est toujours un texte (5 000 tronçons lus le 26/12/2026). Les deux normalisations de noms restent séparées : l'une compare des noms de voies sans ponctuation, l'autre des noms de communes.
+- `build.rs` : les planches de jour et de nuit sont écrites par le même script, et seule celle de nuit est dans le programme. La version du manifeste n'est affichée nulle part ; celle du programme suit déjà `Cargo.toml`.
 - `sig/mod.rs` (import) : pas de taille maximale, une grosse couche est légitime et la lecture se fait sur un fil de fond.
 - `mesures/preparation.rs` (`ponts_a_la_main`) : l'état d'une photo est gardé après la suppression de ses mesures, sinon Ctrl+Z les rétablirait avec un autre calage. La case du panneau montre cet état.
 - `mesures/dessin_hauteur.rs` (`enregistrer`) : appuyer sur le curseur en attente sans le déplacer ne doit pas poser de sommet. Le cas d'un sommet voulu à moins d'1 mm de 2,00 m se règle en le déplaçant d'un cran.
@@ -393,24 +401,33 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
 
 ### Lot 1 — Crates partagées `geo` et `services` (à propager ensuite dans Trajecta)
 
-- [ ] `crates/geo/src/geodesie.rs` : utiliser `dx.atan2(-dy)` dans `lambert93_vers_wgs84`, borner `cos` dans `EmpriseWgs84::elargie`, nettoyer le commentaire d'en-tête obsolète.
-- [ ] `crates/services/src/requeteur.rs` : assainir/encoder la clé de cache de `prs_de_route` (éviter `/` et caractères spéciaux), borner la pagination de `routes_du_departement`, échapper `code_departement` en CQL.
-  - *Fait en partie : clé de cache de `prs_de_route`.*
-- [ ] `crates/services/src/mvt.rs` : éviter le débordement `1u32 << z` pour `z >= 32` dans `projeter_tuile`.
+- [x] `crates/geo/src/geodesie.rs` : utiliser `dx.atan2(-dy)` dans `lambert93_vers_wgs84`, borner `cos` dans `EmpriseWgs84::elargie`, nettoyer le commentaire d'en-tête obsolète.
+  - *Fait : `atan2` et en-tête. `elargie` est écartée, voir « Suivi des corrections ».*
+- [x] `crates/services/src/requeteur.rs` : assainir/encoder la clé de cache de `prs_de_route` (éviter `/` et caractères spéciaux), borner la pagination de `routes_du_departement`, échapper `code_departement` en CQL.
+  - *Fait : clé de cache de `prs_de_route`, pagination bornée à 20 pages. Le code du département est écarté, voir « Suivi des corrections ».*
+- [x] `crates/services/src/mvt.rs` : éviter le débordement `1u32 << z` pour `z >= 32` dans `projeter_tuile`.
+  - *Écarté, voir « Suivi des corrections ».*
 - [x] `crates/services/src/cache.rs` : vérifier l'espace libre après écriture (`libre.saturating_sub(contenu.len() as u64) >= ESPACE_LIBRE_MINIMAL_OCTETS`) dans `ecrire_fichier_si_place`, et utiliser `entree.file_type()` dans `vider_dossier` pour ne pas suivre les liens symboliques.
   - *Fait : espace libre corrigé ; `vider_dossier` écarté (voir « Suivi des corrections »).*
-- [ ] `crates/services/src/nuage.rs` : raccourcir `cle_de_cache` (empreinte courte + plage) pour éviter la limite `MAX_PATH` Windows, respecter `Retry-After` (`duree_attente_429`) sur `429`, valider les flottants d'en-tête (`demi > 0.0`, finis) et borner le parcours de hiérarchie + `CurseurSansFin::seek`.
-- [ ] `crates/services/src/altimetrie.rs` : ne basculer de POST vers GET dans `interroger_ressource` qu'en cas de rejet du POST (pas sur `429`, 5xx ni coupure réseau).
-- [ ] `crates/services/src/admin.rs` : aligner la précision de la clé de cache sur l'URL dans `charger_pr_emprise`, généraliser `charger_noms_communes_cote_dor` avec `code_departement`.
-- [ ] `crates/services/src/lieu.rs` et `voirie.rs` : protéger `CacheLieux::garder` contre `capacite == 0`, inclure `cap_deg` (arrondi) dans la clé de `CACHE_LIEUX`, factoriser la normalisation de noms français (avec `œ`/`æ`) et le percent-encoding URL, accepter les entiers pour `position_par_rapport_au_sol` dans `lieu.rs`, comparer `NOMS_DE_CHEMINS` sans tenir compte de la casse dans `voirie.rs`, éviter le double comptage du sommet de fermeture dans `lire_ecluse`.
-  - *Fait en partie : ligatures `œ`/`æ` dans `simplifier`.*
-- [ ] `crates/services/src/panoramax.rs` : valider `is_finite()` et `<= f64::from(u32::MAX)` dans `dimensions`.
+- [x] `crates/services/src/nuage.rs` : raccourcir `cle_de_cache` (empreinte courte + plage) pour éviter la limite `MAX_PATH` Windows, respecter `Retry-After` (`duree_attente_429`) sur `429`, valider les flottants d'en-tête (`demi > 0.0`, finis) et borner le parcours de hiérarchie + `CurseurSansFin::seek`.
+  - *Fait : `Retry-After`, en-tête invalide refusé. Le reste est écarté, voir « Suivi des corrections ».*
+- [x] `crates/services/src/altimetrie.rs` : ne basculer de POST vers GET dans `interroger_ressource` qu'en cas de rejet du POST (pas sur `429`, 5xx ni coupure réseau).
+  - *Fait : pas de repli après un « 429 » ni quand le service est injoignable. Il est gardé après une erreur 5xx ou un délai dépassé : des lots de 150 points peuvent aboutir là où la demande entière échoue.*
+- [x] `crates/services/src/admin.rs` : aligner la précision de la clé de cache sur l'URL dans `charger_pr_emprise`, généraliser `charger_noms_communes_cote_dor` avec `code_departement`.
+  - *Écarté, voir « Suivi des corrections ».*
+- [x] `crates/services/src/lieu.rs` et `voirie.rs` : protéger `CacheLieux::garder` contre `capacite == 0`, inclure `cap_deg` (arrondi) dans la clé de `CACHE_LIEUX`, factoriser la normalisation de noms français (avec `œ`/`æ`) et le percent-encoding URL, accepter les entiers pour `position_par_rapport_au_sol` dans `lieu.rs`, comparer `NOMS_DE_CHEMINS` sans tenir compte de la casse dans `voirie.rs`, éviter le double comptage du sommet de fermeture dans `lire_ecluse`.
+  - *Fait : cap dans la clé du cache, ligatures, encodage des adresses commun (`encoder_pour_adresse`), « Chemin rural » reconnu, sommet de fermeture des écluses. Le reste est écarté, voir « Suivi des corrections ».*
+- [x] `crates/services/src/panoramax.rs` : valider `is_finite()` et `<= f64::from(u32::MAX)` dans `dimensions`.
+  - *Fait.*
 
 ### Lot 2 — Chaîne build et outillage
 
-- [ ] `crates/appli/build.rs` : vérifier aussi `assets/planche-accueil-jour.svg` et injecter `CARGO_PKG_VERSION` dans `MANIFESTE_WINDOWS`.
-- [ ] `tools/installer-bureau.sh` : remplacer `sed` par un échappement sûr de `Exec=` (espaces, `|`, `&`, `\`, `%`).
-- [ ] `tools/avis-securite.py` : gérer les erreurs réseau/HTTP proprement et la pagination `next_page_token` d'OSV si présente.
+- [x] `crates/appli/build.rs` : vérifier aussi `assets/planche-accueil-jour.svg` et injecter `CARGO_PKG_VERSION` dans `MANIFESTE_WINDOWS`.
+  - *Écarté, voir « Suivi des corrections ».*
+- [x] `tools/installer-bureau.sh` : remplacer `sed` par un échappement sûr de `Exec=` (espaces, `|`, `&`, `\`, `%`).
+  - *Fait : un chemin que les lanceurs n'acceptent pas est refusé avec un message, plutôt qu'échappé.*
+- [x] `tools/avis-securite.py` : gérer les erreurs réseau/HTTP proprement et la pagination `next_page_token` d'OSV si présente.
+  - *Fait : pages suivantes lues, message clair et code de sortie 2 si la base est illisible.*
 
 ### Lot 3 — Crate partagée `interface` (à propager ensuite dans Trajecta)
 

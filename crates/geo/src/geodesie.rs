@@ -2,10 +2,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Conversions géodésiques WGS 84 (RGF93) ↔ Lambert 93 (EPSG:2154).
-//!
-//! Note : le géoïde (altitudes IGN69 par rapport à l'ellipsoïde WGS 84) n'intervient pas dans le
-//! calcul du dévers, qui repose sur des différences d'altitudes locales du MNT LiDAR HD (déjà en
-//! IGN69). Il sera ajouté au jalon 2 pour recaler les photos Panoramax.
 
 use crate::Point2;
 use serde::{Deserialize, Serialize};
@@ -103,7 +99,7 @@ pub fn lambert93_vers_wgs84(p: Point2) -> LonLat {
     let dx = p.x - LAMBERT93_XS;
     let dy = p.y - LAMBERT93_YS;
     let r = dx.hypot(dy);
-    let lon = LAMBERT93_LON0_DEG + (dx / -dy).atan().to_degrees() / LAMBERT93_N;
+    let lon = LAMBERT93_LON0_DEG + dx.atan2(LAMBERT93_YS - p.y).to_degrees() / LAMBERT93_N;
     let lat_iso = -(r / LAMBERT93_C).ln() / LAMBERT93_N;
 
     let mut lat = 2.0 * lat_iso.exp().atan() - std::f64::consts::FRAC_PI_2;
@@ -137,6 +133,16 @@ mod tests {
         });
         assert!((p.x - 700_000.0).abs() < 1e-3, "x = {}", p.x);
         assert!((p.y - 6_600_000.0).abs() < 1e-3, "y = {}", p.y);
+    }
+
+    #[test]
+    fn le_centre_du_cone_est_le_pole() {
+        let pole = lambert93_vers_wgs84(Point2 {
+            x: LAMBERT93_XS,
+            y: LAMBERT93_YS,
+        });
+        assert_eq!(pole.lon, LAMBERT93_LON0_DEG);
+        assert!((pole.lat - 90.0).abs() < 1e-9, "lat : {}", pole.lat);
     }
 
     #[test]

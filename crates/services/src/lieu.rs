@@ -684,17 +684,25 @@ fn lire_ecluse(json: &str, photo: Point2) -> Result<Option<String>, String> {
         else {
             continue;
         };
-        let n = anneau.len() as f64;
-        let centre = Point2 {
-            x: anneau.iter().map(|p| p.x).sum::<f64>() / n,
-            y: anneau.iter().map(|p| p.y).sum::<f64>() / n,
-        };
-        let distance = distance_l93(centre, photo);
+        let distance = distance_l93(moyenne_des_sommets(&anneau), photo);
         if distance <= RAYON_ECLUSE_M && meilleure.as_ref().is_none_or(|(d, _)| distance < *d) {
             meilleure = Some((distance, toponyme));
         }
     }
     Ok(meilleure.map(|(distance, nom)| texte_ecluse(&nom, distance)))
+}
+
+/// Moyenne des sommets d'un anneau non vide ; le dernier, qui répète le premier, ne compte pas deux fois.
+fn moyenne_des_sommets(anneau: &[Point2]) -> Point2 {
+    let sommets = match anneau {
+        [premier, reste @ .., dernier] if premier == dernier => &anneau[..=reste.len()],
+        _ => anneau,
+    };
+    let n = sommets.len() as f64;
+    Point2 {
+        x: sommets.iter().map(|p| p.x).sum::<f64>() / n,
+        y: sommets.iter().map(|p| p.y).sum::<f64>() / n,
+    }
 }
 
 fn ecluse_proche(client: &ClientWeb, photo: LonLat) -> Result<Option<String>, String> {
@@ -1036,7 +1044,7 @@ fn details_de_route(
 /// section) ; 11 au pire (croisement avec séquence : +2, trois sections de PR essayées : +2 de plus, écluse, adresse).
 /// Une requête qui échoue laisse son champ à `None` et met `complet` à faux ; l'erreur n'est renvoyée que si les
 /// requêtes des tronçons et de la commune échouent toutes les deux (réseau coupé). Un lieu complet est gardé dans un
-/// cache de 500 entrées, par position (5 décimales) et séquence : aucune requête en le relisant.
+/// cache de 500 entrées, par position (5 décimales), séquence et cap : aucune requête en le relisant.
 pub fn decrire_lieu(
     client: &ClientWeb,
     lon: f64,
@@ -1044,7 +1052,7 @@ pub fn decrire_lieu(
     cap_deg: Option<f64>,
     sequence: Option<&str>,
 ) -> Result<Lieu, String> {
-    let cle = format!("{lon:.5},{lat:.5},{}", sequence.unwrap_or(""));
+    let cle = cle_du_lieu(lon, lat, cap_deg, sequence);
     if let Some(lieu) = CACHE_LIEUX.lire(&cle) {
         return Ok(lieu);
     }
@@ -1053,6 +1061,12 @@ pub fn decrire_lieu(
         CACHE_LIEUX.garder(cle, lieu.clone());
     }
     Ok(lieu)
+}
+
+/// Clé du cache des lieux. Le cap y est : deux photos d'un même croisement peuvent suivre deux routes.
+fn cle_du_lieu(lon: f64, lat: f64, cap_deg: Option<f64>, sequence: Option<&str>) -> String {
+    let cap = cap_deg.map(|cap| format!("{cap:.0}")).unwrap_or_default();
+    format!("{lon:.5},{lat:.5},{cap},{}", sequence.unwrap_or(""))
 }
 
 fn lire_lieu(
@@ -1626,6 +1640,29 @@ mod tests {
             simplifier("RUE DU SACRE COEUR")
         );
         assert_eq!(simplifier("  "), "");
+    }
+
+    #[test]
+    fn deux_caps_au_meme_croisement_sont_deux_lieux() {
+        let cle = |cap| cle_du_lieu(4.5, 47.2, cap, None);
+        assert_ne!(cle(Some(0.0)), cle(Some(90.0)));
+        assert_ne!(cle(Some(0.0)), cle(None));
+        assert_eq!(cle(Some(90.0)), cle(Some(90.2)));
+    }
+
+    #[test]
+    fn le_centre_d_une_ecluse_ne_penche_pas_vers_son_premier_sommet() {
+        let p = |x, y| Point2 { x, y };
+        let ferme = [
+            p(0.0, 0.0),
+            p(40.0, 0.0),
+            p(40.0, 8.0),
+            p(0.0, 8.0),
+            p(0.0, 0.0),
+        ];
+        assert_eq!(moyenne_des_sommets(&ferme), p(20.0, 4.0));
+        assert_eq!(moyenne_des_sommets(&ferme[..4]), p(20.0, 4.0));
+        assert_eq!(moyenne_des_sommets(&ferme[..1]), p(0.0, 0.0));
     }
 
     #[test]

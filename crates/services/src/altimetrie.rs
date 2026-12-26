@@ -13,7 +13,7 @@ use geo::geodesie::LonLat;
 use serde::{Deserialize, Serialize};
 
 use crate::reponse;
-use crate::{ClientWeb, duree_attente_429};
+use crate::{ClientWeb, attente_apres_429};
 
 const URL_ALTIMETRIE: &str = "https://data.geopf.fr/altimetrie/1.0/calcul/alti/rest/elevation.json";
 /// MNT LiDAR HD (grille 50 cm, publié département par département).
@@ -97,28 +97,49 @@ fn url_altimetrie(points: &[LonLat], ressource: &str) -> String {
     format!("{URL_ALTIMETRIE}?lon={lons}&lat={lats}&resource={ressource}&zonly=true")
 }
 
+/// Échec d'une interrogation du service.
+#[derive(Debug)]
+enum Echec {
+    /// Service injoignable ou saturé : le redemander autrement ne ferait qu'allonger l'attente.
+    Indisponible(String),
+    /// Demande refusée, trop longue à traiter ou réponse illisible : des lots plus petits peuvent aboutir.
+    Demande(String),
+}
+
+impl Echec {
+    fn texte(self) -> String {
+        let (Self::Indisponible(texte) | Self::Demande(texte)) = self;
+        texte
+    }
+}
+
 fn envoyer_requete_altimetrie(
     client: &ClientWeb,
     mut construire: impl FnMut() -> reqwest::blocking::RequestBuilder,
-) -> Result<String, String> {
+) -> Result<String, Echec> {
     for essai in 1..=NB_TENTATIVES_429 {
         client.cadencer_altimetrie(ECART_REQUETES);
-        let reponse = construire()
-            .send()
-            .map_err(|err| format!("requête altimétrique impossible : {err}"))?;
-        if reponse.status() == reqwest::StatusCode::TOO_MANY_REQUESTS && essai < NB_TENTATIVES_429 {
-            let retry_after = reponse
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok());
-            client.repousser_altimetrie(duree_attente_429(retry_after));
-            continue;
+        let reponse = construire().send().map_err(|err| {
+            let texte = format!("requête altimétrique impossible : {err}");
+            if err.is_connect() {
+                Echec::Indisponible(texte)
+            } else {
+                Echec::Demande(texte)
+            }
+        })?;
+        let statut = reponse.status();
+        if statut == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            if essai < NB_TENTATIVES_429 {
+                client.repousser_altimetrie(attente_apres_429(&reponse));
+                continue;
+            }
+            return Err(Echec::Indisponible(format!("altimétrie HTTP {statut}")));
         }
-        if !reponse.status().is_success() {
-            return Err(format!("altimétrie HTTP {}", reponse.status()));
+        if !statut.is_success() {
+            return Err(Echec::Demande(format!("altimétrie HTTP {statut}")));
         }
         return reponse::texte(reponse)
-            .map_err(|err| format!("lecture de la réponse altimétrique : {err}"));
+            .map_err(|err| Echec::Demande(format!("lecture de la réponse altimétrique : {err}")));
     }
     unreachable!("la boucle retourne à la dernière tentative")
 }
@@ -127,8 +148,8 @@ fn interroger_par_post(
     client: &ClientWeb,
     points: &[LonLat],
     ressource: &str,
-) -> Result<Vec<Option<f64>>, String> {
-    let corps_json = construire_requete_post(points, ressource)?;
+) -> Result<Vec<Option<f64>>, Echec> {
+    let corps_json = construire_requete_post(points, ressource).map_err(Echec::Demande)?;
     let texte = envoyer_requete_altimetrie(client, || {
         client
             .http()
@@ -136,12 +157,16 @@ fn interroger_par_post(
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(corps_json.clone())
     })?;
-    let zs = parser_reponse_altimetrie(&texte)?;
-    if zs.len() != points.len() {
+    altitudes_completes(&texte, points.len()).map_err(Echec::Demande)
+}
+
+/// Altitudes d'une réponse, une par point demandé.
+fn altitudes_completes(json: &str, demandees: usize) -> Result<Vec<Option<f64>>, String> {
+    let zs = parser_reponse_altimetrie(json)?;
+    if zs.len() != demandees {
         return Err(format!(
-            "nombre d'altitudes incohérent ({} reçues pour {} demandées)",
-            zs.len(),
-            points.len()
+            "nombre d'altitudes incohérent ({} reçues pour {demandees} demandées)",
+            zs.len()
         ));
     }
     Ok(zs)
@@ -155,16 +180,9 @@ fn interroger_par_get(
     let mut toutes = Vec::with_capacity(points.len());
     for lot in points.chunks(TAILLE_LOT_GET) {
         let url = url_altimetrie(lot, ressource);
-        let texte = envoyer_requete_altimetrie(client, || client.http().get(&url))?;
-        let zs = parser_reponse_altimetrie(&texte)?;
-        if zs.len() != lot.len() {
-            return Err(format!(
-                "nombre d'altitudes incohérent ({} reçues pour {} demandées)",
-                zs.len(),
-                lot.len()
-            ));
-        }
-        toutes.extend(zs);
+        let texte =
+            envoyer_requete_altimetrie(client, || client.http().get(&url)).map_err(Echec::texte)?;
+        toutes.extend(altitudes_completes(&texte, lot.len())?);
     }
     Ok(toutes)
 }
@@ -174,10 +192,21 @@ fn interroger_ressource(
     points: &[LonLat],
     ressource: &str,
 ) -> Result<Vec<Option<f64>>, String> {
-    if let Ok(zs) = interroger_par_post(client, points, ressource) {
-        return Ok(zs);
+    avec_repli(interroger_par_post(client, points, ressource), || {
+        interroger_par_get(client, points, ressource)
+    })
+}
+
+/// Résultat de la demande groupée, ou celui de `par_lots` si des lots plus petits peuvent aboutir.
+fn avec_repli<T>(
+    groupee: Result<T, Echec>,
+    par_lots: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    match groupee {
+        Ok(resultat) => Ok(resultat),
+        Err(Echec::Indisponible(texte)) => Err(texte),
+        Err(Echec::Demande(_)) => par_lots(),
     }
-    interroger_par_get(client, points, ressource)
 }
 
 /// Altitudes du sol sous des points, lues dans un seul modèle de terrain, sans repli sur l'autre : à l'appelant de choisir.
@@ -308,13 +337,13 @@ mod tests {
     }
 
     #[test]
-    fn attente_429_respecte_retry_after_ou_defaut() {
-        assert_eq!(duree_attente_429(Some("4")), Duration::from_millis(4200));
-        assert_eq!(duree_attente_429(None), Duration::from_millis(5200));
-        assert_eq!(
-            duree_attente_429(Some("invalide")),
-            Duration::from_millis(5200)
-        );
+    fn un_service_sature_n_est_pas_redemande_par_lots() {
+        let sature = avec_repli(Err::<(), _>(Echec::Indisponible("429".to_owned())), || {
+            panic!("aucune autre demande")
+        });
+        assert_eq!(sature, Err("429".to_owned()));
+        let refusee = avec_repli(Err(Echec::Demande("413".to_owned())), || Ok("par lots"));
+        assert_eq!(refusee, Ok("par lots"));
     }
 
     fn point(i: usize) -> LonLat {

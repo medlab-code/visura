@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::mvt::{CoucheMvt, decoder_tuile_mvt};
 use crate::reponse;
-use crate::{ClientWeb, duree_attente_429};
+use crate::{ClientWeb, attente_apres_429, encoder_pour_adresse};
 
 pub const URL_API: &str = "https://api.panoramax.xyz/api";
 /// Site de l'instance Panoramax de l'IGN, utilisée par défaut dans Visura.
@@ -333,7 +333,8 @@ fn dimensions(proprietes: &Value, grille: Option<&GrilleTuiles>) -> Option<(u32,
         .get("sensor_array_dimensions")?
         .as_array()?;
     let [largeur, hauteur] = [capteur.first()?, capteur.get(1)?].map(|v| v.as_f64().unwrap_or(0.0));
-    (largeur >= 1.0 && hauteur >= 1.0).then_some((largeur as u32, hauteur as u32))
+    let representable = |cote: f64| (1.0..=f64::from(u32::MAX)).contains(&cote);
+    (representable(largeur) && representable(hauteur)).then_some((largeur as u32, hauteur as u32))
 }
 
 /// Analyse la fiche d'une photo (un élément `features` de l'API).
@@ -680,11 +681,7 @@ fn obtenir(client: &ClientWeb, url: &str, cadencer: bool) -> Result<Option<Vec<u
                             .to_owned(),
                     );
                 }
-                let retry_after = reponse
-                    .headers()
-                    .get(reqwest::header::RETRY_AFTER)
-                    .and_then(|v| v.to_str().ok());
-                client.repousser_panoramax(duree_attente_429(retry_after));
+                client.repousser_panoramax(attente_apres_429(&reponse));
                 essai -= 1; // un 429 ne consomme pas les reprises sur erreur serveur
             }
             Ok(reponse) if reponse.status().is_success() && reponse.status().as_u16() != 204 => {
@@ -856,19 +853,6 @@ pub fn photo_la_plus_proche_du_compte(
 /// Photo d'identifiant `id` (UUID entier) ; erreur si elle n'existe pas.
 pub fn photo_par_id(client: &ClientWeb, id: &str) -> Result<Photo, String> {
     ApiPanoramax::meta().photo_par_id(client, id)
-}
-
-/// Texte encodé pour une adresse : tout octet autre qu'une lettre, un chiffre, `-`, `.`, `_` ou `~` devient `%XX`.
-fn encoder_pour_adresse(texte: &str) -> String {
-    texte
-        .bytes()
-        .map(|octet| match octet {
-            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-' | b'.' | b'_' | b'~' => {
-                char::from(octet).to_string()
-            }
-            _ => format!("%{octet:02X}"),
-        })
-        .collect()
 }
 
 /// Adresse de la page de `limite` photos de la séquence `sequence` prises strictement après `apres` (date ISO 8601 d'une
@@ -1084,6 +1068,14 @@ mod tests {
         // 360° d'après le champ de vision, même sans grille ; dimensions du capteur.
         assert_eq!(photo.projection, Projection::Equirectangulaire);
         assert_eq!(photo.dimensions, Some((5760, 2880)));
+    }
+
+    #[test]
+    fn dimensions_de_capteur_demesurees_ignorees() {
+        let fiche = PHOTO_360
+            .replace("\"matrixWidth\": 8", "\"matrixWidth\": 0")
+            .replace("[5760, 2880]", "[1e12, 2880]");
+        assert_eq!(parser_photo(&valeur(&fiche)).unwrap().dimensions, None);
     }
 
     #[test]

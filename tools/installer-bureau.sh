@@ -13,6 +13,11 @@ executable="$depot/target/release/visura"
 donnees="${XDG_DATA_HOME:-$HOME/.local/share}"
 
 [ -x "$executable" ] || { echo "Programme absent : $executable (lancer cargo build --release -p appli)" >&2; exit 1; }
+case "$executable" in
+  *['|&%\"`$']*)
+    echo "Chemin refusé par les lanceurs (caractère | & % \\ \" \` ou \$) : $executable" >&2
+    exit 1 ;;
+esac
 icones="$donnees/icons/hicolor"
 install -Dm644 "$depot/assets/linux/visura.svg" "$icones/scalable/apps/visura.svg"
 install -Dm644 "$depot/assets/linux/dossier.svg" "$icones/scalable/mimetypes/application-x-visura.svg"

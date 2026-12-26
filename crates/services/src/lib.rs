@@ -112,13 +112,36 @@ const MARGE_429: Duration = Duration::from_millis(200);
 const ATTENTE_429_MAX_S: f64 = 60.0;
 
 /// Durée à attendre après un « 429 » : les secondes de `Retry-After`, ou la valeur par défaut, plus une marge.
-pub(crate) fn duree_attente_429(retry_after: Option<&str>) -> Duration {
+fn duree_attente_429(retry_after: Option<&str>) -> Duration {
     let base = retry_after
         .and_then(|valeur| valeur.trim().parse::<f64>().ok())
         .filter(|&secondes| secondes.is_finite() && secondes > 0.0)
         .map(|secondes| Duration::from_secs_f64(secondes.min(ATTENTE_429_MAX_S)))
         .unwrap_or(ATTENTE_429_DEFAUT);
     base + MARGE_429
+}
+
+/// Durée à attendre après la réponse « 429 » `reponse`.
+pub(crate) fn attente_apres_429(reponse: &reqwest::blocking::Response) -> Duration {
+    duree_attente_429(
+        reponse
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|valeur| valeur.to_str().ok()),
+    )
+}
+
+/// Texte encodé pour une adresse : tout octet autre qu'une lettre, un chiffre, `-`, `.`, `_` ou `~` devient `%XX`.
+pub(crate) fn encoder_pour_adresse(texte: &str) -> String {
+    texte
+        .bytes()
+        .map(|octet| match octet {
+            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(octet).to_string()
+            }
+            _ => format!("%{octet:02X}"),
+        })
+        .collect()
 }
 
 /// Attend l'échéance du service, puis la reporte de `ecart` pour l'appel suivant.

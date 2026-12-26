@@ -13,12 +13,15 @@ use serde::Deserialize;
 
 use crate::cache::{AGE_MAXIMAL_CACHE, ecrire_si_place, lire_si_frais};
 use crate::reponse;
-use crate::{ClientWeb, URL_WFS};
+use crate::{ClientWeb, URL_WFS, encoder_pour_adresse};
 
 const URL_COMPLETION: &str = "https://data.geopf.fr/geocodage/completion";
 const COUCHE_COMMUNE: &str = "ADMINEXPRESS-COG-CARTO.LATEST:commune";
 const COUCHE_SECTIONS_PR: &str = "BDTOPO_V3:section_de_points_de_repere";
 const COUCHE_PR: &str = "BDTOPO_V3:point_de_repere";
+const SECTIONS_PAR_PAGE: usize = 5000;
+/// Bien plus que les sections d'un département : au-delà, le service ignore le rang demandé.
+const PAGES_DE_SECTIONS_MAX: usize = 20;
 
 /// Suggestion retournée par l'autocomplétion de la Géoplateforme.
 #[derive(Clone, Debug, PartialEq)]
@@ -85,25 +88,13 @@ fn parser_suggestions_lieux(json: &str) -> Result<Vec<SuggestionLieu>, String> {
     Ok(sorties)
 }
 
-fn encoder_url(valeur: &str) -> String {
-    let mut out = String::with_capacity(valeur.len());
-    for b in valeur.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 fn construire_url_requete(base: &str, params: &[(&str, &str)]) -> String {
     let mut url = String::from(base);
     for (i, (k, v)) in params.iter().enumerate() {
         url.push(if i == 0 { '?' } else { '&' });
-        url.push_str(&encoder_url(k));
+        url.push_str(&encoder_pour_adresse(k));
         url.push('=');
-        url.push_str(&encoder_url(v));
+        url.push_str(&encoder_pour_adresse(v));
     }
     url
 }
@@ -345,6 +336,28 @@ fn comparer_routes(a: &str, b: &str) -> Ordering {
         .then_with(|| sa.cmp(sb))
 }
 
+/// Numéros de route des sections de PR, lues page par page ; `lire_page` reçoit le rang de la première section.
+fn numeros_par_pages(
+    mut lire_page: impl FnMut(usize) -> Result<String, String>,
+) -> Result<HashSet<String>, String> {
+    let mut trouvees = HashSet::new();
+    for page in 0..PAGES_DE_SECTIONS_MAX {
+        let json = lire_page(page * SECTIONS_PAR_PAGE)?;
+        let collection: CollectionGeoJson =
+            serde_json::from_str(&json).map_err(|e| format!("sections PR illisibles : {e}"))?;
+        let nombre = collection.features.len();
+        let numeros = collection.features.iter().filter_map(|section| {
+            let numero = section.properties.as_ref()?.get("numero_de_route")?;
+            Some(numero.as_str()?.trim()).filter(|numero| !numero.is_empty())
+        });
+        trouvees.extend(numeros.map(str::to_owned));
+        if nombre < SECTIONS_PAR_PAGE {
+            return Ok(trouvees);
+        }
+    }
+    Err("sections PR : le service de l'IGN renvoie des pages sans fin".to_owned())
+}
+
 /// Liste triée des numéros de routes repérées par PR dans un département.
 pub fn routes_du_departement(
     client: &ClientWeb,
@@ -359,39 +372,17 @@ pub fn routes_du_departement(
         return Ok(liste);
     }
 
-    let mut trouvees = HashSet::new();
     let filtre = format!("code_insee_du_departement='{code_departement}'");
-    let page = 5000;
-    let mut start = 0;
-    loop {
-        let json = requete_wfs_geojson(
+    let trouvees = numeros_par_pages(|debut| {
+        requete_wfs_geojson(
             client,
             COUCHE_SECTIONS_PR,
             &filtre,
             Some("numero_de_route"),
-            page,
-            (start > 0).then_some(start),
-        )?;
-        let collection: CollectionGeoJson =
-            serde_json::from_str(&json).map_err(|e| format!("sections PR illisibles : {e}"))?;
-        let nb = collection.features.len();
-        for f in collection.features {
-            if let Some(num) = f
-                .properties
-                .as_ref()
-                .and_then(|p| p.get("numero_de_route"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                trouvees.insert(num.to_owned());
-            }
-        }
-        if nb < page {
-            break;
-        }
-        start += page;
-    }
+            SECTIONS_PAR_PAGE,
+            (debut > 0).then_some(debut),
+        )
+    })?;
 
     let mut liste: Vec<String> = trouvees.into_iter().collect();
     liste.sort_by(|a, b| comparer_routes(a, b));
@@ -485,7 +476,7 @@ pub(crate) fn parser_prs_route(json: &str) -> Result<Vec<PrRoute>, String> {
 
 /// Clé de cache des PR d'une route. La route est saisie par l'utilisateur : encodée, elle ne sort pas du dossier du cache.
 fn cle_des_prs(code_departement: &str, route: &str) -> String {
-    format!("prs_{code_departement}_{}", encoder_url(route))
+    format!("prs_{code_departement}_{}", encoder_pour_adresse(route))
 }
 
 /// Liste des PR numérotés d'une route dans un département, triés par numéro.
@@ -732,6 +723,25 @@ fn point_pr(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn les_sections_se_lisent_page_par_page_sans_boucler() {
+        let page = |numero: &str, nombre: usize| {
+            let section = format!(r#"{{"properties":{{"numero_de_route":"{numero}"}}}}"#);
+            format!(r#"{{"features":[{}]}}"#, vec![section; nombre].join(","))
+        };
+        let trouvees = numeros_par_pages(|debut| {
+            Ok(match debut {
+                0 => page("D1", SECTIONS_PAR_PAGE),
+                _ => page("D2", 3),
+            })
+        });
+        assert_eq!(
+            trouvees,
+            Ok(HashSet::from(["D1".to_owned(), "D2".to_owned()]))
+        );
+        assert!(numeros_par_pages(|_| Ok(page("D1", SECTIONS_PAR_PAGE))).is_err());
+    }
 
     #[test]
     fn une_ligne_perd_ses_sommets_repetes_a_la_suite() {
