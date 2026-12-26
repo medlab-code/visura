@@ -433,6 +433,7 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
 
 - `lieu.rs` (`choisir_troncon`, `CacheLieux::garder`, `cle_du_lieu`) :
   - un `cap_deg` non fini n'était pas ignoré et un écart de cap infime départageait deux routes quasi parallèles sans laisser l'importance, le niveau et la distance jouer (seuil ajouté `ECART_CAP_PROCHE_DEG = 15.0`, repli sur le plus petit écart de cap) ;
+  - quand la séquence change de route (bretelle, virage, début ou fin), le cap décidait seul : ajout de `route_du_trajet`, qui compare les routes aux photos voisines déjà lues ; les voies sans nom ne passent plus pour une même route suivie ;
   - `CacheLieux::garder` n'écartait pas `self.capacite == 0` ;
   - `cle_du_lieu` ne normalisait pas `cap_deg` modulo `360°` (ex. `359,7°` vs `0,2°` créaient deux clés distinctes) et formatait un `NaN` au lieu de l'ignorer.
 - `nuage.rs` (`dalles_autour`, `parser_entete`, `pages`, `construire_vlr_laz`, `CurseurSansFin::seek`) :

@@ -49,6 +49,15 @@ const SUIVI_A_M: f64 = 80.0;
 const SUIVI_RANGS: i64 = 40;
 /// Nombre de photos demandées à Panoramax autour du croisement (`limit` de `followedRoad`).
 const SUIVI_PHOTOS: usize = 500;
+/// Trajet tout autour de la photo (à moins de `SUIVI_DE_M` mètres), quand la séquence change de route : photos voisines
+/// qu'il faut au moins, et avance (m, en distance moyenne) qu'une route doit avoir sur les autres. Valeurs de départ.
+const TRAJET_PHOTOS_MIN: usize = 2;
+const TRAJET_AVANCE_M: f64 = 1.0;
+/// Distance moyenne (m), avant ou après la photo, au-delà de laquelle le trajet ne suit pas une route : le long de deux voies parallèles, il ne dit
+/// pas sur laquelle est la photo.
+const TRAJET_ECART_MAX_M: f64 = 3.0;
+/// Deux tronçons d'une route se suivent si leurs bouts sont à moins de cette distance (m).
+const JONCTION_M: f64 = 0.5;
 
 /// Distance (m) à laquelle une véloroute est cherchée (`CYCLE_REACH` de `lieu.js`) et nature de ses itinéraires.
 const RAYON_VELOROUTE_M: f64 = 12.0;
@@ -350,7 +359,7 @@ const ECART_CAP_PROCHE_DEG: f64 = 15.0;
 
 /// Route de la photo parmi les tronçons triés par distance. Seuls comptent ceux de `candidats`. S'ils sont de routes
 /// différentes (croisement), par ordre de préférence : la route que suit la séquence de la photo avant et après le
-/// croisement (`suivie`, `followedRoad` de `lieu.js`) ; celle dont la direction s'approche le plus du cap de la photo
+/// croisement, à défaut celle que longe son trajet (`suivie`, [`route_suivie_de`]) ; celle dont la direction s'approche le plus du cap de la photo
 /// (ajout de Visura, quand la séquence ne tranche pas ou n'est pas connue) ; sans cap ou entre routes quasi parallèles
 /// (règle de `lieu.js`), au même niveau la plus importante (importance de la BD TOPO, 1 la plus forte), à niveaux
 /// différents (pont, tunnel) la plus proche.
@@ -880,6 +889,128 @@ fn route_suivie<'a>(
     communes.first().map(|(identite, _)| *identite)
 }
 
+/// Distance (m) de `point` à la route `identite` ; `None` s'il est au-delà d'un bout où elle s'arrête : elle ne passe pas
+/// devant lui (bretelle avant sa séparation, rue après son débouché).
+fn distance_devant(troncons: &[Troncon], identite: &str, point: Point2) -> Option<f64> {
+    let de_la_route = || {
+        troncons
+            .iter()
+            .filter(|t| t.roulable && t.identite() == identite)
+    };
+    let (distance, pied) = de_la_route()
+        .map(|t| {
+            let (distance, abscisse) = projeter(&t.ligne, point);
+            (distance, point_a_abscisse_l93(&t.ligne, abscisse))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))?;
+    let bouts = de_la_route()
+        .flat_map(|t| [t.ligne.first(), t.ligne.last()])
+        .flatten()
+        .filter(|bout| distance_l93(**bout, pied) < JONCTION_M)
+        .count();
+    (bouts != 1).then_some(distance)
+}
+
+/// Photo voisine : après la photo dans la séquence ou avant, et distance (m) à chaque route du croisement (voir
+/// [`distance_devant`]).
+struct Voisine {
+    apres: bool,
+    distances: Vec<Option<f64>>,
+}
+
+/// Distance moyenne (m) des `voisines` à la route de rang `route`, sur celles devant lesquelles elle passe ; `None` s'il n'y
+/// en a aucune.
+fn distance_moyenne<'a>(voisines: impl Iterator<Item = &'a Voisine>, route: usize) -> Option<f64> {
+    let distances: Vec<f64> = voisines.filter_map(|v| v.distances[route]).collect();
+    (!distances.is_empty()).then(|| distances.iter().sum::<f64>() / distances.len() as f64)
+}
+
+/// Identité de la route que longe le trajet tout autour de `photo`, parmi celles du croisement : pour une séquence qui
+/// tourne, prend une bretelle, commence ou finit là, et n'a donc pas de [`route_suivie`]. Seules comptent les routes qui
+/// passent devant la photo, comparées sur les photos devant lesquelles elles passent toutes. `None` si aucune n'est nettement
+/// plus près du trajet que les autres, si le trajet ne la suit ni avant ni après, ou si la photo est déjà plus près d'une autre, suivie avant ou après elle.
+/// `troncons` : distances prises depuis `photo`.
+fn route_du_trajet<'a>(
+    photos: &[PhotoDeSequence],
+    troncons: &'a [Troncon],
+    photo: LonLat,
+) -> Option<&'a str> {
+    let elle_meme = photos
+        .iter()
+        .min_by(|a, b| distance_m(photo, a.position).total_cmp(&distance_m(photo, b.position)))?;
+    // (identité, distance à la photo)
+    let mut routes: Vec<(&str, f64)> = Vec::new();
+    for troncon in candidats(troncons) {
+        let identite = troncon.identite();
+        if !routes.iter().any(|(connue, _)| *connue == identite)
+            && let Some(distance) = distance_devant(troncons, identite, wgs84_vers_lambert93(photo))
+        {
+            routes.push((identite, distance));
+        }
+    }
+    let voisines: Vec<Voisine> = photos
+        .iter()
+        .filter(|p| {
+            (1..=SUIVI_RANGS).contains(&(p.rang - elle_meme.rang).abs())
+                && distance_m(photo, p.position) < SUIVI_DE_M
+        })
+        .map(|p| {
+            let point = wgs84_vers_lambert93(p.position);
+            Voisine {
+                apres: p.rang > elle_meme.rang,
+                distances: routes
+                    .iter()
+                    .map(|(identite, _)| distance_devant(troncons, identite, point))
+                    .collect(),
+            }
+        })
+        .collect();
+    let communes: Vec<&Voisine> = voisines
+        .iter()
+        .filter(|v| v.distances.iter().all(Option::is_some))
+        .collect();
+    if communes.len() < TRAJET_PHOTOS_MIN {
+        return None;
+    }
+    let mut classees: Vec<(usize, f64)> = (0..routes.len())
+        .filter_map(|route| Some((route, distance_moyenne(communes.iter().copied(), route)?)))
+        .collect();
+    classees.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let &(retenue, ecart) = classees.first()?;
+    let departagee = classees
+        .get(1)
+        .is_none_or(|(_, seconde)| seconde - ecart >= TRAJET_AVANCE_M);
+    let suivie_d_un_cote = |route| {
+        [false, true].into_iter().any(|apres| {
+            distance_moyenne(voisines.iter().filter(|v| v.apres == apres), route)
+                .is_some_and(|ecart| ecart <= TRAJET_ECART_MAX_M)
+        })
+    };
+    if !departagee || !suivie_d_un_cote(retenue) {
+        return None;
+    }
+    let (identite, distance) = routes[retenue];
+    let deja_sur_une_autre = (0..routes.len())
+        .any(|route| distance - routes[route].1 >= TRAJET_AVANCE_M && suivie_d_un_cote(route));
+    (!deja_sur_une_autre).then_some(identite)
+}
+
+/// Route de la photo d'après sa séquence, parmi celles du croisement : la route suivie avant et après, à défaut celle que
+/// longe le trajet. Des voies sans nom ne sont pas forcément la même (bretelles d'un échangeur, de part et d'autre d'une
+/// rue) : une voie sans nom suivie ne compte que si le trajet ne dit rien.
+fn route_de_la_sequence<'a>(
+    photos: &[PhotoDeSequence],
+    troncons: &'a [Troncon],
+    photo: LonLat,
+) -> Option<&'a str> {
+    let suivie = route_suivie(photos, troncons, photo)
+        .filter(|suivie| candidats(troncons).iter().any(|t| t.identite() == *suivie));
+    suivie
+        .filter(|suivie| !suivie.is_empty())
+        .or_else(|| route_du_trajet(photos, troncons, photo))
+        .or(suivie)
+}
+
 /// Requête des tronçons de route à moins de `rayon_m` de `photo`, avec leur distance à `reference`.
 fn troncons_autour(
     client: &ClientWeb,
@@ -902,7 +1033,7 @@ fn troncons_autour(
     lire_troncons(&json, reference)
 }
 
-/// Route que suit la séquence `sequence` autour de `photo` : deux requêtes en parallèle (photos de la séquence,
+/// Route de `photo` d'après sa séquence `sequence` (voir [`route_de_la_sequence`]) : deux requêtes en parallèle (photos de la séquence,
 /// tronçons autour d'elles).
 fn route_suivie_de(
     client: &ClientWeb,
@@ -924,7 +1055,9 @@ fn route_suivie_de(
         });
         (attendre(photos), attendre(troncons))
     });
-    Ok(route_suivie(&photos?, &troncons?, photo).map(str::to_owned))
+    let (photos, mut troncons) = (photos?, troncons?);
+    troncons.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+    Ok(route_de_la_sequence(&photos, &troncons, photo).map(str::to_owned))
 }
 
 /// Résultat d'une tâche lancée avec `std::thread::scope` ; une tâche en panne compte pour une requête échouée.
@@ -1623,6 +1756,133 @@ mod tests {
         let avant: Vec<PhotoDeSequence> = photos.into_iter().filter(|p| p.rang <= 3).collect();
         assert_eq!(route_suivie(&avant, &troncons, photo), None);
         assert_eq!(route_suivie(&[], &troncons, photo), None);
+    }
+
+    /// Route du trajet qui passe par `points` (m), photo au rang `rang` ; `routes` : numéro et tracé (m).
+    fn trajet(
+        points: &[(f64, f64)],
+        rang: usize,
+        routes: &[(&str, &[(f64, f64)])],
+    ) -> Option<String> {
+        let (x0, y0) = (850_000.0, 6_690_000.0);
+        let place = |&(x, y): &(f64, f64)| p(x0 + x, y0 + y);
+        let photos: Vec<PhotoDeSequence> = points
+            .iter()
+            .enumerate()
+            .map(|(rang, point)| PhotoDeSequence {
+                rang: rang as i64,
+                position: geo::geodesie::lambert93_vers_wgs84(place(point)),
+            })
+            .collect();
+        let mut troncons: Vec<Troncon> = routes
+            .iter()
+            .map(|(numero, trace)| {
+                let ligne = trace.iter().map(place).collect();
+                troncon(numero, 3, "0", ligne, place(&points[rang]))
+            })
+            .collect();
+        troncons.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        let photo = photos[rang].position;
+        route_de_la_sequence(&photos, &troncons, photo).map(str::to_owned)
+    }
+
+    const PRINCIPALE: (&str, &[(f64, f64)]) = ("D1", &[(0.0, -200.0), (0.0, 200.0)]);
+    /// Se sépare de la principale en (0 ; 0), à 11° environ.
+    const BRETELLE: (&str, &[(f64, f64)]) = ("D2", &[(0.0, 0.0), (20.0, 100.0)]);
+
+    #[test]
+    fn le_trajet_distingue_la_bretelle_de_la_route_qu_elle_quitte() {
+        let sur_la_bretelle =
+            [-20.0, -10.0, 0.0, 10.0, 20.0, 30.0].map(|y: f64| (0.2 * y.max(0.0), y));
+        // Rang 3 : 10 m après la séparation, les deux routes sont à 2 m l'une de l'autre.
+        let routes = [PRINCIPALE, BRETELLE];
+        assert_eq!(trajet(&sur_la_bretelle, 3, &routes).as_deref(), Some("D2"));
+        // 10 m avant, la bretelle n'existe pas encore.
+        assert_eq!(trajet(&sur_la_bretelle, 1, &routes).as_deref(), Some("D1"));
+        let tout_droit = [-20.0, -10.0, 0.0, 10.0, 20.0, 30.0].map(|y| (0.0, y));
+        assert_eq!(trajet(&tout_droit, 3, &routes).as_deref(), Some("D1"));
+    }
+
+    #[test]
+    fn le_trajet_donne_la_route_en_debut_de_sequence_et_au_tournant() {
+        let transversale: (&str, &[(f64, f64)]) = ("D3", &[(-200.0, 0.0), (200.0, 0.0)]);
+        let routes = [PRINCIPALE, transversale];
+        // Début de séquence au croisement, vers le nord.
+        let depart = [0.0, 8.0, 16.0, 24.0].map(|y| (0.0, y));
+        assert_eq!(trajet(&depart, 0, &routes).as_deref(), Some("D1"));
+        // Virage de D1 vers D3, photo 2,5 m avant puis après, puis au milieu du croisement.
+        let virage = |ecart: f64| {
+            [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0].map(|k: f64| {
+                let s = 9.0 * k + ecart;
+                (s.max(0.0), s.min(0.0))
+            })
+        };
+        assert_eq!(trajet(&virage(-2.5), 3, &routes).as_deref(), Some("D1"));
+        assert_eq!(trajet(&virage(2.5), 3, &routes).as_deref(), Some("D3"));
+        assert_eq!(trajet(&virage(0.0), 3, &routes), None);
+        // Une photo isolée ne fait pas un trajet.
+        assert_eq!(trajet(&[(0.0, 0.0), (0.0, 8.0)], 0, &routes), None);
+    }
+
+    #[test]
+    fn le_trajet_ne_tranche_pas_sans_preuve() {
+        // Entre deux voies parallèles, à 3,6 et 5,2 m : il n'en suit aucune.
+        let paralleles: [(&str, &[(f64, f64)]); 2] = [
+            ("D1", &[(-5.2, -200.0), (-5.2, 200.0)]),
+            ("D2", &[(3.6, -200.0), (3.6, 200.0)]),
+        ];
+        let tout_droit = [-20.0, -10.0, 0.0, 10.0, 20.0].map(|y| (0.0, y));
+        assert_eq!(trajet(&tout_droit, 2, &paralleles), None);
+        // D1 finit 1 m plus loin, en biais ; la photo l'a déjà quittée pour D2, suivie ensuite.
+        let relais: [(&str, &[(f64, f64)]); 2] = [
+            ("D1", &[(0.0, -200.0), (0.0, 1.0)]),
+            ("D2", &[(-60.0, -60.0), (60.0, 60.0)]),
+        ];
+        let passage = [
+            (0.0, -24.0),
+            (0.0, -16.0),
+            (0.5, -8.0),
+            (4.0, 0.5),
+            (8.0, 8.0),
+            (14.0, 14.0),
+            (20.0, 20.0),
+        ];
+        assert_eq!(trajet(&passage, 3, &relais), None);
+    }
+
+    #[test]
+    fn deux_bretelles_sans_nom_ne_font_pas_une_route_suivie() {
+        // Bretelle, 40 m de D1, puis une autre bretelle : la photo est sur D1, au départ de la seconde.
+        let routes: [(&str, &[(f64, f64)]); 3] = [
+            ("", &[(-100.0, 0.0), (0.0, 0.0)]),
+            ("D1", &[(0.0, -200.0), (0.0, 200.0)]),
+            ("", &[(0.0, 40.0), (100.0, 40.0)]),
+        ];
+        let points = [
+            (-50.0, 0.0),
+            (-35.0, 0.0),
+            (-10.0, 0.0),
+            (0.0, 10.0),
+            (0.0, 20.0),
+            (0.0, 30.0),
+            (0.0, 38.0),
+            (10.0, 40.0),
+            (35.0, 40.0),
+            (50.0, 40.0),
+        ];
+        assert_eq!(trajet(&points, 6, &routes).as_deref(), Some("D1"));
+    }
+
+    #[test]
+    fn une_route_en_plusieurs_troncons_ne_s_arrete_pas_a_leur_jonction() {
+        let nord: (&str, &[(f64, f64)]) = ("D1", &[(0.0, 0.0), (0.0, 200.0)]);
+        let sud: (&str, &[(f64, f64)]) = ("D1", &[(0.0, -200.0), (0.0, 0.0)]);
+        let transversale: (&str, &[(f64, f64)]) = ("D3", &[(-200.0, 0.0), (200.0, 0.0)]);
+        let tout_droit = [-20.0, -10.0, 0.0, 10.0, 20.0].map(|y| (0.0, y));
+        assert_eq!(
+            trajet(&tout_droit, 2, &[nord, sud, transversale]).as_deref(),
+            Some("D1")
+        );
     }
 
     #[test]
