@@ -90,9 +90,10 @@ pub struct Grille {
 }
 
 impl Grille {
-    /// `None` si le côté est pair ou ne correspond pas au nombre d'altitudes.
+    /// `None` si le côté est pair, plus petit que 3 (il faut une maille) ou ne correspond pas au nombre d'altitudes.
     pub fn nouvelle(cote: usize, altitudes: Vec<f64>) -> Option<Self> {
-        (cote % 2 == 1 && altitudes.len() == cote * cote).then_some(Self { cote, altitudes })
+        (cote >= 3 && cote % 2 == 1 && altitudes.len() == cote * cote)
+            .then_some(Self { cote, altitudes })
     }
 
     /// Grille lue au LiDAR HD, dans l'ordre de [`points_de_lecture`] : `None` s'il manque un point (ou si leur nombre
@@ -361,6 +362,12 @@ mod tests {
         assert!(points[0].lon < centre.lon && points[0].lat < centre.lat);
         assert!(points[1].lon > points[0].lon && points[1].lat == points[0].lat);
         assert!(points[COTE_LECTURE].lat > points[0].lat);
+    }
+
+    #[test]
+    fn une_grille_sans_maille_est_refusee() {
+        assert!(Grille::nouvelle(1, vec![0.0]).is_none());
+        assert!(Grille::nouvelle(3, vec![0.0; 9]).is_some());
     }
 
     #[test]

@@ -66,6 +66,12 @@ Constats écartés après lecture du code :
 - `geoide.rs` (`decoder`) : seul lit la grille RAF20 incluse dans le programme, comparée à des valeurs de référence par les essais.
 - `decodage.rs` : un JPEG fait au plus 65 535 pixels de côté, le produit tient dans un `usize` de 64 bits (seules cibles).
 - `verticales.rs` (`segments`) : longue, mais réglée pour la vitesse et identique au Python. La découper n'apporterait que du risque. `NOMBRE_PENTES` vaut 131, pour 256 au plus.
+- `dessus/raccords/outils.rs` (`resoudre`) : les trois appels construisent une matrice carrée de la bonne taille.
+- `dessus/terrain.rs` : les altitudes non finies ou sans donnée sont écartées à la lecture du service ; `centrale` et `lisser` ne reçoivent que des constantes valables.
+- `dessus/{masque,tuiles,nappe}.rs` : deux côtés, donc deux voisines au plus ; les grilles de tuiles nulles sont refusées à la lecture de la fiche ; dans `croisement`, l'écart de départ est positif et celui d'arrivée nul ou négatif, donc jamais égaux.
+- `dessus/raccords/{ajustement,blocs,dessin,gris,camera}.rs` : au moins deux inconnues libres et des écarts-types jamais nuls ; `Parametres` et le repère sont des constantes ; les dimensions d'image viennent d'images déjà décodées ; une direction nulle donne déjà `None` dans `croiser`.
+- `dessus/geotiff.rs` (`ecrire`) : la liste des étiquettes est écrite triée et la vue exportée est bien trop petite pour approcher 4 Go.
+- `dessus/incertitude.rs` : la hauteur de caméra n'est jamais nulle, supposée à 2 m ou vérifiée entre 0,5 et 4 m.
 - `sig/shapefile.rs` (`extraire_zip`) : `checked_add` inutile, les tailles lues tiennent sur 32 bits et les cibles sont en 64 bits.
 - `sig/projection.rs` (`cadrer_directions`) : pas d'angle non fini, les coordonnées non finies sont refusées à l'import ; il faudrait des coordonnées démesurées (de l'ordre de 1e300).
 - `sig/projection.rs` (`points_proches_sans_z`) : les sommets cherchés autour de la seule première caméra sont voulus, les objets ne sont dessinés que dans la photo affichée ; ceux d'une voisine sont demandés à son ouverture.
@@ -480,12 +486,18 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
 
 ### Lot 6 — Module `crates/coeur/src/dessus` (terrain, masque, GeoTIFF et raccords)
 
-- [ ] `crates/coeur/src/dessus/raccords/outils.rs` : rejeter les valeurs non finies avant/pendant le choix de pivot dans `resoudre` et vérifier `a.len() == n * n`.
-- [ ] `crates/coeur/src/dessus/terrain.rs` : exiger `cote >= 3 && cote % 2 == 1` et altitudes finies dans `Grille::nouvelle`, garder `cote <= self.cote` dans `centrale` et `long > 0.0 && travers > 0.0` dans `lisser`.
-- [ ] `crates/coeur/src/dessus/{masque,tuiles,nappe}.rs` : borner `voisines.len().min(VOISINES_MAX)` dans `SousLeVehicule::reconstitution` et `cote_de_la_voisine`, garder `avant.1 == apres.1` dans `croisement`, garder `colonnes > 0 && lignes > 0` dans `tuile_du_pixel` et les bornes `rang` dans `Nappe`.
-- [ ] `crates/coeur/src/dessus/raccords/{ajustement,blocs,dessin,gris,camera}.rs` : garder `k == 0` et `sigma <= 0.0` dans `moindres_carres`, valider `Parametres` (`pas > 0`, `cote > 0`, `recherche >= 1`) dans `blocs::mesurer`, garder `n == 0` dans `moyenne_d_une_ligne`, utiliser `checked_mul` et vérifier `x.is_finite() && y.is_finite()` dans `Panorama::lire`, garder `norme == 0.0` dans `Sol::croiser`.
-- [ ] `crates/coeur/src/dessus/geotiff.rs` et `incertitude.rs` : trier les étiquettes avant le calcul de `debut_bande` (ou écrire `StripOffsets` après `annexe`) dans `geotiff::ecrire`, vérifier `debut_bande + bande.len() <= u32::MAX`, durcir le parsing du fuseau/heures dans `instant_iso`, et factoriser les 5 implémentations de `mediane` de `coeur`.
-- [ ] `crates/coeur/src/dessus/raccords/mod.rs`, `ajustement.rs` et `voisine.rs` : contrôler `!valeur.is_finite()` dans `depassement`, assurer la cohérence de la dernière passe de `moindres_carres` (revérification de `MESURES_MIN` et résolution sur le masque final), et mettre à jour la documentation de `voisine.rs` sur les réglettes.
+- [x] `crates/coeur/src/dessus/raccords/outils.rs` : rejeter les valeurs non finies avant/pendant le choix de pivot dans `resoudre` et vérifier `a.len() == n * n`.
+  - *Fait : `resoudre` refuse un pivot ou une solution non finis, ce qui protège aussi `depassement`. Longueur de `a` écartée, voir « Suivi des corrections ».*
+- [x] `crates/coeur/src/dessus/terrain.rs` : exiger `cote >= 3 && cote % 2 == 1` et altitudes finies dans `Grille::nouvelle`, garder `cote <= self.cote` dans `centrale` et `long > 0.0 && travers > 0.0` dans `lisser`.
+  - *Fait : côté d'au moins 3 exigé. Le reste est écarté, voir « Suivi des corrections ».*
+- [x] `crates/coeur/src/dessus/{masque,tuiles,nappe}.rs` : borner `voisines.len().min(VOISINES_MAX)` dans `SousLeVehicule::reconstitution` et `cote_de_la_voisine`, garder `avant.1 == apres.1` dans `croisement`, garder `colonnes > 0 && lignes > 0` dans `tuile_du_pixel` et les bornes `rang` dans `Nappe`.
+  - *Écarté, voir « Suivi des corrections ».*
+- [x] `crates/coeur/src/dessus/raccords/{ajustement,blocs,dessin,gris,camera}.rs` : garder `k == 0` et `sigma <= 0.0` dans `moindres_carres`, valider `Parametres` (`pas > 0`, `cote > 0`, `recherche >= 1`) dans `blocs::mesurer`, garder `n == 0` dans `moyenne_d_une_ligne`, utiliser `checked_mul` et vérifier `x.is_finite() && y.is_finite()` dans `Panorama::lire`, garder `norme == 0.0` dans `Sol::croiser`.
+  - *Écarté, voir « Suivi des corrections ».*
+- [x] `crates/coeur/src/dessus/geotiff.rs` et `incertitude.rs` : trier les étiquettes avant le calcul de `debut_bande` (ou écrire `StripOffsets` après `annexe`) dans `geotiff::ecrire`, vérifier `debut_bande + bande.len() <= u32::MAX`, durcir le parsing du fuseau/heures dans `instant_iso`, et factoriser les 5 implémentations de `mediane` de `coeur`.
+  - *Fait : fuseau illisible ou hors bornes refusé dans `instant_iso`. Médianes déjà réunies au lot 7. `geotiff::ecrire` écarté, voir « Suivi des corrections ».*
+- [x] `crates/coeur/src/dessus/raccords/mod.rs`, `ajustement.rs` et `voisine.rs` : contrôler `!valeur.is_finite()` dans `depassement`, assurer la cohérence de la dernière passe de `moindres_carres` (revérification de `MESURES_MIN` et résolution sur le masque final), et mettre à jour la documentation de `voisine.rs` sur les réglettes.
+  - *Fait : moins de 16 mesures après la dernière passe font un refus ; documentation de `voisine.rs` corrigée. Pas de nouvelle résolution sur le masque final : ce masque est celui des mesures en accord avec la solution rendue. `depassement` n'a plus de valeur non finie à voir, `resoudre` les refuse.*
 
 ### Lot 7 — Modules `crates/coeur/src/profil` et `crates/coeur/src/pont`
 

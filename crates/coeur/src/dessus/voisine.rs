@@ -6,12 +6,14 @@
 //! Une voisine a la hauteur de la photo affichée (même caméra, même profil : origine et incertitude comprises) ; son cap,
 //! son sol (`niveau_sol`) et son inclinaison lui sont propres. L'inclinaison vient du plan de la route sous la voisine :
 //!
-//! - photo affichée à inclinaison tirée de la route (profil et réglettes) : mêmes profil et réglettes pour la voisine ;
+//! - photo affichée à inclinaison tirée de la route : même profil pour la voisine, sur sa propre route ;
 //! - photo affichée à inclinaison tirée des verticales : la caméra est fixée au véhicule, l'écart (tangage, roulis) entre
 //!   ses verticales et la route nue sous elle est celui du montage ; il est reporté sur la voisine, dont l'inclinaison est
 //!   celle de sa route nue plus ce montage. Le site mêle les verticales de chaque photo, qui diffèrent jusqu'à 1,6° entre
 //!   voisines (`docs/BIRDEYE.md` § 4.1) ; c'est un écart voulu (`docs/VUE-DU-DESSUS.md` § 3quater) ;
 //! - sol plat (case, pont, terrain pas entièrement du LiDAR HD) : mêmes tangage et roulis que la photo affichée.
+//!
+//! Les réglettes ne comptent pas ici : l'appelant les ajoute ensuite à toutes les poses ([`PoseDessus::reglee`]).
 
 use geo::geodesie::LonLat;
 

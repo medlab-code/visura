@@ -100,11 +100,16 @@ fn moindres_carres(lignes: &[f64], y: &[f64], a_priori: &[f64]) -> Result<Soluti
     let mut retenues = vec![true; y.len()];
     let mut solution = Vec::new();
     let mut ecart_type = 0.0;
-    for _ in 0..PASSES {
+    let assez = |retenues: &[bool]| {
         let nombre = retenues.iter().filter(|&&r| r).count();
         if nombre < MESURES_MIN {
-            return Err(nombre);
+            Err(nombre)
+        } else {
+            Ok(nombre)
         }
+    };
+    for _ in 0..PASSES {
+        let nombre = assez(&retenues)?;
         let mut normale = vec![0.0; k * k];
         let mut second_membre = vec![0.0; k];
         for (n, ligne) in lignes
@@ -155,6 +160,8 @@ fn moindres_carres(lignes: &[f64], y: &[f64], a_priori: &[f64]) -> Result<Soluti
             break;
         }
     }
+    // Sans stabilité, la dernière passe a encore pu en écarter.
+    assez(&retenues)?;
     Ok(Solution {
         inconnues: solution,
         retenues,
@@ -359,6 +366,13 @@ mod tests {
                 .enumerate()
                 .all(|(k, &r)| r == (k % 4 != 0))
         );
+    }
+
+    #[test]
+    fn trop_peu_de_mesures_apres_la_derniere_passe() {
+        // Chaque passe écarte la plus grande mesure : encore 16 à la sixième, qui en laisse 15
+        let y: Vec<f64> = (0..21).map(|k| 0.01 * 1.7_f64.powi(k)).collect();
+        assert_eq!(moindres_carres(&[1.0; 21], &y, &[10.0]).err(), Some(15));
     }
 
     #[test]

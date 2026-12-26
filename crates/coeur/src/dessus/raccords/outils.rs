@@ -4,7 +4,7 @@
 //! Petits outils : résolution d'un système linéaire, médiane, calcul en parallèle.
 
 /// Résout `a x = b` (`a` carrée de `n` lignes, rangée par lignes) par élimination de Gauss à pivot partiel, ou `None` si
-/// le pivot est trop petit (matrice singulière).
+/// le pivot est trop petit (matrice singulière) ou si une valeur n'est pas finie.
 pub fn resoudre(mut a: Vec<f64>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     let n = b.len();
     for colonne in 0..n {
@@ -13,7 +13,8 @@ pub fn resoudre(mut a: Vec<f64>, mut b: Vec<f64>) -> Option<Vec<f64>> {
                 .abs()
                 .total_cmp(&a[q * n + colonne].abs())
         })?;
-        if a[pivot * n + colonne].abs() < 1e-12 {
+        let valeur = a[pivot * n + colonne];
+        if !valeur.is_finite() || valeur.abs() < 1e-12 {
             return None;
         }
         for k in 0..n {
@@ -32,7 +33,7 @@ pub fn resoudre(mut a: Vec<f64>, mut b: Vec<f64>) -> Option<Vec<f64>> {
         let reste: f64 = (ligne + 1..n).map(|k| a[ligne * n + k] * b[k]).sum();
         b[ligne] = (b[ligne] - reste) / a[ligne * n + ligne];
     }
-    Some(b)
+    b.iter().all(|x| x.is_finite()).then_some(b)
 }
 
 /// Applique `f` à chaque élément de `elements`, chacun dans son fil, et rend les résultats dans l'ordre.
@@ -77,6 +78,13 @@ mod tests {
     #[test]
     fn refuse_une_matrice_singuliere() {
         assert!(resoudre(vec![1.0, 2.0, 2.0, 4.0], vec![1.0, 2.0]).is_none());
+    }
+
+    #[test]
+    fn refuse_une_valeur_non_finie() {
+        assert!(resoudre(vec![1.0, 0.0, f64::NAN, 1.0], vec![1.0, 2.0]).is_none());
+        assert!(resoudre(vec![1.0, 0.0, 0.0, 1.0], vec![1.0, f64::NAN]).is_none());
+        assert!(resoudre(vec![f64::INFINITY], vec![1.0]).is_none());
     }
 
     #[test]

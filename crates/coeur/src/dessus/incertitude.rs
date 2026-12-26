@@ -417,7 +417,11 @@ pub fn instant_iso(date: &str) -> Option<f64> {
         _ => {
             let signe = if fuseau.starts_with('-') { -1.0 } else { 1.0 };
             let (dh, dmin) = fuseau[1..].split_once(':')?;
-            signe * (dh.parse::<f64>().ok()? * 3600.0 + dmin.parse::<f64>().ok()? * 60.0)
+            let (dh, dmin) = (dh.parse::<u8>().ok()?, dmin.parse::<u8>().ok()?);
+            if dh >= 24 || dmin >= 60 {
+                return None;
+            }
+            signe * (f64::from(dh) * 3600.0 + f64::from(dmin) * 60.0)
         }
     };
     let jours = jours_depuis_1970(an, mois, quantieme) as f64;
@@ -703,6 +707,9 @@ mod tests {
             "n'importe quoi",
             "2023-11-03T25:00:00Z",
             "2023-11-03T10:00Z",
+            "2023-11-03T10:00:00+NaN:00",
+            "2023-11-03T10:00:00+25:00",
+            "2023-11-03T10:00:00+01:75",
         ] {
             assert_eq!(instant_iso(date), None, "{date}");
         }
