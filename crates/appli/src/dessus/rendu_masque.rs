@@ -8,15 +8,16 @@
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
+use coeur::dessus::contour::COLONNES;
 use coeur::dessus::masque::{
-    Accord, LONGUEUR_DE_L_ACCORD, Limite, PLANCHER, SousLeVehicule, VOISINES_MAX,
+    Accord, FONDU_DU_CONTOUR, LONGUEUR_DE_L_ACCORD, Limite, PLANCHER, SousLeVehicule, VOISINES_MAX,
 };
 use coeur::dessus::nappe::{INDICES_MAX, Nappe, SOMMETS, Sommet};
 use coeur::dessus::source::{PhotoDessus, Photos};
 use coeur::dessus::terrain::Grille;
 use eframe::egui_wgpu::wgpu;
 
-use crate::photo::rendu_photo::{creer_uniforme, entree_uniforme};
+use crate::photo::rendu_photo::{Parametres, ProjectionImage, creer_uniforme, entree_uniforme};
 use crate::photo::table_couches::ENTREES_MAX;
 use crate::photo::telechargement::Cote;
 
@@ -91,6 +92,8 @@ pub struct Masque {
     uniformes: Vec<UniformeMasque>,
     panoramas: Vec<PanoramaVoisin>,
     nappe: Arc<Nappe>,
+    /// Élévation maximale (radians) atteinte par le véhicule et son fondu.
+    elevation_max: f64,
 }
 
 impl PartialEq for Masque {
@@ -99,6 +102,7 @@ impl PartialEq for Masque {
         Arc::ptr_eq(&self.nappe, &autre.nappe)
             && self.uniformes == autre.uniformes
             && self.panoramas == autre.panoramas
+            && self.elevation_max == autre.elevation_max
     }
 }
 
@@ -140,11 +144,35 @@ impl Masque {
                 }
             })
             .collect();
+        let elevation_max = (0..COLONNES)
+            .map(|colonne| {
+                photos
+                    .affichee
+                    .contour
+                    .elevation(colonne as f64 / COLONNES as f64)
+            })
+            .collect::<Option<Vec<f64>>>()
+            .and_then(|elevations| elevations.into_iter().reduce(f64::max))
+            .map_or(std::f64::consts::FRAC_PI_2, |max_deg| {
+                (max_deg + FONDU_DU_CONTOUR + 1.0).to_radians()
+            });
         Some(Self {
             uniformes,
             panoramas,
             nappe,
+            elevation_max,
         })
+    }
+
+    /// Vrai si le maillage du véhicule masqué peut apparaître dans la vue courante.
+    pub fn dans_la_vue(&self, parametres: &Parametres) -> bool {
+        if parametres.projection != ProjectionImage::Equirectangulaire {
+            return false;
+        }
+        if parametres.decentrage != [0.0, 0.0] {
+            return true;
+        }
+        parametres.vue.tangage - 0.5 * parametres.vue.champ_vertical <= self.elevation_max
     }
 }
 
@@ -265,6 +293,9 @@ impl RenduMasque {
         passe.set_pipeline(&self.pipeline);
         passe.set_vertex_buffer(0, self.sommets.slice(..));
         for (rang, panorama) in masque.panoramas.iter().enumerate() {
+            if self.nombres[rang] == 0 {
+                continue;
+            }
             passe.set_bind_group(0, &panorama.groupe, &[]);
             passe.set_bind_group(2, &self.groupes[rang], &[]);
             passe.set_index_buffer(self.triangles[rang].slice(..), wgpu::IndexFormat::Uint16);
@@ -1056,5 +1087,38 @@ mod tests {
                 println!("MESURE {taille:?}, {vue} : sans {sans:.1} ms, avec {avec:.1} ms");
             }
         }
+    }
+
+    #[test]
+    fn dans_la_vue_filtre_les_vues_hors_vehicule() {
+        let Some(peripherique) = peripherique_ou_arret() else {
+            return;
+        };
+        let scene = Scene::nouvelle(RELEVE, &[-5.0, 5.0]);
+        let voisines = scene.voisines();
+        let masque = masque(
+            &peripherique,
+            &scene.photos(&voisines),
+            vec![uni(COULEURS[1]), uni(COULEURS[2])],
+        )
+        .expect("masque");
+        assert!(masque.dans_la_vue(&parametres((0.0, -35.0), true)));
+        assert!(!masque.dans_la_vue(&parametres((0.0, 30.0), true)));
+        let zoom_horizon = Parametres {
+            vue: Vue {
+                lacet: 0.0,
+                tangage: 0.0,
+                champ_vertical: 20.0_f64.to_radians(),
+            },
+            ..parametres((0.0, 0.0), true)
+        };
+        assert!(!masque.dans_la_vue(&zoom_horizon));
+        let plane = Parametres {
+            projection: ProjectionImage::Plane {
+                champ_horizontal: 60.0_f64.to_radians(),
+            },
+            ..parametres((0.0, -35.0), true)
+        };
+        assert!(!masque.dans_la_vue(&plane));
     }
 }

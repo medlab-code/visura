@@ -112,12 +112,17 @@ fn smoothstep(bas: f64, haut: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn mediane(mut valeurs: Vec<f32>) -> f32 {
+fn mediane_en_place(valeurs: &mut [f32]) -> f32 {
     let milieu = valeurs.len() / 2;
     *valeurs.select_nth_unstable_by(milieu, f32::total_cmp).1
 }
 
 impl SousLeVehicule<'_> {
+    fn voisines_utiles(&self) -> &[PhotoDessus<'_>] {
+        let nombre = self.photos.voisines.len().min(VOISINES_MAX);
+        &self.photos.voisines[..nombre]
+    }
+
     /// Hauteur (m) du sol au point, au-dessus de celui de la photo affichée ; nulle sans relief connu.
     pub fn hauteur_du_sol(&self, point: PointLocal) -> f64 {
         match (self.photos.sol, self.photos.affichee.pose.niveau_sol) {
@@ -128,15 +133,21 @@ impl SousLeVehicule<'_> {
 
     /// Direction (est, nord, haut) de la caméra de `photo` au point du sol.
     pub fn rayon(&self, photo: &PhotoDessus, point: PointLocal) -> Vecteur {
+        self.rayon_a_hauteur(photo, point, self.hauteur_du_sol(point))
+    }
+
+    fn rayon_a_hauteur(&self, photo: &PhotoDessus, point: PointLocal, hauteur: f64) -> Vecteur {
         let [est, nord, haut] = self.photos.camera_dans_les_sommets(photo);
-        let sol = self.hauteur_du_sol(point);
-        [point.est - est, point.nord - nord, sol - haut]
+        [point.est - est, point.nord - nord, hauteur - haut]
     }
 
     /// Sens (est, nord ; unitaire) du sol que la voisine `rang` donne de préférence : à l'opposé d'elle.
     pub fn cote_de_la_voisine(&self, rang: usize) -> [f64; 2] {
-        let voisines = self.photos.voisines;
-        let position = voisines[rang].position;
+        let voisines = self.voisines_utiles();
+        let Some(voisine) = voisines.get(rang) else {
+            return [0.0, 1.0];
+        };
+        let position = voisine.position;
         let autre = match voisines.len() {
             2 => voisines[1 - rang].position,
             _ => PointLocal {
@@ -149,10 +160,20 @@ impl SousLeVehicule<'_> {
         [est / longueur, nord / longueur]
     }
 
+    /// Directions préférées précalculées pour toutes les voisines utiles.
+    pub(crate) fn cotes_des_voisines(&self) -> [[f64; 2]; VOISINES_MAX] {
+        std::array::from_fn(|rang| self.cote_de_la_voisine(rang))
+    }
+
     /// Ce que la voisine `rang` voit du point, de 0 (rien : son véhicule le cache, ou il est trop loin) à 1.
+    #[cfg(test)]
     fn vue_de_la_voisine(&self, rang: usize, point: PointLocal) -> f64 {
-        let voisine = &self.photos.voisines[rang];
-        let rayon = self.rayon(voisine, point);
+        self.vue_de_la_voisine_a_hauteur(rang, point, self.hauteur_du_sol(point))
+    }
+
+    fn vue_de_la_voisine_a_hauteur(&self, rang: usize, point: PointLocal, hauteur: f64) -> f64 {
+        let voisine = &self.voisines_utiles()[rang];
+        let rayon = self.rayon_a_hauteur(voisine, point, hauteur);
         if rayon[0].hypot(rayon[1]) > PORTEE_VOISINE {
             return 0.0;
         }
@@ -164,7 +185,7 @@ impl SousLeVehicule<'_> {
 
     /// Le point, `etirement` m plus loin de la voisine `rang`.
     pub fn point_etire(&self, rang: usize, point: PointLocal, etirement: f64) -> PointLocal {
-        let position = self.photos.voisines[rang].position;
+        let position = self.voisines_utiles()[rang].position;
         let (est, nord) = (point.est - position.est, point.nord - position.nord);
         let facteur = etirement / est.hypot(nord).max(0.01);
         PointLocal {
@@ -176,11 +197,19 @@ impl SousLeVehicule<'_> {
     /// Étirement qui amène le point, que cache le véhicule de la voisine `rang`, au premier sol qu'elle voit ; `None` au-delà
     /// de [`ETIREMENT_MAX`].
     fn etirement(&self, rang: usize, point: PointLocal) -> Option<f64> {
+        let position = self.voisines_utiles()[rang].position;
+        let (est, nord) = (point.est - position.est, point.nord - position.nord);
+        let longueur = est.hypot(nord).max(0.01);
+        let (ux, uy) = (est / longueur, nord / longueur);
         let pas = (ETIREMENT_MAX / PAS_DE_L_ETIREMENT).round() as usize;
         (1..=pas)
             .map(|k| k as f64 * PAS_DE_L_ETIREMENT)
             .find(|&etirement| {
-                self.vue_de_la_voisine(rang, self.point_etire(rang, point, etirement)) > 0.0
+                let lu = PointLocal {
+                    est: point.est + etirement * ux,
+                    nord: point.nord + etirement * uy,
+                };
+                self.vue_de_la_voisine_a_hauteur(rang, lu, self.hauteur_du_sol(lu)) > 0.0
             })
     }
 
@@ -188,7 +217,7 @@ impl SousLeVehicule<'_> {
     /// plus par une voisine qu'elle en voit plus près.
     fn comble(&self, point: PointLocal) -> Reconstitution {
         let etirement = |rang| self.etirement(rang, point);
-        if self.photos.voisines.len() < VOISINES_MAX {
+        if self.voisines_utiles().len() < VOISINES_MAX {
             return Reconstitution::default();
         }
         let (Some(premier), Some(second)) = (etirement(0), etirement(1)) else {
@@ -207,22 +236,33 @@ impl SousLeVehicule<'_> {
 
     /// Ce que les voisines donnent du point.
     pub fn reconstitution(&self, point: PointLocal) -> Reconstitution {
+        let hauteur = self.hauteur_du_sol(point);
+        let cotes = self.cotes_des_voisines();
+        self.reconstitution_avec_hauteur(point, hauteur, &cotes)
+    }
+
+    pub(crate) fn reconstitution_avec_hauteur(
+        &self,
+        point: PointLocal,
+        hauteur: f64,
+        cotes: &[[f64; 2]; VOISINES_MAX],
+    ) -> Reconstitution {
         let mut parts = [0.0; VOISINES_MAX];
-        let marge = self
-            .photos
-            .affichee
-            .marge_du_vehicule(self.rayon(&self.photos.affichee, point));
+        let marge = self.photos.affichee.marge_du_vehicule(self.rayon_a_hauteur(
+            &self.photos.affichee,
+            point,
+            hauteur,
+        ));
         let permis = self.limite.is_none_or(|limite| limite.permet(point));
         if marge >= FONDU_DU_CONTOUR || !permis {
             return Reconstitution::default();
         }
-        let nombre = self.photos.voisines.len();
+        let nombre = self.voisines_utiles().len();
         let mut vues = [0.0; VOISINES_MAX];
         let mut preferences = [0.0; VOISINES_MAX];
-        for rang in 0..nombre {
-            let cote = self.cote_de_la_voisine(rang);
+        for (rang, cote) in cotes.iter().enumerate().take(nombre) {
             let avance = cote[0] * point.est + cote[1] * point.nord;
-            vues[rang] = self.vue_de_la_voisine(rang, point);
+            vues[rang] = self.vue_de_la_voisine_a_hauteur(rang, point, hauteur);
             preferences[rang] = if nombre == 1 {
                 1.0
             } else {
@@ -264,7 +304,7 @@ impl SousLeVehicule<'_> {
                 Some((self.point_vu(place)?, couleur(Source::Affichee, place)))
             })
             .collect();
-        (0..self.photos.voisines.len())
+        (0..self.voisines_utiles().len())
             .map(|rang| self.accord_de_la_voisine(rang, &points, &couleur))
             .collect()
     }
@@ -275,32 +315,41 @@ impl SousLeVehicule<'_> {
         points: &[(PointLocal, [f32; 3])],
         couleur: &impl Fn(Source, (f64, f64)) -> [f32; 3],
     ) -> Accord {
-        let voisine = &self.photos.voisines[rang];
+        let voisine = &self.voisines_utiles()[rang];
         let cote = self.cote_de_la_voisine(rang);
         // (distance le long de la route, écart de chaque canal)
         let ecarts: Vec<(f64, [f32; 3])> = points
             .iter()
-            .filter(|(point, _)| self.vue_de_la_voisine(rang, *point) > 0.5)
-            .map(|(point, vue)| {
-                let place = voisine.projection().pixel(self.rayon(voisine, *point));
+            .filter_map(|(point, vue)| {
+                let hauteur = self.hauteur_du_sol(*point);
+                if self.vue_de_la_voisine_a_hauteur(rang, *point, hauteur) <= 0.5 {
+                    return None;
+                }
+                let place = voisine
+                    .projection()
+                    .pixel(self.rayon_a_hauteur(voisine, *point, hauteur));
                 let lue = couleur(Source::Voisine(rang), place);
                 let ecart =
                     std::array::from_fn(|c| ((vue[c] + PLANCHER) / (lue[c] + PLANCHER)).ln());
-                (cote[0] * point.est + cote[1] * point.nord, ecart)
+                Some((cote[0] * point.est + cote[1] * point.nord, ecart))
             })
             .collect();
-        let median = |garder: &dyn Fn(f64) -> bool| -> Option<[f32; 3]> {
-            let gardes: Vec<[f32; 3]> = ecarts
-                .iter()
-                .filter(|(avance, _)| garder(*avance))
-                .map(|(_, ecart)| *ecart)
-                .collect();
-            (gardes.len() >= POINTS_MIN).then(|| {
-                std::array::from_fn(|c| {
-                    mediane(gardes.iter().map(|ecart| ecart[c]).collect())
-                        .clamp(-CORRECTION_MAX, CORRECTION_MAX)
-                })
-            })
+        let mut tampon = Vec::with_capacity(ecarts.len());
+        let mut median = |garder: &dyn Fn(f64) -> bool| -> Option<[f32; 3]> {
+            let compte = ecarts.iter().filter(|(avance, _)| garder(*avance)).count();
+            if compte < POINTS_MIN {
+                return None;
+            }
+            Some(std::array::from_fn(|c| {
+                tampon.clear();
+                tampon.extend(
+                    ecarts
+                        .iter()
+                        .filter(|(avance, _)| garder(*avance))
+                        .map(|(_, ecart)| ecart[c]),
+                );
+                mediane_en_place(&mut tampon).clamp(-CORRECTION_MAX, CORRECTION_MAX)
+            }))
         };
         let au_raccord = median(&|avance| avance.abs() < 0.4 * LONGUEUR_DE_L_ACCORD);
         let au_bout = median(&|avance| avance > 0.6 * LONGUEUR_DE_L_ACCORD);
@@ -320,13 +369,26 @@ impl SousLeVehicule<'_> {
     /// rayon est suivi pas à pas, ce qui ne manque ni une bosse ni un talus, puis l'intervalle trouvé est resserré.
     fn point_du_sol(&self, rayon: Vecteur) -> Option<PointLocal> {
         let [_, _, haut] = self.photos.camera_dans_les_sommets(&self.photos.affichee);
+        if haut <= 0.0 {
+            return None;
+        }
         let point = |portee: f64| PointLocal {
             est: portee * rayon[0],
             nord: portee * rayon[1],
         };
+        if self.photos.sol.is_none() || self.photos.affichee.pose.niveau_sol.is_none() {
+            if rayon[2] >= 0.0 {
+                return None;
+            }
+            let portee = -haut / rayon[2];
+            return (portee <= PORTEE_VOISINE).then(|| point(portee));
+        }
         let au_dessus = |portee: f64| haut + portee * rayon[2] - self.hauteur_du_sol(point(portee));
         let pas = (PORTEE_VOISINE / PAS_DU_RAYON) as usize;
         let mut avant = (0.0, au_dessus(0.0));
+        if avant.1 <= 0.0 {
+            return None;
+        }
         for rang in 1..=pas {
             let portee = rang as f64 * PAS_DU_RAYON;
             let mut apres = (portee, au_dessus(portee));
@@ -366,7 +428,11 @@ impl SousLeVehicule<'_> {
 
 /// Portée où s'annule l'écart entre deux couples (portée, écart), le premier positif, le second nul ou négatif.
 fn croisement(avant: (f64, f64), apres: (f64, f64)) -> f64 {
-    avant.0 + (apres.0 - avant.0) * avant.1 / (avant.1 - apres.1)
+    let denom = avant.1 - apres.1;
+    if denom <= 0.0 {
+        return avant.0;
+    }
+    avant.0 + (apres.0 - avant.0) * avant.1 / denom
 }
 
 #[cfg(test)]
@@ -746,5 +812,45 @@ mod tests {
             "écart vertical trop fort : {} m",
             (z_rayon - z_sol).abs()
         );
+    }
+
+    #[test]
+    fn point_du_sol_sans_hauteur_renvoie_none() {
+        sur_la_route((CLIO.0, 0.0), &[-5.0, 5.0], |sol| {
+            let rayon_plongeant = [0.0, 0.8, -0.6];
+            let rayon_horizontal = [0.0, 1.0, 0.0];
+            assert_eq!(sol.point_du_sol(rayon_plongeant), None);
+            assert_eq!(sol.point_du_sol(rayon_horizontal), None);
+        });
+    }
+
+    #[test]
+    fn point_du_sol_plat_est_exact_et_borne() {
+        sur_la_route((CLIO.0, 2.0), &[-5.0, 5.0], |sol| {
+            // Vers le ciel ou horizontal : pas d'intersection.
+            assert_eq!(sol.point_du_sol([0.0, 1.0, 0.1]), None);
+            assert_eq!(sol.point_du_sol([0.0, 1.0, 0.0]), None);
+            // Intersection exacte à 4,0 m devant.
+            let norme = 4.0_f64.hypot(2.0);
+            let p = sol
+                .point_du_sol([0.0, 4.0 / norme, -2.0 / norme])
+                .expect("sol plat");
+            assert!((p.nord - 4.0).abs() < 1e-12 && p.est.abs() < 1e-12);
+            // Au-delà de PORTEE_VOISINE : None.
+            let loin = 20.0_f64.hypot(2.0);
+            assert_eq!(sol.point_du_sol([0.0, 20.0 / loin, -2.0 / loin]), None);
+        });
+    }
+
+    #[test]
+    fn plus_de_deux_voisines_ne_panique_pas() {
+        sur_la_route(CLIO, &[-5.0, 5.0, 9.0], |sol| {
+            assert_eq!(sol.photos.voisines.len(), 3);
+            let p = point(0.0, 2.0);
+            let r = sol.reconstitution(p);
+            assert!((r.parts.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+            let accords = sol.accords(|_, _| [0.5, 0.5, 0.5]);
+            assert_eq!(accords.len(), VOISINES_MAX);
+        });
     }
 }

@@ -21,7 +21,7 @@ pub const FORMAT_TEXTURE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Contenu de l'uniforme de `panorama.wgsl` : tuiles HD présentes et leur table (voir le shader).
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
 struct UniformePanorama {
     grille: [f32; 4],
     presentes: [f32; 4],
@@ -179,6 +179,7 @@ pub struct Panorama {
     tuiles: wgpu::Texture,
     grille: Option<Grille>,
     groupe: wgpu::BindGroup,
+    dernier_uniforme: Option<UniformePanorama>,
     /// Plus grande dimension de texture que la carte graphique accepte.
     limite_texture: u32,
 }
@@ -216,6 +217,7 @@ impl Panorama {
             tuiles,
             grille: None,
             groupe,
+            dernier_uniforme: None,
             limite_texture: device.limits().max_texture_dimension_2d,
         }
     }
@@ -280,6 +282,16 @@ impl Panorama {
         queue.write_buffer(&self.uniforme, 0, bytemuck::bytes_of(&uniforme));
     }
 
+    /// Comme [`Panorama::ecrire`], mais évite l'envoi GPU si l'uniforme n'a pas changé.
+    pub fn ecrire_si_change(&mut self, queue: &wgpu::Queue, table: &[i32; ENTREES_MAX]) {
+        let uniforme = UniformePanorama::new(self.grille, table);
+        if self.dernier_uniforme == Some(uniforme) {
+            return;
+        }
+        queue.write_buffer(&self.uniforme, 0, bytemuck::bytes_of(&uniforme));
+        self.dernier_uniforme = Some(uniforme);
+    }
+
     /// Largeur (texels) de la meilleure image présente : colonnes × largeur de tuile si la grille de tuiles est
     /// active, sinon largeur de la base.
     pub fn largeur_texels(&self) -> u32 {
@@ -301,6 +313,7 @@ impl Panorama {
                 if dimensions(&ancienne) != [1, 1, 1] {
                     self.reserve_base = Some(ancienne);
                 }
+                self.dernier_uniforme = None;
                 self.grille = grille.filter(|g| {
                     g.largeur_tuile.max(g.hauteur_tuile) <= self.limite_texture
                         && g.colonnes * g.lignes <= ENTREES_MAX as u32

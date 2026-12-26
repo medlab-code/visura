@@ -864,7 +864,7 @@ impl VueDuDessus {
     }
 
     /// Envoie à la carte graphique les photos voisines, pour la vue du dessus comme pour la visionneuse, puis rend de quoi
-    /// masquer le véhicule dès qu'une voisine y est, sans attendre le rendu de la vue du dessus. Ni la photo affichée : elle
+    /// masquer le véhicule dès que les voisines tenues y sont, sans attendre le rendu de la vue du dessus. Ni la photo affichée : elle
     /// ne s'envoie qu'au dessin, et montrerait son véhicule le temps d'une image à chaque changement de photo.
     pub fn masque_de_cette_image(
         &mut self,
@@ -914,17 +914,81 @@ impl VueDuDessus {
         })
     }
 
-    /// De quoi masquer le véhicule dans la visionneuse ; `None` si son bouton est éteint, ou si aucune voisine n'est encore
-    /// dans la carte graphique. `droite` : la droite de largeur que montre la photo ([`EntreesDuMasque::limite`]).
+    /// De quoi masquer le véhicule dans la visionneuse ; `None` si son bouton est éteint, ou si les voisines tenues ne sont
+    /// pas encore toutes dans la carte graphique. `droite` : la droite de largeur que montre la photo ([`EntreesDuMasque::limite`]).
     pub fn entrees_du_masque(&mut self, droite: Option<&Droite>) -> Option<EntreesDuMasque<'_>> {
-        self.accords = self.accords_a_jour();
+        let a_jour = {
+            let scene = self.scene.as_ref()?;
+            let dessinables = self.voisines.dessinables();
+            if !self.masque_la_photo() || dessinables.is_empty() || self.voisines.nappe().is_none()
+            {
+                None
+            } else {
+                let terrain = self
+                    .terrain_de(&scene.photo)
+                    .filter(|_| scene.pose.sol_plat.is_none())
+                    .map(|t| t.version);
+                let deja_valide = self.accords.as_ref().is_some_and(|(ancienne, _)| {
+                    ancienne.photo == scene.photo
+                        && ancienne.pose == scene.pose
+                        && ancienne.sd == scene.sd.is_some()
+                        && ancienne.terrain == terrain
+                        && ancienne.voisines.len() == dessinables.len()
+                        && ancienne.voisines.iter().zip(&dessinables).all(|(a, d)| {
+                            a.0 == d.cote && a.1 == *d.photo.pose && a.2 == d.photo.position
+                        })
+                });
+                if deja_valide {
+                    Some(None)
+                } else {
+                    let cle = CleAccords {
+                        photo: scene.photo.clone(),
+                        pose: scene.pose,
+                        sd: scene.sd.is_some(),
+                        terrain,
+                        voisines: dessinables
+                            .iter()
+                            .map(|d| (d.cote, *d.photo.pose, d.photo.position))
+                            .collect(),
+                    };
+                    let nappe = Arc::clone(self.voisines.nappe()?);
+                    let entrees = EntreesDuMasque {
+                        nappe,
+                        affichee: PhotoDessus::nouvelle(ORIGINE, &scene.pose, &scene.contour),
+                        sol: self.maillage_de(scene),
+                        limite: None,
+                        accords: Vec::new(),
+                        tables: Vec::new(),
+                        voisines: dessinables.iter().map(|d| d.photo).collect(),
+                    };
+                    let accords = match &scene.sd {
+                        Some(affichee) => entrees.sous_le_vehicule().accords(|source, place| {
+                            match source {
+                                Source::Affichee => affichee.as_ref(),
+                                Source::Voisine(rang) => dessinables[rang].sd,
+                            }
+                            .couleur_autour(place)
+                        }),
+                        None => vec![Accord::default(); dessinables.len()],
+                    };
+                    Some(Some((cle, accords)))
+                }
+            }
+        };
+        match a_jour {
+            None => {
+                self.accords = None;
+                return None;
+            }
+            Some(Some(nouveaux)) => self.accords = Some(nouveaux),
+            Some(None) => {}
+        }
         let camera = self.scene.as_ref()?.pose.position;
         let (_, accords) = self.accords.as_ref()?;
-        Some(EntreesDuMasque {
-            accords: accords.clone(),
-            limite: droite.map(|droite| Limite::avant_la_droite(droite, camera)),
-            ..self.entrees_du_masque_sans_accord()?
-        })
+        let mut entrees = self.entrees_du_masque_sans_accord()?;
+        entrees.accords = accords.clone();
+        entrees.limite = droite.map(|droite| Limite::avant_la_droite(droite, camera));
+        Some(entrees)
     }
 
     fn entrees_du_masque_sans_accord(&self) -> Option<EntreesDuMasque<'_>> {
@@ -945,42 +1009,6 @@ impl VueDuDessus {
         })
     }
 
-    /// Accord des couleurs des voisines montrées, repris du dernier calcul si rien n'a changé ; nul sans la SD de la photo
-    /// affichée.
-    fn accords_a_jour(&self) -> Option<(CleAccords, Vec<Accord>)> {
-        let entrees = self.entrees_du_masque_sans_accord()?;
-        let scene = self.scene.as_ref()?;
-        let cle = CleAccords {
-            photo: scene.photo.clone(),
-            pose: scene.pose,
-            sd: scene.sd.is_some(),
-            terrain: self.terrain_de(&scene.photo).map(|t| t.version),
-            voisines: entrees
-                .tables
-                .iter()
-                .zip(&entrees.voisines)
-                .map(|((cote, _), voisine)| (*cote, *voisine.pose, voisine.position))
-                .collect(),
-        };
-        if let Some((ancienne, accords)) = &self.accords
-            && *ancienne == cle
-        {
-            return Some((cle, accords.clone()));
-        }
-        let images: Vec<&Image> = self.voisines.dessinables().iter().map(|d| d.sd).collect();
-        let accords = match &scene.sd {
-            Some(affichee) => entrees.sous_le_vehicule().accords(|source, place| {
-                match source {
-                    Source::Affichee => affichee.as_ref(),
-                    Source::Voisine(rang) => images[rang],
-                }
-                .couleur_autour(place)
-            }),
-            None => vec![Accord::default(); images.len()],
-        };
-        Some((cle, accords))
-    }
-
     /// Le véhicule de la photo affichée peut être masqué dans la visionneuse.
     pub fn masquable(&self) -> bool {
         self.masquable
@@ -989,8 +1017,10 @@ impl VueDuDessus {
     /// La visionneuse masque le véhicule de la photo `id` : bouton allumé, et une voisine au moins dans la carte graphique.
     /// Les poses peuvent encore changer, quand le terrain ou le recalage de la vue du dessus arrivent.
     pub fn masque_pret_pour(&self, id: &str) -> bool {
-        let scene = self.scene.as_ref().is_some_and(|scene| scene.photo == id);
-        scene && self.entrees_du_masque_sans_accord().is_some()
+        self.masque_la_photo()
+            && self.scene.as_ref().is_some_and(|scene| scene.photo == id)
+            && self.voisines.nappe().is_some()
+            && self.voisines.a_une_dessinable()
     }
 
     /// La photo de la scène, posée, avec l'état de son calage ; `None` sans scène (photo qui ne se prête pas à la vue,

@@ -136,15 +136,8 @@ impl Grille {
             .collect()
     }
 
-    /// Altitude (m) au point (`est`, `nord`) en mètres depuis le centre, par interpolation bilinéaire ; bornée au
-    /// bord de la grille (`terrainAt`).
-    pub fn altitude(&self, est: f64, nord: f64) -> f64 {
-        self.altitude_et_pente(est, nord).0
-    }
-
-    /// Altitude (m) et pente (m/m vers l'est, m/m vers le nord) de la maille qui contient le point : la pente de
-    /// l'interpolation bilinéaire, utile à la recherche d'un croisement avec un rayon.
-    pub fn altitude_et_pente(&self, est: f64, nord: f64) -> (f64, f64, f64) {
+    /// Interpolation bilinéaire : les quatre sommets de la maille et les fractions (u, v).
+    fn maille(&self, est: f64, nord: f64) -> (f64, f64, f64, f64, f64, f64) {
         let n = self.cote;
         let borne = (n - 1) as f64 - 0.001;
         let demi = (n - 1) as f64 * PAS / 2.0;
@@ -153,7 +146,20 @@ impl Grille {
         let (i, j) = (x.floor() as usize, y.floor() as usize);
         let (u, v) = (x - i as f64, y - j as f64);
         let z = |a: usize, b: usize| self.altitudes[b * n + a];
-        let (z00, z10, z01, z11) = (z(i, j), z(i + 1, j), z(i, j + 1), z(i + 1, j + 1));
+        (z(i, j), z(i + 1, j), z(i, j + 1), z(i + 1, j + 1), u, v)
+    }
+
+    /// Altitude (m) au point (`est`, `nord`) en mètres depuis le centre, par interpolation bilinéaire ; bornée au
+    /// bord de la grille (`terrainAt`).
+    pub fn altitude(&self, est: f64, nord: f64) -> f64 {
+        let (z00, z10, z01, z11, u, v) = self.maille(est, nord);
+        (z00 * (1.0 - u) + z10 * u) * (1.0 - v) + (z01 * (1.0 - u) + z11 * u) * v
+    }
+
+    /// Altitude (m) et pente (m/m vers l'est, m/m vers le nord) de la maille qui contient le point : la pente de
+    /// l'interpolation bilinéaire, utile à la recherche d'un croisement avec un rayon.
+    pub fn altitude_et_pente(&self, est: f64, nord: f64) -> (f64, f64, f64) {
+        let (z00, z10, z01, z11, u, v) = self.maille(est, nord);
         let altitude = (z00 * (1.0 - u) + z10 * u) * (1.0 - v) + (z01 * (1.0 - u) + z11 * u) * v;
         let vers_l_est = ((z10 - z00) * (1.0 - v) + (z11 - z01) * v) / PAS;
         let vers_le_nord = ((z01 - z00) * (1.0 - u) + (z11 - z10) * u) / PAS;
@@ -537,5 +543,20 @@ mod tests {
         // La falaise reste à sa hauteur
         let haut = terrain.maillage.altitude(3.0, 6.0);
         assert!((haut - (510.0 + 0.09 - 0.42)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn altitude_egale_altitude_et_pente_zero() {
+        let cote = 5;
+        let altitudes = (0..cote * cote)
+            .map(|k| (k % cote) as f64 * 1.5 + (k / cote) as f64 * 2.3)
+            .collect();
+        let grille = Grille::nouvelle(cote, altitudes).unwrap();
+        for (est, nord) in [(0.0, 0.0), (0.37, -1.12), (-10.0, 10.0), (2.0, 1.999)] {
+            assert_eq!(
+                grille.altitude(est, nord),
+                grille.altitude_et_pente(est, nord).0
+            );
+        }
     }
 }

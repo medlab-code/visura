@@ -537,10 +537,10 @@ impl RenduDessus {
             .enumerate()
         {
             let slot = rang(*cote);
-            let Some(panorama) = &self.panoramas[slot] else {
+            let Some(panorama) = &mut self.panoramas[slot] else {
                 continue;
             };
-            panorama.ecrire(queue, table);
+            panorama.ecrire_si_change(queue, table);
             ecrire_uniforme(1 + k, photo, true);
             let vue_deformation = match entrees.deformations.get(k).copied().flatten() {
                 Some(champ) => {
@@ -576,7 +576,7 @@ impl RenduDessus {
                 }
                 None => None,
             };
-            voisines.push((1 + k, panorama, vue_deformation));
+            voisines.push((1 + k, slot, vue_deformation));
         }
         if !voisines.is_empty()
             && let Some(teinte) = &mut self.teinte
@@ -594,14 +594,17 @@ impl RenduDessus {
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         let teinte = self.teinte.as_ref().filter(|_| !voisines.is_empty());
         if let Some(teinte) = teinte {
-            let photos_seules: Vec<PhotoSeule> = std::iter::once((0, panorama))
-                .chain(voisines.iter().map(|&(rang, panorama, _)| (rang, panorama)))
-                .map(|(rang, panorama)| PhotoSeule {
-                    rang,
-                    panorama: panorama.groupe(),
-                    dessin: &self.dessins[rang].groupe,
-                })
-                .collect();
+            let photos_seules: Vec<PhotoSeule> =
+                std::iter::once((0, panorama))
+                    .chain(voisines.iter().filter_map(|&(rang, slot, _)| {
+                        Some((rang, self.panoramas[slot].as_ref()?))
+                    }))
+                    .map(|(rang, panorama)| PhotoSeule {
+                        rang,
+                        panorama: panorama.groupe(),
+                        dessin: &self.dessins[rang].groupe,
+                    })
+                    .collect();
             let maillage = Maillage {
                 sommets: &self.sommets,
                 indices,
@@ -663,7 +666,10 @@ impl RenduDessus {
             passe.set_bind_group(1, &self.dessins[0].groupe, &[]);
             passe.set_bind_group(2, &self.sans_teinte, &[]);
             passe.draw_indexed(0..nombre, 0, 0..1);
-            for ((rang, panorama, _), groupe) in voisines.iter().zip(&groupes_voisines) {
+            for ((rang, slot, _), groupe) in voisines.iter().zip(&groupes_voisines) {
+                let Some(panorama) = &self.panoramas[*slot] else {
+                    continue;
+                };
                 let groupe_final = groupe.as_ref().unwrap_or(&self.sans_teinte);
                 passe.set_bind_group(0, panorama.groupe(), &[]);
                 passe.set_bind_group(1, &self.dessins[*rang].groupe, &[]);
@@ -678,7 +684,7 @@ impl RenduDessus {
     /// De quoi masquer le véhicule dans la visionneuse, sans rendre la vue du dessus. Voir [`Masque::nouveau`]. Les
     /// tables des tuiles HD sont écrites ici : la visionneuse les lit dès cette image, même vue du dessus éteinte.
     pub fn masque_de_la_visionneuse(
-        &self,
+        &mut self,
         queue: &wgpu::Queue,
         entrees: &EntreesDuMasque,
     ) -> Option<Masque> {
@@ -686,8 +692,8 @@ impl RenduDessus {
             .tables
             .iter()
             .map(|(cote, table)| {
-                let panorama = self.panoramas[rang(*cote)].as_ref()?;
-                panorama.ecrire(queue, table);
+                let panorama = self.panoramas[rang(*cote)].as_mut()?;
+                panorama.ecrire_si_change(queue, table);
                 Some(PanoramaVoisin {
                     groupe: panorama.groupe().clone(),
                     table: *table,

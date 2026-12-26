@@ -41,6 +41,12 @@ impl Image {
     /// Couleur moyenne (0 à 1) des 3 × 3 pixels autour de la place normalisée (`x`, `y`) d'un panorama, dont les bords
     /// gauche et droit se touchent.
     pub fn couleur_autour(&self, (x, y): (f64, f64)) -> [f32; 3] {
+        if self.largeur == 0
+            || self.hauteur == 0
+            || self.rgba.len() < 4 * self.largeur as usize * self.hauteur as usize
+        {
+            return [0.0; 3];
+        }
         let (largeur, hauteur) = (i64::from(self.largeur), i64::from(self.hauteur));
         let colonne = (x * largeur as f64).floor() as i64;
         let ligne = (y * hauteur as f64).floor() as i64;
@@ -507,7 +513,11 @@ impl RenduPhoto {
         taille: [u32; 2],
     ) -> bool {
         let uniforme = self.mettre_a_jour(device, queue, envois, parametres, table);
-        let masquer = parametres.vehicule_masque && self.masque.is_some();
+        let masquer = parametres.vehicule_masque
+            && self
+                .masque
+                .as_ref()
+                .is_some_and(|m| m.dans_la_vue(parametres));
         let cle = Cle {
             uniforme,
             table: *table,

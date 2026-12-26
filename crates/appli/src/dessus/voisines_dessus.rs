@@ -172,6 +172,12 @@ impl Affichee<'_> {
     fn version_du_terrain(&self) -> Option<u64> {
         self.terrain.map(|(_, version)| version)
     }
+
+    fn version_du_maillage(&self) -> Option<u64> {
+        self.terrain
+            .filter(|_| self.pose.sol_plat.is_none())
+            .map(|(_, version)| version)
+    }
 }
 
 /// Une voisine qui sert : de quoi la recaler (fiche, SD, position, contour, pose d'origine) et, si la case « Véhicule
@@ -570,6 +576,11 @@ impl VoisinesDessus {
             .collect()
     }
 
+    /// Vrai si au moins une voisine tenue a sa base dans la carte graphique.
+    pub fn a_une_dessinable(&self) -> bool {
+        self.dessins().any(|(_, d)| d.prete())
+    }
+
     /// Voisines prêtes à dessiner (leur base est dans la carte graphique), précédente d'abord.
     pub fn dessinables(&self) -> Vec<Dessinable<'_>> {
         COTES
@@ -778,7 +789,7 @@ impl VoisinesDessus {
         }
         let cle = CleNappe {
             pose: *pose,
-            terrain: affichee.version_du_terrain(),
+            terrain: affichee.version_du_maillage(),
             voisines,
         };
         if self
@@ -808,7 +819,7 @@ impl VoisinesDessus {
             usages: self.usages,
             pose: *pose,
             cadre: *affichee.cadre,
-            terrain: affichee.version_du_terrain(),
+            terrain: affichee.version_du_maillage(),
             voisines: self.voisines_dessinees(),
         };
         if self.cle_tuiles.as_ref() == Some(&cle) {

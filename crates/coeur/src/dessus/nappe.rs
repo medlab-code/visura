@@ -9,7 +9,7 @@
 //! bord du véhicule, puis jusqu'au bout du fondu.
 
 use crate::dessus::contour::COLONNES;
-use crate::dessus::masque::{FONDU_DU_CONTOUR, Reconstitution, SousLeVehicule};
+use crate::dessus::masque::{FONDU_DU_CONTOUR, Reconstitution, SousLeVehicule, VOISINES_MAX};
 use crate::dessus::tuiles::{Tuile, tuile_du_pixel};
 use crate::repere::PointLocal;
 
@@ -49,6 +49,7 @@ impl Nappe {
             limite: None,
             ..*sol
         };
+        let cotes = sol.cotes_des_voisines();
         let mut sommets = Vec::with_capacity(SOMMETS);
         for colonne in 0..COLONNES {
             let u = colonne as f64 / COLONNES as f64;
@@ -62,20 +63,23 @@ impl Nappe {
                 // Au-delà de l'horizon, le sommet reste sur le précédent : un triangle vide.
                 let atteint = sol.point_vu(place);
                 point = atteint.unwrap_or(point);
+                let hauteur = sol.hauteur_du_sol(point);
                 sommets.push(Sommet {
                     point,
-                    hauteur: sol.hauteur_du_sol(point),
-                    sol: atteint
-                        .map_or_else(Reconstitution::default, |point| sol.reconstitution(point)),
+                    hauteur,
+                    sol: atteint.map_or_else(Reconstitution::default, |point| {
+                        sol.reconstitution_avec_hauteur(point, hauteur, &cotes)
+                    }),
                 });
             }
         }
         Some(Self { sommets })
     }
 
-    /// Triangles (trois indices de sommets chacun) où la part de la voisine `rang` se voit.
-    pub fn triangles(&self, rang: usize) -> Vec<u16> {
-        let mut indices = Vec::with_capacity(INDICES_MAX);
+    fn parcourir_triangles_visibles(&self, rang: usize, mut visite: impl FnMut([usize; 3])) {
+        if rang >= VOISINES_MAX || self.sommets.len() < SOMMETS {
+            return;
+        }
         for colonne in 0..COLONNES {
             let (ici, a_cote) = (
                 colonne * SOMMETS_PAR_COLONNE,
@@ -89,11 +93,19 @@ impl Nappe {
                         .iter()
                         .any(|&s| self.sommets[s].sol.parts[rang] > PART_VISIBLE)
                     {
-                        indices.extend(sommets.map(|s| s as u16));
+                        visite(sommets);
                     }
                 }
             }
         }
+    }
+
+    /// Triangles (trois indices de sommets chacun) où la part de la voisine `rang` se voit.
+    pub fn triangles(&self, rang: usize) -> Vec<u16> {
+        let mut indices = Vec::with_capacity(INDICES_MAX);
+        self.parcourir_triangles_visibles(rang, |sommets| {
+            indices.extend(sommets.map(|s| s as u16));
+        });
         indices
     }
 
@@ -104,11 +116,20 @@ impl Nappe {
             let Some((colonnes, lignes)) = *grille else {
                 return Vec::new();
             };
+            if rang >= sol.photos.voisines.len()
+                || rang >= VOISINES_MAX
+                || colonnes == 0
+                || lignes == 0
+            {
+                return Vec::new();
+            }
             let voisine = &sol.photos.voisines[rang];
             let mut lus = vec![false; self.sommets.len()];
-            for sommet in self.triangles(rang) {
-                lus[usize::from(sommet)] = true;
-            }
+            self.parcourir_triangles_visibles(rang, |sommets| {
+                for sommet in sommets {
+                    lus[sommet] = true;
+                }
+            });
             let mut tuiles: Vec<Tuile> = self
                 .sommets
                 .iter()
@@ -313,5 +334,31 @@ mod tests {
             limite: None,
         };
         assert_eq!(Nappe::nouvelle(&sol), None);
+    }
+
+    #[test]
+    fn nappe_supporte_les_indices_hors_bornes_et_grilles_vides() {
+        let pose = une_pose(1.9, 0.0, 0.0, 0.0);
+        let contour = Contour::Releve(&CLIO_5_BLANCHE);
+        let photo = |nord| PhotoDessus::nouvelle(point(0.0, nord), &pose, &contour);
+        let voisines = [photo(-5.0), photo(5.0)];
+        let sol = SousLeVehicule {
+            photos: Photos {
+                affichee: photo(0.0),
+                voisines: &voisines,
+                sol: None,
+            },
+            limite: None,
+        };
+        let nappe = Nappe::nouvelle(&sol).expect("contour relevé");
+        assert!(nappe.triangles(2).is_empty());
+        assert_eq!(
+            nappe.tuiles(&sol, &[Some((0, 0)), Some((16, 8)), Some((16, 8))])[0],
+            Vec::new()
+        );
+        assert_eq!(
+            nappe.tuiles(&sol, &[Some((0, 0)), Some((16, 8)), Some((16, 8))])[2],
+            Vec::new()
+        );
     }
 }
