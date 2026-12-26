@@ -90,11 +90,22 @@ pub fn creer_disposition(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-/// Dimensions (largeur, hauteur, couches) de la texture des tuiles pour une photo : 1×1×1 sans grille.
+/// Dimensions (largeur, hauteur, couches) de la texture des tuiles pour une photo : de 1 texel de côté sans grille.
 pub fn dimensions_tuiles(grille: Option<Grille>, couches: usize) -> [u32; 3] {
-    grille.map_or([1, 1, 1], |g| {
-        [g.largeur_tuile, g.hauteur_tuile, couches as u32]
+    let couches = couches_en_tableau(couches as u32);
+    grille.map_or([1, 1, couches], |g| {
+        [g.largeur_tuile, g.hauteur_tuile, couches]
     })
+}
+
+/// Couches à créer pour en avoir au moins `couches`. En OpenGL, wgpu devine le genre d'une texture : une seule couche fait
+/// une image simple, un multiple de 6 des cubes, et les tuiles y seraient noires. Une couche de plus en fait un tableau.
+fn couches_en_tableau(couches: u32) -> u32 {
+    match couches {
+        0 | 1 => 2,
+        _ if couches.is_multiple_of(6) => couches + 1,
+        _ => couches,
+    }
 }
 
 fn dimensions(texture: &wgpu::Texture) -> [u32; 3] {
@@ -186,7 +197,8 @@ impl Panorama {
         });
         let uniforme = creer_uniforme(device, size_of::<UniformePanorama>());
         let base = creer_texture(device, 1, 1, 1);
-        let tuiles = creer_texture(device, 1, 1, 1);
+        let [largeur, hauteur, couches] = dimensions_tuiles(None, 0);
+        let tuiles = creer_texture(device, largeur, hauteur, couches);
         let groupe = Self::creer_groupe(
             device,
             disposition,
@@ -356,6 +368,6 @@ mod tests {
             dimensions_tuiles(Some(grille_16()), 2),
             dimensions_tuiles(Some(grille_16()), 3)
         );
-        assert_eq!(dimensions_tuiles(None, 0), [1, 1, 1]);
+        assert_eq!(dimensions_tuiles(None, 0), [1, 1, 2]);
     }
 }

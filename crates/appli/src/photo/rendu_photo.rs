@@ -709,7 +709,22 @@ pub mod hors_ecran {
 
     /// Périphérique graphique d'essai avec ces limites, ou `None` sans adaptateur.
     pub fn peripherique_avec(limites: wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        ouvrir(wgpu::Backends::all(), limites)
+    }
+
+    /// Périphérique graphique d'essai par OpenGL, la voie de repli, ou `None` sans adaptateur.
+    pub fn peripherique_gl() -> Option<(wgpu::Device, wgpu::Queue)> {
+        ouvrir(
+            wgpu::Backends::GL,
+            wgpu::Limits::downlevel_webgl2_defaults(),
+        )
+    }
+
+    fn ouvrir(voies: wgpu::Backends, limites: wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: voies,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
         let adaptateur =
             bloquer(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
         bloquer(adaptateur.request_device(&wgpu::DeviceDescriptor {
@@ -838,8 +853,11 @@ pub mod hors_ecran {
 mod tests {
     use std::f64::consts::TAU;
 
-    use super::hors_ecran::{image, lire_image, peripherique, rendre, rendre_avec_loupe};
+    use super::hors_ecran::{
+        image, lire_image, peripherique, peripherique_gl, rendre, rendre_avec_loupe,
+    };
     use super::*;
+    use crate::dessus::voisines_dessus::COUCHES_PAR_VOISINE;
 
     const LARGEUR: u32 = 128;
     const HAUTEUR: u32 = 64;
@@ -957,6 +975,42 @@ mod tests {
             }
         }
         assert!(verifies > 7000, "{verifies} pixels vérifiés");
+    }
+
+    /// En OpenGL, wgpu prend un tableau de textures carrées pour des cubes quand son nombre de couches est multiple de 6.
+    #[test]
+    fn les_tuiles_hd_s_affichent_en_opengl_quel_que_soit_le_nombre_de_couches() {
+        let Some(peripherique) = peripherique_gl() else {
+            println!("pas d'OpenGL : essai de rendu non exécuté");
+            return;
+        };
+        let (rouge, vert) = ([255, 0, 0], [0, 255, 0]);
+        let regard = parametres(vue(22.5, -22.5, 20.0), ProjectionImage::Equirectangulaire);
+        for couches in [1, 2, 6, COUCHES_PAR_VOISINE, COUCHES_SECOND, COUCHES_MAX] {
+            let mut rendu = RenduPhoto::new(&peripherique.0, FORMAT_TEXTURE);
+            let grille = Grille {
+                largeur_tuile: 16,
+                hauteur_tuile: 16,
+                colonnes: 8,
+                lignes: 4,
+            };
+            // Tuile regardée : colonne 4, ligne 2, rangée dans la dernière couche
+            let mut table = SANS_TABLE;
+            table[2 * 8 + 4] = couches as i32 - 1;
+            let envois = vec![
+                Envoi::NouvellePhoto {
+                    grille: Some(grille),
+                    couches,
+                },
+                Envoi::Base(image(128, 64, |_, _| rouge)),
+                Envoi::Tuile {
+                    couche: couches - 1,
+                    image: image(16, 16, |_, _| vert),
+                },
+            ];
+            let pixels = rendre(&peripherique, &mut rendu, envois, &regard, &table);
+            assert_eq!(pixel(&pixels, 64, 32), vert, "{couches} couches");
+        }
     }
 
     #[test]
