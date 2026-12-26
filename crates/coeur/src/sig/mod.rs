@@ -243,39 +243,33 @@ fn est_nombre_canonique(t: &str) -> bool {
         && decimales.is_none_or(chiffres)
 }
 
+/// Nombre à la française, à 2 décimales au plus : « 12 345,68 », « -3,5 ».
 fn formater_nombre_fr(x: f64) -> String {
     if !x.is_finite() {
         return String::new();
     }
-    let arrondi = (x * 100.0).round() / 100.0;
-    let abs = arrondi.abs();
-    let negatif = arrondi < 0.0;
-    let entier = abs.trunc() as u64;
-    let centiemes = ((abs - entier as f64) * 100.0).round() as u64;
-    let mut partie_ent = entier.to_string();
-    if entier >= 10_000 {
-        let mut regroupe = String::with_capacity(partie_ent.len() + 4);
-        for (i, ch) in partie_ent.chars().rev().enumerate() {
-            if i > 0 && i % 3 == 0 {
-                regroupe.push(' ');
-            }
-            regroupe.push(ch);
-        }
-        partie_ent = regroupe.chars().rev().collect();
-    }
+    // Au-delà, les centièmes ne sont plus représentables et `x * 100.0` finirait par déborder.
+    let arrondi = if x.abs() < 1e13 {
+        (x * 100.0).round() / 100.0
+    } else {
+        x
+    };
+    let texte = format!("{:.2}", arrondi.abs());
+    let (entier, decimales) = texte.split_once('.').unwrap_or((&texte, ""));
+    let decimales = decimales.trim_end_matches('0');
     let mut sortie = String::new();
-    if negatif && (entier > 0 || centiemes > 0) {
+    if arrondi < 0.0 {
         sortie.push('-');
     }
-    sortie.push_str(&partie_ent);
-    if centiemes > 0 {
-        sortie.push(',');
-        if centiemes.is_multiple_of(10) {
-            sortie.push(char::from(b'0' + (centiemes / 10) as u8));
-        } else {
-            sortie.push(char::from(b'0' + (centiemes / 10) as u8));
-            sortie.push(char::from(b'0' + (centiemes % 10) as u8));
+    for (i, chiffre) in entier.chars().enumerate() {
+        if i > 0 && entier.len() > 4 && (entier.len() - i).is_multiple_of(3) {
+            sortie.push(' ');
         }
+        sortie.push(chiffre);
+    }
+    if !decimales.is_empty() {
+        sortie.push(',');
+        sortie.push_str(decimales);
     }
     sortie
 }
@@ -818,6 +812,11 @@ mod tests {
         assert_eq!(Valeur::Nombre(1985.0).formater(), "1985");
         assert_eq!(Valeur::Nombre(12345.678).formater(), "12 345,68");
         assert_eq!(Valeur::Nombre(-3.5).formater(), "-3,5");
+        assert_eq!(Valeur::Nombre(1.05).formater(), "1,05");
+        assert_eq!(Valeur::Nombre(-0.001).formater(), "0");
+        let tres_grand = format!("100{}", "_000".repeat(6)).replace('_', " ");
+        assert_eq!(Valeur::Nombre(1e20).formater(), tres_grand);
+        assert!(Valeur::Nombre(-1e300).formater().starts_with("-1"));
         assert_eq!(Valeur::Bool(true).formater(), "oui");
     }
 

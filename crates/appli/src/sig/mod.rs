@@ -51,6 +51,7 @@ use walkers::Projector;
 
 use crate::carte::projeter;
 use crate::carte::remplissage::maillage_du_polygone;
+use crate::enregistrer_sous::enregistrer_sous;
 use crate::historique::Historique;
 use crate::mesures::dessin_hauteur::{Cadre, projeter_sur_segment};
 use crate::sig::objets_du_releve::{ChampsDuReleve, ValeursEcrites};
@@ -731,7 +732,7 @@ impl SessionSig {
             let mut d = FileDialog::new()
                 .set_title("Enregistrer la couche en GeoJSON")
                 .set_file_name(&nom_propose)
-                .add_filter("GeoJSON", &["geojson", "json"])
+                .add_filter("GeoJSON", &["geojson"])
                 .set_parent(fenetre);
             if let Some(dossier) = dossier_defaut() {
                 d = d.set_directory(dossier);
@@ -752,13 +753,10 @@ impl SessionSig {
                     revision,
                 }))
             } else if let Some(d) = dialogue {
-                let Some(mut chemin) = d.save_file() else {
+                let Some(chemin) = enregistrer_sous(d, "geojson", || Ok(contenu.into_bytes()))?
+                else {
                     return Ok(None);
                 };
-                if chemin.extension().is_none() {
-                    chemin.set_extension("geojson");
-                }
-                ecrire_atomique(&chemin, contenu.as_bytes())?;
                 let nom = nom_fichier(&chemin);
                 Ok(Some(ResultatFichier::Enregistre {
                     chemin: Some(chemin),
@@ -795,20 +793,17 @@ impl SessionSig {
         let mut dialogue = FileDialog::new()
             .set_title("Exporter la couche en GeoJSON")
             .set_file_name(&nom_propose)
-            .add_filter("GeoJSON", &["geojson", "json"])
+            .add_filter("GeoJSON", &["geojson"])
             .set_parent(fenetre);
         if let Some(dossier) = dossier_defaut() {
             dialogue = dialogue.set_directory(dossier);
         }
         self.message = None;
         self.tache_fichier = Some(Tache::lancer(ctx, move || {
-            let Some(mut chemin) = dialogue.save_file() else {
+            let Some(chemin) = enregistrer_sous(dialogue, "geojson", || Ok(contenu.into_bytes()))?
+            else {
                 return Ok(None);
             };
-            if chemin.extension().is_none() {
-                chemin.set_extension("geojson");
-            }
-            ecrire_atomique(&chemin, contenu.as_bytes())?;
             Ok(Some(ResultatFichier::Exporte(format!(
                 "GeoJSON exporté : {}",
                 nom_fichier(&chemin)
@@ -840,13 +835,10 @@ impl SessionSig {
         }
         self.message = None;
         self.tache_fichier = Some(Tache::lancer(ctx, move || {
-            let Some(mut chemin) = dialogue.save_file() else {
+            let Some(chemin) = enregistrer_sous(dialogue, "csv", || Ok(contenu.into_bytes()))?
+            else {
                 return Ok(None);
             };
-            if chemin.extension().is_none() {
-                chemin.set_extension("csv");
-            }
-            ecrire_atomique(&chemin, contenu.as_bytes())?;
             Ok(Some(ResultatFichier::Exporte(format!(
                 "CSV exporté : {}",
                 nom_fichier(&chemin)

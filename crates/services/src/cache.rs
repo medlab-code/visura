@@ -79,7 +79,7 @@ pub fn ecrire_si_place(racine: &Path, sous_dossier: &str, cle: &str, contenu: &s
     )
 }
 
-/// Écrit un fichier du cache (et ses dossiers) si l'espace libre reste d'au moins 3 Go.
+/// Écrit un fichier du cache (et ses dossiers) s'il reste ensuite au moins 3 Go libres.
 ///
 /// Écrit dans un fichier temporaire puis renomme ; retourne `true` si l'écriture a réussi.
 pub fn ecrire_fichier_si_place(chemin: &Path, contenu: &[u8]) -> bool {
@@ -89,8 +89,8 @@ pub fn ecrire_fichier_si_place(chemin: &Path, contenu: &[u8]) -> bool {
     if std::fs::create_dir_all(dossier).is_err() {
         return false;
     }
-    let suffisant =
-        fs4::available_space(dossier).is_ok_and(|libre| libre >= ESPACE_LIBRE_MINIMAL_OCTETS);
+    let necessaire = ESPACE_LIBRE_MINIMAL_OCTETS + contenu.len() as u64;
+    let suffisant = fs4::available_space(dossier).is_ok_and(|libre| libre >= necessaire);
     suffisant && ecrire_atomique(chemin, contenu).is_ok()
 }
 

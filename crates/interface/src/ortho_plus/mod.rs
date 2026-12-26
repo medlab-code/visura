@@ -180,8 +180,10 @@ impl DemandesDeLaVue {
         demandes
     }
 
-    /// Toutes les demandes, les plus utiles à la fin : le chargeur les sert en premier.
-    fn toutes(self) -> Vec<Demande> {
+    /// Toutes les demandes, sans doublon, les plus utiles à la fin : le chargeur les sert en premier.
+    fn toutes(mut self) -> Vec<Demande> {
+        // Avant le zoom des voies, noms et routes viennent des mêmes tuiles.
+        self.noms.retain(|demande| !self.routes.contains(demande));
         let mut toutes = self.reperes;
         for liste in [self.communes, self.noms, self.routes, self.voies] {
             toutes.extend(liste);
@@ -963,6 +965,15 @@ mod tests {
         assert_eq!(nombres(11.0), [true, true, true, false, false]);
         assert_eq!(nombres(13.0), [true, true, true, true, false]);
         assert_eq!(nombres(26.0), [true; 5]);
+    }
+
+    #[test]
+    fn une_tuile_n_est_demandee_qu_une_fois() {
+        for zoom in [6.0, 7.0, 10.0, 14.0, 15.0, 18.0] {
+            let toutes = DemandesDeLaVue::new(vue(), zoom, &filtre()).toutes();
+            let uniques: std::collections::HashSet<_> = toutes.iter().collect();
+            assert_eq!(uniques.len(), toutes.len(), "zoom {zoom}");
+        }
     }
 
     #[test]

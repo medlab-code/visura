@@ -100,7 +100,7 @@ pub fn analyser(
         blocs.extend(
             noeuds
                 .into_iter()
-                .filter(|n| n.profondeur >= la_plus_fine - 1)
+                .filter(|n| n.profondeur >= la_plus_fine.saturating_sub(1))
                 .map(|n| (rang, n)),
         );
         dalles.push(dalle);

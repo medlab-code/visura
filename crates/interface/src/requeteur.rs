@@ -645,7 +645,8 @@ impl RequeteurGeo {
                             });
                         }
                         if let Some(err) = &self.message_erreur {
-                            theme::alerte(ui, theme::COULEUR_VIGILANCE, err);
+                            let couleur = theme::texte_colore(ui, theme::COULEUR_VIGILANCE);
+                            theme::alerte(ui, couleur, err);
                         }
                     }
                 });

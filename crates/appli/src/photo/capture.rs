@@ -126,6 +126,10 @@ impl Capture {
     /// À appeler à la fin de chaque image de la visionneuse : fait avancer la demande ; `zone` est le rectangle de la
     /// photo à l'écran.
     pub fn avancer(&mut self, ctx: &Context, zone: Rect) {
+        if self.message().is_none() {
+            // Un message périmé redemanderait un dessin à chaque image.
+            self.message = None;
+        }
         if let Some((_, instant)) = &self.message {
             ctx.request_repaint_after(DUREE_MESSAGE.saturating_sub(instant.elapsed()));
         }

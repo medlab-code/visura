@@ -481,13 +481,18 @@ pub(crate) fn parser_prs_route(json: &str) -> Result<Vec<PrRoute>, String> {
     Ok(prs)
 }
 
+/// Clé de cache des PR d'une route. La route est saisie par l'utilisateur : encodée, elle ne sort pas du dossier du cache.
+fn cle_des_prs(code_departement: &str, route: &str) -> String {
+    format!("prs_{code_departement}_{}", encoder_url(route))
+}
+
 /// Liste des PR numérotés d'une route dans un département, triés par numéro.
 pub fn prs_de_route(
     client: &ClientWeb,
     code_departement: &str,
     route: &str,
 ) -> Result<Vec<PrRoute>, String> {
-    let cle = format!("prs_{code_departement}_{route}");
+    let cle = cle_des_prs(code_departement, route);
     if let Some(racine) = client.cache()
         && let Some(json) = lire_si_frais(racine, "requeteur", &cle, AGE_MAXIMAL_CACHE)
         && let Ok(prs) = parser_prs_route(&json)
@@ -725,6 +730,13 @@ fn point_pr(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_cle_des_prs_est_un_nom_de_fichier() {
+        assert_eq!(cle_des_prs("21", "D974"), "prs_21_D974");
+        let cle = cle_des_prs("21", r"/../D9\7:4*?");
+        assert!(!cle.contains(['/', '\\', ':', '*', '?']), "{cle}");
+    }
 
     fn pr_d_essai() -> PrRoute {
         PrRoute {

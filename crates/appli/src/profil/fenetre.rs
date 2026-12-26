@@ -454,7 +454,8 @@ fn contenu(
             });
         }),
         Etape::Echec(echec) => centrer(ui, |ui| {
-            theme::alerte(ui, theme::COULEUR_VIGILANCE, &echec.raison);
+            let couleur = theme::texte_colore(ui, theme::COULEUR_VIGILANCE);
+            theme::alerte(ui, couleur, &echec.raison);
             reessayer = echec.relancable && ui.button("Réessayer").clicked();
         }),
     }

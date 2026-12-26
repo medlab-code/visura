@@ -84,7 +84,9 @@ pub struct Donnees {
     /// Change avec le département et à l'arrivée de son contour.
     pub version_territoire: u64,
     pub metropoles_masquees: bool,
-    /// Version des voies d'« Orthophoto + », `None` sur un autre fond.
+    /// Le fond est « Orthophoto + » : ses voies et ses communes sont dessinées.
+    pub fond_ortho_plus: bool,
+    /// Version des données d'« Orthophoto + », `None` si ni ce fond ni une route sélectionnée ne s'en servent.
     pub version_ortho_plus: Option<u64>,
     /// Identité du contour de recherche : change quand il est remplacé ou effacé.
     pub version_contour_recherche: u64,
@@ -201,6 +203,7 @@ mod tests {
                 version_parcelles: 0,
                 version_territoire: 1,
                 metropoles_masquees: true,
+                fond_ortho_plus: false,
                 version_ortho_plus: None,
                 version_contour_recherche: 1,
                 route_active: None,
@@ -272,6 +275,7 @@ mod tests {
             |c| c.donnees.version_filaire = None,
             |c| c.donnees.version_territoire += 1,
             |c| c.donnees.metropoles_masquees = false,
+            |c| c.donnees.fond_ortho_plus = true,
             |c| c.donnees.version_ortho_plus = Some(0),
             |c| c.donnees.version_contour_recherche += 1,
         ] {

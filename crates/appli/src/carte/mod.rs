@@ -1146,6 +1146,7 @@ impl Carte {
                     version_parcelles: parcelles.version,
                     version_territoire: territoire.version(),
                     metropoles_masquees: masquer_metropoles,
+                    fond_ortho_plus: fond == Fond::OrthophotoPlus,
                     version_ortho_plus: ortho_plus.map(CouchesOrthoPlus::version),
                     version_contour_recherche: version_contour,
                     route_active: route_active.map(services::requeteur::normaliser_route),

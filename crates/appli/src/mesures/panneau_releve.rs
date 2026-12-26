@@ -57,7 +57,8 @@ pub fn afficher(ui: &mut Ui, hauteur: &mut SessionHauteur, sig: &mut SessionSig)
     };
     precision(ui, hauteur);
     for alerte in alertes(hauteur) {
-        ui.add(Label::new(RichText::new(alerte).color(COULEUR_VIGILANCE).small()).wrap());
+        let couleur = theme::texte_colore(ui, COULEUR_VIGILANCE);
+        ui.add(Label::new(RichText::new(alerte).color(couleur).small()).wrap());
     }
     let valider = titre.inner;
     let entree = champs(ui, sig, objet);
@@ -265,7 +266,7 @@ fn boutons_du_choix(ui: &mut Ui, modifiee: bool, en_cours: bool) -> Option<Choix
             choix = Some(ChoixDeLaCouche::Enregistrer);
         }
         let texte = RichText::new("Elle a des modifications non enregistrées.").small();
-        ui.label(texte.color(COULEUR_VIGILANCE));
+        ui.label(texte.color(theme::texte_colore(ui, COULEUR_VIGILANCE)));
     }
     if ui
         .add(

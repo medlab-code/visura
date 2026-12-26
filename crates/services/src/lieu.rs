@@ -138,6 +138,8 @@ fn simplifier(texte: &str) -> String {
         .map(sans_accent)
         .collect();
     minuscules
+        .replace('œ', "oe")
+        .replace('æ', "ae")
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|mot| !mot.is_empty())
         .collect::<Vec<_>>()
@@ -1618,6 +1620,10 @@ mod tests {
         assert_eq!(
             simplifier("Avenue  Raymond-Poincaré"),
             "avenue raymond poincare"
+        );
+        assert_eq!(
+            simplifier("Rue du Sacré-Cœur"),
+            simplifier("RUE DU SACRE COEUR")
         );
         assert_eq!(simplifier("  "), "");
     }
