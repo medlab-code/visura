@@ -269,15 +269,16 @@ fn prolonger(troncons: &[Troncon], choisi: usize) -> Prolongee {
     if depart.niveau > 0 {
         ouvrages.push((depart.niveau, ligne[0], ligne[ligne.len() - 1]));
     }
+    // Communs aux deux bouts : sur une boucle, un tronçon ne prolonge la route que d'un côté.
+    let mut restants: Vec<&Troncon> = troncons
+        .iter()
+        .enumerate()
+        .filter(|&(i, t)| i != choisi && t.meme_route(depart))
+        .map(|(_, t)| t)
+        .collect();
     for _ in 0..2 {
         // Le second passage prolonge l'autre bout
         ligne.reverse();
-        let mut restants: Vec<&Troncon> = troncons
-            .iter()
-            .enumerate()
-            .filter(|&(i, t)| i != choisi && t.meme_route(depart))
-            .map(|(_, t)| t)
-            .collect();
         let mut ajoute = 0.0;
         while ajoute < PROLONGEMENT
             && let Some((rang, suite)) = suite_de_la_route(&ligne, &restants)
@@ -621,6 +622,22 @@ mod tests {
             ligne(&[(0.0, -5.0), (0.0, 5.0), (5.0, 30.0), (5.0, 130.0)])
         );
         assert!(route.atteint(-5.0) && !route.atteint(-5.1));
+    }
+
+    #[test]
+    fn sur_une_boucle_un_troncon_ne_sert_qu_une_fois() {
+        // Octogone d'environ 49 m de tour : le parcours d'un côté revient au départ
+        let sommet = |k: usize| {
+            let angle = (k as f64 * 45.0).to_radians();
+            (8.0 * angle.cos(), 8.0 * angle.sin())
+        };
+        let mut troncons: Vec<Troncon> = (0..8)
+            .map(|k| troncon(Some("D70"), &[sommet(k), sommet(k + 1)]))
+            .collect();
+        troncons[4].niveau = 1;
+        let boucle = prolonger(&troncons, 0);
+        assert_eq!(boucle.ligne.len(), 9, "8 côtés, chacun une fois");
+        assert_eq!(boucle.ouvrages.len(), 1);
     }
 
     #[test]
