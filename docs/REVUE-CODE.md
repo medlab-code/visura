@@ -44,6 +44,10 @@ Constats écartés après lecture du code :
 - `cache.rs` (`limiter_taille`) : le nettoyage de démarrage peut croiser « Vider le cache » sans dommage. Chacun passe les fichiers déjà retirés par l'autre, et un fichier de cache retiré en trop est relu sur le réseau.
 - `main.rs` (`avec_cache_defaut`) : l'avertissement n'est pas perdu. La carte fait le même contrôle, sur le même disque, et affiche « Cache disque inactif » avec la raison.
 - `dossier/mod.rs` (`lire_le_fichier`) : pas de taille maximale. Un dossier peut contenir une grosse couche SIG : une limite refuserait de rouvrir un travail enregistré. La lecture se fait sur un fil de fond.
+- `carte/tuiles_vectorielles.rs`, `cadastre_carte.rs` : le zoom vient des constantes de l'application (19 au plus), jamais d'un fichier. Un échec gardé après un succès est sans effet, car il est déjà plus vieux que le délai de nouvel essai. Les trois verrous par image ne sont disputés que par les fils de chargement, qui les tiennent un instant. Les anneaux du cadastre sont fermés par le format GeoJSON.
+- `photo/` (grilles et images vides) : `services::panoramax::grille` exige des nombres d'au moins 1 et des produits qui tiennent dans un `u32`. Le décodeur JPEG refuse une image de largeur ou de hauteur nulle (essayé sur des fichiers modifiés).
+- `dessus/rendu_dessus.rs` (`rendre`) : il n'y a que deux côtés, donc deux voisines au plus, et une assertion à la compilation lie `DESSINS_MAX` à ce nombre.
+- `dessus/vue_dessus.rs` : l'accord copié à chaque image a deux éléments au plus. Les sept paramètres d'`avancer` restent : un seul appel dans l'application, et les réunir dans une structure n'éclaircirait rien.
 - `mesure_largeur.rs` (`relire_les_largeurs_de_la_photo`) : pas de largeur négative. `decalages_permis` garde le bord droit à `ECART_MIN_ENTRE_BORDS` au moins du gauche.
 - `releve.rs` (`renoncer_a_placer`) : remettre `a_placer` à `false` ferait abandonner les visées par `suivre_l_objet` après « Refaire ». La question reposée est préférable.
 - `profil/` et `pont/`, divisions par zéro et valeurs non finies : pas de garde ajoutée dans les calculs, les données sont contrôlées à l'entrée. Les altitudes non finies deviennent des manques (`altimetrie.rs`), une ligne a au moins 2 points finis (`extraire_ligne`), les points d'un travers ou du profil en long sont à des distances toutes différentes, et `Tablier::niveau` ne divise que si `d0 < d <= d1`. L'intensité de référence nulle était déjà refusée dans `analyser`.
@@ -459,16 +463,16 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
 
 ### Lot 9 — `crates/appli` (`carte`, `photo` et `dessus`)
 
-- [ ] `crates/appli/src/photo/capture.rs` : remettre `self.message = None` dès que `DUREE_MESSAGE` est écoulée dans `Capture::avancer` (supprime le redessin continu permanent après une capture) et passer l'écriture PNG par `ecrire_atomique`.
-  - *Fait en partie : message effacé une fois périmé.*
+- [x] `crates/appli/src/photo/capture.rs` : remettre `self.message = None` dès que `DUREE_MESSAGE` est écoulée dans `Capture::avancer` (supprime le redessin continu permanent après une capture) et passer l'écriture PNG par `ecrire_atomique`.
+  - *Fait : message effacé une fois périmé, PNG écrit d'un seul coup.*
 - [x] `crates/appli/src/carte/mod.rs` et `couches_fixes.rs` : ajouter `voies_ortho_plus: fond == Fond::OrthophotoPlus` dans `CleCouches::donnees` pour invalider le cache des couches fixes lors du changement de fond avec une route active.
   - *Fait : champ nommé `fond_ortho_plus`.*
-- [ ] `crates/appli/src/carte/{tuiles_vectorielles,cadastre_carte,territoire}.rs` : sécuriser `1u32 << z`, nettoyer `Etat::echecs` sur succès et regrouper les verrous dans `demander_visibles`, vérifier `anneau.first() == anneau.last()` dans `formes_en_evidence`, gérer `!tache.en_cours()` dans `Territoire::avancer`.
-  - *Fait en partie : tâche interrompue dans `Territoire::avancer`.*
-- [ ] `crates/appli/src/photo/{mod,panorama,rendu_photo,recherches}.rs` : valider `> 0` et `checked_mul` dans `grille_utilisable` / `Panorama::appliquer` / `image_valide`, garder `largeur > 0 && hauteur > 0` dans `Image::couleur_autour`, gérer `!tache.en_cours()` dans `Recherches::relever_{paquet,alentours}`.
-  - *Fait en partie : tâches interrompues dans `relever_paquet` et `relever_alentours`.*
-- [ ] `crates/appli/src/dessus/{vue_dessus,rendu_dessus}.rs` : gérer `!tache.en_cours()` dans `VueDuDessus::relever_la_lecture`, borner `.take(DESSINS_MAX - 1)` dans `RenduDessus::rendre`, supprimer `#[allow(clippy::too_many_arguments)]` sur `VueDuDessus::avancer` et éviter le double calcul/clonage dans `entrees_du_masque`.
-  - *Fait en partie : tâche interrompue dans `relever_la_lecture`.*
+- [x] `crates/appli/src/carte/{tuiles_vectorielles,cadastre_carte,territoire}.rs` : sécuriser `1u32 << z`, nettoyer `Etat::echecs` sur succès et regrouper les verrous dans `demander_visibles`, vérifier `anneau.first() == anneau.last()` dans `formes_en_evidence`, gérer `!tache.en_cours()` dans `Territoire::avancer`.
+  - *Fait : tâche interrompue dans `Territoire::avancer`. Le reste est sans effet, voir « Suivi des corrections ».*
+- [x] `crates/appli/src/photo/{mod,panorama,rendu_photo,recherches}.rs` : valider `> 0` et `checked_mul` dans `grille_utilisable` / `Panorama::appliquer` / `image_valide`, garder `largeur > 0 && hauteur > 0` dans `Image::couleur_autour`, gérer `!tache.en_cours()` dans `Recherches::relever_{paquet,alentours}`.
+  - *Fait : tâches interrompues dans `relever_paquet` et `relever_alentours`. Le reste est déjà contrôlé à l'entrée, voir « Suivi des corrections ».*
+- [x] `crates/appli/src/dessus/{vue_dessus,rendu_dessus}.rs` : gérer `!tache.en_cours()` dans `VueDuDessus::relever_la_lecture`, borner `.take(DESSINS_MAX - 1)` dans `RenduDessus::rendre`, supprimer `#[allow(clippy::too_many_arguments)]` sur `VueDuDessus::avancer` et éviter le double calcul/clonage dans `entrees_du_masque`.
+  - *Fait : tâche interrompue dans `relever_la_lecture`. Le reste est laissé tel quel, voir « Suivi des corrections ».*
 
 ### Lot 10 — `crates/appli` (`mesures`, `profil`, `ponts`, `sig` et `boite`)
 

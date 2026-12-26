@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 use eframe::egui::{
     Align2, Area, Button, ColorImage, Context, Frame, Id, Order, Pos2, Rect, Sense, Ui, vec2,
 };
+use image::codecs::png::PngEncoder;
+use image::{ExtendedColorType, ImageEncoder};
+use services::fichier::ecrire_atomique;
 
 use crate::horloge::{self, DateHeure};
 use crate::photo::{barre_photo, fichier_image};
@@ -368,9 +371,13 @@ pub(crate) fn decouper(
     (largeur as u32, hauteur as u32, octets)
 }
 
+/// Écrit le PNG d'un seul coup : une capture interrompue ne laisse pas d'image tronquée.
 fn enregistrer_png(chemin: &Path, largeur: u32, hauteur: u32, octets: &[u8]) -> Result<(), String> {
-    image::save_buffer(chemin, octets, largeur, hauteur, image::ColorType::Rgba8)
-        .map_err(|e| format!("Capture impossible : {} : {e}", chemin.display()))
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(octets, largeur, hauteur, ExtendedColorType::Rgba8)
+        .map_err(|e| format!("Capture impossible : {} : {e}", chemin.display()))?;
+    ecrire_atomique(chemin, &png).map_err(|e| format!("Capture impossible : {e}"))
 }
 
 #[cfg(test)]
@@ -467,5 +474,23 @@ mod tests {
         capture.demander(Mode::Annotee, "id", None, false);
         assert_eq!(capture.masque(), None);
         assert!(capture.menu_ouvert);
+    }
+
+    #[test]
+    fn la_capture_se_relit_et_ne_laisse_pas_de_fichier_temporaire() {
+        let dossier =
+            std::env::temp_dir().join(format!("visura-essai-capture-{}", std::process::id()));
+        std::fs::create_dir_all(&dossier).unwrap();
+        let chemin = dossier.join("vue.png");
+        let octets = [10, 20, 30, 255, 40, 50, 60, 255];
+        enregistrer_png(&chemin, 2, 1, &octets).unwrap();
+        let relue = image::open(&chemin).unwrap().to_rgba8();
+        let fichiers = std::fs::read_dir(&dossier).unwrap().count();
+        std::fs::remove_dir_all(&dossier).unwrap();
+        assert_eq!(
+            (relue.dimensions(), relue.into_raw()),
+            ((2, 1), octets.to_vec())
+        );
+        assert_eq!(fichiers, 1);
     }
 }
