@@ -67,7 +67,7 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | Pente | étiquette violette ; titre « montée de 3,1 % » | P4 |
 | Cassure nette | une pente par partie, petit trait à la limite, « puis » dans le titre | P4 |
 | Point 0 | pointillé vertical jusqu'à la hauteur de la caméra | P4 |
-| Carrefours, fin de route | nom au-dessus du cadre, pointillé jusqu'au terrain | P4 |
+| Carrefours, fin de route | voies en clair (« l'impasse de l'Abreuvoir »), nom au-dessus du cadre, pointillé jusqu'au terrain | P4 |
 | Cours d'eau franchis | triangle bleu et nom au-dessus du cadre, pointillé bleu jusqu'au terrain | P4 |
 | Creux comblé | tirets et nom | P5 |
 | Pont | nom, tablier en trait plein, source du tablier en légende | P5 |
@@ -91,7 +91,7 @@ La colonne « Lot » renvoie au paragraphe 6. Rien n'est abandonné.
 | Agrandir le graphique, replier la légende | P2 |
 | Vue du dessus allumée et bords gardés à l'ouverture | P3 |
 | « Analyse fine » avec avancement, bilanciel réseau, grisé une fois faite | P6, fait |
-| PNG (graphiques, titre, légende) | P7, fait |
+| PNG (graphiques, titre, légende), à la hauteur utile des graphiques | P7, fait |
 | PDF A4 paysage vectoriel, 2e page en option, QR code et adresse de la photo | P7, fait |
 
 ## 3. Regard critique sur le calcul

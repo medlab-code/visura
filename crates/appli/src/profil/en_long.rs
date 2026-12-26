@@ -7,11 +7,15 @@
 //! Porté de `web-measures` (`src/profil-long.js::drawLong`). Exagération verticale fixe (hauteurs ×2) : c'est la
 //! hauteur du graphique qui s'adapte, jamais l'échelle.
 
+use coeur::pont::noms::avec_de;
 use coeur::profil::{EnLong, Fond, GenreOuvrage, GenreRepere, Origine, Ouvrage};
 use interface::theme::nombre;
 
 use super::preferences::Element;
-use super::scene::{Align, Encre, Forme, Ligne, Mesure, Point, Police, Sujet, Texte, nom_du_cours};
+use super::scene::{
+    Align, Encre, Forme, Ligne, Mesure, Point, Police, Sujet, Texte, nom_de_la_voie, nom_du_cours,
+    noms_des_voies,
+};
 
 /// Hauteurs ×2 par rapport aux distances (comprimée si la bande fixe est trop basse pour tout le relief).
 const EXAGERATION: f64 = 2.0;
@@ -21,7 +25,7 @@ const HAUTEUR_MAX: f32 = 480.0;
 /// Marges du graphique.
 pub(super) const MARGE_GAUCHE: f32 = 52.0;
 pub(super) const MARGE_DROITE: f32 = 26.0;
-const MARGE_BAS: f32 = 38.0;
+const MARGE_BAS: f32 = 48.0;
 /// Titre au-dessus, puis rangs des noms de repères.
 const HAUT_TITRE: f32 = 26.0;
 const INTERLIGNE: f32 = 14.0;
@@ -39,6 +43,8 @@ const RELIEF_MIN: f64 = 2.0;
 const BANDE_DEFAUT: [f64; 5] = [-10.0, -5.0, 0.0, 5.0, 10.0];
 /// Portée dessinée du graphique, de chaque côté de la photo (m) : la grille et tout ce qui s'y pose y sont coupés.
 const PORTEE_DESSIN: f64 = 50.0;
+/// Rangées de noms au-dessus du graphique, au plus.
+const RANGEES_MAX: usize = 8;
 /// Le fond d'un pont est en eau jusqu'à cette hauteur au-dessus de son point le plus bas (m).
 const NIVEAU_DE_L_EAU: f64 = 0.3;
 /// Pas d'échantillonnage de la plateforme posée sur un tablier (m), pour suivre son inclinaison.
@@ -140,6 +146,11 @@ fn preparer<'a>(sujet: &'a Sujet, largeur: f32, mesurer: Mesure<'_>) -> Option<P
         pxm_ref,
         relief_m,
     })
+}
+
+/// Hauteur sous laquelle le graphique ne se dessine pas.
+pub(super) fn hauteur_minimale(sujet: &Sujet, largeur: f32, mesurer: Mesure<'_>) -> Option<f32> {
+    Some(preparer(sujet, largeur, mesurer)?.haut + HAUTEUR_MIN + MARGE_BAS)
 }
 
 /// Hauteur souhaitée pour afficher le profil en long à l'exagération nominale `×2`.
@@ -286,7 +297,7 @@ impl<'a> Trace<'a> {
             ));
             self.textes.push(Texte {
                 ligne: legere(format!("{}{} m", signe(d), nombre(d.abs(), 0))),
-                place: (self.x(d), self.bas() + 10.0),
+                place: (self.x(d), self.bas() + 14.0),
                 align: Align::Milieu,
                 sur_fond: false,
             });
@@ -363,7 +374,7 @@ impl<'a> Trace<'a> {
         ));
         self.textes.push(Texte {
             ligne: legere("travers"),
-            place: (self.x(0.0), self.bas() + 21.0),
+            place: (self.x(0.0), self.bas() + 28.0),
             align: Align::Milieu,
             sur_fond: false,
         });
@@ -652,7 +663,7 @@ impl<'a> Trace<'a> {
                     police: nom.police(rang),
                     encre: if nom.eau {
                         Encre::EauTexte
-                    } else if rang == 0 {
+                    } else if nom.en_tete(rang) {
                         Encre::Texte
                     } else {
                         Encre::Discret
@@ -767,6 +778,8 @@ fn legere(texte: impl Into<String>) -> Ligne {
 struct Nom {
     d: f64,
     lignes: Vec<String>,
+    /// Lignes occupées par le premier texte.
+    lignes_de_tete: usize,
     a_droite: bool,
     /// Cours d'eau : triangle bleu au terrain et nom en bleu, au lieu du point gris du repère.
     eau: bool,
@@ -779,8 +792,13 @@ struct Nom {
 }
 
 impl Nom {
+    /// Cette ligne est-elle du premier texte, en gras, même coupé en plusieurs lignes ?
+    fn en_tete(&self, rang: usize) -> bool {
+        rang < self.lignes_de_tete
+    }
+
     fn police(&self, rang: usize) -> Police {
-        if self.eau || rang > 0 {
+        if self.eau || !self.en_tete(rang) {
             Police::LEGERE
         } else {
             Police::FORTE
@@ -816,23 +834,14 @@ fn noms_des_reperes(
             // « fin de la D16 » (la route s'arrête : le profil aussi), puis « carrefour avec … »
             let mut lignes: Vec<String> = Vec::new();
             if repere.genre == GenreRepere::Fin {
-                let route = repere.voie.as_deref().map_or_else(
-                    || "la route".to_owned(),
-                    |voie| {
-                        if voie.len() > 1
-                            && voie.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-                            && voie.chars().skip(1).any(|c| c.is_ascii_digit())
-                        {
-                            format!("la {voie}")
-                        } else {
-                            voie.to_owned()
-                        }
-                    },
-                );
-                lignes.push(format!("fin de {route}"));
+                let route = repere
+                    .voie
+                    .as_deref()
+                    .map_or_else(|| "la route".to_owned(), nom_de_la_voie);
+                lignes.push(format!("fin {}", avec_de(&route)));
             }
             if !repere.voies.is_empty() {
-                lignes.push(format!("carrefour avec {}", repere.voies.join(", ")));
+                lignes.push(format!("carrefour avec {}", noms_des_voies(&repere.voies)));
             }
             if lignes.is_empty() {
                 continue;
@@ -840,6 +849,7 @@ fn noms_des_reperes(
             noms.push(Nom {
                 d: repere.distance,
                 lignes,
+                lignes_de_tete: 1,
                 a_droite: true,
                 eau: false,
                 x_texte: x(repere.distance),
@@ -857,6 +867,7 @@ fn noms_des_reperes(
             noms.push(Nom {
                 d: franchi.le_long,
                 lignes: vec![nom_du_cours(franchi.nom.as_deref(), &franchi.nature)],
+                lignes_de_tete: 1,
                 a_droite: true,
                 eau: true,
                 x_texte: x(franchi.le_long),
@@ -881,6 +892,7 @@ fn noms_des_reperes(
             noms.push(Nom {
                 d: (a_vue + b_vue) / 2.0,
                 lignes: vec![o.nom.clone().unwrap_or_else(|| mot.to_owned())],
+                lignes_de_tete: 1,
                 a_droite: true,
                 eau: false,
                 x_texte: 0.0,
@@ -921,11 +933,15 @@ fn noms_des_reperes(
             room_gauche
         };
         if larg > place_max && place_max > 20.0 {
-            let mut coupees = Vec::new();
+            let (mut coupees, mut tete) = (Vec::new(), 0);
             for (rang, ligne) in nom.lignes.iter().enumerate() {
                 coupees.extend(couper(ligne, place_max - 4.0, nom.police(rang), mesurer));
+                if rang == 0 {
+                    tete = coupees.len();
+                }
             }
             nom.lignes = coupees;
+            nom.lignes_de_tete = tete;
         }
         let largeur_texte = nom.largeur(mesurer) - 4.0;
         if nom.a_droite {
@@ -940,14 +956,25 @@ fn noms_des_reperes(
             nom.de = (nom.x_texte - largeur_texte).max(bord_gauche);
         }
     }
+    etager(noms, x)
+}
+
+/// Étage les noms sans qu'un pointillé en traverse un autre : un nom écrit à droite passe au-dessus de ceux des repères
+/// plus à droite, qu'il recouvrirait ; de même à gauche.
+fn etager(mut noms: Vec<Nom>, x: &impl Fn(f64) -> f32) -> Vec<Nom> {
+    noms.sort_by(|a, b| {
+        let vers_le_texte = if a.a_droite {
+            a.d.total_cmp(&b.d)
+        } else {
+            b.d.total_cmp(&a.d)
+        };
+        b.a_droite.cmp(&a.a_droite).then(vers_le_texte)
+    });
     for i in 0..noms.len() {
-        while noms[i].rangee < 8
-            && noms
-                .iter()
-                .enumerate()
-                .any(|(j, autre)| j != i && se_couvrent(&noms[i], autre, x))
-        {
-            noms[i].rangee += 1;
+        let (poses, reste) = noms.split_at_mut(i);
+        let nom = &mut reste[0];
+        while nom.rangee < RANGEES_MAX && poses.iter().any(|autre| se_couvrent(nom, autre, x)) {
+            nom.rangee += 1;
         }
     }
     noms

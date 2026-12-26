@@ -72,7 +72,7 @@ pub fn nom_complet(nom: Option<String>, route: Option<String>) -> String {
     }
 }
 
-/// Route franchie, avec son article : « l'A6 », « la D905 », « la rue de Paris » ; `None` si `nom` n'en donne pas.
+/// Route, avec son article : « l'A6 », « la D905 », « la rue de Paris » ; `None` si `nom` n'en donne pas.
 pub fn route(nom: &str) -> Option<String> {
     let nom = sans_doublon(nom);
     if est_un_numero(&nom) {
@@ -158,7 +158,7 @@ pub fn au_dessus_de(noms: Vec<String>) -> Option<String> {
 }
 
 /// « de » devant un nom avec article : « de l'Armançon », « du chemin », « d'une route » ; « d'Ouche » sans article.
-fn avec_de(nom: &str) -> String {
+pub fn avec_de(nom: &str) -> String {
     for (article, de) in [
         ("le ", "du "),
         ("les ", "des "),

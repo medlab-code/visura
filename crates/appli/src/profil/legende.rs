@@ -10,7 +10,7 @@ use coeur::profil::{
 use interface::theme::nombre;
 
 use super::preferences::Element;
-use super::scene::{Sujet, nom_des_voisins, nom_du_travers, valeur_du_devers};
+use super::scene::{Sujet, nom_des_voisins, nom_du_travers, noms_des_voies, valeur_du_devers};
 
 /// Ligne de résultat.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,7 +49,7 @@ pub fn resultats(sujet: &Sujet) -> Vec<Ligne> {
                 "Carrefour",
                 format!(
                     "avec {} à {} m {sens} la photo : bords peu sûrs",
-                    carrefour.voies.join(", "),
+                    noms_des_voies(&carrefour.voies),
                     nombre(carrefour.distance.abs(), 0)
                 ),
             )

@@ -266,6 +266,7 @@ impl<'a> Sujet<'a> {
             Element::Eau => {
                 !self.profil.eau.cours.is_empty()
                     || !self.profil.eau.traverses.is_empty()
+                    || !self.profil.eau.franchissements.is_empty()
                     || self.nuage.is_some_and(|n| !n.eau.is_empty())
             }
             Element::Ouvrages => self
@@ -438,6 +439,31 @@ fn hauteur_utile_travers(sujet: &Sujet, largeur: f32) -> f32 {
     (((haut - fond).max(0.0) * echelle) as f32 + MARGE_ETIQUETTES_TRAVERS).max(HAUTEUR_MIN)
 }
 
+/// Le travers d'une image exportée ne prend pas plus, même sur un fort relief.
+const TRAVERS_MAX_EXPORT: f32 = 300.0;
+
+/// Hauteur d'une image exportée, avec ou sans le profil en long : la place utile à chaque graphique, sans vide au-dessus.
+pub fn hauteur_a_exporter(sujet: &Sujet, largeur: f32, mesurer: Mesure, avec_long: bool) -> f32 {
+    let long = if avec_long {
+        en_long::hauteur_souhaitee(sujet, largeur, mesurer).map_or(0.0, |long| ECART + long)
+    } else {
+        0.0
+    };
+    let travers = hauteur_utile_travers(sujet, largeur).min(TRAVERS_MAX_EXPORT);
+    (MARGE_HAUT + travers + MARGE_BAS + hauteur_de_la_cle(sujet, largeur, mesurer) + long).ceil()
+}
+
+/// Voies d'un carrefour, en clair : « la D70, l'impasse de l'Abreuvoir ».
+pub fn noms_des_voies(voies: &[String]) -> String {
+    let noms: Vec<String> = voies.iter().map(|voie| nom_de_la_voie(voie)).collect();
+    noms.join(", ")
+}
+
+/// Nom d'une voie de la BD TOPO en clair, avec son article ; tel quel s'il n'est pas reconnu.
+pub fn nom_de_la_voie(voie: &str) -> String {
+    coeur::pont::noms::route(voie).unwrap_or_else(|| voie.to_owned())
+}
+
 fn composer_avec(
     sujet: &Sujet,
     (largeur, hauteur): (f32, f32),
@@ -455,7 +481,14 @@ fn composer_avec(
         let place_long = match en_long::hauteur_souhaitee(sujet, largeur, mesurer) {
             Some(souhaitee) => {
                 let libre_pour_long = (disponible - hauteur_utile_travers(sujet, largeur)).max(0.0);
-                place_base.max(souhaitee.min(libre_pour_long)).min(plafond)
+                // Un peu à l'étroit plutôt qu'absent, tant que le travers garde la moitié de la place
+                let minimale = en_long::hauteur_minimale(sujet, largeur, mesurer)
+                    .filter(|&minimale| minimale <= disponible / 2.0)
+                    .unwrap_or(0.0);
+                place_base
+                    .max(souhaitee.min(libre_pour_long))
+                    .max(minimale)
+                    .min(plafond)
             }
             None => place_base.min(plafond),
         };
@@ -2402,6 +2435,7 @@ mod tests {
             .textes
             .iter()
             .filter(|t| t.ligne.texte == "pont de la Vouge")
+            .filter(|t| t.place.1 < scene.cadre.boite.bas)
             .map(|t| t.place)
             .collect();
         assert!(!places.is_empty(), "nom du pont affiché au travers");
@@ -2440,7 +2474,7 @@ mod tests {
             }],
             franchissements: vec![],
         };
-        let scene = composee(&cas);
+        let scene = composee_haute(&cas);
         let tablier = cas
             .sujet()
             .photo()
@@ -2617,6 +2651,86 @@ mod tests {
             Some("dévers ← 2 % | moins de 1 %")
         );
         assert_eq!(nom_du_devers(Devers::Indetermine), None);
+    }
+
+    /// Image exportée : le profil en long y est toujours, et le travers n'a pas de grand vide au-dessus de lui.
+    #[test]
+    fn l_image_exportee_a_la_hauteur_de_ses_graphiques() {
+        for mut cas in [Cas::en_remblai(), Cas::sur_le_tablier()] {
+            for zone in [10.0, 25.0] {
+                cas.preferences.zone = zone;
+                cas.recalculer();
+                let sujet = cas.sujet();
+                let hauteur = hauteur_a_exporter(&sujet, 760.0, &largeur_approchee, true);
+                let scene =
+                    composer(&sujet, (760.0, hauteur), &largeur_approchee).expect("scène composée");
+                assert!(!scene.formes_du_long.is_empty(), "zone de {zone} m");
+                let haut = sujet.etendue.haut.max(sujet.hauteur_camera);
+                let vide = scene.cadre.y(sujet.etendue.zero + haut) - scene.cadre.boite.haut;
+                assert!(vide <= 130.0, "zone de {zone} m : {vide} points de vide");
+            }
+        }
+    }
+
+    /// Le nom du ruisseau, long, passe au-dessus du carrefour dont il couperait le pointillé, sans laisser de vide.
+    #[test]
+    fn les_noms_du_long_s_etagent_sans_rangee_vide() {
+        let mut cas = Cas::sur_le_tablier();
+        let profil = &mut cas.calcule.profil;
+        profil.en_long.as_mut().expect("long").reperes = vec![coeur::profil::Repere {
+            distance: 15.0,
+            voies: vec!["D70".to_owned()],
+            voie: None,
+            genre: coeur::profil::GenreRepere::Carrefour,
+        }];
+        profil.eau.franchissements = vec![Franchissement {
+            le_long: 2.0,
+            nom: Some("Ruisseau de Commarin".to_owned()),
+            nature: "Ruisseau".to_owned(),
+        }];
+        let long = en_long::composer(&cas.sujet(), 760.0, 400.0, &largeur_approchee).expect("long");
+        let hauteur = |debut: &str| {
+            let texte = long
+                .textes
+                .iter()
+                .find(|t| t.ligne.texte.starts_with(debut));
+            texte.expect(debut).place.1
+        };
+        let (pont, eau) = (hauteur("pont"), hauteur("Ruisseau"));
+        let carrefour = hauteur("carrefour");
+        assert!(pont < eau && eau < carrefour, "{pont}, {eau}, {carrefour}");
+        assert!(carrefour - pont < 30.0, "une rangée chacun");
+    }
+
+    #[test]
+    fn les_voies_du_carrefour_sont_en_clair_et_d_une_seule_encre() {
+        let mut cas = Cas::en_remblai();
+        let long = cas.calcule.profil.en_long.as_mut().expect("long");
+        long.reperes = vec![coeur::profil::Repere {
+            distance: 15.0,
+            voies: vec!["IMP DE L'ABREUVOIR".to_owned(), "D70".to_owned()],
+            voie: None,
+            genre: coeur::profil::GenreRepere::Carrefour,
+        }];
+        // Graphique étroit : le nom se coupe
+        let long = en_long::composer(&cas.sujet(), 420.0, 300.0, &largeur_approchee).expect("long");
+        let debut = long
+            .textes
+            .iter()
+            .position(|t| t.ligne.texte.starts_with("carrefour"))
+            .expect("carrefour nommé");
+        let x = long.textes[debut].place.0;
+        let nom: Vec<&Texte> = long.textes[debut..]
+            .iter()
+            .take_while(|t| t.place.0 == x)
+            .collect();
+        let mots: Vec<&str> = nom.iter().map(|t| t.ligne.texte.as_str()).collect();
+        assert!(mots.len() > 1);
+        assert_eq!(
+            mots.join(" "),
+            "carrefour avec l'impasse de l'Abreuvoir, la D70"
+        );
+        assert!(nom.iter().all(|t| t.ligne.encre == Encre::Texte));
     }
 
     #[test]

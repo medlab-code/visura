@@ -18,7 +18,7 @@ use rfd::FileDialog;
 use services::panoramax::lien_photo;
 
 use self::pdf::{DonneesPdf, encoder_pdf};
-use self::png::{DonneesPng, encoder_png, hauteur_scene_cible, largeur_logique};
+use self::png::{DonneesPng, encoder_png, largeur_logique};
 use self::polices::Polices;
 use crate::enregistrer_sous::{enregistrer_sous, nom_du_fichier};
 use crate::horloge;
@@ -83,10 +83,10 @@ impl ExportProfil {
             self.message = Some(("Polices d'export introuvables".to_owned(), true));
             return;
         };
-        let hauteur = hauteur_scene_cible(sujet.profil.en_long.is_some());
-        let Some(scene_travers) = scene::composer(sujet, (largeur_logique(), hauteur), &|t, p| {
-            polices.mesurer(t, p)
-        }) else {
+        let mesurer = |t: &str, p| polices.mesurer(t, p);
+        let hauteur = scene::hauteur_a_exporter(sujet, largeur_logique(), &mesurer, true);
+        let Some(scene_travers) = scene::composer(sujet, (largeur_logique(), hauteur), &mesurer)
+        else {
             self.message = Some(("Graphique indisponible pour l'export".to_owned(), true));
             return;
         };
@@ -136,15 +136,15 @@ impl ExportProfil {
             return;
         };
         let largeur = largeur_logique();
-        let taille_scene = (largeur, 360.0);
-        let Some(scene_travers) =
-            scene::composer_travers(sujet, taille_scene, &|t, p| polices.mesurer(t, p))
-        else {
+        let mesurer = |t: &str, p| polices.mesurer(t, p);
+        let hauteur = scene::hauteur_a_exporter(sujet, largeur, &mesurer, false);
+        let taille_scene = (largeur, hauteur);
+        let Some(scene_travers) = scene::composer_travers(sujet, taille_scene, &mesurer) else {
             self.message = Some(("Graphique indisponible pour l'export".to_owned(), true));
             return;
         };
         let graphique_long = if avec_long {
-            en_long::composer(sujet, largeur, 260.0, &|t, p| polices.mesurer(t, p))
+            en_long::composer(sujet, largeur, 260.0, &mesurer)
         } else {
             None
         };

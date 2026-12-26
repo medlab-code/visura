@@ -6,7 +6,7 @@
 //! Porté de `web-measures` (`py/web_ponts.py` : `_bridge_fall`, `_bridge_chain`, `_crossed`, `_named_bridge`).
 
 pub mod chute;
-mod noms;
+pub mod noms;
 pub mod terrain;
 
 use crate::profil::{Troncon, projeter, troncon_sur_le_pont};

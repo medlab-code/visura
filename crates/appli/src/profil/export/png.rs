@@ -43,10 +43,6 @@ pub fn largeur_logique() -> f32 {
     LARGEUR_LOGIQUE
 }
 
-pub fn hauteur_scene_cible(avec_long: bool) -> f32 {
-    if avec_long { 540.0 } else { 360.0 }
-}
-
 /// Rend le graphique, le titre et la légende en PNG double résolution.
 pub fn encoder_png(donnees: &DonneesPng) -> Result<Vec<u8>, String> {
     let polices = Polices::charger()?;
@@ -571,11 +567,10 @@ mod tests {
         let cas = Cas::en_remblai();
         let sujet = cas.sujet();
         let polices = Polices::charger().expect("polices");
-        let hauteur_scene = hauteur_scene_cible(sujet.profil.en_long.is_some());
-        let scene = scene::composer(&sujet, (largeur_logique(), hauteur_scene), &|t, p| {
-            polices.mesurer(t, p)
-        })
-        .expect("scène composée");
+        let mesurer = |t: &str, p| polices.mesurer(t, p);
+        let hauteur_scene = scene::hauteur_a_exporter(&sujet, largeur_logique(), &mesurer, true);
+        let scene = scene::composer(&sujet, (largeur_logique(), hauteur_scene), &mesurer)
+            .expect("scène composée");
         let lecture = if scene.formes_du_long.is_empty() {
             legende::lecture_travers(&sujet, scene.canopee)
         } else {
