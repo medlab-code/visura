@@ -74,6 +74,10 @@ pub fn resultats(sujet: &Sujet) -> Vec<Ligne> {
             vigilance: true,
             ..Ligne::new("Sur le tablier", lecture.to_owned())
         });
+        if let (Some(tablier), Some((_, fond))) = (photo.tablier, photo.fond_sous_le_tablier()) {
+            let texte = format!("{} m, jusqu'au fond franchi", nombre(tablier - fond, 1));
+            lignes.push(Ligne::new("Hauteur de chute du tablier", texte));
+        }
     }
     if let Some(largeur) = sujet.profil.largeur {
         let precision = match largeur.incertitude {
@@ -83,10 +87,12 @@ pub fn resultats(sujet: &Sujet) -> Vec<Ligne> {
         let texte = format!("{}{precision}", nombre(largeur.valeur, 1));
         lignes.push(Ligne::new("Largeur de la plateforme", texte));
     }
-    let devers = sujet.profil.devers.map_or(
-        "non calculé, le RGE ALTI n'est pas assez précis".to_owned(),
-        devers_en_clair,
-    );
+    let sur_un_tablier = sujet.photo().is_some_and(|photo| photo.tablier.is_some());
+    let devers = match sujet.profil.devers {
+        Some(devers) => devers_en_clair(devers),
+        None if sur_un_tablier => "non mesuré, le terrain lu est celui du fond franchi".to_owned(),
+        None => "non calculé, le RGE ALTI n'est pas assez précis".to_owned(),
+    };
     lignes.push(Ligne::new("Dévers de la plateforme", devers));
     for cote in Cote::TOUS {
         let titre = match cote {
@@ -122,7 +128,7 @@ fn devers_en_clair(devers: Devers) -> String {
 
 fn cote_en_clair(sujet: &Sujet, cote: Cote) -> String {
     if sujet.photo().is_some_and(|photo| photo.tablier.is_some()) {
-        return "chute non mesurée : le terrain lu est celui du fond franchi".to_owned();
+        return "chute de bord non mesurée : le terrain lu est celui du fond franchi".to_owned();
     }
     let resultat = sujet.profil.cotes.du(cote);
     let Some(chute) = resultat.chute else {
@@ -231,6 +237,7 @@ fn lecture_avec_long(sujet: &Sujet, canopee: bool, avec_long: bool) -> Vec<Strin
             "dans l'axe",
         ),
     };
+    let sur_un_tablier = sujet.photo().is_some_and(|photo| photo.tablier.is_some());
     let mut lignes = vec![
         format!(
             "Coupe du terrain vue dans le sens de la photo, distances depuis {depuis} ; hauteur 0 : la plateforme {sous}."
@@ -238,9 +245,14 @@ fn lecture_avec_long(sujet: &Sujet, canopee: bool, avec_long: bool) -> Vec<Strin
         "Hauteurs et distances à la même échelle.".to_owned(),
     ];
     if let Some(voisins) = nom_des_voisins(sujet) {
+        // Sur un tablier, ni chute de bord ni talus : aucun travers en gris plein
+        let gris_plein = if sur_un_tablier {
+            ""
+        } else {
+            " ; gris plein : celui où la chute ou le talus a été mesuré"
+        };
         lignes.push(format!(
-            "Trait brun : terrain sous la photo. Gris pointillé : {voisins}, devant et derrière ; gris plein : celui où \
-             la chute ou le talus a été mesuré."
+            "Trait brun : terrain sous la photo. Gris pointillé : {voisins}, devant et derrière{gris_plein}."
         ));
     }
     if sujet.montre(Element::Bords) {
@@ -347,7 +359,13 @@ fn lecture_avec_long(sujet: &Sujet, canopee: bool, avec_long: bool) -> Vec<Strin
         texte.push('.');
         lignes.push(texte);
     }
-    if sujet.montre(Element::Chute) || sujet.montre(Element::Talus) {
+    if sur_un_tablier {
+        if sujet.montre(Element::Chute) {
+            lignes.push(
+                "Chute : du tablier au point le plus bas du fond franchi dessous.".to_owned(),
+            );
+        }
+    } else if sujet.montre(Element::Chute) || sujet.montre(Element::Talus) {
         lignes.push(
             "Chute et talus lus à partir du bord, jusqu'à ce que le terrain remonte de 1 m au-dessus de lui.".to_owned(),
         );
@@ -605,7 +623,21 @@ mod tests {
             .map(|l| l.texte.as_str())
             .collect();
         assert_eq!(cotes.len(), 2);
-        assert!(cotes.iter().all(|t| t.starts_with("chute non mesurée")));
+        assert!(
+            cotes
+                .iter()
+                .all(|t| t.starts_with("chute de bord non mesurée"))
+        );
+        let texte = |titre: &str| {
+            let ligne = lignes.iter().find(|l| l.titre == titre);
+            ligne.expect(titre).texte.as_str()
+        };
+        // Le LiDAR HD est assez précis : c'est le fond franchi qui empêche de lire le dévers
+        assert!(!texte("Dévers de la plateforme").contains("RGE ALTI"));
+        assert!(texte("Hauteur de chute du tablier").starts_with("10,"));
+        let lecture = lecture(&cas.sujet(), false);
+        assert!(!lecture.iter().any(|l| l.starts_with("Chute et talus")));
+        assert!(!lecture.iter().any(|l| l.contains("gris plein")));
     }
 
     #[test]

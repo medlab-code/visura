@@ -321,8 +321,6 @@ const HAUTEUR_ETIQUETTE_EAU: f32 = 70.0;
 const POINTE: f32 = 8.0;
 /// Flèche de la largeur d'un accotement, sous le bas des avertissements du haut du cadre.
 const ECART_FLECHE: f32 = 12.0;
-/// En dessous (m), le fond n'est pas distingué du tablier : pas de cotation de sa hauteur de chute.
-const CHUTE_MIN: f64 = 0.5;
 /// Deux lignes de texte au-dessus du cadre.
 const LIGNES_DU_HAUT: [f32; 2] = [13.0, 28.0];
 
@@ -1327,14 +1325,7 @@ impl Atelier<'_> {
         let Some(tablier) = self.photo.tablier else {
             return;
         };
-        let (gauche, droite) = self.photo.plateforme();
-        let Some((abscisse, fond)) = self
-            .photo
-            .entre(gauche, droite)
-            .into_iter()
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .filter(|&(_, fond)| tablier - fond >= CHUTE_MIN)
-        else {
+        let Some((abscisse, fond)) = self.photo.fond_sous_le_tablier() else {
             return;
         };
         let haut = self.cadre.point((abscisse, tablier));

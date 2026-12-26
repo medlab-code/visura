@@ -5,6 +5,9 @@
 
 use coeur::profil::{Bord, COUPES, Cote, ParCote, Profil, Separateur};
 
+/// En dessous (m), le fond n'est pas distingué du tablier : pas de cotation de sa hauteur de chute.
+const CHUTE_MIN: f64 = 0.5;
+
 /// Terrain montré au moins au-delà de chaque bord (m).
 const MARGE_BORD: f64 = 1.0;
 const EPS: f64 = 1e-6;
@@ -106,6 +109,17 @@ impl Coupe {
             Some(niveau) if self.surface.is_empty() => vec![(gauche, niveau), (droite, niveau)],
             Some(_) => entre_sur(&self.surface, gauche, droite),
         }
+    }
+
+    /// Point le plus bas du fond franchi sous la plateforme (abscisse, altitude) ; `None` hors d'un tablier, ou si le fond
+    /// n'en est pas distingué.
+    pub fn fond_sous_le_tablier(&self) -> Option<(f64, f64)> {
+        let tablier = self.tablier?;
+        let (gauche, droite) = self.plateforme();
+        self.entre(gauche, droite)
+            .into_iter()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .filter(|&(_, fond)| tablier - fond >= CHUTE_MIN)
     }
 
     /// Abscisse du bord d'un côté.
