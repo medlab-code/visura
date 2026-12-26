@@ -182,6 +182,15 @@ fn parser_dalles(json: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
+impl Dalle {
+    /// Échelles, position et taille utilisables : un en-tête abîmé donnerait des points sans coordonnées.
+    fn reperable(&self) -> bool {
+        let position = self.origine.iter().chain(&self.centre);
+        let tailles = self.echelle.iter().chain([&self.demi]);
+        position.copied().all(f64::is_finite) && tailles.copied().all(|t| t.is_finite() && t > 0.0)
+    }
+}
+
 /// Ouvre une dalle : lit son en-tête et ses VLRs, vérifie le format COPC.
 pub fn ouvrir(client: &ClientWeb, url: &str, suivi: Suivi) -> Result<Dalle, String> {
     let (mut entete, _) = plage(client, url, 0, TAILLE_EN_TETE, suivi)?;
@@ -221,7 +230,7 @@ pub fn ouvrir(client: &ClientWeb, url: &str, suivi: Suivi) -> Result<Dalle, Stri
         }
         position = fin_vlr;
     }
-    Ok(Dalle {
+    let dalle = Dalle {
         url: url.to_owned(),
         format,
         longueur_point,
@@ -239,7 +248,11 @@ pub fn ouvrir(client: &ClientWeb, url: &str, suivi: Suivi) -> Result<Dalle, Stri
         demi: f64_le(&entete, 453),
         racine: (u64_le(&entete, 469), u64_le(&entete, 477)),
         vlr_laszip,
-    })
+    };
+    dalle
+        .reperable()
+        .then_some(dalle)
+        .ok_or_else(|| "nuage LiDAR : échelle ou position de la dalle invalide".to_owned())
 }
 
 /// Nœuds non vides de la dalle qui touchent la boîte [xmin, ymin, xmax, ymax] (Lambert 93) et, s'il
@@ -576,6 +589,19 @@ mod tests {
             racine,
             vlr_laszip: Vec::new(),
         }
+    }
+
+    #[test]
+    fn une_dalle_sans_echelle_ni_position_est_refusee() {
+        assert!(dalle_d_essai((0, 0)).reperable());
+        for echelle in [0.0, -0.01, f64::NAN, f64::INFINITY] {
+            let mut dalle = dalle_d_essai((0, 0));
+            dalle.echelle[2] = echelle;
+            assert!(!dalle.reperable(), "échelle {echelle}");
+        }
+        let mut dalle = dalle_d_essai((0, 0));
+        dalle.origine[0] = f64::NAN;
+        assert!(!dalle.reperable());
     }
 
     #[test]

@@ -43,6 +43,7 @@ Constats écartés après lecture du code :
 - `cache.rs` (`vider_dossier`) : `remove_dir_all` ne suit pas les liens symboliques, il retire le lien lui-même.
 - `mesure_largeur.rs` (`relire_les_largeurs_de_la_photo`) : pas de largeur négative. `decalages_permis` garde le bord droit à `ECART_MIN_ENTRE_BORDS` au moins du gauche.
 - `releve.rs` (`renoncer_a_placer`) : remettre `a_placer` à `false` ferait abandonner les visées par `suivre_l_objet` après « Refaire ». La question reposée est préférable.
+- `profil/` et `pont/`, divisions par zéro et valeurs non finies : pas de garde ajoutée dans les calculs, les données sont contrôlées à l'entrée. Les altitudes non finies deviennent des manques (`altimetrie.rs`), une ligne a au moins 2 points finis (`extraire_ligne`), les points d'un travers ou du profil en long sont à des distances toutes différentes, et `Tablier::niveau` ne divise que si `d0 < d <= d1`. L'intensité de référence nulle était déjà refusée dans `analyser`.
 - `services_reseau.rs` (`lancer`) : le bouton « Vérifier » est déjà grisé pendant une vérification (`onglet_application.rs`).
 
 ---
@@ -435,8 +436,10 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
   - *Fait en partie : `restants` commun aux deux bouts dans `prolonger`, écart voulu avec `web-measures`.*
 - [x] `crates/coeur/src/profil/bord.rs` : ne pas écraser par `OrigineBord::Voisins` les travers marqués `en_l_air` (tablier) dans `accorder_bords` et `accorder_separateurs`.
   - *Fait, autrement que sur le site : bords et dévers du tablier lus dans le nuage LiDAR HD (`profil/surface.rs`) ; le fond franchi et les travers à terre n'y servent plus. Essai sur 60 ponts réels : voir `PROFILS.md`.*
-- [ ] `crates/coeur/src/profil/{plateforme,chute,ouvrages,long,travers,nuage}.rs` et `pont/{mod,terrain,chute}.rs` : garder `sxx > 0.0` et `d1 > d0` contre les divisions par zéro (`pente_vers_la_droite`, `ajuster_droite`, `ajustés`, `Tablier::niveau`, `creux_comblés`), filtrer les coordonnées/altitudes non finies (`nuage::analyser`, `pont/chute::par_case`, `long::ajuster`, `travers::altitude_a`), protéger `pont/{mod,terrain}.rs` contre les lignes vides ou à 1 point.
-- [ ] `crates/coeur/src/profil/eau.rs` : dédupliquer les intersections au passage exact d'un sommet de polygone (ou utiliser la règle standard demi-ouverte sur les arêtes) et fermer explicitement l'anneau dans `dans_les_anneaux`.
+- [x] `crates/coeur/src/profil/{plateforme,chute,ouvrages,long,travers,nuage}.rs` et `pont/{mod,terrain,chute}.rs` : garder `sxx > 0.0` et `d1 > d0` contre les divisions par zéro (`pente_vers_la_droite`, `ajuster_droite`, `ajustés`, `Tablier::niveau`, `creux_comblés`), filtrer les coordonnées/altitudes non finies (`nuage::analyser`, `pont/chute::par_case`, `long::ajuster`, `travers::altitude_a`), protéger `pont/{mod,terrain}.rs` contre les lignes vides ou à 1 point.
+  - *Fait, à l'entrée des données : une dalle du nuage sans échelle ni position valables est refusée (`services/nuage.rs`). Le reste est hors d'atteinte, voir « Suivi des corrections ».*
+- [x] `crates/coeur/src/profil/eau.rs` : dédupliquer les intersections au passage exact d'un sommet de polygone (ou utiliser la règle standard demi-ouverte sur les arêtes) et fermer explicitement l'anneau dans `dans_les_anneaux`.
+  - *Fait : chaque tronçon du travers entre deux rives est contrôlé en son milieu. Anneaux non refermés à dessein : le GeoJSON les donne fermés.*
 - [ ] `crates/coeur/src/profil/ouvrages.rs` et `nuage.rs` : chercher `nom_du_pont` après fusion dans `portees_des_ponts`, conserver le `nom` dans `sans_tablier`, gérer les ponts BD TOPO séparés de 2 à 6 m dans `corriger` (chevauchement de `MARGE`), simplifier les bornes de `Source::Pente`, homogénéiser les identifiants ASCII dans `ouvrages.rs`, découper `nuage::analyser` (193 L), et factoriser les utilitaires `mediane` / `mediane_haute` de `coeur`.
   - *Fait en partie : `nom` gardé dans `sans_tablier`, ponts séparés de 6 m au plus réunis.*
 

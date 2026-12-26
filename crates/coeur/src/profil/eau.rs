@@ -98,7 +98,9 @@ pub fn calculer(droite: PointLocal, route: &Route, lue: &Lue) -> Eau {
         ..Eau::default()
     };
     for ligne in lue.lignes.iter().filter(|l| garde(l.niveau, l.fictif)) {
-        for x in croisements(&a, &b, droite, &ligne.ligne) {
+        let mut xs = croisements(&a, &b, droite, &ligne.ligne);
+        xs.dedup(); // un sommet posé sur le travers appartient à deux segments
+        for x in xs {
             eau.cours.push(CoursEau {
                 x,
                 nom: ligne.nom.clone(),
@@ -107,30 +109,47 @@ pub fn calculer(droite: PointLocal, route: &Route, lue: &Lue) -> Eau {
         }
     }
     for surface in lue.surfaces.iter().filter(|s| garde(s.niveau, s.fictif)) {
-        let mut xs: Vec<f64> = surface
-            .anneaux
-            .iter()
-            .flat_map(|anneau| croisements(&a, &b, droite, anneau))
-            .collect();
-        xs.sort_by(f64::total_cmp);
-        if dans_les_anneaux(&a, &surface.anneaux) {
-            xs.insert(0, -PORTEE);
-        }
-        if dans_les_anneaux(&b, &surface.anneaux) {
-            xs.push(PORTEE);
-        }
-        for paire in xs.chunks(2) {
-            if let [de, a] = paire {
-                eau.traverses.push(TraverseeEau {
-                    de: *de,
-                    a: *a,
-                    nom: nom_de_la_surface(surface, &lue.lignes),
-                    nature: surface.nature.clone(),
-                });
-            }
+        for (de, a) in etendues_en_eau(&a, &b, droite, &surface.anneaux) {
+            eau.traverses.push(TraverseeEau {
+                de,
+                a,
+                nom: nom_de_la_surface(surface, &lue.lignes),
+                nature: surface.nature.clone(),
+            });
         }
     }
     eau
+}
+
+/// Parties du travers `a`–`b` dans la surface : (début, fin), en mètres vers la droite. Chaque tronçon entre deux rives est
+/// contrôlé en son milieu : une rive touchée par un sommet, comptée deux fois ou pas franchie, ne décale pas les suivants.
+fn etendues_en_eau(
+    a: &PointLocal,
+    b: &PointLocal,
+    droite: PointLocal,
+    anneaux: &[Vec<PointLocal>],
+) -> Vec<(f64, f64)> {
+    let rives = anneaux.iter().flat_map(|r| croisements(a, b, droite, r));
+    let mut limites: Vec<f64> = rives.chain([-PORTEE, PORTEE]).collect();
+    limites.sort_by(f64::total_cmp);
+    limites.dedup();
+    let mut etendues: Vec<(f64, f64)> = Vec::new();
+    for paire in limites.windows(2) {
+        let (debut, fin) = (paire[0], paire[1]);
+        let milieu = (debut + fin) / 2.0;
+        let milieu = PointLocal {
+            est: milieu * droite.est,
+            nord: milieu * droite.nord,
+        };
+        if !dans_les_anneaux(&milieu, anneaux) {
+            continue;
+        }
+        match etendues.last_mut() {
+            Some(derniere) if derniere.1 == debut => derniere.1 = fin,
+            _ => etendues.push((debut, fin)),
+        }
+    }
+    etendues
 }
 
 /// Objet d'eau à garder : ni souterrain ni fictif (tronçon à travers un lac).
@@ -509,6 +528,30 @@ mod tests {
         assert_eq!(eau.traverses[0].a, 10.0);
         assert_eq!(eau.traverses[1].de, 20.0);
         assert_eq!(eau.traverses[1].a, 30.0);
+    }
+
+    /// Le travers passe par un sommet de la rive et par un sommet du ruisseau : chacun ne compte qu'une fois.
+    #[test]
+    fn un_sommet_pose_sur_le_travers_ne_compte_pas_double() {
+        let mut etang = plan_d_eau(5.0, 20.0, 0);
+        etang.anneaux = vec![vec![
+            point(5.0, 0.0),
+            point(20.0, -5.0),
+            point(20.0, 5.0),
+            point(5.0, 0.0),
+        ]];
+        let ruisseau = vec![point(-8.0, -20.0), point(-8.0, 0.0), point(-8.0, 20.0)];
+        let eau = calculer(
+            droite(),
+            &route_nord(),
+            &Lue {
+                lignes: vec![ligne(ruisseau, 0, false)],
+                surfaces: vec![etang],
+            },
+        );
+        let etendues: Vec<(f64, f64)> = eau.traverses.iter().map(|t| (t.de, t.a)).collect();
+        assert_eq!(etendues, [(5.0, 20.0)]);
+        assert_eq!(eau.cours.len(), 1);
     }
 
     #[test]
