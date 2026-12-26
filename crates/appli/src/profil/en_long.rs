@@ -50,6 +50,12 @@ const NIVEAU_DE_L_EAU: f64 = 0.3;
 /// Pas d'échantillonnage de la plateforme posée sur un tablier (m), pour suivre son inclinaison.
 const PAS_PLATEFORME: f64 = 5.0;
 
+/// Triangle d'un cours d'eau : hauteur, et écart entre sa pointe et la route ou l'eau.
+const HAUTEUR_TRIANGLE: f32 = 10.0;
+const ECART_TRIANGLE: f32 = 4.0;
+/// Place entre une étiquette de pente et le trait vertical d'un repère.
+const ECART_PENTE: f32 = 8.0;
+
 /// Police des étiquettes de pente et des noms de repères.
 const MOYENNE: Police = Police {
     taille: 13.0,
@@ -560,12 +566,19 @@ impl<'a> Trace<'a> {
             let signe = if partie.pente < 0.0 { "−" } else { "" };
             let texte_pente = format!("{signe}{} %", nombre(partie.pente.abs(), 1));
             let demi_larg = (self.mesurer)(&texte_pente, MOYENNE) / 2.0 + 2.0;
-            let px = self.x(milieu_d).clamp(
+            let (bord_gauche, bord_droite) = (
+                self.x(de).max(MARGE_GAUCHE) + demi_larg,
+                self.x(a).min(MARGE_GAUCHE + self.p.pw) - demi_larg,
+            );
+            let milieu = self.x(milieu_d).clamp(
                 MARGE_GAUCHE + demi_larg,
                 MARGE_GAUCHE + self.p.pw - demi_larg,
             );
-            let py = (self.ey(self.altitude_a(milieu_d)) - 14.0)
-                .clamp(self.p.haut + 9.0, self.bas() - 9.0);
+            let px = self.place_libre(milieu, demi_larg, (bord_gauche, bord_droite));
+            let d =
+                f64::from((px - MARGE_GAUCHE) / self.p.pw) * 2.0 * PORTEE_DESSIN - PORTEE_DESSIN;
+            let py =
+                (self.ey(self.altitude_a(d)) - 14.0).clamp(self.p.haut + 9.0, self.bas() - 9.0);
             self.textes.push(Texte {
                 ligne: Ligne {
                     texte: texte_pente,
@@ -577,6 +590,23 @@ impl<'a> Trace<'a> {
                 sur_fond: false,
             });
         }
+    }
+
+    /// Abscisse la plus proche de `milieu`, entre les deux `bords`, où une étiquette de demi-largeur `demi` évite les traits
+    /// verticaux des repères et de la caméra ; `milieu` s'il n'y en a pas.
+    fn place_libre(&self, milieu: f32, demi: f32, bords: (f32, f32)) -> f32 {
+        let ecart = demi + ECART_PENTE;
+        let camera = self.sujet.montre(Element::Camera).then(|| self.x(0.0));
+        let traits: Vec<f32> = (self.p.noms.iter().map(|nom| self.x(nom.d)))
+            .chain(camera)
+            .collect();
+        let libre = |x: &f32| traits.iter().all(|t| (t - x).abs() >= ecart - 0.01);
+        let cotes = traits.iter().flat_map(|t| [t - ecart, t + ecart]);
+        std::iter::once(milieu)
+            .chain(cotes.filter(|x| (bords.0..=bords.1).contains(x)))
+            .filter(libre)
+            .min_by(|a, b| (a - milieu).abs().total_cmp(&(b - milieu).abs()))
+            .unwrap_or(milieu)
     }
 
     /// Petit trait à la limite des deux parties.
@@ -612,12 +642,35 @@ impl<'a> Trace<'a> {
         }
     }
 
+    /// Ordonnée du fond franchi sous le tablier à la distance `d`, s'il est dessiné et laisse la place d'un triangle.
+    fn fond_sous_le_tablier(&self, d: f64) -> Option<f32> {
+        if !self.sujet.montre(Element::Fond) {
+            return None;
+        }
+        let pont = self.tabliers().find(|o| {
+            let (de, a) = o.portee();
+            (de..=a).contains(&d)
+        })?;
+        let y = self.ey(altitude_a(&pont.fond_franchi(), d));
+        let route = self.ey(self.altitude_a(d));
+        (y - route >= HAUTEUR_TRIANGLE + ECART_TRIANGLE).then_some(y)
+    }
+
     /// Pointillé du nom au terrain, puis point sur le sol ; les noms, par-dessus. Un cours d'eau franchi : triangle bleu au
-    /// terrain, pointillé et nom en bleu.
+    /// terrain, ou sur l'eau quand un tablier passe au-dessus, pointillé et nom en bleu.
     fn reperes(&mut self) {
         let noms = std::mem::take(&mut self.p.noms);
         for nom in &noms {
-            let y_terrain = self.ey(self.altitude_a(nom.d));
+            let route = self.ey(self.altitude_a(nom.d));
+            let y_terrain = (nom.eau.then(|| self.fond_sous_le_tablier(nom.d)))
+                .flatten()
+                .unwrap_or(route);
+            let pointe = y_terrain - ECART_TRIANGLE;
+            let bout = if nom.eau {
+                pointe - HAUTEUR_TRIANGLE
+            } else {
+                y_terrain
+            };
             let haut_nom = HAUT_TITRE + nom.rangee as f32 * INTERLIGNE + 4.0;
             self.formes.push(trait_forme(
                 vec![
@@ -625,7 +678,7 @@ impl<'a> Trace<'a> {
                         self.x(nom.d),
                         haut_nom + 9.0 + (nom.lignes.len() - 1) as f32 * INTERLIGNE,
                     ),
-                    (self.x(nom.d), y_terrain),
+                    (self.x(nom.d), bout),
                 ],
                 1.0,
                 if nom.eau { Encre::Eau } else { Encre::Discret },
@@ -634,9 +687,9 @@ impl<'a> Trace<'a> {
             if nom.eau {
                 self.formes.push(Forme::Triangle(
                     [
-                        (self.x(nom.d) - 6.0, y_terrain - 14.0),
-                        (self.x(nom.d) + 6.0, y_terrain - 14.0),
-                        (self.x(nom.d), y_terrain - 4.0),
+                        (self.x(nom.d) - 6.0, bout),
+                        (self.x(nom.d) + 6.0, bout),
+                        (self.x(nom.d), pointe),
                     ],
                     Encre::Eau,
                 ));

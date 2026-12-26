@@ -2771,6 +2771,63 @@ mod tests {
         assert!(carrefour - pont < 30.0, "une rangée chacun");
     }
 
+    /// Sur un pont, la pointe du triangle bleu est au bas du fond franchi, pas sur le tablier ; fond masqué, elle reste
+    /// sur la route.
+    #[test]
+    fn le_triangle_du_cours_d_eau_descend_sous_le_tablier() {
+        let mut cas = Cas::sur_le_tablier();
+        cas.calcule.profil.eau.franchissements = vec![Franchissement {
+            le_long: 2.0,
+            nom: None,
+            nature: "Ruisseau".to_owned(),
+        }];
+        let ordonnees = |cas: &Cas| {
+            let long =
+                en_long::composer(&cas.sujet(), 760.0, 400.0, &largeur_approchee).expect("long");
+            let pointe = long.formes.iter().find_map(|forme| match forme {
+                Forme::Triangle(points, Encre::Eau) => Some(points[2].1),
+                _ => None,
+            });
+            let tablier = long.formes.iter().find_map(|forme| match forme {
+                Forme::Trait {
+                    points,
+                    encre: Encre::Plateforme,
+                    ..
+                } => Some(points[0].1),
+                _ => None,
+            });
+            (pointe.expect("triangle"), tablier.expect("tablier"))
+        };
+        let (pointe, tablier) = ordonnees(&cas);
+        assert!(pointe > tablier + 50.0, "{pointe} contre {tablier}");
+        cas.preferences.montrer(Element::Fond, false);
+        let (pointe, tablier) = ordonnees(&cas);
+        assert!((pointe - tablier).abs() < 5.0, "{pointe} contre {tablier}");
+    }
+
+    #[test]
+    fn l_etiquette_de_pente_evite_le_cours_d_eau_et_la_camera() {
+        let mut cas = Cas::en_remblai();
+        cas.calcule.profil.eau.franchissements = vec![Franchissement {
+            le_long: 2.0,
+            nom: None,
+            nature: "Ruisseau".to_owned(),
+        }];
+        let long = en_long::composer(&cas.sujet(), 760.0, 400.0, &largeur_approchee).expect("long");
+        let triangle = long.formes.iter().find_map(|forme| match forme {
+            Forme::Triangle(points, Encre::Eau) => Some(points[2].0),
+            _ => None,
+        });
+        let pente = long
+            .textes
+            .iter()
+            .find(|t| t.ligne.encre == Encre::Pente && t.align == Align::Milieu)
+            .expect("étiquette de pente");
+        let demi = largeur_approchee(&pente.ligne.texte, pente.ligne.police) / 2.0;
+        let ecart = (pente.place.0 - triangle.expect("triangle")).abs();
+        assert!(ecart > demi + 6.0, "{ecart} pour {demi}");
+    }
+
     #[test]
     fn les_voies_du_carrefour_sont_en_clair_et_d_une_seule_encre() {
         let mut cas = Cas::en_remblai();
