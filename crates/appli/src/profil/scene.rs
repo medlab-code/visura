@@ -1314,7 +1314,7 @@ impl Atelier<'_> {
             au_dessus: true,
             hauteur: 0.0,
             plafond: None,
-            priorite: 5,
+            priorite: 6,
             liaison: Encre::Discret,
         });
     }
@@ -1466,27 +1466,45 @@ impl Atelier<'_> {
         }
     }
 
-    /// Ce qui rend le profil peu sûr, dans le coin haut droit du cadre ; rend le bas de leur dernière rangée.
+    /// Ce qui rend le profil peu sûr, dans le coin haut droit du cadre ; rend le bas de leur dernière rangée. Graphique
+    /// étroit : réduits à leur sujet s'ils ne tiennent pas côte à côte, la légende dit le reste.
     fn avertissements(&mut self) -> f32 {
-        let textes = [
-            self.sujet.carrefour.map(|_| "Carrefour : bords peu sûrs"),
+        let photo = self.photo;
+        let textes: Vec<(&str, &str)> = [
+            (self.sujet.carrefour).map(|_| ("Carrefour", " : bords peu sûrs")),
             // Sur le tablier, l'avertissement suivant suffit
-            (self.sujet.abords_de_pont && self.photo.tablier.is_none())
-                .then_some("Abords d'un pont : relief peut-être faux"),
-            self.photo.tablier.map(|_| {
-                if self.photo.surface.is_empty() {
-                    "Sur le tablier : chutes de bord et dévers non mesurés"
+            (self.sujet.abords_de_pont && photo.tablier.is_none())
+                .then_some(("Abords d'un pont", " : relief peut-être faux")),
+            photo.tablier.map(|_| {
+                let suite = if photo.surface.is_empty() {
+                    " : chutes de bord et dévers non mesurés"
                 } else {
-                    "Sur le tablier : chutes de bord non mesurées"
-                }
+                    " : chutes de bord non mesurées"
+                };
+                ("Sur le tablier", suite)
             }),
-        ];
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let ligne = |texte: String| Ligne::forte(format!("⚠ {texte}"), Encre::Vigilance);
+        let mut lignes: Vec<Ligne> = textes
+            .iter()
+            .map(|(titre, suite)| ligne(format!("{titre}{suite}")))
+            .collect();
+        let largeur = |l: &Ligne| self.largeur_du_texte(l) + 14.0;
+        let place = self.cadre.boite.droite - self.cadre.boite.gauche - 2.0;
+        if lignes.iter().map(|l| largeur(l) + 6.0).sum::<f32>() - 6.0 > place {
+            lignes = textes
+                .iter()
+                .map(|(titre, _)| ligne((*titre).to_owned()))
+                .collect();
+        }
         let bout = self.cadre.boite.droite - 2.0;
         let (mut droite, mut haut) = (bout, self.cadre.boite.haut + 2.0);
-        for texte in textes.into_iter().flatten() {
-            let ligne = Ligne::forte(format!("⚠ {texte}"), Encre::Vigilance);
+        for ligne in lignes {
             let largeur = self.largeur_du_texte(&ligne) + 14.0;
-            // Graphique étroit : le suivant va dessous plutôt que sur les graduations.
+            // Même réduits, ils ne tiennent pas : le suivant va dessous plutôt que sur les graduations.
             if droite < bout && droite - largeur < self.cadre.boite.gauche {
                 (droite, haut) = (bout, haut + 24.0);
             }
@@ -1893,7 +1911,7 @@ mod tests {
             abords_de_pont: true,
             ..cas.sujet()
         };
-        let scene = composer(&sujet, (480.0, 330.0), &largeur_approchee).expect("assez de place");
+        let scene = composer(&sujet, (280.0, 330.0), &largeur_approchee).expect("assez de place");
         let bas = scene
             .formes
             .iter()
@@ -2667,7 +2685,7 @@ mod tests {
             abords_de_pont: true,
             ..cas.sujet()
         };
-        for largeur in [460.0, 1100.0] {
+        for largeur in [280.0, 460.0, 1100.0] {
             let scene =
                 composer(&sujet, (largeur, 360.0), &largeur_approchee).expect("assez de place");
             let boites: Vec<Boite> = scene
@@ -2680,7 +2698,49 @@ mod tests {
                 .collect();
             assert_eq!(boites.len(), 2);
             assert!(boites.iter().all(|b| b.gauche >= MARGE_GAUCHE), "{largeur}");
-            assert_eq!(boites[0].haut == boites[1].haut, largeur > 1000.0);
+            assert_eq!(boites[0].haut == boites[1].haut, largeur > 400.0);
+            assert_eq!(contient(&scene, "⚠ Carrefour :"), largeur > 1000.0);
+        }
+    }
+
+    /// À la plus petite taille de la fenêtre, aucun texte du graphique n'en recouvre un autre.
+    #[test]
+    fn les_etiquettes_ne_se_recouvrent_pas_dans_un_petit_graphique() {
+        let mut cas = Cas::en_remblai();
+        cas.regler(Poignee::Accotement(Cote::Droit), 5.0);
+        cas.regler(Poignee::Accotement(Cote::Gauche), -5.0);
+        cas.carrefour = Some(Carrefour {
+            distance: 8.0,
+            voies: vec!["D16".to_owned()],
+        });
+        let sujet = Sujet {
+            abords_de_pont: true,
+            ..cas.sujet()
+        };
+        for taille in [(420.0, 260.0), (480.0, 300.0), (560.0, 330.0)] {
+            let scene = composer(&sujet, taille, &largeur_approchee).expect("assez de place");
+            let cadre = scene.cadre.boite;
+            let boites: Vec<(&str, Boite)> = scene
+                .textes
+                .iter()
+                .filter(|t| t.place.1 > cadre.haut && t.place.1 < cadre.bas)
+                .map(|t| {
+                    let largeur = largeur_approchee(&t.ligne.texte, t.ligne.police);
+                    // Deux lignes d'une même étiquette se touchent : hauteur de boîte réduite
+                    let boite = Boite::du_texte(t.place, t.align, largeur, 1);
+                    let boite = Boite {
+                        haut: boite.haut + 2.0,
+                        bas: boite.bas - 2.0,
+                        ..boite
+                    };
+                    (t.ligne.texte.as_str(), boite)
+                })
+                .collect();
+            for (rang, (texte, boite)) in boites.iter().enumerate() {
+                for (autre, sa_boite) in &boites[rang + 1..] {
+                    assert!(!boite.touche(sa_boite), "{taille:?} : {texte} sur {autre}");
+                }
+            }
         }
     }
 

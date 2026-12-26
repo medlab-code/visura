@@ -31,6 +31,11 @@ const LOIN: f32 = 28.0;
 const RELIEE: f32 = 10.0;
 const DEPLACEE: f32 = 14.0;
 
+/// À partir de ce rang de priorité (caméra, accotements), une étiquette sans place libre n'est pas écrite, plutôt que de cacher un autre texte.
+const PRIORITE_FACULTATIVE: u8 = 6;
+/// Haut ou bas d'une ligne de texte, vide de lettres (points d'écran).
+const EFFLEURE: f32 = 3.0;
+
 /// Pénalités (valeurs du site).
 const COUT_TEXTE: f32 = 5000.0;
 const COUT_ANCRE_COUVERTE: f32 = 300.0;
@@ -193,7 +198,7 @@ pub struct Obstacles {
     pub boites: Vec<Boite>,
 }
 
-/// Place les étiquettes. `largeur` : celle de la plus longue ligne.
+/// Place les étiquettes, sauf les facultatives sans place libre. `largeur` : celle de la plus longue ligne.
 pub fn placer(
     mut etiquettes: Vec<Etiquette>,
     mut obstacles: Obstacles,
@@ -215,6 +220,12 @@ pub fn placer(
             ancres: &ancres,
         };
         let place = recherche.meilleure();
+        // Effleurer un autre texte ne le cache pas
+        let coeur = place.boite.elargie(-MARGE_BOITE, -EFFLEURE);
+        let couvre = obstacles.boites.iter().any(|b| coeur.touche(b));
+        if couvre && etiquette.priorite >= PRIORITE_FACULTATIVE {
+            continue;
+        }
         let liaison = recherche.liaison_visible(&place);
         obstacles.boites.push(place.boite);
         obstacles.traces.ajouter(&liaison);
