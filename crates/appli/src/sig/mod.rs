@@ -1878,9 +1878,6 @@ fn couche_sans_objet(contenu: &str, colonnes: &[String]) -> Option<CoucheSig> {
     let racine: serde_json::Value = serde_json::from_str(contenu).ok()?;
     let entites = racine.get("features")?.as_array()?;
     let aucun_affichable = entites.iter().all(|entite| {
-        if !entite.is_object() {
-            return false;
-        }
         let geometrie = &entite["geometry"];
         geometrie.is_null() || geometrie["type"] == "GeometryCollection"
     });
@@ -2683,20 +2680,17 @@ mod tests {
     }
 
     #[test]
-    fn couche_sans_objet_refuse_les_entites_non_objets() {
-        assert!(
-            couche_sans_objet(r#"{"type":"FeatureCollection","features":[42]}"#, &[]).is_none()
-        );
-        assert!(
-            couche_sans_objet(r#"{"type":"FeatureCollection","features":[[]]}"#, &[]).is_none()
-        );
-        assert!(
-            couche_sans_objet(
-                r#"{"type":"FeatureCollection","features":[{"type":"Feature","geometry":null}]}"#,
-                &[]
-            )
-            .is_some()
-        );
+    fn une_couche_videe_se_relit_meme_avec_une_entite_nulle() {
+        let mut couche = lire_geojson(
+            r#"{"type":"FeatureCollection","features":[null,
+                {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[4.8,47.0]}}]}"#,
+        )
+        .expect("un point valide");
+        couche.objets.clear();
+        let ecrite = ecrire_geojson(&couche).expect("écriture");
+        let relue = lire_couche_gardee(&ecrite, &[]).expect("relecture");
+        assert!(relue.objets.is_empty());
+        assert_eq!(relue.entites_gardees, [serde_json::Value::Null]);
     }
 }
 
