@@ -3,7 +3,7 @@
 
 # Feuille de route
 
-Date : 24/12/2026. Statut de chaque étape : fait, en cours ou à faire.
+Date : 27/12/2026. Statut de chaque étape : fait, en cours ou à faire.
 
 ## Objet
 
@@ -431,6 +431,9 @@ Versions portables Windows, fabriquées à la main par `windows-portable.yml` :
 - 0.1.0 (24/12/2026) : mesures reprises au lancement et exportées en CSV ou en GeoJSON, dossier de travail « .visura »
   (icône et double-clic), un seul Visura à la fois, incertitude des hauteurs à deux écarts-types, « Sur un pont » retenu
   par mesure, captures nommées d'après le lieu, accueil et « À propos » refaits.
+- 0.1.1 (27/12/2026) : relevé d'objets visés sur deux photos dans la couche SIG, tablier des ponts lu dans le nuage
+  LiDAR HD (profils et analyse fine), seconde photo proposée d'après la précision attendue, sol du véhicule masqué
+  accordé au relief, route mieux choisie aux croisements, photos noires en OpenGL corrigées, revue de code.
 
 Guide, version portable Windows et installation Linux. À étudier avant une large diffusion : installateur, signature
 du programme Windows, message « nouvelle version disponible ».

@@ -31,6 +31,8 @@ virage, la profondeur d'un fossé.
 - **Se repérer** : route et PR, commune, cadastre, recherche d'un lieu, photos du même endroit à d'autres dates.
 - **Apporter ses données** : import GeoJSON, Shapefile ou CSV, objets affichés sur la carte et sur la photo, recalage,
   fiches PDF.
+- **Relever des objets** : un objet visé sur deux photos entre dans la couche SIG, avec sa route, son PR, sa commune et
+  son altitude.
 - **Garder son travail** : mesures retrouvées au lancement et exportées en CSV ou en GeoJSON ; dossier de travail
   « .visura » avec les mesures, la couche SIG, les favoris et la photo ouverte.
 
