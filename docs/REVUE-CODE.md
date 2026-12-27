@@ -502,6 +502,16 @@ Relecture intégrale des 43 fichiers restants (+ shaders WGSL) avec vérificatio
 - **Résilience en cas de panique (hors usage nominal)** : `carte/tuiles_vectorielles.rs` (`catch_unwind` autour de `charger(cle)`), `carte/parcelle_visee.rs` (`relever_l_issue()`), `photo/telechargement.rs` (`catch_unwind` + nettoyage garanti de `en_vol` + vérification de `generation` avant décodage), `sig/mod.rs` (`remplacer_la_couche` annule `tache_altitudes`).
 - **Optimisations concrètes intégrées** : `ponts/mod.rs` (`Atelier::est_libre()`), `ponts/lecture.rs` (mise en cache du rayon et des URL de dalles dans `Nuage`), `photo/rendu_photo.rs` (pas de `queue.write_buffer` sur *cache hit* `PhotoGardee`), `photo/mod.rs` (verrou `telechargeur` sauté si `adresses_d_avance` est vide, pas de `Vec` temporaire `en_plus`), `photo/telechargement.rs` (`Sender::clone` sans `Mutex`), `carte/cadastre_carte.rs` (tester `points.next()` avant de formater l'étiquette), `carte/trace_filaire.rs` (`min`/`max` en une passe), `carte/filaire.rs` (`zone.contains` avant `HashSet`).
 
+**Corrections après relecture (27/12/2026)** : huit points de ce lot introduisaient une régression. Ce qui suit remplace ce qui est écrit plus haut et dans les lots 9 et 10.
+
+- `carte/mod.rs` : `Carte::en_cours` compte les données d'« Orthophoto + » sur tous les fonds, car la route surlignée en vient ; sinon la fiche PDF peut partir sans elle.
+- `photo/mod.rs` : les tuiles que la vue montre repassent avant celles du sol. Quand le sol ne tient pas en entier, `sol_tronque` rend `sol_complet()` faux.
+- `photo/mod.rs` (`Alentours::trier`) : la photo ouverte n'est jamais dans `autres_sequences`, même sans séquence.
+- `photo/dates.rs` : les photos sans séquence font un passage par jour, et aucun le jour de la photo ouverte.
+- `photo/lieu_photo.rs` : un échec après le retour sur la photo laisse le nouvel essai prévu (`a_redemander`).
+- `main.rs`, `photo/visionneuse.rs` (`panneau_retient_le_clavier`) : un panneau ouvert ne bloque que la fenêtre principale, pas la carte détachée, et seulement si une photo est ouverte.
+- `sig/mod.rs` (`couche_sans_objet`) : accepte de nouveau les entités qui ne sont pas des objets, que `lire_geojson` garde et que la séance réécrit.
+
 ---
 
 ## 8. Plan de refactorisation priorisé
