@@ -21,14 +21,23 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Compilation portable (Windows 10 et 11, x86_64)
         run: cargo build --profile publication --locked --bin visura
-      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-        with:
-          arch: x64
       - name: Contrôle des dépendances DLL (aucun VCRuntime requis)
         shell: pwsh
         run: |
-          $deps = dumpbin /dependents target\publication\visura.exe | Out-String
+          # dumpbin est livré avec Visual Studio, hors du PATH : vswhere, à une adresse fixe, le retrouve.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -Last 1
+          if (-not $dumpbin) {
+            Write-Error "dumpbin introuvable dans Visual Studio"
+            exit 1
+          }
+          $deps = & $dumpbin /dependents target\publication\visura.exe | Out-String
           Write-Host $deps
+          # Sans cette ligne attendue, le contrôle passerait sans avoir rien lu.
+          if ($LASTEXITCODE -ne 0 -or $deps -notmatch '(?i)KERNEL32\.dll') {
+            Write-Error "Dépendances de visura.exe illisibles"
+            exit 1
+          }
           if ($deps -match '(?i)(VCRUNTIME|MSVCP)\d*\.dll') {
             Write-Error "Dépendance dynamique C/C++ détectée : $($Matches[0])"
             exit 1
