@@ -434,6 +434,7 @@ Versions portables Windows, fabriquées à la main par `windows-portable.yml` :
 - 0.1.1 (27/12/2026) : relevé d'objets visés sur deux photos dans la couche SIG, tablier des ponts lu dans le nuage
   LiDAR HD (profils et analyse fine), seconde photo proposée d'après la précision attendue, sol du véhicule masqué
   accordé au relief, route mieux choisie aux croisements, photos noires en OpenGL corrigées, revue de code.
+  Première AppImage Linux (`linux-appimage.yml`).
 
 Guide, version portable Windows et installation Linux. À étudier avant une large diffusion : installateur, signature
 du programme Windows, message « nouvelle version disponible ».

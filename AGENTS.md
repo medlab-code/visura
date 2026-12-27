@@ -72,5 +72,5 @@ contient que des corrections.
    `assets/LISEZMOI.md`), sinon la compilation échoue. Ajouter la version à la liste de `docs/FEUILLE-DE-ROUTE.md`.
 3. Contrôles de fin de lot, puis `controles.yml` lancé sur cette branche.
 4. Avancer `main` jusqu'à cette branche, puis poser l'étiquette `vX.Y.Z` sur `main`. L'étiquette lance
-   `windows-portable.yml`, qui fabrique l'archive Windows et son empreinte SHA-256.
-5. Publier la version sur GitHub avec ces deux fichiers. Après une correction, fusionner `main` dans `dev`.
+   `windows-portable.yml` (archive Windows) et `linux-appimage.yml` (AppImage), chacune avec son empreinte SHA-256.
+5. Publier la version sur GitHub avec ces quatre fichiers. Après une correction, fusionner `main` dans `dev`.

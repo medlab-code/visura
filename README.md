@@ -46,7 +46,12 @@ Le territoire est un département de France continentale, à choisir dans les fi
 extraire l'archive, puis lancer `visura.exe`. Ni installation, ni droits d'administrateur. Le programme n'est pas signé :
 Windows peut afficher un avertissement au premier lancement. L'empreinte SHA-256 de l'archive est jointe.
 
-**Linux** : compiler avec [Rust](https://rustup.rs) et les bibliothèques système de Wayland, X11 et xkbcommon.
+**Linux** (64 bits, glibc 2.35 ou plus : Ubuntu 22.04, Debian 12, Fedora 36 et suivantes) : télécharger l'AppImage de la
+[dernière version](https://github.com/medlab-code/visura/releases/latest), la rendre exécutable
+(`chmod +x visura-*.AppImage`), puis la lancer. Son empreinte SHA-256 est jointe.
+
+**Linux, depuis les sources** : compiler avec [Rust](https://rustup.rs) et les bibliothèques système de Wayland, X11 et
+xkbcommon.
 
 ```
 git clone https://github.com/medlab-code/visura.git
