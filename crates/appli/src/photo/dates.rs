@@ -63,7 +63,8 @@ pub fn dates(photo: &PhotoOuverte) -> Option<Dates> {
     Some(Dates { passages, libelle })
 }
 
-/// Passages : la photo `ouvert` et, pour chaque autre séquence daté, la photo la plus proche sur la route d'axe `axe`.
+/// Passages : la photo `ouvert` et, pour chaque autre séquence datée (ou chaque autre jour, pour les photos sans
+/// séquence), la photo la plus proche sur la route d'axe `axe`.
 /// Sans axe connu, les photos à moins de `ECART_LATERAL_ROUTE` de la photo ouverte. Triés par date croissante, au plus
 /// `PASSAGES_MAX` (les plus récents, la photo ouverte toujours comprise).
 fn passages(
@@ -80,17 +81,16 @@ fn passages(
         .filter(|(autre, point)| autre.date.is_some() && sur_la_route(*point))
         .collect();
     proches.sort_by(|a, b| a.1.distance.total_cmp(&b.1.distance));
-    let mut sequences_vues = HashSet::new();
+    // Sans séquence, les photos d'un même jour font un seul passage, comme celles d'une séquence.
+    let mut passages_vus = HashSet::from([jour(&ouvert.date).to_owned()]);
     let mut passages = vec![ouvert];
     for (autre, _) in proches {
-        let a_garder = match &autre.sequence {
-            Some(seq) => sequences_vues.insert(seq.as_str()),
-            None => true,
-        };
-        if a_garder {
+        let date = autre.date.clone().unwrap_or_default();
+        let passage = autre.sequence.as_deref().unwrap_or(jour(&date));
+        if passages_vus.insert(passage.to_owned()) {
             passages.push(Passage {
                 id: autre.id.clone(),
-                date: autre.date.clone().unwrap_or_default(),
+                date,
                 url_vignette: autre.url_vignette.clone(),
                 ouvert: false,
             });
@@ -106,6 +106,11 @@ fn passages(
         passages.remove(plus_ancien);
     }
     passages
+}
+
+/// Jour d'une date ISO 8601 (« 2025-06-14 »).
+fn jour(date: &str) -> &str {
+    date.get(..10).unwrap_or(date)
 }
 
 /// `juin 2025 · 3 autres dates` : mois et année de la photo ouverte, puis le nombre d'autres passages.
@@ -261,21 +266,21 @@ mod tests {
     }
 
     #[test]
-    fn deux_photos_sans_sequence_restent_separees() {
-        let sans = |id: &str, date: &str| PhotoProche {
-            id: id.to_owned(),
-            position: LonLat {
-                lon: 4.8,
-                lat: 47.0,
-            },
-            date: Some(date.to_owned()),
+    fn les_photos_sans_sequence_font_un_passage_par_jour() {
+        let sans_sequence = |id: &str, date: &str| PhotoProche {
             sequence: None,
-            url_vignette: None,
+            ..proche(id, "", Some(date))
         };
-        let p1 = sans("p1", "2024-01-01T10:00:00Z");
-        let p2 = sans("p2", "2025-01-01T10:00:00Z");
-        let candidates = [(&p1, sol(0.0, 1.0)), (&p2, sol(0.0, 2.0))];
-        let resultat = passages(ouvert("2023-01-01T10:00:00Z"), &candidates, Some(0.0));
-        assert_eq!(resultat.len(), 3);
+        let photos = [
+            sans_sequence("p1", "2024-01-01T10:00:00Z"),
+            sans_sequence("p2", "2024-01-01T10:00:05Z"),
+            sans_sequence("p3", "2025-01-01T10:00:00Z"),
+            // Le jour de la photo ouverte : pas une autre date.
+            sans_sequence("p4", "2026-01-01T10:00:05Z"),
+        ];
+        let candidates = [4.0, 2.0, 3.0, 1.0].map(|distance| sol(0.0, distance));
+        let candidates: Vec<_> = photos.iter().zip(candidates).collect();
+        let resultat = passages(ouvert("2026-01-01T10:00:00Z"), &candidates, Some(0.0));
+        assert_eq!(ids(&resultat), ["p2", "p3", "ouverte"]);
     }
 }
