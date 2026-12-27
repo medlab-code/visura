@@ -172,7 +172,8 @@ struct Visura {
     voisines: Voisines,
     /// Marche dans la séquence : son sens, la lecture éventuelle et sa vitesse.
     lecture: Lecture,
-    /// Vrai sur l'image courante quand une saisie de texte, une modale ou un popup bloque les raccourcis photo.
+    /// Vrai sur l'image courante quand une saisie de texte, une modale ou un popup bloque les raccourcis photo dans toutes
+    /// les fenêtres (voir aussi [`Visura::clavier_bloque`]).
     clavier_photo_bloque: bool,
     /// Fiches rendues par les recherches de séquence, pour ne pas les redemander au serveur.
     fiches_connues: FichesConnues,
@@ -1104,7 +1105,7 @@ impl Visura {
     /// l'objet SIG sélectionné.
     fn supprimer_l_objet_au_clavier(&mut self, contexte: &Context) {
         // La saisie se vérifie dans cette fenêtre-ci : chacune a son champ actif.
-        if !self.clavier_photo_bloque
+        if !self.clavier_bloque(contexte)
             && !contexte.text_edit_focused()
             && self.hauteur.outil().is_none()
             && let Some(index) = self.sig.suppression_au_clavier(contexte)
@@ -1198,7 +1199,19 @@ impl Visura {
         ));
     }
 
-    fn interrupteurs(&self) -> Interrupteurs {
+    /// Vrai si les touches de la photo et de l'objet SIG sont sans effet dans la fenêtre de `contexte`.
+    fn clavier_bloque(&self, contexte: &Context) -> bool {
+        self.clavier_photo_bloque
+            || visionneuse::panneau_retient_le_clavier(
+                contexte,
+                self.photo.is_some(),
+                &self.reglage,
+                &self.capture,
+            )
+    }
+
+    /// `contexte` : celui de la fenêtre où ces touches sont lues.
+    fn interrupteurs(&self, contexte: &Context) -> Interrupteurs {
         Interrupteurs {
             plein_ecran: self.affichage.plein_ecran(),
             suivre_le_cap: self.suivre_le_cap,
@@ -1214,7 +1227,7 @@ impl Visura {
             vitesse_lecture: self.lecture.vitesse(),
             reduite: self.affichage.vues_echangees(),
             rotation_de_la_carte: 0.0,
-            saisie_texte: self.clavier_photo_bloque,
+            saisie_texte: self.clavier_bloque(contexte),
             vue_partagee: self.vue_partagee.ouverte(),
             clavier_a_droite: false,
         }
@@ -1228,7 +1241,7 @@ impl Visura {
     ) -> Option<ActionVisionneuse> {
         let interrupteurs = Interrupteurs {
             rotation_de_la_carte,
-            ..self.interrupteurs()
+            ..self.interrupteurs(ui.ctx())
         };
         if let Some(message) = &self.message {
             Frame::NONE
@@ -1352,7 +1365,7 @@ const PRECHARGEE_A_DEMANDER: u8 = 2;
 impl Visura {
     /// Retire le focus à l'appui sur Entrée : sinon elle actionnerait le bouton qui l'a, dont celui de la lecture.
     fn liberer_la_touche_entree(&self, contexte: &Context) {
-        if !self.clavier_photo_bloque
+        if !self.clavier_bloque(contexte)
             && self.photo.is_some()
             && contexte.memory(|m| m.focused().is_some())
             && contexte.input(|i| !i.modifiers.any() && i.key_pressed(Key::Enter))
@@ -1800,8 +1813,6 @@ impl eframe::App for Visura {
             || self.sig.a_confirmer().is_some()
             || self.dossier.choix_ouvert()
             || self.hauteur.attend_le_choix_de_la_couche(&self.sig)
-            || self.reglage.ouvert
-            || self.capture.menu_ouvert
             || Popup::is_any_open(&contexte);
         self.fermer_la_vue_partagee_si_echap(&contexte);
         self.liberer_la_touche_entree(&contexte);

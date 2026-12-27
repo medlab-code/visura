@@ -10,8 +10,8 @@ use coeur::cadastre::Camera;
 use coeur::hauteur::Direction;
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{
-    Align2, Area, Color32, CursorIcon, Event, FontId, Frame, Id, Key, Order, Pos2, Rect, Sense, Ui,
-    vec2,
+    Align2, Area, Color32, Context, CursorIcon, Event, FontId, Frame, Id, Key, Order, Pos2, Rect,
+    Sense, Ui, ViewportId, vec2,
 };
 use eframe::egui_wgpu::Callback;
 
@@ -165,6 +165,19 @@ impl<'a> Navigation<'a> {
             clavier: !interrupteurs.clavier_a_droite,
         }
     }
+}
+
+/// Vrai si le panneau « Luminosité / Contraste » ou le menu « Capture » retient les touches de la fenêtre de `contexte` :
+/// seulement dans la fenêtre principale, qui le montre, et tant qu'une photo y est ouverte.
+pub fn panneau_retient_le_clavier(
+    contexte: &Context,
+    photo_ouverte: bool,
+    reglage: &ReglageImage,
+    capture: &Capture,
+) -> bool {
+    photo_ouverte
+        && contexte.viewport_id() == ViewportId::ROOT
+        && (reglage.ouvert || capture.menu_ouvert)
 }
 
 /// Ce que demandent les touches de la photo pressées dans la fenêtre de la carte détachée.
@@ -1238,7 +1251,7 @@ fn voisine_au_clavier(ui: &Ui, photo: &PhotoOuverte) -> Option<ActionVisionneuse
 #[cfg(test)]
 mod tests {
     use coeur::au_sol::PointSol;
-    use eframe::egui::{CentralPanel, Context, Id, Key, Modifiers, Pos2, RawInput, Shape, pos2};
+    use eframe::egui::{CentralPanel, Modifiers, RawInput, Shape, ViewportInfo, pos2};
     use geo::geodesie::LonLat;
     use interface::theme::nombre;
     use services::panoramax::{Voisine, mois_annee};
@@ -2515,6 +2528,37 @@ mod tests {
         banc.photo.erreur = Some("panne".to_owned());
         banc.image(Vec::new());
         assert!(!banc.mouvement.en_cours(), "une erreur arrête le mouvement");
+    }
+
+    /// Un panneau ouvert retient-il les touches de la fenêtre `fenetre` ?
+    fn retenu(fenetre: ViewportId, photo_ouverte: bool) -> bool {
+        let reglage = ReglageImage {
+            ouvert: true,
+            ..ReglageImage::default()
+        };
+        let entree = RawInput {
+            viewport_id: fenetre,
+            viewports: std::iter::once((fenetre, ViewportInfo::default())).collect(),
+            ..RawInput::default()
+        };
+        let mut retenu = false;
+        let mut sortie = Context::default().run_ui(entree, |ui| {
+            retenu =
+                panneau_retient_le_clavier(ui.ctx(), photo_ouverte, &reglage, &Capture::default());
+        });
+        sortie.textures_delta.clear();
+        retenu
+    }
+
+    #[test]
+    fn un_panneau_ouvert_ne_bloque_pas_la_fenetre_de_la_carte() {
+        assert!(retenu(ViewportId::ROOT, true));
+        assert!(!retenu(ViewportId::from_hash_of("fenetre_carte"), true));
+    }
+
+    #[test]
+    fn un_panneau_reste_ouvert_sans_photo_ne_bloque_pas_le_clavier() {
+        assert!(!retenu(ViewportId::ROOT, false));
     }
 
     #[test]

@@ -130,7 +130,7 @@ impl Visura {
                 .frame(Frame::NONE)
                 .show(ui, |ui| self.afficher_la_carte(ui))
                 .inner;
-            let interrupteurs = self.interrupteurs();
+            let interrupteurs = self.interrupteurs(&contexte);
             self.supprimer_l_objet_au_clavier(ui.ctx());
             let clavier = self
                 .photo
