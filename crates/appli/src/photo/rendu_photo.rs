@@ -483,6 +483,7 @@ impl RenduPhoto {
     }
 
     /// Applique les envois en attente et écrit les paramètres de cette image.
+    #[cfg(test)]
     pub fn mettre_a_jour(
         &mut self,
         device: &wgpu::Device,
@@ -491,13 +492,17 @@ impl RenduPhoto {
         parametres: &Parametres,
         table: &[i32; ENTREES_MAX],
     ) -> Uniforme {
+        self.appliquer_envois(device, queue, envois);
+        self.ecrire_parametres(queue, Cible::Principale, parametres, table)
+    }
+
+    fn appliquer_envois(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, envois: Vec<Envoi>) {
         if !envois.is_empty() {
             self.gardee.perimer();
         }
         for envoi in envois {
             self.panorama.appliquer(device, queue, envoi);
         }
-        self.ecrire_parametres(queue, Cible::Principale, parametres, table)
     }
 
     /// Comme `mettre_a_jour`, puis redessine la photo gardée, de `taille` pixels, si elle a changé ; vrai dans ce
@@ -512,7 +517,8 @@ impl RenduPhoto {
         table: &[i32; ENTREES_MAX],
         taille: [u32; 2],
     ) -> bool {
-        let uniforme = self.mettre_a_jour(device, queue, envois, parametres, table);
+        self.appliquer_envois(device, queue, envois);
+        let uniforme = self.calculer_uniforme(Cible::Principale, parametres);
         let masquer = parametres.vehicule_masque
             && self
                 .masque
@@ -526,6 +532,7 @@ impl RenduPhoto {
         let Some(vue) = self.gardee.a_redessiner(device, taille, cle) else {
             return false;
         };
+        self.ecrire_uniforme(queue, Cible::Principale, &uniforme, table);
         let mut encodeur =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         let mut passe = passe_effacee(&mut encodeur, &vue);
@@ -551,6 +558,12 @@ impl RenduPhoto {
         parametres: &Parametres,
         table: &[i32; ENTREES_MAX],
     ) -> Uniforme {
+        let uniforme = self.calculer_uniforme(cible, parametres);
+        self.ecrire_uniforme(queue, cible, &uniforme, table);
+        uniforme
+    }
+
+    fn calculer_uniforme(&self, cible: Cible, parametres: &Parametres) -> Uniforme {
         let echantillons = echantillons_par_pixel(
             parametres.vue.champ_vertical,
             parametres.taille_pixels[1],
@@ -559,13 +572,22 @@ impl RenduPhoto {
         );
         let mut uniforme = Uniforme::new(parametres, cible, echantillons);
         uniforme.image[2] = self.panorama.rapport_base();
+        uniforme
+    }
+
+    fn ecrire_uniforme(
+        &self,
+        queue: &wgpu::Queue,
+        cible: Cible,
+        uniforme: &Uniforme,
+        table: &[i32; ENTREES_MAX],
+    ) {
         queue.write_buffer(
             &self.uniformes[cible.indice()],
             0,
-            bytemuck::bytes_of(&uniforme),
+            bytemuck::bytes_of(uniforme),
         );
         self.panorama.ecrire(queue, table);
-        uniforme
     }
 
     /// Dessine la photo de `cible` sur toute la zone du rendu en cours.

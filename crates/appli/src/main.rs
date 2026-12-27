@@ -1423,7 +1423,7 @@ impl Visura {
                 })
                 .collect()
         });
-        if !fichiers_deposes.is_empty() {
+        if !fichiers_deposes.is_empty() && !self.sig.en_cours_fichier() {
             self.demander_action_sensible(
                 contexte,
                 cadre,
@@ -1800,6 +1800,8 @@ impl eframe::App for Visura {
             || self.sig.a_confirmer().is_some()
             || self.dossier.choix_ouvert()
             || self.hauteur.attend_le_choix_de_la_couche(&self.sig)
+            || self.reglage.ouvert
+            || self.capture.menu_ouvert
             || Popup::is_any_open(&contexte);
         self.fermer_la_vue_partagee_si_echap(&contexte);
         self.liberer_la_touche_entree(&contexte);

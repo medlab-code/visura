@@ -811,15 +811,24 @@ impl Carte {
         )
     }
 
-    /// Vrai tant que des tuiles IGN, du filaire, du cadastre ou d'« Orthophoto + » sont en cours de chargement.
-    pub fn en_cours(&mut self) -> bool {
-        self.plan_ign.stats().in_progress + self.orthophotos.stats().in_progress > 0
+    /// Vrai tant que des tuiles du fond affiché, du filaire, du cadastre ou d'« Orthophoto + » sont en cours de chargement.
+    pub fn en_cours(&mut self, fond: Fond) -> bool {
+        self.en_cours_pour(fond, fond == Fond::OrthophotoPlus)
+    }
+
+    fn en_cours_pour(&mut self, fond: Fond, besoin_ortho_plus: bool) -> bool {
+        let fond_en_cours = match fond {
+            Fond::PlanIgn => self.plan_ign.stats().in_progress > 0,
+            Fond::Orthophotos | Fond::OrthophotoPlus => self.orthophotos.stats().in_progress > 0,
+        };
+        fond_en_cours
             || (self.afficher_filaire && self.filaire.en_cours())
             || (self.afficher_cadastre && self.cadastre.en_cours())
-            || self
-                .ortho_plus
-                .as_ref()
-                .is_some_and(CouchesOrthoPlus::en_cours)
+            || (besoin_ortho_plus
+                && self
+                    .ortho_plus
+                    .as_ref()
+                    .is_some_and(CouchesOrthoPlus::en_cours))
     }
 
     /// Projette une position WGS 84 à l'écran dans la dernière zone connue de la carte.
@@ -1100,7 +1109,7 @@ impl Carte {
             ));
         }
         let ortho_plus = self.ortho_plus.as_ref().filter(|_| besoin_ortho_plus);
-        let zoom = self.memoire.zoom();
+        let zoom_avant = self.memoire.zoom();
         let sources = match fond {
             Fond::PlanIgn => &mut self.plan_ign,
             Fond::Orthophotos | Fond::OrthophotoPlus => &mut self.orthophotos,
@@ -1129,6 +1138,8 @@ impl Carte {
         ui.painter()
             .rect_filled(ui.available_rect_before_wrap(), 0.0, fond.teinte());
         let reponse = carte.show(ui, |ui, reponse, projector, _| {
+            // Map::show a déjà appliqué la molette et construit projector avec le nouveau zoom.
+            let zoom = projector.zoom();
             // Découpé à la carte : la découpe du panneau couvre aussi la boîte d'informations, en dessous.
             let peintre = &ui.painter().with_clip_rect(reponse.rect);
             let (zone, decoupe) = (reponse.rect, peintre.clip_rect());
@@ -1201,6 +1212,9 @@ impl Carte {
                 trianguler(ui.ctx(), groupes)
             });
             peindre(peintre, maillages);
+            if !couches_fixes.reutilises() {
+                couches_fixes.memoriser_ecran(Ecran::du_contexte(ui.ctx()));
+            }
             if fond == Fond::OrthophotoPlus
                 && let Some(couches) = ortho_plus
             {
@@ -1255,7 +1269,7 @@ impl Carte {
                 None
             }
         });
-        if reponse.response.dragged() || self.memoire.zoom() != zoom {
+        if reponse.response.dragged() || self.memoire.zoom() != zoom_avant {
             self.suivi = None;
         }
         afficher_attribution(
@@ -1263,11 +1277,7 @@ impl Carte {
             reponse.response.rect,
             &format!("{attribution} · Panoramax"),
         );
-        let en_cours = self.plan_ign.stats().in_progress + self.orthophotos.stats().in_progress > 0
-            || (self.afficher_filaire && self.filaire.en_cours())
-            || (self.afficher_cadastre && self.cadastre.en_cours())
-            || ortho_plus.is_some_and(CouchesOrthoPlus::en_cours);
-        if en_cours {
+        if self.en_cours_pour(fond, besoin_ortho_plus) {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }

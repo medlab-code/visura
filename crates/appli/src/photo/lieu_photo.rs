@@ -160,6 +160,9 @@ impl LieuxPhoto {
             return;
         };
         self.en_cours = None;
+        if self.a_redemander.as_deref() == Some(id.as_str()) {
+            self.a_redemander = None;
+        }
         let connu = self.etiquettes.entry(id).or_default();
         // Un nouvel essai qui échoue tout à fait ne retire pas l'étiquette partielle déjà affichée.
         if let Some(etiquette) = lieu.texte() {
@@ -176,7 +179,11 @@ impl LieuxPhoto {
 
     fn demander(&mut self, contexte: &Context, fiche: &Photo) {
         if self.etiquettes.len() >= LIEUX_GARDES_MAX {
+            let courante = self.etiquettes.remove(&fiche.id);
             self.etiquettes.clear();
+            if let Some(entree) = courante {
+                self.etiquettes.insert(fiche.id.clone(), entree);
+            }
         }
         // Marquée tout de suite : un échec ne relance la demande qu'une fois, au retour sur la photo.
         let redemande = self.a_redemander.take().is_some();
@@ -265,5 +272,50 @@ mod tests {
             ..LieuConnu::default()
         };
         assert!(!a_redemander(&deja_redemande));
+    }
+
+    #[test]
+    fn le_retour_pendant_la_premiere_requete_consomme_a_redemander() {
+        let application = Application {
+            dossier_cache: "visura-essai",
+            agent: "Visura-essai",
+        };
+        let mut lieux = LieuxPhoto::new(Arc::new(ClientWeb::new(application, None)));
+        let contexte = Context::default();
+        lieux.a_redemander = Some("a".into());
+        lieux.en_cours = Some(Tache::lancer(&contexte, || {
+            ("a".into(), services::lieu::Lieu::default())
+        }));
+        let limite = Instant::now() + Duration::from_secs(5);
+        while lieux.en_cours.is_some() && Instant::now() < limite {
+            lieux.relever();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(lieux.a_redemander, None);
+    }
+
+    #[test]
+    fn le_vidage_au_plafond_preserve_l_entree_courante() {
+        let application = Application {
+            dossier_cache: "visura-essai",
+            agent: "Visura-essai",
+        };
+        let mut lieux = LieuxPhoto::new(Arc::new(ClientWeb::new(application, None)));
+        for i in 0..LIEUX_GARDES_MAX {
+            lieux.etiquettes.insert(
+                format!("p{i}"),
+                LieuConnu {
+                    etiquette: Some(format!("L{i}")),
+                    ..LieuConnu::default()
+                },
+            );
+        }
+        let fiche = Photo {
+            id: "p0".into(),
+            ..crate::photo::essais::fiche(services::panoramax::Projection::Equirectangulaire, None)
+        };
+        lieux.demander(&Context::default(), &fiche);
+        assert_eq!(lieux.etiquette("p0"), Some("L0"));
+        assert!(lieux.etiquettes.len() == 1);
     }
 }

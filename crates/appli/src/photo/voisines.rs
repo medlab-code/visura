@@ -222,12 +222,19 @@ impl Voisines {
         }
     }
 
-    /// Garde la photo `id` déjà chargée (celle qu'on vient de quitter) comme voisine prête ; sans effet si `id` est
-    /// déjà préparée.
+    /// Garde la photo `id` déjà chargée (celle qu'on vient de quitter) comme voisine prête ; remplace un échec
+    /// précédent, sans effet si `id` est déjà en cours ou prête.
     pub fn garder(&mut self, id: &str, photo: PhotoPrete) {
-        if !self.chargements.iter().any(|(present, _)| present == id) {
-            self.chargements
-                .push((id.to_owned(), Etat::Prete(Box::new(photo))));
+        match self
+            .chargements
+            .iter_mut()
+            .find(|(present, _)| present == id)
+        {
+            Some((_, etat @ Etat::Echec)) => *etat = Etat::Prete(Box::new(photo)),
+            Some(_) => {}
+            None => self
+                .chargements
+                .push((id.to_owned(), Etat::Prete(Box::new(photo)))),
         }
     }
 
@@ -490,5 +497,21 @@ mod tests {
         let mut voisines = Voisines::default();
         voisines.preparer(&["a"], |_| tache(Err("panne".to_owned())));
         assert!(voisines.prendre("a").is_none());
+    }
+
+    #[test]
+    fn garder_remplace_un_echec_par_une_photo_prete() {
+        let mut voisines = Voisines::default();
+        voisines.preparer(&["a"], |_| tache(Err("panne".to_owned())));
+        assert!(!voisines.est_prete("a"));
+        voisines.garder(
+            "a",
+            PhotoPrete {
+                fiche: fiche_liee("a", None, Some("b")),
+                sd: None,
+            },
+        );
+        assert!(voisines.est_prete("a"));
+        assert!(matches!(voisines.prendre("a"), Some(Voisine::Prete(_))));
     }
 }

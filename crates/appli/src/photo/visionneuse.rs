@@ -243,6 +243,7 @@ pub fn afficher(
         outils.sig.terminer_recalage();
     }
     navigation.recalage_sig = outils.sig.recalage_en_cours();
+    navigation.saisie_texte |= outils.reglage.ouvert || outils.capture.menu_ouvert;
     gerer_gestes(ui, photo, zone, &reponse, curseurs, &mut navigation);
     let dates = (affichable(photo) && !interrupteurs.vue_partagee)
         .then(|| dates::dates(photo))
@@ -416,6 +417,8 @@ pub fn afficher(
         if !interrupteurs.vue_partagee {
             let commande = barre_lecture::afficher(ui, zone, largeur_encart, &lecture);
             action = action.or(commande.map(ActionVisionneuse::Lecteur));
+        } else {
+            barre_lecture::fermer_selecteur(ui);
         }
         if let Some(instance) = instance {
             etiquette_instance::afficher(ui, zone, instance, photo.fiche.producteur.as_deref());
@@ -440,9 +443,15 @@ pub fn afficher(
             (&mut *outils.reglage, &mut *outils.capture),
         ));
         action = action.or(commandes(ui, photo, zone, &mut navigation));
+    } else {
+        barre_lecture::fermer_selecteur(ui);
+        if reduite {
+            outils.reglage.ouvert = false;
+            outils.capture.menu_ouvert = false;
+        }
     }
     action = action.or(touches(ui, photo, hauteur, outils.sig, &mut navigation));
-    if navigation.mouvement.en_cours() {
+    if affichable(photo) && navigation.mouvement.en_cours() {
         ui.ctx().request_repaint();
     }
     // Les envois à la carte graphique se font au dessin, par étapes, et la vue du dessus ne voit que ce qui est envoyé.
@@ -764,17 +773,22 @@ fn barre_du_haut(
         && let Some(ancre) = barre_photo::coin_bas_droit_du_groupe(zone, Demande::Image)
     {
         reglage_image::afficher(ui, bouton, ancre, reglage);
+    } else {
+        reglage.ouvert = false;
     }
     if let Some(bouton) = barre_photo::rectangle_du_bouton(zone, Demande::Capture)
         && let Some(ancre) = barre_photo::coin_bas_droit_du_groupe(zone, Demande::Capture)
-        && let Some(mode) = capture::afficher_menu(ui, bouton, ancre, capture)
     {
-        capture.demander(
-            mode,
-            &photo.fiche.id,
-            barre.nom_du_lieu,
-            barre.vehicule_masque,
-        );
+        if let Some(mode) = capture::afficher_menu(ui, bouton, ancre, capture) {
+            capture.demander(
+                mode,
+                &photo.fiche.id,
+                barre.nom_du_lieu,
+                barre.vehicule_masque,
+            );
+        }
+    } else {
+        capture.menu_ouvert = false;
     }
     // Colonne de la carte masquée : les commandes de la mesure sont dans un panneau sous le groupe de gauche.
     if barre.plein_ecran
@@ -908,6 +922,9 @@ fn gerer_gestes(
     navigation: &mut Navigation,
 ) {
     if !affichable(photo) {
+        if photo.erreur.is_some() {
+            navigation.mouvement.arreter();
+        }
         return;
     }
     if !curseurs {
@@ -1114,6 +1131,8 @@ fn executer(
         Ordre::SuivreLeCap => {
             // En l'allumant, la vue se tourne aussitôt vers le cap, comme les nouvelles photos le feront.
             if !navigation.suivre_le_cap && affichable(photo) && photo.est_a_360() {
+                // Une rotation en cours ferait arriver à côté du cap.
+                mouvement.arreter();
                 mouvement.tourner_de(vue, -vue.lacet, &dosage);
             }
             return Some(ActionVisionneuse::SuivreLeCap);
@@ -2462,5 +2481,111 @@ mod tests {
             f64::from((point.x - zone.left()) / zone.width() * 2.0 - 1.0),
             f64::from(1.0 - (point.y - zone.top()) / zone.height() * 2.0),
         )
+    }
+
+    #[test]
+    fn suivre_le_cap_arrete_une_rotation_en_cours() {
+        let mut banc = Banc::nouveau();
+        banc.photo.vue.lacet = 0.2;
+        banc.mouvement
+            .tourner_de(banc.photo.vue, FRAC_PI_2, &Dosage::default());
+        banc.image(touche(Key::C).events);
+        for _ in 0..40 {
+            banc.image(Vec::new());
+        }
+        assert!(
+            banc.photo.vue.lacet.abs() < 1e-6,
+            "lacet attendu 0, obtenu {}",
+            banc.photo.vue.lacet
+        );
+    }
+
+    #[test]
+    fn une_photo_en_erreur_arrete_le_mouvement_mais_pas_le_chargement() {
+        let mut banc = Banc::nouveau();
+        let fiche = crate::photo::essais::fiche_a_360(Some(10.0));
+        banc.photo = PhotoOuverte::ouvrir(fiche.clone(), 1, 2048, None);
+        assert!(banc.photo.en_chargement());
+        banc.mouvement.zoomer_de(1.5);
+        banc.image(Vec::new());
+        assert!(
+            banc.mouvement.en_cours(),
+            "le chargement conserve le mouvement"
+        );
+        banc.photo.erreur = Some("panne".to_owned());
+        banc.image(Vec::new());
+        assert!(!banc.mouvement.en_cours(), "une erreur arrête le mouvement");
+    }
+
+    #[test]
+    fn les_panneaux_ouverts_bloquent_le_clavier_et_se_ferment_si_le_bouton_disparait() {
+        let contexte = Context::default();
+        let photo = crate::photo::essais::photo_prete_pour_essai(Some(10.0));
+        let telechargeur = telechargeur(&contexte);
+        let mut vignettes = Vignettes::new(client_pour_essai());
+        let mut hauteur = SessionHauteur::default();
+        let mut sig = crate::sig::SessionSig::default();
+        let mut mouvement = Mouvement::default();
+        let mut reglage = ReglageImage {
+            ouvert: true,
+            ..ReglageImage::default()
+        };
+        let mut capture = Capture::default();
+        capture.menu_ouvert = true;
+        let mut image = |largeur: f32,
+                         events: Vec<eframe::egui::Event>,
+                         reglage: &mut ReglageImage,
+                         capture: &mut Capture| {
+            let mut photo_locale = crate::photo::essais::photo_prete_pour_essai(Some(10.0));
+            photo_locale.vue = photo.vue;
+            let entree = RawInput {
+                events,
+                time: Some(0.1),
+                screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(largeur, 600.0))),
+                ..RawInput::default()
+            };
+            let mut sortie = contexte.run_ui(entree, |ui| {
+                CentralPanel::default().show(ui, |ui| {
+                    afficher(
+                        ui,
+                        &mut photo_locale,
+                        Outils {
+                            telechargeur: &telechargeur,
+                            vignettes: &mut vignettes,
+                            legende: Legende::default(),
+                            instance: Some("IGN"),
+                            nom_du_lieu: None,
+                            reglage,
+                            capture,
+                            sig: &mut sig,
+                            masque_fiche: false,
+                            zone_photo: &mut None,
+                            parcelle: None,
+                        },
+                        &mut hauteur,
+                        &mut mouvement,
+                        Dosage::default(),
+                        interrupteurs_d_essai(),
+                    );
+                });
+            });
+            sortie.textures_delta.clear();
+            (photo_locale.vue.lacet, mouvement.en_cours())
+        };
+        let avant = photo.vue.lacet;
+        let (apres, en_cours) = image(
+            800.0,
+            touche(Key::ArrowLeft).events,
+            &mut reglage,
+            &mut capture,
+        );
+        assert_eq!(apres, avant);
+        assert!(!en_cours);
+        assert!(reglage.ouvert && capture.menu_ouvert);
+
+        // Largeur trop étroite pour le groupe de droite : les panneaux se referment.
+        let _ = image(240.0, Vec::new(), &mut reglage, &mut capture);
+        assert!(!reglage.ouvert);
+        assert!(!capture.menu_ouvert);
     }
 }

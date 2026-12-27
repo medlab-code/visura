@@ -83,7 +83,11 @@ fn passages(
     let mut sequences_vues = HashSet::new();
     let mut passages = vec![ouvert];
     for (autre, _) in proches {
-        if sequences_vues.insert(&autre.sequence) {
+        let a_garder = match &autre.sequence {
+            Some(seq) => sequences_vues.insert(seq.as_str()),
+            None => true,
+        };
+        if a_garder {
             passages.push(Passage {
                 id: autre.id.clone(),
                 date: autre.date.clone().unwrap_or_default(),
@@ -254,5 +258,24 @@ mod tests {
             libelle(&[autre.clone(), autre, ouverte]),
             "juin 2025 · 2 autres dates"
         );
+    }
+
+    #[test]
+    fn deux_photos_sans_sequence_restent_separees() {
+        let sans = |id: &str, date: &str| PhotoProche {
+            id: id.to_owned(),
+            position: LonLat {
+                lon: 4.8,
+                lat: 47.0,
+            },
+            date: Some(date.to_owned()),
+            sequence: None,
+            url_vignette: None,
+        };
+        let p1 = sans("p1", "2024-01-01T10:00:00Z");
+        let p2 = sans("p2", "2025-01-01T10:00:00Z");
+        let candidates = [(&p1, sol(0.0, 1.0)), (&p2, sol(0.0, 2.0))];
+        let resultat = passages(ouvert("2023-01-01T10:00:00Z"), &candidates, Some(0.0));
+        assert_eq!(resultat.len(), 3);
     }
 }

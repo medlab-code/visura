@@ -852,6 +852,7 @@ impl SessionSig {
     /// Pose une autre couche, et oublie ce qui désignait un objet de l'ancienne.
     fn remplacer_la_couche(&mut self, chargee: CoucheChargee) {
         self.couche = Some(chargee);
+        self.tache_altitudes = None;
         self.cles_altitudes_en_vol.clear();
         self.prochain_essai_altitudes = None;
         self.recalage_photo = None;
@@ -1209,11 +1210,14 @@ impl SessionSig {
             }
         }
         if let Some(objet) = c.couche.objets.get_mut(rec.index_objet) {
+            let change = objet.recalages.get(&rec.id_photo) != rec.decalage_initial.as_ref();
             match rec.decalage_initial {
                 Some(initial) => objet.recalages.insert(rec.id_photo, initial),
                 None => objet.recalages.remove(&rec.id_photo),
             };
-            c.donnees_a_sauver = true;
+            if change {
+                c.marquer_modifiee();
+            }
         }
     }
 
@@ -1874,6 +1878,9 @@ fn couche_sans_objet(contenu: &str, colonnes: &[String]) -> Option<CoucheSig> {
     let racine: serde_json::Value = serde_json::from_str(contenu).ok()?;
     let entites = racine.get("features")?.as_array()?;
     let aucun_affichable = entites.iter().all(|entite| {
+        if !entite.is_object() {
+            return false;
+        }
         let geometrie = &entite["geometry"];
         geometrie.is_null() || geometrie["type"] == "GeometryCollection"
     });
@@ -2624,6 +2631,72 @@ mod tests {
             }
             assert_eq!(session.couche().unwrap().modifiee, attendu);
         }
+    }
+
+    #[test]
+    fn annuler_recalage_apres_enregistrement_remarque_la_couche_modifiee() {
+        let mut session = essais::session(&[(4.8, 47.0)]);
+        let c = session.couche_mut().unwrap();
+        let geste = c.retenir_objet(0);
+        c.couche.objets[0].recalages.insert(
+            "photo".to_owned(),
+            Recalage {
+                decalage: [0.1, 0.0],
+                position: None,
+                sequence: None,
+                automatique: false,
+            },
+        );
+        c.marquer_modifiee();
+        let rev_enregistree = c.revision;
+        c.modifiee = false;
+        session.annuler_recalage(RecalageEnCours {
+            index_objet: 0,
+            id_photo: "photo".to_owned(),
+            decalage_initial: None,
+            geste,
+            sol_lu: true,
+        });
+        let c = session.couche().unwrap();
+        assert!(c.modifiee);
+        assert!(c.revision > rev_enregistree);
+
+        // Sans changement de décalage, la couche ne redevient pas modifiée.
+        let mut session = essais::session(&[(4.8, 47.0)]);
+        session.annuler_recalage(RecalageEnCours {
+            index_objet: 0,
+            id_photo: "photo".to_owned(),
+            decalage_initial: None,
+            geste: None,
+            sol_lu: true,
+        });
+        assert!(!session.couche().unwrap().modifiee);
+    }
+
+    #[test]
+    fn remplacer_la_couche_annule_la_tache_d_altitudes() {
+        let mut session = essais::session(&[(4.8, 47.0)]);
+        session.tache_altitudes = Some(Tache::lancer(&Context::default(), || Ok(Vec::new())));
+        let nouvelle = essais::session(&[(4.9, 47.0)]).couche.unwrap();
+        session.remplacer_la_couche(nouvelle);
+        assert!(session.tache_altitudes.is_none());
+    }
+
+    #[test]
+    fn couche_sans_objet_refuse_les_entites_non_objets() {
+        assert!(
+            couche_sans_objet(r#"{"type":"FeatureCollection","features":[42]}"#, &[]).is_none()
+        );
+        assert!(
+            couche_sans_objet(r#"{"type":"FeatureCollection","features":[[]]}"#, &[]).is_none()
+        );
+        assert!(
+            couche_sans_objet(
+                r#"{"type":"FeatureCollection","features":[{"type":"Feature","geometry":null}]}"#,
+                &[]
+            )
+            .is_some()
+        );
     }
 }
 

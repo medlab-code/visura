@@ -203,11 +203,14 @@ fn formes_photos(cadrage: &Cadrage, traces: &[(Rect, Arc<TraceTuile>)], zone: Re
     let mut formes = Vec::new();
     for &photo in traces.iter().flat_map(|(_, trace)| &trace.photos) {
         let centre = cadrage.placer(photo);
+        if !zone.contains(centre) {
+            continue;
+        }
         let case = (
             (centre.x / ECART_POINTS) as i32,
             (centre.y / ECART_POINTS) as i32,
         );
-        if zone.contains(centre) && occupees.insert(case) {
+        if occupees.insert(case) {
             formes.push(Shape::Circle(CircleShape {
                 center: centre,
                 radius: RAYON_POINT,

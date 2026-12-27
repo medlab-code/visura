@@ -35,7 +35,6 @@ const DENIVELES_MAX: usize = 500;
 type CleDenivele = [(i64, i64); 2];
 /// Altitude du sol sous la caméra moins celle du point visé ; `None` : lue, mais inconnue.
 type Denivele = Option<f64>;
-type DeniveleLu = (CleDenivele, Result<Denivele, String>);
 
 fn cle_denivele(camera: LonLat, point: LonLat) -> CleDenivele {
     [camera, point].map(|p| cle_sol(p.lon, p.lat))
@@ -72,12 +71,13 @@ pub struct ParcelleVisee {
     /// Milieu de la partie visible de la parcelle visée.
     milieu: Option<LonLat>,
     deniveles: HashMap<CleDenivele, Denivele>,
-    tache_denivele: Option<Tache<DeniveleLu>>,
+    tache_denivele: Option<Tache<Result<(CleDenivele, Denivele), String>>>,
     /// Faux quand l'altitude n'est pas demandée (lecture d'une séquence).
     altitude_demandee: bool,
     /// Vrai si la dernière lecture d'altitude a échoué.
     altitude_en_panne: bool,
-    prochain_essai: Option<Instant>,
+    prochain_essai_lecture: Option<Instant>,
+    prochain_essai_denivele: Option<Instant>,
     version: u64,
 }
 
@@ -94,7 +94,8 @@ impl ParcelleVisee {
             tache_denivele: None,
             altitude_demandee: false,
             altitude_en_panne: false,
-            prochain_essai: None,
+            prochain_essai_lecture: None,
+            prochain_essai_denivele: None,
             version: 0,
         }
     }
@@ -122,32 +123,41 @@ impl ParcelleVisee {
     }
 
     fn relever(&mut self, contexte: &Context) {
-        match self.tache_lecture.as_mut().and_then(Tache::relever) {
-            Some(Ok(lecture)) => {
-                self.lecture = Some(lecture);
-                self.scene = None;
-                self.version += 1;
+        if let Some(resultat) = self.tache_lecture.as_mut().and_then(Tache::relever_l_issue) {
+            self.tache_lecture = None;
+            match resultat {
+                Ok(lecture) => {
+                    self.lecture = Some(lecture);
+                    self.scene = None;
+                    self.version += 1;
+                }
+                Err(_) => self.reessayer_lecture_plus_tard(contexte),
             }
-            Some(Err(_)) => self.reessayer_plus_tard(contexte),
-            None => {}
         }
-        if let Some(lu) = self.tache_denivele.as_mut().and_then(Tache::relever) {
-            self.noter_le_denivele(contexte, lu);
+        if let Some(resultat) = self
+            .tache_denivele
+            .as_mut()
+            .and_then(Tache::relever_l_issue)
+        {
+            self.tache_denivele = None;
+            self.noter_le_denivele(contexte, resultat);
         }
-        self.tache_lecture.take_if(|tache| !tache.en_cours());
-        self.tache_denivele.take_if(|tache| !tache.en_cours());
     }
 
-    fn noter_le_denivele(&mut self, contexte: &Context, (cle, resultat): DeniveleLu) {
+    fn noter_le_denivele(
+        &mut self,
+        contexte: &Context,
+        resultat: Result<(CleDenivele, Denivele), String>,
+    ) {
         self.altitude_en_panne = resultat.is_err();
         match resultat {
-            Ok(denivele) => {
+            Ok((cle, denivele)) => {
                 if self.deniveles.len() >= DENIVELES_MAX {
                     self.deniveles.clear();
                 }
                 self.deniveles.insert(cle, denivele);
             }
-            Err(_) => self.reessayer_plus_tard(contexte),
+            Err(_) => self.reessayer_denivele_plus_tard(contexte),
         }
     }
 
@@ -160,14 +170,18 @@ impl ParcelleVisee {
         }
     }
 
-    fn reessayer_plus_tard(&mut self, contexte: &Context) {
-        self.prochain_essai = Some(Instant::now() + DELAI_NOUVEL_ESSAI);
+    fn reessayer_lecture_plus_tard(&mut self, contexte: &Context) {
+        self.prochain_essai_lecture = Some(Instant::now() + DELAI_NOUVEL_ESSAI);
         contexte.request_repaint_after(DELAI_NOUVEL_ESSAI);
     }
 
-    fn doit_attendre(&self) -> bool {
-        self.prochain_essai
-            .is_some_and(|instant| Instant::now() < instant)
+    fn reessayer_denivele_plus_tard(&mut self, contexte: &Context) {
+        self.prochain_essai_denivele = Some(Instant::now() + DELAI_NOUVEL_ESSAI);
+        contexte.request_repaint_after(DELAI_NOUVEL_ESSAI);
+    }
+
+    fn doit_attendre(instant: Option<Instant>) -> bool {
+        instant.is_some_and(|limite| Instant::now() < limite)
     }
 
     /// Lecture qui couvre toute la portée de la visée depuis `camera`.
@@ -181,7 +195,7 @@ impl ParcelleVisee {
     fn lire_au_besoin(&mut self, contexte: &Context, camera: LonLat) {
         if self.lecture_utile(camera).is_some()
             || self.tache_lecture.is_some()
-            || self.doit_attendre()
+            || Self::doit_attendre(self.prochain_essai_lecture)
         {
             return;
         }
@@ -236,22 +250,22 @@ impl ParcelleVisee {
         let cle = cle_denivele(camera, point);
         if self.deniveles.contains_key(&cle)
             || self.tache_denivele.is_some()
-            || self.doit_attendre()
+            || Self::doit_attendre(self.prochain_essai_denivele)
         {
             return;
         }
         let client = Arc::clone(&self.client);
         self.tache_denivele = Some(Tache::lancer(contexte, move || {
-            let denivele = altitudes_sol(&client, &[vec![camera, point]]).map(|groupes| {
+            altitudes_sol(&client, &[vec![camera, point]]).map(|groupes| {
                 let altitudes = groupes.first().map(|groupe| groupe.altitudes_m.as_slice());
-                match altitudes {
+                let denivele = match altitudes {
                     Some(&[Some(sous_la_camera), Some(au_point)]) => {
                         Some(sous_la_camera - au_point)
                     }
                     _ => None,
-                }
-            });
-            (cle, denivele)
+                };
+                (cle, denivele)
+            })
         }));
     }
 
@@ -384,12 +398,12 @@ mod tests {
         let cle = cle_denivele(CAMERA, a(10.0, 0.0));
         visee.altitude_demandee = true;
         assert_eq!(visee.denivele_a_dessiner(cle), None, "pas encore lue");
-        visee.noter_le_denivele(&contexte, (cle, Err("panne".to_owned())));
+        visee.noter_le_denivele(&contexte, Err("panne".to_owned()));
         assert_eq!(visee.denivele_a_dessiner(cle), Some(0.0), "en panne");
-        visee.noter_le_denivele(&contexte, (cle, Ok(Some(2.5))));
+        visee.noter_le_denivele(&contexte, Ok((cle, Some(2.5))));
         assert_eq!(visee.denivele_a_dessiner(cle), Some(2.5), "lue");
         assert!(!visee.altitude_en_panne);
-        visee.noter_le_denivele(&contexte, (cle, Ok(None)));
+        visee.noter_le_denivele(&contexte, Ok((cle, None)));
         assert_eq!(visee.denivele_a_dessiner(cle), Some(0.0), "inconnue");
         let autre = cle_denivele(CAMERA, a(20.0, 0.0));
         assert_eq!(visee.denivele_a_dessiner(autre), None);
@@ -398,10 +412,41 @@ mod tests {
     }
 
     #[test]
+    fn les_delais_d_echec_lecture_et_denivele_sont_independants() {
+        let (mut visee, contexte) = (visee(), Context::default());
+        visee.noter_le_denivele(&contexte, Err("panne alti".to_owned()));
+        assert!(ParcelleVisee::doit_attendre(visee.prochain_essai_denivele));
+        assert!(!ParcelleVisee::doit_attendre(visee.prochain_essai_lecture));
+        visee.prochain_essai_denivele = None;
+        visee.reessayer_lecture_plus_tard(&contexte);
+        assert!(ParcelleVisee::doit_attendre(visee.prochain_essai_lecture));
+        assert!(!ParcelleVisee::doit_attendre(visee.prochain_essai_denivele));
+    }
+
+    #[test]
+    fn une_panique_de_tache_active_le_delai_de_nouvel_essai() {
+        let (mut visee, contexte) = (visee(), Context::default());
+        visee.tache_lecture = Some(Tache::lancer(&contexte, || panic!("essai")));
+        visee.tache_denivele = Some(Tache::lancer(&contexte, || panic!("essai")));
+        let limite = Instant::now() + Duration::from_secs(5);
+        while (visee.tache_lecture.is_some() || visee.tache_denivele.is_some())
+            && Instant::now() < limite
+        {
+            visee.relever(&contexte);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(visee.tache_lecture.is_none() && visee.tache_denivele.is_none());
+        assert!(visee.altitude_en_panne);
+        assert!(ParcelleVisee::doit_attendre(visee.prochain_essai_lecture));
+        assert!(ParcelleVisee::doit_attendre(visee.prochain_essai_denivele));
+    }
+
+    #[test]
     fn rien_sans_photo_sans_cap_ou_loin_de_la_lecture() {
         let (mut visee, contexte) = (visee(), Context::default());
         // Pas de vraie lecture pendant l'essai
-        visee.prochain_essai = Some(Instant::now() + DELAI_NOUVEL_ESSAI);
+        visee.prochain_essai_lecture = Some(Instant::now() + DELAI_NOUVEL_ESSAI);
+        visee.prochain_essai_denivele = Some(Instant::now() + DELAI_NOUVEL_ESSAI);
         for photo in [
             None,
             Some(photo(CAMERA, None)),

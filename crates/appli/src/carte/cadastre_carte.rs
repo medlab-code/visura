@@ -162,13 +162,16 @@ impl TraceCadastre {
                     match nom {
                         cadastre::BORNES => trace.bornes.extend(points),
                         cadastre::POINTS_D_ETIQUETTE => {
-                            let attribut =
-                                |nom: &str| entite.attributs.get(nom).map_or("", String::as_str);
-                            let texte = texte_du_numero(
-                                section_courte(attribut("section")),
-                                attribut("numero"),
-                            );
-                            trace.numeros.extend(points.next().map(|p| (p, texte)));
+                            if let Some(p) = points.next() {
+                                let attribut = |nom: &str| {
+                                    entite.attributs.get(nom).map_or("", String::as_str)
+                                };
+                                let texte = texte_du_numero(
+                                    section_courte(attribut("section")),
+                                    attribut("numero"),
+                                );
+                                trace.numeros.push((p, texte));
+                            }
                         }
                         _ => {}
                     }

@@ -133,6 +133,13 @@ impl CacheCouches {
     pub fn reutilises(&self) -> bool {
         self.reutilises
     }
+
+    /// Met à jour l'état de l'écran mémorisé après une reconstruction qui a ajouté des glyphes à l'atlas.
+    pub fn memoriser_ecran(&mut self, ecran: Ecran) {
+        if let Some(cle) = &mut self.cle {
+            cle.ecran = ecran;
+        }
+    }
 }
 
 /// Contour qui revient à son premier point. En ligne ouverte : egui prolonge sans limite les angles aigus d'une ligne
@@ -321,5 +328,18 @@ mod tests {
 
         cache.obtenir(autre, || panic!("clé identique : pas de reconstruction"));
         assert!(cache.reutilises());
+    }
+
+    #[test]
+    fn memoriser_ecran_evite_une_reconstruction_apres_ajout_de_glyphes() {
+        let mut cache = CacheCouches::default();
+        let avant = cle();
+        let mut apres = avant.clone();
+        apres.ecran.remplissage_atlas = 0.6;
+        cache.obtenir(avant, maillage_vide);
+        cache.memoriser_ecran(apres.ecran.clone());
+        cache.obtenir(apres, || panic!("atlas mis à jour après reconstruction"));
+        assert!(cache.reutilises());
+        assert_eq!(cache.reconstructions, 1);
     }
 }

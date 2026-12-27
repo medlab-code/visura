@@ -943,7 +943,7 @@ fn attendre_le_rendu(
         .is_some_and(|p| !p.en_chargement() && !p.hd_en_cours() && !p.envois_en_attente());
     let carte_prete = app.disposition == Disposition::Detachee
         || app.carte.zone_visible().is_none()
-        || !app.carte.en_cours();
+        || !app.carte.en_cours(app.fond);
     let delai_passe = debut.elapsed() >= DELAI_RENDU_S;
     // Une carte incomplète n'empêche pas la fiche, une photo incomplète si.
     if *images_propres == 0 && delai_passe && !photo_prete {

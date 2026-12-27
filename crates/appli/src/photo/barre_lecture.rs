@@ -175,6 +175,11 @@ fn selecteur_ouvert(ui: &Ui, disposition: &Disposition) -> bool {
     ouvert
 }
 
+/// Referme le sélecteur de vitesse quand la barre n'est plus affichée.
+pub fn fermer_selecteur(ui: &Ui) {
+    ui.data_mut(|d| d.insert_temp(Id::unique(ID_SELECTEUR_OUVERT), false));
+}
+
 /// Vrai si le pointeur est sur la barre, ou sur le sélecteur de vitesse ouvert.
 pub fn pointeur_dessus(ui: &Ui, zone: Rect, largeur_encart: f32) -> bool {
     let position = ui.input(|i| i.pointer.interact_pos());

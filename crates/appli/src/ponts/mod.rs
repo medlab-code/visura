@@ -97,6 +97,11 @@ impl<T> From<Result<T, String>> for Lecture<T> {
 struct Atelier<T>(Option<(usize, Tache<Result<T, String>>)>);
 
 impl<T: Send + 'static> Atelier<T> {
+    /// Vrai si aucune tâche n'est en cours dans l'atelier.
+    fn est_libre(&self) -> bool {
+        self.0.is_none()
+    }
+
     /// Lance `calcul` pour le pont de rang `rang`, si rien n'est en cours.
     fn lancer(
         &mut self,
@@ -360,9 +365,19 @@ impl Ponts {
             Some(rang) => {
                 let connues = &self.connus[rang].lignes;
                 if pont.lignes.iter().any(|l| !connues.contains(l)) {
-                    let deja_vues = connues.iter().filter(|l| !pont.lignes.contains(l));
-                    let deja_vues: Vec<_> = deja_vues.cloned().collect();
+                    let deja_vues: Vec<_> = connues
+                        .iter()
+                        .filter(|l| !pont.lignes.contains(l))
+                        .cloned()
+                        .collect();
+                    let anciens_voisins: Vec<_> = self.connus[rang]
+                        .voisins
+                        .iter()
+                        .filter(|l| !pont.lignes.contains(l) && !pont.voisins.contains(l))
+                        .cloned()
+                        .collect();
                     pont.voisins.retain(|l| !deja_vues.contains(l));
+                    pont.voisins.extend(anciens_voisins);
                     pont.lignes.extend(deja_vues);
                     self.connus[rang] = pont;
                     // Ce qui est en train d'être lu ne vaut que pour la partie déjà vue.
@@ -389,6 +404,7 @@ impl Ponts {
     ) {
         let pont = &self.connus[rang];
         if pont.lecture_de_l_identite.est_a_faire()
+            && self.identites.est_libre()
             && let Some((zone, _)) = self.zone(position)
         {
             let troncons = troncons_locaux(zone, position);
@@ -405,7 +421,7 @@ impl Ponts {
         }
         self.connus[rang].mesure_demandee = true;
         let pont = &self.connus[rang];
-        if pont.terrain.est_a_faire() {
+        if pont.terrain.est_a_faire() && self.terrains.est_libre() {
             let client = Arc::clone(&self.client);
             let (lignes, largeur) = (pont.lignes.clone(), pont.largeur);
             self.terrains.lancer(contexte, rang, move || {
@@ -413,7 +429,7 @@ impl Ponts {
             });
         }
         let pont = &self.connus[rang];
-        if pont.nuage.est_a_faire() {
+        if pont.nuage.est_a_faire() && self.nuages.est_libre() {
             let client = Arc::clone(&self.client);
             let (lignes, voisins) = (pont.lignes.clone(), pont.voisins.clone());
             self.nuages.lancer(contexte, rang, move || {
@@ -767,6 +783,30 @@ pub mod essais {
         assert_eq!(ponts.connus[rang].lignes.len(), 3);
         assert_eq!(ponts.retenir(pont(vec![ligne(47.0), ligne(47.1)])), rang);
         assert_eq!(ponts.connus[rang].lignes.len(), 3);
+    }
+
+    #[test]
+    fn retenir_conserve_les_anciens_voisins_lors_de_la_fusion() {
+        let ligne = |lat: f64| vec![LonLat { lon: 5.0, lat }; 2];
+        let pont = |lignes: Vec<Vec<LonLat>>, voisins: Vec<Vec<LonLat>>| Pont {
+            lignes,
+            voisins,
+            ..pont_joly()
+        };
+        let mut ponts = ponts();
+        let voisin_ancien = ligne(48.0);
+        let voisin_nouveau = ligne(48.1);
+        let rang = ponts.retenir(pont(vec![ligne(47.0)], vec![voisin_ancien.clone()]));
+        assert_eq!(
+            ponts.retenir(pont(
+                vec![ligne(47.0), ligne(47.1)],
+                vec![voisin_nouveau.clone()]
+            )),
+            rang
+        );
+        let voisins = &ponts.connus[rang].voisins;
+        assert!(voisins.contains(&voisin_ancien));
+        assert!(voisins.contains(&voisin_nouveau));
     }
 
     /// Vrai sur les tabliers, faux sur la D70.

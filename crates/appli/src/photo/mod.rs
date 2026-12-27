@@ -135,7 +135,8 @@ impl Alentours {
     pub fn trier(fiche: &Photo, de_la_sequence: Vec<Photo>, toutes: Vec<Photo>) -> Self {
         let mut alentours = Self::default();
         let mut deja_vues = HashSet::from([fiche.id.clone()]);
-        let meme_sequence = |photo: &Photo| photo.sequence == fiche.sequence;
+        let meme_sequence =
+            |photo: &Photo| fiche.sequence.is_some() && photo.sequence == fiche.sequence;
         let candidates = de_la_sequence
             .into_iter()
             .chain(toutes.iter().filter(|p| meme_sequence(p)).cloned());
@@ -515,7 +516,7 @@ impl PhotoOuverte {
         }
         let demandes = self.demandes_du_moment(rapport, Instant::now());
         telechargeur.demander(self.generation, demandes);
-        if self.sd_recue && !self.hd_suspendue {
+        if self.sd_recue && !self.hd_suspendue && !self.adresses_d_avance.is_empty() {
             telechargeur.garder_d_avance(std::mem::take(&mut self.adresses_d_avance));
         }
     }
@@ -638,11 +639,28 @@ impl PhotoOuverte {
             let mut visibles = self
                 .vue
                 .tuiles_visibles(rapport, grille.colonnes, grille.lignes);
+            if self.sol_demande {
+                let lignes_sol = lignes_de_tuiles_du_sol(grille.lignes);
+                let nb_sol = lignes_sol.len() * grille.colonnes as usize;
+                let mut reste_hors_sol = table.capacite().saturating_sub(nb_sol);
+                visibles.retain(|&(_, l)| {
+                    if lignes_sol.contains(&l) {
+                        true
+                    } else if reste_hors_sol > 0 {
+                        reste_hors_sol -= 1;
+                        true
+                    } else {
+                        false
+                    }
+                });
+            }
             let nombre_visibles = visibles.len();
             if self.sol_demande {
-                let sol = tuiles_du_sol(grille.colonnes, grille.lignes);
-                let en_plus: Vec<_> = sol.filter(|tuile| !visibles.contains(tuile)).collect();
-                visibles.extend(en_plus);
+                for tuile in tuiles_du_sol(grille.colonnes, grille.lignes) {
+                    if !visibles[..nombre_visibles].contains(&tuile) {
+                        visibles.push(tuile);
+                    }
+                }
             }
             visibles.truncate(table.capacite());
             table.marquer_visibles(&visibles);
@@ -1459,5 +1477,43 @@ mod tests {
             .map(|p| p.id.as_str())
             .collect();
         assert_eq!(autres, ["3"]);
+    }
+
+    #[test]
+    fn le_sol_n_est_pas_tronque_quand_la_vue_regarde_le_zenith() {
+        let mut fiche = essais::fiche_a_360(None);
+        if let Some(grille) = &mut fiche.grille {
+            grille.colonnes = 16;
+            grille.lignes = 8; // 128 tuiles : plus que COUCHES_MAX (80)
+        }
+        let mut photo = PhotoOuverte::ouvrir(fiche, 1, 2048, None);
+        photo.recevoir(resultat(Contenu::Sd, image_unie(64, 32)), 1.5);
+        photo.vue.tangage = std::f64::consts::FRAC_PI_2;
+        photo.vue.champ_vertical = 100.0_f64.to_radians();
+        photo.demander_le_sol(true);
+        let demandes = photo.demandes(1.5);
+        assert!(demandes.len() <= COUCHES_MAX);
+        for tuile in tuiles_du_sol(16, 8) {
+            assert!(
+                demandes
+                    .iter()
+                    .any(|d| d.contenu == Contenu::Tuile(tuile.0, tuile.1)),
+                "tuile du sol manquante : {tuile:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn deux_photos_sans_sequence_ne_sont_pas_regroupees() {
+        let fiche_sans = |id: &str| Photo {
+            id: id.to_owned(),
+            sequence: None,
+            ..essais::fiche(Projection::Equirectangulaire, None)
+        };
+        let ouverte = fiche_sans("1");
+        let toutes = vec![fiche_sans("1"), fiche_sans("2")];
+        let alentours = Alentours::trier(&ouverte, Vec::new(), toutes);
+        assert!(alentours.meme_sequence.is_empty());
+        assert_eq!(alentours.autres_sequences.len(), 2);
     }
 }

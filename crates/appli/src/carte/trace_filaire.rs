@@ -22,21 +22,18 @@ pub struct Ligne {
 
 impl Ligne {
     fn new(sommets: Vec<PointMercator>) -> Self {
-        let borne = |choix: fn(f64, f64) -> f64| {
-            sommets
-                .iter()
-                .copied()
-                .reduce(|a, b| PointMercator {
-                    x: choix(a.x, b.x),
-                    y: choix(a.y, b.y),
-                })
-                .unwrap_or_default()
+        let mut iter = sommets.iter().copied();
+        let (mut min, mut max) = match iter.next() {
+            Some(premier) => (premier, premier),
+            None => (PointMercator::default(), PointMercator::default()),
         };
-        Self {
-            min: borne(f64::min),
-            max: borne(f64::max),
-            sommets,
+        for p in iter {
+            min.x = min.x.min(p.x);
+            min.y = min.y.min(p.y);
+            max.x = max.x.max(p.x);
+            max.y = max.y.max(p.y);
         }
+        Self { min, max, sommets }
     }
 }
 

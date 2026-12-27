@@ -30,6 +30,7 @@ Revue statique progressive réalisée sur `medlab-code/visura` (branche `dev`, c
 | **Passe 2** — `services` (`lieu.rs`, `nuage.rs`) | 2 fichiers, ~2 447 L | Fait (lecture intégrale) |
 | **Passe 2** — `coeur` (`shapefile`, `triangulation`, `verticales`, `dessus/masque`, `profil/bord`, `profil/nuage`) | 6 fichiers | Fait (lecture intégrale) |
 | **Passe 2** — `appli/dessus` (`teinte`, shaders) & `appli/sig/fiche_sig` | 7 fichiers | Fait (lecture intégrale) |
+| **Passe 2** — `appli/carte`, `appli/photo`, `appli/sig/mod.rs`, `appli/ponts`, `appli/dessus/raccords_dessus.rs` | 43 fichiers (+ shaders WGSL), ~23 475 L | Fait (lecture intégrale) |
 
 ---
 
@@ -95,6 +96,14 @@ Constats écartés après lecture du code :
 - `releve.rs` (`renoncer_a_placer`) : remettre `a_placer` à `false` ferait abandonner les visées par `suivre_l_objet` après « Refaire ». La question reposée est préférable.
 - `profil/` et `pont/`, divisions par zéro et valeurs non finies : pas de garde ajoutée dans les calculs, les données sont contrôlées à l'entrée. Les altitudes non finies deviennent des manques (`altimetrie.rs`), une ligne a au moins 2 points finis (`extraire_ligne`), les points d'un travers ou du profil en long sont à des distances toutes différentes, et `Tablier::niveau` ne divise que si `d0 < d <= d1`. L'intensité de référence nulle était déjà refusée dans `analyser`.
 - `services_reseau.rs` (`lancer`) : le bouton « Vérifier » est déjà grisé pendant une vérification (`onglet_application.rs`).
+- `ponts/lecture.rs` (`fin - 1`, `graines` / `boite_autour`) : `Noeud::profondeur` est un `i32` signé (`0..=PROFONDEUR_MAX`), donc aucun *underflow* possible ; `extraire_ligne` garantit au moins 2 points finis et `chute::mesurer` exige `CASES_MIN = 4`.
+- `carte/espace_carte.rs` (`FormeBarre::EnLigne`) et `carte/selecteur_fond.rs` (`tient_ouverte`) : `LARGEUR_MIN_CARTE = 336 px` (`requeteur.rs`), `FENETRE_MIN` (`partage.rs`) et `TAILLE_MIN = 480×360` (`fenetre_carte.rs`) empêchent tout débordement à gauche ou retournement de popup.
+- `sig/mod.rs` (`ResultatFichier::Enregistre` sans `identite`, `recaler_au_clavier`, `suppression_au_clavier`) : tous les chemins de retrait ou remplacement vérifient `en_cours_fichier()`, et le clavier est déjà gardé par `clavier_photo_bloque`.
+- `photo/mod.rs` (`garder_d_avance` avant `ATTENTE_HD`) : `vue_dessus.rs` ne remplit `adresses_d_avance` qu'après `ATTENTE_PREPARATION` (700 ms > `ATTENTE_HD` = 600 ms).
+- `photo/capture.rs` (`occupee()` sans `self.demande.is_some()`) : le seul appelant (`visionneuse.rs`) est derrière `masque.is_none()`, or `self.demande.is_some()` implique `masque().is_some()`.
+- `photo/panorama.rs` (tuiles de bord plus petites que la grille) : comportement conditionnel au serveur Panoramax ; aucun cas réel n'est observé (seul un test synthétique `720×100` existe).
+- `photo/photo_absente.rs`, `photo/visionneuse.rs` (largeur/hauteur ≤ 0), `photo/mouvement.rs`, `photo/navigation_sol.rs`, `photo/dates.rs`, `photo/carte_dates.rs`, `photo/barre_lecture.rs`, `photo/fichier_image.rs`, `photo/point_pr.rs`, `photo/table_couches.rs`, `dessus/raccords_dessus.rs` (clé `sol_plat`) : bornés par les tailles minimales de fenêtre/zone ou par les invariants amont.
+- `photo/barre_photo.rs` (rognage des 3 derniers boutons du groupe de gauche en vue partagée à `FENETRE_MIN`, ~249 px pour ~324 px) : laissé tel quel sans modifier la maquette ; `Ctrl+Z` et `Ctrl+Y` restent utilisables.
 
 ---
 
@@ -475,6 +484,24 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
 - `carte/mod.rs` et `fenetre/vues.rs` : une carte cachée n'a plus de `zone_visible()` (la fiche ne la découpe pas), mais garde sa `derniere_zone`, dont se servent les cadrages ; suivi de `photo_affichee` en fin d'`afficher_les_vues` pour ne pas conserver une `derniere_zone_photo` périmée.
 - `fiche_sig/pdf.rs` (`preparer_pied`) : séparateur doublé (`·  ·`) quand `fiche.legende_photo` est vide.
 
+### 7bis.9. `crates/appli` (`carte`, `photo`, `sig/mod.rs`, `ponts`, `dessus/raccords_dessus.rs`)
+
+Relecture intégrale des 43 fichiers restants (+ shaders WGSL) avec vérification stricte d'atteignabilité (types exacts, invariants amont, bornes UI, gardes des appelants). **Aucun bug Critique.**
+
+- **Bugs moyens (6)** :
+  - `carte/mod.rs` : `zoom` capturé avant `Map::show` reste périmé d'une image dans la fermeture `add_contents` face à `projector.zoom()` ;
+  - `sig/mod.rs` (`annuler_recalage`) : après un enregistrement alors que le recalage est encore actif, Échap retire le décalage sans appeler `marquer_modifiee()` (désynchronisation mémoire / fichier, bouton « Enregistrer » grisé) ;
+  - `photo/mod.rs` (`demandes`, `sol_complet`) : sur une grille `16 × 8` (`COUCHES_MAX = 80`) avec vue dézoomée vers le zénith, `truncate(80)` supprime des tuiles HD du sol placées en fin de liste, puis `sol_complet()` renvoie `true` à tort ;
+  - `photo/visionneuse.rs` (`gerer_gestes`) : une photo en erreur ne coupe pas `mouvement`, et un mouvement actif pendant le chargement de la SD déclenchait `request_repaint()` en continu (le mouvement doit toutefois rester conservé pendant le chargement, comme prévu par `changer_de_photo`) ;
+  - `photo/visionneuse.rs` (`Ordre::SuivreLeCap`) : `tourner_de` sans `mouvement.arreter()` préalable faisait arriver à côté du cap si une rotation était en cours ;
+  - `carte/mod.rs` / `couches_fixes.rs` : `Ecran::du_contexte` lu avant `construire()` laissait l'ancienne empreinte de l'atlas de polices après `Etiquette::nouvelle`, invalidant `couches_fixes` dès l'image suivante.
+- **Bugs mineurs retenus** :
+  - `carte/mod.rs` (`Carte::en_cours` filtré selon le fond et `besoin_ortho_plus`) ; `carte/parcelle_visee.rs` (`prochain_essai` séparé entre lecture cadastrale et dénivelé) ; `carte/tuiles_vectorielles.rs` (`reinitialiser()` incrémente `generation` et remet `en_panne = false`, `echecs` borné par `ECHECS_MAX = 512`) ;
+  - `photo/reglage_image.rs`, `photo/capture.rs`, `main.rs`, `photo/visionneuse.rs` (les `Area` « Luminosité / Contraste » et « Capture » bloquent désormais le clavier photo et se ferment si leur bouton disparaît) ; `photo/voisines.rs` (`garder` remplace `Etat::Echec`) ; `photo/barre_lecture.rs` (`ID_SELECTEUR_OUVERT` réinitialisé quand la barre est masquée) ; `photo/lieu_photo.rs` (`a_redemander` consommé au retour de la 1re requête et entrée courante préservée au vidage du 200e lieu) ; `photo/mod.rs` & `photo/dates.rs` (`sequence: None` ne regroupe plus les photos sans séquence) ;
+  - `sig/mod.rs` (`remplacer_la_couche` annule `tache_altitudes`, `couche_sans_objet` refuse les entités non-objets), `main.rs` (glisser-déposer SIG ignoré si `en_cours_fichier()`), `ponts/mod.rs` (`retenir` conserve les anciens `voisins`).
+- **Résilience en cas de panique (hors usage nominal)** : `carte/tuiles_vectorielles.rs` (`catch_unwind` autour de `charger(cle)`), `carte/parcelle_visee.rs` (`relever_l_issue()`), `photo/telechargement.rs` (`catch_unwind` + nettoyage garanti de `en_vol` + vérification de `generation` avant décodage), `sig/mod.rs` (`remplacer_la_couche` annule `tache_altitudes`).
+- **Optimisations concrètes intégrées** : `ponts/mod.rs` (`Atelier::est_libre()`), `ponts/lecture.rs` (mise en cache du rayon et des URL de dalles dans `Nuage`), `photo/rendu_photo.rs` (pas de `queue.write_buffer` sur *cache hit* `PhotoGardee`), `photo/mod.rs` (verrou `telechargeur` sauté si `adresses_d_avance` est vide, pas de `Vec` temporaire `en_plus`), `photo/telechargement.rs` (`Sender::clone` sans `Mutex`), `carte/cadastre_carte.rs` (tester `points.next()` avant de formater l'étiquette), `carte/trace_filaire.rs` (`min`/`max` en une passe), `carte/filaire.rs` (`zone.contains` avant `HashSet`).
+
 ---
 
 ## 8. Plan de refactorisation priorisé
@@ -608,6 +635,8 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
   - *Fait : tâches interrompues dans `relever_paquet` et `relever_alentours`. Le reste est déjà contrôlé à l'entrée, voir « Suivi des corrections ».*
 - [x] `crates/appli/src/dessus/{vue_dessus,rendu_dessus}.rs` : gérer `!tache.en_cours()` dans `VueDuDessus::relever_la_lecture`, borner `.take(DESSINS_MAX - 1)` dans `RenduDessus::rendre`, supprimer `#[allow(clippy::too_many_arguments)]` sur `VueDuDessus::avancer` et éviter le double calcul/clonage dans `entrees_du_masque`.
   - *Fait : tâche interrompue dans `relever_la_lecture`. Le reste est laissé tel quel, voir « Suivi des corrections ».*
+- [x] `crates/appli/src/carte/` et `crates/appli/src/photo/` (fin Passe 2, § 7bis.9) : `zoom = projector.zoom()` dans `Map::show`, `CacheCouches::memoriser_ecran`, `Carte::en_cours(fond)` + `en_cours_pour`, délais séparés et `relever_l_issue()` dans `parcelle_visee.rs`, `catch_unwind` + `reinitialiser()` + `ECHECS_MAX` dans `tuiles_vectorielles.rs`, priorité aux tuiles du sol dans `photo/mod.rs`, `sequence: None` dans `photo/mod.rs` et `dates.rs`, `SuivreLeCap` et erreur/chargement dans `visionneuse.rs`, blocage clavier et fermeture des panneaux `Area` (`reglage`, `capture`), `fermer_selecteur` dans `barre_lecture.rs`, `Voisines::garder` sur `Etat::Echec`, `lieu_photo.rs`, `rendu_photo.rs` (pas de `write_buffer` sur hit cache), `telechargement.rs` (`Sender::clone`, `catch_unwind`, `generation` avant décodage), et micro-optimisations `cadastre_carte.rs`/`trace_filaire.rs`/`filaire.rs`.
+  - *Fait.*
 
 ### Lot 10 — `crates/appli` (`mesures`, `profil`, `ponts`, `sig` et `boite`)
 
@@ -624,6 +653,8 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
   - *Fait : `texte_colore`, `ok_or` dans `analyse.rs`, bouton d'analyse grisé pendant celle d'une autre photo, échec périmé, séparateur du nuage seul dans la légende, avertissements sur deux rangées si le graphique est étroit, « paroi » sans pourcentage dans `recalage.rs`. L'étagement des noms était déjà réécrit (`etager`). Le reste est écarté, voir « Suivi des corrections ».*
 - [x] `crates/appli/src/{sig/fiche_sig/{mod,pdf},carte/mod,fenetre/vues,enregistrer_sous}.rs` (Passe 2) : `relever_la_photo_type` réinitialise `debut`, `preparer_le_cadrage_type` contrôle l'objet `premier` + `request_repaint_after`, `VueActuelle` vérifie `app.photo.is_none()`, utilisation de `enregistrer_sous::avec_extension`, réutilisation de `p_choisie` pour l'objet 0 avec `deja_decalee`, `attendre_le_rendu` inclut `zone_visible().is_none()`, `Carte::noter_cachee()` et suivi `photo_affichee` en fin d'`afficher_les_vues`, annulation modale sur `Key::Escape` uniquement, suppression du double séparateur `·  ·` dans `pdf.rs`.
   - *Fait (voir § 7bis.8).*
+- [x] `crates/appli/src/{sig/mod,main,ponts/mod,ponts/lecture}.rs` (fin Passe 2, § 7bis.9) : `annuler_recalage` appelle `marquer_modifiee()` si le décalage change, `remplacer_la_couche` annule `tache_altitudes`, `couche_sans_objet` exige `entite.is_object()`, glisser-déposer SIG gardé par `!en_cours_fichier()`, `Atelier::est_libre()`, conservation des anciens `voisins` dans `Ponts::retenir`, cache du rayon et des URL de dalles dans `Nuage`.
+  - *Fait.*
 
 ---
 
@@ -635,3 +666,7 @@ Points identifiés comme complexes, fragiles ou méritant une vérification déd
 - **Vue partagée (`mesures/seconde_photo.rs`)** : réutiliser un `Telechargeur` / cache persistant au lieu d'en créer un neuf (4 fils OS + cache vide) à chaque ouverture, et remplacer `request_repaint()` continu par `request_repaint_after(REGROUPEMENT)` tant que `envois_en_attente()`.
 - **Factorisation des dessins initiaux de `raccords`** : réutiliser le `Repere` et les dessins non corrigés (`passe_haut` + `vu`) entre le tour 1 d'`ajuster`, `ecart_au_bord` et les replis `recaler_sur_une_seule` (`coeur/dessus/raccords/mod.rs`).
 - **Tri unique de `Semis` (`profil/etiquettes.rs`)** : trier les points une seule fois avant `etiquettes::placer` au lieu de retrier à chaque segment ajouté dans `Semis::ajouter`.
+- **Cache du contour départemental (`carte/mod.rs`, `dessiner_visee`)** : mettre en cache sur `(version_territoire, VueCarte)` la projection et la décimation des anneaux du territoire au lieu de les recalculer à chaque image quand la photo et la vue sont immobiles.
+- **Mises en page `Galley` répétées (`photo/carte_dates.rs`, `photo/barre_photo.rs`)** : `textes()` et `message()` sont calculés jusqu'à 3 fois par image (`pointeur_dessus`, `largeur_encart` / `coin_sous_le_groupe_de_gauche`, `afficher`).
+- **Double récupération des tuiles cadastrales (`carte/cadastre_carte.rs`)** : partager les résultats de `visibles()` / `sections_visibles()` entre `formes_parcelles` et `formes_bornes_et_numeros` lors d'une reconstruction de `couches_fixes`.
+- **Allocations mineures (`photo/navigation_sol.rs`, `carte/mod.rs`)** : éviter le `HashSet` + les deux `Vec` temporaires à chaque survol dans `photos_de_la_sequence` / `photo_sous_le_pointeur`, ainsi que l'allocation `normaliser_route` à chaque image pour construire `CleCouches`.

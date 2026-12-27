@@ -20,6 +20,8 @@ const TUILES_MAX: usize = 256;
 const FILE_MAX: usize = 200;
 /// Tuiles visibles demandées au plus pour une image : une carte en plein écran 4K en montre environ 170.
 const VISIBLES_MAX: usize = 200;
+/// Échecs gardés en mémoire au plus (au-delà, les expirés sont purgés, puis la table est vidée).
+const ECHECS_MAX: usize = 512;
 /// Attente avant de redemander une tuile qui a échoué.
 const DELAI_NOUVEL_ESSAI: Duration = Duration::from_secs(10);
 /// Côté, en points d'écran, d'une tuile affichée à son propre zoom.
@@ -169,6 +171,13 @@ impl<T> Etat<T> {
             }
             Err(_) => {
                 self.tuiles.remove(&cle);
+                if self.echecs.len() >= ECHECS_MAX {
+                    self.echecs
+                        .retain(|_, instant| instant.elapsed() < DELAI_NOUVEL_ESSAI);
+                    if self.echecs.len() >= ECHECS_MAX {
+                        self.echecs.clear();
+                    }
+                }
                 self.echecs.insert(cle, Instant::now());
             }
         }
@@ -204,7 +213,8 @@ impl<T> Partage<T> {
                         .unwrap_or_else(PoisonError::into_inner);
                 }
             };
-            let resultat = charger(cle);
+            let resultat = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| charger(cle)))
+                .unwrap_or_else(|_| Err("chargement interrompu".to_owned()));
             let echec = resultat.is_err();
             self.verrouiller().ranger(cle, generation, resultat);
             self.contexte.request_repaint();
@@ -271,10 +281,13 @@ impl<T: Send + Sync + 'static> ReserveTuiles<T> {
         self.partage.verrouiller().version
     }
 
-    /// Vide la mémoire (après le vidage du cache).
+    /// Vide la mémoire (après le vidage du cache) et ignore les tuiles déjà en vol.
     pub fn reinitialiser(&self) {
         let mut etat = self.partage.verrouiller();
-        etat.tuiles.retain(|_, entree| entree.is_none());
+        etat.generation += 1;
+        etat.en_panne = false;
+        etat.tuiles.clear();
+        etat.attente.clear();
         etat.arrivees.clear();
         etat.echecs.clear();
         etat.version += 1;
@@ -688,5 +701,59 @@ mod tests {
         etat.ranger(cle(1), 2, Ok(()));
         assert_eq!(etat.version, v0 + 1);
         assert!(etat.tuiles.contains_key(&cle(1)));
+    }
+
+    #[test]
+    fn reinitialiser_ignore_les_tuiles_en_vol_et_efface_la_panne() {
+        let reserve = ReserveTuiles::new(Context::default(), |_| Ok(()));
+        {
+            let mut etat = reserve.partage.verrouiller();
+            etat.en_panne = true;
+            etat.tuiles.insert(cle(1), None);
+            etat.attente.push(cle(2));
+        }
+        let ancienne_generation = reserve.partage.verrouiller().generation;
+        reserve.reinitialiser();
+        let mut etat = reserve.partage.verrouiller();
+        assert!(!etat.en_panne);
+        assert!(etat.tuiles.is_empty() && etat.attente.is_empty());
+        assert_eq!(etat.generation, ancienne_generation + 1);
+        etat.ranger(cle(1), ancienne_generation, Ok(()));
+        assert!(etat.tuiles.is_empty());
+    }
+
+    #[test]
+    fn les_echecs_sont_bornes() {
+        let mut etat = etat_vide();
+        for x in 0..(ECHECS_MAX + 20) as u32 {
+            etat.ranger(cle(x), 0, Err("panne".to_owned()));
+        }
+        assert!(etat.echecs.len() <= ECHECS_MAX);
+    }
+
+    #[test]
+    fn une_panique_du_chargeur_n_arrete_pas_la_reserve() {
+        let reserve = ReserveTuiles::new(Context::default(), |c| {
+            if c.x == 0 {
+                panic!("essai");
+            }
+            Ok(c.x)
+        });
+        assert!(reserve.partage.verrouiller().consulter(cle(0)).is_none());
+        reserve.partage.reveil.notify_all();
+        let limite = Instant::now() + Duration::from_secs(5);
+        while reserve.en_cours() && Instant::now() < limite {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!reserve.en_cours());
+        assert!(reserve.en_panne());
+        let mut trouve = None;
+        while trouve.is_none() && Instant::now() < limite {
+            trouve = reserve.partage.verrouiller().consulter(cle(1));
+            reserve.partage.reveil.notify_all();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(trouve.as_deref(), Some(&1));
+        assert!(!reserve.en_panne());
     }
 }

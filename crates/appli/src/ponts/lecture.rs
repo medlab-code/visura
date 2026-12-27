@@ -63,6 +63,8 @@ pub fn alentours(client: &ClientWeb, centre: LonLat) -> (Alentours, bool) {
 #[derive(Default)]
 struct Nuage {
     dalles: HashMap<String, Dalle>,
+    rayon_interroge: f64,
+    urls_dalles: Vec<String>,
     /// Blocs déjà lus : adresse de la dalle et rang du bloc dans celle-ci.
     lus: HashSet<(String, u64)>,
     points: Vec<PointNuage>,
@@ -78,11 +80,12 @@ pub fn tablier_du_nuage(
     voisins: &[Vec<LonLat>],
 ) -> Result<Option<chute::Tablier>, String> {
     let (lignes, voisins) = (en_lambert(lignes), en_lambert(voisins));
+    let centre = lambert(photo);
     let mut graines = points_le_long(&lignes);
     let mut nuage = Nuage::default();
     let mut tablier = None;
     for _ in 0..TOURS {
-        if !nuage.lire_autour(client, photo, &graines)? {
+        if !nuage.lire_autour(client, photo, centre, &graines)? {
             break;
         }
         let Some(trouve) = chute::mesurer(&nuage.points, &lignes, &voisins) else {
@@ -138,16 +141,22 @@ impl Nuage {
         &mut self,
         client: &ClientWeb,
         photo: LonLat,
+        centre: [f64; 2],
         graines: &[[f64; 2]],
     ) -> Result<bool, String> {
         let boite = boite_autour(graines);
+        let rayon = demi_cote(centre, boite);
+        if rayon > self.rayon_interroge || self.urls_dalles.is_empty() {
+            self.urls_dalles = nuage::dalles_autour(client, photo, rayon)?;
+            self.rayon_interroge = rayon;
+        }
         let mut nouveau = false;
-        for url in nuage::dalles_autour(client, photo, demi_cote(lambert(photo), boite))? {
-            if !self.dalles.contains_key(&url) {
-                let dalle = nuage::ouvrir(client, &url, &|_, _| {})?;
+        for url in &self.urls_dalles {
+            if !self.dalles.contains_key(url) {
+                let dalle = nuage::ouvrir(client, url, &|_, _| {})?;
                 self.dalles.insert(url.clone(), dalle);
             }
-            let dalle = &self.dalles[&url];
+            let dalle = &self.dalles[url];
             let blocs = nuage::noeuds_dans(client, dalle, boite, None, &|_, _| {})?;
             // Les deux niveaux les plus fins portent l'essentiel des points, comme pour l'analyse fine.
             let fin = blocs.iter().map(|bloc| bloc.profondeur).max().unwrap_or(0);
@@ -333,7 +342,7 @@ mod tests {
             let graines: Vec<_> = tablier.ok().flatten().map(|t| t.cases).unwrap_or_default();
             if !graines.is_empty() {
                 nuage
-                    .lire_autour(&client, photo.position, &graines)
+                    .lire_autour(&client, photo.position, lambert(photo.position), &graines)
                     .expect("nuage");
                 let octets: Vec<u8> = nuage
                     .points

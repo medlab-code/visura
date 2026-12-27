@@ -138,7 +138,6 @@ struct Partage {
     reveil: Condvar,
     client: Arc<ClientWeb>,
     contexte: Context,
-    envoi: Mutex<Sender<Resultat>>,
     memoire: Mutex<MemoireImages>,
 }
 
@@ -159,12 +158,12 @@ impl Telechargeur {
             reveil: Condvar::new(),
             client,
             contexte,
-            envoi: Mutex::new(envoi),
             memoire: Mutex::default(),
         });
         for _ in 0..FILS {
             let partage = Arc::clone(&partage);
-            std::thread::spawn(move || partage.boucle());
+            let envoi = envoi.clone();
+            std::thread::spawn(move || partage.boucle(envoi));
         }
         Self { partage, reception }
     }
@@ -213,7 +212,7 @@ impl Partage {
         Ok(recue)
     }
 
-    fn boucle(&self) {
+    fn boucle(&self, envoi: Sender<Resultat>) {
         loop {
             let travail = {
                 let mut etat = verrouiller(&self.etat);
@@ -235,30 +234,40 @@ impl Partage {
                 }
             };
             match travail {
-                Travail::Rendre(generation, demande) => self.rendre(generation, &demande),
+                Travail::Rendre(generation, demande) => self.rendre(&envoi, generation, &demande),
                 // Un échec ne se signale pas : la tuile sera redemandée si elle sert.
-                Travail::Garder(adresse) => drop(self.octets(&adresse)),
+                Travail::Garder(adresse) => {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        drop(self.octets(&adresse));
+                    }));
+                }
             }
         }
     }
 
     /// Télécharge et décode l'image demandée, puis la rend si la photo n'a pas changé entre-temps.
-    fn rendre(&self, generation: u64, demande: &Demande) {
-        let image = self
-            .octets(&demande.url)
-            .and_then(|octets| decoder(&octets, demande.contenu));
+    fn rendre(&self, envoi: &Sender<Resultat>, generation: u64, demande: &Demande) {
+        let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let octets = self.octets(&demande.url)?;
+            // Évite de décoder une image dont la photo a déjà été quittée.
+            if verrouiller(&self.etat).generation != generation {
+                return Ok(None);
+            }
+            decoder(&octets, demande.contenu).map(Some)
+        }))
+        .unwrap_or_else(|_| Err("téléchargement interrompu".to_owned()));
         let encore_utile = {
             let mut etat = verrouiller(&self.etat);
             etat.en_vol.remove(&(generation, demande.contenu));
             etat.generation == generation
         };
-        if encore_utile {
+        if encore_utile && let Some(image) = image.transpose() {
             let resultat = Resultat {
                 generation,
                 contenu: demande.contenu,
                 image,
             };
-            let _ = verrouiller(&self.envoi).send(resultat);
+            let _ = envoi.send(resultat);
             self.contexte
                 .request_repaint_after(attente_avant_dessin(demande.contenu));
         }
@@ -559,5 +568,26 @@ mod tests {
             rendus <= FILS,
             "{rendus} résultats : seules les demandes déjà parties vont à leur terme"
         );
+    }
+
+    #[test]
+    fn rendre_nettoie_en_vol_et_ignore_le_decodage_apres_changement_de_generation() {
+        let telechargeur = telechargeur();
+        let url = "https://exemple.invalid/perimee.jpg";
+        let demande = Demande {
+            contenu: Contenu::Sd,
+            url: url.to_owned(),
+        };
+        // Octets invalides : si decoder() était appelé, il renverrait une erreur.
+        verrouiller(&telechargeur.partage.memoire).garder(url.to_owned(), Arc::new(vec![0, 1, 2]));
+        {
+            let mut etat = verrouiller(&telechargeur.partage.etat);
+            etat.generation = 2;
+            etat.en_vol.insert((1, Contenu::Sd));
+        }
+        let (envoi, reception) = channel();
+        telechargeur.partage.rendre(&envoi, 1, &demande);
+        assert!(verrouiller(&telechargeur.partage.etat).en_vol.is_empty());
+        assert!(reception.try_recv().is_err());
     }
 }
