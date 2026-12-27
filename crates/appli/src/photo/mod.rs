@@ -196,6 +196,8 @@ pub struct PhotoOuverte {
     /// La vue du dessus est allumée : les tuiles HD du sol (moitié basse du panorama) sont demandées en plus de celles
     /// que la vue regarde.
     sol_demande: bool,
+    /// Toutes les tuiles du sol ne tiennent pas dans la carte graphique avec celles que la vue regarde.
+    sol_tronque: bool,
     /// Tuiles HD des photos voisines, demandées par la vue du dessus (« Véhicule masqué ») : à la suite des demandes de la
     /// photo, une seule liste par image.
     demandes_voisines: Vec<Demande>,
@@ -304,6 +306,7 @@ impl PhotoOuverte {
             rapport_image: None,
             echecs: HashSet::new(),
             sol_demande: false,
+            sol_tronque: false,
             demandes_voisines: Vec::new(),
             adresses_d_avance: Vec::new(),
             resultats_voisines: Vec::new(),
@@ -375,7 +378,11 @@ impl PhotoOuverte {
     /// Vrai quand toutes les tuiles du sol demandées par la vue du dessus sont dans la carte graphique (celles qui ont
     /// échoué ne sont plus attendues).
     pub fn sol_complet(&self) -> bool {
-        self.sol_demande && self.sd_recue && !self.hd_manquante && !self.envois_en_attente()
+        self.sol_demande
+            && !self.sol_tronque
+            && self.sd_recue
+            && !self.hd_manquante
+            && !self.envois_en_attente()
     }
 
     pub fn panneau(&self) -> Panneau {
@@ -642,21 +649,6 @@ impl PhotoOuverte {
             let mut visibles = self
                 .vue
                 .tuiles_visibles(rapport, grille.colonnes, grille.lignes);
-            if self.sol_demande {
-                let lignes_sol = lignes_de_tuiles_du_sol(grille.lignes);
-                let nb_sol = lignes_sol.len() * grille.colonnes as usize;
-                let mut reste_hors_sol = table.capacite().saturating_sub(nb_sol);
-                visibles.retain(|&(_, l)| {
-                    if lignes_sol.contains(&l) {
-                        true
-                    } else if reste_hors_sol > 0 {
-                        reste_hors_sol -= 1;
-                        true
-                    } else {
-                        false
-                    }
-                });
-            }
             let nombre_visibles = visibles.len();
             if self.sol_demande {
                 for tuile in tuiles_du_sol(grille.colonnes, grille.lignes) {
@@ -665,6 +657,8 @@ impl PhotoOuverte {
                     }
                 }
             }
+            // Ce que la vue montre passe avant le sol, dont la fin (sous le véhicule) est sacrifiée.
+            self.sol_tronque = self.sol_demande && visibles.len() > table.capacite();
             visibles.truncate(table.capacite());
             table.marquer_visibles(&visibles);
             for (rang, (c, l)) in visibles.into_iter().enumerate() {
@@ -1483,27 +1477,35 @@ mod tests {
     }
 
     #[test]
-    fn le_sol_n_est_pas_tronque_quand_la_vue_regarde_le_zenith() {
+    fn ce_que_la_vue_montre_passe_avant_le_sol_qui_ne_tient_pas_en_entier() {
         let mut fiche = essais::fiche_a_360(None);
-        if let Some(grille) = &mut fiche.grille {
-            grille.colonnes = 16;
-            grille.lignes = 8; // 128 tuiles : plus que COUCHES_MAX (80)
-        }
+        let grille = fiche.grille.as_mut().expect("grille");
+        // 128 tuiles, dont 64 de sol : plus que COUCHES_MAX (80)
+        (grille.colonnes, grille.lignes) = (16, 8);
         let mut photo = PhotoOuverte::ouvrir(fiche, 1, 2048, None);
-        photo.recevoir(resultat(Contenu::Sd, image_unie(64, 32)), 1.5);
-        photo.vue.tangage = std::f64::consts::FRAC_PI_2;
-        photo.vue.champ_vertical = 100.0_f64.to_radians();
+        photo.recevoir(resultat(Contenu::Sd, image_unie(64, 32)), 1.8);
         photo.demander_le_sol(true);
-        let demandes = photo.demandes(1.5);
-        assert!(demandes.len() <= COUCHES_MAX);
-        for tuile in tuiles_du_sol(16, 8) {
-            assert!(
-                demandes
-                    .iter()
-                    .any(|d| d.contenu == Contenu::Tuile(tuile.0, tuile.1)),
-                "tuile du sol manquante : {tuile:?}"
-            );
+        // Regard à l'horizon : tout tient. Regard relevé : 28 tuiles visibles sont au-dessus du sol.
+        for (tangage, tout_tient) in [(0.0_f64, true), (20.0, false)] {
+            photo.vue.tangage = tangage.to_radians();
+            photo.vue.champ_vertical = 100.0_f64.to_radians();
+            let visibles = photo.vue.tuiles_visibles(1.8, 16, 8);
+            let demandes = photo.demandes(1.8);
+            assert!(demandes.len() <= COUCHES_MAX);
+            for (c, l) in visibles {
+                assert!(
+                    demandes.iter().any(|d| d.contenu == Contenu::Tuile(c, l)),
+                    "tangage {tangage} : tuile visible ({c}, {l}) non demandée"
+                );
+            }
+            assert_eq!(!photo.sol_tronque, tout_tient, "tangage {tangage}");
         }
+        // Plus rien à recevoir, mais le sol n'est pas entier.
+        photo.hd_manquante = false;
+        photo.envois.lock().expect("envois").clear();
+        assert!(!photo.sol_complet());
+        photo.sol_tronque = false;
+        assert!(photo.sol_complet());
     }
 
     #[test]
