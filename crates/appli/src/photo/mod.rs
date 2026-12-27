@@ -148,7 +148,10 @@ impl Alentours {
                 });
             }
         }
-        for photo in toutes.into_iter().filter(|p| !meme_sequence(p)) {
+        let autres = toutes
+            .into_iter()
+            .filter(|p| p.id != fiche.id && !meme_sequence(p));
+        for photo in autres {
             alentours.autres_sequences.push(PhotoProche {
                 id: photo.id,
                 position: photo.position,
@@ -1514,6 +1517,7 @@ mod tests {
         let toutes = vec![fiche_sans("1"), fiche_sans("2")];
         let alentours = Alentours::trier(&ouverte, Vec::new(), toutes);
         assert!(alentours.meme_sequence.is_empty());
-        assert_eq!(alentours.autres_sequences.len(), 2);
+        let autres = alentours.autres_sequences.iter();
+        assert_eq!(autres.map(|p| p.id.as_str()).collect::<Vec<_>>(), ["2"]);
     }
 }
