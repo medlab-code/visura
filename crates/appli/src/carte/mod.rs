@@ -813,10 +813,16 @@ impl Carte {
 
     /// Vrai tant que des tuiles du fond affiché, du filaire, du cadastre ou d'« Orthophoto + » sont en cours de chargement.
     pub fn en_cours(&mut self, fond: Fond) -> bool {
-        self.en_cours_pour(fond, fond == Fond::OrthophotoPlus)
+        // Sur tous les fonds : la route surlignée vient aussi d'« Orthophoto + ».
+        let ortho_plus = self
+            .ortho_plus
+            .as_ref()
+            .is_some_and(CouchesOrthoPlus::en_cours);
+        self.en_cours_avec(fond, ortho_plus)
     }
 
-    fn en_cours_pour(&mut self, fond: Fond, besoin_ortho_plus: bool) -> bool {
+    /// `ortho_plus` : des données d'« Orthophoto + » sont en cours de chargement.
+    fn en_cours_avec(&mut self, fond: Fond, ortho_plus: bool) -> bool {
         let fond_en_cours = match fond {
             Fond::PlanIgn => self.plan_ign.stats().in_progress > 0,
             Fond::Orthophotos | Fond::OrthophotoPlus => self.orthophotos.stats().in_progress > 0,
@@ -824,11 +830,7 @@ impl Carte {
         fond_en_cours
             || (self.afficher_filaire && self.filaire.en_cours())
             || (self.afficher_cadastre && self.cadastre.en_cours())
-            || (besoin_ortho_plus
-                && self
-                    .ortho_plus
-                    .as_ref()
-                    .is_some_and(CouchesOrthoPlus::en_cours))
+            || ortho_plus
     }
 
     /// Projette une position WGS 84 à l'écran dans la dernière zone connue de la carte.
@@ -1277,7 +1279,7 @@ impl Carte {
             reponse.response.rect,
             &format!("{attribution} · Panoramax"),
         );
-        if self.en_cours_pour(fond, besoin_ortho_plus) {
+        if self.en_cours(fond) {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
@@ -1661,6 +1663,15 @@ mod tests {
         carte.derniere_zone = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 600.0)));
         carte.centrer_sur(DIJON, zoom);
         carte
+    }
+
+    #[test]
+    fn la_route_surlignee_est_attendue_sur_tous_les_fonds() {
+        let mut carte = carte_d_essai();
+        for fond in [Fond::PlanIgn, Fond::Orthophotos, Fond::OrthophotoPlus] {
+            assert!(!carte.en_cours_avec(fond, false), "{fond:?}");
+            assert!(carte.en_cours_avec(fond, true), "{fond:?}");
+        }
     }
 
     #[test]
