@@ -26,3 +26,5 @@ codegen-units = 1
 # Débogage : seulement les numéros de ligne (messages de panique), pour un dossier `target/` bien plus petit.
 [profile.dev]
 debug = "line-tables-only"
+# Pas de cache incrémental : il pesait jusqu'à 16 Go dans `target/debug/incremental`.
+incremental = false
