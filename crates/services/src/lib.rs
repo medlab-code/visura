@@ -37,6 +37,8 @@ pub struct ClientWeb {
     cache: Option<PathBuf>,
     prochaine_alti: Mutex<Instant>,
     prochaine_panoramax: Mutex<Instant>,
+    /// Images de Panoramax : à part, pour qu'elles n'attendent pas derrière les requêtes de l'API.
+    prochaine_image: Mutex<Instant>,
     prochaine_nuage: Mutex<Instant>,
 }
 
@@ -56,6 +58,7 @@ impl ClientWeb {
             cache,
             prochaine_alti: Mutex::new(Instant::now()),
             prochaine_panoramax: Mutex::new(Instant::now()),
+            prochaine_image: Mutex::new(Instant::now()),
             prochaine_nuage: Mutex::new(Instant::now()),
         }
     }
@@ -93,6 +96,15 @@ impl ClientWeb {
 
     pub(crate) fn repousser_panoramax(&self, delai: Duration) {
         repousser(&self.prochaine_panoramax, delai);
+    }
+
+    /// Attend la fin d'un éventuel refus « 429 » ; les images n'ont pas d'écart minimal entre elles.
+    pub(crate) fn cadencer_image(&self) {
+        cadencer(&self.prochaine_image, Duration::ZERO);
+    }
+
+    pub(crate) fn repousser_image(&self, delai: Duration) {
+        repousser(&self.prochaine_image, delai);
     }
 
     pub(crate) fn cadencer_nuage(&self, ecart: Duration) {

@@ -169,6 +169,7 @@ impl PhotoGardee {
             grille: None,
             precedente: None,
             suivante: None,
+            rang: None,
             site: None,
         }
     }

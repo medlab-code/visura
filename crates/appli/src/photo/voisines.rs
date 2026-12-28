@@ -106,32 +106,57 @@ pub(crate) fn voisine_dans_le_sens(photo: &Photo, sens: Sens) -> Option<&str> {
     voisine.as_ref().map(|voisine| voisine.id.as_str())
 }
 
-/// Nombre de photos préparées devant la photo courante, dans le sens de la marche (valeur de départ, à ajuster à l'essai).
+/// Nombre de photos préparées devant la photo courante, dans le sens de la marche (valeur de départ, à ajuster à l'essai) ;
+/// aussi le plus grand saut du lecteur.
 pub const PHOTOS_DEVANT: usize = 3;
 
 /// Nombre maximal de chargements de voisines en même temps (valeur de départ, à ajuster à l'essai).
-const CHARGEMENTS_MAX: usize = 4;
+const CHARGEMENTS_MAX: usize = 8;
+
+/// Ce qui est préparé devant la photo courante.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Avance {
+    /// Photos chargées avec leur image SD.
+    pub photos: usize,
+    /// Fiches connues : s'il en manque une, un paquet est à demander. Au moins autant que de photos.
+    pub fiches: usize,
+}
+
+impl Avance {
+    /// Photos regardées une à une.
+    pub const NORMALE: Self = Self {
+        photos: PHOTOS_DEVANT,
+        fiches: PHOTOS_DEVANT,
+    };
+    /// Lecture rapide ou touche tenue. À 20 photos par seconde, les photos couvrent une image reçue en 0,6 s et les
+    /// fiches un paquet reçu en 1 s (mesures du 28/12/2026). Une image SD pèse 8 Mo en mémoire.
+    pub const DEFILEMENT: Self = Self {
+        photos: 12,
+        fiches: 20,
+    };
+}
 
 /// Photos à préparer, et photo devant dont la fiche manque.
 #[derive(Debug, PartialEq)]
 pub struct APreparer {
-    /// Identifiants dans l'ordre de préparation : devant 1, derrière 1, devant 2, devant 3.
+    /// Identifiants dans l'ordre de préparation : devant 1, derrière 1, devant 2, devant 3…
     pub ids: Vec<String>,
     /// Première photo de la chaîne devant dont la fiche est inconnue : un paquet de fiches est à demander.
     pub fiche_manquante: Option<String>,
 }
 
-/// Photos devant `courante` dans le sens `sens`, au plus `PHOTOS_DEVANT`, en suivant les liens des fiches que
+/// Photos devant `courante` dans le sens `sens`, au plus `longueur`, en suivant les liens des fiches que
 /// `chercher_fiche` connaît ; la chaîne s'arrête sur une fiche inconnue, signalée en second.
 pub fn chaine_devant(
     courante: &Photo,
     sens: Sens,
+    longueur: usize,
     chercher_fiche: &mut impl FnMut(&str) -> Option<Photo>,
 ) -> (Vec<String>, Option<String>) {
     let mut devant = Vec::new();
     let mut prochaine = voisine_dans_le_sens(courante, sens).map(str::to_owned);
     while let Some(id) = prochaine.take() {
-        if devant.len() == PHOTOS_DEVANT || id == courante.id || devant.contains(&id) {
+        if devant.len() == longueur || id == courante.id || devant.contains(&id) {
             break;
         }
         match chercher_fiche(&id) {
@@ -151,9 +176,12 @@ pub fn chaine_devant(
 pub fn photos_a_preparer(
     courante: &Photo,
     sens: Sens,
+    avance: Avance,
     mut chercher_fiche: impl FnMut(&str) -> Option<Photo>,
 ) -> APreparer {
-    let (devant, fiche_manquante) = chaine_devant(courante, sens, &mut chercher_fiche);
+    let (mut devant, fiche_manquante) =
+        chaine_devant(courante, sens, avance.fiches, &mut chercher_fiche);
+    devant.truncate(avance.photos);
     let derriere = voisine_dans_le_sens(courante, sens.inverse());
     let ordre = devant
         .first()
@@ -378,7 +406,7 @@ mod tests {
 
     /// Photos à préparer autour de `photos[courante]`, quand seules les `connues` premières fiches sont connues.
     fn preparer(photos: &[Photo], courante: usize, sens: Sens, connues: usize) -> APreparer {
-        photos_a_preparer(&photos[courante], sens, |id| {
+        photos_a_preparer(&photos[courante], sens, Avance::NORMALE, |id| {
             photos[..connues].iter().find(|p| p.id == id).cloned()
         })
     }
@@ -389,6 +417,25 @@ mod tests {
         let resultat = preparer(&photos, 2, Sens::Avant, 6);
         assert_eq!(resultat.ids, ["d", "b", "e", "f"]);
         assert_eq!(resultat.fiche_manquante, None);
+    }
+
+    #[test]
+    fn un_defilement_demande_les_fiches_avant_d_en_manquer() {
+        let noms: Vec<String> = (0..40).map(|i| format!("p{i}")).collect();
+        let noms: Vec<&str> = noms.iter().map(String::as_str).collect();
+        let photos = sequence(&noms);
+        let preparer = |connues: usize| {
+            photos_a_preparer(&photos[0], Sens::Avant, Avance::DEFILEMENT, |id| {
+                photos[..connues].iter().find(|p| p.id == id).cloned()
+            })
+        };
+        let resultat = preparer(40);
+        assert_eq!(resultat.ids, noms[1..=Avance::DEFILEMENT.photos]);
+        assert_eq!(resultat.fiche_manquante, None);
+        // Quinze fiches d'avance : les photos se préparent encore toutes, et le paquet suivant est demandé.
+        let resultat = preparer(16);
+        assert_eq!(resultat.ids, noms[1..=Avance::DEFILEMENT.photos]);
+        assert_eq!(resultat.fiche_manquante.as_deref(), Some("p16"));
     }
 
     #[test]
@@ -428,7 +475,9 @@ mod tests {
     fn une_boucle_de_liens_ne_donne_ni_doublon_ni_la_courante() {
         let a = fiche_liee("a", Some("b"), Some("b"));
         let b = fiche_liee("b", Some("a"), Some("a"));
-        let resultat = photos_a_preparer(&a, Sens::Avant, |id| (id == "b").then(|| b.clone()));
+        let resultat = photos_a_preparer(&a, Sens::Avant, Avance::NORMALE, |id| {
+            (id == "b").then(|| b.clone())
+        });
         assert_eq!(resultat.ids, ["b"]);
     }
 
@@ -464,7 +513,7 @@ mod tests {
     fn pas_plus_de_chargements_en_cours_que_le_maximum() {
         let lances = RefCell::new(Vec::new());
         let mut voisines = Voisines::default();
-        let ids = ["a", "b", "c", "d", "e", "f"];
+        let ids = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
         voisines.preparer(&ids, |id| {
             lances.borrow_mut().push(id.to_owned());
             // Jamais fini pendant l'essai.
@@ -474,7 +523,7 @@ mod tests {
             })
         });
         assert_eq!(lances.borrow().len(), CHARGEMENTS_MAX);
-        assert_eq!(*lances.borrow(), ["a", "b", "c", "d"]);
+        assert_eq!(*lances.borrow(), ids[..CHARGEMENTS_MAX]);
     }
 
     #[test]

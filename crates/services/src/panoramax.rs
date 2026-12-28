@@ -115,6 +115,8 @@ pub struct Photo {
     pub grille: Option<GrilleTuiles>,
     pub precedente: Option<Voisine>,
     pub suivante: Option<Voisine>,
+    /// Rang de la photo dans sa séquence (à partir de 1), si la fiche le donne.
+    pub rang: Option<u32>,
     /// Site de l'instance où la photo est publiée (sans `/api` ni `/` final), si la fiche le donne.
     pub site: Option<String>,
 }
@@ -384,6 +386,7 @@ pub fn parser_photo(fiche: &Value) -> Result<Photo, String> {
         url_vignette: texte(fiche, &["assets", "thumb", "href"]),
         precedente: voisine(fiche, "prev"),
         suivante: voisine(fiche, "next"),
+        rang: entier_positif(proprietes, &["geovisio:rank_in_collection"]),
         site: site_d_origine(fiche),
         grille,
         id,
@@ -539,20 +542,76 @@ impl ApiPanoramax {
             .ok_or_else(|| format!("photo {id} introuvable"))
     }
 
-    /// Fiches des `limite` photos de la séquence `sequence` (UUID entier) prises après `apres` (champ `date` d'une
-    /// photo), dans l'ordre de la prise de vue : un seul appel pour les voisines suivantes.
+    /// Fiches des `limite` photos qui suivent `depart` dans sa séquence, dans l'ordre de la prise de vue : un seul appel
+    /// pour les voisines suivantes. Vide si la fiche de `depart` ne permet pas de les demander.
     pub fn photos_suivantes_de_la_sequence(
         &self,
         client: &ClientWeb,
-        sequence: &str,
-        apres: &str,
+        depart: &Photo,
         limite: usize,
     ) -> Result<Vec<Photo>, String> {
-        if !identifiant_valide(sequence) {
+        if let Some(sequence) = &depart.sequence
+            && !identifiant_valide(sequence)
+        {
             return Err(format!("identifiant de séquence invalide : {sequence}"));
         }
-        let url = url_photos_suivantes_sur(&self.base, sequence, apres, limite);
-        parser_recherche(&json(client, &url)?)
+        match self.url_photos_suivantes(depart, limite) {
+            Some(url) => parser_recherche(&json(client, &url)?),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Vrai si [`Self::photos_precedentes_de_la_sequence`] est possible : le méta-catalogue ne lit pas le rang.
+    pub fn rend_les_precedentes(&self) -> bool {
+        self.base != URL_API
+    }
+
+    /// Fiches des `limite` photos qui précèdent `depart` dans sa séquence, dans l'ordre de la prise de vue. Vide sur le
+    /// méta-catalogue, ou si la fiche de `depart` ne permet pas de les demander.
+    pub fn photos_precedentes_de_la_sequence(
+        &self,
+        client: &ClientWeb,
+        depart: &Photo,
+        limite: usize,
+    ) -> Result<Vec<Photo>, String> {
+        match self.url_photos_precedentes(depart, limite) {
+            Some(url) => parser_recherche(&json(client, &url)?),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Adresse des `limite` photos qui précèdent `depart` (moins au début de la séquence).
+    fn url_photos_precedentes(&self, depart: &Photo, limite: usize) -> Option<String> {
+        let sequence = depart
+            .sequence
+            .as_deref()
+            .filter(|s| identifiant_valide(s))?;
+        let avant = depart.rang?.checked_sub(1).filter(|&n| n > 0)? as usize;
+        let nombre = avant.min(limite);
+        self.rend_les_precedentes().then(|| {
+            format!(
+                "{}/collections/{sequence}/items?limit={nombre}&startAfterRank={}",
+                self.base,
+                avant - nombre
+            )
+        })
+    }
+
+    /// Adresse des `limite` photos qui suivent `depart` dans sa séquence. Le méta-catalogue et les instances ne lisent pas
+    /// le même paramètre, et chacun ignore celui de l'autre : il rend alors le début de la séquence, sans erreur.
+    fn url_photos_suivantes(&self, depart: &Photo, limite: usize) -> Option<String> {
+        let sequence = depart.sequence.as_deref()?;
+        let suite = if self.base == URL_API {
+            // Même forme que le lien `next` rendu par le méta-catalogue.
+            let apres = depart.date.as_deref()?;
+            format!("page={}", encoder_pour_adresse(&format!("ts>'{apres}'")))
+        } else {
+            format!("startAfterRank={}", depart.rang?)
+        };
+        Some(format!(
+            "{}/collections/{sequence}/items?limit={limite}&{suite}",
+            self.base
+        ))
     }
 
     /// Couches « sequences » (lignes) et « pictures » (points) de la tuile vectorielle du filaire ; vide si la tuile
@@ -660,9 +719,8 @@ fn parser_emprise_collection(octets: &[u8]) -> Option<EmpriseWgs84> {
 }
 
 /// Réponse d'une adresse : `None` pour « pas de contenu » ou « introuvable » (tuile vide). Un serveur trop lent n'est pas
-/// relancé : l'attente serait doublée pour rien.
+/// relancé : l'attente serait doublée pour rien. `cadencer` : requête de l'API, espacée des autres ; faux pour une image.
 fn obtenir(client: &ClientWeb, url: &str, cadencer: bool) -> Result<Option<Vec<u8>>, String> {
-    let ecart = if cadencer { ECART_API } else { Duration::ZERO };
     let mut derniere_erreur = String::new();
     let mut essais_429 = 0;
     let mut essai = 0;
@@ -671,7 +729,11 @@ fn obtenir(client: &ClientWeb, url: &str, cadencer: bool) -> Result<Option<Vec<u
             std::thread::sleep(PAUSE_ENTRE_REPRISES);
         }
         essai += 1;
-        client.cadencer_panoramax(ecart);
+        if cadencer {
+            client.cadencer_panoramax(ECART_API);
+        } else {
+            client.cadencer_image();
+        }
         match client.http().get(url).send() {
             Ok(reponse) if reponse.status().as_u16() == 429 => {
                 essais_429 += 1;
@@ -681,7 +743,12 @@ fn obtenir(client: &ClientWeb, url: &str, cadencer: bool) -> Result<Option<Vec<u
                             .to_owned(),
                     );
                 }
-                client.repousser_panoramax(attente_apres_429(&reponse));
+                let attente = attente_apres_429(&reponse);
+                if cadencer {
+                    client.repousser_panoramax(attente);
+                } else {
+                    client.repousser_image(attente);
+                }
                 essai -= 1; // un 429 ne consomme pas les reprises sur erreur serveur
             }
             Ok(reponse) if reponse.status().is_success() && reponse.status().as_u16() != 204 => {
@@ -853,29 +920,6 @@ pub fn photo_la_plus_proche_du_compte(
 /// Photo d'identifiant `id` (UUID entier) ; erreur si elle n'existe pas.
 pub fn photo_par_id(client: &ClientWeb, id: &str) -> Result<Photo, String> {
     ApiPanoramax::meta().photo_par_id(client, id)
-}
-
-/// Adresse de la page de `limite` photos de la séquence `sequence` prises strictement après `apres` (date ISO 8601 d'une
-/// photo, avec son décalage horaire). Même forme que le lien `next` rendu par l'API.
-fn url_photos_suivantes_sur(base: &str, sequence: &str, apres: &str, limite: usize) -> String {
-    let page = encoder_pour_adresse(&format!("ts>'{apres}'"));
-    format!("{base}/collections/{sequence}/items?limit={limite}&page={page}")
-}
-
-#[cfg(test)]
-fn url_photos_suivantes(sequence: &str, apres: &str, limite: usize) -> String {
-    url_photos_suivantes_sur(URL_API, sequence, apres, limite)
-}
-
-/// Fiches des `limite` photos de la séquence `sequence` (UUID entier) prises après `apres` (champ `date` d'une photo),
-/// dans l'ordre de la prise de vue : un seul appel pour les voisines suivantes.
-pub fn photos_suivantes_de_la_sequence(
-    client: &ClientWeb,
-    sequence: &str,
-    apres: &str,
-    limite: usize,
-) -> Result<Vec<Photo>, String> {
-    ApiPanoramax::meta().photos_suivantes_de_la_sequence(client, sequence, apres, limite)
 }
 
 /// Couches « sequences » (lignes) et « pictures » (points) de la tuile vectorielle du filaire ; vide si la tuile
@@ -1107,16 +1151,117 @@ mod tests {
         assert!((distance_m(a, b) - 11.132).abs() < 0.01);
     }
 
-    #[test]
-    fn l_adresse_des_photos_suivantes_est_encodee_comme_le_lien_next_de_l_api() {
-        assert_eq!(
-            url_photos_suivantes(
-                "3b1c8eb3-bc89-41c2-a83a-a0f21adb7641",
-                "2023-11-02T15:59:02+00:00",
-                50
-            ),
-            "https://api.panoramax.xyz/api/collections/3b1c8eb3-bc89-41c2-a83a-a0f21adb7641/items?limit=50&page=ts%3E%272023-11-02T15%3A59%3A02%2B00%3A00%27"
+    /// Photo d'une séquence, de rang 5875.
+    fn photo_de_sequence() -> Photo {
+        let json = PHOTO_360.replace(
+            "\"view:azimuth\": 276,",
+            "\"view:azimuth\": 276, \"geovisio:rank_in_collection\": 5875,",
         );
+        parser_photo(&valeur(&json)).expect("photo valide")
+    }
+
+    #[test]
+    fn le_meta_catalogue_rend_les_photos_suivantes_d_apres_la_date() {
+        assert_eq!(
+            ApiPanoramax::meta()
+                .url_photos_suivantes(&photo_de_sequence(), 50)
+                .as_deref(),
+            Some(
+                "https://api.panoramax.xyz/api/collections/3b1c8eb3-bc89-41c2-a83a-a0f21adb7641/items?limit=50&page=ts%3E%272023-11-03T16%3A52%3A10%2B01%3A00%27"
+            )
+        );
+    }
+
+    #[test]
+    fn une_instance_rend_les_photos_suivantes_d_apres_le_rang() {
+        let ign = ApiPanoramax::depuis_site(Some(SITE_IGN));
+        let depart = photo_de_sequence();
+        assert_eq!(
+            ign.url_photos_suivantes(&depart, 50).as_deref(),
+            Some(
+                "https://panoramax.ign.fr/api/collections/3b1c8eb3-bc89-41c2-a83a-a0f21adb7641/items?limit=50&startAfterRank=5875"
+            )
+        );
+        let sans_rang = Photo {
+            rang: None,
+            ..depart
+        };
+        assert_eq!(ign.url_photos_suivantes(&sans_rang, 50), None);
+    }
+
+    #[test]
+    fn une_instance_rend_les_photos_precedentes_d_apres_le_rang() {
+        let ign = ApiPanoramax::depuis_site(Some(SITE_IGN));
+        let fin_d_adresse = |rang| {
+            let depart = Photo {
+                rang: Some(rang),
+                ..photo_de_sequence()
+            };
+            let url = ign.url_photos_precedentes(&depart, 50)?;
+            url.split_once('?').map(|(_, fin)| fin.to_owned())
+        };
+        assert_eq!(
+            fin_d_adresse(5875).as_deref(),
+            Some("limit=50&startAfterRank=5824")
+        );
+        assert_eq!(
+            fin_d_adresse(11).as_deref(),
+            Some("limit=10&startAfterRank=0")
+        );
+        assert_eq!(fin_d_adresse(1), None, "première de la séquence");
+        let meta = ApiPanoramax::meta();
+        assert_eq!(meta.url_photos_precedentes(&photo_de_sequence(), 50), None);
+    }
+
+    /// Une image ne doit pas attendre derrière les requêtes de l'API, même refusées.
+    #[test]
+    fn les_images_n_attendent_pas_les_requetes_de_l_api() {
+        let client = ClientWeb::new(
+            crate::Application {
+                dossier_cache: "test",
+                agent: "test",
+            },
+            None,
+        );
+        client.repousser_panoramax(Duration::from_secs(5));
+        let debut = std::time::Instant::now();
+        // Adresse refusée sans réseau : seule compte l'attente avant l'envoi.
+        assert!(octets(&client, "http://127.0.0.1:9/image.jpg").is_err());
+        assert!(debut.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    #[ignore = "réseau : Panoramax"]
+    fn les_photos_suivantes_commencent_par_la_voisine() {
+        let client = ClientWeb::new(
+            crate::Application {
+                dossier_cache: "test",
+                agent: "test",
+            },
+            None,
+        );
+        for api in [
+            ApiPanoramax::meta(),
+            ApiPanoramax::depuis_site(Some(SITE_IGN)),
+        ] {
+            let depart = api
+                .photo_par_id(&client, "e809eff2-0e4e-444c-8c92-8b4355745888")
+                .expect("photo");
+            let suivantes = api
+                .photos_suivantes_de_la_sequence(&client, &depart, 5)
+                .expect("photos suivantes");
+            assert_eq!(suivantes.len(), 5);
+            let voisine = depart.suivante.as_ref().expect("photo suivante");
+            assert_eq!(suivantes[0].id, voisine.id, "{}", api.base());
+            if api.rend_les_precedentes() {
+                let precedentes = api
+                    .photos_precedentes_de_la_sequence(&client, &depart, 5)
+                    .expect("photos précédentes");
+                assert_eq!(precedentes.len(), 5);
+                let voisine = depart.precedente.as_ref().expect("photo précédente");
+                assert_eq!(precedentes[4].id, voisine.id);
+            }
+        }
     }
 
     #[test]
@@ -1136,7 +1281,15 @@ mod tests {
             },
             None,
         );
-        assert!(photos_suivantes_de_la_sequence(&client, "x/../y", "2023", 5).is_err());
+        let depart = Photo {
+            sequence: Some("x/../y".to_owned()),
+            ..photo_de_sequence()
+        };
+        assert!(
+            ApiPanoramax::meta()
+                .photos_suivantes_de_la_sequence(&client, &depart, 5)
+                .is_err()
+        );
     }
 
     #[test]
