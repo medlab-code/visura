@@ -36,6 +36,8 @@ pub const DEGRES_PAR_ELLIPSE: f64 = 20.0;
 /// séquences (jusqu'à ±1,5° à 2° en roulis, tangage ou lacet ; vérifié sur 7a0cd04b-65be-46a3-8f64-20fddeb7d149,
 /// Captur bleu). Visura ne relisant pas le contour par séquence, cette marge évite que la carrosserie ne dépasse.
 pub const MARGE_MONTAGE: f32 = 2.5;
+/// Marge (degrés) que les relevés [`CLIO_5_BLANCHE`] et [`CAPTUR`] portent au-dessus du véhicule vu sur leurs photos.
+pub const MARGE_DU_RELEVE: f32 = 1.5;
 /// Plancher latéral (degrés) d'un contour relevé après [`MARGE_MONTAGE`] : couvre la languette de la chaussure du
 /// 16/06/2025 sous la sangle de la Clio 5 blanche (`9bd70855-a04d-4c3a-99aa-b82db5126f15`, jusqu'à −40,5°).
 pub const PLANCHER_LATERAL: f32 = -39.5;
@@ -160,6 +162,15 @@ impl Contour {
     pub fn elevation(&self, u: f64) -> Option<f64> {
         match self {
             Self::Releve(releve) => Some(limite_avec_plancher(releve, u)),
+            Self::Ellipse => None,
+        }
+    }
+
+    /// Élévations (degrés) du bord du véhicule tel qu'on le voit, sans marge ni plancher : ce qui coupe la peinture de la
+    /// simulation. `None` pour l'ellipse.
+    pub fn elevations_du_vehicule(&self) -> Option<[f32; COLONNES]> {
+        match self {
+            Self::Releve(releve) => Some(releve.map(|e| e - MARGE_DU_RELEVE)),
             Self::Ellipse => None,
         }
     }
@@ -402,6 +413,13 @@ mod tests {
         let contour = Contour::Releve(&CLIO_5_BLANCHE);
         let distance = hauteur / (40.5_f64).to_radians().tan();
         assert!(contour.cache(point(distance, 0.0), 0.0, &pose));
+    }
+
+    #[test]
+    fn le_vehicule_vu_est_sous_le_releve_d_une_marge() {
+        let vu = Contour::Releve(&CAPTUR).elevations_du_vehicule().unwrap();
+        assert_eq!(vu[64], CAPTUR[64] - 1.5);
+        assert_eq!(Contour::Ellipse.elevations_du_vehicule(), None);
     }
 
     #[test]

@@ -6,19 +6,24 @@
 
 use std::sync::{Arc, Weak};
 
+use coeur::dessus::contour::{COLONNES, Contour};
 use coeur::dessus::pose::PoseDessus;
 use coeur::hauteur::Direction;
 use coeur::repere::PointLocal;
 use coeur::simulation::couloir::Couloir;
 use coeur::simulation::courbe::Courbe;
+use coeur::simulation::effacement::{Compte, Effacement, Gomme, Terrain, effacer};
+use coeur::simulation::masque::{Masquage, Masque};
+use coeur::simulation::milieu::Milieu;
 use coeur::simulation::objets::ObjetPose;
 use coeur::simulation::peinture::Peinture;
-use coeur::simulation::reference::{EcartAuBord, Reference, rang_d_insertion};
+use coeur::simulation::reference::{EcartAuBord, Reference, points_au_sol};
 use coeur::simulation::sol::SolSimulation;
 use coeur::simulation::traits::{CalageTraits, Modulation, RefusCalage, caler_sur_les_traits};
 
 use crate::photo::rendu_photo::Image;
 use crate::simulation::enrobe::couleur_de_l_enrobe;
+use crate::simulation::source::{angle_d_un_texel, lecteur};
 
 /// Pas (m) des points de la ligne tracée, et pas plus fin près de la caméra, sous [`PROCHE`].
 const PAS: f64 = 0.5;
@@ -35,6 +40,7 @@ pub struct Entrees {
     pub photo: String,
     pub pose: PoseDessus,
     pub couloir: Option<Arc<Couloir>>,
+    pub contour: Contour,
     pub modulation: Modulation,
     pub traits: Vec<Direction>,
     pub bord: Vec<Direction>,
@@ -49,6 +55,7 @@ impl PartialEq for Entrees {
         meme_relief
             && self.photo == autre.photo
             && self.pose == autre.pose
+            && self.contour == autre.contour
             && self.modulation == autre.modulation
             && self.traits == autre.traits
             && self.bord == autre.bord
@@ -92,6 +99,26 @@ pub struct Traces {
     pub largeurs: [Option<Largeur>; 4],
 }
 
+/// De quoi une peinture dépend, outre le calcul entier.
+#[derive(PartialEq)]
+struct Peinte {
+    objets: Vec<ObjetPose>,
+    u_cm: f64,
+    decalage: f64,
+    bord_oppose: Vec<Direction>,
+}
+
+/// Les effacements calculés, et ce dont ils dépendent.
+struct Efface {
+    effacements: Vec<Effacement>,
+    bord_oppose: Vec<Direction>,
+    image: Weak<Image>,
+    /// Triangles des effacements visibles ; `None` s'il n'y en a pas.
+    gomme: Option<Arc<Gomme>>,
+    /// Un par effacement.
+    comptes: Vec<Compte>,
+}
+
 /// Résultat d'une saisie.
 pub struct Calcul {
     pub entrees: Entrees,
@@ -111,8 +138,11 @@ pub struct Calcul {
     pub traces: Traces,
     /// Marquage à peindre ; `None` sans référence ou sans objet visible.
     pub peinture: Option<Arc<Peinture>>,
-    /// Les objets et u (cm) de [`Calcul::peinture`].
-    peinte: Option<(Vec<ObjetPose>, f64)>,
+    /// Ce dont [`Calcul::peinture`] est faite.
+    peinte: Option<Peinte>,
+    efface: Option<Efface>,
+    /// Les masques et leur maillage.
+    masque: Option<(Vec<Masque>, Arc<Masquage>)>,
     /// Couleur de l'enrobé, et l'image où elle a été lue.
     enrobe: Option<(Weak<Image>, [f32; 3])>,
 }
@@ -124,19 +154,6 @@ fn place_de_la_camera(reference: &Reference) -> (f64, f64) {
         nord: 0.0,
     });
     (droit, if ecart < 0.0 { -1.0 } else { 1.0 })
-}
-
-/// Les points du bord projetés sur le sol, rangés dans l'ordre de la ligne, et le nombre de clics hors du sol.
-fn points_du_bord(sol: &SolSimulation, clics: &[Direction]) -> (Vec<PointLocal>, usize) {
-    let mut points = Vec::with_capacity(clics.len());
-    let mut hors_du_sol = 0;
-    for &clic in clics {
-        match sol.point_de_la_direction(clic) {
-            Some(p) => points.insert(rang_d_insertion(&points, p), p),
-            None => hors_du_sol += 1,
-        }
-    }
-    (points, hors_du_sol)
 }
 
 /// Abscisses des points de la ligne tracée, bouts compris ; `droit` : celle du droit de la caméra.
@@ -164,7 +181,7 @@ impl Calcul {
             Some(Ok(calage)) => depart.avec_calage(calage),
             _ => depart,
         };
-        let (points, hors_du_sol) = points_du_bord(&sol, &entrees.bord);
+        let (points, hors_du_sol) = points_au_sol(&sol, &entrees.bord);
         let mut calcul = Self {
             distance_fiable: sol.distance_fiable(),
             reference: Reference::nouvelle(&points, entrees.pose.cap),
@@ -178,6 +195,8 @@ impl Calcul {
             traces: Traces::default(),
             peinture: None,
             peinte: None,
+            efface: None,
+            masque: None,
             enrobe: None,
         };
         calcul.poser_le_bord_oppose(bord_oppose);
@@ -197,32 +216,112 @@ impl Calcul {
     }
 
     fn poser_le_bord_oppose(&mut self, clics: &[Direction]) {
-        let (points, hors_du_sol) = points_du_bord(&self.sol, clics);
+        let (points, hors_du_sol) = points_au_sol(&self.sol, clics);
         self.clics_opposes = clics.to_vec();
         self.bord_oppose = Courbe::par(&points);
         self.hors_du_sol_oppose = hors_du_sol;
     }
 
-    /// Refait le maillage du marquage seulement si les objets ou u ont changé ; le sol et la ligne de référence ne
-    /// changent qu'avec le calcul entier.
+    /// Refait le maillage du marquage seulement si les objets, u ou les bords ont changé ; le sol et la ligne de
+    /// référence ne changent qu'avec le calcul entier.
     pub fn peindre(&mut self, objets: &[ObjetPose], u_cm: f64) {
-        let a_jour = self
-            .peinte
-            .as_ref()
-            .is_some_and(|(peints, u)| peints == objets && *u == u_cm);
-        if a_jour {
+        let voulue = Peinte {
+            objets: objets.to_vec(),
+            u_cm,
+            decalage: self.traces.decalage,
+            bord_oppose: self.clics_opposes.clone(),
+        };
+        if self.peinte.as_ref() == Some(&voulue) {
             return;
         }
-        self.peinte = Some((objets.to_vec(), u_cm));
+        self.peinte = Some(voulue);
         self.peinture = self
             .reference
             .as_ref()
             .filter(|_| objets.iter().any(|pose| pose.visible))
-            .map(|reference| {
-                Peinture::nouvelle(&self.sol, reference, objets, u_cm, self.distance_fiable)
+            .zip(self.milieu(objets, u_cm))
+            .map(|(reference, milieu)| {
+                let fiable = self.distance_fiable;
+                Peinture::nouvelle(&self.sol, reference, &milieu, objets, u_cm, fiable)
             })
             .filter(|peinture| !peinture.vide())
             .map(Arc::new);
+    }
+
+    /// Le milieu de la chaussée, les bandes visibles de `objets` ôtées ; `None` sans ligne de référence.
+    pub fn milieu(&self, objets: &[ObjetPose], u_cm: f64) -> Option<Milieu> {
+        let reference = self.reference.as_ref()?;
+        let oppose = self.bord_oppose.as_ref();
+        let parallele = self.traces.decalage;
+        Some(Milieu::nouveau(reference, oppose, parallele, objets, u_cm))
+    }
+
+    /// Refait les effacements seulement s'ils ont changé, eux, le bord opposé ou l'image.
+    pub fn effacer(&mut self, effacements: &[Effacement], image: Option<&Arc<Image>>) {
+        let lue_dans = image.map_or_else(Weak::new, Arc::downgrade);
+        let a_jour = self.efface.as_ref().is_some_and(|fait| {
+            fait.effacements == effacements
+                && fait.bord_oppose == self.clics_opposes
+                && fait.image.ptr_eq(&lue_dans)
+        });
+        if a_jour {
+            return;
+        }
+        let Some(reference) = self.reference.as_ref().filter(|_| !effacements.is_empty()) else {
+            self.efface = None;
+            return;
+        };
+        let image = image.map(Arc::as_ref);
+        let lire = lecteur(image, &self.sol, self.entrees.contour);
+        let terrain = Terrain {
+            sol: &self.sol,
+            reference,
+            bord_oppose: self.bord_oppose.as_ref(),
+            distance_fiable: self.distance_fiable,
+            texel: angle_d_un_texel(image),
+            lire: &lire,
+        };
+        let mut gomme = Gomme::default();
+        let comptes = effacements
+            .iter()
+            .map(|effacement| effacer(&terrain, effacement, &mut gomme))
+            .collect();
+        self.efface = Some(Efface {
+            effacements: effacements.to_vec(),
+            bord_oppose: self.clics_opposes.clone(),
+            image: lue_dans,
+            gomme: (!gomme.indices.is_empty()).then(|| Arc::new(gomme)),
+            comptes,
+        });
+    }
+
+    /// Triangles à effacer.
+    pub fn gomme(&self) -> Option<&Arc<Gomme>> {
+        self.efface.as_ref()?.gomme.as_ref()
+    }
+
+    /// Ce que donne l'effacement de rang `rang`.
+    pub fn compte(&self, rang: usize) -> Option<&Compte> {
+        self.efface.as_ref()?.comptes.get(rang)
+    }
+
+    /// Le maillage des masques visibles, refait s'ils changent ; `None` sans rien à masquer.
+    pub fn masquage(&mut self, masques: &[Masque]) -> Option<Arc<Masquage>> {
+        if self
+            .masque
+            .as_ref()
+            .is_none_or(|(faits, _)| faits != masques)
+        {
+            let masquage = Masquage::nouveau(masques, self.entrees.pose.cap);
+            self.masque = Some((masques.to_vec(), Arc::new(masquage)));
+        }
+        let (_, masquage) = self.masque.as_ref()?;
+        (!masquage.indices.is_empty()).then(|| Arc::clone(masquage))
+    }
+
+    /// Élévations du bord du véhicule de la photo, pour couper la simulation.
+    pub fn vehicule(&self) -> Option<[f32; COLONNES]> {
+        self.entrees.contour.elevations_du_vehicule()
     }
 
     /// Couleur de l'enrobé lue dans `image`, gardée tant que l'image ne change pas.
@@ -267,8 +366,13 @@ impl Calcul {
         Some((s - place_de_la_camera(reference).0, decalage))
     }
 
-    /// Stations de `debut` à `fin` (depuis le droit de la caméra), aux décalages demandés.
-    pub fn stations(&self, debut: f64, fin: f64, decalages: &[f64]) -> Vec<Vec<Sommet>> {
+    /// Stations de `debut` à `fin` (depuis le droit de la caméra), aux décalages demandés à chaque abscisse.
+    pub fn stations<const N: usize>(
+        &self,
+        debut: f64,
+        fin: f64,
+        decalages: impl Fn(f64) -> [f64; N],
+    ) -> Vec<[Sommet; N]> {
         let Some(reference) = &self.reference else {
             return Vec::new();
         };
@@ -281,12 +385,7 @@ impl Calcul {
         std::iter::once(de)
             .chain(entre)
             .chain([a])
-            .map(|s| {
-                decalages
-                    .iter()
-                    .map(|&d| self.sommet(courbe.point(s, d)))
-                    .collect()
-            })
+            .map(|s| decalages(s - droit).map(|d| self.sommet(courbe.point(s, d))))
             .collect()
     }
 

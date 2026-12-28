@@ -1,12 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Marquage peint par la carte graphique (`peinture.wgsl`) par-dessus la photo déjà dessinée.
+//! Marquage peint par la carte graphique (`peinture.wgsl`) par-dessus la photo aux anciennes lignes effacées.
 //! Affichage seulement : aucune mesure ne s'appuie dessus.
-//!
-//! Limites de la voie GL (`downlevel_webgl2_defaults`) respectées, comme pour la photo.
-
-use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use coeur::simulation::peinture::{Peinture, SommetPeint};
@@ -14,25 +10,7 @@ use eframe::egui_wgpu::wgpu;
 
 use crate::photo::rendu_photo::{creer_uniforme, entree_uniforme};
 use crate::simulation::motifs::{HAUTEUR, LARGEUR, MOTIFS, NIVEAUX, taille};
-
-/// Le marquage d'une photo et son aspect ; deux peintures égales donnent la même image.
-pub struct PeintureAPoser {
-    pub maillage: Arc<Peinture>,
-    /// Couleur de l'enrobé au soleil (0 à 1).
-    pub enrobe: [f32; 3],
-    pub usure: f32,
-    pub eclaircissement: f32,
-}
-
-impl PartialEq for PeintureAPoser {
-    /// Le maillage ne se compare pas sommet par sommet : il est gardé tant que rien ne le change.
-    fn eq(&self, autre: &Self) -> bool {
-        Arc::ptr_eq(&self.maillage, &autre.maillage)
-            && self.enrobe == autre.enrobe
-            && self.usure == autre.usure
-            && self.eclaircissement == autre.eclaircissement
-    }
-}
+use crate::simulation::rendu::{Couche, SimulationAPoser, Triangles, creer_pipeline};
 
 /// Contenu de l'uniforme `Aspect` de `peinture.wgsl`.
 #[repr(C)]
@@ -67,109 +45,66 @@ fn a_plat(s: &SommetPeint) -> [f32; FLOTTANTS_PAR_SOMMET] {
     ]
 }
 
-/// Tampon gardé d'une image à l'autre, recréé plus grand quand il le faut.
-struct Tampon {
-    usage: wgpu::BufferUsages,
-    tampon: Option<wgpu::Buffer>,
-}
-
-impl Tampon {
-    fn nouveau(usage: wgpu::BufferUsages) -> Self {
-        Self {
-            usage: usage | wgpu::BufferUsages::COPY_DST,
-            tampon: None,
-        }
-    }
-
-    fn ecrire(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, octets: &[u8]) {
-        let besoin = octets.len() as u64;
-        if self.tampon.as_ref().is_none_or(|t| t.size() < besoin) {
-            self.tampon = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("peinture"),
-                size: besoin.next_power_of_two(),
-                usage: self.usage,
-                mapped_at_creation: false,
-            }));
-        }
-        if let Some(tampon) = &self.tampon {
-            queue.write_buffer(tampon, 0, octets);
-        }
-    }
-}
-
 /// Pipeline de `peinture.wgsl`, motifs, et maillage en cours.
 pub struct RenduPeinture {
     pipeline: wgpu::RenderPipeline,
     uniforme: wgpu::Buffer,
     groupe: wgpu::BindGroup,
-    sommets: Tampon,
-    indices: Tampon,
-    nombre: u32,
-    /// Maillage que portent `sommets` et `indices`.
-    maillage: Option<Arc<Peinture>>,
+    triangles: Triangles<Peinture>,
 }
 
 impl RenduPeinture {
-    /// `disposition_panorama` et `disposition_photo` : groupes 0 et 1 de `photo.wgsl` ; `format` : celui de sa cible.
+    /// `dispositions` : groupes 0 à 2.
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        disposition_panorama: &wgpu::BindGroupLayout,
-        disposition_photo: &wgpu::BindGroupLayout,
+        [panorama, photo, couche_lue]: [&wgpu::BindGroupLayout; 3],
         format: wgpu::TextureFormat,
     ) -> Self {
         let disposition = creer_disposition(device);
         let uniforme = creer_uniforme(device, size_of::<UniformePeinture>());
         let groupe = creer_groupe(device, queue, &disposition, &uniforme);
-        let dispositions = [disposition_panorama, disposition_photo, &disposition];
+        let couche = Couche {
+            nom: "peinture",
+            shader: include_str!("peinture.wgsl"),
+            sommet: "vs_peinture",
+            fragment: "fs_peinture",
+            attributs: &ATTRIBUTS,
+            flottants: FLOTTANTS_PAR_SOMMET,
+            dispositions: &[panorama, photo, couche_lue, &disposition],
+            format,
+        };
         Self {
-            pipeline: creer_pipeline(device, dispositions, format),
+            pipeline: creer_pipeline(device, &couche),
             uniforme,
             groupe,
-            sommets: Tampon::nouveau(wgpu::BufferUsages::VERTEX),
-            indices: Tampon::nouveau(wgpu::BufferUsages::INDEX),
-            nombre: 0,
-            maillage: None,
+            triangles: Triangles::default(),
         }
     }
 
-    /// Écrit l'uniforme, et le maillage s'il a changé, à faire avant de dessiner.
-    pub fn ecrire(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, pose: &PeintureAPoser) {
+    /// Écrit l'uniforme, et le maillage s'il a changé.
+    pub fn ecrire(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, pose: &SimulationAPoser) {
         let [r, v, b] = pose.enrobe;
         let uniforme = UniformePeinture {
             enrobe: [r, v, b, 1.0],
             reglage: [pose.usure, pose.eclaircissement, 0.0, 0.0],
         };
         queue.write_buffer(&self.uniforme, 0, bytemuck::bytes_of(&uniforme));
-        let a_jour = self
-            .maillage
-            .as_ref()
-            .is_some_and(|m| Arc::ptr_eq(m, &pose.maillage));
-        if a_jour {
-            return;
-        }
-        let sommets: Vec<_> = pose.maillage.sommets.iter().map(a_plat).collect();
-        self.sommets
-            .ecrire(device, queue, bytemuck::cast_slice(&sommets));
-        self.indices
-            .ecrire(device, queue, bytemuck::cast_slice(&pose.maillage.indices));
-        self.nombre = pose.maillage.indices.len() as u32;
-        self.maillage = Some(Arc::clone(&pose.maillage));
+        self.triangles
+            .ecrire(device, queue, pose.peinture.as_ref(), |p| {
+                (p.sommets.iter().map(a_plat).collect(), &p.indices)
+            });
     }
 
-    /// Peint par-dessus la photo ; les groupes 0 et 1 de `photo.wgsl` sont déjà liés à la passe.
+    pub fn vide(&self) -> bool {
+        self.triangles.vides()
+    }
+
+    /// Peint ; les groupes 0 à 2 sont déjà liés à la passe.
     pub fn dessiner(&self, passe: &mut wgpu::RenderPass<'_>) {
-        let (Some(sommets), Some(indices)) = (&self.sommets.tampon, &self.indices.tampon) else {
-            return;
-        };
-        if self.nombre == 0 {
-            return;
-        }
         passe.set_pipeline(&self.pipeline);
-        passe.set_bind_group(2, &self.groupe, &[]);
-        passe.set_vertex_buffer(0, sommets.slice(..));
-        passe.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-        passe.draw_indexed(0..self.nombre, 0, 0..1);
+        passe.set_bind_group(3, &self.groupe, &[]);
+        self.triangles.dessiner(passe);
     }
 }
 
@@ -281,71 +216,5 @@ fn creer_groupe(
                 resource: wgpu::BindingResource::Sampler(&echantillonneur),
             },
         ],
-    })
-}
-
-/// La peinture recouvre la photo selon son opacité ; la photo, elle, reste opaque.
-const FONDU: wgpu::BlendState = wgpu::BlendState {
-    color: wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::SrcAlpha,
-        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-        operation: wgpu::BlendOperation::Add,
-    },
-    alpha: wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::Zero,
-        dst_factor: wgpu::BlendFactor::One,
-        operation: wgpu::BlendOperation::Add,
-    },
-};
-
-fn creer_pipeline(
-    device: &wgpu::Device,
-    dispositions: [&wgpu::BindGroupLayout; 3],
-    format: wgpu::TextureFormat,
-) -> wgpu::RenderPipeline {
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("peinture"),
-        source: wgpu::ShaderSource::Wgsl(
-            concat!(
-                include_str!("../photo/panorama.wgsl"),
-                include_str!("../photo/photo.wgsl"),
-                include_str!("peinture.wgsl")
-            )
-            .into(),
-        ),
-    });
-    let agencement = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("peinture"),
-        bind_group_layouts: &dispositions.map(Some),
-        immediate_size: 0,
-    });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("peinture"),
-        layout: Some(&agencement),
-        vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some("vs_peinture"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: (FLOTTANTS_PAR_SOMMET * size_of::<f32>()) as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &ATTRIBUTS,
-            })],
-        },
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_peinture"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(FONDU),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
     })
 }

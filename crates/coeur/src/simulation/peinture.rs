@@ -8,8 +8,9 @@ use crate::points::Vecteur;
 use crate::repere::PointLocal;
 use crate::simulation::courbe::Courbe;
 use crate::simulation::lignes::TypeLigne;
+use crate::simulation::milieu::Milieu;
 use crate::simulation::objets::{
-    BandeCyclable, LARGEUR_LIGNE_DE_BANDE_U, Ligne, Marque, Motif, Objet, ObjetPose,
+    Appui, BandeCyclable, LARGEUR_LIGNE_DE_BANDE_U, Ligne, Marque, Motif, Objet, ObjetPose,
     largeur_de_ligne,
 };
 use crate::simulation::reference::Reference;
@@ -65,10 +66,11 @@ pub struct Peinture {
 
 impl Peinture {
     /// Maillage des objets visibles, posés le long de `reference`, u valant `u_cm` cm, fondus au-delà de
-    /// `distance_fiable` m.
+    /// `distance_fiable` m ; `milieu` place les lignes qui s'y appuient.
     pub fn nouvelle(
         sol: &SolSimulation,
         reference: &Reference,
+        milieu: &Milieu,
         objets: &[ObjetPose],
         u_cm: f64,
         distance_fiable: f64,
@@ -81,6 +83,7 @@ impl Peinture {
         let vers_la_photo = sol.vers_la_photo();
         let mut chantier = Chantier {
             sol,
+            milieu,
             vers_la_photo: &vers_la_photo,
             courbe,
             droit,
@@ -117,17 +120,29 @@ impl Peinture {
 }
 
 /// Valeurs de `debut` à `fin`, régulièrement espacées d'au plus [`PAS_DES_STATIONS`], `minimum` au moins.
-fn stations(debut: f64, fin: f64, minimum: usize) -> impl Iterator<Item = f64> {
+pub(super) fn stations(debut: f64, fin: f64, minimum: usize) -> impl Iterator<Item = f64> {
     let intervalles = (((fin - debut) / PAS_DES_STATIONS).ceil() as usize).max(minimum - 1);
     (0..=intervalles).map(move |k| debut + (fin - debut) * k as f64 / intervalles as f64)
 }
 
-fn marge_en_travers(distance: f64) -> f64 {
+pub(super) fn marge_en_travers(distance: f64) -> f64 {
     (MARGE_EN_TRAVERS_PAR_M * distance).max(MARGE_EN_TRAVERS)
 }
 
-fn marge_en_long(distance: f64) -> f64 {
+pub(super) fn marge_en_long(distance: f64) -> f64 {
     (MARGE_EN_LONG_PAR_M2 * distance * distance).clamp(MARGE_EN_LONG, MARGE_EN_LONG_MAX)
+}
+
+/// Opacité du sol au point `p` : 0 s'il est caché, fondu au-delà de la distance fiable.
+pub(super) fn opacite_du_sol(sol: &SolSimulation, distance_fiable: f64, p: PointLocal) -> f64 {
+    let au_dela = p.est.hypot(p.nord) - distance_fiable;
+    let fondu_sur = ((FIN_DU_FONDU - 1.0) * distance_fiable).max(f64::MIN_POSITIVE);
+    let fiabilite = 1.0 - lisse(au_dela / fondu_sur);
+    if fiabilite > 0.0 && sol.visible(p) {
+        fiabilite
+    } else {
+        0.0
+    }
 }
 
 /// Passage doux de 0 (`x` ≤ 0) à 1 (`x` ≥ 1).
@@ -161,6 +176,7 @@ impl Habit {
 /// Maillage en cours.
 struct Chantier<'a> {
     sol: &'a SolSimulation,
+    milieu: &'a Milieu,
     vers_la_photo: &'a dyn Fn(PointLocal) -> Vecteur,
     courbe: &'a Courbe,
     /// Abscisse de la courbe au droit de la caméra.
@@ -195,17 +211,10 @@ impl Chantier<'_> {
         )
     }
 
-    /// Opacité du sol à cet endroit : 0 s'il est caché, fondu au-delà de la distance fiable.
+    /// Opacité du sol à cet endroit ([`opacite_du_sol`]).
     fn opacite(&self, abscisse: f64, decalage: f64) -> f64 {
         let p = self.point(abscisse, decalage);
-        let au_dela = p.est.hypot(p.nord) - self.distance_fiable;
-        let fondu_sur = ((FIN_DU_FONDU - 1.0) * self.distance_fiable).max(f64::MIN_POSITIVE);
-        let fiabilite = 1.0 - lisse(au_dela / fondu_sur);
-        if fiabilite > 0.0 && self.sol.visible(p) {
-            fiabilite
-        } else {
-            0.0
-        }
+        opacite_du_sol(self.sol, self.distance_fiable, p)
     }
 
     fn bande(&mut self, bande: BandeCyclable) {
@@ -216,6 +225,7 @@ impl Chantier<'_> {
             decalage: self.cote * (bande.largeur + largeur_ligne / 2.0),
             debut: bande.debut,
             fin: bande.fin,
+            appui: Appui::Bord,
         });
         if bande.figurines {
             self.figurines(bande);
@@ -251,6 +261,7 @@ impl Chantier<'_> {
 
     fn ligne(&mut self, ligne: Ligne) {
         let (debut, fin) = self.bornes(ligne.debut, ligne.fin);
+        let (debut, fin) = self.milieu.bornes(&ligne, debut, fin);
         if fin <= debut {
             return;
         }
@@ -262,18 +273,21 @@ impl Chantier<'_> {
             demi_largeur: largeur_de_ligne(ligne.largeur_u, self.u_cm) / 2.0,
             motif: -1.0,
         };
+        let milieu = self.milieu;
+        let axe = |x: f64| milieu.decalage_de(&ligne, x);
         let fondu_de_bout = FONDU_DE_BOUT.min(PART_DU_FONDU_DE_BOUT * (fin - debut));
-        let de = debut - marge_en_long(self.distance(debut, ligne.decalage));
-        let a = fin + marge_en_long(self.distance(fin, ligne.decalage));
+        let de = debut - marge_en_long(self.distance(debut, axe(debut)));
+        let a = fin + marge_en_long(self.distance(fin, axe(fin)));
         let premier = self.peinture.sommets.len();
         for x in stations(de, a, 2) {
-            let demi = habit.demi_largeur + marge_en_travers(self.distance(x, ligne.decalage));
-            let mut opacite = self.opacite(x, ligne.decalage);
+            let decalage = axe(x);
+            let demi = habit.demi_largeur + marge_en_travers(self.distance(x, decalage));
+            let mut opacite = self.opacite(x, decalage);
             if ligne.fin.is_none() {
                 opacite *= lisse((fin - x) / fondu_de_bout);
             }
             for e in [-demi, demi] {
-                let direction = self.direction(x, ligne.decalage + e);
+                let direction = self.direction(x, decalage + e);
                 let sommet = habit.sommet(direction, x - origine, e, opacite);
                 self.peinture.sommets.push(sommet);
             }
@@ -327,12 +341,23 @@ mod tests {
         Reference::nouvelle(&[point(est, -20.0), point(est, 100.0)], 0.0).expect("référence")
     }
 
+    fn peinture(
+        sol: &SolSimulation,
+        reference: &Reference,
+        objets: &[ObjetPose],
+        u_cm: f64,
+        distance_fiable: f64,
+    ) -> Peinture {
+        let milieu = Milieu::nouveau(reference, None, -6.0, objets, u_cm);
+        Peinture::nouvelle(sol, reference, &milieu, objets, u_cm, distance_fiable)
+    }
+
     fn peindre(reference: &Reference, objet: Objet, distance_fiable: f64) -> Peinture {
         let pose = ObjetPose {
             objet,
             visible: true,
         };
-        Peinture::nouvelle(&sol_plat(), reference, &[pose], 5.0, distance_fiable)
+        peinture(&sol_plat(), reference, &[pose], 5.0, distance_fiable)
     }
 
     fn lignes(p: &Peinture) -> impl Iterator<Item = &SommetPeint> {
@@ -388,7 +413,7 @@ mod tests {
                 objet: Objet::Bande(BandeCyclable::default()),
                 visible: true,
             };
-            let p = Peinture::nouvelle(&sol_plat(), &bord(3.0), &[pose], u_cm, 50.0);
+            let p = peinture(&sol_plat(), &bord(3.0), &[pose], u_cm, 50.0);
             assert!(lignes(&p).all(|s| proche(s.demi_largeur, largeur / 2.0)));
         }
     }
@@ -451,7 +476,7 @@ mod tests {
             objet: Objet::Ligne(Ligne::default()),
             visible: true,
         };
-        let p = Peinture::nouvelle(&sol, &bord(3.0), &[pose], 5.0, 200.0);
+        let p = peinture(&sol, &bord(3.0), &[pose], 5.0, 200.0);
         let a_l_abscisse = |n: f32| {
             p.sommets
                 .iter()
@@ -489,7 +514,7 @@ mod tests {
             objet: Objet::Marque(Marque::default()),
             visible: false,
         };
-        let p = Peinture::nouvelle(&sol_plat(), &bord(3.0), &[pose], 5.0, 50.0);
+        let p = peinture(&sol_plat(), &bord(3.0), &[pose], 5.0, 50.0);
         assert!(p.vide() && p.indices.is_empty());
     }
 

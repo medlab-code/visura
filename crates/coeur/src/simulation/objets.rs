@@ -118,6 +118,16 @@ impl Default for BandeCyclable {
     }
 }
 
+/// D'où se compte le décalage d'une ligne.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Appui {
+    /// De la ligne de référence.
+    #[default]
+    Bord,
+    /// Du milieu de la largeur laissée aux voitures ([`crate::simulation::milieu`]).
+    Milieu,
+}
+
 /// Ligne longitudinale.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ligne {
@@ -129,6 +139,8 @@ pub struct Ligne {
     /// `None` : bout de la ligne de référence.
     pub debut: Option<f64>,
     pub fin: Option<f64>,
+    #[serde(default)]
+    pub appui: Appui,
 }
 
 impl Default for Ligne {
@@ -139,6 +151,7 @@ impl Default for Ligne {
             decalage: DECALAGE_DE_LIGNE,
             debut: None,
             fin: None,
+            appui: Appui::Bord,
         }
     }
 }

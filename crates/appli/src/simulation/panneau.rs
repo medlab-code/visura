@@ -14,8 +14,8 @@ use crate::boite::onglet_dessus::prendre_la_molette;
 use crate::dessus::vue_dessus::{EtatCalage, texte_raison};
 use crate::icones::Icone;
 use crate::simulation::calcul::{Calcul, DISTANCES_DES_LARGEURS, Largeur};
-use crate::simulation::panneau_amenagement;
 use crate::simulation::{DECALAGE_MAX, Pointage, Simulation};
+use crate::simulation::{panneau_amenagement, panneau_export, panneau_saisies};
 
 /// Distance fiable (m) sous laquelle on conseille de caler sur des traits.
 const DISTANCE_FIABLE_COURTE: f64 = 30.0;
@@ -60,6 +60,14 @@ pub fn afficher(ui: &mut Ui, simulation: &mut Simulation) {
             largeurs(ui, simulation);
         }
         Pointage::Objets => panneau_amenagement::afficher(ui, simulation),
+        Pointage::Effacements => panneau_saisies::effacements(ui, simulation),
+        Pointage::Masques => panneau_saisies::masques(ui, simulation),
+    }
+    if matches!(
+        simulation.pointage(),
+        Pointage::Effacements | Pointage::Objets | Pointage::Masques
+    ) {
+        panneau_export::afficher(ui, simulation);
     }
     noter_le_defilement(ui);
 }
@@ -72,13 +80,15 @@ fn choix_du_pointage(ui: &mut Ui, simulation: &mut Simulation) {
         ui.label("Les clics désignent");
         ui.selectable_value(&mut pointage, Pointage::Traits, "les traits");
         ui.selectable_value(&mut pointage, Pointage::Bord, "le bord de chaussée");
-        for (choix, libelle) in [
-            (Pointage::BordOppose, "le bord opposé"),
-            (Pointage::Objets, "l'aménagement"),
+        for (choix, libelle, demande_un_bord) in [
+            (Pointage::BordOppose, "le bord opposé", true),
+            (Pointage::Effacements, "les lignes à effacer", true),
+            (Pointage::Objets, "l'aménagement", true),
+            (Pointage::Masques, "les masques", false),
         ] {
             let bouton = Button::selectable(actuel == choix, libelle);
             if ui
-                .add_enabled(reference, bouton)
+                .add_enabled(reference || !demande_un_bord, bouton)
                 .on_disabled_hover_text(panneau_amenagement::SANS_REFERENCE)
                 .clicked()
             {
@@ -212,7 +222,7 @@ fn bord_oppose(ui: &mut Ui, simulation: &Simulation) {
     points_cliques(ui, simulation.saisie().bord_oppose.len(), hors);
 }
 
-fn points_cliques(ui: &mut Ui, points: usize, hors_du_sol: usize) {
+pub fn points_cliques(ui: &mut Ui, points: usize, hors_du_sol: usize) {
     ui.label(format!("Points : {points}"));
     if hors_du_sol > 0 {
         vigilance(ui, &format!("Points hors du sol, ignorés : {hors_du_sol}"));
@@ -238,8 +248,8 @@ fn boutons(ui: &mut Ui, simulation: &mut Simulation) {
             saisie.bord_oppose.len(),
             "Aucun point au bord opposé",
         ),
-        // Les objets se suppriment dans leur liste : rien à retirer ici.
-        Pointage::Objets => return,
+        // Les objets, effacements et masques se règlent dans leur liste.
+        Pointage::Objets | Pointage::Effacements | Pointage::Masques => return,
     };
     ui.horizontal_wrapped(|ui| {
         let bouton = |ui: &mut Ui, texte: &str| {
@@ -385,8 +395,11 @@ mod tests {
         Modifiers, MouseWheelSource, MouseWheelUnit, RawInput, Rect, TouchPhase, vec2,
     };
 
+    use coeur::simulation::objets::{BandeCyclable, Objet};
+
     use super::*;
     use crate::simulation::essais::scene;
+    use crate::simulation::export::Situation;
 
     #[test]
     fn un_cran_de_molette_vaut_un_pas() {
@@ -449,5 +462,35 @@ mod tests {
         image(&contexte, &mut simulation, vec![Event::PointerMoved(place)]);
         image(&contexte, &mut simulation, vec![cran()]);
         assert!((simulation.saisie().decalage - depart - 0.01).abs() < 1e-9);
+    }
+
+    /// Le panneau flottant ne s'élargit pas avec la section « Export » et son message.
+    #[test]
+    fn la_section_d_export_tient_dans_le_panneau() {
+        let (mut simulation, _) = scene();
+        simulation.ajouter(Objet::Bande(BandeCyclable::default()));
+        simulation.export.situation = Some(Situation {
+            chargement: false,
+            taille_max: 8192,
+            vehicule_a_masquer: true,
+        });
+        simulation
+            .export
+            .echouer(&"/un/dossier/très/long".repeat(8));
+        let contexte = eframe::egui::Context::default();
+        let entree = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 2000.0))),
+            ..RawInput::default()
+        };
+        let mut largeur = 0.0;
+        contexte
+            .run_ui(entree, |ui| {
+                ui.set_max_width(340.0);
+                afficher(ui, &mut simulation);
+                largeur = ui.min_rect().width();
+            })
+            .textures_delta
+            .clear();
+        assert!(largeur <= 340.5, "{largeur}");
     }
 }

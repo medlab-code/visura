@@ -7,8 +7,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use coeur::hauteur::Direction;
 use coeur::sig::Valeur;
-use coeur::simulation::objets::{BandeCyclable, Ligne, Marque, Objet};
+use coeur::simulation::objets::{Appui, BandeCyclable, Ligne, Marque, Objet};
 use eframe::egui::epaint::{ImageDelta, Mesh, Primitive, Vertex};
 use eframe::egui::{
     CentralPanel, Color32, ColorImage, Context, Frame, FullOutput, ImageData, Pos2, RawInput, Rect,
@@ -38,6 +39,7 @@ use crate::photo::essais::photo_pour_essai;
 use crate::ponts::essais::pont_joly;
 use crate::services_reseau::VerificationServices;
 use crate::sig::SessionSig;
+use crate::simulation::Pointage;
 
 /// Pixels par point des images.
 const ECHELLE: f32 = 2.0;
@@ -237,6 +239,44 @@ impl Decor {
         decor
     }
 
+    /// La même simulation, sur un effacement, un masque ou les réglages d'un axe au milieu.
+    fn avec_la_simulation_sur(pointage: Option<Pointage>) -> Self {
+        let mut decor = Self::avec_la_simulation();
+        let photo = decor.photo.fiche.id.clone();
+        let simulation = &mut decor.hauteur.simulation;
+        match pointage {
+            Some(pointage) => {
+                simulation.choisir_le_pointage(pointage);
+                for (cap, elevation) in [(-4.0, -12.0), (-3.0, -5.0), (2.0, -8.0)] {
+                    simulation.pointer(&photo, Direction { cap, elevation });
+                }
+                // Le calcul de l'effacement, que la carte graphique fait faire
+                simulation.simulation_a_poser(&photo, None);
+            }
+            None => {
+                let axe = Ligne {
+                    appui: Appui::Milieu,
+                    decalage: 0.0,
+                    ..Ligne::default()
+                };
+                simulation.ajouter(Objet::Ligne(axe));
+            }
+        }
+        decor
+    }
+
+    fn avec_un_effacement() -> Self {
+        Self::avec_la_simulation_sur(Some(Pointage::Effacements))
+    }
+
+    fn avec_un_masque() -> Self {
+        Self::avec_la_simulation_sur(Some(Pointage::Masques))
+    }
+
+    fn avec_un_axe_au_milieu() -> Self {
+        Self::avec_la_simulation_sur(None)
+    }
+
     /// Les mêmes mesures, une largeur en cours, une longueur et une surface.
     fn avec_toutes_les_mesures() -> Self {
         let mut decor = Self::avec_une_hauteur(true);
@@ -407,6 +447,9 @@ fn aucun_onglet_ne_deborde_du_panneau() {
                 Decor::avec_toutes_les_mesures,
                 Decor::avec_les_outils,
                 Decor::avec_la_simulation,
+                Decor::avec_un_effacement,
+                Decor::avec_un_masque,
+                Decor::avec_un_axe_au_milieu,
             ] {
                 let contexte = Context::default();
                 theme::appliquer(&contexte);

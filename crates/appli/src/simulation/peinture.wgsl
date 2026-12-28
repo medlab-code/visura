@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// Peinture routière de la simulation (`coeur::simulation::peinture`), dessinée sur la photo déjà rendue par `photo.wgsl`
-// (`panorama.wgsl` et lui sont concaténés avant ce fichier). Chaque sommet porte sa place sur l'objet, en mètres : le pixel
-// calcule quelle part de sa surface est peinte, sans crénelage ni scintillement au loin. La couleur part de l'enrobé lu dans
-// la photo : ombres, teinte et une partie du grain traversent la peinture.
+// Peinture routière de la simulation (`coeur::simulation::peinture`), dessinée sur la photo aux anciennes lignes effacées
+// (`panorama.wgsl`, `photo.wgsl` et `couche.wgsl` sont concaténés avant ce fichier). Chaque sommet porte sa place sur
+// l'objet, en mètres : le pixel calcule quelle part de sa surface est peinte, sans crénelage ni scintillement au loin. La
+// couleur part de l'enrobé lu dans la couche : ombres, teinte et une partie du grain traversent la peinture. La couche est
+// déjà réglée (`regler`) : les constantes de la peinture le sont ici, pas la photo une seconde fois.
 // Affichage seulement : aucune mesure ne doit s'appuyer sur ce fichier.
 
 // Même contenu que `UniformePeinture` de `rendu_peinture.rs`.
@@ -15,10 +16,10 @@ struct Aspect {
     reglage: vec4<f32>,
 }
 
-@group(2) @binding(0) var<uniform> aspect: Aspect;
+@group(3) @binding(0) var<uniform> aspect: Aspect;
 // Un motif par couche, étiré sur toute la couche : haut du motif en haut, part peinte de 0 à 1.
-@group(2) @binding(1) var motifs: texture_2d_array<f32>;
-@group(2) @binding(2) var lecteur_des_motifs: sampler;
+@group(3) @binding(1) var motifs: texture_2d_array<f32>;
+@group(3) @binding(2) var lecteur_des_motifs: sampler;
 
 // Blanc d'une peinture neuve et d'une peinture usagée, en couleurs d'écran : choix de Visura, d'après l'essai S0.
 const BLANC_NEUF: vec3<f32> = vec3<f32>(0.965, 0.953, 0.941);
@@ -35,6 +36,10 @@ const PART_DE_LA_TEINTE: f32 = 0.4;
 const OPACITE: f32 = 0.95;
 // Étendue de l'anticrénelage, en pixels : un peu plus d'un pixel, comme le piqué d'une photo.
 const ETENDUE_MIN: f32 = 1.3;
+// Teinte la plus forte prise à l'enrobé et grain le plus fort ajouté : au-delà, ce qu'on lit n'est pas de l'enrobé (une
+// ancienne ligne non effacée), et il ne doit pas se voir à travers la peinture.
+const TEINTE_MAX: f32 = 1.3;
+const GRAIN_MAX: f32 = 0.08;
 // Lectures d'un motif le long de la route : vu de loin, un pixel y couvre bien plus de longueur que de largeur.
 const LECTURES_DU_MOTIF: i32 = 12;
 
@@ -51,7 +56,6 @@ struct Peint {
     @location(4) direction: vec3<f32>,
 }
 
-// L'inverse de `direction_du_pixel` : le rendu en perspective interpole alors exactement la place sur l'objet.
 @vertex
 fn vs_peinture(
     @location(0) direction: vec3<f32>,
@@ -60,10 +64,7 @@ fn vs_peinture(
     @location(3) forme: vec4<f32>,
     @location(4) objet: vec2<f32>,
 ) -> Peint {
-    let a_droite = dot(direction, u.droite.xyz) / (u.vue.w * u.vue.z);
-    let en_haut = dot(direction, u.haut.xyz) / u.vue.z;
-    let position = vec4<f32>(a_droite, en_haut, 0.0, dot(direction, u.avant.xyz));
-    return Peint(position, place, opacite, forme, objet, direction);
+    return Peint(a_l_ecran(direction), place, opacite, forme, objet, direction);
 }
 
 // Longueur commune à deux intervalles.
@@ -139,12 +140,12 @@ fn manque(place: vec2<f32>, etendue: vec2<f32>) -> f32 {
     return aspect.reglage.x * 0.6 * saturate((taches - 0.45) * 2.4);
 }
 
-// Enrobé sans son grain : moyenne du pixel et de huit voisins.
-fn enrobe_lisse(place: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, nette: vec3<f32>) -> vec3<f32> {
+// Enrobé sans son grain : moyenne du pixel et de huit voisins à `rayon` pixels.
+fn enrobe_lisse(pixel: vec2<f32>, rayon: f32, nette: vec3<f32>) -> vec3<f32> {
     var somme = nette;
     for (var i = 0; i < 8; i++) {
         let angle = f32(i) * TAU / 8.0;
-        somme += couleur_autour(place + cos(angle) * dx + sin(angle) * dy).rgb;
+        somme += couche_en(pixel + vec2<f32>(cos(angle), sin(angle)) * rayon);
     }
     return somme / 9.0;
 }
@@ -166,17 +167,19 @@ fn fs_peinture(entree: Peint) -> @location(0) vec4<f32> {
     } else {
         part = part_de_motif(entree.place, etendue, entree.forme.xy, i32(entree.objet.y + 0.5));
     }
-    let alpha = saturate(part) * entree.opacite * OPACITE * (1.0 - manque(entree.place, etendue));
+    let alpha = saturate(part) * entree.opacite * OPACITE * (1.0 - manque(entree.place, etendue))
+        * part_hors_du_vehicule(entree.direction);
     if alpha < 0.002 {
         discard;
     }
-    let nette = couleur_du_pixel(place, dx, dy).rgb;
-    let rayon = max(1.5, agrandissement);
-    let lisse = enrobe_lisse(place, dx * rayon, dy * rayon, nette);
-    let teinte = max(lisse, vec3<f32>(0.004)) / aspect.enrobe.rgb;
+    let nette = couche_en(entree.position.xy);
+    let lisse = enrobe_lisse(entree.position.xy, max(1.5, agrandissement), nette);
+    let reference = max(regler(aspect.enrobe.rgb), vec3<f32>(0.004));
+    let teinte = min(max(lisse, vec3<f32>(0.004)) / reference, vec3<f32>(TEINTE_MAX));
     let lumiere = vec3<f32>((teinte.r + teinte.g + teinte.b) / 3.0);
     let eclairement = pow(mix(lumiere, teinte, PART_DE_LA_TEINTE), vec3<f32>(1.0 - aspect.reglage.y));
     let blanc = mix(BLANC_NEUF, BLANC_USAGE, aspect.reglage.x);
-    let peinte = min(blanc * eclairement + PART_DU_GRAIN * (nette - lisse), vec3<f32>(BLANC_MAX));
-    return vec4<f32>(regler(saturate(peinte)), alpha);
+    let grain = clamp(PART_DU_GRAIN * (nette - lisse), vec3<f32>(-GRAIN_MAX), vec3<f32>(GRAIN_MAX));
+    let peinte = min(regler(blanc * eclairement) + grain, regler(vec3<f32>(BLANC_MAX)));
+    return vec4<f32>(saturate(peinte), alpha);
 }

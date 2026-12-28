@@ -5,6 +5,8 @@
 //! de chaussée, voir la ligne de référence et un tracé de contrôle (parallèle, ou le long du bord opposé cliqué), puis
 //! poser des marquages peints dans la photo.
 //!
+//! Les anciennes lignes s'effacent et des masques font repasser la photo devant (lot S3).
+//!
 //! Ici, l'état saisi et les gestes ; les calculs sont ceux de `coeur::simulation`.
 //! - [`calcul`] : sol, calage, ligne de référence, tracés et marquage d'une saisie ;
 //! - [`lecture`] : relief le long de la route, lu en tâche de fond ;
@@ -14,25 +16,43 @@
 //! - [`gestes`] : saisie à la souris ;
 //! - [`panneau`] et [`panneau_amenagement`] : réglages et résultats ;
 //! - [`enrobe`] : couleur de l'enrobé ;
-//! - [`motifs`] et [`rendu_peinture`] : peinture par la carte graphique (`peinture.wgsl`).
+//! - [`saisies`] : effacements, masques et points cliqués de la photo affichée ;
+//! - [`source`] : couleur de la photo sur le sol, pour les effacements ;
+//! - [`motifs`], [`rendu`], [`rendu_effacement`], [`rendu_peinture`] et [`rendu_masques`] : dessin par la carte graphique
+//!   (`couche.wgsl`, `effacement.wgsl`, `peinture.wgsl`, `masques.wgsl`) ;
+//! - [`panneau_saisies`] : réglages des effacements et des masques ;
+//! - [`export`], [`cadrage`], [`legende`], [`composition`] et [`panneau_export`] : export avant/après en PNG.
 
 pub mod amenagement;
+pub mod cadrage;
 mod calcul;
+mod composition;
 pub mod dessin;
 mod enrobe;
+pub mod export;
 mod formes;
 pub mod gestes;
 mod lecture;
+mod legende;
 mod motifs;
 pub mod panneau;
 mod panneau_amenagement;
-pub mod rendu_peinture;
+mod panneau_export;
+mod panneau_saisies;
+pub mod rendu;
+mod rendu_effacement;
+mod rendu_masques;
+mod rendu_peinture;
+mod saisies;
+mod source;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use coeur::hauteur::Direction;
 use coeur::simulation::couloir::Couloir;
+use coeur::simulation::effacement::Effacement;
+use coeur::simulation::masque::Masque;
 use coeur::simulation::objets::ObjetPose;
 use coeur::simulation::traits::{Modulation, TRAITS_MIN};
 use eframe::egui::Context;
@@ -64,6 +84,10 @@ pub enum Pointage {
     BordOppose,
     /// Les objets posés, qu'on choisit et qu'on glisse : les clics n'ajoutent aucun point.
     Objets,
+    /// Les anciennes lignes à effacer.
+    Effacements,
+    /// Les contours où la photo repasse devant.
+    Masques,
 }
 
 /// Ce que l'utilisateur a saisi sur une photo, dans l'ordre des clics.
@@ -78,6 +102,10 @@ pub struct Saisie {
     pub decalage: f64,
     #[serde(default)]
     pub objets: Vec<ObjetPose>,
+    #[serde(default)]
+    pub effacements: Vec<Effacement>,
+    #[serde(default)]
+    pub masques: Vec<Masque>,
 }
 
 impl Default for Saisie {
@@ -89,6 +117,8 @@ impl Default for Saisie {
             bord_oppose: Vec::new(),
             decalage: DECALAGE_DE_DEPART,
             objets: Vec::new(),
+            effacements: Vec::new(),
+            masques: Vec::new(),
         }
     }
 }
@@ -99,18 +129,9 @@ struct EtatDeLaPhoto {
     pointage: Pointage,
     /// Rang de l'objet choisi.
     choisi: Option<usize>,
-}
-
-impl EtatDeLaPhoto {
-    /// La liste que les clics allongent ; aucune quand ils servent à l'aménagement.
-    fn liste(&mut self) -> Option<&mut Vec<Direction>> {
-        match self.pointage {
-            Pointage::Traits => Some(&mut self.saisie.traits),
-            Pointage::Bord => Some(&mut self.saisie.bord),
-            Pointage::BordOppose => Some(&mut self.saisie.bord_oppose),
-            Pointage::Objets => None,
-        }
-    }
+    /// Rang de l'effacement et du masque que les clics allongent ; aucun : le prochain clic en commence un.
+    effacement: Option<usize>,
+    masque: Option<usize>,
 }
 
 /// La photo affichée à cette image.
@@ -134,6 +155,7 @@ pub struct Simulation {
     /// Ce que la souris saisit.
     prise: Prise,
     affichage: Affichage,
+    pub export: export::Export,
 }
 
 impl Simulation {
@@ -156,6 +178,7 @@ impl Simulation {
         posee: Option<PhotoCalee>,
     ) {
         self.lectures.relever();
+        self.export.relever();
         if let Some(fiche) = affichee.filter(|fiche| self.active && possible(fiche)) {
             self.lectures.lancer_si_absente(contexte, client, fiche);
         }
@@ -204,6 +227,7 @@ impl Simulation {
             photo: affichee.photo.clone(),
             pose: posee.pose,
             couloir: self.couloir(),
+            contour: posee.contour,
             modulation: saisie.modulation,
             traits: saisie.traits.clone(),
             bord: saisie.bord.clone(),
@@ -228,15 +252,6 @@ impl Simulation {
 
     // -- Gestes --------------------------------------------------------------------------------------------------
 
-    /// Un clic dans la photo `photo` : un point de plus dans la liste en cours.
-    pub fn pointer(&mut self, photo: &str, direction: Direction) {
-        let etat = self.photos.entry(photo.to_owned()).or_default();
-        if let Some(liste) = etat.liste() {
-            liste.push(direction);
-        }
-        self.actualiser();
-    }
-
     /// Applique `geste` à la saisie de la photo affichée.
     fn modifier(&mut self, geste: impl FnOnce(&mut EtatDeLaPhoto)) {
         let Some(affichee) = &self.affichee else {
@@ -256,23 +271,6 @@ impl Simulation {
 
     pub fn regler_le_decalage(&mut self, decalage: f64) {
         self.modifier(|etat| etat.saisie.decalage = decalage.clamp(-DECALAGE_MAX, DECALAGE_MAX));
-    }
-
-    pub fn retirer_le_dernier_point(&mut self) {
-        self.modifier(|etat| {
-            if let Some(liste) = etat.liste() {
-                liste.pop();
-            }
-        });
-    }
-
-    /// Efface la liste en cours de pointage.
-    pub fn effacer_la_liste(&mut self) {
-        self.modifier(|etat| {
-            if let Some(liste) = etat.liste() {
-                liste.clear();
-            }
-        });
     }
 
     /// Relance la lecture du relief de la photo affichée.
@@ -373,6 +371,20 @@ impl Simulation {
                 "Ajoutez une bande, une ligne ou un motif dans le panneau".to_owned()
             }
             Pointage::Objets => "Glissez une ligne ou un motif pour le déplacer".to_owned(),
+            Pointage::Effacements if self.points_en_cours().len() < 2 => {
+                "Cliquez au moins deux points le long de l'ancienne ligne".to_owned()
+            }
+            Pointage::Effacements => {
+                "Ajoutez ou glissez des points, ou commencez une « Nouvelle ligne » dans le panneau"
+                    .to_owned()
+            }
+            Pointage::Masques if self.points_en_cours().len() < 3 => {
+                "Entourez ce qui passe devant la peinture : au moins trois points".to_owned()
+            }
+            Pointage::Masques => {
+                "Ajoutez ou glissez des points, ou commencez un « Nouveau masque » dans le panneau"
+                    .to_owned()
+            }
         }
     }
 }

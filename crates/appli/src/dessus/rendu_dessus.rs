@@ -809,7 +809,7 @@ pub fn copier_texture(
         ));
     }
     let tampon = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("lecture de la vue du dessus"),
+        label: Some("lecture d'une texture"),
         size: taille,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,

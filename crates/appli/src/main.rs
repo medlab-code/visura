@@ -77,6 +77,7 @@ use mesures::panneau_releve::{self, ChoixDeLaCouche};
 use mesures::seconde_photo::VuePartagee;
 use photo::capture::Capture;
 use photo::carte_dates::Legende;
+use photo::fichier_image;
 use photo::lecteur::{Lecture, choisir_pas};
 use photo::lieu_photo::LieuxPhoto;
 use photo::mouvement::{Dosage, Mouvement};
@@ -99,6 +100,7 @@ use sig::fiche_sig::{ActionFiches, ContexteFiches, SessionFichesSig};
 use sig::objets_du_releve::ChampsDuReleve;
 use sig::panneau_sig::ActionSig;
 use sig::{ActionSensible, SessionSig};
+use simulation::export::Situation;
 
 /// Identité de Visura pour les services web : dossier du cache disque et agent HTTP.
 const APPLICATION: Application = Application {
@@ -927,13 +929,13 @@ impl Visura {
         }
     }
 
-    /// Donne à la visionneuse le marquage simulé de la photo qu'elle montre, ou rien. Après l'interface : un geste ou
-    /// un réglage de cette image est pris en compte, et une photo changée ne garde pas la peinture de la précédente.
-    fn peindre_la_simulation(&mut self, cadre: &eframe::Frame) {
+    /// Donne à la visionneuse la simulation de la photo qu'elle montre, ou rien. Après l'interface : un geste ou
+    /// un réglage de cette image est pris en compte, et une photo changée ne garde pas la simulation de la précédente.
+    fn peindre_la_simulation(&mut self, contexte: &Context, cadre: &eframe::Frame) {
         let Some(wgpu) = cadre.wgpu_render_state() else {
             return;
         };
-        let peinture = self
+        let simulation = self
             .photo
             .as_ref()
             .filter(|photo| photo.panorama_pret().is_some())
@@ -941,12 +943,52 @@ impl Visura {
                 let sd = photo.sd_gardee();
                 self.hauteur
                     .simulation
-                    .peinture_a_poser(&photo.fiche.id, sd.as_ref())
+                    .simulation_a_poser(&photo.fiche.id, sd.as_ref())
             });
         let mut renderer = wgpu.renderer.write();
         if let Some(rendu_photo) = renderer.callback_resources.get_mut::<RenduPhoto>() {
-            rendu_photo.definir_la_peinture(&wgpu.device, &wgpu.queue, peinture);
+            // Les tracés et le panneau suivent ce qui vient d'être calculé
+            if rendu_photo.definir_la_simulation(&wgpu.device, &wgpu.queue, simulation) {
+                contexte.request_repaint();
+            }
         }
+    }
+
+    /// Dit à l'export de la simulation où en est la photo, et le lance s'il a été demandé. Après
+    /// [`Visura::peindre_la_simulation`], dans l'image du clic.
+    fn suivre_l_export_de_la_simulation(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        let (Some(wgpu), Some(photo)) = (cadre.wgpu_render_state(), &self.photo) else {
+            return;
+        };
+        let masquable = self.vue_dessus.masquable() && !self.vue_dessus.masque_dans_la_photo;
+        let situation = Situation {
+            chargement: photo.en_chargement() || photo.hd_en_cours() || photo.envois_en_attente(),
+            taille_max: self.limite_texture,
+            vehicule_a_masquer: masquable && self.hauteur.simulation.vehicule_dans_la_vue(photo),
+        };
+        if self.hauteur.simulation.export.situation.replace(situation) != Some(situation) {
+            contexte.request_repaint();
+        }
+        if !self.hauteur.simulation.export.prendre_la_demande() {
+            return;
+        }
+        let id = &photo.fiche.id;
+        let nom = self.lieux.nom_de_fichier(id).map_or_else(
+            || fichier_image::nom_sans_lieu(horloge::maintenant(), id),
+            str::to_owned,
+        );
+        let mut renderer = wgpu.renderer.write();
+        if let Some(rendu_photo) = renderer.callback_resources.get_mut::<RenduPhoto>() {
+            let sd = photo.sd_gardee();
+            self.hauteur.simulation.lancer_l_export(
+                contexte,
+                (&wgpu.device, &wgpu.queue),
+                rendu_photo,
+                (&photo.fiche, sd.as_ref()),
+                nom,
+            );
+        }
+        contexte.request_repaint();
     }
 
     /// Fige la vue du dessus affichée sur la carte (image du dernier rendu, coins, photo, date) et lance son export en
@@ -1941,7 +1983,8 @@ impl eframe::App for Visura {
         accueil::afficher(&contexte, &mut self.accueil_ouvert);
         self.avancer_les_fiches(&contexte, cadre);
         self.redessiner_si_la_vue_partagee_change(&contexte);
-        self.peindre_la_simulation(cadre);
+        self.peindre_la_simulation(&contexte, cadre);
+        self.suivre_l_export_de_la_simulation(&contexte, cadre);
         self.terminer_le_chrono(&contexte, carte.as_ref());
     }
 }

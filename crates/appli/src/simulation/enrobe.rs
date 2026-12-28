@@ -27,7 +27,7 @@ const LUMINANCE: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
 /// Place normalisée (0 à 1) dans le panorama d'une direction de la photo, comme `place_equirectangulaire` de
 /// `panorama.wgsl`.
-fn place([x, y, z]: Vecteur) -> (f64, f64) {
+pub fn place([x, y, z]: Vecteur) -> (f64, f64) {
     let lacet = x.atan2(z);
     let tangage = y.atan2(x.hypot(z));
     (lacet / TAU + 0.5, 0.5 - tangage / PI)

@@ -7,10 +7,14 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+use coeur::dessus::contour::{CLIO_5_BLANCHE, Contour};
 use coeur::dessus::pose::PoseDessus;
 use coeur::hauteur::Direction;
 use coeur::repere::PointLocal;
+use coeur::simulation::effacement::{Effacement, Gomme, Terrain, effacer};
 use coeur::simulation::lignes::TypeLigne;
+use coeur::simulation::masque::{Masquage, Masque};
+use coeur::simulation::milieu::Milieu;
 use coeur::simulation::objets::{BandeCyclable, Ligne, Marque, Motif, Objet, ObjetPose};
 use coeur::simulation::peinture::Peinture;
 use coeur::simulation::reference::Reference;
@@ -19,7 +23,8 @@ use coeur::vue::Vue;
 use eframe::egui::{Color32, ColorImage, Pos2, Rect, vec2};
 use eframe::egui_wgpu::wgpu;
 
-use super::rendu_peinture::PeintureAPoser;
+use super::rendu::SimulationAPoser;
+use super::source::{angle_d_un_texel, lecteur};
 use crate::dessus::vue_dessus::EtatCalage;
 use crate::mesures::dessin_hauteur::Cadre;
 use crate::mesures::mesure_largeur::essais::{fiche, posee};
@@ -33,6 +38,8 @@ const PETITE: [u32; 2] = [640, 360];
 /// Bord de chaussée (m à droite).
 const BORD: f64 = 3.0;
 const ENROBE: u8 = 100;
+/// Distance (m) du bord opposé supposé.
+const BORD_OPPOSE: f64 = 6.0;
 
 type Peripherique = (wgpu::Device, wgpu::Queue);
 
@@ -70,7 +77,8 @@ impl Route {
                 visible: true,
             })
             .collect();
-        let peinture = Peinture::nouvelle(&self.sol, &self.reference, &poses, 5.0, 60.0);
+        let milieu = Milieu::nouveau(&self.reference, None, -BORD_OPPOSE, &poses, 5.0);
+        let peinture = Peinture::nouvelle(&self.sol, &self.reference, &milieu, &poses, 5.0, 60.0);
         Arc::new(peinture)
     }
 
@@ -168,10 +176,20 @@ impl Banc {
         })
     }
 
-    fn dessiner(&mut self, peinture: Option<PeintureAPoser>) -> Vec<[u8; 4]> {
+    fn masquer_le_vehicule(&mut self) {
+        self.rendu.masque_suppose = true;
+        // Le prochain dessin doit être refait
         let (device, queue) = &self.peripherique;
-        self.rendu.definir_la_peinture(device, queue, peinture);
-        let parametres = parametres(self.taille);
+        self.rendu.definir_la_simulation(device, queue, None);
+    }
+
+    fn dessiner(&mut self, peinture: Option<SimulationAPoser>) -> Vec<[u8; 4]> {
+        let (device, queue) = &self.peripherique;
+        self.rendu.definir_la_simulation(device, queue, peinture);
+        let parametres = Parametres {
+            vehicule_masque: self.rendu.masque_suppose,
+            ..parametres(self.taille)
+        };
         self.rendu.preparer_principale(
             device,
             queue,
@@ -186,12 +204,15 @@ impl Banc {
     }
 }
 
-fn peinture(maillage: &Arc<Peinture>, usure: f32, eclaircissement: f32) -> PeintureAPoser {
-    PeintureAPoser {
-        maillage: Arc::clone(maillage),
+fn peinture(maillage: &Arc<Peinture>, usure: f32, eclaircissement: f32) -> SimulationAPoser {
+    SimulationAPoser {
+        effacements: None,
+        peinture: Some(Arc::clone(maillage)),
+        masques: None,
         enrobe: [f32::from(ENROBE) / 255.0; 3],
         usure,
         eclaircissement,
+        vehicule: None,
     }
 }
 
@@ -311,18 +332,39 @@ fn l_usure_ternit_la_peinture() {
 }
 
 #[test]
-fn la_peinture_se_dessine_aussi_en_opengl() {
+fn les_trois_couches_se_dessinent_aussi_en_opengl() {
     let route = Route::nouvelle();
     let Some(peripherique) = peripherique_gl() else {
         println!("aucun adaptateur OpenGL : essai de rendu non exécuté");
         return;
     };
-    let photo = route.panorama(|_, _, _, _| [ENROBE; 3]);
-    let mut banc = Banc::sur(peripherique, photo, PETITE).expect("banc");
-    let ligne = route.poser(&[continue_devant(5.0)]);
-    let pixels = banc.dessiner(Some(peinture(&ligne, 0.0, 0.25)));
-    let axe = route.a_l_ecran(&parametres(PETITE), 10.0, 0.0);
-    assert!(rouge(&pixels, axe) > ENROBE + 80, "{}", rouge(&pixels, axe));
+    let photo = avec_une_ancienne_ligne(&route);
+    let mut banc = Banc::sur(peripherique, Arc::clone(&photo), PETITE).expect("banc");
+    let ligne = route.poser(&[continue_devant(2.0)]);
+    let masque = masque_autour_de(&route, 14.0);
+    let pose = couches(Some(gomme(&route, &photo)), Some(ligne), Some(masque));
+    let nue = banc.dessiner(None);
+    let pixels = banc.dessiner(Some(pose));
+    let vue = parametres(PETITE);
+    assert!(rouge(&pixels, route.a_l_ecran(&vue, 8.0, 0.0)) > ENROBE + 80);
+    let a_cote = rouge(&pixels, route.a_l_ecran(&vue, 8.0, 0.12));
+    assert!(a_cote.abs_diff(ENROBE) <= 3, "{a_cote}");
+    let masque = route.a_l_ecran(&vue, 14.0, 0.0);
+    assert_eq!(rouge(&pixels, masque), rouge(&nue, masque));
+}
+
+/// Masque de 2 m sur 4 m autour du sol droit devant, à `devant` m.
+fn masque_autour_de(route: &Route, devant: f64) -> Arc<Masquage> {
+    let coins = [(-1.0, -2.0), (1.0, -2.0), (1.0, 2.0), (-1.0, 2.0)];
+    let points = coins.map(|(droite, long)| {
+        let p = point(route.pose.cap, devant + long, droite);
+        route.sol.direction_du_point(p).expect("direction")
+    });
+    let masque = Masque {
+        points: points.to_vec(),
+        visible: true,
+    };
+    Arc::new(Masquage::nouveau(&[masque], route.pose.cap))
 }
 
 /// Gris d'enrobé avec un grain léger.
@@ -330,6 +372,144 @@ fn grain(x: u32, y: u32) -> [u8; 3] {
     let hasard = x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663);
     let v = 92 + ((hasard >> 7) % 17) as u8;
     [v, v, v]
+}
+
+/// L'effacement de la ligne droite devant la caméra, de 4 à 25 m, calculé sur `photo`.
+fn gomme(route: &Route, photo: &Image) -> Arc<Gomme> {
+    let points = [4.0, 25.0].map(|devant| {
+        let p = point(route.pose.cap, devant, 0.0);
+        route.sol.direction_du_point(p).expect("direction")
+    });
+    let effacement = Effacement {
+        points: points.to_vec(),
+        largeur: 0.4,
+        ..Effacement::default()
+    };
+    let lire = lecteur(Some(photo), &route.sol, Contour::Ellipse);
+    let terrain = Terrain {
+        sol: &route.sol,
+        reference: &route.reference,
+        bord_oppose: None,
+        distance_fiable: 60.0,
+        texel: angle_d_un_texel(Some(photo)),
+        lire: &lire,
+    };
+    let mut gomme = Gomme::default();
+    let compte = effacer(&terrain, &effacement, &mut gomme);
+    assert!(!compte.sans_source && !gomme.indices.is_empty());
+    Arc::new(gomme)
+}
+
+fn couches(
+    effacements: Option<Arc<Gomme>>,
+    peinte: Option<Arc<Peinture>>,
+    masques: Option<Arc<Masquage>>,
+) -> SimulationAPoser {
+    let base = peinture(&Arc::default(), 0.0, 0.25);
+    SimulationAPoser {
+        effacements,
+        peinture: peinte,
+        masques,
+        ..base
+    }
+}
+
+/// Route à l'enrobé uni et à la ligne blanche de 15 cm droit devant.
+fn avec_une_ancienne_ligne(route: &Route) -> Arc<Image> {
+    route.panorama(|_, droite, _, _| {
+        if droite.abs() < 0.075 {
+            [230; 3]
+        } else {
+            [ENROBE; 3]
+        }
+    })
+}
+
+#[test]
+fn une_ancienne_ligne_effacee_rend_l_enrobe() {
+    let route = Route::nouvelle();
+    let photo = avec_une_ancienne_ligne(&route);
+    let Some(mut banc) = Banc::nouveau(Arc::clone(&photo), PETITE) else {
+        return;
+    };
+    let nue = banc.dessiner(None);
+    let efface = banc.dessiner(Some(couches(Some(gomme(&route, &photo)), None, None)));
+    let vue = parametres(PETITE);
+    for devant in [6.0, 9.0, 14.0, 20.0] {
+        let axe = route.a_l_ecran(&vue, devant, 0.0);
+        assert!(rouge(&nue, axe) > ENROBE + 50, "{devant}");
+        let reste = rouge(&efface, axe);
+        assert!(reste.abs_diff(ENROBE) <= 3, "{devant} : {reste}");
+    }
+}
+
+#[test]
+fn la_peinture_se_pose_sur_la_ligne_effacee() {
+    let route = Route::nouvelle();
+    let photo = avec_une_ancienne_ligne(&route);
+    let Some(mut banc) = Banc::nouveau(Arc::clone(&photo), PETITE) else {
+        return;
+    };
+    let nouvelle = route.poser(&[continue_devant(2.0)]);
+    let pose = couches(Some(gomme(&route, &photo)), Some(nouvelle), None);
+    let pixels = banc.dessiner(Some(pose));
+    let vue = parametres(PETITE);
+    assert!(rouge(&pixels, route.a_l_ecran(&vue, 8.0, 0.0)) > ENROBE + 80);
+    let a_cote = rouge(&pixels, route.a_l_ecran(&vue, 8.0, 0.12));
+    assert!(a_cote.abs_diff(ENROBE) <= 3, "{a_cote}");
+}
+
+#[test]
+fn un_masque_rend_la_photo_au_bit_pres() {
+    let route = Route::nouvelle();
+    let photo = route.panorama(|_, _, x, y| grain(x, y));
+    let Some(mut banc) = Banc::nouveau(photo, PETITE) else {
+        return;
+    };
+    let nue = banc.dessiner(None);
+    let ligne = route.poser(&[continue_devant(5.0)]);
+    let masquage = masque_autour_de(&route, 10.0);
+    let peinte = banc.dessiner(Some(couches(None, Some(Arc::clone(&ligne)), None)));
+    let masquee = banc.dessiner(Some(couches(None, Some(ligne), Some(masquage))));
+    let vue = parametres(PETITE);
+    let [dedans, dehors] = [10.0, 6.0].map(|devant| route.a_l_ecran(&vue, devant, 0.0));
+    let rang = |p: Pos2| p.y as usize * PETITE[0] as usize + p.x as usize;
+    assert_ne!(peinte[rang(dedans)], nue[rang(dedans)]);
+    assert_eq!(masquee[rang(dedans)], nue[rang(dedans)]);
+    assert_eq!(masquee[rang(dehors)], peinte[rang(dehors)]);
+}
+
+#[test]
+fn la_peinture_est_coupee_par_le_vehicule_visible_pas_par_le_vehicule_masque() {
+    let route = Route::nouvelle();
+    let Some(mut banc) = Banc::nouveau(route.panorama(|_, _, _, _| [ENROBE; 3]), PETITE) else {
+        return;
+    };
+    let ligne = route.poser(&[continue_devant(5.0)]);
+    let pose = || SimulationAPoser {
+        vehicule: Contour::Releve(&CLIO_5_BLANCHE).elevations_du_vehicule(),
+        ..couches(None, Some(Arc::clone(&ligne)), None)
+    };
+    let vue = parametres(PETITE);
+    // À 3 m le sol est sous le capot, à 8 m au-dessus
+    let [sous, loin] = [3.0, 8.0].map(|devant| route.a_l_ecran(&vue, devant, 0.0));
+    let visible = banc.dessiner(Some(pose()));
+    assert!(rouge(&visible, sous).abs_diff(ENROBE) <= 1);
+    assert!(rouge(&visible, loin) > ENROBE + 80);
+    banc.masquer_le_vehicule();
+    let masque = banc.dessiner(Some(pose()));
+    assert!(rouge(&masque, sous) > ENROBE + 80);
+}
+
+#[test]
+fn sans_rien_de_visible_l_image_est_la_photo() {
+    let route = Route::nouvelle();
+    let photo = route.panorama(|_, _, x, y| grain(x, y));
+    let Some(mut banc) = Banc::nouveau(photo, PETITE) else {
+        return;
+    };
+    let nue = banc.dessiner(None);
+    assert!(banc.dessiner(Some(couches(None, None, None))) == nue);
 }
 
 #[test]
@@ -369,4 +549,58 @@ fn planche_de_la_peinture() {
     let taille = taille.map(|n| n as usize);
     let planche = ColorImage::new(taille, pixels);
     crate::planche::ecrire(&planche, "peinture");
+}
+
+/// Pixels d'une texture d'export, lus comme le fait le fil de fond.
+fn lire(peripherique: &Peripherique, texture: &wgpu::Texture) -> Vec<u8> {
+    let (device, queue) = peripherique;
+    let copie = crate::dessus::rendu_dessus::copier_texture(device, queue, texture);
+    copie.and_then(|c| c.lire()).expect("lecture")
+}
+
+#[test]
+fn l_export_rend_la_photo_puis_la_retouche_sans_toucher_l_ecran() {
+    let route = Route::nouvelle();
+    let photo = route.panorama(|_, _, _, _| [ENROBE; 3]);
+    // Une zone en 16:9 et une taille double : le cadre est toute la vue
+    let Some(mut banc) = Banc::nouveau(photo, PETITE) else {
+        return;
+    };
+    let ecran = banc.dessiner(None);
+    let ligne = couches(None, Some(route.poser(&[continue_devant(5.0)])), None);
+    let taille = [1280, 720];
+    let (device, queue) = &banc.peripherique;
+    let [avant, apres] = banc
+        .rendu
+        .rendre_pour_export(device, queue, taille, &ligne)
+        .expect("export");
+    assert_eq!([avant.width(), apres.height()], taille);
+    let [avant, apres] = [avant, apres].map(|t| lire(&banc.peripherique, &t));
+    let place = route.a_l_ecran(&parametres(taille), 8.0, 0.0);
+    let rang = 4 * (place.y as usize * taille[0] as usize + place.x as usize);
+    assert!(avant.as_chunks::<4>().0.iter().all(|p| p[0] != 0));
+    assert!(avant[rang].abs_diff(ENROBE) <= 1, "{}", avant[rang]);
+    assert!(apres[rang] > ENROBE + 80, "{}", apres[rang]);
+    assert!(banc.dessiner(None) == ecran);
+    // La simulation de l'écran revient à l'identique après un export d'une autre
+    let autre = route.poser(&[continue_devant(2.0)]);
+    let montree = banc.dessiner(Some(couches(None, Some(Arc::clone(&autre)), None)));
+    let (device, queue) = &banc.peripherique;
+    banc.rendu
+        .rendre_pour_export(device, queue, taille, &ligne)
+        .expect("export");
+    // Luminosité changée puis rendue : la photo gardée est redessinée avec les maillages de l'écran
+    let parametres_clairs = Parametres {
+        reglage: [1.2, 1.0],
+        ..parametres(PETITE)
+    };
+    banc.rendu.preparer_principale(
+        device,
+        queue,
+        Vec::new(),
+        &parametres_clairs,
+        &SANS_TABLE,
+        PETITE,
+    );
+    assert!(banc.dessiner(Some(couches(None, Some(autre), None))) == montree);
 }

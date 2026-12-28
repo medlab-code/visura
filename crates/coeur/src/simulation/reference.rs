@@ -4,8 +4,10 @@
 //! Ligne de référence : quelques points du bord de chaussée, cliqués dans n'importe quel ordre, reliés par une courbe
 //! lisse. Les objets se placent à une abscisse et à un décalage de cette courbe.
 
+use crate::hauteur::Direction;
 use crate::repere::PointLocal;
 use crate::simulation::courbe::Courbe;
+use crate::simulation::sol::SolSimulation;
 
 fn distance(a: PointLocal, b: PointLocal) -> f64 {
     (a.est - b.est).hypot(a.nord - b.nord)
@@ -25,6 +27,19 @@ pub fn rang_d_insertion(points: &[PointLocal], nouveau: PointLocal) -> usize {
     (0..=n)
         .min_by(|&a, &b| allongement(a).total_cmp(&allongement(b)))
         .unwrap_or(n)
+}
+
+/// Les points cliqués projetés sur le sol, rangés dans l'ordre de la ligne, et le nombre de clics hors du sol.
+pub fn points_au_sol(sol: &SolSimulation, clics: &[Direction]) -> (Vec<PointLocal>, usize) {
+    let mut points = Vec::with_capacity(clics.len());
+    let mut hors_du_sol = 0;
+    for &clic in clics {
+        match sol.point_de_la_direction(clic) {
+            Some(p) => points.insert(rang_d_insertion(&points, p), p),
+            None => hors_du_sol += 1,
+        }
+    }
+    (points, hors_du_sol)
 }
 
 /// Ligne de référence, orientée dans le sens du cap de la photo : un décalage positif est à droite du véhicule.
@@ -76,6 +91,13 @@ impl EcartAuBord {
             releves,
             longueur: courbe.longueur(),
         }
+    }
+
+    /// Premières et dernières abscisses où l'écart est connu ; `None` si les deux bords ne se font jamais face.
+    pub fn etendue_connue(&self) -> Option<(f64, f64)> {
+        let premier = self.releves.first()?.0.max(0.0);
+        let dernier = self.releves.last()?.0.min(self.longueur);
+        (premier <= dernier).then_some((premier, dernier))
     }
 
     /// Décalage signé (m, positif à droite) du bord opposé à cette abscisse, selon la normale de la référence. `None`

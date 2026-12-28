@@ -3,7 +3,7 @@
 
 # Simulation d'aménagements : plan
 
-Date : 28/12/2026. Statut : S0 et S1 faits, S2 écrit, à valider par l'auteur. Branche : `simulation`, issue de `dev`.
+Date : 28/12/2026. Statut : S0 à S3 faits. Branche : `simulation`, issue de `dev`.
 
 Montrer un projet de signalisation (marquage au sol, panneaux et mâts) dans une photo Panoramax, pour une présentation :
 une image fixe avant/après. Les dessins viennent du dépôt `medlab-code/ressources-iisr`.
@@ -70,12 +70,14 @@ liste d'objets, redessinée à chaque réglage.
 
 Ordre du dessin, chaque couche sur la précédente :
 
-1. photo d'origine ;
+1. photo d'origine, le véhicule masqué s'il est actif (copie lue par les couches suivantes) ;
 2. effacements ;
-3. peinture (lignes, figurines, flèches) ;
+3. peinture (lignes, figurines, flèches), sur l'enrobé après effacement ;
 4. ombres des mâts et des panneaux ;
 5. mâts et panneaux, du plus loin au plus proche ;
-6. masques : la photo d'origine revient devant (branche, voiture, herbe). Le véhicule de prise de vue est masqué d'office.
+6. masques : la copie de la photo revient devant (branche, voiture, herbe).
+
+Véhicule visible et de contour relevé : effacements et peinture sont coupés à ce contour.
 
 ### 3.1 Sol
 
@@ -121,9 +123,13 @@ pas.
 ### 3.4 Effacement
 
 La bande qui couvre l'ancienne ligne est remplacée par l'enrobé lu à la même abscisse, à un décalage voisin : même
-distance, donc même grain et même flou. La teinte est accordée aux deux bords, qui sont fondus.
+distance, donc même grain et même flou. La couleur est accordée aux deux flancs, et les bords sont fondus.
 
-À comparer en S3 : remplacer toute la bande, plus simple, ou seulement les pixels blancs, comme dans l'essai.
+Près du véhicule, là où la source serait sous lui, elle avance le long de la ligne (10 m au plus) pour copier d'un seul
+tenant l'enrobé qui la suit. La bande elle-même couvre aussi le sol sous le véhicule : le shader la coupe à son contour
+quand il est visible, pas quand il est masqué.
+
+Toute la bande est remplacée, pas seulement les pixels blancs : plus simple, et sans reste de bavure.
 
 ### 3.5 Peinture
 
@@ -162,6 +168,24 @@ Sans jamais bloquer, avec la source de chaque valeur :
 - La peinture ne connaît pas encore le véhicule : une ligne proche peut passer sur le capot (masques, S3) ; « Véhicule masqué »
   recouvre la peinture qu'il touche.
 
+### 3.9 Ce que S3 a fixé
+
+- Un effacement se clique le long de l'ancienne ligne (deux points au moins) et appartient à sa photo ; 0,30 m de large au
+  départ, au moins quelques texels au loin.
+- Zone copiée automatique : ±0,55 à ±1,45 m, sur la chaussée ; la note compte le grain en travers, la teinte et
+  l'éloignement, et un choix se garde par longs tronçons, qui se recouvrent de 1 m. Elle peut aussi être imposée.
+- Sans contour relevé, rien n'est tenu pour caché par le véhicule : la zone copiée est alors à vérifier près de la caméra.
+- « Axe au milieu » : le décalage se compte depuis le milieu de la chaussée hors bandes cyclables ; la place d'une bande
+  s'annule en 20 m hors de son tronçon, et le dernier écart connu du bord opposé est gardé 10 m.
+- Masques : contour cliqué, frange de 0,1°. Les points cliqués se glissent à la souris.
+- Export : section « Export » du panneau, à l'aménagement, aux lignes à effacer et aux masques. 1920 × 1080 ou
+  3840 × 2160 ; cadre : le plus grand rectangle 16:9 centré dans la photo affichée, montré au survol du bouton.
+- « Avant » est la photo seule, « après » toute la simulation, même « Projet » décoché ; les deux suivent « Véhicule
+  masqué » et la luminosité de l'écran. Rendu hors écran à la taille exportée, sans repère ni texte d'interface.
+- Trois PNG dans le dossier des captures : `-avant`, `-apres`, `-avant-apres`, nommés d'après le lieu, sous un même
+  numéro, sans rien remplacer. Bandeau au bas de chaque image : origine, mois, licence ; « Simulation, image retouchée »
+  sur l'après. Étiquettes « Avant » et « Après » sur le côte à côte.
+
 ## 4. Interface
 
 - Mode « Simulation », ouvert par un bouton de la barre de la photo, grisé si la photo n'est pas à 360° ou n'a pas de cap.
@@ -198,8 +222,8 @@ Chaque lot s'arrête sur une validation de l'auteur à l'écran.
 |---|---|---|
 | S0 | **Fait le 28/12/2026** : essais jetables sur quatre photos difficiles (§ 2.1) | Affinage indispensable au loin ; distance contrôlée sur deux photos, rendu à valider par l'auteur |
 | S1 | **Fait le 28/12/2026**, essayé aussi en virage par l'auteur : sol à 100 m, ligne de référence, tracé de contrôle dans la photo | La courbe suit le bord cliqué ; une largeur connue est retrouvée dans l'incertitude annoncée |
-| S2 | **Écrit le 28/12/2026** : lignes, bande cyclable, figurines, flèches ; largeur restante | La bande de l'essai est refaite et sa largeur se règle en direct |
-| S3 | Effacements, axe calé au milieu, masques, export avant/après d'une vue | L'image de l'essai est refaite sans script : **première version utile** |
+| S2 | **Validé le 28/12/2026** : lignes, bande cyclable, figurines, flèches ; largeur restante | La bande de l'essai est refaite et sa largeur se règle en direct |
+| S3 | **Fait le 28/12/2026** : effacements, axe calé au milieu, masques, export avant/après d'une vue | L'image de l'essai est refaite sans script : **première version utile** |
 | S4 | Panneaux, mâts, ombre, alertes d'implantation, import SVG | `C113` et `C114` posés et accordés à la photo |
 | S5 | Projet à plusieurs vues, dossier `.visura`, annuler et refaire | Un projet rouvert le lendemain se modifie et se réexporte |
 | S6 | Finitions selon l'usage : aplat coloré, tampon pour ôter un panneau, catalogue plus large | À décider après usage par les collègues |

@@ -5,7 +5,7 @@
 
 use coeur::simulation::lignes::TypeLigne;
 use coeur::simulation::objets::{
-    BandeCyclable, Ligne, Marque, Motif, Objet, ObjetPose, largeur_restante,
+    Appui, BandeCyclable, Ligne, Marque, Motif, Objet, largeur_restante,
 };
 use eframe::egui::{Align, Button, ComboBox, Layout, RichText, Slider, Ui};
 use interface::theme::nombre;
@@ -19,6 +19,8 @@ use crate::simulation::panneau::{
 };
 use crate::simulation::{DECALAGE_MAX, Simulation};
 
+/// Largeur (u) de l'axe posé au milieu : celle d'un axe sur une route ordinaire (IISR 7e partie).
+const LARGEUR_D_AXE_U: f64 = 2.0;
 /// Raison des boutons grisés.
 pub const SANS_REFERENCE: &str = "Cliquez d'abord le bord de chaussée";
 /// Largeurs (cm) de l'unité u et leur emploi (IISR 7e partie, § C).
@@ -81,8 +83,16 @@ fn unite_u(ui: &mut Ui, simulation: &mut Simulation) {
 fn ajouts(ui: &mut Ui, simulation: &mut Simulation) {
     let reference = simulation.reference_connue();
     ui.horizontal_wrapped(|ui| {
+        let axe = Ligne {
+            type_ligne: TypeLigne::T1,
+            largeur_u: LARGEUR_D_AXE_U,
+            decalage: 0.0,
+            appui: Appui::Milieu,
+            ..Ligne::default()
+        };
         for (libelle, objet) in [
             ("Bande cyclable", Objet::Bande(BandeCyclable::default())),
+            ("Axe au milieu", Objet::Ligne(axe)),
             ("Ligne", Objet::Ligne(Ligne::default())),
             ("Motif", Objet::Marque(Marque::default())),
         ] {
@@ -101,25 +111,36 @@ fn nom_de_l_objet(objet: &Objet) -> String {
     match objet {
         Objet::Bande(bande) => format!("Bande cyclable {} m", nombre(bande.largeur, 2)),
         Objet::Ligne(ligne) => format!(
-            "Ligne {} {}u",
+            "Ligne {} {}u{}",
             ligne.type_ligne.nom(),
-            nombre(ligne.largeur_u, 0)
+            nombre(ligne.largeur_u, 0),
+            match ligne.appui {
+                Appui::Bord => "",
+                Appui::Milieu => ", au milieu",
+            }
         ),
         Objet::Marque(marque) => format!("Motif : {}", marque.motif.nom()),
     }
 }
 
-/// Ce que demande une ligne de la liste.
-enum Demande {
+/// Ce que demande une ligne d'une liste.
+pub enum Demande {
     Choisir(usize),
     Basculer(usize),
     Supprimer(usize),
 }
 
-fn ligne_de_la_liste(ui: &mut Ui, rang: usize, pose: &ObjetPose, choisi: bool) -> Option<Demande> {
+/// Une ligne de liste : œil, nom qu'on choisit, corbeille.
+pub fn ligne_de_la_liste(
+    ui: &mut Ui,
+    rang: usize,
+    nom: String,
+    visible: bool,
+    choisi: bool,
+) -> Option<Demande> {
     let mut demande = None;
     ui.horizontal(|ui| {
-        let (oeil, infobulle) = if pose.visible {
+        let (oeil, infobulle) = if visible {
             (Icone::Oeil, "Masquer")
         } else {
             (Icone::OeilFerme, "Voir")
@@ -132,8 +153,7 @@ fn ligne_de_la_liste(ui: &mut Ui, rang: usize, pose: &ObjetPose, choisi: bool) -
                 demande = Some(Demande::Supprimer(rang));
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let nom = Button::selectable(choisi, nom_de_l_objet(&pose.objet)).truncate();
-                if ui.add(nom).clicked() {
+                if ui.add(Button::selectable(choisi, nom).truncate()).clicked() {
                     demande = Some(Demande::Choisir(rang));
                 }
             });
@@ -146,7 +166,9 @@ fn liste(ui: &mut Ui, simulation: &mut Simulation) {
     let choisi = simulation.choisi();
     let mut demande = None;
     for (rang, pose) in simulation.objets().iter().enumerate() {
-        demande = ligne_de_la_liste(ui, rang, pose, choisi == Some(rang)).or(demande);
+        let nom = nom_de_l_objet(&pose.objet);
+        let ligne = ligne_de_la_liste(ui, rang, nom, pose.visible, choisi == Some(rang));
+        demande = ligne.or(demande);
     }
     match demande {
         Some(Demande::Choisir(rang)) => simulation.choisir(rang),
@@ -168,6 +190,12 @@ fn reglages_de_l_objet(ui: &mut Ui, simulation: &mut Simulation) {
         .calcul()
         .and_then(|calcul| calcul.etendue())
         .map(|(premier, dernier)| [premier.floor(), dernier.ceil()]);
+    if let Objet::Ligne(ligne) = objet
+        && let Some(appui) = choix_de_l_appui(ui, ligne.appui)
+    {
+        simulation.placer_depuis(rang, appui);
+        return;
+    }
     ui.push_id(("objet", rang), |ui| match &mut objet {
         Objet::Bande(bande) => reglages_de_la_bande(ui, bande, etendue),
         Objet::Ligne(ligne) => reglages_de_la_ligne(ui, ligne, etendue),
@@ -176,6 +204,20 @@ fn reglages_de_l_objet(ui: &mut Ui, simulation: &mut Simulation) {
     if objet != simulation.objets()[rang].objet {
         simulation.changer(rang, objet);
     }
+}
+
+/// « Placée depuis : le bord / le milieu » ; l'appui choisi s'il change.
+fn choix_de_l_appui(ui: &mut Ui, actuel: Appui) -> Option<Appui> {
+    let mut appui = actuel;
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Placée depuis");
+        ui.selectable_value(&mut appui, Appui::Bord, "le bord");
+        ui.selectable_value(&mut appui, Appui::Milieu, "le milieu")
+            .on_hover_text(
+                "Le milieu de la largeur laissée aux voitures, entre la bande cyclable et le bord opposé",
+            );
+    });
+    (appui != actuel).then_some(appui)
 }
 
 fn reglage_en_metres(ui: &mut Ui, libelle: &str, valeur: &mut f64, [min, max]: [f64; 2], pas: f64) {
@@ -360,7 +402,7 @@ fn pourcentage(ui: &mut Ui, libelle: &str, part: &mut f32) {
     }
 }
 
-fn affichage(ui: &mut Ui, simulation: &mut Simulation) {
+pub fn affichage(ui: &mut Ui, simulation: &mut Simulation) {
     ui.label(gras("Affichage"));
     let mut reglages = simulation.affichage();
     ui.horizontal_wrapped(|ui| {

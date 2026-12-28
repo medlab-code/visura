@@ -496,6 +496,14 @@ pub fn afficher(
         };
         simulation::dessin::mention(&ui.painter_at(zone), zone, retrait);
     }
+    let montre_le_cadre = hauteur
+        .simulation
+        .export
+        .cadre_a_montrer(ui.ctx().cumulative_pass_nr());
+    if outil_simulation && montre_le_cadre && affichable(photo) && masque.is_none() {
+        let champ = photo.vue.champ_vertical;
+        simulation::dessin::cadre_de_l_export(&ui.painter_at(zone), zone, champ);
+    }
     action = action.or(touches(ui, photo, hauteur, outils.sig, &mut navigation));
     if affichable(photo) && navigation.mouvement.en_cours() {
         ui.ctx().request_repaint();
@@ -1861,6 +1869,48 @@ mod tests {
         // Un clic sur la ligne, sans glisser, ne change rien.
         cliquer(&mut banc, but);
         assert_eq!(saisie(&banc), fin);
+    }
+
+    #[test]
+    fn une_pastille_se_glisse_sans_tourner_et_un_clic_dessus_n_ajoute_rien() {
+        let mut banc = Banc::nouveau();
+        let (simulation, fiche) = crate::simulation::essais::scene();
+        banc.photo.fiche = fiche;
+        banc.photo.vue.tangage = -0.2;
+        banc.photo.vue.lacet = 0.0;
+        banc.hauteur.choisir_l_outil(None);
+        banc.hauteur.simulation = simulation;
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        let saisie = |banc: &Banc| banc.hauteur.simulation.saisie();
+        let (depart, vue) = (saisie(&banc), banc.photo.vue);
+        let cadre = Cadre::de_la_photo(
+            &banc.photo,
+            banc.zone_photo,
+            f64::from(banc.zone_photo.width() / banc.zone_photo.height()),
+        )
+        .expect("cadre");
+        // Le point du bord à 15 m
+        let prise = cadre.vers_ecran(depart.bord[3]).expect("à l'écran");
+        cliquer(&mut banc, prise);
+        assert_eq!(saisie(&banc), depart);
+        let but = prise + vec2(30.0, 10.0);
+        banc.image(pointeur(prise, None));
+        banc.image(pointeur(prise, Some(true)));
+        banc.image(pointeur(prise.lerp(but, 0.5), None));
+        banc.image(pointeur(but, None));
+        banc.image(pointeur(but, Some(false)));
+        let fin = saisie(&banc);
+        assert_eq!(fin.bord.len(), 4);
+        assert!(
+            cadre
+                .vers_ecran(fin.bord[3])
+                .expect("à l'écran")
+                .distance(but)
+                < 2.0
+        );
+        assert_eq!(fin.bord[..3], depart.bord[..3]);
+        assert_eq!(banc.photo.vue, vue);
     }
 
     #[test]

@@ -17,8 +17,10 @@ pub struct Cle {
     pub table: [i32; ENTREES_MAX],
     /// Version du masque du véhicule dessiné par-dessus la photo ; `None` : véhicule visible.
     pub masque: Option<u64>,
-    /// Version du marquage simulé peint sur la photo ; `None` : photo d'origine.
-    pub peinture: Option<u64>,
+    /// Version de la simulation dessinée sur la photo ; `None` : photo d'origine.
+    pub simulation: Option<u64>,
+    /// La simulation est coupée au contour du véhicule, qui est à l'écran.
+    pub coupe: bool,
 }
 
 pub struct PhotoGardee {
@@ -103,7 +105,11 @@ impl PhotoGardee {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: self.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            // Les copies : la simulation y pose la photo, puis la relit (`simulation::rendu`).
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let vue = texture.create_view(&wgpu::TextureViewDescriptor::default());

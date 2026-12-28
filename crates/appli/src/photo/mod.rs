@@ -427,6 +427,11 @@ impl PhotoOuverte {
         self.fiche.cap.unwrap_or(0.0).to_radians()
     }
 
+    /// Largeur / hauteur de la zone où la photo a été affichée.
+    pub fn rapport(&self) -> f64 {
+        self.rapport
+    }
+
     /// Champ horizontal de la vue, en radians.
     pub fn champ_horizontal(&self) -> f64 {
         self.vue.champ_horizontal(self.rapport)

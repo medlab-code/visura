@@ -13,11 +13,17 @@
 //! - [`reference`] : ligne de référence cliquée par l'utilisateur ;
 //! - [`lignes`] : types de lignes de marquage ;
 //! - [`objets`] : ce que l'utilisateur pose sur le sol ;
-//! - [`peinture`] : maillage des marquages à dessiner sur la photo.
+//! - [`milieu`] : milieu de la largeur laissée aux voitures, où s'appuie un axe ;
+//! - [`peinture`] : maillage des marquages à dessiner sur la photo ;
+//! - [`effacement`] : anciennes lignes couvertes par l'enrobé voisin ;
+//! - [`masque`] : contours où la photo repasse devant.
 
 pub mod couloir;
 pub mod courbe;
+pub mod effacement;
 pub mod lignes;
+pub mod masque;
+pub mod milieu;
 pub mod objets;
 pub mod peinture;
 pub mod reference;

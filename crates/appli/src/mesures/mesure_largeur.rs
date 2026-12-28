@@ -892,6 +892,7 @@ pub struct DroiteDeLaCarte {
 /// Photos, poses et mesures d'essai, communes aux tests de la largeur.
 #[cfg(test)]
 pub(crate) mod essais {
+    use coeur::dessus::contour::Contour;
     use coeur::dessus::pose::{OrigineHauteur, OrigineInclinaison, OrigineSigmaSol, SIGMA_ROUTE};
     use geo::geodesie::LonLat;
 
@@ -943,6 +944,7 @@ pub(crate) mod essais {
             pose: pose_de(fiche, hauteur),
             maillage: None,
             etat,
+            contour: Contour::Ellipse,
         }
     }
 

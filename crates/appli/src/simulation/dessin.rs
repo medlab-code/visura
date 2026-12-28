@@ -5,11 +5,16 @@
 //! contour des objets saisis, et la mention « Simulation ».
 
 use coeur::hauteur::Direction;
+use coeur::repere::PointLocal;
 use coeur::simulation::objets::Objet;
-use eframe::egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, vec2};
+use eframe::egui::{
+    Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2,
+    vec2,
+};
 use interface::theme::{COULEUR_ACCENT, COULEUR_VIGILANCE, nombre};
 
 use crate::mesures::dessin_hauteur::{Cadre, VERT};
+use crate::simulation::cadrage::cadrer;
 use crate::simulation::calcul::{Calcul, Sommet, Traces};
 use crate::simulation::formes::{Forme, forme};
 use crate::simulation::gestes::{Prise, Saisi};
@@ -27,6 +32,9 @@ const ATTENUATION: f32 = 0.3;
 const ECART_DES_ETIQUETTES: f32 = 28.0;
 const RAYON_PASTILLE: f32 = 4.0;
 const DEMI_CROIX: f32 = 6.0;
+/// Longueurs (points) des tirets et des vides d'une ligne en pointillés.
+const TIRET: f32 = 8.0;
+const VIDE: f32 = 5.0;
 const TAILLE_TEXTE: f32 = 13.0;
 /// Contour de l'objet choisi, et de l'objet survolé ou tenu.
 const EPAISSEUR_CHOISI: f32 = 1.0;
@@ -35,6 +43,8 @@ const EPAISSEUR_SAISI_D_UN_OBJET: f32 = 2.5;
 const FOND_DE_LA_MENTION: Color32 = Color32::from_black_alpha(150);
 const MARGE_DE_LA_MENTION: f32 = 8.0;
 const REMBOURRAGE_DE_LA_MENTION: f32 = 5.0;
+/// Voile sur la photo hors du cadre de l'export : choix de Visura.
+const HORS_DU_CADRE: Color32 = Color32::from_black_alpha(140);
 
 /// Dessine la simulation de la photo `photo`.
 pub fn dessiner(peintre: &Painter, cadre: &Cadre, simulation: &Simulation, photo: &str) {
@@ -47,16 +57,50 @@ pub fn dessiner(peintre: &Painter, cadre: &Cadre, simulation: &Simulation, photo
             traces(peintre, cadre, &calcul.traces, simulation.prise);
         }
         contours(peintre, cadre, simulation, calcul);
+        if reperes && simulation.pointage() == Pointage::Effacements {
+            effacement_choisi(peintre, cadre, simulation, calcul);
+        }
         etiquette_de_la_prise(peintre, simulation, calcul);
     }
     if let Some(saisie) = simulation.saisie_de(photo).filter(|_| reperes) {
         pastilles(peintre, cadre, &saisie.bord, VERT);
         pastilles(peintre, cadre, &saisie.bord_oppose, COULEUR_ACCENT);
+        match simulation.pointage() {
+            Pointage::Effacements => {
+                let points = simulation.points_en_cours();
+                pastilles(peintre, cadre, &points, COULEUR_VIGILANCE);
+            }
+            Pointage::Masques => {
+                let points = simulation.points_en_cours();
+                pourtour(peintre, cadre, &points);
+                pastilles(peintre, cadre, &points, Color32::WHITE);
+            }
+            _ => {}
+        }
         // Calage fait, on pointe le bord : les croix cacheraient l'enrobé
         if simulation.pointage() == Pointage::Traits {
             croix(peintre, cadre, &saisie.traits);
         }
     }
+}
+
+/// Le cadre de l'export sur la photo, l'extérieur assombri.
+pub fn cadre_de_l_export(peintre: &Painter, zone: Rect, champ_vertical: f64) {
+    let rapport = f64::from(zone.width() / zone.height());
+    let [x, y] = cadrer(champ_vertical, rapport).part;
+    let taille = vec2(zone.width() * x as f32, zone.height() * y as f32);
+    let cadre = Rect::from_center_size(zone.center(), taille);
+    let dehors = [
+        Rect::from_min_max(zone.min, pos2(zone.right(), cadre.top())),
+        Rect::from_min_max(pos2(zone.left(), cadre.bottom()), zone.max),
+        Rect::from_min_max(pos2(zone.left(), cadre.top()), cadre.left_bottom()),
+        Rect::from_min_max(cadre.right_top(), pos2(zone.right(), cadre.bottom())),
+    ];
+    for bande in dehors {
+        peintre.rect_filled(bande, 0.0, HORS_DU_CADRE);
+    }
+    let trait_ = Stroke::new(EPAISSEUR, Color32::WHITE);
+    peintre.rect_stroke(cadre, 0.0, trait_, StrokeKind::Inside);
 }
 
 /// « Simulation » en bas à droite de la zone, à `retrait` points du bord droit (commandes de la photo).
@@ -90,6 +134,9 @@ fn contours(peintre: &Painter, cadre: &Cadre, simulation: &Simulation, calcul: &
     let choisi = simulation
         .choisi()
         .filter(|_| affichage.reperes && simulation.pointage() == Pointage::Objets);
+    let Some(milieu) = calcul.milieu(simulation.objets(), affichage.u_cm) else {
+        return;
+    };
     for (rang, pose) in simulation.objets().iter().enumerate() {
         let epaisseur = if saisi == Some(rang) {
             EPAISSEUR_SAISI_D_UN_OBJET
@@ -98,7 +145,8 @@ fn contours(peintre: &Painter, cadre: &Cadre, simulation: &Simulation, calcul: &
         } else {
             continue;
         };
-        if let Some(forme) = forme(calcul, &pose.objet, affichage.u_cm).filter(|_| pose.visible) {
+        let forme = forme(calcul, &pose.objet, &milieu, affichage.u_cm);
+        if let Some(forme) = forme.filter(|_| pose.visible) {
             entourer(peintre, cadre, &forme, epaisseur);
         }
     }
@@ -127,6 +175,50 @@ fn entourer(peintre: &Painter, cadre: &Cadre, forme: &Forme, epaisseur: f32) {
     }
 }
 
+/// L'effacement choisi : sa bande en pointillés, la zone copiée en trait fin.
+fn effacement_choisi(peintre: &Painter, cadre: &Cadre, simulation: &Simulation, calcul: &Calcul) {
+    let Some(compte) = simulation
+        .effacement_choisi()
+        .and_then(|r| calcul.compte(r))
+    else {
+        return;
+    };
+    let a_l_ecran = |points: &[PointLocal]| -> Vec<Option<Pos2>> {
+        points
+            .iter()
+            .map(|&p| cadre.vers_ecran(calcul.sol.direction_du_point(p)?))
+            .collect()
+    };
+    for bord in &compte.bords {
+        for troncon in a_l_ecran(bord).split(Option::is_none) {
+            let ligne: Vec<Pos2> = troncon.iter().flatten().copied().collect();
+            let trait_ = Stroke::new(EPAISSEUR, COULEUR_VIGILANCE);
+            peintre.extend(Shape::dashed_line(&ligne, trait_, TIRET, VIDE));
+        }
+    }
+    let fin = Stroke::new(EPAISSEUR_CHOISI, Color32::WHITE);
+    for copie in &compte.copie {
+        for paire in a_l_ecran(copie).windows(2) {
+            if let (Some(a), Some(b)) = (paire[0], paire[1]) {
+                peintre.line_segment([a, b], fin);
+            }
+        }
+    }
+}
+
+/// Le contour du masque choisi, refermé à partir de trois points.
+fn pourtour(peintre: &Painter, cadre: &Cadre, points: &[Direction]) {
+    let fermeture = points.first().filter(|_| points.len() > 2);
+    let ligne: Vec<Pos2> = points
+        .iter()
+        .chain(fermeture)
+        .filter_map(|&d| cadre.vers_ecran(d))
+        .collect();
+    for paire in ligne.windows(2) {
+        peintre.line_segment([paire[0], paire[1]], Stroke::new(EPAISSEUR, Color32::WHITE));
+    }
+}
+
 /// La valeur que règle le glissement, près du pointeur.
 fn etiquette_de_la_prise(peintre: &Painter, simulation: &Simulation, calcul: &Calcul) {
     let pointeur = peintre.ctx().input(|i| i.pointer.latest_pos());
@@ -134,6 +226,7 @@ fn etiquette_de_la_prise(peintre: &Painter, simulation: &Simulation, calcul: &Ca
         return;
     };
     let valeur = match saisi {
+        Saisi::Point(_) => return,
         Saisi::Controle => format!("{} m", nombre(calcul.traces.decalage.abs(), 2)),
         Saisi::Objet(rang) => match simulation.objets().get(rang).map(|pose| pose.objet) {
             Some(Objet::Bande(bande)) => format!("{} m", nombre(bande.largeur, 2)),
