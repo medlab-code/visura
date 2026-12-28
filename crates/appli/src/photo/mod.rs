@@ -278,11 +278,13 @@ impl PhotoOuverte {
                 lacet: normaliser_angle(regard.cap - fiche.cap.unwrap_or(0.0).to_radians()),
                 tangage: regard.tangage,
                 champ_vertical: regard.champ_vertical,
+                roulis: 0.0,
             },
             _ => Vue {
                 lacet: 0.0,
                 tangage: 0.0,
                 champ_vertical: CHAMP_OUVERTURE_DEG.to_radians(),
+                roulis: 0.0,
             },
         };
         Self {

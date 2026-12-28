@@ -61,6 +61,24 @@ mod tests {
     use crate::mesures::mesure_largeur::essais::vers_geographique_local;
 
     #[test]
+    fn la_vue_ne_se_redresse_que_pour_la_photo_calee_case_cochee() {
+        let (mut simulation, photo) = scene();
+        // Appareil qui pique ou se relève : la verticale quitte l'axe haut de la photo vers l'avant ou l'arrière
+        let zenith = simulation.zenith(&photo.id).expect("photo calée");
+        assert!((zenith[2].abs() - TANGAGE_VRAI.to_radians().sin().abs()).abs() < 2e-2);
+        assert!(zenith[1] > 0.99);
+        assert_eq!(simulation.zenith("autre"), None);
+        let mut affichage = simulation.affichage();
+        affichage.image_redressee = false;
+        simulation.regler_l_affichage(affichage);
+        assert_eq!(simulation.zenith(&photo.id), None);
+        affichage.image_redressee = true;
+        simulation.regler_l_affichage(affichage);
+        simulation.definir_active(false);
+        assert_eq!(simulation.zenith(&photo.id), None);
+    }
+
+    #[test]
     fn les_traits_calent_le_sol_et_le_trace_est_a_son_decalage() {
         let (simulation, _) = scene();
         let calcul = simulation.calcul().expect("calcul");

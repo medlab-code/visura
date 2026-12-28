@@ -15,7 +15,7 @@ use coeur::simulation::courbe::Courbe;
 use coeur::simulation::effacement::{Compte, Effacement, Gomme, Terrain, effacer};
 use coeur::simulation::masque::{Masquage, Masque};
 use coeur::simulation::milieu::Milieu;
-use coeur::simulation::objets::ObjetPose;
+use coeur::simulation::objets::{Objet, ObjetPose};
 use coeur::simulation::peinture::Peinture;
 use coeur::simulation::reference::{EcartAuBord, Reference, points_au_sol};
 use coeur::simulation::sol::SolSimulation;
@@ -23,6 +23,7 @@ use coeur::simulation::traits::{CalageTraits, Modulation, RefusCalage, caler_sur
 
 use crate::photo::rendu_photo::Image;
 use crate::simulation::enrobe::couleur_de_l_enrobe;
+use crate::simulation::signaux::Dresses;
 use crate::simulation::source::{angle_d_un_texel, lecteur};
 
 /// Pas (m) des points de la ligne tracée, et pas plus fin près de la caméra, sous [`PROCHE`].
@@ -140,6 +141,8 @@ pub struct Calcul {
     pub peinture: Option<Arc<Peinture>>,
     /// Ce dont [`Calcul::peinture`] est faite.
     peinte: Option<Peinte>,
+    /// Les panneaux dressés.
+    pub dresses: Dresses,
     efface: Option<Efface>,
     /// Les masques et leur maillage.
     masque: Option<(Vec<Masque>, Arc<Masquage>)>,
@@ -148,7 +151,7 @@ pub struct Calcul {
 }
 
 /// Abscisse de la courbe au droit de la caméra, et côté de la chaussée (−1 à gauche de la ligne, +1 à droite).
-fn place_de_la_camera(reference: &Reference) -> (f64, f64) {
+pub fn place_de_la_camera(reference: &Reference) -> (f64, f64) {
     let (droit, ecart) = reference.courbe().projeter(PointLocal {
         est: 0.0,
         nord: 0.0,
@@ -195,6 +198,7 @@ impl Calcul {
             traces: Traces::default(),
             peinture: None,
             peinte: None,
+            dresses: Dresses::default(),
             efface: None,
             masque: None,
             enrobe: None,
@@ -225,8 +229,13 @@ impl Calcul {
     /// Refait le maillage du marquage seulement si les objets, u ou les bords ont changé ; le sol et la ligne de
     /// référence ne changent qu'avec le calcul entier.
     pub fn peindre(&mut self, objets: &[ObjetPose], u_cm: f64) {
+        // Un panneau ne change rien au marquage : le déplacer ne le repeint pas
         let voulue = Peinte {
-            objets: objets.to_vec(),
+            objets: objets
+                .iter()
+                .filter(|pose| !matches!(pose.objet, Objet::Panneau(_)))
+                .copied()
+                .collect(),
             u_cm,
             decalage: self.traces.decalage,
             bord_oppose: self.clics_opposes.clone(),

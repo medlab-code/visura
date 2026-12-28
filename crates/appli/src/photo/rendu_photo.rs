@@ -182,20 +182,8 @@ pub struct Uniforme {
 }
 
 /// Axes de la caméra (droite, haut, avant) dans le repère de la photo, avec un quatrième composant nul.
-/// Mêmes formules que `Vue::axes` de `coeur::vue` (privée) : toute modification de l'une doit se retrouver dans l'autre.
 fn axes_de_la_vue(vue: &Vue) -> [[f32; 4]; 3] {
-    let (lacet, tangage) = (vue.lacet, vue.tangage);
-    let droite = [lacet.cos(), 0.0, -lacet.sin()];
-    let haut = [
-        -tangage.sin() * lacet.sin(),
-        tangage.cos(),
-        -tangage.sin() * lacet.cos(),
-    ];
-    let avant = [
-        lacet.sin() * tangage.cos(),
-        tangage.sin(),
-        lacet.cos() * tangage.cos(),
-    ];
+    let (droite, haut, avant) = vue.axes();
     [droite, haut, avant].map(|[x, y, z]| [x as f32, y as f32, z as f32, 0.0])
 }
 
@@ -1120,6 +1108,7 @@ mod tests {
             lacet: degres(lacet),
             tangage: degres(tangage),
             champ_vertical: degres(champ),
+            roulis: 0.0,
         }
     }
 

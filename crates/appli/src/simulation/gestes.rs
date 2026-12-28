@@ -4,16 +4,19 @@
 //! Saisie à la souris. On glisse le tracé de contrôle parallèle pour l'écarter du bord de chaussée ou l'en rapprocher (un
 //! tracé qui suit le bord opposé cliqué ne se glisse pas : ses points le commandent) ; en
 //! pointant l'aménagement, on glisse aussi une ligne (décalage), la ligne d'une bande (largeur) ou une marque (décalage
-//! et abscisse). Dans les pointages à points, on glisse aussi une pastille de la liste en cours. Pas de tracé pendant le
+//! et abscisse) ; un panneau se saisit par sa silhouette et son pied suit. Dans les pointages à points, on glisse aussi une pastille de la liste en cours. Pas de tracé pendant le
 //! calage : les clics près de lui désignent alors des traits.
 
 use coeur::hauteur::Direction;
-use coeur::simulation::objets::{Appui, LARGEUR_LIGNE_DE_BANDE_U, Objet, largeur_de_ligne};
+use coeur::simulation::objets::{
+    Appui, LARGEUR_LIGNE_DE_BANDE_U, Objet, Panneau, largeur_de_ligne,
+};
 use eframe::egui::{CursorIcon, Pos2, Ui};
 
 use crate::mesures::dessin_hauteur::{Cadre, SAISIE_PX, projeter_sur_segment};
 use crate::simulation::calcul::Calcul;
 use crate::simulation::formes::{Forme, forme};
+use crate::simulation::signaux::{distance_du_pied, place_du_pied};
 use crate::simulation::{DECALAGE_MAX, Pointage, Simulation};
 
 /// Bornes (m) de la largeur d'une bande cyclable : choix de Visura.
@@ -73,7 +76,12 @@ pub fn saisir(
 fn curseur(simulation: &Simulation, saisi: Saisi) -> CursorIcon {
     match saisi {
         Saisi::Point(_) => CursorIcon::Move,
-        Saisi::Objet(rang) if matches!(objet(simulation, rang), Some(Objet::Marque(_))) => {
+        Saisi::Objet(rang)
+            if matches!(
+                objet(simulation, rang),
+                Some(Objet::Marque(_) | Objet::Panneau(_))
+            ) =>
+        {
             CursorIcon::Move
         }
         _ => CursorIcon::ResizeHorizontal,
@@ -139,12 +147,22 @@ fn valeur(simulation: &Simulation, saisi: Saisi) -> Option<[f64; 2]> {
         Objet::Bande(bande) => [bande.largeur, 0.0],
         Objet::Ligne(ligne) => [ligne.decalage, 0.0],
         Objet::Marque(marque) => [marque.decalage, marque.abscisse],
+        // La direction du pied : la souris saisit la silhouette, le pied suit
+        Objet::Panneau(_) => {
+            let pied = simulation.pied_du_panneau(rang)?;
+            [pied.cap, pied.elevation]
+        }
     })
 }
 
 /// Les mêmes valeurs, lues dans cette direction ou au point du sol qu'on y voit.
 fn vu(simulation: &Simulation, saisi: Saisi, direction: Direction) -> Option<[f64; 2]> {
-    if let Saisi::Point(_) = saisi {
+    let en_direction = match saisi {
+        Saisi::Point(_) => true,
+        Saisi::Objet(rang) => matches!(objet(simulation, rang), Some(Objet::Panneau(_))),
+        Saisi::Controle => false,
+    };
+    if en_direction {
         return Some([direction.cap, direction.elevation]);
     }
     let calcul = simulation.calcul()?;
@@ -163,6 +181,7 @@ fn vu(simulation: &Simulation, saisi: Saisi, direction: Direction) -> Option<[f6
         }
         Objet::Ligne(_) => [decalage, 0.0],
         Objet::Marque(_) => [decalage, abscisse],
+        Objet::Panneau(_) => return None,
     })
 }
 
@@ -175,6 +194,12 @@ fn regler(simulation: &mut Simulation, saisi: Saisi, valeurs: [f64; 2]) {
         let [cap, elevation] = valeurs;
         let cap = cap.rem_euclid(360.0);
         simulation.deplacer_le_point(rang, Direction { cap, elevation });
+        return;
+    }
+    if let Saisi::Objet(rang) = saisi
+        && let Some(Objet::Panneau(panneau)) = objet(simulation, rang)
+    {
+        deplacer_le_panneau(simulation, rang, panneau, valeurs);
         return;
     }
     let [valeur, abscisse] = valeurs.map(au_centimetre);
@@ -191,6 +216,7 @@ fn regler(simulation: &mut Simulation, saisi: Saisi, valeurs: [f64; 2]) {
             bande.largeur = valeur.clamp(LARGEURS_DE_BANDE[0], LARGEURS_DE_BANDE[1]);
         }
         Objet::Ligne(ligne) => ligne.decalage = decalage,
+        Objet::Panneau(_) => return,
         Objet::Marque(marque) => {
             let etendue = simulation.calcul().and_then(Calcul::etendue);
             let (premier, dernier) = etendue.unwrap_or((marque.abscisse, marque.abscisse));
@@ -199,6 +225,27 @@ fn regler(simulation: &mut Simulation, saisi: Saisi, valeurs: [f64; 2]) {
         }
     }
     simulation.changer(rang, objet);
+}
+
+/// Met le pied du panneau au point vu dans la direction (cap, élévation), sur la ligne de référence au plus loin.
+fn deplacer_le_panneau(
+    simulation: &mut Simulation,
+    rang: usize,
+    mut panneau: Panneau,
+    [cap, elevation]: [f64; 2],
+) {
+    let direction = Direction {
+        cap: cap.rem_euclid(360.0),
+        elevation,
+    };
+    let place = simulation
+        .calcul()
+        .and_then(|calcul| place_du_pied(calcul, direction, panneau.pied));
+    if let Some((abscisse, decalage)) = place {
+        panneau.abscisse = au_centimetre(abscisse);
+        panneau.decalage = au_centimetre(decalage.clamp(-DECALAGE_MAX, DECALAGE_MAX));
+        simulation.changer(rang, Objet::Panneau(panneau));
+    }
 }
 
 /// Ce qui est à portée de saisie de `point` : les pastilles et les objets d'abord, puis le tracé de contrôle.
@@ -240,7 +287,8 @@ fn trace_glissable(simulation: &Simulation) -> bool {
         && !simulation.bord_oppose_clique()
 }
 
-/// L'objet visible sous `point` : celui qui est choisi, sinon les marques avant les lignes, les derniers posés d'abord.
+/// L'objet visible sous `point` : celui qui est choisi, sinon les panneaux du plus proche au plus loin, puis les
+/// marques avant les lignes, les derniers posés d'abord.
 fn objet_sous(cadre: &Cadre, simulation: &Simulation, point: Pos2) -> Option<usize> {
     let affichage = simulation.affichage();
     let calcul = simulation.calcul()?;
@@ -251,15 +299,33 @@ fn objet_sous(cadre: &Cadre, simulation: &Simulation, point: Pos2) -> Option<usi
     let milieu = calcul.milieu(objets, affichage.u_cm)?;
     let marque = |rang: &usize| matches!(objets[*rang].objet, Objet::Marque(_));
     let rangs = (0..objets.len()).rev();
+    let mut panneaux: Vec<(f64, usize)> = objets
+        .iter()
+        .enumerate()
+        .filter_map(|(rang, pose)| match pose.objet {
+            Objet::Panneau(p) => Some((distance_du_pied(calcul, &p), rang)),
+            _ => None,
+        })
+        .collect();
+    panneaux.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let panneau = |rang: &usize| matches!(objets[*rang].objet, Objet::Panneau(_));
+    let importees = simulation.dimensions_importees();
     let ordre = simulation
         .choisi()
         .into_iter()
+        .chain(panneaux.into_iter().map(|(_, rang)| rang))
         .chain(rangs.clone().filter(marque))
-        .chain(rangs.filter(|rang| !marque(rang)));
+        .chain(rangs.filter(|rang| !marque(rang) && !panneau(rang)));
     ordre.into_iter().find(|&rang| {
         objets[rang].visible
-            && forme(calcul, &objets[rang].objet, &milieu, affichage.u_cm)
-                .is_some_and(|forme| touche(cadre, &forme, point))
+            && forme(
+                calcul,
+                &objets[rang].objet,
+                &milieu,
+                affichage.u_cm,
+                &importees,
+            )
+            .is_some_and(|forme| touche(cadre, &forme, point))
     })
 }
 
@@ -279,6 +345,11 @@ fn touche(cadre: &Cadre, forme: &Forme, point: Pos2) -> bool {
             .map(|&d| a_l_ecran(d))
             .collect::<Option<Vec<Pos2>>>()
             .is_some_and(|points| dans_le_polygone(&points, point) || pres_du_bord(&points, point)),
+        Forme::Panneau(silhouettes) => silhouettes.iter().any(|silhouette| {
+            let points: Option<Vec<Pos2>> =
+                silhouette.iter().map(|&d| cadre.vers_ecran(d)).collect();
+            points.is_some_and(|p| dans_le_polygone(&p, point) || pres_du_bord(&p, point))
+        }),
     }
 }
 

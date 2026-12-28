@@ -201,6 +201,7 @@ fn simulation(contexte: &Context, taille: Vec2) -> FullOutput {
                 lacet: 0.0,
                 tangage: -0.15,
                 champ_vertical: 0.9,
+                roulis: 0.0,
             },
             zone,
             rapport: f64::from(zone.width() / zone.height()),

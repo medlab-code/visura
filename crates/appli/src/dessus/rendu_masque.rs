@@ -568,6 +568,7 @@ mod tests {
                 lacet: lacet.to_radians(),
                 tangage: tangage.to_radians(),
                 champ_vertical: 80.0_f64.to_radians(),
+                roulis: 0.0,
             },
             rapport: f64::from(TAILLE[0]) / f64::from(TAILLE[1]),
             decentrage: [0.0, 0.0],
@@ -1109,6 +1110,7 @@ mod tests {
                 lacet: 0.0,
                 tangage: 0.0,
                 champ_vertical: 20.0_f64.to_radians(),
+                roulis: 0.0,
             },
             ..parametres((0.0, 0.0), true)
         };

@@ -5,9 +5,11 @@
 
 use std::sync::Arc;
 
+use coeur::simulation::alertes::Lieu;
 use coeur::simulation::objets::{Appui, Objet, ObjetPose};
 
 use crate::photo::rendu_photo::Image;
+use crate::simulation::calcul::Calcul;
 use crate::simulation::rendu::SimulationAPoser;
 use crate::simulation::{Pointage, Simulation};
 
@@ -19,6 +21,15 @@ const REPERE_DU_PLACEMENT: f64 = 10.0;
 /// neuf.
 const USURE_DE_DEPART: f32 = 0.15;
 const ECLAIRCISSEMENT_DE_DEPART: f32 = 0.25;
+/// Force des ombres portées et luminosité des panneaux au départ : choix de Visura.
+const FORCE_DES_OMBRES_DE_DEPART: f32 = 0.5;
+const LUMINOSITE_DE_DEPART: f32 = 1.0;
+/// Recul (m) du bord de chaussée d'un panneau posé : IISR 1re partie, art. 8 i).
+const RECUL_DE_POSE: f64 = 2.0;
+/// Abscisse (m) d'un panneau posé : choix de Visura.
+const ABSCISSE_DE_POSE: f64 = 15.0;
+/// Écart (m) entre deux panneaux posés l'un après l'autre : choix de Visura.
+const ECART_DE_POSE: f64 = 5.0;
 
 /// Réglages communs à toutes les photos.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,6 +44,14 @@ pub struct Affichage {
     pub reperes: bool,
     /// Marquage peint ; sans lui, la photo d'origine.
     pub projet_visible: bool,
+    /// L'image, exports compris, tourne pour que la verticale y soit verticale.
+    pub image_redressee: bool,
+    /// Ombres portées des panneaux ; à éteindre par ciel couvert.
+    pub ombres: bool,
+    /// De 0 à 1.
+    pub force_des_ombres: f32,
+    pub luminosite_des_panneaux: f32,
+    pub lieu: Lieu,
 }
 
 impl Default for Affichage {
@@ -43,8 +62,33 @@ impl Default for Affichage {
             eclaircissement: ECLAIRCISSEMENT_DE_DEPART,
             reperes: true,
             projet_visible: true,
+            image_redressee: true,
+            ombres: true,
+            force_des_ombres: FORCE_DES_OMBRES_DE_DEPART,
+            luminosite_des_panneaux: LUMINOSITE_DE_DEPART,
+            lieu: Lieu::default(),
         }
     }
+}
+
+/// Première abscisse, à partir de [`ABSCISSE_DE_POSE`], sans panneau du même côté : un nouveau panneau n'en cache pas un
+/// autre.
+fn place_libre(objets: &[ObjetPose], decalage: f64) -> f64 {
+    let prises: Vec<f64> = objets
+        .iter()
+        .filter_map(|pose| match pose.objet {
+            Objet::Panneau(panneau) if panneau.decalage * decalage > 0.0 => Some(panneau.abscisse),
+            _ => None,
+        })
+        .collect();
+    let mut place = ABSCISSE_DE_POSE;
+    while prises
+        .iter()
+        .any(|&prise| (prise - place).abs() < ECART_DE_POSE / 2.0)
+    {
+        place += ECART_DE_POSE;
+    }
+    place
 }
 
 impl Simulation {
@@ -81,6 +125,7 @@ impl Simulation {
             return;
         };
         let cote = calcul.cote();
+        let etendue = calcul.etendue();
         match &mut objet {
             // La bande se place d'elle-même du côté de la chaussée
             Objet::Bande(_) => {}
@@ -88,6 +133,14 @@ impl Simulation {
             Objet::Ligne(ligne) if ligne.appui == Appui::Milieu => {}
             Objet::Ligne(ligne) => ligne.decalage = cote * ligne.decalage.abs(),
             Objet::Marque(marque) => marque.decalage = cote * marque.decalage.abs(),
+            // Sur l'accotement, de l'autre côté du bord cliqué que la chaussée
+            Objet::Panneau(panneau) => {
+                panneau.decalage = -cote * RECUL_DE_POSE;
+                if let Some((premier, dernier)) = etendue {
+                    let place = place_libre(self.objets(), panneau.decalage);
+                    panneau.abscisse = place.max(premier).min(dernier);
+                }
+            }
         }
         self.modifier(|etat| {
             etat.saisie.objets.push(ObjetPose {
@@ -158,15 +211,14 @@ impl Simulation {
     /// La photo `photo` montre un marquage peint ou une ligne effacée.
     pub fn peint(&self, photo: &str) -> bool {
         self.affichage.projet_visible
-            && self.calcul().is_some_and(|c| {
-                c.entrees.photo == photo && (c.peinture.is_some() || c.gomme().is_some())
-            })
+            && self
+                .calcul()
+                .is_some_and(|c| c.entrees.photo == photo && montre_quelque_chose(c))
     }
 
-    /// La simulation efface ou peint quelque chose sur la photo affichée, « Projet » coché ou non.
+    /// La simulation efface, peint ou dresse quelque chose sur la photo affichée, « Projet » coché ou non.
     pub fn retouche_la_photo(&self) -> bool {
-        self.calcul()
-            .is_some_and(|c| c.peinture.is_some() || c.gomme().is_some())
+        self.calcul().is_some_and(montre_quelque_chose)
     }
 
     /// Ce que la carte graphique doit dessiner sur la photo `photo`, dont `image` est la SD.
@@ -190,13 +242,17 @@ impl Simulation {
         let calcul = self.calcul.as_mut().filter(|c| c.entrees.photo == photo)?;
         // Même projet caché : les tracés des effacements en viennent
         calcul.effacer(&effacements, image);
-        if calcul.peinture.is_none() && calcul.gomme().is_none() {
+        if !montre_quelque_chose(calcul) {
             return None;
         }
         let affichage = self.affichage;
         Some(SimulationAPoser {
             effacements: calcul.gomme().cloned(),
             peinture: calcul.peinture.clone(),
+            panneaux: calcul.dresses.scene.clone(),
+            importes: Arc::clone(&self.importes),
+            force_des_ombres: affichage.force_des_ombres,
+            luminosite_des_panneaux: affichage.luminosite_des_panneaux,
             masques: calcul.masquage(&masques),
             enrobe: calcul.enrobe(image),
             usure: affichage.usure,
@@ -206,9 +262,14 @@ impl Simulation {
     }
 }
 
+/// Il y a une ligne à effacer, de la peinture ou un panneau.
+fn montre_quelque_chose(calcul: &Calcul) -> bool {
+    calcul.peinture.is_some() || calcul.gomme().is_some() || calcul.dresses.scene.is_some()
+}
+
 #[cfg(test)]
 mod tests {
-    use coeur::simulation::objets::{BandeCyclable, Ligne, Marque};
+    use coeur::simulation::objets::{BandeCyclable, Ligne, Marque, Panneau};
 
     use super::*;
     use crate::dessus::vue_dessus::EtatCalage;
@@ -262,7 +323,7 @@ mod tests {
             let decalage = match pose.objet {
                 Objet::Ligne(ligne) => ligne.decalage,
                 Objet::Marque(marque) => marque.decalage,
-                Objet::Bande(_) => continue,
+                Objet::Bande(_) | Objet::Panneau(_) => continue,
             };
             assert!(decalage < 0.0, "{decalage}");
         }
@@ -271,6 +332,21 @@ mod tests {
         simulation.supprimer(0);
         assert_eq!(simulation.choisi(), None);
         assert!(simulation.objets().is_empty());
+    }
+
+    #[test]
+    fn un_nouveau_panneau_n_en_cache_pas_un_autre() {
+        let pose = |decalage, abscisse| ObjetPose {
+            objet: Objet::Panneau(Panneau {
+                decalage,
+                abscisse,
+                ..Panneau::default()
+            }),
+            visible: true,
+        };
+        assert_eq!(place_libre(&[], 2.0), 15.0);
+        assert_eq!(place_libre(&[pose(2.0, 14.0), pose(3.5, 20.0)], 2.0), 25.0);
+        assert_eq!(place_libre(&[pose(-9.0, 15.0)], 2.0), 15.0);
     }
 
     #[test]

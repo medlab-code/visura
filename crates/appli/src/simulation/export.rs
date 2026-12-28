@@ -341,6 +341,7 @@ mod tests {
             lacet: 0.0,
             tangage: tangage.to_radians(),
             champ_vertical: 60.0_f64.to_radians(),
+            roulis: 0.0,
         };
         assert!(!vehicule_a_l_ecran(&elevations, &vue(0.0), 1.6));
         assert!(vehicule_a_l_ecran(&elevations, &vue(-30.0), 1.6));

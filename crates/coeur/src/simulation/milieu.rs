@@ -72,7 +72,7 @@ impl Milieu {
                     debut: bande.debut,
                     fin: bande.fin,
                 }),
-                Objet::Ligne(_) | Objet::Marque(_) => None,
+                Objet::Ligne(_) | Objet::Marque(_) | Objet::Panneau(_) => None,
             })
             .collect();
         Self {
@@ -100,7 +100,7 @@ impl Milieu {
     }
 
     /// Décalage (m, positif à droite) du bord opposé, le dernier connu au-delà des points cliqués.
-    fn oppose(&self, abscisse: f64) -> f64 {
+    pub fn oppose(&self, abscisse: f64) -> f64 {
         let Some(ecart) = &self.ecart else {
             return self.parallele;
         };

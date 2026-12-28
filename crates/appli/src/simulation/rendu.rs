@@ -2,29 +2,39 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! La simulation dessinée par la carte graphique, couche sur couche : la photo (véhicule masqué compris) dans une texture
-//! à part, puis, sur la photo gardée, les effacements, la peinture et les masques. Affichage seulement : aucune mesure ne
+//! à part, puis, sur la photo gardée, les effacements, la peinture, les panneaux et les masques. Affichage seulement : aucune mesure ne
 //! s'appuie dessus.
 //!
 //! Limites de la voie GL (`downlevel_webgl2_defaults`) respectées, comme pour la photo.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use coeur::dessus::contour::COLONNES;
 use coeur::simulation::effacement::Gomme;
 use coeur::simulation::masque::Masquage;
+use coeur::simulation::panneau::ScenePanneaux;
 use coeur::simulation::peinture::Peinture;
 use eframe::egui_wgpu::wgpu;
 
 use crate::photo::rendu_photo::{creer_uniforme, entree_uniforme, passe_de_couche};
+use crate::simulation::import::DessinImporte;
 use crate::simulation::rendu_effacement::RenduEffacement;
 use crate::simulation::rendu_masques::RenduMasques;
+use crate::simulation::rendu_panneaux::RenduPanneaux;
 use crate::simulation::rendu_peinture::RenduPeinture;
 
 /// La simulation d'une photo et son aspect ; deux égales donnent la même image.
 pub struct SimulationAPoser {
     pub effacements: Option<Arc<Gomme>>,
     pub peinture: Option<Arc<Peinture>>,
+    pub panneaux: Option<Arc<ScenePanneaux>>,
+    /// Les dessins importés que [`SimulationAPoser::panneaux`] désigne par leur rang.
+    pub importes: Arc<Vec<DessinImporte>>,
+    /// Force des ombres portées (0 à 1).
+    pub force_des_ombres: f32,
+    pub luminosite_des_panneaux: f32,
     pub masques: Option<Arc<Masquage>>,
     /// Couleur de l'enrobé au soleil (0 à 1).
     pub enrobe: [f32; 3],
@@ -46,7 +56,10 @@ impl PartialEq for SimulationAPoser {
     fn eq(&self, autre: &Self) -> bool {
         meme(self.effacements.as_ref(), autre.effacements.as_ref())
             && meme(self.peinture.as_ref(), autre.peinture.as_ref())
+            && meme(self.panneaux.as_ref(), autre.panneaux.as_ref())
             && meme(self.masques.as_ref(), autre.masques.as_ref())
+            && self.force_des_ombres == autre.force_des_ombres
+            && self.luminosite_des_panneaux == autre.luminosite_des_panneaux
             && self.enrobe == autre.enrobe
             && self.usure == autre.usure
             && self.eclaircissement == autre.eclaircissement
@@ -147,15 +160,20 @@ impl<T> Triangles<T> {
 
     /// Dessine, pipeline et groupes déjà liés.
     pub fn dessiner(&self, passe: &mut wgpu::RenderPass<'_>) {
+        self.dessiner_plage(passe, 0..self.nombre);
+    }
+
+    /// Comme [`Triangles::dessiner`], les seuls indices de `plage`.
+    pub fn dessiner_plage(&self, passe: &mut wgpu::RenderPass<'_>, plage: Range<u32>) {
         let (Some(sommets), Some(indices)) = (&self.sommets.tampon, &self.indices.tampon) else {
             return;
         };
-        if self.nombre == 0 {
+        if self.nombre == 0 || plage.is_empty() {
             return;
         }
         passe.set_vertex_buffer(0, sommets.slice(..));
         passe.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-        passe.draw_indexed(0..self.nombre, 0, 0..1);
+        passe.draw_indexed(plage, 0, 0..1);
     }
 }
 
@@ -244,14 +262,15 @@ struct Copie {
     groupe: wgpu::BindGroup,
 }
 
-/// Les deux copies, de la taille de la photo gardée : la photo, puis la photo aux anciennes lignes effacées.
+/// Les deux copies, de la taille de la photo gardée : la photo, puis la photo retouchée jusqu'ici (lignes effacées,
+/// puis peinture pour les ombres des panneaux).
 struct Copies {
     taille: [u32; 2],
     photo: Copie,
     effacee: Copie,
 }
 
-/// Les trois couches, leurs maillages et les copies qu'elles lisent.
+/// Les couches, leurs maillages et les copies qu'elles lisent.
 pub struct RenduSimulation {
     format: wgpu::TextureFormat,
     disposition: wgpu::BindGroupLayout,
@@ -261,6 +280,7 @@ pub struct RenduSimulation {
     copies: Option<Copies>,
     effacement: RenduEffacement,
     peinture: RenduPeinture,
+    panneaux: RenduPanneaux,
     masques: RenduMasques,
 }
 
@@ -299,6 +319,7 @@ impl RenduSimulation {
             copies: None,
             effacement: RenduEffacement::new(device, dispositions, format),
             peinture: RenduPeinture::new(device, queue, dispositions, format),
+            panneaux: RenduPanneaux::new(device, queue, dispositions, format),
             masques: RenduMasques::new(device, dispositions, format),
             disposition,
         }
@@ -310,6 +331,7 @@ impl RenduSimulation {
         self.effacement
             .ecrire(device, queue, pose.effacements.as_ref());
         self.peinture.ecrire(device, queue, pose);
+        self.panneaux.ecrire(device, queue, pose);
         self.masques.ecrire(device, queue, pose.masques.as_ref());
     }
 
@@ -420,6 +442,16 @@ impl RenduSimulation {
             );
             let mut passe = passe_liee(encodeur, cible, &copies.effacee);
             self.peinture.dessiner(&mut passe);
+        }
+        if !self.panneaux.vide() {
+            // Les ombres assombrissent aussi la peinture : la copie lue est refaite après elle
+            encodeur.copy_texture_to_texture(
+                fond.as_image_copy(),
+                copies.effacee.texture.as_image_copy(),
+                entiere,
+            );
+            let mut passe = passe_liee(encodeur, cible, &copies.effacee);
+            self.panneaux.dessiner(&mut passe);
         }
         if !self.masques.vide() {
             let mut passe = passe_liee(encodeur, cible, &copies.photo);

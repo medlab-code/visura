@@ -5,7 +5,8 @@
 //! de chaussée, voir la ligne de référence et un tracé de contrôle (parallèle, ou le long du bord opposé cliqué), puis
 //! poser des marquages peints dans la photo.
 //!
-//! Les anciennes lignes s'effacent et des masques font repasser la photo devant (lot S3).
+//! Les anciennes lignes s'effacent et des masques font repasser la photo devant (lot S3). Des panneaux se posent sur
+//! l'accotement, avec leurs mâts et leurs ombres (lot S4).
 //!
 //! Ici, l'état saisi et les gestes ; les calculs sont ceux de `coeur::simulation`.
 //! - [`calcul`] : sol, calage, ligne de référence, tracés et marquage d'une saisie ;
@@ -21,6 +22,9 @@
 //! - [`motifs`], [`rendu`], [`rendu_effacement`], [`rendu_peinture`] et [`rendu_masques`] : dessin par la carte graphique
 //!   (`couche.wgsl`, `effacement.wgsl`, `peinture.wgsl`, `masques.wgsl`) ;
 //! - [`panneau_saisies`] : réglages des effacements et des masques ;
+//! - [`signaux`] et [`panneau_signaux`] : panneaux posés, leurs alertes et leurs réglages ;
+//! - [`import`] et [`textures_panneaux`] : dessins importés et rastérisation des panneaux ;
+//! - [`rendu_panneaux`] : leur dessin par la carte graphique (`panneaux.wgsl`) ;
 //! - [`export`], [`cadrage`], [`legende`], [`composition`] et [`panneau_export`] : export avant/après en PNG.
 
 pub mod amenagement;
@@ -32,6 +36,7 @@ mod enrobe;
 pub mod export;
 mod formes;
 pub mod gestes;
+mod import;
 mod lecture;
 mod legende;
 mod motifs;
@@ -39,21 +44,27 @@ pub mod panneau;
 mod panneau_amenagement;
 mod panneau_export;
 mod panneau_saisies;
+mod panneau_signaux;
 pub mod rendu;
 mod rendu_effacement;
 mod rendu_masques;
+mod rendu_panneaux;
 mod rendu_peinture;
 mod saisies;
+mod signaux;
 mod source;
+mod textures_panneaux;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use coeur::dessus::projection::Projection;
 use coeur::hauteur::Direction;
 use coeur::simulation::couloir::Couloir;
 use coeur::simulation::effacement::Effacement;
 use coeur::simulation::masque::Masque;
 use coeur::simulation::objets::ObjetPose;
+use coeur::simulation::soleil::Soleil;
 use coeur::simulation::traits::{Modulation, TRAITS_MIN};
 use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
@@ -65,6 +76,7 @@ use crate::mesures::lectures::est_a_360;
 use amenagement::Affichage;
 use calcul::{Calcul, Entrees};
 use gestes::Prise;
+use import::{DessinImporte, Import};
 use lecture::{Lectures, SansCouloir};
 
 /// Décalage (m) du tracé de contrôle proposé au départ : à gauche du véhicule.
@@ -141,6 +153,8 @@ struct Affichee {
     possible: bool,
     /// Sa pose, une fois le calage de Visura fini.
     posee: Option<PhotoCalee>,
+    /// Soleil à l'instant de la prise de vue ; `None` si la photo n'est pas datée.
+    soleil: Option<Soleil>,
 }
 
 /// L'état de l'outil, tenu par `SessionHauteur`.
@@ -156,6 +170,9 @@ pub struct Simulation {
     prise: Prise,
     affichage: Affichage,
     pub export: export::Export,
+    /// Dessins importés pendant la séance, jamais retirés : les panneaux les désignent par leur rang.
+    importes: Arc<Vec<DessinImporte>>,
+    import: Import,
 }
 
 impl Simulation {
@@ -179,6 +196,7 @@ impl Simulation {
     ) {
         self.lectures.relever();
         self.export.relever();
+        self.relever_l_import();
         if let Some(fiche) = affichee.filter(|fiche| self.active && possible(fiche)) {
             self.lectures.lancer_si_absente(contexte, client, fiche);
         }
@@ -192,6 +210,7 @@ impl Simulation {
             possible: possible(fiche),
             posee: posee
                 .filter(|posee| posee.photo == fiche.id && posee.etat != EtatCalage::EnCours),
+            soleil: signaux::soleil_de(fiche),
         });
         self.actualiser();
     }
@@ -213,9 +232,7 @@ impl Simulation {
                 self.calcul = Some(calcul);
             }
         }
-        if let (Some(calcul), Some(etat)) = (&mut self.calcul, self.photos.get(&calcul_photo)) {
-            calcul.peindre(&etat.saisie.objets, self.affichage.u_cm);
-        }
+        self.dresser(&calcul_photo);
     }
 
     /// Ce dont le calcul dépend ; `None` outil arrêté, sans pose ou sans rien de saisi.
@@ -322,6 +339,16 @@ impl Simulation {
         self.affichee.as_ref()?.posee.as_ref()
     }
 
+    /// Verticale vraie dans le repère de `photo` (droite, haut, avant), pour redresser sa vue ; `None` : ne pas la
+    /// redresser (outil arrêté, case décochée ou photo pas encore calée). Sans la correction des traits, pour que l'image
+    /// ne bouge pas pendant qu'on les clique.
+    pub fn zenith(&self, photo: &str) -> Option<[f64; 3]> {
+        let affichee = self.affichee.as_ref()?;
+        let voulue = self.active && self.affichage.image_redressee && affichee.photo == photo;
+        let pose = affichee.posee.as_ref().filter(|_| voulue)?.pose;
+        Some(Projection::nouvelle(pose.verticale_vraie, pose.cap).direction_photo([0.0, 0.0, 1.0]))
+    }
+
     /// Issue de la lecture du relief de la photo affichée ; `None` tant qu'elle est en cours.
     fn relief(&self) -> Option<Result<(), &SansCouloir>> {
         let issue = self.lectures.issue(&self.affichee.as_ref()?.photo)?;
@@ -368,9 +395,11 @@ impl Simulation {
                 "Ajoutez des points au bord opposé, ou passez à l'aménagement".to_owned()
             }
             Pointage::Objets if saisie.objets.is_empty() => {
-                "Ajoutez une bande, une ligne ou un motif dans le panneau".to_owned()
+                "Ajoutez une bande, une ligne, un motif ou un panneau de signalisation".to_owned()
             }
-            Pointage::Objets => "Glissez une ligne ou un motif pour le déplacer".to_owned(),
+            Pointage::Objets => {
+                "Glissez une ligne, un motif ou un panneau pour le déplacer".to_owned()
+            }
             Pointage::Effacements if self.points_en_cours().len() < 2 => {
                 "Cliquez au moins deux points le long de l'ancienne ligne".to_owned()
             }

@@ -690,6 +690,7 @@ mod tests {
                 lacet: 0.0,
                 tangage: -0.45,
                 champ_vertical: 1.6,
+                roulis: 0.0,
             },
             zone: zone(),
             rapport: f64::from(zone().width() / zone().height()),

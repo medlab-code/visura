@@ -97,6 +97,7 @@ impl Peinture {
                 Objet::Bande(bande) => chantier.bande(bande),
                 Objet::Ligne(ligne) => chantier.ligne(ligne),
                 Objet::Marque(marque) => chantier.marque(marque),
+                Objet::Panneau(_) => {}
             }
         }
         chantier.peinture

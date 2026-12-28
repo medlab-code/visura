@@ -120,12 +120,12 @@ impl SolSimulation {
         self.pose.hauteur + self.correction.hauteur
     }
 
-    fn altitude(&self, p: PointLocal) -> f64 {
+    pub(crate) fn altitude(&self, p: PointLocal) -> f64 {
         self.couloir.as_ref().map_or(0.0, |c| c.altitude(p))
     }
 
     /// Altitude (m) de la caméra, dans le même repère que le sol.
-    fn altitude_camera(&self) -> f64 {
+    pub(crate) fn altitude_camera(&self) -> f64 {
         let sous_la_camera = PointLocal {
             est: 0.0,
             nord: 0.0,
@@ -140,10 +140,15 @@ impl SolSimulation {
 
     /// Direction brute du point du sol `p` ; `None` s'il est sous le véhicule.
     pub fn direction_du_point(&self, p: PointLocal) -> Option<Direction> {
+        self.direction_du_point_3d(p, self.altitude(p))
+    }
+
+    /// Direction brute du point `p` à cette altitude du repère du sol ; `None` s'il est sous le véhicule.
+    pub(crate) fn direction_du_point_3d(&self, p: PointLocal, altitude: f64) -> Option<Direction> {
         if p.est.hypot(p.nord) < DISTANCE_MIN {
             return None;
         }
-        let v = [p.est, p.nord, self.altitude(p) - self.altitude_camera()];
+        let v = [p.est, p.nord, altitude - self.altitude_camera()];
         let (cap, elevation) = angles(v);
         let (cap, elevation) = incliner(self.verticale(), cap, elevation);
         Some(Direction { cap, elevation })
@@ -157,9 +162,15 @@ impl SolSimulation {
 
     /// [`SolSimulation::vecteur_photo`] pour de nombreux points : la projection n'est construite qu'une fois.
     pub fn vers_la_photo(&self) -> impl Fn(PointLocal) -> Vecteur + '_ {
+        let vers_la_photo = self.vers_la_photo_3d();
+        move |p| vers_la_photo(p, self.altitude(p))
+    }
+
+    /// Comme [`SolSimulation::vers_la_photo`], pour un point d'altitude quelconque dans le repère du sol.
+    pub fn vers_la_photo_3d(&self) -> impl Fn(PointLocal, f64) -> Vecteur + '_ {
         let projection = Projection::nouvelle(self.verticale(), self.pose.cap);
         let camera = self.altitude_camera();
-        move |p| projection.direction_photo([p.est, p.nord, self.altitude(p) - camera])
+        move |p, altitude| projection.direction_photo([p.est, p.nord, altitude - camera])
     }
 
     /// Faux si une crête cache le point du sol `p`.
@@ -173,6 +184,12 @@ impl SolSimulation {
     /// Premier croisement du rayon de direction brute `brute` avec le sol : le point visible ; une crête cache ce qui
     /// suit. `None` si le rayon ne touche pas le sol à [`PORTEE_RAYON`] m.
     pub fn point_de_la_direction(&self, brute: Direction) -> Option<PointLocal> {
+        self.point_a_hauteur(brute, 0.0)
+    }
+
+    /// Comme [`SolSimulation::point_de_la_direction`], sur le sol relevé de `h` m : le pied du point à cette hauteur
+    /// vu dans la direction `brute`. `None` aussi si la caméra n'est pas au-dessus de ce sol relevé.
+    pub fn point_a_hauteur(&self, brute: Direction, h: f64) -> Option<PointLocal> {
         let (cap, elevation) = redresser(self.verticale(), brute.cap, brute.elevation);
         let u = direction(cap, elevation);
         let plan = u[0].hypot(u[1]);
@@ -185,7 +202,10 @@ impl SolSimulation {
             est: r * est,
             nord: r * nord,
         };
-        let ecart = |r: f64| camera + r * pente - self.altitude(point(r));
+        let ecart = |r: f64| camera + r * pente - self.altitude(point(r)) - h;
+        if ecart(0.0) <= 0.0 {
+            return None;
+        }
         // Le rayon ne se rapproche pas du sol plus vite que sa descente augmentée de la pente du sol
         let rapprochement = (-pente).max(0.0) + PENTE_MAX_DU_SOL;
         let (mut bas, mut au_dessus) = (0.0, ecart(0.0));
@@ -355,6 +375,22 @@ mod tests {
             assert!(ecart.min(360.0 - ecart) < 1e-9, "{p:?} : {cap}");
             assert!((elevation - attendu.elevation).abs() < 1e-9, "{p:?}");
         }
+    }
+
+    #[test]
+    fn un_point_en_hauteur_retrouve_son_pied() {
+        let pente = couloir(trajet(None), |p| 50.0 + 0.04 * p.nord);
+        let sol = SolSimulation::nouveau(pose(0.0, 2.0, -1.5, 2.0), Some(pente));
+        let p = point(3.0, 20.0);
+        for h in [-1.0, 0.0, 0.6] {
+            let d = sol
+                .direction_du_point_3d(p, sol.altitude(p) + h)
+                .expect("direction");
+            let q = sol.point_a_hauteur(d, h).expect("pied");
+            assert!((q.est - p.est).hypot(q.nord - p.nord) < 1e-3, "{h} : {q:?}");
+        }
+        let d = sol.direction_du_point(p).expect("direction");
+        assert_eq!(sol.point_a_hauteur(d, 3.0), None);
     }
 
     #[test]

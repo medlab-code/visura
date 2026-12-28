@@ -44,6 +44,7 @@ mod tests {
             lacet: 0.3,
             tangage: -0.2,
             champ_vertical,
+            roulis: 0.0,
         }
     }
 

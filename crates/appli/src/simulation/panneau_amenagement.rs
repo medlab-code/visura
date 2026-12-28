@@ -17,7 +17,7 @@ use crate::simulation::gestes::LARGEURS_DE_BANDE;
 use crate::simulation::panneau::{
     PAS_AU_CENTIMETRE, glissiere_en_metres, tableau_des_distances, vigilance,
 };
-use crate::simulation::{DECALAGE_MAX, Simulation};
+use crate::simulation::{DECALAGE_MAX, Simulation, panneau_signaux};
 
 /// Largeur (u) de l'axe posé au milieu : celle d'un axe sur une route ordinaire (IISR 7e partie).
 const LARGEUR_D_AXE_U: f64 = 2.0;
@@ -57,6 +57,9 @@ pub fn afficher(ui: &mut Ui, simulation: &mut Simulation) {
     ui.label(gras("Aménagement"));
     unite_u(ui, simulation);
     ajouts(ui, simulation);
+    if let Some(message) = simulation.message_de_l_import() {
+        vigilance(ui, message);
+    }
     liste(ui, simulation);
     reglages_de_l_objet(ui, simulation);
     largeur_libre(ui, simulation);
@@ -103,11 +106,14 @@ fn ajouts(ui: &mut Ui, simulation: &mut Simulation) {
             {
                 simulation.ajouter(objet);
             }
+            if matches!(objet, Objet::Bande(_)) {
+                panneau_signaux::ajout(ui, simulation);
+            }
         }
     });
 }
 
-fn nom_de_l_objet(objet: &Objet) -> String {
+fn nom_de_l_objet(simulation: &Simulation, objet: &Objet) -> String {
     match objet {
         Objet::Bande(bande) => format!("Bande cyclable {} m", nombre(bande.largeur, 2)),
         Objet::Ligne(ligne) => format!(
@@ -120,6 +126,7 @@ fn nom_de_l_objet(objet: &Objet) -> String {
             }
         ),
         Objet::Marque(marque) => format!("Motif : {}", marque.motif.nom()),
+        Objet::Panneau(panneau) => panneau_signaux::nom_du_panneau(simulation, panneau),
     }
 }
 
@@ -166,7 +173,7 @@ fn liste(ui: &mut Ui, simulation: &mut Simulation) {
     let choisi = simulation.choisi();
     let mut demande = None;
     for (rang, pose) in simulation.objets().iter().enumerate() {
-        let nom = nom_de_l_objet(&pose.objet);
+        let nom = nom_de_l_objet(simulation, &pose.objet);
         let ligne = ligne_de_la_liste(ui, rang, nom, pose.visible, choisi == Some(rang));
         demande = ligne.or(demande);
     }
@@ -196,10 +203,17 @@ fn reglages_de_l_objet(ui: &mut Ui, simulation: &mut Simulation) {
         simulation.placer_depuis(rang, appui);
         return;
     }
+    if matches!(objet, Objet::Panneau(_)) {
+        ui.push_id(("objet", rang), |ui| {
+            panneau_signaux::reglages(ui, simulation, rang, etendue);
+        });
+        return;
+    }
     ui.push_id(("objet", rang), |ui| match &mut objet {
         Objet::Bande(bande) => reglages_de_la_bande(ui, bande, etendue),
         Objet::Ligne(ligne) => reglages_de_la_ligne(ui, ligne, etendue),
         Objet::Marque(marque) => reglages_de_la_marque(ui, marque, etendue),
+        Objet::Panneau(_) => {}
     });
     if objet != simulation.objets()[rang].objet {
         simulation.changer(rang, objet);
@@ -390,7 +404,7 @@ fn texte_de_la_restante(restante: f64, incertitude: Option<f64>) -> String {
 }
 
 /// Glissière de 0 à 100 % d'une part de 0 à 1.
-fn pourcentage(ui: &mut Ui, libelle: &str, part: &mut f32) {
+pub fn pourcentage(ui: &mut Ui, libelle: &str, part: &mut f32) {
     ui.label(libelle);
     let mut cent = (*part * 100.0).round();
     let glissiere = Slider::new(&mut cent, 0.0..=100.0)
@@ -410,10 +424,13 @@ pub fn affichage(ui: &mut Ui, simulation: &mut Simulation) {
             .on_hover_text("Décochée : la photo d'origine, pour comparer");
         ui.checkbox(&mut reglages.reperes, "Repères")
             .on_hover_text("Lignes verte et bleue, traits en travers et points");
+        ui.checkbox(&mut reglages.image_redressee, "Image redressée")
+            .on_hover_text("Corrige l'appareil penché, à l'écran et dans l'export ; décochée : la photo telle quelle");
     });
     pourcentage(ui, "Usure de la peinture", &mut reglages.usure);
     pourcentage(ui, "Éclaircir à l'ombre", &mut reglages.eclaircissement);
     if reglages != simulation.affichage() {
         simulation.regler_l_affichage(reglages);
     }
+    panneau_signaux::affichage(ui, simulation);
 }

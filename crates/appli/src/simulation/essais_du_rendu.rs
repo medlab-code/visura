@@ -41,6 +41,8 @@ const ENROBE: u8 = 100;
 /// Distance (m) du bord opposé supposé.
 const BORD_OPPOSE: f64 = 6.0;
 
+mod panneaux;
+
 type Peripherique = (wgpu::Device, wgpu::Queue);
 
 fn peripherique_ou_arret() -> Option<Peripherique> {
@@ -128,6 +130,7 @@ fn parametres([largeur, hauteur]: [u32; 2]) -> Parametres {
             lacet: 0.0,
             tangage: -0.2,
             champ_vertical: 70.0_f64.to_radians(),
+            roulis: 0.0,
         },
         rapport: f64::from(largeur) / f64::from(hauteur),
         decentrage: [0.0, 0.0],
@@ -208,6 +211,10 @@ fn peinture(maillage: &Arc<Peinture>, usure: f32, eclaircissement: f32) -> Simul
     SimulationAPoser {
         effacements: None,
         peinture: Some(Arc::clone(maillage)),
+        panneaux: None,
+        importes: Arc::default(),
+        force_des_ombres: 0.5,
+        luminosite_des_panneaux: 1.0,
         masques: None,
         enrobe: [f32::from(ENROBE) / 255.0; 3],
         usure,

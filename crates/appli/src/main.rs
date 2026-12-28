@@ -966,6 +966,7 @@ impl Visura {
             taille_max: self.limite_texture,
             vehicule_a_masquer: masquable && self.hauteur.simulation.vehicule_dans_la_vue(photo),
         };
+        self.hauteur.simulation.lancer_l_import(contexte, cadre);
         if self.hauteur.simulation.export.situation.replace(situation) != Some(situation) {
             contexte.request_repaint();
         }

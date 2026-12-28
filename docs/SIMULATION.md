@@ -3,7 +3,7 @@
 
 # Simulation d'aménagements : plan
 
-Date : 28/12/2026. Statut : S0 à S3 faits. Branche : `simulation`, issue de `dev`.
+Date : 28/12/2026. Statut : S0 à S4 faits. Branche : `simulation`, issue de `dev`.
 
 Montrer un projet de signalisation (marquage au sol, panneaux et mâts) dans une photo Panoramax, pour une présentation :
 une image fixe avant/après. Les dessins viennent du dépôt `medlab-code/ressources-iisr`.
@@ -139,11 +139,14 @@ est un réglage. Les motifs de `marquage/` sont à l'échelle 1 unité = 1 cm.
 
 ### 3.6 Panneaux et mâts
 
-- Taille : d'après la gamme (`gammes-dimensions-iisr.json`), pas d'après le SVG, dont l'échelle 1:5 n'est pas générale.
-- Hauteur sous panneau : 1,00 m en rase campagne, jusqu'à 2,30 m en agglomération.
-- Mât : tube simple galvanisé. Dos du panneau gris uni, à dessiner ici : le dépôt ne le fournit pas.
+- Taille : gamme normale d'après le dessin (échelle 1:5), les autres gammes par
+  le rapport des cotes nominales (IISR 1re partie, art. 5-3 ; J4 : art. 9-2 D).
+- Hauteur sous panneau : 1,00 m en rase campagne, jusqu'à 2,30 m en agglomération ; réglable.
+- Mât : tube de 60 mm galvanisé ; deux sous un dessin de plus de 1,30 m. Dos du panneau gris uni, à la silhouette du
+  dessin : le dépôt ne le fournit pas.
 - Ombre : d'après la position du soleil à la date et à l'heure de la photo ; désactivable (ciel couvert).
-- Accotement : le pied est posé sur le relief, pas au niveau de la chaussée.
+- Accotement : le relief lu ne couvre que la chaussée. Le pied est au niveau de la chaussée prolongée, corrigé à la main
+  (« Niveau de l'accotement », ±1,50 m).
 
 ### 3.7 Alertes
 
@@ -152,7 +155,10 @@ Sans jamais bloquer, avec la source de chaque valeur :
 - **largeur restante pour les voies**, toujours affichée, avec son incertitude : une image crédible ne prouve pas que le
   projet tient dans la chaussée ;
 - bord du panneau à moins de 0,70 m de la chaussée, ou support à moins de 2 m en rase campagne (IISR 1re partie, art. 8) ;
-- `AB3a` et `AB4` avec un autre panneau sur le même support (même article, sauf `C20b` et `C20c`).
+- `AB3a` et `AB4` avec un autre panneau qu'un panonceau sur le même support (même article ; `C20b` et `C20c` sont hors
+  catalogue ; un dessin importé compte comme un panneau) ;
+- hauteur sous panneau (art. 9 a et b), gamme miniature en rase campagne (art. 5-3), balises J1 à moins de 8 m les unes
+  des autres (art. 9-2 B).
 
 ### 3.8 Ce que S2 a fixé
 
@@ -185,6 +191,26 @@ Sans jamais bloquer, avec la source de chaque valeur :
 - Trois PNG dans le dossier des captures : `-avant`, `-apres`, `-avant-apres`, nommés d'après le lieu, sous un même
   numéro, sans rien remplacer. Bandeau au bas de chaque image : origine, mois, licence ; « Simulation, image retouchée »
   sur l'après. Étiquettes « Avant » et « Après » sur le côte à côte.
+
+### 3.10 Ce que S4 a fixé
+
+- Catalogue (`coeur::simulation::modeles`) : cyclables, vitesse, virages, priorité, panonceaux. `AB3a` avec son panonceau
+  « Cédez le passage » ; les flèches M3 n'existent qu'en version large.
+- Un panneau est un support : jusqu'à trois dessins de haut en bas, 2 cm entre eux ; une balise J1 ou J3 est seule, au sol.
+- Il se pose à 2 m du bord cliqué, côté accotement, à 15 m. À droite de la chaussée il fait face à ceux qui avancent dans
+  le sens de la référence, à gauche l'inverse ; « Retourner » change de sens. Tourné de 3° vers l'extérieur au départ.
+- La souris saisit la silhouette et le pied suit, sans dépasser les bouts de la ligne de référence. En série : de 2 à 30
+  exemplaires, vers l'avant.
+- Couleurs des dessins remplacées par des teintes de photo de jour (`couleurs-signalisation.json`). Jamais
+  plus nets que la photo.
+- Image redressée : outil actif, la vue et l'export (avant comme après) tournent autour de leur centre pour que la
+  verticale vraie y soit verticale (`Vue::roulis`) ; sans cela, des panneaux d'aplomb paraissent pencher quand
+  l'appareil l'est. Case « Image redressée », cochée au départ.
+- Ombres : au-dessus de 3° de soleil, jusqu'à 30 m du pied, force 50 % au départ ; elles assombrissent aussi la peinture.
+  Ombres éteintes ou photo sans date : faces éclairées également.
+- Dessin importé (SVG, PNG ou JPEG, 10 Mo au plus), gardé pour la séance : un SVG au 1:5 prend sa taille s'il fait alors
+  0,20 à 6 m de large, sinon 1 m ; les textes d'un SVG ne sont pas dessinés.
+- Les masques passent devant les panneaux comme devant la peinture.
 
 ## 4. Interface
 
@@ -224,7 +250,7 @@ Chaque lot s'arrête sur une validation de l'auteur à l'écran.
 | S1 | **Fait le 28/12/2026**, essayé aussi en virage par l'auteur : sol à 100 m, ligne de référence, tracé de contrôle dans la photo | La courbe suit le bord cliqué ; une largeur connue est retrouvée dans l'incertitude annoncée |
 | S2 | **Validé le 28/12/2026** : lignes, bande cyclable, figurines, flèches ; largeur restante | La bande de l'essai est refaite et sa largeur se règle en direct |
 | S3 | **Fait le 28/12/2026** : effacements, axe calé au milieu, masques, export avant/après d'une vue | L'image de l'essai est refaite sans script : **première version utile** |
-| S4 | Panneaux, mâts, ombre, alertes d'implantation, import SVG | `C113` et `C114` posés et accordés à la photo |
+| S4 | **Fait le 28/12/2026** : panneaux, mâts, ombre, alertes d'implantation, import SVG | `C113` et `C114` posés et accordés à la photo |
 | S5 | Projet à plusieurs vues, dossier `.visura`, annuler et refaire | Un projet rouvert le lendemain se modifie et se réexporte |
 | S6 | Finitions selon l'usage : aplat coloré, tampon pour ôter un panneau, catalogue plus large | À décider après usage par les collègues |
 
@@ -233,7 +259,7 @@ Le format des objets est sérialisable dès S1, pour que S5 n'oblige pas à le r
 ### Essais automatiques
 
 - `coeur` : sol de synthèse (plan, pente, bosse) et aller-retour pixel → sol → pixel ; longueurs des traits de chaque
-  modulation ; position du soleil comparée à des valeurs publiées ; chaque alerte de part et d'autre de son seuil.
+  modulation ; position du soleil à midi solaire aux solstices et équinoxes, symétrie et lever ; chaque alerte de part et d'autre de son seuil.
 - `appli` : rendu hors écran d'une scène de synthèse ; sans objet, l'image doit rester identique à la photo.
 
 ## 7. Risques
@@ -249,8 +275,8 @@ Le format des objets est sérialisable dès S1, pour que S5 n'oblige pas à le r
 
 ## 8. À trancher par l'auteur
 
-1. Panneaux de la première sélection. Proposition : `C113`, `C114`, `B22a`, `B40`, `A21`, `AB3a`, `AB4`, `B14`, puis ceux
-   des dernières demandes réelles.
+1. Panneaux de la première sélection : retenu en S4, cyclables, limitations de vitesse, virages et balises, priorité,
+   panonceaux courants (§ 3.10) ; le reste s'importe.
 2. Valeur de u (IISR 7e partie, § C) : 7,5 cm sur les routes à chaussées séparées ou à 4 voies de rase campagne, 6 cm sur
    les routes importantes, 5 cm sur les autres. Retenu en S2 : 5 cm au départ, au choix pour tout le projet. Quand le service
    ne connaît pas la valeur, les lignes existantes la donnent : une rive fait 3u, un axe 2u.

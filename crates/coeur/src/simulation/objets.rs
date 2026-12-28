@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::simulation::lignes::TypeLigne;
+use crate::simulation::modeles::{Gamme, Modele};
 
 /// Largeur, en unités u, de la ligne qui borde une bande cyclable (IISR 7e partie, art. 114-3 : T3 de 5u).
 pub const LARGEUR_LIGNE_DE_BANDE_U: f64 = 5.0;
@@ -21,6 +22,14 @@ const DECALAGE_DE_LIGNE: f64 = -0.30;
 /// Abscisse et décalage (m) d'une marque posée : choix de Visura, visible devant le véhicule.
 const ABSCISSE_DE_MARQUE: f64 = 10.0;
 const DECALAGE_DE_MARQUE: f64 = -0.75;
+/// Abscisse et décalage (m) d'un panneau posé : choix de Visura, sur l'accotement à 2 m du bord (IISR 1re partie,
+/// art. 8 i), du côté opposé aux marques.
+const ABSCISSE_DE_PANNEAU: f64 = 15.0;
+const DECALAGE_DE_PANNEAU: f64 = 2.0;
+/// Hauteur (m) sous le panneau : IISR 1re partie, art. 9 a.
+const HAUTEUR_SOUS_PANNEAU: f64 = 1.0;
+/// Rotation (degrés) vers l'extérieur de la route : choix de Visura, l'art. 8 a la veut légère.
+const ROTATION_DE_PANNEAU: f64 = 3.0;
 
 /// Marquage d'un seul tenant, dessiné d'après un fichier SVG.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,11 +187,65 @@ impl Default for Marque {
     }
 }
 
+/// Ce qui est dessiné sur une place d'un support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Dessin {
+    Modele(Modele),
+    /// Rang dans la liste des dessins importés de la séance.
+    Importe(u32),
+}
+
+/// Exemplaires d'un panneau alignés le long de la référence, abscisses croissantes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Repetition {
+    /// Exemplaires en tout.
+    pub nombre: u32,
+    /// Entre deux exemplaires (m).
+    pub intervalle: f64,
+}
+
+/// Panneaux d'un même support, et leur place.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Panneau {
+    /// De haut en bas.
+    pub dessins: [Option<Dessin>; 3],
+    pub gamme: Gamme,
+    /// Du pied, comme l'abscisse.
+    pub decalage: f64,
+    pub abscisse: f64,
+    /// Hauteur (m) de l'accotement par rapport au sol prolongé de la chaussée.
+    pub pied: f64,
+    /// Du pied au bas du dernier dessin (m).
+    pub hauteur: f64,
+    /// Degrés, positive vers l'extérieur de la route.
+    pub rotation: f64,
+    /// Lu en venant de l'autre sens.
+    pub retourne: bool,
+    pub repetition: Option<Repetition>,
+}
+
+impl Default for Panneau {
+    fn default() -> Self {
+        Self {
+            dessins: [Some(Dessin::Modele(Modele::default())), None, None],
+            gamme: Gamme::Normale,
+            decalage: DECALAGE_DE_PANNEAU,
+            abscisse: ABSCISSE_DE_PANNEAU,
+            pied: 0.0,
+            hauteur: HAUTEUR_SOUS_PANNEAU,
+            rotation: ROTATION_DE_PANNEAU,
+            retourne: false,
+            repetition: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Objet {
     Bande(BandeCyclable),
     Ligne(Ligne),
     Marque(Marque),
+    Panneau(Panneau),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -204,7 +267,7 @@ pub fn largeur_restante(chaussee: f64, objets: &[ObjetPose], u_cm: f64) -> f64 {
         .filter(|pose| pose.visible)
         .filter_map(|pose| match pose.objet {
             Objet::Bande(bande) => Some(bande.largeur + ligne),
-            Objet::Ligne(_) | Objet::Marque(_) => None,
+            Objet::Ligne(_) | Objet::Marque(_) | Objet::Panneau(_) => None,
         })
         .sum();
     chaussee - prise
@@ -232,6 +295,23 @@ mod tests {
     fn un_objet_pose_se_relit() {
         let pose = ObjetPose {
             objet: Objet::Marque(Marque::default()),
+            visible: true,
+        };
+        let texte = serde_json::to_string(&pose).expect("écriture");
+        assert_eq!(serde_json::from_str::<ObjetPose>(&texte).ok(), Some(pose));
+    }
+
+    #[test]
+    fn un_panneau_pose_se_relit() {
+        let pose = ObjetPose {
+            objet: Objet::Panneau(Panneau {
+                dessins: [Some(Dessin::Importe(2)), None, None],
+                repetition: Some(Repetition {
+                    nombre: 4,
+                    intervalle: 10.0,
+                }),
+                ..Panneau::default()
+            }),
             visible: true,
         };
         let texte = serde_json::to_string(&pose).expect("écriture");

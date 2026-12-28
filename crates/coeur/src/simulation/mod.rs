@@ -16,18 +16,26 @@
 //! - [`milieu`] : milieu de la largeur laissée aux voitures, où s'appuie un axe ;
 //! - [`peinture`] : maillage des marquages à dessiner sur la photo ;
 //! - [`effacement`] : anciennes lignes couvertes par l'enrobé voisin ;
-//! - [`masque`] : contours où la photo repasse devant.
+//! - [`masque`] : contours où la photo repasse devant ;
+//! - [`modeles`] : catalogue des panneaux ;
+//! - [`panneau`] : géométrie et maillage des panneaux, des mâts et de leurs ombres ;
+//! - [`soleil`] : position du soleil à l'instant de la photo ;
+//! - [`alertes`] : règles d'implantation qu'un panneau ne suit pas.
 
+pub mod alertes;
 pub mod couloir;
 pub mod courbe;
 pub mod effacement;
 pub mod lignes;
 pub mod masque;
 pub mod milieu;
+pub mod modeles;
 pub mod objets;
+pub mod panneau;
 pub mod peinture;
 pub mod reference;
 pub mod sol;
+pub mod soleil;
 pub mod traits;
 
 #[cfg(test)]

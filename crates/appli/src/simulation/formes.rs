@@ -8,6 +8,7 @@ use coeur::simulation::milieu::Milieu;
 use coeur::simulation::objets::{LARGEUR_LIGNE_DE_BANDE_U, Objet, largeur_de_ligne};
 
 use crate::simulation::calcul::{Calcul, Sommet};
+use crate::simulation::signaux::silhouettes;
 
 /// Stations de chaque grand côté d'une marque : les deux bouts et trois entre eux, pour suivre un virage.
 const STATIONS_D_UNE_MARQUE: u32 = 5;
@@ -17,6 +18,8 @@ pub enum Forme {
     Ligne(Vec<[Option<Direction>; 3]>),
     /// Une marque : son pourtour fermé.
     Marque(Vec<Option<Direction>>),
+    /// Un panneau : la silhouette de chaque exemplaire, fermée.
+    Panneau(Vec<Vec<Direction>>),
 }
 
 /// Décalage (m) à une abscisse.
@@ -39,7 +42,7 @@ fn axe_de_ligne<'a>(
             Box::new(move |x| milieu.decalage_de(ligne, x)),
             largeur_de_ligne(ligne.largeur_u, u_cm),
         )),
-        Objet::Marque(_) => None,
+        Objet::Marque(_) | Objet::Panneau(_) => None,
     }
 }
 
@@ -47,8 +50,15 @@ fn directions<const N: usize>(stations: &[[Sommet; N]], colonne: usize) -> Vec<O
     stations.iter().map(|s| s[colonne].direction).collect()
 }
 
-/// Forme de `objet`, u valant `u_cm` cm ; `None` sans ligne de référence ou hors de ses bouts.
-pub fn forme(calcul: &Calcul, objet: &Objet, milieu: &Milieu, u_cm: f64) -> Option<Forme> {
+/// Forme de `objet`, u valant `u_cm` cm ; `None` sans ligne de référence ou hors de ses bouts. `importees` : les
+/// dimensions des dessins importés.
+pub fn forme(
+    calcul: &Calcul,
+    objet: &Objet,
+    milieu: &Milieu,
+    u_cm: f64,
+    importees: &[[f64; 2]],
+) -> Option<Forme> {
     let (premier, dernier) = calcul.etendue()?;
     let (debut, fin) = match objet {
         Objet::Bande(bande) => (bande.debut, bande.fin),
@@ -65,6 +75,10 @@ pub fn forme(calcul: &Calcul, objet: &Objet, milieu: &Milieu, u_cm: f64) -> Opti
             let mut pourtour = directions(&stations, 0);
             pourtour.extend(directions(&stations, 1).into_iter().rev());
             return Some(Forme::Marque(pourtour));
+        }
+        Objet::Panneau(panneau) => {
+            let formes = silhouettes(calcul, milieu, importees, panneau);
+            return (!formes.is_empty()).then_some(Forme::Panneau(formes));
         }
     };
     let (mut debut, mut fin) = (

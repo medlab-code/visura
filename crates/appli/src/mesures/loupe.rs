@@ -556,6 +556,7 @@ mod tests {
                 lacet: lacet.to_radians(),
                 tangage: tangage.to_radians(),
                 champ_vertical: champ_degres.to_radians(),
+                roulis: 0.0,
             },
             zone: ZONE,
             rapport: 800.0 / 450.0,

@@ -145,7 +145,8 @@ fn contours(peintre: &Painter, cadre: &Cadre, simulation: &Simulation, calcul: &
         } else {
             continue;
         };
-        let forme = forme(calcul, &pose.objet, &milieu, affichage.u_cm);
+        let importees = simulation.dimensions_importees();
+        let forme = forme(calcul, &pose.objet, &milieu, affichage.u_cm, &importees);
         if let Some(forme) = forme.filter(|_| pose.visible) {
             entourer(peintre, cadre, &forme, epaisseur);
         }
@@ -170,6 +171,13 @@ fn entourer(peintre: &Painter, cadre: &Cadre, forme: &Forme, epaisseur: f32) {
         Forme::Marque(pourtour) => {
             for (&a, &b) in pourtour.iter().zip(pourtour.iter().cycle().skip(1)) {
                 segment(a, b);
+            }
+        }
+        Forme::Panneau(silhouettes) => {
+            for silhouette in silhouettes {
+                for (&a, &b) in silhouette.iter().zip(silhouette.iter().cycle().skip(1)) {
+                    segment(Some(a), Some(b));
+                }
             }
         }
     }
@@ -235,6 +243,11 @@ fn etiquette_de_la_prise(peintre: &Painter, simulation: &Simulation, calcul: &Ca
                 "{} m, à {} m",
                 nombre(marque.decalage, 2),
                 nombre(marque.abscisse, 2)
+            ),
+            Some(Objet::Panneau(panneau)) => format!(
+                "{} m, à {} m",
+                nombre(panneau.decalage, 2),
+                nombre(panneau.abscisse, 2)
             ),
             None => return,
         },
