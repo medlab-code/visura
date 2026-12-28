@@ -8,10 +8,12 @@
 //! - [`calcul`] : sol, calage, ligne de référence et tracés d'une saisie ;
 //! - [`lecture`] : relief le long de la route, lu en tâche de fond ;
 //! - [`dessin`] : tracés dans la photo ;
+//! - [`gestes`] : saisie du tracé de contrôle à la souris ;
 //! - [`panneau`] : réglages et résultats.
 
 mod calcul;
 pub mod dessin;
+pub mod gestes;
 mod lecture;
 pub mod panneau;
 
@@ -29,6 +31,7 @@ use services::panoramax::Photo;
 use crate::dessus::vue_dessus::{EtatCalage, PhotoCalee};
 use crate::mesures::lectures::est_a_360;
 use calcul::{Calcul, Entrees};
+use gestes::Prise;
 use lecture::{Lectures, SansCouloir};
 
 /// Décalage (m) du tracé de contrôle proposé au départ : à gauche du véhicule.
@@ -101,6 +104,8 @@ pub struct Simulation {
     lectures: Lectures,
     affichee: Option<Affichee>,
     calcul: Option<Calcul>,
+    /// Le tracé de contrôle sous la souris.
+    prise: Prise,
 }
 
 impl Simulation {
@@ -302,8 +307,7 @@ impl Simulation {
                 "Cliquez des points le long du bord de chaussée".to_owned()
             }
             Pointage::Bord => {
-                "Réglez le tracé de contrôle dans le panneau, ou ajoutez des points au bord"
-                    .to_owned()
+                "Glissez le tracé bleu pour l'écarter, ou ajoutez des points au bord".to_owned()
             }
         }
     }

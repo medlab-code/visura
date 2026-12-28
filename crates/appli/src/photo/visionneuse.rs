@@ -250,7 +250,16 @@ pub fn afficher(
         reponse.contains_pointer(),
         &mut hauteur.mesures,
     );
-    let curseurs = curseur_de_hauteur || curseur_de_largeur;
+    let outil_simulation = hauteur.outil() == Some(OutilPhoto::Simulation);
+    let trace_de_controle = outil_simulation
+        && !reduite
+        && simulation::gestes::saisir(
+            ui,
+            cadre.as_ref(),
+            reponse.contains_pointer(),
+            &mut hauteur.simulation,
+        );
+    let curseurs = curseur_de_hauteur || curseur_de_largeur || trace_de_controle;
     let mut navigation =
         Navigation::nouvelle(mouvement, dosage, interrupteurs, hauteur.outil().is_some());
     if navigation.mesure_active || reduite {
@@ -309,8 +318,7 @@ pub fn afficher(
         curseurs || sur_commandes || reduite,
         hauteur,
     );
-    let outil_simulation = hauteur.outil() == Some(OutilPhoto::Simulation);
-    if outil_simulation && masque.is_none() && !(sur_commandes || reduite) {
+    if outil_simulation && masque.is_none() && !(curseurs || sur_commandes || reduite) {
         pointer_au_clic(ui, photo, &reponse, cadre, &mut hauteur.simulation);
     }
     // Les gestes ont pu changer la vue ou la mesure : le dessin suit dans la même image.
@@ -391,9 +399,10 @@ pub fn afficher(
             let peintre = ui.painter_at(zone);
             simulation::dessin::dessiner(&peintre, &cadre, &hauteur.simulation, &photo.fiche.id);
         }
-        if outil_simulation && masque.is_none() && !reduite && !sur_commandes && !reponse.dragged()
-        {
-            viser_le_point(ui, photo, &reponse, &cadre, facteurs);
+        let sans_geste = !(curseurs || sur_commandes || reponse.dragged());
+        if outil_simulation && masque.is_none() && !reduite && sans_geste && reponse.hovered() {
+            // Sans loupe : elle cachait la route au moment de pointer (demande de l'auteur).
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
         }
         if let Some(parcelle) = outils.parcelle {
             let camera = Camera {
@@ -594,21 +603,6 @@ fn pointer_au_clic(
         simulation.pointer(&photo.fiche.id, cadre.depuis_ecran(point));
         ui.ctx().request_repaint();
     }
-}
-
-/// Au survol pendant la simulation : curseur en croix et loupe de visée.
-fn viser_le_point(
-    ui: &Ui,
-    photo: &PhotoOuverte,
-    reponse: &eframe::egui::Response,
-    cadre: &Cadre,
-    reglage: [f32; 2],
-) {
-    if !reponse.hovered() {
-        return;
-    }
-    ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-    loupe_de_visee(ui, photo, cadre, reglage);
 }
 
 /// Loupe de la visée sous le pointeur.
@@ -1706,6 +1700,51 @@ mod tests {
         cliquer_barre(&mut banc, Demande::Image);
         assert_eq!(traits_cliques(&banc), 1);
         assert_eq!(banc.hauteur.outil(), Some(OutilPhoto::Simulation));
+    }
+
+    #[test]
+    fn glisser_le_trace_de_controle_l_ecarte_sans_tourner_ni_ajouter_de_point() {
+        let mut banc = Banc::nouveau();
+        let (simulation, fiche) = crate::simulation::essais::scene();
+        banc.photo.fiche = fiche;
+        banc.photo.vue.tangage = -0.2;
+        banc.photo.vue.lacet = 0.0;
+        banc.hauteur.choisir_l_outil(None);
+        banc.hauteur.simulation = simulation;
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        let saisie = |banc: &Banc| banc.hauteur.simulation.saisie();
+        let (depart, vue) = (saisie(&banc), banc.photo.vue);
+        // Point du tracé à 10 m : il est là où le décalage de départ le met.
+        let cadre = Cadre::de_la_photo(
+            &banc.photo,
+            banc.zone_photo,
+            f64::from(banc.zone_photo.width() / banc.zone_photo.height()),
+        )
+        .expect("cadre");
+        let sol = crate::simulation::essais::verite(
+            crate::mesures::mesure_largeur::essais::pose_de(&banc.photo.fiche, 2.0),
+        );
+        let a_l_ecran = |est: f64| {
+            let point = coeur::repere::PointLocal { est, nord: 10.0 };
+            cadre
+                .vers_ecran(sol.direction_du_point(point).expect("direction"))
+                .expect("à l'écran")
+        };
+        let bord = crate::simulation::essais::BORD;
+        let (prise, but) = (a_l_ecran(bord + depart.decalage), a_l_ecran(bord - 5.0));
+        banc.image(pointeur(prise, None));
+        banc.image(pointeur(prise, Some(true)));
+        banc.image(pointeur(prise.lerp(but, 0.5), None));
+        banc.image(pointeur(but, None));
+        banc.image(pointeur(but, Some(false)));
+        let fin = saisie(&banc);
+        assert!((fin.decalage + 5.0).abs() < 0.05, "{}", fin.decalage);
+        assert_eq!(fin.bord, depart.bord);
+        assert_eq!(banc.photo.vue, vue);
+        // Un clic sur le tracé, sans glisser, ne change rien non plus.
+        cliquer(&mut banc, but);
+        assert_eq!(saisie(&banc), fin);
     }
 
     #[test]

@@ -5,15 +5,18 @@
 
 use coeur::hauteur::Direction;
 use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Stroke, vec2};
-use interface::theme::{COULEUR_ACCENT, COULEUR_VIGILANCE};
+use interface::theme::{COULEUR_ACCENT, COULEUR_VIGILANCE, nombre};
 
 use crate::mesures::dessin_hauteur::{Cadre, VERT};
 use crate::simulation::calcul::{Sommet, Traces};
+use crate::simulation::gestes::Prise;
 use crate::simulation::{Pointage, Simulation};
 
 /// Liseré sombre sous les traits clairs, lisibles sur l'enrobé comme sur la peinture.
 const LISERE: Color32 = Color32::from_black_alpha(170);
 const EPAISSEUR: f32 = 2.0;
+/// Tracé de contrôle survolé ou tenu.
+const EPAISSEUR_SAISI: f32 = 4.0;
 const EPAISSEUR_TRANSVERSAL: f32 = 1.5;
 /// Opacité de ce qui est au-delà de la distance fiable.
 const ATTENUATION: f32 = 0.3;
@@ -29,7 +32,7 @@ pub fn dessiner(peintre: &Painter, cadre: &Cadre, simulation: &Simulation, photo
         .calcul()
         .filter(|calcul| calcul.entrees.photo == photo)
     {
-        traces(peintre, cadre, &calcul.traces);
+        traces(peintre, cadre, &calcul.traces, simulation.prise);
     }
     if let Some(saisie) = simulation.saisie_de(photo) {
         pastilles(peintre, cadre, &saisie.bord);
@@ -40,7 +43,7 @@ pub fn dessiner(peintre: &Painter, cadre: &Cadre, simulation: &Simulation, photo
     }
 }
 
-fn traces(peintre: &Painter, cadre: &Cadre, traces: &Traces) {
+fn traces(peintre: &Painter, cadre: &Cadre, traces: &Traces, prise: Prise) {
     let blanc = Color32::WHITE;
     for transversal in &traces.transversaux {
         polyligne(
@@ -52,8 +55,22 @@ fn traces(peintre: &Painter, cadre: &Cadre, traces: &Traces) {
         );
     }
     polyligne(peintre, cadre, &traces.ligne, VERT, EPAISSEUR);
-    polyligne(peintre, cadre, &traces.controle, COULEUR_ACCENT, EPAISSEUR);
+    let epaisseur = match prise {
+        Prise::Aucune => EPAISSEUR,
+        Prise::Survol | Prise::Tenue { .. } => EPAISSEUR_SAISI,
+    };
+    polyligne(peintre, cadre, &traces.controle, COULEUR_ACCENT, epaisseur);
     etiquettes(peintre, cadre, traces);
+    let pointeur = peintre.ctx().input(|i| i.pointer.latest_pos());
+    if let (Prise::Tenue { .. }, Some(pointeur)) = (prise, pointeur) {
+        let largeur = format!("{} m", nombre(traces.decalage.abs(), 2));
+        texte(
+            peintre,
+            pointeur + vec2(14.0, -10.0),
+            &largeur,
+            Color32::WHITE,
+        );
+    }
 }
 
 fn a_l_ecran(cadre: &Cadre, sommet: &Sommet) -> Option<Pos2> {
