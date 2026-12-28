@@ -49,6 +49,7 @@ pub enum OutilPhoto {
     Hauteur,
     Largeur,
     Releve,
+    Simulation,
 }
 
 /// Place trouvée pour l'objet, et ce qui la qualifie.
@@ -515,6 +516,8 @@ impl SessionHauteur {
         self.mesures
             .definir_active(outil == Some(OutilPhoto::Hauteur));
         self.releve.commencer(outil == Some(OutilPhoto::Releve));
+        self.simulation
+            .definir_active(outil == Some(OutilPhoto::Simulation));
     }
 
     pub fn outil(&self) -> Option<OutilPhoto> {
@@ -522,8 +525,17 @@ impl SessionHauteur {
             Some(OutilPhoto::Releve)
         } else if self.mesures.active() {
             Some(OutilPhoto::Hauteur)
+        } else if self.mesures.largeur_active() {
+            Some(OutilPhoto::Largeur)
         } else {
-            self.mesures.largeur_active().then_some(OutilPhoto::Largeur)
+            self.simulation.active().then_some(OutilPhoto::Simulation)
+        }
+    }
+
+    /// Un autre outil lancé sans passer par [`Self::choisir_l_outil`] (liste des mesures) arrête la simulation.
+    pub fn exclure_la_simulation(&mut self) {
+        if self.simulation.active() && self.outil() != Some(OutilPhoto::Simulation) {
+            self.simulation.definir_active(false);
         }
     }
 
@@ -1167,7 +1179,12 @@ mod tests {
     #[test]
     fn un_seul_outil_a_la_fois() {
         let mut hauteur = SessionHauteur::default();
-        for outil in [OutilPhoto::Releve, OutilPhoto::Hauteur, OutilPhoto::Largeur] {
+        for outil in [
+            OutilPhoto::Releve,
+            OutilPhoto::Hauteur,
+            OutilPhoto::Simulation,
+            OutilPhoto::Largeur,
+        ] {
             hauteur.basculer_l_outil(outil);
             assert_eq!(hauteur.outil(), Some(outil));
         }

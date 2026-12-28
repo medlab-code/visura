@@ -49,6 +49,7 @@ use crate::mesures::releve::Releve;
 use crate::mesures::seance::Seance;
 use crate::mesures::valeur_mesuree::ValeurMesuree;
 use crate::profil::{Recalage, Recalages};
+use crate::simulation::Simulation;
 
 /// Début de la verticale tracée : sous le pied (m).
 pub const DROITE_BAS: f64 = -2.0;
@@ -1189,6 +1190,7 @@ pub struct SessionHauteur {
     pub preparations: Preparations,
     /// Relevé d'objets : ses visées sont à part, ses objets vont dans la couche SIG.
     pub releve: Releve,
+    pub simulation: Simulation,
     /// Photo affichée et depuis quand.
     affichee: Option<(String, Instant)>,
     /// Dernière photo pour laquelle la vue a été orientée (ou ignorée).
@@ -1213,6 +1215,7 @@ impl SessionHauteur {
             self.marquer_a_recalculer();
         }
         self.actualiser();
+        self.exclure_la_simulation();
         if let Some(fiche) = affichee.filter(|_| self.pointage().active()) {
             self.preparer_l_affichee(contexte, client, fiche);
         }

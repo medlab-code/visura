@@ -43,6 +43,7 @@ use crate::photo::rendu_photo::{Cible, Parametres, RappelPhoto};
 use crate::photo::telechargement::{REGROUPEMENT, Telechargeur};
 use crate::photo::vignettes::Vignettes;
 use crate::sig::{SessionSig, VueSig};
+use crate::simulation::{self, Simulation};
 
 /// Zoom par point de molette (facteur = exp(point × ce coefficient)).
 const ZOOM_PAR_POINT: f32 = 0.0025;
@@ -50,7 +51,7 @@ const ZOOM_PAR_POINT: f32 = 0.0025;
 /// Largeur de photo à partir de laquelle tout ce qui est posé dessus s'affiche : les deux groupes de boutons du haut, la
 /// colonne de commandes, et la barre de lecture à côté de la carte des dates ; l'étiquette de l'instance demande plus (essai
 /// `tout_s_affiche_sur_la_plus_petite_photo`). La vue partagée, coupée en deux, en demande davantage.
-pub const LARGEUR_MIN: f32 = 500.0;
+pub const LARGEUR_MIN: f32 = 540.0;
 
 /// Gris posé sur la photo de départ de la vue partagée (composantes prémultipliées ; valeur de départ, à ajuster à
 /// l'essai).
@@ -308,6 +309,10 @@ pub fn afficher(
         curseurs || sur_commandes || reduite,
         hauteur,
     );
+    let outil_simulation = hauteur.outil() == Some(OutilPhoto::Simulation);
+    if outil_simulation && masque.is_none() && !(sur_commandes || reduite) {
+        pointer_au_clic(ui, photo, &reponse, cadre, &mut hauteur.simulation);
+    }
     // Les gestes ont pu changer la vue ou la mesure : le dessin suit dans la même image.
     hauteur.actualiser();
     if a_vise
@@ -382,6 +387,14 @@ pub fn afficher(
             facteurs,
             etiquettes,
         );
+        if outil_simulation && masque != Some(Mode::Fiche) {
+            let peintre = ui.painter_at(zone);
+            simulation::dessin::dessiner(&peintre, &cadre, &hauteur.simulation, &photo.fiche.id);
+        }
+        if outil_simulation && masque.is_none() && !reduite && !sur_commandes && !reponse.dragged()
+        {
+            viser_le_point(ui, photo, &reponse, &cadre, facteurs);
+        }
         if let Some(parcelle) = outils.parcelle {
             let camera = Camera {
                 position: photo.fiche.position,
@@ -566,6 +579,60 @@ fn viser_au_clic(
     false
 }
 
+/// Un clic simple pendant la simulation ajoute un point à la liste en cours.
+fn pointer_au_clic(
+    ui: &Ui,
+    photo: &PhotoOuverte,
+    reponse: &eframe::egui::Response,
+    cadre: Option<Cadre>,
+    simulation: &mut Simulation,
+) {
+    if !clic_de_visee(reponse) {
+        return;
+    }
+    if let (Some(cadre), Some(point)) = (cadre, reponse.interact_pointer_pos()) {
+        simulation.pointer(&photo.fiche.id, cadre.depuis_ecran(point));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Au survol pendant la simulation : curseur en croix et loupe de visée.
+fn viser_le_point(
+    ui: &Ui,
+    photo: &PhotoOuverte,
+    reponse: &eframe::egui::Response,
+    cadre: &Cadre,
+    reglage: [f32; 2],
+) {
+    if !reponse.hovered() {
+        return;
+    }
+    ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+    loupe_de_visee(ui, photo, cadre, reglage);
+}
+
+/// Loupe de la visée sous le pointeur.
+fn loupe_de_visee(ui: &Ui, photo: &PhotoOuverte, cadre: &Cadre, reglage: [f32; 2]) {
+    let pointeur = ui
+        .input(|i| i.pointer.latest_pos())
+        .filter(|p| cadre.zone.contains(*p));
+    let largeur = dessin_hauteur::largeur_hd(photo.fiche.dimensions.map(|d| d.0));
+    if let Some(loupe) = Loupe::nouvelle(
+        ui.ctx(),
+        cadre,
+        pointeur.map(|ecran| Visee {
+            ecran,
+            place: Place::AGauche,
+            molette: false,
+        }),
+        largeur,
+    ) {
+        loupe
+            .avec_reglage(reglage)
+            .dessiner(ui, photo, cadre, &Traits::visee());
+    }
+}
+
 /// Dessins de la mesure sur la photo : droite et curseurs, pointillés et croix de la mesure courante ; mesures faites, avec
 /// leurs valeurs, même outil arrêté.
 /// Rend les étiquettes posées, ajoutées à `etiquettes`, que celles des largeurs éviteront.
@@ -631,24 +698,7 @@ pub(crate) fn dessiner_mesures(
     }
     etiqueter_les_fixes(&mut etiquettes);
     if en_visee {
-        let pointeur = ui
-            .input(|i| i.pointer.latest_pos())
-            .filter(|p| cadre.zone.contains(*p));
-        let largeur = dessin_hauteur::largeur_hd(photo.fiche.dimensions.map(|d| d.0));
-        if let Some(loupe) = Loupe::nouvelle(
-            ui.ctx(),
-            cadre,
-            pointeur.map(|ecran| Visee {
-                ecran,
-                place: Place::AGauche,
-                molette: false,
-            }),
-            largeur,
-        ) {
-            loupe
-                .avec_reglage(reglage)
-                .dessiner(ui, photo, cadre, &Traits::visee());
-        }
+        loupe_de_visee(ui, photo, cadre, reglage);
     }
     etiquettes
 }
@@ -685,6 +735,9 @@ fn dessiner_largeurs(
 
 /// Message d'une ligne en haut de la photo : la consigne de la mesure en cours.
 fn message_du_haut(photo: &PhotoOuverte, hauteur: &SessionHauteur) -> Option<String> {
+    if hauteur.outil() == Some(OutilPhoto::Simulation) {
+        return Some(hauteur.simulation.consigne(peut_mesurer(photo)));
+    }
     if hauteur.releve.actif() {
         return Some(if peut_mesurer(photo) {
             panneau_releve::consigne(hauteur).to_owned()
@@ -742,6 +795,8 @@ fn barre_du_haut(
         largeur_active: mesures.largeur_active(),
         releve_possible: peut_mesurer(photo),
         releve_actif: hauteur.releve.actif(),
+        simulation_possible: peut_mesurer(photo),
+        simulation_active: hauteur.outil() == Some(OutilPhoto::Simulation),
         peut_annuler: historique::peut_annuler(hauteur, sig),
         peut_refaire: historique::peut_refaire(hauteur, sig),
         peut_tout_effacer: mesures.peut_tout_effacer(),
@@ -764,6 +819,7 @@ fn barre_du_haut(
         Some(Demande::Hauteur) => hauteur.basculer_l_outil(OutilPhoto::Hauteur),
         Some(Demande::Largeur) => hauteur.basculer_l_outil(OutilPhoto::Largeur),
         Some(Demande::Releve) => hauteur.basculer_l_outil(OutilPhoto::Releve),
+        Some(Demande::Simulation) => hauteur.basculer_l_outil(OutilPhoto::Simulation),
         Some(Demande::Annuler) => historique::annuler(hauteur, sig),
         Some(Demande::Refaire) => historique::refaire(hauteur, sig),
         Some(Demande::ToutEffacer) => hauteur.mesures.tout_effacer(),
@@ -813,6 +869,9 @@ fn barre_du_haut(
         if hauteur.mesures.largeur_active() {
             panneau_flottant_largeur(ui, coin, hauteur);
         }
+        if hauteur.outil() == Some(OutilPhoto::Simulation) {
+            panneau_flottant_simulation(ui, coin, &mut hauteur.simulation);
+        }
         if hauteur.releve.actif() {
             return panneau_flottant_du_releve(ui, coin, hauteur, sig)
                 .map(ActionVisionneuse::Aller);
@@ -861,6 +920,20 @@ fn panneau_flottant_largeur(ui: &Ui, coin: Pos2, hauteur: &mut SessionHauteur) {
             Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(LARGEUR_PANNEAU_HAUTEUR);
                 panneau_largeur::commandes_et_bilan(ui, &mut hauteur.mesures);
+            });
+        });
+}
+
+/// Panneau flottant de la simulation, comme celui de la largeur.
+fn panneau_flottant_simulation(ui: &Ui, coin: Pos2, simulation: &mut Simulation) {
+    Area::new(Id::unique("panneau_flottant_simulation"))
+        .order(Order::Foreground)
+        .fixed_pos(coin + vec2(0.0, ECART_PANNEAU_HAUTEUR))
+        .sense(Sense::click_and_drag())
+        .show(ui.ctx(), |ui| {
+            Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(LARGEUR_PANNEAU_HAUTEUR);
+                simulation::panneau::afficher(ui, simulation);
             });
         });
 }
@@ -1477,6 +1550,7 @@ mod tests {
         interrupteurs: Interrupteurs,
         sig: crate::sig::SessionSig,
         /// Textes dessinés à la dernière image.
+        capture: Capture,
         textes: Vec<String>,
     }
 
@@ -1508,6 +1582,7 @@ mod tests {
                 zone_photo: Rect::NOTHING,
                 interrupteurs: interrupteurs_d_essai(),
                 sig: crate::sig::SessionSig::default(),
+                capture: Capture::default(),
                 textes: Vec::new(),
             }
         }
@@ -1531,12 +1606,13 @@ mod tests {
                 screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 600.0))),
                 ..RawInput::default()
             };
-            let (photo, sig, hauteur, mouvement, vignettes) = (
+            let (photo, sig, hauteur, mouvement, vignettes, capture) = (
                 &mut self.photo,
                 &mut self.sig,
                 &mut self.hauteur,
                 &mut self.mouvement,
                 &mut self.vignettes,
+                &mut self.capture,
             );
             let interrupteurs = self.interrupteurs;
             let mut action = None;
@@ -1555,7 +1631,7 @@ mod tests {
                             instance: Some("IGN"),
                             nom_du_lieu: None,
                             reglage: &mut ReglageImage::default(),
-                            capture: &mut Capture::default(),
+                            capture,
                             sig,
                             masque_fiche: false,
                             zone_photo: &mut None,
@@ -1604,6 +1680,46 @@ mod tests {
             });
         }
         evenements
+    }
+
+    /// Banc dont l'outil est la simulation.
+    fn banc_de_simulation() -> Banc {
+        let mut banc = Banc::nouveau();
+        banc.hauteur.choisir_l_outil(Some(OutilPhoto::Simulation));
+        banc.image(Vec::new());
+        banc
+    }
+
+    fn traits_cliques(banc: &Banc) -> usize {
+        let simulation = &banc.hauteur.simulation;
+        simulation
+            .saisie_de(&banc.photo.fiche.id)
+            .map_or(0, |saisie| saisie.traits.len())
+    }
+
+    #[test]
+    fn un_clic_ajoute_un_point_a_la_simulation_pas_un_clic_sur_la_barre() {
+        let mut banc = banc_de_simulation();
+        let centre = banc.zone_photo.center() + vec2(0.0, 100.0);
+        cliquer(&mut banc, centre);
+        assert_eq!(traits_cliques(&banc), 1);
+        cliquer_barre(&mut banc, Demande::Image);
+        assert_eq!(traits_cliques(&banc), 1);
+        assert_eq!(banc.hauteur.outil(), Some(OutilPhoto::Simulation));
+    }
+
+    #[test]
+    fn l_image_seule_ne_montre_rien_de_la_simulation() {
+        let mut banc = banc_de_simulation();
+        let centre = banc.zone_photo.center() + vec2(0.0, 100.0);
+        cliquer(&mut banc, centre);
+        banc.image(Vec::new());
+        // La croix du trait porte son numéro.
+        assert!(banc.textes.iter().any(|texte| texte == "1"));
+        let id = banc.photo.fiche.id.clone();
+        banc.capture.demander(Mode::ImageSeule, &id, None, false);
+        banc.image(Vec::new());
+        assert!(!banc.textes.iter().any(|texte| texte == "1"));
     }
 
     #[test]

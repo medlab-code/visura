@@ -1,0 +1,318 @@
+// SPDX-FileCopyrightText: 2026 Cédric COCHART
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Outil « Simulation » de la photo (`docs/SIMULATION.md`, lot S1) : caler le sol sur des traits, cliquer le bord de
+//! chaussée, voir la ligne de référence et un tracé de contrôle parallèle.
+//!
+//! Ici, l'état saisi et les gestes ; les calculs sont ceux de `coeur::simulation`.
+//! - [`calcul`] : sol, calage, ligne de référence et tracés d'une saisie ;
+//! - [`lecture`] : relief le long de la route, lu en tâche de fond ;
+//! - [`dessin`] : tracés dans la photo ;
+//! - [`panneau`] : réglages et résultats.
+
+mod calcul;
+pub mod dessin;
+mod lecture;
+pub mod panneau;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use coeur::hauteur::Direction;
+use coeur::simulation::couloir::Couloir;
+use coeur::simulation::traits::{Modulation, TRAITS_MIN};
+use eframe::egui::Context;
+use serde::{Deserialize, Serialize};
+use services::ClientWeb;
+use services::panoramax::Photo;
+
+use crate::dessus::vue_dessus::{EtatCalage, PhotoCalee};
+use crate::mesures::lectures::est_a_360;
+use calcul::{Calcul, Entrees};
+use lecture::{Lectures, SansCouloir};
+
+/// Décalage (m) du tracé de contrôle proposé au départ : à gauche du véhicule.
+const DECALAGE_DE_DEPART: f64 = -3.0;
+/// Décalage (m) le plus grand du tracé de contrôle, d'un côté ou de l'autre.
+pub const DECALAGE_MAX: f64 = 15.0;
+
+/// Ce que désignent les clics dans la photo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pointage {
+    /// Le début des traits d'une ligne discontinue, pour caler le sol.
+    #[default]
+    Traits,
+    /// Le bord de la chaussée, pour la ligne de référence.
+    Bord,
+}
+
+/// Ce que l'utilisateur a saisi sur une photo, dans l'ordre des clics.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Saisie {
+    pub modulation: Modulation,
+    pub traits: Vec<Direction>,
+    pub bord: Vec<Direction>,
+    /// Décalage (m) du tracé de contrôle, positif à droite du véhicule.
+    pub decalage: f64,
+}
+
+impl Default for Saisie {
+    fn default() -> Self {
+        Self {
+            modulation: Modulation::T2,
+            traits: Vec::new(),
+            bord: Vec::new(),
+            decalage: DECALAGE_DE_DEPART,
+        }
+    }
+}
+
+#[derive(Default)]
+struct EtatDeLaPhoto {
+    saisie: Saisie,
+    pointage: Pointage,
+}
+
+impl EtatDeLaPhoto {
+    /// La liste que les clics allongent.
+    fn liste(&mut self) -> &mut Vec<Direction> {
+        match self.pointage {
+            Pointage::Traits => &mut self.saisie.traits,
+            Pointage::Bord => &mut self.saisie.bord,
+        }
+    }
+}
+
+/// La photo affichée à cette image.
+struct Affichee {
+    photo: String,
+    /// Photo à 360° munie de son cap.
+    possible: bool,
+    /// Sa pose, une fois le calage de Visura fini.
+    posee: Option<PhotoCalee>,
+}
+
+/// L'état de l'outil, tenu par `SessionHauteur`.
+#[derive(Default)]
+pub struct Simulation {
+    active: bool,
+    /// Saisie de chaque photo, par UUID entier.
+    photos: HashMap<String, EtatDeLaPhoto>,
+    lectures: Lectures,
+    affichee: Option<Affichee>,
+    calcul: Option<Calcul>,
+}
+
+impl Simulation {
+    pub fn active(&self) -> bool {
+        self.active
+    }
+
+    pub fn definir_active(&mut self, active: bool) {
+        self.active = active;
+        self.actualiser();
+    }
+
+    /// À chaque image : relève les lectures du relief, lance celle de la photo affichée si l'outil est actif, puis refait
+    /// le calcul si la photo, sa pose ou son relief ont changé.
+    pub fn avancer(
+        &mut self,
+        contexte: &Context,
+        client: &Arc<ClientWeb>,
+        affichee: Option<&Photo>,
+        posee: Option<PhotoCalee>,
+    ) {
+        self.lectures.relever();
+        if let Some(fiche) = affichee.filter(|fiche| self.active && possible(fiche)) {
+            self.lectures.lancer_si_absente(contexte, client, fiche);
+        }
+        self.suivre(affichee, posee);
+    }
+
+    /// Retient la photo affichée et sa pose.
+    fn suivre(&mut self, affichee: Option<&Photo>, posee: Option<PhotoCalee>) {
+        self.affichee = affichee.map(|fiche| Affichee {
+            photo: fiche.id.clone(),
+            possible: possible(fiche),
+            posee: posee
+                .filter(|posee| posee.photo == fiche.id && posee.etat != EtatCalage::EnCours),
+        });
+        self.actualiser();
+    }
+
+    /// Refait le calcul de la photo affichée, seulement si ce dont il dépend a changé.
+    fn actualiser(&mut self) {
+        let Some(entrees) = self.entrees() else {
+            self.calcul = None;
+            return;
+        };
+        let decalage = self.saisie().decalage;
+        match &mut self.calcul {
+            Some(calcul) if calcul.entrees == entrees => calcul.regler_decalage(decalage),
+            _ => self.calcul = Some(Calcul::nouveau(entrees, decalage)),
+        }
+    }
+
+    /// Ce dont le calcul dépend ; `None` outil arrêté, sans pose ou sans rien de saisi.
+    fn entrees(&self) -> Option<Entrees> {
+        let affichee = self.affichee.as_ref().filter(|_| self.active)?;
+        let posee = affichee.posee.as_ref()?;
+        let saisie = &self.photos.get(&affichee.photo)?.saisie;
+        Some(Entrees {
+            photo: affichee.photo.clone(),
+            pose: posee.pose,
+            couloir: self.couloir(),
+            modulation: saisie.modulation,
+            traits: saisie.traits.clone(),
+            bord: saisie.bord.clone(),
+        })
+    }
+
+    /// Relief de la photo affichée ; `None` s'il n'est pas lu, ou si la pose suppose un sol plat.
+    fn couloir(&self) -> Option<Arc<Couloir>> {
+        let affichee = self.affichee.as_ref()?;
+        affichee
+            .posee
+            .as_ref()?
+            .pose
+            .sol_plat
+            .is_none()
+            .then_some(())?;
+        match self.lectures.issue(&affichee.photo)? {
+            Ok(couloir) => Some(Arc::clone(couloir)),
+            Err(_) => None,
+        }
+    }
+
+    // -- Gestes --------------------------------------------------------------------------------------------------
+
+    /// Un clic dans la photo `photo` : un point de plus dans la liste en cours.
+    pub fn pointer(&mut self, photo: &str, direction: Direction) {
+        let etat = self.photos.entry(photo.to_owned()).or_default();
+        etat.liste().push(direction);
+        self.actualiser();
+    }
+
+    /// Applique `geste` à la saisie de la photo affichée.
+    fn modifier(&mut self, geste: impl FnOnce(&mut EtatDeLaPhoto)) {
+        let Some(affichee) = &self.affichee else {
+            return;
+        };
+        geste(self.photos.entry(affichee.photo.clone()).or_default());
+        self.actualiser();
+    }
+
+    pub fn choisir_le_pointage(&mut self, pointage: Pointage) {
+        self.modifier(|etat| etat.pointage = pointage);
+    }
+
+    pub fn choisir_la_modulation(&mut self, modulation: Modulation) {
+        self.modifier(|etat| etat.saisie.modulation = modulation);
+    }
+
+    pub fn regler_le_decalage(&mut self, decalage: f64) {
+        self.modifier(|etat| etat.saisie.decalage = decalage.clamp(-DECALAGE_MAX, DECALAGE_MAX));
+    }
+
+    pub fn retirer_le_dernier_point(&mut self) {
+        self.modifier(|etat| {
+            etat.liste().pop();
+        });
+    }
+
+    /// Efface la liste en cours de pointage.
+    pub fn effacer_la_liste(&mut self) {
+        self.modifier(|etat| etat.liste().clear());
+    }
+
+    /// Relance la lecture du relief de la photo affichée.
+    pub fn reessayer_la_lecture(&mut self) {
+        if let Some(affichee) = &self.affichee {
+            self.lectures.oublier(&affichee.photo);
+        }
+    }
+
+    // -- Lecture de l'état ---------------------------------------------------------------------------------------
+
+    fn etat_affiche(&self) -> Option<&EtatDeLaPhoto> {
+        self.photos.get(&self.affichee.as_ref()?.photo)
+    }
+
+    /// Saisie de la photo affichée (vide tant que rien n'y est fait).
+    pub fn saisie(&self) -> Saisie {
+        self.etat_affiche()
+            .map_or_else(Saisie::default, |etat| etat.saisie.clone())
+    }
+
+    /// Saisie d'une photo, si elle en a une.
+    pub fn saisie_de(&self, photo: &str) -> Option<&Saisie> {
+        self.photos.get(photo).map(|etat| &etat.saisie)
+    }
+
+    pub fn pointage(&self) -> Pointage {
+        self.etat_affiche()
+            .map_or_else(Pointage::default, |etat| etat.pointage)
+    }
+
+    /// Calcul de la photo affichée, outil actif.
+    fn calcul(&self) -> Option<&Calcul> {
+        self.calcul.as_ref()
+    }
+
+    /// Photo affichée sur laquelle on peut simuler.
+    fn photo_possible(&self) -> bool {
+        self.affichee.as_ref().is_some_and(|a| a.possible)
+    }
+
+    fn posee(&self) -> Option<&PhotoCalee> {
+        self.affichee.as_ref()?.posee.as_ref()
+    }
+
+    /// Issue de la lecture du relief de la photo affichée ; `None` tant qu'elle est en cours.
+    fn relief(&self) -> Option<Result<(), &SansCouloir>> {
+        let issue = self.lectures.issue(&self.affichee.as_ref()?.photo)?;
+        Some(issue.as_ref().map(|_| ()))
+    }
+
+    /// Consigne d'une ligne en haut de la photo.
+    pub fn consigne(&self, possible: bool) -> String {
+        if !possible {
+            return "La simulation demande une photo à 360° qui a son cap".to_owned();
+        }
+        if self.posee().is_none() {
+            return "Calage de la photo en cours…".to_owned();
+        }
+        let saisie = self.saisie();
+        let calage = self.calcul().and_then(|calcul| calcul.calage.as_ref());
+        match self.pointage() {
+            Pointage::Traits => match calage {
+                Some(Ok(_)) => {
+                    "Sol calé : ajoutez des traits, ou passez au bord de chaussée dans le panneau"
+                        .to_owned()
+                }
+                Some(Err(_)) if saisie.traits.len() >= TRAITS_MIN => {
+                    "Calage refusé : voir le panneau".to_owned()
+                }
+                _ => format!(
+                    "Cliquez le début d'au moins {TRAITS_MIN} traits successifs d'une ligne discontinue ({} cliqués)",
+                    saisie.traits.len()
+                ),
+            },
+            Pointage::Bord if saisie.bord.len() < 2 => {
+                "Cliquez des points le long du bord de chaussée".to_owned()
+            }
+            Pointage::Bord => {
+                "Réglez le tracé de contrôle dans le panneau, ou ajoutez des points au bord"
+                    .to_owned()
+            }
+        }
+    }
+}
+
+/// On ne simule que sur une photo à 360° munie de son cap.
+fn possible(fiche: &Photo) -> bool {
+    est_a_360(fiche) && fiche.cap_de_mesure().is_some()
+}
+
+#[cfg(test)]
+pub mod essais;

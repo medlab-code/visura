@@ -219,6 +219,15 @@ impl Decor {
         decor
     }
 
+    /// La simulation d'une scène de synthèse.
+    fn avec_la_simulation() -> Self {
+        let mut decor = Self::new();
+        let (simulation, photo) = crate::simulation::essais::scene();
+        decor.photo.fiche = photo;
+        decor.hauteur.simulation = simulation;
+        decor
+    }
+
     /// Les mêmes mesures, une largeur en cours, une longueur et une surface.
     fn avec_toutes_les_mesures() -> Self {
         let mut decor = Self::avec_une_hauteur(true);
@@ -385,7 +394,11 @@ fn aucun_onglet_ne_deborde_du_panneau() {
     for largeur in [280.0, 464.0] {
         let taille = vec2(largeur, 900.0);
         for onglet in Onglet::HAUT.into_iter().chain(Onglet::BAS) {
-            for decor in [Decor::avec_toutes_les_mesures, Decor::avec_les_outils] {
+            for decor in [
+                Decor::avec_toutes_les_mesures,
+                Decor::avec_les_outils,
+                Decor::avec_la_simulation,
+            ] {
                 let contexte = Context::default();
                 theme::appliquer(&contexte);
                 let (mut decor, mut boite) = (decor(), Boite::new(onglet, false));
@@ -483,6 +496,12 @@ fn planche_de_la_boite() {
         ("hauteur-2", taille, mesures, || {
             Decor::avec_une_hauteur(true)
         }),
+        (
+            "simulation",
+            vec2(taille.x, 900.0),
+            mesures,
+            Decor::avec_la_simulation,
+        ),
         ("largeur", taille, mesures, Decor::avec_toutes_les_mesures),
         ("liste", taille, mesures, Decor::avec_toutes_les_mesures),
         (

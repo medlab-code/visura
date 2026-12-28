@@ -22,6 +22,7 @@ pub mod releve;
 pub mod relief;
 pub mod repere;
 pub mod sig;
+pub mod simulation;
 pub mod sol;
 pub mod sol_vehicule;
 mod somme;

@@ -1278,7 +1278,7 @@ fn reste_a_attendre(ecoule: Duration) -> Option<Duration> {
         .filter(|reste| !reste.is_zero())
 }
 
-fn texte_raison(raison: RaisonSolPlat) -> &'static str {
+pub fn texte_raison(raison: RaisonSolPlat) -> &'static str {
     match raison {
         RaisonSolPlat::Case => "« Sol plat » allumé",
         RaisonSolPlat::SurUnPont => "photo prise sur un pont",

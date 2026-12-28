@@ -3,7 +3,7 @@
 
 # Simulation d'aménagements : plan
 
-Date : 28/12/2026. Statut : S0 fait, S1 à faire. Branche : `simulation`, issue de `dev`.
+Date : 28/12/2026. Statut : S0 fait, S1 écrit, à valider par l'auteur. Branche : `simulation`, issue de `dev`.
 
 Montrer un projet de signalisation (marquage au sol, panneaux et mâts) dans une photo Panoramax, pour une présentation :
 une image fixe avant/après. Les dessins viennent du dépôt `medlab-code/ressources-iisr`.
@@ -40,8 +40,16 @@ virage à l'ombre des arbres. Script jetable.
 |---|---|
 | Sans calage | 45 m à 100 m |
 | Tangage calé sur les traits, sol plat | moins de 1 m jusqu'à 100 m |
-| Même calage, relief LiDAR HD peu lissé (2 m) | jusqu'à 12 m : 2 à 3 cm de bruit suffisent |
+| Tangage calé sur les traits, relief LiDAR HD lissé à 5 m | moins de 1,5 m jusqu'à 100 m |
 | Tangage qui rend les deux bords parallèles | largeurs constantes à 2 % près environ sur trois photos, mais distance fausse de 16 % (24 m au lieu de 29) dans le virage, contrôlée par un joint d'enrobé revu de près ; échec à l'ombre |
+
+Une première version de ce tableau donnait jusqu'à 12 m d'erreur avec le LiDAR. La cause était l'ajustement, pas le relief :
+calé sur les écarts entre traits successifs, le calcul s'arrête sur une mauvaise solution ; calé sur les **distances
+cumulées**, le même relief est juste. Contrôle sur une seule route, plate et droite.
+
+Essai de S1 dans l'application, même photo, sept traits cliqués : le tracé parallèle suit le bord opposé jusqu'à 60 m, pour
+une chaussée de 7,10 m ± 0,19 m (l'essai jetable donnait 6,8 m ± 0,3). Au loin, une hauteur de caméra connue à 5 cm près
+laisse jusqu'à 5 m d'erreur de distance à 100 m : l'incertitude affichée la couvre.
 
 L'affinage est donc indispensable au loin. Les bords parallèles ne servent que de repli : la largeur d'une route varie. Les
 distances des trois autres photos ne sont pas contrôlées.
@@ -75,11 +83,12 @@ La vue du dessus lit le relief à ±25 m et n'en montre que ±15 m. La simulatio
 
 - Départ : pose déjà calculée (`coeur::dessus::pose`) et relief LiDAR HD, lu dans un couloir le long de la route plutôt
   que dans un carré plus grand.
-- Relief fortement lissé le long de la route : au loin, 2 à 3 cm de bruit déplacent le sol de plusieurs mètres (§ 2.1).
+- Relief lissé à 5 m le long de la route (§ 2.1), avec son dévers.
 - Affinage du tangage, par ordre de préférence :
   1. une ligne à traits réguliers, désignée avec son type ;
   2. un point du sol (joint, reprise d'enrobé) visé dans deux photos, avec la triangulation existante ;
   3. les deux bords supposés parallèles, signalé comme approximatif.
+  S1 ne fait que la première ; les deux autres viendront avec un cas réel sans marquage régulier.
 - Repli : sol plat, avec un avertissement.
 - Au-delà de la distance où le sol est fiable, la peinture s'arrête en fondu et l'interface le signale.
 
@@ -170,7 +179,7 @@ Chaque lot s'arrête sur une validation de l'auteur à l'écran.
 | Lot | Contenu | Validé quand |
 |---|---|---|
 | S0 | **Fait le 28/12/2026** : essais jetables sur quatre photos difficiles (§ 2.1) | Affinage indispensable au loin ; distance contrôlée sur deux photos, rendu à valider par l'auteur |
-| S1 | Sol à 100 m, ligne de référence, tracé de contrôle dans la photo | La courbe suit le bord cliqué ; une largeur connue est retrouvée dans l'incertitude annoncée |
+| S1 | **Écrit le 28/12/2026** : sol à 100 m, ligne de référence, tracé de contrôle dans la photo | La courbe suit le bord cliqué ; une largeur connue est retrouvée dans l'incertitude annoncée |
 | S2 | Lignes, bande cyclable, figurines, flèches ; largeur restante | La bande de l'essai est refaite et sa largeur se règle en direct |
 | S3 | Effacements, masques, export avant/après d'une vue | L'image de l'essai est refaite sans script : **première version utile** |
 | S4 | Panneaux, mâts, ombre, alertes d'implantation, import SVG | `C113` et `C114` posés et accordés à la photo |

@@ -29,6 +29,7 @@ mod ponts;
 mod profil;
 mod services_reseau;
 mod sig;
+mod simulation;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -839,8 +840,9 @@ impl Visura {
     /// À chaque image : fait avancer la vue du dessus (préparation, terrain, pose), demande au téléchargeur les tuiles du
     /// sol, puis la rend si quelque chose a changé.
     fn avancer_la_vue_du_dessus(&mut self, contexte: &Context, cadre: &eframe::Frame) {
-        self.vue_dessus
-            .demander_le_calage(self.hauteur.mesures.largeur_active());
+        let calage_demande =
+            self.hauteur.mesures.largeur_active() || self.hauteur.simulation.active();
+        self.vue_dessus.demander_le_calage(calage_demande);
         self.vue_dessus.avancer(
             contexte,
             &self.client,
@@ -853,6 +855,12 @@ impl Visura {
             .liberer_sauf(&self.vue_dessus.cotes_des_voisines());
         self.masquer_le_vehicule_de_la_photo(contexte, cadre);
         self.suivre_la_photo_pour_la_largeur();
+        self.hauteur.simulation.avancer(
+            contexte,
+            &self.client,
+            self.photo.as_ref().map(|photo| &photo.fiche),
+            self.vue_dessus.photo_calee(),
+        );
         if self.vue_dessus.allumee
             && self.vue_dessus.terrain_lu()
             && let Some(chrono) = &mut self.chrono

@@ -13,10 +13,13 @@ use eframe::egui::{
 };
 use services::{Application, ClientWeb};
 
+use coeur::vue::Vue;
+
 use crate::carte::Fond;
 use crate::carte::{barre_outils_carte, menu_carte, selecteur_fond};
 use crate::fenetre::disposition::Disposition;
 use crate::fenetre::{a_propos, disposition};
+use crate::mesures::dessin_hauteur::Cadre;
 use crate::mesures::mesure_carte::Outil;
 use crate::mesures::mesure_hauteur::Mesures;
 use crate::photo::barre_photo::Demande;
@@ -36,6 +39,7 @@ use crate::ponts::essais::pont_joly;
 use crate::profil::{self, PhotoDuProfil, Preferences, ProfilEnTravers};
 use crate::sig::ActionSensible;
 use crate::sig::confirmation_sig;
+use crate::simulation::dessin;
 
 pub fn client() -> Arc<ClientWeb> {
     let application = Application {
@@ -119,6 +123,7 @@ fn visionneuse(contexte: &Context, taille: Vec2, ouvert: Option<Demande>) -> Ful
         hauteur_possible: true,
         largeur_possible: true,
         releve_possible: true,
+        simulation_possible: true,
         largeur_active: true,
         peut_annuler: true,
         peut_tout_effacer: true,
@@ -183,6 +188,26 @@ fn visionneuse(contexte: &Context, taille: Vec2, ouvert: Option<Demande>) -> Ful
         reglage_image::afficher(ui, bouton, ancre, &mut reglage);
         let (bouton, ancre) = place(Demande::Capture);
         capture::afficher_menu(ui, bouton, ancre, &mut capture);
+    })
+}
+
+/// La simulation d'une scène de synthèse, sur une chaussée unie : la photo elle-même ne se rend pas sans carte graphique.
+fn simulation(contexte: &Context, taille: Vec2) -> FullOutput {
+    let (simulation, photo) = crate::simulation::essais::scene();
+    image(contexte, taille, |ui, zone| {
+        let cadre = Cadre {
+            cap_mesure: 0.0,
+            vue: Vue {
+                lacet: 0.0,
+                tangage: -0.15,
+                champ_vertical: 0.9,
+            },
+            zone,
+            rapport: f64::from(zone.width() / zone.height()),
+        };
+        let peintre = ui.painter_at(zone);
+        peintre.rect_filled(zone, 0.0, Color32::from_gray(110));
+        dessin::dessiner(&peintre, &cadre, &simulation, &photo.id);
     })
 }
 
@@ -263,9 +288,10 @@ fn fenetre_du_profil(contexte: &Context, taille: Vec2) -> FullOutput {
 #[test]
 #[ignore = "écrit des images à regarder"]
 fn planche_des_barres() {
-    type Vue = (&'static str, Vec2, fn(&Context, Vec2) -> FullOutput);
+    type Planche = (&'static str, Vec2, fn(&Context, Vec2) -> FullOutput);
     let photo = vec2(1000.0, 440.0);
-    let vues: [Vue; 8] = [
+    let vues: [Planche; 9] = [
+        ("simulation", photo, simulation),
         ("menu", vec2(310.0, 300.0), menu),
         ("confirmation", vec2(460.0, 200.0), confirmation),
         ("photo", photo, |c, t| visionneuse(c, t, None)),
