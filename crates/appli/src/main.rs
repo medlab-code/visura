@@ -88,7 +88,8 @@ use photo::telechargement::Telechargeur;
 use photo::vignettes::Vignettes;
 use photo::visionneuse::{ActionVisionneuse, Interrupteurs, Outils};
 use photo::voisines::{
-    FichesConnues, PhotoPrete, Voisine, Voisines, chaine_devant, photos_a_preparer,
+    Avance, FichesConnues, PHOTOS_DEVANT, PhotoPrete, Sens, Voisine, Voisines, chaine_devant,
+    photos_a_preparer,
 };
 use photo::{Alentours, CHAMP_OUVERTURE_DEG, PhotoOuverte, Regard};
 use photo::{visionneuse, voisines};
@@ -152,6 +153,8 @@ struct Visura {
     generation: u64,
     /// Instant de la dernière ouverture de photo : reconnaît un défilement.
     derniere_ouverture: Option<Instant>,
+    /// Temps écoulé entre les deux dernières ouvertures.
+    dernier_ecart: Option<Duration>,
     /// Plus grande dimension de texture de la carte graphique.
     limite_texture: u32,
     /// Vue du dessus de la photo : état et rendu (la texture est posée sur la carte).
@@ -340,6 +343,7 @@ impl Visura {
                 .is_none_or(|valeur| valeur != "0"),
             generation: 0,
             derniere_ouverture: None,
+            dernier_ecart: None,
             limite_texture,
             vue_dessus,
             rendu_dessus,
@@ -489,7 +493,7 @@ impl Visura {
             return;
         }
         let courante = photo.fiche.clone();
-        let (devant, _) = chaine_devant(&courante, lecteur.sens, &mut |id| {
+        let (devant, _) = chaine_devant(&courante, lecteur.sens, PHOTOS_DEVANT, &mut |id| {
             self.voisines
                 .fiche(id)
                 .cloned()
@@ -519,7 +523,25 @@ impl Visura {
         }
     }
 
-    /// Prépare les photos voisines, et celle à deux pas dans le sens de la marche, une fois la photo courante affichée.
+    /// Ce qu'il faut préparer devant la photo : davantage en lecture rapide ou touche tenue. Pas en marche arrière sur le
+    /// méta-catalogue, qui ne rend les fiches précédentes que quelques-unes à la fois.
+    fn avance(&self) -> Avance {
+        let defilement = self.lecture.sans_hd()
+            || photo::defilement_en_cours(
+                self.derniere_ouverture,
+                self.dernier_ecart,
+                Instant::now(),
+            );
+        let paquets =
+            self.lecture.sens() == Sens::Avant || self.filtres.api().rend_les_precedentes();
+        if defilement && paquets {
+            Avance::DEFILEMENT
+        } else {
+            Avance::NORMALE
+        }
+    }
+
+    /// Prépare les photos voisines, et celles à plusieurs pas dans le sens de la marche, une fois la photo courante affichée.
     fn preparer_voisines(&mut self, contexte: &Context) {
         // Pendant une ouverture, la photo affichée va être remplacée : préparer ses voisines relancerait celle qu'on ouvre.
         if self.recherches.ouverture.is_some() {
@@ -533,7 +555,7 @@ impl Visura {
         else {
             return;
         };
-        let a_preparer = photos_a_preparer(&courante, self.lecture.sens(), |id| {
+        let a_preparer = photos_a_preparer(&courante, self.lecture.sens(), self.avance(), |id| {
             self.voisines
                 .fiche(id)
                 .cloned()
@@ -712,6 +734,7 @@ impl Visura {
             .derniere_ouverture
             .replace(maintenant)
             .map(|derniere| maintenant.saturating_duration_since(derniere));
+        self.dernier_ecart = ecart;
         let photo = PhotoOuverte::ouvrir(fiche, self.generation, self.limite_texture, regard)
             .avec_rapport_de(self.photo.as_ref())
             .avec_sd(sd)

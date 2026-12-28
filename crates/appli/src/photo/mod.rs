@@ -110,6 +110,17 @@ pub fn attente_hd(ecart: Option<Duration>) -> Duration {
     }
 }
 
+/// Vrai si la dernière photo, ouverte à `derniere` et `ecart` après la précédente, fait partie d'un défilement encore en
+/// cours.
+pub fn defilement_en_cours(
+    derniere: Option<Instant>,
+    ecart: Option<Duration>,
+    maintenant: Instant,
+) -> bool {
+    ecart.is_some_and(|ecart| ecart < ENCHAINEMENT)
+        && derniere.is_some_and(|d| maintenant.saturating_duration_since(d) < ENCHAINEMENT)
+}
+
 /// Photo d'une autre séquence, proche de la photo ouverte.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhotoProche {
@@ -771,6 +782,7 @@ pub mod essais {
             grille: None,
             precedente: None,
             suivante: None,
+            rang: None,
             site: None,
         }
     }
@@ -1236,6 +1248,22 @@ mod tests {
         assert_eq!([&toutes[0], &toutes[2]], [&propres[0], &propres[1]]);
         assert_eq!([&toutes[1], &toutes[3]], [&voisines[0], &voisines[1]]);
         assert_eq!(toutes[4..], propres[2..]);
+    }
+
+    #[test]
+    fn un_defilement_finit_quand_on_reste_sur_une_photo() {
+        let ouverte = Instant::now();
+        let en_cours = |ecart_ms, depuis_ms| {
+            defilement_en_cours(
+                Some(ouverte),
+                Some(Duration::from_millis(ecart_ms)),
+                ouverte + Duration::from_millis(depuis_ms),
+            )
+        };
+        assert!(en_cours(100, 100));
+        assert!(!en_cours(100, 1000), "arrêté");
+        assert!(!en_cours(2000, 100), "photos regardées une à une");
+        assert!(!defilement_en_cours(Some(ouverte), None, ouverte));
     }
 
     #[test]

@@ -147,8 +147,8 @@ impl Recherches {
             && self.paquet_demande_pour.as_deref() != Some(&courante.id)
     }
 
-    /// Demande les fiches de la séquence autour de `depart` : les photos suivantes en marche avant (un seul appel), la
-    /// recherche de la séquence en marche arrière.
+    /// Demande les fiches de la séquence autour de `depart` : les photos suivantes ou précédentes selon le sens,
+    /// en un seul appel ; sur le méta-catalogue, la recherche autour de la photo en marche arrière.
     pub fn demander_paquet(
         &mut self,
         contexte: &Context,
@@ -231,15 +231,16 @@ fn fiches_de_la_sequence(
     let Some(sequence) = &depart.sequence else {
         return Ok(Vec::new());
     };
-    match (sens, &depart.date) {
-        (Sens::Avant, Some(date)) => source.api.photos_suivantes_de_la_sequence(
-            &source.client,
-            sequence,
-            date,
-            TAILLE_PAQUET,
-        ),
-        (Sens::Avant, None) => Ok(Vec::new()),
-        (Sens::Arriere, _) => source.photos_autour(
+    match sens {
+        Sens::Avant => {
+            source
+                .api
+                .photos_suivantes_de_la_sequence(&source.client, depart, TAILLE_PAQUET)
+        }
+        Sens::Arriere if source.api.rend_les_precedentes() => source
+            .api
+            .photos_precedentes_de_la_sequence(&source.client, depart, TAILLE_PAQUET),
+        Sens::Arriere => source.photos_autour(
             depart.position,
             RAYON_SEQUENCE_M,
             Some(sequence),
