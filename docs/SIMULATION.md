@@ -3,7 +3,7 @@
 
 # Simulation d'aménagements : plan
 
-Date : 28/12/2026. Statut : à faire. Branche : `simulation`, issue de `dev`.
+Date : 28/12/2026. Statut : S0 fait, S1 à faire. Branche : `simulation`, issue de `dev`.
 
 Montrer un projet de signalisation (marquage au sol, panneaux et mâts) dans une photo Panoramax, pour une présentation :
 une image fixe avant/après. Les dessins viennent du dépôt `medlab-code/ressources-iisr`.
@@ -28,7 +28,32 @@ déplacé avec ses flèches, ligne `T3` de 5u, figurines vélo et `C113` sur mâ
 - Les traits de rive `T2` (3 m, vide de 3,50 m) suffisent à caler le sol : écart de 1,5 pixel HD au plus sur 100 m environ.
 - Copier l'enrobé voisin efface bien une ligne. Les reprises de couleur obligent à pouvoir choisir la zone copiée.
 - À corriger : arrêt net de la ligne à 100 m, peinture trop uniforme, bleu du panneau trop vif, ombre détachée du mât.
-- Non éprouvé : virage, ombres d'arbres, véhicules sur les lignes, route sans marquage régulier, bosse ou creux.
+
+### 2.1 Lot S0 : quatre photos difficiles (28/12/2026)
+
+Photos du Département, choisies pour l'essai : virage en descente, rue avec véhicules garés, route étroite sans marquage,
+virage à l'ombre des arbres. Script jetable.
+
+**Sol.** Vérité : les traits `T2` de la première photo, sur une route plate, caméra supposée à 1,93 m.
+
+| Méthode | Erreur de distance |
+|---|---|
+| Sans calage | 45 m à 100 m |
+| Tangage calé sur les traits, sol plat | moins de 1 m jusqu'à 100 m |
+| Même calage, relief LiDAR HD peu lissé (2 m) | jusqu'à 12 m : 2 à 3 cm de bruit suffisent |
+| Tangage qui rend les deux bords parallèles | largeurs constantes à 2 % près environ sur trois photos, mais distance fausse de 16 % (24 m au lieu de 29) dans le virage, contrôlée par un joint d'enrobé revu de près ; échec à l'ombre |
+
+L'affinage est donc indispensable au loin. Les bords parallèles ne servent que de repli : la largeur d'une route varie. Les
+distances des trois autres photos ne sont pas contrôlées.
+
+**Rendu.**
+
+| Cas | Tient | Casse |
+|---|---|---|
+| Virage | Axe effacé et déplacé, bande qui suit la courbe | Bavure d'effacement contre le capot |
+| Rue | Ligne derrière les voitures et assombrie dans leur ombre | Contours des voitures entièrement tracés à la main |
+| Sans marquage | Lignes de rive des deux côtés | Panneau dans le feuillage : le masque fait collage |
+| Ombres | Les taches d'ombre traversent la peinture, bords nets | Traits ternes et bleutés à l'ombre, à peine visibles au-delà de 30 m |
 
 ## 3. Principe
 
@@ -50,8 +75,11 @@ La vue du dessus lit le relief à ±25 m et n'en montre que ±15 m. La simulatio
 
 - Départ : pose déjà calculée (`coeur::dessus::pose`) et relief LiDAR HD, lu dans un couloir le long de la route plutôt
   que dans un carré plus grand.
-- Affinage facultatif : l'utilisateur désigne une ligne à traits réguliers et son type ; ses débuts et fins de traits
-  corrigent la hauteur, la pente et le profil du sol.
+- Relief fortement lissé le long de la route : au loin, 2 à 3 cm de bruit déplacent le sol de plusieurs mètres (§ 2.1).
+- Affinage du tangage, par ordre de préférence :
+  1. une ligne à traits réguliers, désignée avec son type ;
+  2. un point du sol (joint, reprise d'enrobé) visé dans deux photos, avec la triangulation existante ;
+  3. les deux bords supposés parallèles, signalé comme approximatif.
 - Repli : sol plat, avec un avertissement.
 - Au-delà de la distance où le sol est fiable, la peinture s'arrête en fondu et l'interface le signale.
 
@@ -86,8 +114,9 @@ distance, donc même grain et même flou. La teinte est accordée aux deux bords
 
 ### 3.5 Peinture
 
-Blanc accordé aux marques de la photo, grain de l'enrobé conservé, légère usure. L'état « neuf » ou « usagé » est un
-réglage. Les motifs de `marquage/` sont à l'échelle 1 unité = 1 cm.
+La peinture **multiplie** l'enrobé de la photo au lieu de le couvrir d'un blanc fixe : ombres et teinte la traversent, le
+grain est gardé en partie. Un réglage d'éclaircissement à l'ombre garde la peinture lisible. L'état « neuf » ou « usagé »
+est un réglage. Les motifs de `marquage/` sont à l'échelle 1 unité = 1 cm.
 
 ### 3.6 Panneaux et mâts
 
@@ -140,7 +169,7 @@ Chaque lot s'arrête sur une validation de l'auteur à l'écran.
 
 | Lot | Contenu | Validé quand |
 |---|---|---|
-| S0 | Essais jetables sur trois photos difficiles : virage, traverse avec ombres et véhicules, route sans marquage régulier | On sait jusqu'à quelle distance le sol est fiable dans chaque cas, et si l'affinage est indispensable |
+| S0 | **Fait le 28/12/2026** : essais jetables sur quatre photos difficiles (§ 2.1) | Affinage indispensable au loin ; distance contrôlée sur deux photos, rendu à valider par l'auteur |
 | S1 | Sol à 100 m, ligne de référence, tracé de contrôle dans la photo | La courbe suit le bord cliqué ; une largeur connue est retrouvée dans l'incertitude annoncée |
 | S2 | Lignes, bande cyclable, figurines, flèches ; largeur restante | La bande de l'essai est refaite et sa largeur se règle en direct |
 | S3 | Effacements, masques, export avant/après d'une vue | L'image de l'essai est refaite sans script : **première version utile** |
@@ -160,7 +189,7 @@ Le format des objets est sérialisable dès S1, pour que S5 n'oblige pas à le r
 
 | Risque | Réponse |
 |---|---|
-| Sol faux au loin : la ligne flotte ou change de largeur | S0 avant tout code ; affinage par les traits ; fondu au-delà de la distance fiable |
+| Sol faux au loin : la ligne flotte ou change de largeur | Affinage par les traits ou par un point visé dans deux photos ; fondu au-delà de la distance fiable |
 | Ombres d'arbres sur l'enrobé copié | Zone copiée réglable ; sinon, choisir une autre photo |
 | Véhicules sur les lignes | Masque tracé à la main |
 | Image crue sur parole | Mention « Simulation » toujours présente, largeur restante affichée |
@@ -169,9 +198,8 @@ Le format des objets est sérialisable dès S1, pour que S5 n'oblige pas à le r
 
 ## 8. À trancher par l'auteur
 
-1. Photos de S0 : un virage, une traverse, une route sans marquage régulier.
-2. Panneaux de la première sélection. Proposition : `C113`, `C114`, `B22a`, `B40`, `A21`, `AB3a`, `AB4`, `B14`, puis ceux
+1. Panneaux de la première sélection. Proposition : `C113`, `C114`, `B22a`, `B40`, `A21`, `AB3a`, `AB4`, `B14`, puis ceux
    des dernières demandes réelles.
-3. Valeur de u (IISR 7e partie, § C) : 7,5 cm sur les routes à chaussées séparées ou à 4 voies de rase campagne, 6 cm sur
+2. Valeur de u (IISR 7e partie, § C) : 7,5 cm sur les routes à chaussées séparées ou à 4 voies de rase campagne, 6 cm sur
    les routes importantes, 5 cm sur les autres. Proposition : un choix par projet, sans valeur devinée, puisque u doit
    rester homogène sur tout l'itinéraire. L'essai a pris 6 cm.
