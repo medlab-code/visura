@@ -17,6 +17,8 @@ pub struct Cle {
     pub table: [i32; ENTREES_MAX],
     /// Version du masque du véhicule dessiné par-dessus la photo ; `None` : véhicule visible.
     pub masque: Option<u64>,
+    /// Version du marquage simulé peint sur la photo ; `None` : photo d'origine.
+    pub peinture: Option<u64>,
 }
 
 pub struct PhotoGardee {

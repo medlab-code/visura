@@ -53,6 +53,47 @@ impl Reference {
     }
 }
 
+/// Écart d'un bord opposé à la ligne de référence, abscisse par abscisse : les deux bords d'une route ne sont pas
+/// toujours parallèles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EcartAuBord {
+    /// (abscisse, décalage) des sommets du bord opposé sur la référence, par abscisses croissantes.
+    releves: Vec<(f64, f64)>,
+    /// Longueur (m) de la référence.
+    longueur: f64,
+}
+
+impl EcartAuBord {
+    pub fn nouveau(reference: &Reference, bord_oppose: &Courbe) -> Self {
+        let courbe = reference.courbe();
+        let mut releves: Vec<(f64, f64)> = bord_oppose
+            .sommets()
+            .iter()
+            .map(|&p| courbe.projeter(p))
+            .collect();
+        releves.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Self {
+            releves,
+            longueur: courbe.longueur(),
+        }
+    }
+
+    /// Décalage signé (m, positif à droite) du bord opposé à cette abscisse, selon la normale de la référence. `None`
+    /// hors de ce qui est cliqué de l'un ou l'autre bord : rien n'est extrapolé.
+    pub fn a(&self, abscisse: f64) -> Option<f64> {
+        if !(0.0..=self.longueur).contains(&abscisse) {
+            return None;
+        }
+        let rang = self.releves.partition_point(|r| r.0 < abscisse);
+        let &(s1, d1) = self.releves.get(rang)?;
+        if s1 == abscisse {
+            return Some(d1);
+        }
+        let &(s0, d0) = self.releves.get(rang.checked_sub(1)?)?;
+        Some(d0 + (d1 - d0) * (abscisse - s0) / (s1 - s0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,5 +125,60 @@ mod tests {
         let reference = Reference::nouvelle(&points, 0.0).expect("référence");
         assert!(reference.courbe().point(10.0, 1.0).est > 3.9);
         assert!(Reference::nouvelle(&points[..1], 0.0).is_none());
+    }
+
+    /// Courbe d'un bord cliqué dans cet ordre.
+    fn bord_clique(clics: &[PointLocal]) -> Courbe {
+        let mut points: Vec<PointLocal> = Vec::new();
+        for &clic in clics {
+            points.insert(rang_d_insertion(&points, clic), clic);
+        }
+        Courbe::par(&points).expect("bord")
+    }
+
+    #[test]
+    fn des_bords_paralleles_gardent_le_meme_ecart_en_virage_aussi() {
+        for rayon in [None, Some(80.0), Some(-80.0)] {
+            let points: Vec<_> = (0..7)
+                .map(|k| sur_la_route(rayon, f64::from(k) * 10.0))
+                .collect();
+            let reference = Reference::nouvelle(&points, 0.0).expect("référence");
+            let clics: Vec<_> = [40.0, 0.0, 60.0, 20.0, 50.0, 10.0, 30.0]
+                .map(|s| reference.courbe().point(s, -6.0))
+                .into();
+            let ecart = EcartAuBord::nouveau(&reference, &bord_clique(&clics));
+            for s in [1.0, 10.0, 25.0, 44.4, 59.0] {
+                let d = ecart.a(s).expect("cliqué");
+                assert!((d + 6.0).abs() < 0.01, "{rayon:?} {s} : {d}");
+            }
+        }
+    }
+
+    #[test]
+    fn des_bords_qui_s_ecartent_donnent_l_ecart_entre_les_clics() {
+        let reference =
+            Reference::nouvelle(&[point(0.0, 0.0), point(0.0, 60.0)], 0.0).expect("référence");
+        // De 6 à 7 m sur 60 m, cliqués dans le désordre
+        let clics = [45.0, 0.0, 60.0, 15.0, 30.0].map(|n| point(-6.0 - n / 60.0, n));
+        let ecart = EcartAuBord::nouveau(&reference, &bord_clique(&clics));
+        for s in [0.5, 10.0, 22.5, 37.0, 59.5] {
+            let d = ecart.a(s).expect("cliqué");
+            assert!((d + 6.0 + s / 60.0).abs() < 0.01, "{s} : {d}");
+        }
+    }
+
+    #[test]
+    fn hors_de_ce_qui_est_clique_il_n_y_a_pas_d_ecart() {
+        let reference =
+            Reference::nouvelle(&[point(0.0, 0.0), point(0.0, 60.0)], 0.0).expect("référence");
+        let court = bord_clique(&[point(-6.0, 50.0), point(-6.0, 10.0)]);
+        let ecart = EcartAuBord::nouveau(&reference, &court);
+        assert!(ecart.a(5.0).is_none() && ecart.a(55.0).is_none());
+        assert!(ecart.a(30.0).is_some());
+        // Un bord opposé plus long que la référence ne la prolonge pas
+        let long = bord_clique(&[point(-6.0, -20.0), point(-6.0, 90.0)]);
+        let ecart = EcartAuBord::nouveau(&reference, &long);
+        assert!(ecart.a(-1.0).is_none() && ecart.a(61.0).is_none());
+        assert!(ecart.a(0.0).is_some() && ecart.a(60.0).is_some());
     }
 }

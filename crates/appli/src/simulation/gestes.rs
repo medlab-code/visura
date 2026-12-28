@@ -1,29 +1,52 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Saisie du tracé de contrôle à la souris : on le glisse pour l'écarter du bord de chaussée ou l'en rapprocher.
-//! Seulement quand on pointe le bord : pendant le calage, les clics près du tracé désignent des traits.
+//! Saisie à la souris. On glisse le tracé de contrôle parallèle pour l'écarter du bord de chaussée ou l'en rapprocher (un
+//! tracé qui suit le bord opposé cliqué ne se glisse pas : ses points le commandent) ; en
+//! pointant l'aménagement, on glisse aussi une ligne (décalage), la ligne d'une bande (largeur) ou une marque (décalage
+//! et abscisse). Pas pendant le calage : les clics près d'un tracé désignent alors des traits.
 
 use coeur::hauteur::Direction;
+use coeur::simulation::objets::{LARGEUR_LIGNE_DE_BANDE_U, Objet, largeur_de_ligne};
 use eframe::egui::{CursorIcon, Pos2, Ui};
 
 use crate::mesures::dessin_hauteur::{Cadre, SAISIE_PX, projeter_sur_segment};
 use crate::simulation::calcul::Calcul;
-use crate::simulation::{Pointage, Simulation};
+use crate::simulation::formes::{Forme, forme};
+use crate::simulation::{DECALAGE_MAX, Pointage, Simulation};
 
-/// Le tracé de contrôle sous la souris.
+/// Bornes (m) de la largeur d'une bande cyclable : choix de Visura.
+pub const LARGEURS_DE_BANDE: [f64; 2] = [0.5, 4.0];
+
+/// Ce que la souris saisit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Saisi {
+    Controle,
+    /// Rang de l'objet sur la photo.
+    Objet(usize),
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Prise {
     #[default]
     Aucune,
     /// Le pointeur est dessus.
-    Survol,
-    /// Le bouton le tient : écart (m) entre le tracé et le pointeur à la saisie, pour qu'il ne saute pas.
-    Tenue { ecart: f64 },
+    Survol(Saisi),
+    /// Le bouton le tient : écart entre les valeurs et ce que montre le pointeur à la saisie, pour qu'il ne saute pas.
+    Tenue { saisi: Saisi, ecart: [f64; 2] },
 }
 
-/// Lit le pointeur : saisit, glisse et lâche le tracé. Vrai si le pointeur lui sert pendant cette image (la visionneuse ne
-/// tourne pas et n'ajoute pas de point). `sur_la_photo` : le pointeur est sur la photo, sans rien par-dessus.
+impl Prise {
+    pub fn saisi(self) -> Option<Saisi> {
+        match self {
+            Self::Aucune => None,
+            Self::Survol(saisi) | Self::Tenue { saisi, .. } => Some(saisi),
+        }
+    }
+}
+
+/// Lit le pointeur : saisit, glisse et lâche. Vrai si le pointeur sert ici pendant cette image (la visionneuse ne tourne
+/// pas et n'ajoute pas de point). `sur_la_photo` : le pointeur est sur la photo, sans rien par-dessus.
 pub fn saisir(
     ui: &Ui,
     cadre: Option<&Cadre>,
@@ -35,11 +58,20 @@ pub fn saisir(
         .zip(ui.input(|i| i.pointer.latest_pos()))
         .and_then(|(cadre, point)| nouvelle_prise(ui, cadre, point, sur_la_photo, simulation))
         .unwrap_or_default();
-    if simulation.prise != Prise::Aucune {
-        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+    if let Some(saisi) = simulation.prise.saisi() {
+        ui.ctx().set_cursor_icon(curseur(simulation, saisi));
     }
     // L'image où le bouton est lâché sert encore au geste : elle ne doit pas ajouter de point.
     etait_tenue || simulation.prise != Prise::Aucune
+}
+
+fn curseur(simulation: &Simulation, saisi: Saisi) -> CursorIcon {
+    match saisi {
+        Saisi::Objet(rang) if matches!(objet(simulation, rang), Some(Objet::Marque(_))) => {
+            CursorIcon::Move
+        }
+        _ => CursorIcon::ResizeHorizontal,
+    }
 }
 
 fn nouvelle_prise(
@@ -49,7 +81,7 @@ fn nouvelle_prise(
     sur_la_photo: bool,
     simulation: &mut Simulation,
 ) -> Option<Prise> {
-    if simulation.pointage() != Pointage::Bord {
+    if simulation.pointage() == Pointage::Traits {
         return None;
     }
     let (appui, tenu, glisse) = ui.input(|i| {
@@ -60,29 +92,174 @@ fn nouvelle_prise(
         )
     });
     let direction = cadre.depuis_ecran(point);
-    if let (Prise::Tenue { ecart }, true) = (simulation.prise, tenu) {
-        // Au-dessus de l'horizon, le tracé reste où il est.
-        if glisse && let Some(sous_le_pointeur) = decalage_vu(simulation.calcul()?, direction) {
-            simulation.regler_le_decalage(sous_le_pointeur + ecart);
+    if let (Prise::Tenue { saisi, ecart }, true) = (simulation.prise, tenu) {
+        // Au-dessus de l'horizon, rien ne bouge.
+        if glisse && let Some([a, b]) = vu(simulation, saisi, direction) {
+            regler(simulation, saisi, [a + ecart[0], b + ecart[1]]);
             ui.ctx().request_repaint();
         }
         return Some(simulation.prise);
     }
-    let calcul = simulation.calcul()?;
-    if !sur_la_photo || !sur_le_trace(cadre, calcul, point) {
+    if !sur_la_photo {
         return None;
     }
+    let saisi = sous_le_pointeur(cadre, simulation, point)?;
     if !appui {
-        return (!tenu).then_some(Prise::Survol);
+        return (!tenu).then_some(Prise::Survol(saisi));
     }
-    let ecart = calcul.traces.decalage - decalage_vu(calcul, direction)?;
-    Some(Prise::Tenue { ecart })
+    if let Saisi::Objet(rang) = saisi {
+        simulation.choisir(rang);
+    }
+    let [a, b] = vu(simulation, saisi, direction)?;
+    let [x, y] = valeur(simulation, saisi)?;
+    Some(Prise::Tenue {
+        saisi,
+        ecart: [x - a, y - b],
+    })
 }
 
-/// Décalage (m) du point du sol vu dans cette direction.
-fn decalage_vu(calcul: &Calcul, direction: Direction) -> Option<f64> {
-    let point = calcul.sol.point_de_la_direction(direction)?;
-    Some(calcul.reference.as_ref()?.courbe().projeter(point).1)
+fn objet(simulation: &Simulation, rang: usize) -> Option<Objet> {
+    simulation.objets().get(rang).map(|pose| pose.objet)
+}
+
+/// Les valeurs de ce qui est saisi : décalage, largeur, ou décalage et abscisse.
+fn valeur(simulation: &Simulation, saisi: Saisi) -> Option<[f64; 2]> {
+    let Saisi::Objet(rang) = saisi else {
+        return Some([simulation.calcul()?.traces.decalage, 0.0]);
+    };
+    Some(match objet(simulation, rang)? {
+        Objet::Bande(bande) => [bande.largeur, 0.0],
+        Objet::Ligne(ligne) => [ligne.decalage, 0.0],
+        Objet::Marque(marque) => [marque.decalage, marque.abscisse],
+    })
+}
+
+/// Les mêmes valeurs, lues au point du sol vu dans cette direction.
+fn vu(simulation: &Simulation, saisi: Saisi, direction: Direction) -> Option<[f64; 2]> {
+    let calcul = simulation.calcul()?;
+    let (abscisse, decalage) = calcul.place_vue(direction)?;
+    let Saisi::Objet(rang) = saisi else {
+        return Some([decalage, 0.0]);
+    };
+    Some(match objet(simulation, rang)? {
+        Objet::Bande(_) => {
+            let ligne = largeur_de_ligne(LARGEUR_LIGNE_DE_BANDE_U, simulation.affichage().u_cm);
+            [calcul.cote() * decalage - ligne / 2.0, 0.0]
+        }
+        Objet::Ligne(_) => [decalage, 0.0],
+        Objet::Marque(_) => [decalage, abscisse],
+    })
+}
+
+fn au_centimetre(valeur: f64) -> f64 {
+    (valeur * 100.0).round() / 100.0
+}
+
+fn regler(simulation: &mut Simulation, saisi: Saisi, valeurs: [f64; 2]) {
+    let [valeur, abscisse] = valeurs.map(au_centimetre);
+    let Saisi::Objet(rang) = saisi else {
+        simulation.regler_le_decalage(valeur);
+        return;
+    };
+    let Some(mut objet) = objet(simulation, rang) else {
+        return;
+    };
+    let decalage = valeur.clamp(-DECALAGE_MAX, DECALAGE_MAX);
+    match &mut objet {
+        Objet::Bande(bande) => {
+            bande.largeur = valeur.clamp(LARGEURS_DE_BANDE[0], LARGEURS_DE_BANDE[1]);
+        }
+        Objet::Ligne(ligne) => ligne.decalage = decalage,
+        Objet::Marque(marque) => {
+            let etendue = simulation.calcul().and_then(Calcul::etendue);
+            let (premier, dernier) = etendue.unwrap_or((marque.abscisse, marque.abscisse));
+            marque.decalage = decalage;
+            marque.abscisse = abscisse.max(premier).min(dernier);
+        }
+    }
+    simulation.changer(rang, objet);
+}
+
+/// Ce qui est à portée de saisie de `point` : les objets d'abord, puis le tracé de contrôle.
+fn sous_le_pointeur(cadre: &Cadre, simulation: &Simulation, point: Pos2) -> Option<Saisi> {
+    if simulation.pointage() == Pointage::Objets
+        && let Some(rang) = objet_sous(cadre, simulation, point)
+    {
+        return Some(Saisi::Objet(rang));
+    }
+    let calcul = simulation.calcul()?;
+    (trace_glissable(simulation) && sur_le_trace(cadre, calcul, point)).then_some(Saisi::Controle)
+}
+
+/// Le tracé de contrôle se glisse : montré, parallèle, et pas en train de pointer le bord opposé (on clique dessus).
+fn trace_glissable(simulation: &Simulation) -> bool {
+    simulation.affichage().reperes
+        && simulation.pointage() != Pointage::BordOppose
+        && !simulation.bord_oppose_clique()
+}
+
+/// L'objet visible sous `point` : celui qui est choisi, sinon les marques avant les lignes, les derniers posés d'abord.
+fn objet_sous(cadre: &Cadre, simulation: &Simulation, point: Pos2) -> Option<usize> {
+    let affichage = simulation.affichage();
+    let calcul = simulation.calcul()?;
+    if !affichage.projet_visible {
+        return None;
+    }
+    let objets = simulation.objets();
+    let marque = |rang: &usize| matches!(objets[*rang].objet, Objet::Marque(_));
+    let rangs = (0..objets.len()).rev();
+    let ordre = simulation
+        .choisi()
+        .into_iter()
+        .chain(rangs.clone().filter(marque))
+        .chain(rangs.filter(|rang| !marque(rang)));
+    ordre.into_iter().find(|&rang| {
+        objets[rang].visible
+            && forme(calcul, &objets[rang].objet, affichage.u_cm)
+                .is_some_and(|forme| touche(cadre, &forme, point))
+    })
+}
+
+/// `point` est sur la forme, à la portée de saisie près ; une ligne large à l'écran se saisit sur toute sa largeur.
+fn touche(cadre: &Cadre, forme: &Forme, point: Pos2) -> bool {
+    let a_l_ecran = |d: Option<Direction>| cadre.vers_ecran(d?);
+    match forme {
+        Forme::Ligne(stations) => stations.windows(2).any(|paire| {
+            let (Some(a), Some(b)) = (a_l_ecran(paire[0][0]), a_l_ecran(paire[1][0])) else {
+                return false;
+            };
+            let demi_largeur = a_l_ecran(paire[0][1]).map_or(0.0, |bord| bord.distance(a));
+            projeter_sur_segment(point, a, b).1 <= demi_largeur.max(SAISIE_PX)
+        }),
+        Forme::Marque(pourtour) => pourtour
+            .iter()
+            .map(|&d| a_l_ecran(d))
+            .collect::<Option<Vec<Pos2>>>()
+            .is_some_and(|points| dans_le_polygone(&points, point) || pres_du_bord(&points, point)),
+    }
+}
+
+fn cotes(points: &[Pos2]) -> impl Iterator<Item = (Pos2, Pos2)> + '_ {
+    points
+        .iter()
+        .copied()
+        .zip(points.iter().copied().cycle().skip(1))
+}
+
+/// Règle du nombre impair de côtés traversés.
+fn dans_le_polygone(points: &[Pos2], point: Pos2) -> bool {
+    cotes(points)
+        .filter(|(a, b)| {
+            (a.y > point.y) != (b.y > point.y)
+                && point.x < a.x + (point.y - a.y) / (b.y - a.y) * (b.x - a.x)
+        })
+        .count()
+        % 2
+        == 1
+}
+
+fn pres_du_bord(points: &[Pos2], point: Pos2) -> bool {
+    cotes(points).any(|(a, b)| projeter_sur_segment(point, a, b).1 <= SAISIE_PX)
 }
 
 /// Le tracé de contrôle est à portée de saisie de `point`.
@@ -93,4 +270,23 @@ fn sur_le_trace(cadre: &Cadre, calcul: &Calcul, point: Pos2) -> bool {
             .zip(a_l_ecran(i))
             .is_some_and(|(a, b)| projeter_sur_segment(point, a, b).1 <= SAISIE_PX)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::pos2;
+
+    use super::*;
+
+    #[test]
+    fn un_point_dedans_un_point_dehors() {
+        let carre = [
+            pos2(0.0, 0.0),
+            pos2(40.0, 0.0),
+            pos2(40.0, 40.0),
+            pos2(0.0, 40.0),
+        ];
+        assert!(dans_le_polygone(&carre, pos2(20.0, 20.0)));
+        assert!(!dans_le_polygone(&carre, pos2(60.0, 20.0)));
+    }
 }

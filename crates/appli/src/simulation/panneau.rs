@@ -3,23 +3,31 @@
 
 //! Réglages et résultats de la simulation : fiche de l'onglet « Mesures », et panneau flottant en plein écran.
 
+use std::ops::RangeInclusive;
+
 use coeur::simulation::traits::{CalageTraits, Modulation};
-use eframe::egui::{Button, RichText, Slider, Ui};
+use eframe::egui::{Button, Event, Id, Pos2, RichText, Slider, Ui};
 use interface::theme::{self, COULEUR_VIGILANCE, nombre, nombre_signe};
 
 use crate::boite::fiche::{Ligne, gras, lignes};
 use crate::boite::onglet_dessus::prendre_la_molette;
 use crate::dessus::vue_dessus::{EtatCalage, texte_raison};
 use crate::icones::Icone;
-use crate::simulation::calcul::{Calcul, DISTANCES_DES_LARGEURS};
+use crate::simulation::calcul::{Calcul, DISTANCES_DES_LARGEURS, Largeur};
+use crate::simulation::panneau_amenagement;
 use crate::simulation::{DECALAGE_MAX, Pointage, Simulation};
 
 /// Distance fiable (m) sous laquelle on conseille de caler sur des traits.
 const DISTANCE_FIABLE_COURTE: f64 = 30.0;
-/// Pas (m) du décalage : un cran de molette.
-const PAS_DU_DECALAGE: f64 = 0.01;
+/// Raison de la glissière grisée.
+const BORD_OPPOSE_CLIQUE: &str =
+    "Le bord opposé est cliqué : effacez-le pour revenir à un tracé parallèle";
+/// Pas (m) des décalages et des largeurs : un cran de molette.
+pub const PAS_AU_CENTIMETRE: f64 = 0.01;
 /// Place (points) de la valeur à droite de la glissière, qui prend le reste de la largeur.
 const PLACE_DE_LA_VALEUR: f32 = 110.0;
+/// Écart (points) sous lequel le pointeur n'a pas bougé : choix de Visura, un tremblement de la main.
+const POINTEUR_IMMOBILE: f32 = 4.0;
 
 pub fn afficher(ui: &mut Ui, simulation: &mut Simulation) {
     ui.spacing_mut().item_spacing.y = 6.0;
@@ -33,27 +41,57 @@ pub fn afficher(ui: &mut Ui, simulation: &mut Simulation) {
     }
     choix_du_pointage(ui, simulation);
     ui.separator();
-    sol(ui, simulation);
-    ui.separator();
-    bord(ui, simulation);
-    boutons(ui, simulation);
-    ui.separator();
-    controle(ui, simulation);
+    // Une étape à la fois : le panneau entier demanderait trop de défilement.
+    match simulation.pointage() {
+        Pointage::Traits => {
+            sol(ui, simulation);
+            boutons(ui, simulation);
+        }
+        Pointage::Bord => {
+            bord(ui, simulation);
+            boutons(ui, simulation);
+            ui.separator();
+            controle(ui, simulation);
+        }
+        Pointage::BordOppose => {
+            bord_oppose(ui, simulation);
+            boutons(ui, simulation);
+            ui.separator();
+            largeurs(ui, simulation);
+        }
+        Pointage::Objets => panneau_amenagement::afficher(ui, simulation),
+    }
+    noter_le_defilement(ui);
 }
 
 fn choix_du_pointage(ui: &mut Ui, simulation: &mut Simulation) {
-    let mut pointage = simulation.pointage();
+    let actuel = simulation.pointage();
+    let mut pointage = actuel;
+    let reference = simulation.reference_connue();
     ui.horizontal_wrapped(|ui| {
         ui.label("Les clics désignent");
         ui.selectable_value(&mut pointage, Pointage::Traits, "les traits");
         ui.selectable_value(&mut pointage, Pointage::Bord, "le bord de chaussée");
+        for (choix, libelle) in [
+            (Pointage::BordOppose, "le bord opposé"),
+            (Pointage::Objets, "l'aménagement"),
+        ] {
+            let bouton = Button::selectable(actuel == choix, libelle);
+            if ui
+                .add_enabled(reference, bouton)
+                .on_disabled_hover_text(panneau_amenagement::SANS_REFERENCE)
+                .clicked()
+            {
+                pointage = choix;
+            }
+        }
     });
-    if pointage != simulation.pointage() {
+    if pointage != actuel {
         simulation.choisir_le_pointage(pointage);
     }
 }
 
-fn vigilance(ui: &mut Ui, texte: &str) {
+pub fn vigilance(ui: &mut Ui, texte: &str) {
     let couleur = theme::texte_colore(ui, COULEUR_VIGILANCE);
     theme::alerte(ui, couleur, texte);
 }
@@ -163,10 +201,21 @@ fn sol(ui: &mut Ui, simulation: &mut Simulation) {
 
 fn bord(ui: &mut Ui, simulation: &Simulation) {
     ui.label(gras("Bord de chaussée"));
-    ui.label(format!("Points : {}", simulation.saisie().bord.len()));
     let hors = simulation.calcul().map_or(0, |calcul| calcul.hors_du_sol);
-    if hors > 0 {
-        vigilance(ui, &format!("Points hors du sol, ignorés : {hors}"));
+    points_cliques(ui, simulation.saisie().bord.len(), hors);
+}
+
+fn bord_oppose(ui: &mut Ui, simulation: &Simulation) {
+    ui.label(gras("Bord opposé"));
+    let calcul = simulation.calcul();
+    let hors = calcul.map_or(0, |calcul| calcul.hors_du_sol_oppose);
+    points_cliques(ui, simulation.saisie().bord_oppose.len(), hors);
+}
+
+fn points_cliques(ui: &mut Ui, points: usize, hors_du_sol: usize) {
+    ui.label(format!("Points : {points}"));
+    if hors_du_sol > 0 {
+        vigilance(ui, &format!("Points hors du sol, ignorés : {hors_du_sol}"));
     }
 }
 
@@ -184,6 +233,13 @@ fn boutons(ui: &mut Ui, simulation: &mut Simulation) {
             saisie.bord.len(),
             "Aucun point au bord de chaussée",
         ),
+        Pointage::BordOppose => (
+            "Effacer le bord opposé",
+            saisie.bord_oppose.len(),
+            "Aucun point au bord opposé",
+        ),
+        // Les objets se suppriment dans leur liste : rien à retirer ici.
+        Pointage::Objets => return,
     };
     ui.horizontal_wrapped(|ui| {
         let bouton = |ui: &mut Ui, texte: &str| {
@@ -202,74 +258,141 @@ fn boutons(ui: &mut Ui, simulation: &mut Simulation) {
 
 fn controle(ui: &mut Ui, simulation: &mut Simulation) {
     ui.label(gras("Tracé de contrôle"));
+    let clique = simulation.bord_oppose_clique();
+    ui.add_enabled_ui(!clique, |ui| reglage_du_trace(ui, simulation));
+    if clique {
+        ui.label(RichText::new(BORD_OPPOSE_CLIQUE).small().weak());
+    }
+    largeurs(ui, simulation);
+}
+
+fn reglage_du_trace(ui: &mut Ui, simulation: &mut Simulation) {
     let mut decalage = simulation.saisie().decalage;
+    let change = glissiere_en_metres(
+        ui,
+        &mut decalage,
+        -DECALAGE_MAX..=DECALAGE_MAX,
+        PAS_AU_CENTIMETRE,
+        "Décalage depuis le bord cliqué ; négatif : à gauche du véhicule. Molette : 1 cm par cran",
+    );
+    if change {
+        simulation.regler_le_decalage(decalage);
+    }
+}
+
+/// Glissière d'une valeur en mètres, réglée aussi à la molette, `pas` m par cran. Vrai si la valeur change.
+pub fn glissiere_en_metres(
+    ui: &mut Ui,
+    valeur: &mut f64,
+    etendue: RangeInclusive<f64>,
+    pas: f64,
+    aide: &str,
+) -> bool {
     ui.spacing_mut().slider_width = (ui.available_width() - PLACE_DE_LA_VALEUR).max(100.0);
-    let glissiere = Slider::new(&mut decalage, -DECALAGE_MAX..=DECALAGE_MAX)
-        .step_by(PAS_DU_DECALAGE)
+    let glissiere = Slider::new(valeur, etendue.clone())
+        .step_by(pas)
         .suffix(" m")
         .custom_formatter(|valeur, _| nombre(valeur, 2))
         .custom_parser(|texte| {
             let texte = texte.trim().replace(',', ".").replace('−', "-");
             texte.parse().ok()
         });
-    let reponse = ui.add(glissiere).on_hover_text(
-        "Décalage depuis le bord cliqué ; négatif : à gauche du véhicule. Molette : 1 cm par cran",
-    );
-    let crans = if reponse.hovered() {
+    let reponse = ui.add(glissiere).on_hover_text(aide);
+    // Une glissière grisée se dit survolée aussi.
+    let survolee = reponse.enabled() && reponse.hovered();
+    let crans = if survolee && !amenee_par_le_defilement(ui) {
         prendre_la_molette(ui)
     } else {
         0
     };
-    if reponse.changed() || crans != 0 {
-        simulation.regler_le_decalage(decalage_apres(decalage, crans));
+    if crans != 0 {
+        *valeur = apres_crans(*valeur, crans, pas).clamp(*etendue.start(), *etendue.end());
     }
-    largeurs(ui, simulation, decalage.abs());
+    reponse.changed() || crans != 0
 }
 
-/// Décalage (m) après `crans` de molette, ramené sur la grille des pas : vers le haut, le tracé va à droite.
-fn decalage_apres(decalage: f64, crans: i32) -> f64 {
-    ((decalage / PAS_DU_DECALAGE).round() + f64::from(crans)) * PAS_DU_DECALAGE
+/// Place du pointeur au dernier cran de molette qu'aucune glissière n'a pris.
+fn id_du_defilement() -> Id {
+    Id::unique("simulation : défilement du panneau")
+}
+
+/// À la fin du panneau : les crans qui restent le font défiler.
+fn noter_le_defilement(ui: &Ui) {
+    let place = ui.input(|i| {
+        let defile = |e: &Event| matches!(e, Event::MouseWheel { .. });
+        i.pointer
+            .latest_pos()
+            .filter(|_| i.events.iter().any(defile))
+    });
+    if let Some(place) = place {
+        ui.data_mut(|d| d.insert_temp(id_du_defilement(), place));
+    }
+}
+
+/// Le pointeur n'a pas bougé depuis que le panneau défile : c'est la glissière qui est venue sous lui, et elle ne doit pas
+/// changer de valeur à l'insu de l'utilisateur.
+fn amenee_par_le_defilement(ui: &Ui) -> bool {
+    let place = ui.data(|d| d.get_temp::<Pos2>(id_du_defilement()));
+    let pointeur = ui.input(|i| i.pointer.latest_pos());
+    place
+        .zip(pointeur)
+        .is_some_and(|(place, pointeur)| place.distance(pointeur) < POINTEUR_IMMOBILE)
+}
+
+/// Valeur (m) après `crans` de molette, ramenée sur la grille des pas : vers le haut, elle croît.
+fn apres_crans(valeur: f64, crans: i32, pas: f64) -> f64 {
+    ((valeur / pas).round() + f64::from(crans)) * pas
 }
 
 /// La largeur entre le bord et le tracé, avec son incertitude aux distances fiables.
-fn largeurs(ui: &mut Ui, simulation: &Simulation, largeur: f64) {
-    let incertitudes = simulation
+fn largeurs(ui: &mut Ui, simulation: &Simulation) {
+    let largeurs = simulation
         .calcul()
-        .filter(|calcul| calcul.reference.is_some())
-        .map_or([None; 4], |calcul| calcul.traces.incertitudes);
-    let libelles = DISTANCES_DES_LARGEURS.map(|d| format!("à {d} m"));
-    let lignes_des_largeurs: Vec<Ligne> = libelles
-        .iter()
-        .zip(incertitudes)
-        .map(|(libelle, incertitude)| {
-            let valeur = incertitude.map_or_else(
-                || "—".to_owned(),
-                |u| format!("{} m ± {} m", nombre(largeur, 2), nombre(u, 2)),
-            );
-            Ligne::new(libelle, valeur)
-        })
-        .collect();
-    ui.scope(|ui| lignes(ui, &lignes_des_largeurs));
+        .map_or([None; 4], |calcul| calcul.traces.largeurs);
+    tableau_des_distances(ui, largeurs.map(|l| l.map(texte_de_la_largeur)));
     ui.label(
-        RichText::new("« — » : au-delà de la distance fiable, ou sans ligne")
-            .small()
-            .weak(),
+        RichText::new(
+            "« — » : au-delà de la distance fiable, hors des bords cliqués, ou sans ligne",
+        )
+        .small()
+        .weak(),
     );
+}
+
+/// « 5,36 m ± 0,19 m ».
+fn texte_de_la_largeur(largeur: Largeur) -> String {
+    format!(
+        "{} m ± {} m",
+        nombre(largeur.metres, 2),
+        nombre(largeur.incertitude, 2)
+    )
+}
+
+/// Une ligne « à … m » par distance des largeurs ; « — » sans valeur.
+pub fn tableau_des_distances(ui: &mut Ui, valeurs: [Option<String>; 4]) {
+    let libelles = DISTANCES_DES_LARGEURS.map(|d| format!("à {d} m"));
+    let lignes_des_distances: Vec<Ligne> = libelles
+        .iter()
+        .zip(valeurs)
+        .map(|(libelle, valeur)| Ligne::new(libelle, valeur.unwrap_or_else(|| "—".to_owned())))
+        .collect();
+    ui.scope(|ui| lignes(ui, &lignes_des_distances));
 }
 
 #[cfg(test)]
 mod tests {
     use eframe::egui::{
-        Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, RawInput, Rect, TouchPhase, vec2,
+        Modifiers, MouseWheelSource, MouseWheelUnit, RawInput, Rect, TouchPhase, vec2,
     };
 
     use super::*;
     use crate::simulation::essais::scene;
 
     #[test]
-    fn un_cran_de_molette_vaut_un_centimetre() {
-        assert!((decalage_apres(-3.0, 1) + 2.99).abs() < 1e-9);
-        assert!((decalage_apres(-3.0, -5) + 3.05).abs() < 1e-9);
+    fn un_cran_de_molette_vaut_un_pas() {
+        assert!((apres_crans(-3.0, 1, PAS_AU_CENTIMETRE) + 2.99).abs() < 1e-9);
+        assert!((apres_crans(-3.0, -5, PAS_AU_CENTIMETRE) + 3.05).abs() < 1e-9);
+        assert!((apres_crans(25.0, 2, 1.0) - 27.0).abs() < 1e-9);
     }
 
     /// Une image du tracé de contrôle, avec ces événements.
@@ -285,18 +408,22 @@ mod tests {
             .clear();
     }
 
-    #[test]
-    fn la_molette_sur_la_glissiere_regle_le_trace_ailleurs_non() {
-        let (mut simulation, _) = scene();
-        let depart = simulation.saisie().decalage;
-        let contexte = eframe::egui::Context::default();
-        let cran = || Event::MouseWheel {
+    /// Un cran de molette vers le haut.
+    fn cran() -> Event {
+        Event::MouseWheel {
             unit: MouseWheelUnit::Line,
             delta: vec2(0.0, 1.0),
             modifiers: Modifiers::NONE,
             phase: TouchPhase::Move,
             source: MouseWheelSource::Wheel,
-        };
+        }
+    }
+
+    #[test]
+    fn la_molette_sur_la_glissiere_regle_le_trace_ailleurs_non() {
+        let (mut simulation, _) = scene();
+        let depart = simulation.saisie().decalage;
+        let contexte = eframe::egui::Context::default();
         for (y, attendu) in [(250.0, depart), (26.0, depart + 0.01)] {
             let place = Pos2::new(100.0, y);
             image(&contexte, &mut simulation, vec![Event::PointerMoved(place)]);
@@ -304,5 +431,23 @@ mod tests {
             image(&contexte, &mut simulation, vec![cran()]);
             assert!((simulation.saisie().decalage - attendu).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn une_glissiere_amenee_sous_le_pointeur_par_le_defilement_ne_bouge_pas() {
+        let (mut simulation, _) = scene();
+        let depart = simulation.saisie().decalage;
+        let contexte = eframe::egui::Context::default();
+        let place = Pos2::new(100.0, 26.0);
+        image(&contexte, &mut simulation, vec![Event::PointerMoved(place)]);
+        image(&contexte, &mut simulation, Vec::new());
+        contexte.data_mut(|d| d.insert_temp(id_du_defilement(), place));
+        image(&contexte, &mut simulation, vec![cran()]);
+        assert_eq!(simulation.saisie().decalage, depart);
+        // La souris bouge sur la glissière : la molette la règle de nouveau.
+        let place = place + vec2(10.0, 0.0);
+        image(&contexte, &mut simulation, vec![Event::PointerMoved(place)]);
+        image(&contexte, &mut simulation, vec![cran()]);
+        assert!((simulation.saisie().decalage - depart - 0.01).abs() < 1e-9);
     }
 }

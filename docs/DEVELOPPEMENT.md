@@ -6,7 +6,7 @@
 ## Crates
 
 - `geo` : types et conversions géographiques (points Lambert 93, coordonnées WGS 84, emprises), départements de France continentale et leurs métropoles. Aucune dépendance.
-- `coeur` : calculs sans entrées-sorties. `vue` : vue perspective sur une photo (direction d'un point de l'écran et inverse, rotation, zoom, tuiles visibles d'une photo à 360°). Mesures, portées de `web-measures` : `repere` (repère métrique local), `sol` (lancer de rayon sur le terrain), `points` (points 3D sur le sol ou un plan), `triangulation` (intersection de visées, en plan et en 3D), `geoide` (altitude NGF-IGN69 par la grille RAF20 embarquée). Calage et précision, portés de la même façon, sans réseau (les lectures sont faites par l'appelant) : `inclinaison` (rotations et composantes d'une caméra penchée), `sol_vehicule` (pente et dévers du sol sous le véhicule, modèle de la séquence), `relief` (diagnostic du sol devant la caméra), `decodage` et `verticales` (inclinaison d'après les verticales d'une photo JPEG), `calage` (inclinaison retenue pour une photo), `precision` (vérification de la position GPS d'une photo). `simulation` : sol à 100 m, calage sur les traits et ligne de référence de la simulation d'aménagements.
+- `coeur` : calculs sans entrées-sorties. `vue` : vue perspective sur une photo (direction d'un point de l'écran et inverse, rotation, zoom, tuiles visibles d'une photo à 360°). Mesures, portées de `web-measures` : `repere` (repère métrique local), `sol` (lancer de rayon sur le terrain), `points` (points 3D sur le sol ou un plan), `triangulation` (intersection de visées, en plan et en 3D), `geoide` (altitude NGF-IGN69 par la grille RAF20 embarquée). Calage et précision, portés de la même façon, sans réseau (les lectures sont faites par l'appelant) : `inclinaison` (rotations et composantes d'une caméra penchée), `sol_vehicule` (pente et dévers du sol sous le véhicule, modèle de la séquence), `relief` (diagnostic du sol devant la caméra), `decodage` et `verticales` (inclinaison d'après les verticales d'une photo JPEG), `calage` (inclinaison retenue pour une photo), `precision` (vérification de la position GPS d'une photo). `simulation` : sol à 100 m, calage sur les traits, ligne de référence, objets posés et maillage de leur marquage pour la simulation d'aménagements.
 - `services` : accès aux services web libres (client HTTP, cache disque, altimétrie, limites administratives, tuiles vectorielles, recherche de lieux, photos Panoramax).
 - `interface` : briques d'interface egui (thème, source de tuiles de carte, masque du territoire, tâche de fond, recherche de lieux).
 - `appli` : l'application (binaire `visura`), rangée en dossiers (voir plus bas).
@@ -22,7 +22,7 @@ Trajecta (logiciel de bureau d'analyse de virages routiers) utilise `geo`, `serv
   recherches, lecture de séquence, capture.
 - `dessus/` : vue du dessus et véhicule masqué, avec leurs shaders ([VUE-DU-DESSUS.md](VUE-DU-DESSUS.md)).
 - `mesures/` : hauteur, largeur ([LARGEUR.md](LARGEUR.md)), mesures de la carte, vue partagée, loupe.
-- `simulation/` : simulation d'aménagements dans la photo ([SIMULATION.md](SIMULATION.md)).
+- `simulation/` : simulation d'aménagements dans la photo ([SIMULATION.md](SIMULATION.md)) ; les dessins des marquages peints sont dans `assets/simulation/` (voir son `SOURCES.md`).
 - `profil/` : profils en travers et en long, export PNG et PDF ([PROFILS.md](PROFILS.md)).
 - `ponts/` : pont sous la photo.
 - `sig/` : couche importée, ses gestes, son onglet, et les fiches PDF (`sig/fiche_sig/`).

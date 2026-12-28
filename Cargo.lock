@@ -211,6 +211,7 @@ dependencies = [
  "krilla",
  "qrcode",
  "raw-window-handle",
+ "resvg",
  "rfd",
  "serde",
  "serde_json",

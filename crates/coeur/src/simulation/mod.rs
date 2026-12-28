@@ -10,10 +10,16 @@
 //! - [`couloir`] : relief le long de la route, lu au LiDAR HD ;
 //! - [`sol`] : sol vu de la caméra, correction du tangage et de la hauteur, incertitude ;
 //! - [`traits`] : calage sur les traits d'une ligne discontinue ;
-//! - [`reference`] : ligne de référence cliquée par l'utilisateur.
+//! - [`reference`] : ligne de référence cliquée par l'utilisateur ;
+//! - [`lignes`] : types de lignes de marquage ;
+//! - [`objets`] : ce que l'utilisateur pose sur le sol ;
+//! - [`peinture`] : maillage des marquages à dessiner sur la photo.
 
 pub mod couloir;
 pub mod courbe;
+pub mod lignes;
+pub mod objets;
+pub mod peinture;
 pub mod reference;
 pub mod sol;
 pub mod traits;

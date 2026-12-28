@@ -23,6 +23,8 @@ eframe = { version = "=0.38.1", features = ["persistence"] }
 # Déjà compilé par walkers : sert ici à afficher les SVG de l'écran d'accueil et du bandeau.
 egui_extras = { version = "=0.38.1", features = ["svg"] }
 walkers = "=0.68.0"
+# Motifs de marquage de la simulation, rastérisés une fois (déjà compilé par egui_extras, même version).
+resvg = { version = "=0.50.0", default-features = false }
 # Décodage JPEG (déjà compilé par egui_extras, même version) et encodage PNG des captures.
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
 # Dossier Images de l'utilisateur, pour les captures (déjà compilé par eframe, même version).

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="100cm" height="400cm" viewBox="0 0 100 400">
+  <title>Flèche directionnelle tourne-à-droite (route ordinaire)</title>
+  <desc>Source : IISR 7e partie, art. 115-3 § C (p. 23) et annexe B.2 (p. 62). Unité : 1 unité SVG = 1 cm.</desc>
+  <path d="M 0,400 L 15,400 L 15,175 L 65,125 L 65,200 L 100,100 L 65,0 L 65,75 L 0,140 Z" fill="#ffffff"/>
+</svg>

@@ -1,27 +1,39 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Outil « Simulation » de la photo (`docs/SIMULATION.md`, lot S1) : caler le sol sur des traits, cliquer le bord de
-//! chaussée, voir la ligne de référence et un tracé de contrôle parallèle.
+//! Outil « Simulation » de la photo (`docs/SIMULATION.md`, lots S1 et S2) : caler le sol sur des traits, cliquer le bord
+//! de chaussée, voir la ligne de référence et un tracé de contrôle (parallèle, ou le long du bord opposé cliqué), puis
+//! poser des marquages peints dans la photo.
 //!
 //! Ici, l'état saisi et les gestes ; les calculs sont ceux de `coeur::simulation`.
-//! - [`calcul`] : sol, calage, ligne de référence et tracés d'une saisie ;
+//! - [`calcul`] : sol, calage, ligne de référence, tracés et marquage d'une saisie ;
 //! - [`lecture`] : relief le long de la route, lu en tâche de fond ;
+//! - [`amenagement`] : objets posés, réglages d'affichage et ce qu'il faut peindre ;
+//! - [`formes`] : contour d'un objet dans la photo ;
 //! - [`dessin`] : tracés dans la photo ;
-//! - [`gestes`] : saisie du tracé de contrôle à la souris ;
-//! - [`panneau`] : réglages et résultats.
+//! - [`gestes`] : saisie à la souris ;
+//! - [`panneau`] et [`panneau_amenagement`] : réglages et résultats ;
+//! - [`enrobe`] : couleur de l'enrobé ;
+//! - [`motifs`] et [`rendu_peinture`] : peinture par la carte graphique (`peinture.wgsl`).
 
+pub mod amenagement;
 mod calcul;
 pub mod dessin;
+mod enrobe;
+mod formes;
 pub mod gestes;
 mod lecture;
+mod motifs;
 pub mod panneau;
+mod panneau_amenagement;
+pub mod rendu_peinture;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use coeur::hauteur::Direction;
 use coeur::simulation::couloir::Couloir;
+use coeur::simulation::objets::ObjetPose;
 use coeur::simulation::traits::{Modulation, TRAITS_MIN};
 use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
@@ -30,6 +42,7 @@ use services::panoramax::Photo;
 
 use crate::dessus::vue_dessus::{EtatCalage, PhotoCalee};
 use crate::mesures::lectures::est_a_360;
+use amenagement::Affichage;
 use calcul::{Calcul, Entrees};
 use gestes::Prise;
 use lecture::{Lectures, SansCouloir};
@@ -47,6 +60,10 @@ pub enum Pointage {
     Traits,
     /// Le bord de la chaussée, pour la ligne de référence.
     Bord,
+    /// Le bord opposé, que suit alors le tracé de contrôle.
+    BordOppose,
+    /// Les objets posés, qu'on choisit et qu'on glisse : les clics n'ajoutent aucun point.
+    Objets,
 }
 
 /// Ce que l'utilisateur a saisi sur une photo, dans l'ordre des clics.
@@ -55,8 +72,12 @@ pub struct Saisie {
     pub modulation: Modulation,
     pub traits: Vec<Direction>,
     pub bord: Vec<Direction>,
+    #[serde(default)]
+    pub bord_oppose: Vec<Direction>,
     /// Décalage (m) du tracé de contrôle, positif à droite du véhicule.
     pub decalage: f64,
+    #[serde(default)]
+    pub objets: Vec<ObjetPose>,
 }
 
 impl Default for Saisie {
@@ -65,7 +86,9 @@ impl Default for Saisie {
             modulation: Modulation::T2,
             traits: Vec::new(),
             bord: Vec::new(),
+            bord_oppose: Vec::new(),
             decalage: DECALAGE_DE_DEPART,
+            objets: Vec::new(),
         }
     }
 }
@@ -74,14 +97,18 @@ impl Default for Saisie {
 struct EtatDeLaPhoto {
     saisie: Saisie,
     pointage: Pointage,
+    /// Rang de l'objet choisi.
+    choisi: Option<usize>,
 }
 
 impl EtatDeLaPhoto {
-    /// La liste que les clics allongent.
-    fn liste(&mut self) -> &mut Vec<Direction> {
+    /// La liste que les clics allongent ; aucune quand ils servent à l'aménagement.
+    fn liste(&mut self) -> Option<&mut Vec<Direction>> {
         match self.pointage {
-            Pointage::Traits => &mut self.saisie.traits,
-            Pointage::Bord => &mut self.saisie.bord,
+            Pointage::Traits => Some(&mut self.saisie.traits),
+            Pointage::Bord => Some(&mut self.saisie.bord),
+            Pointage::BordOppose => Some(&mut self.saisie.bord_oppose),
+            Pointage::Objets => None,
         }
     }
 }
@@ -104,8 +131,9 @@ pub struct Simulation {
     lectures: Lectures,
     affichee: Option<Affichee>,
     calcul: Option<Calcul>,
-    /// Le tracé de contrôle sous la souris.
+    /// Ce que la souris saisit.
     prise: Prise,
+    affichage: Affichage,
 }
 
 impl Simulation {
@@ -151,10 +179,19 @@ impl Simulation {
             self.calcul = None;
             return;
         };
-        let decalage = self.saisie().decalage;
+        let saisie = self.saisie();
+        let calcul_photo = entrees.photo.clone();
         match &mut self.calcul {
-            Some(calcul) if calcul.entrees == entrees => calcul.regler_decalage(decalage),
-            _ => self.calcul = Some(Calcul::nouveau(entrees, decalage)),
+            Some(calcul) if calcul.entrees == entrees => {
+                calcul.regler_le_controle(saisie.decalage, &saisie.bord_oppose);
+            }
+            _ => {
+                let calcul = Calcul::nouveau(entrees, saisie.decalage, &saisie.bord_oppose);
+                self.calcul = Some(calcul);
+            }
+        }
+        if let (Some(calcul), Some(etat)) = (&mut self.calcul, self.photos.get(&calcul_photo)) {
+            calcul.peindre(&etat.saisie.objets, self.affichage.u_cm);
         }
     }
 
@@ -194,7 +231,9 @@ impl Simulation {
     /// Un clic dans la photo `photo` : un point de plus dans la liste en cours.
     pub fn pointer(&mut self, photo: &str, direction: Direction) {
         let etat = self.photos.entry(photo.to_owned()).or_default();
-        etat.liste().push(direction);
+        if let Some(liste) = etat.liste() {
+            liste.push(direction);
+        }
         self.actualiser();
     }
 
@@ -221,13 +260,19 @@ impl Simulation {
 
     pub fn retirer_le_dernier_point(&mut self) {
         self.modifier(|etat| {
-            etat.liste().pop();
+            if let Some(liste) = etat.liste() {
+                liste.pop();
+            }
         });
     }
 
     /// Efface la liste en cours de pointage.
     pub fn effacer_la_liste(&mut self) {
-        self.modifier(|etat| etat.liste().clear());
+        self.modifier(|etat| {
+            if let Some(liste) = etat.liste() {
+                liste.clear();
+            }
+        });
     }
 
     /// Relance la lecture du relief de la photo affichée.
@@ -262,6 +307,12 @@ impl Simulation {
     /// Calcul de la photo affichée, outil actif.
     fn calcul(&self) -> Option<&Calcul> {
         self.calcul.as_ref()
+    }
+
+    /// Le tracé de contrôle suit le bord opposé cliqué.
+    fn bord_oppose_clique(&self) -> bool {
+        self.calcul()
+            .is_some_and(|calcul| calcul.bord_oppose.is_some())
     }
 
     /// Photo affichée sur laquelle on peut simuler.
@@ -306,9 +357,22 @@ impl Simulation {
             Pointage::Bord if saisie.bord.len() < 2 => {
                 "Cliquez des points le long du bord de chaussée".to_owned()
             }
+            Pointage::Bord if self.bord_oppose_clique() => {
+                "Ajoutez des points au bord de chaussée".to_owned()
+            }
             Pointage::Bord => {
                 "Glissez le tracé bleu pour l'écarter, ou ajoutez des points au bord".to_owned()
             }
+            Pointage::BordOppose if saisie.bord_oppose.len() < 2 => {
+                "Cliquez des points le long du bord opposé".to_owned()
+            }
+            Pointage::BordOppose => {
+                "Ajoutez des points au bord opposé, ou passez à l'aménagement".to_owned()
+            }
+            Pointage::Objets if saisie.objets.is_empty() => {
+                "Ajoutez une bande, une ligne ou un motif dans le panneau".to_owned()
+            }
+            Pointage::Objets => "Glissez une ligne ou un motif pour le déplacer".to_owned(),
         }
     }
 }
@@ -320,3 +384,5 @@ fn possible(fiche: &Photo) -> bool {
 
 #[cfg(test)]
 pub mod essais;
+#[cfg(test)]
+mod essais_du_rendu;

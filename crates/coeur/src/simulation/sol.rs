@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::dessus::incertitude::ECARTS_TYPES_AFFICHES;
 use crate::dessus::pose::{FLAT_SIGMA, LIDAR_SIGMA, PoseDessus};
+use crate::dessus::projection::Projection;
 use crate::hauteur::Direction;
 use crate::inclinaison::{angles, composantes, incliner, redresser, verticale_depuis_composantes};
 use crate::points::{Vecteur, direction};
@@ -32,6 +33,10 @@ const DERIVEE_TANGAGE: f64 = 0.01;
 const DERIVEE_HAUTEUR: f64 = 0.005;
 /// Erreur relative de distance au-delà de laquelle le sol n'est plus fiable : choix de Visura, 10 m à 100 m.
 pub const ERREUR_RELATIVE_MAX: f64 = 0.10;
+/// Part de la distance d'un point, et marge (m), en deçà desquelles le sol vu dans sa direction le cache : choix de
+/// Visura, au-dessus des ondulations du relief lu.
+const PART_VUE: f64 = 0.95;
+const MARGE_VUE: f64 = 0.5;
 /// Première distance (m) essayée par [`SolSimulation::distance_fiable`] : choix de Visura, le bas de l'image utile.
 const DISTANCE_FIABLE_MIN: u32 = 3;
 
@@ -142,6 +147,27 @@ impl SolSimulation {
         let (cap, elevation) = angles(v);
         let (cap, elevation) = incliner(self.verticale(), cap, elevation);
         Some(Direction { cap, elevation })
+    }
+
+    /// Vecteur (m, non normalisé) de la caméra au point du sol `p`, dans le repère de la photo (x à droite, y en haut,
+    /// z devant).
+    pub fn vecteur_photo(&self, p: PointLocal) -> Vecteur {
+        self.vers_la_photo()(p)
+    }
+
+    /// [`SolSimulation::vecteur_photo`] pour de nombreux points : la projection n'est construite qu'une fois.
+    pub fn vers_la_photo(&self) -> impl Fn(PointLocal) -> Vecteur + '_ {
+        let projection = Projection::nouvelle(self.verticale(), self.pose.cap);
+        let camera = self.altitude_camera();
+        move |p| projection.direction_photo([p.est, p.nord, self.altitude(p) - camera])
+    }
+
+    /// Faux si une crête cache le point du sol `p`.
+    pub fn visible(&self, p: PointLocal) -> bool {
+        let distance = p.est.hypot(p.nord);
+        self.direction_du_point(p)
+            .and_then(|d| self.point_de_la_direction(d))
+            .is_none_or(|vu| vu.est.hypot(vu.nord) >= PART_VUE * distance - MARGE_VUE)
     }
 
     /// Premier croisement du rayon de direction brute `brute` avec le sol : le point visible ; une crête cache ce qui
@@ -300,6 +326,8 @@ mod tests {
         let vu = sol.point_de_la_direction(d).expect("sol");
         assert!(vu.nord < 40.0, "{vu:?}");
         assert_eq!(sol.erreur_relative(60.0), None);
+        assert!(!sol.visible(point(0.0, 60.0)));
+        assert!(sol.visible(point(0.0, 20.0)) && sol.visible(point(0.0, 0.3)));
         // Sous le véhicule, pas de direction ; vers le ciel, pas de sol
         assert_eq!(sol.direction_du_point(point(0.0, 0.3)), None);
         let ciel = Direction {
@@ -307,6 +335,26 @@ mod tests {
             elevation: 20.0,
         };
         assert_eq!(sol.point_de_la_direction(ciel), None);
+    }
+
+    #[test]
+    fn le_vecteur_photo_suit_la_direction_du_point() {
+        let relief = couloir(trajet(None), |p| {
+            50.0 + 0.04 * p.nord + 0.3 * (-((p.nord - 50.0) / 15.0).powi(2)).exp()
+        });
+        let penchee = pose(70.0, 2.0, -1.5, 2.0);
+        let sol = SolSimulation::nouveau(penchee, Some(relief)).corrige(Correction {
+            tangage: 0.7,
+            hauteur: 0.1,
+        });
+        for p in [point(0.0, 5.0), point(-4.0, 48.0), point(6.0, -12.0)] {
+            let attendu = sol.direction_du_point(p).expect("direction");
+            let v = sol.vecteur_photo(p);
+            let (cap, elevation) = angles([v[0], v[2], v[1]]);
+            let ecart = (cap - (attendu.cap - penchee.cap)).rem_euclid(360.0);
+            assert!(ecart.min(360.0 - ecart) < 1e-9, "{p:?} : {cap}");
+            assert!((elevation - attendu.elevation).abs() < 1e-9, "{p:?}");
+        }
     }
 
     #[test]

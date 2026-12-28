@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="70cm" height="400cm" viewBox="0 0 70 400">
+  <title>Flèche directionnelle tout droit (route ordinaire)</title>
+  <desc>Source : IISR 7e partie, art. 115-3 § C (p. 23) et annexe B.2 (p. 62). Unité : 1 unité SVG = 1 cm.</desc>
+  <path d="M 27.5,400 L 42.5,400 L 42.5,200 L 70,200 L 35,0 L 0,200 L 27.5,200 Z" fill="#ffffff"/>
+</svg>

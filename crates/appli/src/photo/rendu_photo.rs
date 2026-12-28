@@ -19,6 +19,7 @@ use crate::dessus::rendu_masque::{Masque, RenduMasque};
 use crate::photo::panorama::{Panorama, creer_disposition};
 use crate::photo::photo_gardee::{Cle, PhotoGardee};
 use crate::photo::table_couches::ENTREES_MAX;
+use crate::simulation::rendu_peinture::{PeintureAPoser, RenduPeinture};
 
 /// Couches du tableau de tuiles HD au plus.
 /// 64 couches pour les tuiles du sol de la vue du dessus (moitié basse d'une grille de 16 × 8), plus celles que regarde
@@ -288,6 +289,11 @@ pub struct RenduPhoto {
     masque: Option<Masque>,
     /// Change avec `masque` : fait partie de la clé de la photo gardée.
     version_du_masque: u64,
+    /// Pipeline du marquage simulé, créé à la première peinture.
+    rendu_peinture: Option<RenduPeinture>,
+    peinture: Option<PeintureAPoser>,
+    /// Change avec `peinture`, comme `version_du_masque`.
+    version_de_la_peinture: u64,
 }
 
 /// Entrée de groupe de liaison pour un uniforme lu par les étapes `etapes`.
@@ -442,6 +448,9 @@ impl RenduPhoto {
             rendu_masque: None,
             masque: None,
             version_du_masque: 0,
+            rendu_peinture: None,
+            peinture: None,
+            version_de_la_peinture: 0,
         }
     }
 
@@ -480,6 +489,34 @@ impl RenduPhoto {
         }
         self.masque = masque;
         self.version_du_masque += 1;
+    }
+
+    /// Change le marquage simulé peint sur la photo affichée ; `None` l'ôte. Une peinture égale à la précédente ne fait
+    /// rien redessiner.
+    pub fn definir_la_peinture(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        peinture: Option<PeintureAPoser>,
+    ) {
+        if self.peinture == peinture {
+            return;
+        }
+        if let Some(peinture) = &peinture {
+            self.rendu_peinture
+                .get_or_insert_with(|| {
+                    RenduPeinture::new(
+                        device,
+                        queue,
+                        &self.disposition_panorama,
+                        &self.disposition,
+                        self.format,
+                    )
+                })
+                .ecrire(device, queue, peinture);
+        }
+        self.peinture = peinture;
+        self.version_de_la_peinture += 1;
     }
 
     /// Applique les envois en attente et écrit les paramètres de cette image.
@@ -524,10 +561,14 @@ impl RenduPhoto {
                 .masque
                 .as_ref()
                 .is_some_and(|m| m.dans_la_vue(parametres));
+        // Le maillage est en directions d'un panorama : rien sur une photo plane.
+        let peindre =
+            self.peinture.is_some() && parametres.projection == ProjectionImage::Equirectangulaire;
         let cle = Cle {
             uniforme,
             table: *table,
             masque: masquer.then_some(self.version_du_masque),
+            peinture: peindre.then_some(self.version_de_la_peinture),
         };
         let Some(vue) = self.gardee.a_redessiner(device, taille, cle) else {
             return false;
@@ -537,6 +578,9 @@ impl RenduPhoto {
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         let mut passe = passe_effacee(&mut encodeur, &vue);
         self.dessiner(&mut passe, Cible::Principale);
+        if peindre && let Some(rendu) = &self.rendu_peinture {
+            rendu.dessiner(&mut passe);
+        }
         if masquer {
             self.masquer_le_vehicule(&mut passe);
         }

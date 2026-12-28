@@ -165,6 +165,73 @@ mod tests {
         );
     }
 
+    /// Largeur (m) de la chaussée qui s'élargit, à `nord` m devant.
+    fn largeur_vraie(nord: f64) -> f64 {
+        5.0 + 0.04 * nord
+    }
+
+    /// Clique le bord opposé d'une chaussée qui s'élargit.
+    fn cliquer_le_bord_oppose(simulation: &mut Simulation, photo: &Photo) {
+        let sol = verite(simulation.posee().expect("posée").pose);
+        simulation.choisir_le_pointage(Pointage::BordOppose);
+        for nord in [45.0, 5.0, 65.0, 20.0] {
+            simulation.pointer(&photo.id, vue(&sol, BORD - largeur_vraie(nord), nord));
+        }
+    }
+
+    #[test]
+    fn un_bord_oppose_qui_s_ecarte_donne_des_largeurs_differentes() {
+        let (mut simulation, photo) = scene();
+        let calage = simulation.calcul().expect("calcul").calage.clone();
+        cliquer_le_bord_oppose(&mut simulation, &photo);
+        let calcul = simulation.calcul().expect("calcul");
+        assert!(calcul.bord_oppose.is_some());
+        assert_eq!(calcul.calage, calage);
+        for (rang, distance) in [(0, 10.0), (1, 30.0)] {
+            let largeur = calcul.traces.largeurs[rang].expect("largeur");
+            assert!(
+                (largeur.metres - largeur_vraie(distance)).abs() < 0.2,
+                "{distance} : {}",
+                largeur.metres
+            );
+            assert!(largeur.incertitude > 0.0);
+        }
+        // Au-delà du dernier point opposé
+        assert!(calcul.traces.largeurs[3].is_none());
+        let traits = &calcul.traces.transversaux;
+        assert!(!traits.is_empty());
+        assert!(traits.iter().all(|t| t.distance <= 66.0));
+    }
+
+    #[test]
+    fn effacer_le_bord_oppose_rend_le_trace_parallele_a_son_decalage() {
+        let (mut simulation, photo) = scene();
+        simulation.regler_le_decalage(-4.5);
+        let largeurs = |s: &Simulation| s.calcul().expect("calcul").traces.largeurs;
+        let avant = largeurs(&simulation);
+        cliquer_le_bord_oppose(&mut simulation, &photo);
+        assert_ne!(largeurs(&simulation), avant);
+        simulation.effacer_la_liste();
+        assert!(simulation.saisie().bord_oppose.is_empty());
+        assert_eq!(simulation.saisie().bord.len(), 4);
+        assert_eq!(simulation.saisie().decalage, -4.5);
+        assert_eq!(largeurs(&simulation), avant);
+    }
+
+    #[test]
+    fn un_clic_au_ciel_au_bord_oppose_est_compte() {
+        let (mut simulation, photo) = scene();
+        simulation.choisir_le_pointage(Pointage::BordOppose);
+        let ciel = Direction {
+            cap: 0.0,
+            elevation: 0.3,
+        };
+        simulation.pointer(&photo.id, ciel);
+        let calcul = simulation.calcul().expect("calcul");
+        assert_eq!(calcul.hors_du_sol_oppose, 1);
+        assert!(calcul.bord_oppose.is_none());
+    }
+
     impl Simulation {
         fn effacer_la_liste_des_traits_pour_essai(&mut self) {
             self.choisir_le_pointage(Pointage::Traits);

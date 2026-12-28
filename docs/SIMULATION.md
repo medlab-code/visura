@@ -3,7 +3,7 @@
 
 # Simulation d'aménagements : plan
 
-Date : 28/12/2026. Statut : S0 fait, S1 écrit, à valider par l'auteur. Branche : `simulation`, issue de `dev`.
+Date : 28/12/2026. Statut : S0 et S1 faits, S2 écrit, à valider par l'auteur. Branche : `simulation`, issue de `dev`.
 
 Montrer un projet de signalisation (marquage au sol, panneaux et mâts) dans une photo Panoramax, pour une présentation :
 une image fixe avant/après. Les dessins viennent du dépôt `medlab-code/ressources-iisr`.
@@ -111,6 +111,10 @@ la ligne de la route, mais elle fausse les largeurs au loin.
 | Panneau | modèle, gamme, pied du mât, hauteur, orientation, support |
 | Masque | contour tracé sur la photo, propre à une photo |
 
+**Axe calé au milieu** (demande de l'auteur, 28/12/2026, lot S3) : une ligne peut se placer au milieu de la largeur laissée aux
+voitures, entre la ligne de la bande cyclable et le bord opposé, ou entre les deux bords sans bande. Elle suit la route qui change
+de largeur et se recale quand la bande est élargie. Elle demande le bord opposé, cliqué ou supposé parallèle.
+
 Une ligne effacée puis repeinte ailleurs reste deux objets : pas d'objet « ligne déplacée » tant que l'usage ne le demande
 pas.
 
@@ -143,6 +147,20 @@ Sans jamais bloquer, avec la source de chaque valeur :
   projet tient dans la chaussée ;
 - bord du panneau à moins de 0,70 m de la chaussée, ou support à moins de 2 m en rase campagne (IISR 1re partie, art. 8) ;
 - `AB3a` et `AB4` avec un autre panneau sur le même support (même article, sauf `C20b` et `C20c`).
+
+### 3.8 Ce que S2 a fixé
+
+- Largeur d'une bande : du bord d'enrobé au bord proche de sa ligne, la ligne en plus.
+- Le tracé de contrôle est parallèle au bord cliqué tant que le bord opposé ne l'est pas. Cliqué, ce bord le remplace : les
+  largeurs sont mesurées selon la normale du premier bord, sans extrapolation hors des points cliqués.
+- La ligne d'une bande ou d'une route se peint d'un bout à l'autre du bord cliqué ; ajouter un point au bord l'allonge. Le bout
+  lointain finit en fondu, sauf si une fin est donnée.
+- Un trait commence au droit de la caméra, ou au début donné.
+- Une figurine tous les 25 m au départ : choix de l'essai S0, pas une valeur de l'IISR.
+- Le shader calcule la part peinte de chaque pixel d'après sa place en mètres : pas de scintillement au loin.
+- Alerte de largeur restante sous 2 × 2,50 m : repère de Visura, pas une règle.
+- La peinture ne connaît pas encore le véhicule : une ligne proche peut passer sur le capot (masques, S3) ; « Véhicule masqué »
+  recouvre la peinture qu'il touche.
 
 ## 4. Interface
 
@@ -179,9 +197,9 @@ Chaque lot s'arrête sur une validation de l'auteur à l'écran.
 | Lot | Contenu | Validé quand |
 |---|---|---|
 | S0 | **Fait le 28/12/2026** : essais jetables sur quatre photos difficiles (§ 2.1) | Affinage indispensable au loin ; distance contrôlée sur deux photos, rendu à valider par l'auteur |
-| S1 | **Écrit le 28/12/2026** : sol à 100 m, ligne de référence, tracé de contrôle dans la photo | La courbe suit le bord cliqué ; une largeur connue est retrouvée dans l'incertitude annoncée |
-| S2 | Lignes, bande cyclable, figurines, flèches ; largeur restante | La bande de l'essai est refaite et sa largeur se règle en direct |
-| S3 | Effacements, masques, export avant/après d'une vue | L'image de l'essai est refaite sans script : **première version utile** |
+| S1 | **Fait le 28/12/2026**, essayé aussi en virage par l'auteur : sol à 100 m, ligne de référence, tracé de contrôle dans la photo | La courbe suit le bord cliqué ; une largeur connue est retrouvée dans l'incertitude annoncée |
+| S2 | **Écrit le 28/12/2026** : lignes, bande cyclable, figurines, flèches ; largeur restante | La bande de l'essai est refaite et sa largeur se règle en direct |
+| S3 | Effacements, axe calé au milieu, masques, export avant/après d'une vue | L'image de l'essai est refaite sans script : **première version utile** |
 | S4 | Panneaux, mâts, ombre, alertes d'implantation, import SVG | `C113` et `C114` posés et accordés à la photo |
 | S5 | Projet à plusieurs vues, dossier `.visura`, annuler et refaire | Un projet rouvert le lendemain se modifie et se réexporte |
 | S6 | Finitions selon l'usage : aplat coloré, tampon pour ôter un panneau, catalogue plus large | À décider après usage par les collègues |
@@ -210,5 +228,5 @@ Le format des objets est sérialisable dès S1, pour que S5 n'oblige pas à le r
 1. Panneaux de la première sélection. Proposition : `C113`, `C114`, `B22a`, `B40`, `A21`, `AB3a`, `AB4`, `B14`, puis ceux
    des dernières demandes réelles.
 2. Valeur de u (IISR 7e partie, § C) : 7,5 cm sur les routes à chaussées séparées ou à 4 voies de rase campagne, 6 cm sur
-   les routes importantes, 5 cm sur les autres. Proposition : un choix par projet, sans valeur devinée, puisque u doit
-   rester homogène sur tout l'itinéraire. L'essai a pris 6 cm.
+   les routes importantes, 5 cm sur les autres. Retenu en S2 : 5 cm au départ, au choix pour tout le projet. Quand le service
+   ne connaît pas la valeur, les lignes existantes la donnent : une rive fait 3u, un axe 2u.

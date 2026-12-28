@@ -142,6 +142,11 @@ impl Courbe {
         self.abscisses[self.abscisses.len() - 1]
     }
 
+    /// Sommets de la polyligne, dans l'ordre de parcours.
+    pub(crate) fn sommets(&self) -> &[PointLocal] {
+        &self.points
+    }
+
     /// Abscisse du sommet égal à `p` (un des points de passage).
     pub(crate) fn abscisse_du_sommet(&self, p: PointLocal) -> Option<f64> {
         let i = self.points.iter().position(|&q| q == p)?;

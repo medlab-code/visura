@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use coeur::sig::Valeur;
+use coeur::simulation::objets::{BandeCyclable, Ligne, Marque, Objet};
 use eframe::egui::epaint::{ImageDelta, Mesh, Primitive, Vertex};
 use eframe::egui::{
     CentralPanel, Color32, ColorImage, Context, Frame, FullOutput, ImageData, Pos2, RawInput, Rect,
@@ -222,7 +223,15 @@ impl Decor {
     /// La simulation d'une scène de synthèse.
     fn avec_la_simulation() -> Self {
         let mut decor = Self::new();
-        let (simulation, photo) = crate::simulation::essais::scene();
+        let (mut simulation, photo) = crate::simulation::essais::scene();
+        // Un motif, une ligne, puis la bande, qui reste choisie
+        for objet in [
+            Objet::Marque(Marque::default()),
+            Objet::Ligne(Ligne::default()),
+            Objet::Bande(BandeCyclable::default()),
+        ] {
+            simulation.ajouter(objet);
+        }
         decor.photo.fiche = photo;
         decor.hauteur.simulation = simulation;
         decor
@@ -498,7 +507,7 @@ fn planche_de_la_boite() {
         }),
         (
             "simulation",
-            vec2(taille.x, 900.0),
+            vec2(taille.x, 1800.0),
             mesures,
             Decor::avec_la_simulation,
         ),

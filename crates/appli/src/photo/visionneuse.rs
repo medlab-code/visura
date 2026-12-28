@@ -11,7 +11,7 @@ use coeur::hauteur::Direction;
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{
     Align2, Area, Color32, Context, CursorIcon, Event, FontId, Frame, Id, Key, Order, Pos2, Rect,
-    Sense, Ui, ViewportId, vec2,
+    ScrollArea, Sense, Ui, ViewportId, vec2,
 };
 use eframe::egui_wgpu::Callback;
 
@@ -485,6 +485,17 @@ pub fn afficher(
             outils.capture.menu_ouvert = false;
         }
     }
+    if affichable(photo) && hauteur.simulation.peint(&photo.fiche.id) {
+        // Toujours, captures comprises ; à gauche des commandes quand elles sont là.
+        let commandes_visibles =
+            masque.is_none() && !reduite && commandes_photo::zone_assez_grande(zone);
+        let retrait = if commandes_visibles {
+            commandes_photo::largeur_occupee()
+        } else {
+            0.0
+        };
+        simulation::dessin::mention(&ui.painter_at(zone), zone, retrait);
+    }
     action = action.or(touches(ui, photo, hauteur, outils.sig, &mut navigation));
     if affichable(photo) && navigation.mouvement.en_cours() {
         ui.ctx().request_repaint();
@@ -918,6 +929,11 @@ fn panneau_flottant_largeur(ui: &Ui, coin: Pos2, hauteur: &mut SessionHauteur) {
         });
 }
 
+/// Marge entre le bas du panneau de la simulation et celui de la fenêtre, et hauteur la plus petite qu'il garde quand il
+/// défile (points) : choix de Visura.
+const MARGE_SOUS_LE_PANNEAU: f32 = 16.0;
+const HAUTEUR_MIN_DU_PANNEAU: f32 = 120.0;
+
 /// Panneau flottant de la simulation, comme celui de la largeur.
 fn panneau_flottant_simulation(ui: &Ui, coin: Pos2, simulation: &mut Simulation) {
     Area::new(Id::unique("panneau_flottant_simulation"))
@@ -927,7 +943,14 @@ fn panneau_flottant_simulation(ui: &Ui, coin: Pos2, simulation: &mut Simulation)
         .show(ui.ctx(), |ui| {
             Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(LARGEUR_PANNEAU_HAUTEUR);
-                simulation::panneau::afficher(ui, simulation);
+                // Beaucoup de réglages : le panneau défile plutôt que de sortir de la fenêtre.
+                let bas = ui.ctx().content_rect().bottom() - MARGE_SOUS_LE_PANNEAU;
+                let hauteur = (bas - ui.cursor().top()).max(HAUTEUR_MIN_DU_PANNEAU);
+                // egui borne d'office une zone flottante à 400 points.
+                ui.set_max_height(hauteur);
+                ScrollArea::vertical()
+                    .max_height(hauteur)
+                    .show(ui, |ui| simulation::panneau::afficher(ui, simulation));
             });
         });
 }
@@ -1322,6 +1345,8 @@ mod tests {
     use geo::geodesie::LonLat;
     use interface::theme::nombre;
     use services::panoramax::{Voisine, mois_annee};
+
+    use coeur::simulation::objets::{BandeCyclable, Objet};
 
     use super::*;
     use crate::photo::PhotoProche;
@@ -1745,6 +1770,114 @@ mod tests {
         // Un clic sur le tracé, sans glisser, ne change rien non plus.
         cliquer(&mut banc, but);
         assert_eq!(saisie(&banc), fin);
+    }
+
+    #[test]
+    fn en_pointant_le_bord_oppose_un_clic_sur_le_trace_ajoute_un_point() {
+        use crate::simulation::Pointage;
+
+        let mut banc = Banc::nouveau();
+        let (mut simulation, fiche) = crate::simulation::essais::scene();
+        simulation.choisir_le_pointage(Pointage::BordOppose);
+        banc.photo.fiche = fiche;
+        banc.photo.vue.tangage = -0.2;
+        banc.photo.vue.lacet = 0.0;
+        banc.hauteur.choisir_l_outil(None);
+        banc.hauteur.simulation = simulation;
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        let saisie = |banc: &Banc| banc.hauteur.simulation.saisie();
+        let (depart, vue) = (saisie(&banc), banc.photo.vue);
+        let cadre = Cadre::de_la_photo(
+            &banc.photo,
+            banc.zone_photo,
+            f64::from(banc.zone_photo.width() / banc.zone_photo.height()),
+        )
+        .expect("cadre");
+        let sol = crate::simulation::essais::verite(
+            crate::mesures::mesure_largeur::essais::pose_de(&banc.photo.fiche, 2.0),
+        );
+        let point = coeur::repere::PointLocal {
+            est: crate::simulation::essais::BORD + depart.decalage,
+            nord: 10.0,
+        };
+        let sur_le_trace = cadre
+            .vers_ecran(sol.direction_du_point(point).expect("direction"))
+            .expect("à l'écran");
+        cliquer(&mut banc, sur_le_trace);
+        let fin = saisie(&banc);
+        assert_eq!(fin.bord_oppose.len(), 1);
+        assert_eq!((&fin.bord, fin.decalage), (&depart.bord, depart.decalage));
+        assert_eq!(banc.photo.vue, vue);
+    }
+
+    #[test]
+    fn glisser_la_ligne_de_la_bande_change_sa_largeur_sans_tourner_ni_ajouter_de_point() {
+        let mut banc = Banc::nouveau();
+        let (mut simulation, fiche) = crate::simulation::essais::scene();
+        simulation.ajouter(Objet::Bande(BandeCyclable::default()));
+        banc.photo.fiche = fiche;
+        banc.photo.vue.tangage = -0.2;
+        banc.photo.vue.lacet = 0.0;
+        banc.hauteur.choisir_l_outil(None);
+        banc.hauteur.simulation = simulation;
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        let saisie = |banc: &Banc| banc.hauteur.simulation.saisie();
+        let (depart, vue) = (saisie(&banc), banc.photo.vue);
+        let cadre = Cadre::de_la_photo(
+            &banc.photo,
+            banc.zone_photo,
+            f64::from(banc.zone_photo.width() / banc.zone_photo.height()),
+        )
+        .expect("cadre");
+        let sol = crate::simulation::essais::verite(
+            crate::mesures::mesure_largeur::essais::pose_de(&banc.photo.fiche, 2.0),
+        );
+        // Axe de la ligne de la bande à 10 m : 1,50 m et la demi-ligne de 0,25 m à gauche du bord.
+        let a_l_ecran = |largeur: f64| {
+            let est = crate::simulation::essais::BORD - largeur - 0.125;
+            let point = coeur::repere::PointLocal { est, nord: 10.0 };
+            cadre
+                .vers_ecran(sol.direction_du_point(point).expect("direction"))
+                .expect("à l'écran")
+        };
+        let (prise, but) = (a_l_ecran(1.5), a_l_ecran(2.5));
+        banc.image(pointeur(prise, None));
+        banc.image(pointeur(prise, Some(true)));
+        banc.image(pointeur(prise.lerp(but, 0.5), None));
+        banc.image(pointeur(but, None));
+        banc.image(pointeur(but, Some(false)));
+        let fin = saisie(&banc);
+        let Objet::Bande(bande) = fin.objets[0].objet else {
+            panic!("une bande");
+        };
+        assert!((bande.largeur - 2.5).abs() < 0.08, "{}", bande.largeur);
+        assert_eq!(
+            (&fin.bord, &fin.traits, fin.decalage),
+            (&depart.bord, &depart.traits, depart.decalage)
+        );
+        assert_eq!(banc.photo.vue, vue);
+        // Un clic sur la ligne, sans glisser, ne change rien.
+        cliquer(&mut banc, but);
+        assert_eq!(saisie(&banc), fin);
+    }
+
+    #[test]
+    fn la_mention_simulation_reste_meme_en_image_seule() {
+        let mut banc = Banc::nouveau();
+        let (mut simulation, fiche) = crate::simulation::essais::scene();
+        banc.photo.fiche = fiche;
+        simulation.ajouter(Objet::Bande(BandeCyclable::default()));
+        banc.hauteur.choisir_l_outil(None);
+        banc.hauteur.simulation = simulation;
+        banc.image(Vec::new());
+        let mention = |banc: &Banc| banc.textes.iter().any(|texte| texte == "Simulation");
+        assert!(mention(&banc));
+        let id = banc.photo.fiche.id.clone();
+        banc.capture.demander(Mode::ImageSeule, &id, None, false);
+        banc.image(Vec::new());
+        assert!(mention(&banc));
     }
 
     #[test]

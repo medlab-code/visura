@@ -1,15 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Tracés de la simulation dans la photo : ligne de référence, tracé de contrôle, traits en travers et points cliqués.
+//! Tracés de la simulation dans la photo : ligne de référence, tracé de contrôle, traits en travers, points cliqués,
+//! contour des objets saisis, et la mention « Simulation ».
 
 use coeur::hauteur::Direction;
-use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Stroke, vec2};
+use coeur::simulation::objets::Objet;
+use eframe::egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, vec2};
 use interface::theme::{COULEUR_ACCENT, COULEUR_VIGILANCE, nombre};
 
 use crate::mesures::dessin_hauteur::{Cadre, VERT};
-use crate::simulation::calcul::{Sommet, Traces};
-use crate::simulation::gestes::Prise;
+use crate::simulation::calcul::{Calcul, Sommet, Traces};
+use crate::simulation::formes::{Forme, forme};
+use crate::simulation::gestes::{Prise, Saisi};
 use crate::simulation::{Pointage, Simulation};
 
 /// Liseré sombre sous les traits clairs, lisibles sur l'enrobé comme sur la peinture.
@@ -25,22 +28,130 @@ const ECART_DES_ETIQUETTES: f32 = 28.0;
 const RAYON_PASTILLE: f32 = 4.0;
 const DEMI_CROIX: f32 = 6.0;
 const TAILLE_TEXTE: f32 = 13.0;
+/// Contour de l'objet choisi, et de l'objet survolé ou tenu.
+const EPAISSEUR_CHOISI: f32 = 1.0;
+const EPAISSEUR_SAISI_D_UN_OBJET: f32 = 2.5;
+/// Fond sombre de la mention « Simulation », lisible sur fond clair comme sombre, et ses marges.
+const FOND_DE_LA_MENTION: Color32 = Color32::from_black_alpha(150);
+const MARGE_DE_LA_MENTION: f32 = 8.0;
+const REMBOURRAGE_DE_LA_MENTION: f32 = 5.0;
 
 /// Dessine la simulation de la photo `photo`.
 pub fn dessiner(peintre: &Painter, cadre: &Cadre, simulation: &Simulation, photo: &str) {
+    let reperes = simulation.affichage().reperes;
     if let Some(calcul) = simulation
         .calcul()
         .filter(|calcul| calcul.entrees.photo == photo)
     {
-        traces(peintre, cadre, &calcul.traces, simulation.prise);
+        if reperes {
+            traces(peintre, cadre, &calcul.traces, simulation.prise);
+        }
+        contours(peintre, cadre, simulation, calcul);
+        etiquette_de_la_prise(peintre, simulation, calcul);
     }
-    if let Some(saisie) = simulation.saisie_de(photo) {
-        pastilles(peintre, cadre, &saisie.bord);
+    if let Some(saisie) = simulation.saisie_de(photo).filter(|_| reperes) {
+        pastilles(peintre, cadre, &saisie.bord, VERT);
+        pastilles(peintre, cadre, &saisie.bord_oppose, COULEUR_ACCENT);
         // Calage fait, on pointe le bord : les croix cacheraient l'enrobé
         if simulation.pointage() == Pointage::Traits {
             croix(peintre, cadre, &saisie.traits);
         }
     }
+}
+
+/// « Simulation » en bas à droite de la zone, à `retrait` points du bord droit (commandes de la photo).
+pub fn mention(peintre: &Painter, zone: Rect, retrait: f32) {
+    let texte = peintre.layout_no_wrap(
+        "Simulation".to_owned(),
+        FontId::proportional(TAILLE_TEXTE),
+        Color32::WHITE,
+    );
+    let taille = texte.size() + 2.0 * vec2(REMBOURRAGE_DE_LA_MENTION, 2.0);
+    let coin = zone.right_bottom() - vec2(retrait + MARGE_DE_LA_MENTION, MARGE_DE_LA_MENTION);
+    let fond = Rect::from_min_size(coin - taille, taille);
+    peintre.rect_filled(fond, CornerRadius::same(4), FOND_DE_LA_MENTION);
+    peintre.galley(
+        fond.min + vec2(REMBOURRAGE_DE_LA_MENTION, 2.0),
+        texte,
+        Color32::WHITE,
+    );
+}
+
+/// Entoure l'objet choisi (repères montrés, en pointant l'aménagement) et, plus épais, celui que la souris saisit.
+fn contours(peintre: &Painter, cadre: &Cadre, simulation: &Simulation, calcul: &Calcul) {
+    let affichage = simulation.affichage();
+    if !affichage.projet_visible {
+        return;
+    }
+    let saisi = match simulation.prise.saisi() {
+        Some(Saisi::Objet(rang)) => Some(rang),
+        _ => None,
+    };
+    let choisi = simulation
+        .choisi()
+        .filter(|_| affichage.reperes && simulation.pointage() == Pointage::Objets);
+    for (rang, pose) in simulation.objets().iter().enumerate() {
+        let epaisseur = if saisi == Some(rang) {
+            EPAISSEUR_SAISI_D_UN_OBJET
+        } else if choisi == Some(rang) {
+            EPAISSEUR_CHOISI
+        } else {
+            continue;
+        };
+        if let Some(forme) = forme(calcul, &pose.objet, affichage.u_cm).filter(|_| pose.visible) {
+            entourer(peintre, cadre, &forme, epaisseur);
+        }
+    }
+}
+
+fn entourer(peintre: &Painter, cadre: &Cadre, forme: &Forme, epaisseur: f32) {
+    let trait_ = Stroke::new(epaisseur, COULEUR_ACCENT);
+    let segment = |a: Option<Direction>, b: Option<Direction>| {
+        let a_l_ecran = |d: Option<Direction>| cadre.vers_ecran(d?);
+        if let (Some(a), Some(b)) = (a_l_ecran(a), a_l_ecran(b)) {
+            peintre.line_segment([a, b], trait_);
+        }
+    };
+    match forme {
+        Forme::Ligne(stations) => {
+            for paire in stations.windows(2) {
+                segment(paire[0][1], paire[1][1]);
+                segment(paire[0][2], paire[1][2]);
+            }
+        }
+        Forme::Marque(pourtour) => {
+            for (&a, &b) in pourtour.iter().zip(pourtour.iter().cycle().skip(1)) {
+                segment(a, b);
+            }
+        }
+    }
+}
+
+/// La valeur que règle le glissement, près du pointeur.
+fn etiquette_de_la_prise(peintre: &Painter, simulation: &Simulation, calcul: &Calcul) {
+    let pointeur = peintre.ctx().input(|i| i.pointer.latest_pos());
+    let (Prise::Tenue { saisi, .. }, Some(pointeur)) = (simulation.prise, pointeur) else {
+        return;
+    };
+    let valeur = match saisi {
+        Saisi::Controle => format!("{} m", nombre(calcul.traces.decalage.abs(), 2)),
+        Saisi::Objet(rang) => match simulation.objets().get(rang).map(|pose| pose.objet) {
+            Some(Objet::Bande(bande)) => format!("{} m", nombre(bande.largeur, 2)),
+            Some(Objet::Ligne(ligne)) => format!("{} m", nombre(ligne.decalage, 2)),
+            Some(Objet::Marque(marque)) => format!(
+                "{} m, à {} m",
+                nombre(marque.decalage, 2),
+                nombre(marque.abscisse, 2)
+            ),
+            None => return,
+        },
+    };
+    texte(
+        peintre,
+        pointeur + vec2(14.0, -10.0),
+        &valeur,
+        Color32::WHITE,
+    );
 }
 
 fn traces(peintre: &Painter, cadre: &Cadre, traces: &Traces, prise: Prise) {
@@ -55,22 +166,13 @@ fn traces(peintre: &Painter, cadre: &Cadre, traces: &Traces, prise: Prise) {
         );
     }
     polyligne(peintre, cadre, &traces.ligne, VERT, EPAISSEUR);
-    let epaisseur = match prise {
-        Prise::Aucune => EPAISSEUR,
-        Prise::Survol | Prise::Tenue { .. } => EPAISSEUR_SAISI,
+    let epaisseur = if prise.saisi() == Some(Saisi::Controle) {
+        EPAISSEUR_SAISI
+    } else {
+        EPAISSEUR
     };
     polyligne(peintre, cadre, &traces.controle, COULEUR_ACCENT, epaisseur);
     etiquettes(peintre, cadre, traces);
-    let pointeur = peintre.ctx().input(|i| i.pointer.latest_pos());
-    if let (Prise::Tenue { .. }, Some(pointeur)) = (prise, pointeur) {
-        let largeur = format!("{} m", nombre(traces.decalage.abs(), 2));
-        texte(
-            peintre,
-            pointeur + vec2(14.0, -10.0),
-            &largeur,
-            Color32::WHITE,
-        );
-    }
 }
 
 fn a_l_ecran(cadre: &Cadre, sommet: &Sommet) -> Option<Pos2> {
@@ -137,10 +239,10 @@ fn texte(peintre: &Painter, position: Pos2, contenu: &str, couleur: Color32) {
     }
 }
 
-/// Points cliqués au bord de la chaussée.
-fn pastilles(peintre: &Painter, cadre: &Cadre, points: &[Direction]) {
+/// Points cliqués à un bord de la chaussée, de la couleur de son tracé.
+fn pastilles(peintre: &Painter, cadre: &Cadre, points: &[Direction], couleur: Color32) {
     for point in points.iter().filter_map(|&d| cadre.vers_ecran(d)) {
-        peintre.circle(point, RAYON_PASTILLE, VERT, Stroke::new(1.5, LISERE));
+        peintre.circle(point, RAYON_PASTILLE, couleur, Stroke::new(1.5, LISERE));
     }
 }
 

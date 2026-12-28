@@ -927,6 +927,28 @@ impl Visura {
         }
     }
 
+    /// Donne à la visionneuse le marquage simulé de la photo qu'elle montre, ou rien. Après l'interface : un geste ou
+    /// un réglage de cette image est pris en compte, et une photo changée ne garde pas la peinture de la précédente.
+    fn peindre_la_simulation(&mut self, cadre: &eframe::Frame) {
+        let Some(wgpu) = cadre.wgpu_render_state() else {
+            return;
+        };
+        let peinture = self
+            .photo
+            .as_ref()
+            .filter(|photo| photo.panorama_pret().is_some())
+            .and_then(|photo| {
+                let sd = photo.sd_gardee();
+                self.hauteur
+                    .simulation
+                    .peinture_a_poser(&photo.fiche.id, sd.as_ref())
+            });
+        let mut renderer = wgpu.renderer.write();
+        if let Some(rendu_photo) = renderer.callback_resources.get_mut::<RenduPhoto>() {
+            rendu_photo.definir_la_peinture(&wgpu.device, &wgpu.queue, peinture);
+        }
+    }
+
     /// Fige la vue du dessus affichée sur la carte (image du dernier rendu, coins, photo, date) et lance son export en
     /// GeoTIFF. À appeler dans l'image où l'utilisateur clique : aucun rendu ne passe entre la copie et la vue relue.
     fn lancer_l_export_du_dessus(&mut self, contexte: &Context, cadre: &eframe::Frame) {
@@ -1919,6 +1941,7 @@ impl eframe::App for Visura {
         accueil::afficher(&contexte, &mut self.accueil_ouvert);
         self.avancer_les_fiches(&contexte, cadre);
         self.redessiner_si_la_vue_partagee_change(&contexte);
+        self.peindre_la_simulation(cadre);
         self.terminer_le_chrono(&contexte, carte.as_ref());
     }
 }
