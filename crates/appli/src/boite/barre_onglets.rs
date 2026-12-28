@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Barres d'onglets de la boîte d'informations : les onglets de lecture en haut, les outils en bas avec leur icône.
-//! L'onglet choisi est souligné. Quand les noms ne tiennent pas dans la largeur, il ne reste que les icônes, sauf pour
+//! L'onglet choisi est en relief : il a le fond du contenu, qu'il prolonge dans la barre plus foncée. Quand les noms ne tiennent pas dans la largeur, il ne reste que les icônes, sauf pour
 //! l'onglet choisi si la place le permet. Dessin et clics seulement : l'état est dans `boite_infos`.
 
+use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
 use eframe::egui::{
-    Color32, CornerRadius, CursorIcon, FontId, Galley, Id, Pos2, Rect, Role, Sense, TextStyle, Ui,
-    WidgetInfo, pos2, vec2,
+    Color32, CornerRadius, CursorIcon, FontId, Galley, Id, Pos2, Rect, Role, Sense, Shape, Stroke,
+    TextStyle, Ui, Visuals, WidgetInfo, pos2, vec2,
 };
 use interface::theme;
 
@@ -26,7 +27,13 @@ const MARGE_ONGLET: f32 = 8.0;
 const ECART: f32 = 7.0;
 /// Largeur du bouton qui replie la boîte.
 const LARGEUR_REPLIER: f32 = 34.0;
-const EPAISSEUR_SOULIGNE: f32 = 3.0;
+/// Espace entre l'onglet choisi et le bord extérieur de la barre.
+const JEU_ONGLET: f32 = 5.0;
+const RAYON_ONGLET: u8 = 8;
+/// Rayon de l'évasement par lequel l'onglet choisi rejoint le contenu ; au plus `MARGE_BARRE`, pour rester dans la barre.
+const EVASEMENT: f32 = 6.0;
+/// Segments par quart de cercle du contour de l'onglet choisi.
+const PAS_PAR_ARC: usize = 8;
 const DIAMETRE_VOYANT: f32 = 8.0;
 /// Marge du nombre dans sa pastille, de chaque côté.
 const MARGE_NOMBRE: f32 = 7.0;
@@ -138,8 +145,8 @@ pub fn barre_du_haut(
 ) -> Option<Clic> {
     let (barre, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), HAUTEUR_HAUT), Sense::hover());
-    ui.painter()
-        .hline(barre.x_range(), barre.bottom() - 0.5, filet(ui.visuals()));
+    dessiner_le_fond(ui, barre);
+    dessiner_le_filet(ui, barre, Place::Haut);
     let interieur = barre.shrink2(vec2(MARGE_BARRE, 0.0));
     let (onglets, replier) = interieur.split_left_right_at_x(interieur.right() - LARGEUR_REPLIER);
     let clic = onglets_dans(ui, onglets, Place::Haut, choisi, signaux);
@@ -156,10 +163,10 @@ pub fn barre_du_bas(
     signaux: &Signaux,
 ) -> Option<Clic> {
     let (barre, _) = ui.allocate_exact_size(vec2(largeur, HAUTEUR_BAS), Sense::hover());
+    dessiner_le_fond(ui, barre);
     // Boîte repliée : le filet de la barre du haut, juste au-dessus, suffit.
     if choisi.is_some() {
-        ui.painter()
-            .hline(barre.x_range(), barre.top() + 0.5, filet(ui.visuals()));
+        dessiner_le_filet(ui, barre, Place::Bas);
     }
     let interieur = barre.shrink2(vec2(MARGE_BARRE, 0.0));
     onglets_dans(ui, interieur, Place::Bas, choisi, signaux).map(Clic::Onglet)
@@ -198,12 +205,24 @@ fn onglets_dans(
     let reste = zone.width() - cases.iter().map(Case::largeur).sum::<f32>();
     let supplement = reste.max(0.0) / cases.len() as f32;
     let mut gauche = zone.left();
+    let rects: Vec<Rect> = cases
+        .iter()
+        .map(|case| {
+            let largeur = case.largeur() + supplement;
+            let coin = pos2(gauche, zone.top());
+            gauche += largeur;
+            Rect::from_min_size(coin, vec2(largeur, zone.height()))
+        })
+        .collect();
+    // Le relief d'abord : son évasement empiète sur les onglets voisins.
+    for (case, &rect) in cases.iter().zip(&rects) {
+        if choisi == Some(case.onglet) {
+            dessiner_le_relief(ui, rect, place);
+        }
+    }
     let mut clique = None;
-    for case in &cases {
-        let largeur = case.largeur() + supplement;
-        let rect = Rect::from_min_size(pos2(gauche, zone.top()), vec2(largeur, zone.height()));
-        gauche += largeur;
-        if onglet(ui, rect, place, case, choisi == Some(case.onglet), signaux) {
+    for (case, &rect) in cases.iter().zip(&rects) {
+        if onglet(ui, rect, case, choisi == Some(case.onglet), signaux) {
             clique = Some(case.onglet);
         }
     }
@@ -269,7 +288,7 @@ fn case(
 }
 
 /// Un onglet, dessiné et sensible dans `rect` ; vrai s'il vient d'être cliqué.
-fn onglet(ui: &Ui, rect: Rect, place: Place, case: &Case, choisi: bool, signaux: &Signaux) -> bool {
+fn onglet(ui: &Ui, rect: Rect, case: &Case, choisi: bool, signaux: &Signaux) -> bool {
     let nom = case.onglet.nom();
     let reponse = ui
         .interact(rect, Id::unique(("onglet", nom)), Sense::click())
@@ -277,9 +296,6 @@ fn onglet(ui: &Ui, rect: Rect, place: Place, case: &Case, choisi: bool, signaux:
     reponse.widget_info(|| WidgetInfo::selected(Role::Tab, true, choisi, nom));
     let vif = choisi || reponse.hovered() || reponse.has_focus();
     dessiner_le_contenu(ui, rect, case, choisi, vif);
-    if choisi {
-        souligner(ui, rect, place);
-    }
     let clique = reponse.clicked();
     let explication = signaux.voyant(case.onglet).map(|(_, texte)| texte);
     if case.nom.is_none() || explication.is_some() || case.onglet == Onglet::Dessus {
@@ -341,7 +357,7 @@ fn dessiner_la_pastille(ui: &Ui, zone: Rect, nombre: &Arc<Galley>, choisi: bool)
     let (fond, texte) = if choisi {
         (theme::COULEUR_ACTION, Color32::WHITE)
     } else {
-        let fond = visuels.panel_fill.lerp_to_gamma(visuels.text_color(), 0.12);
+        let fond = fond_de_barre(visuels).lerp_to_gamma(visuels.text_color(), 0.12);
         (fond, visuels.text_color())
     };
     ui.painter().rect_filled(zone, zone.height() / 2.0, fond);
@@ -349,32 +365,101 @@ fn dessiner_la_pastille(ui: &Ui, zone: Rect, nombre: &Arc<Galley>, choisi: bool)
     ui.painter().galley(coin, nombre.clone(), texte);
 }
 
-/// Trait bleu de l'onglet choisi, contre le filet de la barre.
-fn souligner(ui: &Ui, rect: Rect, place: Place) {
-    let (haut, coins) = match place {
-        Place::Haut => (
-            rect.bottom() - EPAISSEUR_SOULIGNE,
-            CornerRadius {
-                nw: 3,
-                ne: 3,
-                ..CornerRadius::ZERO
-            },
-        ),
-        Place::Bas => (
-            rect.top(),
-            CornerRadius {
-                sw: 3,
-                se: 3,
-                ..CornerRadius::ZERO
-            },
-        ),
-    };
-    let trait_ = Rect::from_min_size(
-        pos2(rect.left() + MARGE_ONGLET / 2.0, haut),
-        vec2(rect.width() - MARGE_ONGLET, EPAISSEUR_SOULIGNE),
-    );
+/// Fond des barres : celui du contenu, assombri.
+fn fond_de_barre(visuels: &Visuals) -> Color32 {
+    let part_de_noir = if visuels.dark_mode { 0.38 } else { 0.075 };
+    visuels
+        .panel_fill
+        .lerp_to_gamma(Color32::BLACK, part_de_noir)
+}
+
+/// Ordonnée du filet qui sépare la barre du contenu.
+fn bord_du_contenu(barre: Rect, place: Place) -> f32 {
+    match place {
+        Place::Haut => barre.bottom() - 0.5,
+        Place::Bas => barre.top() + 0.5,
+    }
+}
+
+fn dessiner_le_fond(ui: &Ui, barre: Rect) {
     ui.painter()
-        .rect_filled(trait_, coins, theme::COULEUR_ACTION);
+        .rect_filled(barre, 0.0, fond_de_barre(ui.visuals()));
+}
+
+fn dessiner_le_filet(ui: &Ui, barre: Rect, place: Place) {
+    let bord = bord_du_contenu(barre, place);
+    ui.painter()
+        .hline(barre.x_range(), bord, filet(ui.visuals()));
+}
+
+/// Onglet choisi : le fond du contenu se prolonge dans `rect`, la case de l'onglet sur toute la hauteur de la barre.
+fn dessiner_le_relief(ui: &Ui, rect: Rect, place: Place) {
+    let visuels = ui.visuals();
+    let peintre = ui.painter();
+    let (mut corps, mut pied) = (rect, rect.expand2(vec2(EVASEMENT, 0.0)));
+    let bord = bord_du_contenu(rect, place);
+    let (coins, centre_evasement) = match place {
+        Place::Haut => {
+            corps.min.y += JEU_ONGLET;
+            pied.min.y = bord - EVASEMENT;
+            let coins = CornerRadius {
+                nw: RAYON_ONGLET,
+                ne: RAYON_ONGLET,
+                ..CornerRadius::ZERO
+            };
+            (coins, bord - EVASEMENT)
+        }
+        Place::Bas => {
+            corps.max.y -= JEU_ONGLET;
+            pied.max.y = bord + EVASEMENT;
+            let coins = CornerRadius {
+                sw: RAYON_ONGLET,
+                se: RAYON_ONGLET,
+                ..CornerRadius::ZERO
+            };
+            (coins, bord + EVASEMENT)
+        }
+    };
+    // Évasement : un pied plus large que l'onglet, creusé de chaque côté par un quart de disque de la couleur de la barre.
+    peintre.rect_filled(pied, 0.0, visuels.panel_fill);
+    let contour = contour_du_relief(rect, place);
+    let arc_gauche = &contour[..=PAS_PAR_ARC];
+    let arc_droit = &contour[contour.len() - 1 - PAS_PAR_ARC..];
+    for (x, arc) in [(pied.left(), arc_gauche), (pied.right(), arc_droit)] {
+        let mut quart = arc.to_vec();
+        quart.push(pos2(x, centre_evasement));
+        let fond = fond_de_barre(visuels);
+        peintre.add(Shape::convex_polygon(quart, fond, Stroke::NONE));
+    }
+    peintre.rect_filled(corps, coins, visuels.panel_fill);
+    peintre.add(Shape::line(contour, filet(visuels)));
+}
+
+/// Contour de l'onglet choisi, de gauche à droite, d'un bord du contenu à l'autre.
+fn contour_du_relief(rect: Rect, place: Place) -> Vec<Pos2> {
+    let bord = bord_du_contenu(rect, place);
+    let sens = if place == Place::Haut { -1.0 } else { 1.0 };
+    let rayon = f32::from(RAYON_ONGLET);
+    let sommet = rect.height() - JEU_ONGLET - 0.5;
+    // Moitié gauche : abscisse depuis le bord de l'onglet, distance au contenu.
+    let quart = |i: usize| (FRAC_PI_2 * i as f32 / PAS_PAR_ARC as f32).sin_cos();
+    let evasement = (0..=PAS_PAR_ARC).map(|i| {
+        let (sin, cos) = quart(i);
+        (EVASEMENT * (sin - 1.0), EVASEMENT * (1.0 - cos))
+    });
+    let coin = (0..=PAS_PAR_ARC).map(|i| {
+        let (sin, cos) = quart(i);
+        (rayon * (1.0 - cos), sommet - rayon * (1.0 - sin))
+    });
+    let moitie: Vec<(f32, f32)> = evasement.chain(coin).collect();
+    let gauche = moitie
+        .iter()
+        .map(|&(x, h)| pos2(rect.left() + x, bord + sens * h));
+    let droite = moitie
+        .iter()
+        .rev()
+        .map(|&(x, h)| pos2(rect.right() - x, bord + sens * h));
+    gauche.chain(droite).collect()
 }
 
 #[cfg(test)]
@@ -411,6 +496,23 @@ mod tests {
         assert_eq!(noms_affiches(480.0), Onglet::BAS);
         assert_eq!(noms_affiches(200.0), [Onglet::Filtres]);
         assert!(noms_affiches(100.0).is_empty());
+    }
+
+    #[test]
+    fn le_relief_part_du_contenu_et_reste_dans_la_barre() {
+        let rect = Rect::from_min_size(pos2(MARGE_BARRE, 100.0), vec2(90.0, HAUTEUR_HAUT));
+        for (place, bord, sommet) in [
+            (Place::Haut, rect.bottom() - 0.5, rect.top() + JEU_ONGLET),
+            (Place::Bas, rect.top() + 0.5, rect.bottom() - JEU_ONGLET),
+        ] {
+            let contour = contour_du_relief(rect, place);
+            let proche = |a: f32, b: f32| (a - b).abs() < 1e-3;
+            for extremite in [contour[0], contour[contour.len() - 1]] {
+                assert!(proche(extremite.y, bord));
+            }
+            assert!(contour.iter().any(|point| proche(point.y, sommet)));
+            assert!(contour.iter().all(|point| point.x >= -1e-3));
+        }
     }
 
     #[test]
