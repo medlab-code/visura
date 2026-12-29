@@ -60,7 +60,9 @@ impl Etat {
 
     fn aide(&self, commande: Commande) -> String {
         match commande {
-            Commande::Sens(Sens::Arriere) => "Lire en arrière".to_owned(),
+            Commande::Sens(Sens::Arriere) => {
+                "Lire en arrière (la barre d'espace suit ce sens)".to_owned()
+            }
             Commande::Sens(Sens::Avant) => "Lire en avant".to_owned(),
             Commande::Lecture if !self.actif(commande) => {
                 "Aucune autre photo dans la séquence".to_owned()

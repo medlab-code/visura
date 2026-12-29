@@ -393,6 +393,33 @@ pub fn parser_photo(fiche: &Value) -> Result<Photo, String> {
     })
 }
 
+/// Les instances rendent la première fiche d'une page sans sa précédente : quand la page suit `depart`, c'est lui.
+fn relier_a_la_precedente(photos: &mut [Photo], depart: &Photo) {
+    if let Some(premiere) = photos.first_mut()
+        && premiere.precedente.is_none()
+        && depart
+            .suivante
+            .as_ref()
+            .is_some_and(|v| v.id == premiere.id)
+    {
+        premiere.precedente = Some(Voisine {
+            id: depart.id.clone(),
+            position: depart.position,
+        });
+    }
+}
+
+/// Retire la première fiche d'une page si sa précédente manque alors qu'elle n'est pas la première de la séquence : gardée,
+/// elle ferait croire au début de la séquence.
+fn retirer_le_faux_debut(photos: &mut Vec<Photo>) {
+    if photos
+        .first()
+        .is_some_and(|p| p.precedente.is_none() && p.rang != Some(1))
+    {
+        photos.remove(0);
+    }
+}
+
 /// Lien qui ouvre une photo dans le méta-catalogue, quelle que soit son instance.
 pub fn lien_photo(id: &str) -> String {
     let site = URL_API.trim_end_matches("/api");
@@ -555,29 +582,44 @@ impl ApiPanoramax {
         {
             return Err(format!("identifiant de séquence invalide : {sequence}"));
         }
-        match self.url_photos_suivantes(depart, limite) {
-            Some(url) => parser_recherche(&json(client, &url)?),
-            None => Ok(Vec::new()),
-        }
+        let Some(url) = self.url_photos_suivantes(depart, limite) else {
+            return Ok(Vec::new());
+        };
+        let mut photos = parser_recherche(&json(client, &url)?)?;
+        relier_a_la_precedente(&mut photos, depart);
+        Ok(photos)
     }
 
-    /// Vrai si [`Self::photos_precedentes_de_la_sequence`] est possible : le méta-catalogue ne lit pas le rang.
-    pub fn rend_les_precedentes(&self) -> bool {
-        self.base != URL_API
+    /// Vrai si [`Self::photos_precedentes_de_la_sequence`] peut rendre des photos pour `depart`.
+    pub fn rend_les_precedentes(&self, depart: &Photo) -> bool {
+        self.url_photos_precedentes(depart, 1).is_some()
     }
 
-    /// Fiches des `limite` photos qui précèdent `depart` dans sa séquence, dans l'ordre de la prise de vue. Vide sur le
-    /// méta-catalogue, ou si la fiche de `depart` ne permet pas de les demander.
+    /// API qui rend les photos d'après leur rang : cette instance ou, le méta-catalogue ne lisant pas le rang, l'instance
+    /// d'origine de `depart` (mêmes identifiants, rangs et images).
+    fn api_par_rang(&self, depart: &Photo) -> Option<Self> {
+        let api = if self.base == URL_API {
+            Self::depuis_site(depart.site.as_deref())
+        } else {
+            self.clone()
+        };
+        (api.base != URL_API).then_some(api)
+    }
+
+    /// Fiches des photos qui précèdent `depart` dans sa séquence, `limite` au plus, dans l'ordre de la prise de vue. Vide
+    /// si la fiche de `depart` ne permet pas de les demander.
     pub fn photos_precedentes_de_la_sequence(
         &self,
         client: &ClientWeb,
         depart: &Photo,
         limite: usize,
     ) -> Result<Vec<Photo>, String> {
-        match self.url_photos_precedentes(depart, limite) {
-            Some(url) => parser_recherche(&json(client, &url)?),
-            None => Ok(Vec::new()),
-        }
+        let Some(url) = self.url_photos_precedentes(depart, limite) else {
+            return Ok(Vec::new());
+        };
+        let mut photos = parser_recherche(&json(client, &url)?)?;
+        retirer_le_faux_debut(&mut photos);
+        Ok(photos)
     }
 
     /// Adresse des `limite` photos qui précèdent `depart` (moins au début de la séquence).
@@ -588,13 +630,12 @@ impl ApiPanoramax {
             .filter(|s| identifiant_valide(s))?;
         let avant = depart.rang?.checked_sub(1).filter(|&n| n > 0)? as usize;
         let nombre = avant.min(limite);
-        self.rend_les_precedentes().then(|| {
-            format!(
-                "{}/collections/{sequence}/items?limit={nombre}&startAfterRank={}",
-                self.base,
-                avant - nombre
-            )
-        })
+        let api = self.api_par_rang(depart)?;
+        Some(format!(
+            "{}/collections/{sequence}/items?limit={nombre}&startAfterRank={}",
+            api.base,
+            avant - nombre
+        ))
     }
 
     /// Adresse des `limite` photos qui suivent `depart` dans sa séquence. Le méta-catalogue et les instances ne lisent pas
@@ -1209,8 +1250,53 @@ mod tests {
             Some("limit=10&startAfterRank=0")
         );
         assert_eq!(fin_d_adresse(1), None, "première de la séquence");
+    }
+
+    #[test]
+    fn le_meta_catalogue_demande_les_precedentes_a_l_instance_d_origine() {
         let meta = ApiPanoramax::meta();
-        assert_eq!(meta.url_photos_precedentes(&photo_de_sequence(), 50), None);
+        let depart = |site: Option<&str>| Photo {
+            site: site.map(str::to_owned),
+            ..photo_de_sequence()
+        };
+        assert_eq!(
+            meta.url_photos_precedentes(&depart(Some(SITE_IGN)), 50)
+                .as_deref(),
+            Some(
+                "https://panoramax.ign.fr/api/collections/3b1c8eb3-bc89-41c2-a83a-a0f21adb7641/items?limit=50&startAfterRank=5824"
+            )
+        );
+        assert!(meta.rend_les_precedentes(&depart(Some(SITE_IGN))));
+        for site in [None, Some("https://api.panoramax.xyz")] {
+            assert!(!meta.rend_les_precedentes(&depart(site)), "{site:?}");
+        }
+    }
+
+    #[test]
+    fn la_premiere_fiche_d_une_page_n_est_pas_un_debut_de_sequence() {
+        let sans_precedente = |rang| Photo {
+            precedente: None,
+            rang: Some(rang),
+            ..photo_de_sequence()
+        };
+        let mut page = vec![sans_precedente(5825), photo_de_sequence()];
+        retirer_le_faux_debut(&mut page);
+        assert_eq!(page, [photo_de_sequence()]);
+        let mut debut = vec![sans_precedente(1), photo_de_sequence()];
+        retirer_le_faux_debut(&mut debut);
+        assert_eq!(debut.len(), 2, "vrai début");
+
+        let mut depart = photo_de_sequence();
+        depart.id = "depart".to_owned();
+        let mut suite = vec![sans_precedente(5876)];
+        relier_a_la_precedente(&mut suite, &depart);
+        assert_eq!(suite[0].precedente, None, "pas sa suivante");
+        if let Some(suivante) = &mut depart.suivante {
+            suivante.id = suite[0].id.clone();
+        }
+        relier_a_la_precedente(&mut suite, &depart);
+        let precedente = suite[0].precedente.as_ref().map(|v| v.id.as_str());
+        assert_eq!(precedente, Some("depart"));
     }
 
     /// Une image ne doit pas attendre derrière les requêtes de l'API, même refusées.
@@ -1253,14 +1339,13 @@ mod tests {
             assert_eq!(suivantes.len(), 5);
             let voisine = depart.suivante.as_ref().expect("photo suivante");
             assert_eq!(suivantes[0].id, voisine.id, "{}", api.base());
-            if api.rend_les_precedentes() {
-                let precedentes = api
-                    .photos_precedentes_de_la_sequence(&client, &depart, 5)
-                    .expect("photos précédentes");
-                assert_eq!(precedentes.len(), 5);
-                let voisine = depart.precedente.as_ref().expect("photo précédente");
-                assert_eq!(precedentes[4].id, voisine.id);
-            }
+            assert!(suivantes[0].precedente.is_some(), "{}", api.base());
+            let precedentes = api
+                .photos_precedentes_de_la_sequence(&client, &depart, 5)
+                .expect("photos précédentes");
+            let voisine = depart.precedente.as_ref().expect("photo précédente");
+            assert_eq!(precedentes.last().map(|p| &p.id), Some(&voisine.id));
+            assert!(precedentes.iter().all(|p| p.precedente.is_some()));
         }
     }
 

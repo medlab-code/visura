@@ -146,6 +146,9 @@ pub struct Lecture {
     lecteur: Option<Lecteur>,
     /// Vitesse choisie, en photos par seconde : gardée le temps de la séance.
     vitesse: u32,
+    /// Sens de la barre d'espace : celui de la lecture, gardé en pause et au bout de la séquence, pour que la touche
+    /// tenue ne reparte pas dans l'autre sens ; en avant sinon. La flèche ↓ seule ne le change pas.
+    sens_espace: Sens,
 }
 
 impl Default for Lecture {
@@ -154,6 +157,7 @@ impl Default for Lecture {
             sens: Sens::default(),
             lecteur: None,
             vitesse: VITESSES[0],
+            sens_espace: Sens::Avant,
         }
     }
 }
@@ -161,6 +165,10 @@ impl Default for Lecture {
 impl Lecture {
     pub fn sens(&self) -> Sens {
         self.sens
+    }
+
+    pub fn sens_espace(&self) -> Sens {
+        self.sens_espace
     }
 
     pub fn lecteur(&self) -> Option<Lecteur> {
@@ -181,7 +189,14 @@ impl Lecture {
         self.lecteur.is_some_and(|lecteur| lecteur.sans_hd())
     }
 
+    /// Arrête la lecture ; la barre d'espace revient en avant.
     pub fn arreter(&mut self) {
+        self.lecteur = None;
+        self.sens_espace = Sens::Avant;
+    }
+
+    /// Arrête la lecture au bout de la séquence ; la barre d'espace garde son sens.
+    pub fn finir(&mut self) {
         self.lecteur = None;
     }
 
@@ -214,6 +229,9 @@ impl Lecture {
         if let Some(lecteur) = &mut self.lecteur {
             lecteur.sens = sens;
             lecteur.marquer_pas(maintenant);
+            self.sens_espace = sens;
+        } else if sens == Sens::Avant {
+            self.sens_espace = Sens::Avant;
         }
     }
 
@@ -226,6 +244,7 @@ impl Lecture {
             },
             Commande::Sens(sens) => {
                 self.sens = sens;
+                self.sens_espace = sens;
                 self.lecteur
                     .get_or_insert_with(|| Lecteur::nouveau(sens, self.vitesse, maintenant))
                     .lire_dans_le_sens(sens, maintenant);
@@ -246,6 +265,7 @@ impl Lecture {
         if voisine(self.sens).is_none() && voisine(self.sens.inverse()).is_some() {
             self.sens = self.sens.inverse();
         }
+        self.sens_espace = self.sens;
         self.lecteur = Some(Lecteur::nouveau(self.sens, self.vitesse, maintenant));
     }
 }
@@ -317,6 +337,29 @@ mod tests {
         lecture.suivre_la_demande(Some(&photo(true, true)), "a", Instant::now());
         assert_eq!(lecture.sens(), Sens::Arriere);
         assert!(lecture.lecteur().is_none());
+    }
+
+    #[test]
+    fn l_espace_suit_la_lecture_meme_en_pause_et_au_bout_de_la_sequence() {
+        let maintenant = Instant::now();
+        let affichee = photo(true, true);
+        let mut lecture = Lecture::default();
+        lecture.suivre_la_demande(Some(&affichee), "a", maintenant);
+        assert_eq!(lecture.sens_espace(), Sens::Avant, "↓ seule");
+
+        lecture.commander(Commande::Sens(Sens::Arriere), Some(&affichee), maintenant);
+        assert_eq!(lecture.sens_espace(), Sens::Arriere);
+        lecture.commander(Commande::Lecture, Some(&affichee), maintenant);
+        assert!(!lecture.en_cours());
+        assert_eq!(lecture.sens_espace(), Sens::Arriere, "en pause");
+        lecture.finir();
+        assert_eq!(lecture.sens_espace(), Sens::Arriere, "au bout");
+
+        lecture.suivre_la_demande(Some(&affichee), "c", maintenant);
+        assert_eq!(lecture.sens_espace(), Sens::Avant, "↑ remet en avant");
+        lecture.commander(Commande::Sens(Sens::Arriere), Some(&affichee), maintenant);
+        lecture.suivre_la_demande(Some(&affichee), "ailleurs", maintenant);
+        assert_eq!(lecture.sens_espace(), Sens::Avant, "autre photo");
     }
 
     #[test]

@@ -71,7 +71,8 @@ Une carte graphique et un accès à Internet sont nécessaires.
 
 | Touche | Effet |
 |---|---|
-| <kbd>↑</kbd> ou <kbd>Espace</kbd>, <kbd>↓</kbd> | photo suivante, photo précédente |
+| <kbd>↑</kbd>, <kbd>↓</kbd> | photo suivante, photo précédente |
+| <kbd>Espace</kbd> | photo suivante, ou précédente en lecture arrière ; tenue : défilement rapide |
 | <kbd>←</kbd> <kbd>→</kbd> | tourner la vue |
 | <kbd>+</kbd> <kbd>−</kbd> | zoomer |
 | <kbd>F11</kbd> | plein écran |

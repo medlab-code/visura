@@ -148,7 +148,7 @@ impl Recherches {
     }
 
     /// Demande les fiches de la séquence autour de `depart` : les photos suivantes ou précédentes selon le sens,
-    /// en un seul appel ; sur le méta-catalogue, la recherche autour de la photo en marche arrière.
+    /// en un seul appel ; en marche arrière, la recherche autour de la photo si cet appel ne donne pas la précédente.
     pub fn demander_paquet(
         &mut self,
         contexte: &Context,
@@ -237,15 +237,22 @@ fn fiches_de_la_sequence(
                 .api
                 .photos_suivantes_de_la_sequence(&source.client, depart, TAILLE_PAQUET)
         }
-        Sens::Arriere if source.api.rend_les_precedentes() => source
-            .api
-            .photos_precedentes_de_la_sequence(&source.client, depart, TAILLE_PAQUET),
-        Sens::Arriere => source.photos_autour(
-            depart.position,
-            RAYON_SEQUENCE_M,
-            Some(sequence),
-            LIMITE_SEQUENCE,
-        ),
+        Sens::Arriere => {
+            let precedentes = source
+                .api
+                .photos_precedentes_de_la_sequence(&source.client, depart, TAILLE_PAQUET)
+                .unwrap_or_default();
+            let voisine = depart.precedente.as_ref();
+            if voisine.is_some_and(|v| precedentes.iter().any(|p| p.id == v.id)) {
+                return Ok(precedentes);
+            }
+            source.photos_autour(
+                depart.position,
+                RAYON_SEQUENCE_M,
+                Some(sequence),
+                LIMITE_SEQUENCE,
+            )
+        }
     }
 }
 

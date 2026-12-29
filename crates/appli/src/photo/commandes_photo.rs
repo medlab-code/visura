@@ -76,7 +76,9 @@ impl Etat {
                 "Suivre le cap : chaque nouvelle photo s'ouvre face à sa direction de prise de vue (C)"
             }),
             Ordre::Suivante if !self.a_suivante => Err("Dernière photo de la séquence"),
-            Ordre::Suivante => Ok("Photo suivante (flèche haut ou espace)"),
+            Ordre::Suivante => {
+                Ok("Photo suivante (flèche haut, ou espace sauf en lecture arrière)")
+            }
             Ordre::Precedente if !self.a_precedente => Err("Première photo de la séquence"),
             Ordre::Precedente => Ok("Photo précédente (flèche bas)"),
             Ordre::FaceAuCap if !self.affichable => Err("Aucune photo à afficher"),

@@ -497,7 +497,7 @@ impl Visura {
                 .or_else(|| self.fiches_connues.trouver(id))
         });
         if devant.is_empty() {
-            self.lecture.arreter();
+            self.lecture.finir();
             // La lecture finie, la haute définition suspendue peut être demandée : à l'image suivante.
             contexte.request_repaint();
             return;
@@ -520,8 +520,8 @@ impl Visura {
         }
     }
 
-    /// Ce qu'il faut préparer devant la photo : davantage en lecture rapide ou touche tenue. Pas en marche arrière sur le
-    /// méta-catalogue, qui ne rend les fiches précédentes que quelques-unes à la fois.
+    /// Ce qu'il faut préparer devant la photo : davantage en lecture rapide ou touche tenue. Pas en marche arrière quand
+    /// les fiches précédentes ne peuvent pas être demandées par paquets.
     fn avance(&self) -> Avance {
         let defilement = self.lecture.sans_hd()
             || photo::defilement_en_cours(
@@ -529,8 +529,11 @@ impl Visura {
                 self.dernier_ecart,
                 Instant::now(),
             );
-        let paquets =
-            self.lecture.sens() == Sens::Avant || self.filtres.api().rend_les_precedentes();
+        let paquets = self.lecture.sens() == Sens::Avant
+            || self
+                .photo
+                .as_ref()
+                .is_some_and(|photo| self.filtres.api().rend_les_precedentes(&photo.fiche));
         if defilement && paquets {
             Avance::DEFILEMENT
         } else {
@@ -1248,6 +1251,7 @@ impl Visura {
             profil: self.profil.ouvert(),
             lecteur: self.lecture.lecteur(),
             vitesse_lecture: self.lecture.vitesse(),
+            sens_espace: self.lecture.sens_espace(),
             reduite: self.affichage.vues_echangees(),
             rotation_de_la_carte: 0.0,
             saisie_texte: self.clavier_bloque(contexte),

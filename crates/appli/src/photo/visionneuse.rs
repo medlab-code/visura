@@ -42,6 +42,7 @@ use crate::photo::reglage_image::{self, ReglageImage};
 use crate::photo::rendu_photo::{Cible, Parametres, RappelPhoto};
 use crate::photo::telechargement::{REGROUPEMENT, Telechargeur};
 use crate::photo::vignettes::Vignettes;
+use crate::photo::voisines::{Sens, voisine_dans_le_sens};
 use crate::sig::{SessionSig, VueSig};
 
 /// Zoom par point de molette (facteur = exp(point × ce coefficient)).
@@ -93,6 +94,8 @@ pub struct Interrupteurs {
     pub lecteur: Option<Lecteur>,
     /// Vitesse de lecture choisie, en photos par seconde.
     pub vitesse_lecture: u32,
+    /// Sens dans lequel la barre d'espace change de photo.
+    pub sens_espace: Sens,
     /// Photo dans la colonne, la carte étant en grand : ni outils, ni curseurs, ni visée ; la navigation reste.
     pub reduite: bool,
     /// Rotation des touches ← et → tenues dans la fenêtre de la carte détachée (voir [`ClavierDeLaCarte`]).
@@ -141,6 +144,7 @@ struct Navigation<'a> {
     /// Un objet SIG est en cours de recalage : les flèches le déplacent au lieu de tourner la vue.
     recalage_sig: bool,
     vue_partagee: bool,
+    sens_espace: Sens,
     /// Les touches qui tournent et zooment sont pour cette photo.
     clavier: bool,
 }
@@ -162,6 +166,7 @@ impl<'a> Navigation<'a> {
             saisie_texte: interrupteurs.saisie_texte,
             recalage_sig: false,
             vue_partagee: interrupteurs.vue_partagee,
+            sens_espace: interrupteurs.sens_espace,
             clavier: !interrupteurs.clavier_a_droite,
         }
     }
@@ -1202,8 +1207,8 @@ fn commandes(
 }
 
 /// Touches (sauf pendant une saisie de texte) : Ctrl+Z défait un geste de la mesure, Ctrl+Y ou Ctrl+Maj+Z le refait ; ← et → tournent (voir
-/// `gerer_gestes`), Maj + flèches, + et −, F11 et C donnent des ordres ; ↑ ou la barre d'espace passent à la photo
-/// suivante, ↓ à la précédente.
+/// `gerer_gestes`), Maj + flèches, + et −, F11 et C donnent des ordres ; ↑ passe à la photo suivante, ↓ à la
+/// précédente, la barre d'espace à l'une ou l'autre selon le sens de lecture.
 fn touches(
     ui: &Ui,
     photo: &PhotoOuverte,
@@ -1224,28 +1229,30 @@ fn touches(
     if navigation.vue_partagee {
         return action;
     }
-    action.or_else(|| voisine_au_clavier(ui, photo))
+    action.or_else(|| voisine_au_clavier(ui, photo, navigation.sens_espace))
 }
 
-/// ↑ ou espace : photo suivante de la séquence ; ↓ : photo précédente, quelle que soit la direction regardée.
-fn voisine_au_clavier(ui: &Ui, photo: &PhotoOuverte) -> Option<ActionVisionneuse> {
-    let (suivante, precedente) = ui.input(|i| {
+/// ↑ : photo suivante de la séquence ; ↓ : photo précédente, quelle que soit la direction regardée ; espace : l'une ou
+/// l'autre, selon `sens_espace`.
+fn voisine_au_clavier(
+    ui: &Ui,
+    photo: &PhotoOuverte,
+    sens_espace: Sens,
+) -> Option<ActionVisionneuse> {
+    let sens = ui.input(|i| {
         let m = i.modifiers;
         let libre = !m.shift && !m.command && !m.alt;
-        (
-            (libre && i.key_pressed(Key::ArrowUp))
-                || (!m.command && !m.alt && i.key_pressed(Key::Space)),
-            libre && i.key_pressed(Key::ArrowDown),
-        )
-    });
-    let voisine = if suivante {
-        photo.fiche.suivante.as_ref()
-    } else if precedente {
-        photo.fiche.precedente.as_ref()
-    } else {
-        None
-    };
-    voisine.map(|v| ActionVisionneuse::Aller(v.id.clone()))
+        if libre && i.key_pressed(Key::ArrowUp) {
+            Some(Sens::Avant)
+        } else if !m.command && !m.alt && i.key_pressed(Key::Space) {
+            Some(sens_espace)
+        } else if libre && i.key_pressed(Key::ArrowDown) {
+            Some(Sens::Arriere)
+        } else {
+            None
+        }
+    })?;
+    voisine_dans_le_sens(&photo.fiche, sens).map(|id| ActionVisionneuse::Aller(id.to_owned()))
 }
 
 #[cfg(test)]
@@ -1449,6 +1456,20 @@ mod tests {
         // Fin de séquence : rien.
         photo.fiche.suivante = None;
         assert!(une_image(&mut photo, touche(Key::ArrowUp)).is_none());
+    }
+
+    #[test]
+    fn espace_va_a_la_precedente_en_lecture_arriere() {
+        let mut banc = Banc::nouveau();
+        banc.photo = photo_avec_deux_voisines();
+        banc.interrupteurs.sens_espace = Sens::Arriere;
+        let espace = identifiant(banc.image(touche(Key::Space).events));
+        assert_eq!(espace.as_deref(), Some("avant"));
+        let haut = identifiant(banc.image(touche(Key::ArrowUp).events));
+        assert_eq!(haut.as_deref(), Some("apres"), "↑ : toujours la suivante");
+        // Début de séquence : rien, surtout pas la suivante.
+        banc.photo.fiche.precedente = None;
+        assert!(banc.image(touche(Key::Space).events).is_none());
     }
 
     #[test]
