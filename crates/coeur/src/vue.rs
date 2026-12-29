@@ -11,7 +11,7 @@
 //! `rapport` est la largeur de l'écran divisée par sa hauteur. La formule est recopiée dans `photo.wgsl` : toute
 //! modification ici doit s'y retrouver.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use geo::geodesie::LonLat;
@@ -24,6 +24,14 @@ pub const CHAMP_MAX: f64 = 100.0 * PI / 180.0;
 const ECHANTILLONS: usize = 48;
 /// Part de l'écran échantillonnée au-delà de ses bords, pour charger les tuiles juste hors champ.
 const MARGE_ECHANTILLONS: f64 = 1.1;
+/// Baisse de l'importance d'un point de l'écran quand il s'éloigne du centre : à une demi-hauteur d'écran, dans tous les
+/// sens, il compte exp(−ce nombre).
+/// Valeur de départ, à ajuster à l'essai.
+const BAISSE_VERS_LES_BORDS: f64 = 2.0;
+/// Élévation (degrés) au-dessus de laquelle un point est du ciel ou des hauteurs. Valeur de départ, à ajuster à l'essai.
+const ELEVATION_DU_CIEL_DEG: f64 = 10.0;
+/// Importance d'un point du ciel, par rapport au même point s'il n'en était pas. Valeur de départ, à ajuster à l'essai.
+const IMPORTANCE_DU_CIEL: f64 = 0.25;
 
 /// Direction regardée et ouverture de la vue.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -193,19 +201,22 @@ impl Vue {
     }
 
     /// Tuiles (colonne, ligne) d'une photo équirectangulaire découpée en `colonnes` × `lignes` que la vue montre,
-    /// de la plus proche du centre de l'écran à la plus lointaine. La colonne 0 commence à lacet -180° (bord gauche
-    /// de la photo) et la ligne 0 touche le pôle haut.
+    /// de la plus importante à la moins importante (voir `importance`) : les grandes tuiles proches du centre de l'écran
+    /// d'abord, celles de la marge hors champ à la fin. La colonne 0 commence à lacet -180° (bord gauche de la photo) et
+    /// la ligne 0 touche le pôle haut.
     pub fn tuiles_visibles(&self, rapport: f64, colonnes: u32, lignes: u32) -> Vec<(u32, u32)> {
         if colonnes == 0 || lignes == 0 {
             return Vec::new();
         }
-        let mut vues = HashSet::new();
+        let mut importances: HashMap<(u32, u32), f64> = HashMap::new();
         for i in 0..ECHANTILLONS {
             for j in 0..ECHANTILLONS {
                 let x = MARGE_ECHANTILLONS * (2.0 * i as f64 / (ECHANTILLONS - 1) as f64 - 1.0);
                 let y = MARGE_ECHANTILLONS * (2.0 * j as f64 / (ECHANTILLONS - 1) as f64 - 1.0);
                 let (lacet, tangage) = self.direction(x, y, rapport);
-                vues.insert(tuile_de(lacet, tangage, colonnes, lignes));
+                *importances
+                    .entry(tuile_de(lacet, tangage, colonnes, lignes))
+                    .or_default() += self.importance(x, y, rapport, tangage);
             }
         }
         // Un pôle à l'écran touche toutes les colonnes de sa ligne, que l'échantillonnage peut manquer.
@@ -214,23 +225,45 @@ impl Vue {
             if au_pole.is_some_and(|(x, y)| {
                 x.abs() <= MARGE_ECHANTILLONS && y.abs() <= MARGE_ECHANTILLONS
             }) {
-                vues.extend((0..colonnes).map(|colonne| (colonne, ligne)));
+                for colonne in 0..colonnes {
+                    importances.entry((colonne, ligne)).or_default();
+                }
             }
         }
         let centre = vecteur(self.lacet, self.tangage);
-        let mut tuiles: Vec<((u32, u32), f64)> = vues
+        let mut tuiles: Vec<((u32, u32), f64, f64)> = importances
             .into_iter()
-            .map(|(colonne, ligne)| {
+            .map(|((colonne, ligne), importance)| {
                 let (lacet, tangage) = centre_de_tuile(colonne, ligne, colonnes, lignes);
-                (
-                    (colonne, ligne),
-                    produit_scalaire(centre, vecteur(lacet, tangage)),
-                )
+                let cosinus = produit_scalaire(centre, vecteur(lacet, tangage));
+                ((colonne, ligne), importance, cosinus)
             })
             .collect();
-        // Cosinus décroissant = angle croissant ; l'ordre des tuiles est ensuite stable (colonne, ligne).
-        tuiles.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        tuiles.into_iter().map(|(tuile, _)| tuile).collect()
+        // À importance égale (la marge, qui ne compte pas), la plus proche du centre ; l'ordre est ensuite stable.
+        tuiles.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then(b.2.total_cmp(&a.2))
+                .then(a.0.cmp(&b.0))
+        });
+        tuiles.into_iter().map(|(tuile, ..)| tuile).collect()
+    }
+
+    /// Importance visuelle du point `(x, y)` de l'écran, d'élévation `tangage` : 1 au centre, moins vers les bords, moins
+    /// encore dans le ciel si la vue ne le regarde pas, 0 hors champ.
+    fn importance(&self, x: f64, y: f64, rapport: f64, tangage: f64) -> f64 {
+        if x.abs() > 1.0 || y.abs() > 1.0 {
+            return 0.0;
+        }
+        // Angle solide vu par le point : la perspective étire les tuiles vers les bords, sans les rendre plus utiles.
+        let distance2 = (x * rapport).powi(2) + y * y;
+        let etirement = (1.0 + distance2 * self.demi_hauteur().powi(2)).powf(1.5);
+        let du_centre = (-BAISSE_VERS_LES_BORDS * distance2).exp() / etirement;
+        let ciel = ELEVATION_DU_CIEL_DEG.to_radians();
+        if tangage > ciel && self.tangage <= ciel {
+            du_centre * IMPORTANCE_DU_CIEL
+        } else {
+            du_centre
+        }
     }
 }
 
@@ -257,6 +290,8 @@ fn centre_de_tuile(colonne: u32, ligne: u32, colonnes: u32, lignes: u32) -> (f64
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
     const RAPPORT: f64 = 1.5;
@@ -398,27 +433,73 @@ mod tests {
     }
 
     #[test]
-    fn tuiles_visibles_au_centre_sont_triees_du_centre_vers_les_bords() {
+    fn la_tuile_du_centre_est_parmi_les_quatre_premieres() {
+        // Centres des tuiles (8, 4) puis (9, 2) d'une grille de 16 × 8.
+        for (lacet, tangage, attendue) in [(11.25, -11.25, (8, 4)), (33.75, 33.75, (9, 2))] {
+            for champ in [20.0, 60.0, 100.0] {
+                for rapport in [0.8, RAPPORT, 2.6] {
+                    let tuiles = vue(lacet, tangage, champ).tuiles_visibles(rapport, 16, 8);
+                    // Quatre se chargent à la fois ; au grand angle, les voisines du centre la valent à peu près.
+                    let rang = rang(&tuiles, attendue);
+                    assert!(rang < 4, "champ {champ}, rapport {rapport} : rang {rang}");
+                }
+            }
+        }
         let tuiles = vue(0.0, 0.0, 60.0).tuiles_visibles(RAPPORT, 16, 8);
-        // Le centre de la photo est à la jonction des colonnes 7 et 8 et des lignes 3 et 4.
-        let (colonne, ligne) = tuiles[0];
-        assert!(
-            [7, 8].contains(&colonne) && [3, 4].contains(&ligne),
-            "{:?}",
-            tuiles[0]
-        );
         assert!(tuiles.iter().all(|&(c, l)| c < 16 && l < 8));
         // Champ horizontal ~ 2 · atan(tan 30° · 1,5) = 82° : 4 à 5 colonnes de 22,5°, sur 3 à 4 lignes.
         assert!((12..=36).contains(&tuiles.len()), "{} tuiles", tuiles.len());
-        let distance = |(c, l): (u32, u32)| {
-            let (lacet, tangage) = centre_de_tuile(c, l, 16, 8);
-            (vecteur(lacet, tangage)[2]).acos()
-        };
-        assert!(
-            tuiles
-                .windows(2)
-                .all(|p| distance(p[0]) <= distance(p[1]) + 1e-12)
-        );
+    }
+
+    /// Rang d'une tuile dans l'ordre de chargement.
+    fn rang(tuiles: &[(u32, u32)], tuile: (u32, u32)) -> usize {
+        tuiles
+            .iter()
+            .position(|&t| t == tuile)
+            .expect("tuile visible")
+    }
+
+    #[test]
+    fn les_tuiles_hors_champ_passent_apres_toutes_celles_de_l_ecran() {
+        // Écran très large : le bas de l'écran (−21,5°) est plus près du centre que ses côtés (49°).
+        let v = vue(11.25, 0.0, 43.0);
+        let rapport = 2.9;
+        let tuiles = v.tuiles_visibles(rapport, 32, 16);
+        let mut a_l_ecran = HashSet::new();
+        for i in -200..=200 {
+            for j in -200..=200 {
+                let (x, y) = (f64::from(i) / 200.0, f64::from(j) / 200.0);
+                let (lacet, tangage) = v.direction(x, y, rapport);
+                a_l_ecran.insert(tuile_de(lacet, tangage, 32, 16));
+            }
+        }
+        let premiere_hors_champ = tuiles.iter().position(|t| !a_l_ecran.contains(t));
+        let derniere_a_l_ecran = tuiles.iter().rposition(|t| a_l_ecran.contains(t));
+        let premiere_hors_champ = premiere_hors_champ.expect("une tuile de la marge");
+        assert!(derniere_a_l_ecran.expect("une tuile à l'écran") < premiere_hors_champ);
+    }
+
+    #[test]
+    fn a_meme_distance_du_centre_la_tuile_la_plus_visible_passe_avant() {
+        // Centre de la vue sur la tuile (8, 4), à 6° de son bord gauche : la voisine de gauche se voit plus que celle de
+        // droite.
+        let tuiles = vue(6.0, -11.25, 40.0).tuiles_visibles(1.0, 16, 8);
+        assert_eq!(tuiles[0], (8, 4));
+        assert!(rang(&tuiles, (7, 4)) < rang(&tuiles, (9, 4)));
+    }
+
+    #[test]
+    fn le_ciel_passe_apres_la_route_sauf_si_on_le_regarde() {
+        // À l'horizon, les lignes 2 (ciel, 22,5° à 45°) et 5 (route) sont symétriques.
+        let tuiles = vue(11.25, 0.0, 80.0).tuiles_visibles(RAPPORT, 16, 8);
+        for colonne in 7..=9 {
+            assert!(rang(&tuiles, (colonne, 5)) < rang(&tuiles, (colonne, 2)));
+        }
+        // La route des côtés de l'écran passe avant le ciel au milieu.
+        assert!(rang(&tuiles, (6, 4)) < rang(&tuiles, (8, 2)));
+        let vers_le_haut = vue(11.25, 33.75, 80.0).tuiles_visibles(RAPPORT, 16, 8);
+        assert_eq!(vers_le_haut[0], (8, 2));
+        assert!(rang(&vers_le_haut, (8, 1)) < rang(&vers_le_haut, (8, 4)));
     }
 
     #[test]
