@@ -24,6 +24,8 @@ const LARGEUR_MIN_ZONE: f32 = 200.0;
 const RAYON_BOUSSOLE: f32 = 11.0;
 /// Écart entre les deux panneaux de la colonne.
 const ECART_PANNEAUX: f32 = 8.0;
+/// Épaisseur des flèches avant/arrière, plus soutenue que celle des autres icônes de la colonne.
+const TRAIT_FLECHE: f32 = 2.6;
 
 /// Ce que l'utilisateur demande à la vue, par une commande ou par le clavier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -211,8 +213,12 @@ fn dessiner_icone(peintre: &Painter, ordre: Ordre, centre: Pos2, couleur: Color3
         | Ordre::ZoomMoins
         | Ordre::PleinEcran => {}
         Ordre::FaceAuCap => dessiner_boussole(peintre, centre, couleur, etat),
-        Ordre::Suivante => dessiner_fleche_droite(peintre, centre, -1.0, trait_),
-        Ordre::Precedente => dessiner_fleche_droite(peintre, centre, 1.0, trait_),
+        Ordre::Suivante => {
+            dessiner_fleche_droite(peintre, centre, -1.0, Stroke::new(TRAIT_FLECHE, couleur));
+        }
+        Ordre::Precedente => {
+            dessiner_fleche_droite(peintre, centre, 1.0, Stroke::new(TRAIT_FLECHE, couleur));
+        }
         Ordre::SuivreLeCap => dessiner_route(peintre, centre, trait_),
     }
 }
@@ -241,7 +247,7 @@ fn pointe(peintre: &Painter, bout: Pos2, direction: Vec2, trait_: Stroke) {
             direction.x * cos - direction.y * sin,
             direction.x * sin + direction.y * cos,
         );
-        peintre.line_segment([bout, bout + 6.0 * cote], trait_);
+        peintre.line_segment([bout, bout + 6.5 * cote], trait_);
     }
 }
 
