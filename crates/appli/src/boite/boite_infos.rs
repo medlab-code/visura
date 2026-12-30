@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Boîte d'informations sous la carte, repliable : en haut ce sur quoi on travaille (« Mesures », « Photo », « Favoris »,
-//! « SIG »), en bas les réglages (« Dessus », « Filtres », « Application ») (`barre_onglets`). La mesure qui démarre
-//! ouvre « Mesures ».
+//! « SIG »), en bas les réglages et outils (« Simulation », « Dessus », « Filtres », « Application »)
+//! (`barre_onglets`). La mesure qui démarre ouvre « Mesures » ; la simulation ouvre « Simulation ».
 
 use eframe::egui::{Align, Frame, Label, Layout, Margin, Popup, RichText, ScrollArea, Ui, vec2};
 use interface::theme::{COULEUR_DANGER, alerte};
 
 use crate::boite::barre_onglets::{Clic, HAUTEUR_BAS, Repli, Signaux, barre_du_bas, barre_du_haut};
 use crate::boite::fiche::{
-    ESPACE_FICHES, MARGE_CONTENU, bouton_icone_ou_raison, fiche_selon, fiche_vide, intertitre,
+    ESPACE_FICHES, MARGE_CONTENU, bouton_icone_ou_raison, fiche, fiche_selon, fiche_vide,
+    interrupteur, intertitre,
 };
 use crate::boite::onglet_application::{CarteGraphique, onglet_application};
 use crate::boite::onglet_dessus::onglet_dessus;
@@ -35,7 +36,7 @@ use crate::photo::carte_dates::Legende;
 use crate::services_reseau::VerificationServices;
 use crate::sig::SessionSig;
 use crate::sig::panneau_sig::{self, ActionSig};
-use crate::simulation::{Simulation, panneau};
+use crate::simulation::panneau;
 
 /// Onglet de la boîte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +45,7 @@ pub enum Onglet {
     Photo,
     Favoris,
     Sig,
+    Simulation,
     Dessus,
     Filtres,
     Application,
@@ -52,8 +54,13 @@ pub enum Onglet {
 impl Onglet {
     /// Barre du haut : ce sur quoi on travaille.
     pub const HAUT: [Onglet; 4] = [Onglet::Mesures, Onglet::Photo, Onglet::Favoris, Onglet::Sig];
-    /// Barre du bas : les réglages.
-    pub const BAS: [Onglet; 3] = [Onglet::Dessus, Onglet::Filtres, Onglet::Application];
+    /// Barre du bas : les réglages et la simulation.
+    pub const BAS: [Onglet; 4] = [
+        Onglet::Simulation,
+        Onglet::Dessus,
+        Onglet::Filtres,
+        Onglet::Application,
+    ];
 
     /// Chaîne courte du stockage de l'application.
     pub fn en_chaine(self) -> &'static str {
@@ -61,6 +68,7 @@ impl Onglet {
             Onglet::Mesures => "mesures",
             Onglet::Photo => "photo",
             Onglet::Favoris => "favoris",
+            Onglet::Simulation => "simulation",
             Onglet::Dessus => "dessus",
             Onglet::Sig => "sig",
             Onglet::Filtres => "filtres",
@@ -73,6 +81,7 @@ impl Onglet {
         match chaine {
             "mesures" => Onglet::Mesures,
             "favoris" => Onglet::Favoris,
+            "simulation" => Onglet::Simulation,
             "dessus" => Onglet::Dessus,
             "sig" => Onglet::Sig,
             "filtres" => Onglet::Filtres,
@@ -88,6 +97,7 @@ impl Onglet {
             Onglet::Mesures => "Mesures",
             Onglet::Photo => "Photo",
             Onglet::Favoris => "Favoris",
+            Onglet::Simulation => "Simulation",
             Onglet::Dessus => "Dessus",
             Onglet::Sig => "SIG",
             Onglet::Filtres => "Filtres",
@@ -108,6 +118,7 @@ impl Onglet {
             Onglet::Mesures => Icone::Mesures,
             Onglet::Photo => Icone::Photo,
             Onglet::Favoris => Icone::Favoris,
+            Onglet::Simulation => Icone::Crayon,
             Onglet::Dessus => Icone::Dessus,
             Onglet::Sig => Icone::Sig,
             Onglet::Filtres => Icone::Filtres,
@@ -230,7 +241,8 @@ impl Boite {
     /// À appeler à chaque image : l'outil qui démarre ouvre son onglet, boîte dépliée ; ensuite, l'onglet choisi reste.
     pub fn suivre_l_outil(&mut self, outil: Option<OutilPhoto>) {
         let voulu = outil.map(|outil| match outil {
-            OutilPhoto::Hauteur | OutilPhoto::Largeur | OutilPhoto::Simulation => Onglet::Mesures,
+            OutilPhoto::Hauteur | OutilPhoto::Largeur => Onglet::Mesures,
+            OutilPhoto::Simulation => Onglet::Simulation,
             OutilPhoto::Releve => Onglet::Sig,
         });
         if let Some(onglet) = voulu.filter(|_| voulu != self.onglet_de_l_outil) {
@@ -278,6 +290,7 @@ impl Boite {
             favoris: favoris.nombre(),
             objets_sig: sig.nombre_objets(),
             alerte_services: services.a_un_echec(),
+            simulation_active: hauteur.simulation.active(),
             filtres: resume_filtres.as_deref(),
         };
         let espacement = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
@@ -300,12 +313,11 @@ impl Boite {
                         let SessionHauteur {
                             mesures,
                             preparations,
-                            simulation,
                             ..
                         } = hauteur;
-                        let outils = (mesures, simulation, export_mesures);
-                        onglet_mesures(ui, outils, preparations, photo)
+                        onglet_mesures(ui, (mesures, export_mesures), preparations, photo)
                     }
+                    Onglet::Simulation => onglet_simulation(ui, hauteur),
                     Onglet::Photo => onglet_photo(ui, &mut self.id_saisi, photo, legende, filtres),
                     Onglet::Favoris => onglet_favoris(
                         ui,
@@ -441,7 +453,7 @@ fn onglet_sig(
 /// Mesure en cours, puis toutes les mesures.
 fn onglet_mesures(
     ui: &mut Ui,
-    (mesures, simulation, export): (&mut Mesures, &mut Simulation, &ExportMesures),
+    (mesures, export): (&mut Mesures, &ExportMesures),
     preparations: &mut Preparations,
     photo: Option<&PhotoOuverte>,
 ) -> ReponseBoite {
@@ -459,9 +471,6 @@ fn onglet_mesures(
             }
         });
     }
-    if simulation.active() {
-        fiche_selon(ui, true, |ui| panneau::afficher(ui, simulation, None));
-    }
     let mut reponse = ReponseBoite {
         exporter_mesures: titre_et_export(ui, mesures, export),
         ..ReponseBoite::default()
@@ -471,7 +480,7 @@ fn onglet_mesures(
     }
     if mesures.nombre_total() > 0 {
         reponse.a_ouvrir = panneau_hauteur::liste(ui, mesures).map(ChoixPhoto::seule);
-    } else if en_cours.is_none() && !simulation.active() {
+    } else if en_cours.is_none() {
         fiche_vide(
             ui,
             Icone::Mesures,
@@ -480,6 +489,37 @@ fn onglet_mesures(
         );
     }
     reponse
+}
+
+/// Mode simulation : son panneau quand il est actif, sinon l'interrupteur pour l'activer.
+fn onglet_simulation(ui: &mut Ui, hauteur: &mut SessionHauteur) -> ReponseBoite {
+    ui.spacing_mut().item_spacing.y = ESPACE_FICHES;
+    if hauteur.simulation.active() {
+        fiche_selon(ui, true, |ui| {
+            panneau::afficher(ui, &mut hauteur.simulation, None);
+        });
+    } else {
+        let possible = hauteur.simulation.photo_possible();
+        let mut active = false;
+        fiche(ui, |ui| {
+            if ui
+                .add_enabled(
+                    possible,
+                    interrupteur(ui.available_width(), &mut active, "Mode simulation"),
+                )
+                .on_disabled_hover_text("La simulation demande une photo à 360° qui a son cap")
+                .changed()
+                && active
+            {
+                hauteur.choisir_l_outil(Some(OutilPhoto::Simulation));
+            }
+            texte_grise(
+                ui,
+                "Simuler des marquages, panneaux et aménagements sur la photo.",
+            );
+        });
+    }
+    ReponseBoite::default()
 }
 
 #[cfg(test)]
@@ -546,6 +586,16 @@ mod tests {
         assert!(!boite.repliee);
         boite.suivre_l_outil(Some(OutilPhoto::Hauteur));
         assert_eq!(boite.onglet, Onglet::Mesures);
+    }
+
+    #[test]
+    fn la_simulation_ouvre_son_onglet_et_deplie() {
+        let mut boite = Boite::new(Onglet::Photo, true);
+        boite.suivre_l_outil(Some(OutilPhoto::Simulation));
+        assert_eq!(boite.onglet, Onglet::Simulation);
+        assert!(!boite.repliee);
+        assert_eq!(Onglet::Simulation.en_chaine(), "simulation");
+        assert_eq!(Onglet::depuis_chaine("simulation"), Onglet::Simulation);
     }
 
     #[test]

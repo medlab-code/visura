@@ -46,6 +46,8 @@ pub struct Signaux<'a> {
     pub objets_sig: usize,
     /// Un service ne répond pas.
     pub alerte_services: bool,
+    /// Le mode simulation est actif.
+    pub simulation_active: bool,
     /// Résumé des filtres actifs, s'il y en a.
     pub filtres: Option<&'a str>,
 }
@@ -67,6 +69,9 @@ impl Signaux<'_> {
         match onglet {
             Onglet::Application if self.alerte_services => {
                 Some((theme::COULEUR_DANGER, "Un service ne répond pas"))
+            }
+            Onglet::Simulation if self.simulation_active => {
+                Some((theme::COULEUR_ACCENT, "Mode simulation actif"))
             }
             Onglet::Filtres => self.filtres.map(|resume| (theme::COULEUR_ACCENT, resume)),
             _ => None,
@@ -522,6 +527,7 @@ mod tests {
             favoris: 0,
             objets_sig: 214,
             alerte_services: true,
+            simulation_active: true,
             filtres: Some("360°"),
         };
         assert_eq!(signaux.nombre(Onglet::Mesures), Some(3));
@@ -532,6 +538,8 @@ mod tests {
             signaux.voyant(Onglet::Filtres).map(|(_, texte)| texte),
             Some("360°")
         );
+        assert!(signaux.voyant(Onglet::Simulation).is_some());
+        assert!(Signaux::default().voyant(Onglet::Simulation).is_none());
         assert!(signaux.voyant(Onglet::Application).is_some());
         assert!(Signaux::default().voyant(Onglet::Application).is_none());
     }

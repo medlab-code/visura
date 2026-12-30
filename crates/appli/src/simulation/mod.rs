@@ -531,7 +531,7 @@ impl Simulation {
     }
 
     /// Photo affichée sur laquelle on peut simuler.
-    fn photo_possible(&self) -> bool {
+    pub fn photo_possible(&self) -> bool {
         self.affichee.as_ref().is_some_and(|a| a.possible)
     }
 
