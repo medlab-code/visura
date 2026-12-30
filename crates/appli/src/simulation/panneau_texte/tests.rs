@@ -133,6 +133,107 @@ fn les_distances_prennent_la_virgule() {
 }
 
 #[test]
+fn les_villes_d_une_lame_d21_se_rangent_par_distance_decroissante() {
+    use coeur::simulation::direction::{Mention, Sens};
+
+    let saisie = PanneauCompose::Fleches {
+        sens: Sens::Droite,
+        lames: vec![coeur::simulation::direction::Lame {
+            fond: Fond::Blanc,
+            mentions: vec![
+                Mention {
+                    texte: "AUXANT".into(),
+                    italique: false,
+                    distance: Some("5".into()),
+                },
+                Mention {
+                    texte: "BEAUNE".into(),
+                    italique: false,
+                    distance: Some("18".into()),
+                },
+            ],
+        }],
+        route: None,
+        hauteur: 100.0,
+    };
+    let mut simulation = avec(&PanneauCompose::fleches());
+    let Some(Dessin::Importe(rang)) = (match simulation.objets()[0].objet {
+        Objet::Panneau(panneau) => panneau.dessins[0],
+        _ => None,
+    }) else {
+        panic!("un dessin composé");
+    };
+    let mut brouillon = simulation
+        .prendre_le_brouillon(0, 0, rang)
+        .expect("brouillon");
+    brouillon.saisie = saisie;
+    simulation.prendre_en_compte(&mut brouillon);
+    assert_eq!(brouillon.refus, None);
+    let PanneauCompose::Fleches { lames, .. } = &brouillon.saisie else {
+        panic!("flèches");
+    };
+    let obtenu: Vec<_> = lames[0]
+        .mentions
+        .iter()
+        .map(|m| (m.texte.as_str(), m.distance.as_deref()))
+        .collect();
+    assert_eq!(obtenu, [("BEAUNE", Some("18")), ("AUXANT", Some("5"))]);
+    assert!(dessin_de(&simulation, 0).compose.is_some());
+}
+
+#[test]
+fn les_saisies_naturelles_d29_et_eb10_sont_nettoyees() {
+    use coeur::simulation::direction::{Hameau, MentionHameau, Sens};
+
+    // D29 : suffixe « km » retiré et hauteur abaissée à 62,5 mm pour 2 mentions
+    let mut hameau = PanneauCompose::Hameaux {
+        panneaux: vec![Hameau {
+            sens: Sens::Droite,
+            mentions: vec![
+                MentionHameau {
+                    texte: "le Moulin".into(),
+                    distance: Some("2.5 km".into()),
+                },
+                MentionHameau {
+                    texte: "la Forge".into(),
+                    distance: Some("4 KM".into()),
+                },
+            ],
+        }],
+        hauteur: 100.0,
+    };
+    mettre_au_propre(&mut hameau);
+    let PanneauCompose::Hameaux { panneaux, hauteur } = &hameau else {
+        panic!("hameaux");
+    };
+    assert_eq!(*hauteur, 62.5);
+    assert_eq!(panneaux[0].mentions[0].distance.as_deref(), Some("2,5"));
+    assert_eq!(panneaux[0].mentions[1].distance.as_deref(), Some("4"));
+    assert!(hameau.composer().is_ok());
+
+    // EB10 : préposition de commune passée en minuscules
+    for (saisi, attendu) in [
+        ("De SAINT-AUBIN", "de SAINT-AUBIN"),
+        ("DE LA ROCHE", "de la ROCHE"),
+        ("D'ARCEAU", "d'ARCEAU"),
+    ] {
+        let mut agglo = PanneauCompose::Agglomeration {
+            sortie: false,
+            nom: "BOURG".into(),
+            commune: Some(saisi.into()),
+            route: None,
+            hauteur: 100.0,
+        };
+        mettre_au_propre(&mut agglo);
+        let PanneauCompose::Agglomeration { commune, .. } = &agglo else {
+            panic!("agglo");
+        };
+        assert_eq!(commune.as_deref(), Some(attendu));
+        assert!(agglo.composer().is_ok());
+    }
+}
+
+#[test]
 fn seule_la_saisie_est_gardee_et_la_reprise_ne_double_pas_le_dessin() {
     let (mut simulation, _) = scene_de(PHOTO);
     for (.., saisie) in modeles_a_texte() {

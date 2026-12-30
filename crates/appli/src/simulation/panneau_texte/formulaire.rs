@@ -33,6 +33,7 @@ pub(super) struct Formulaire {
     /// De quoi nommer les champs : ils gardent la main d'un dessin au suivant.
     pub cle: (usize, usize),
     pub en_frappe: Option<Id>,
+    pub frappe_modifiee: bool,
     pub a_valider: bool,
     /// Le premier champ de texte affiché prend la main.
     pub prendre_la_main: bool,
@@ -47,6 +48,7 @@ impl Formulaire {
     pub fn suivre(&mut self, reponse: &Response) {
         if reponse.changed() {
             self.en_frappe = Some(reponse.id);
+            self.frappe_modifiee = true;
         }
         self.a_valider |= reponse.lost_focus();
         if std::mem::take(&mut self.prendre_la_main) {

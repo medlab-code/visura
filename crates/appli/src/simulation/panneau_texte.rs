@@ -17,9 +17,12 @@ mod localisation;
 mod parties;
 mod presignalisation;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use coeur::simulation::direction::PanneauCompose;
+/// Délai après la dernière frappe avant prise en compte automatique de la saisie.
+const DELAI_VALIDATION: Duration = Duration::from_millis(500);
+
+use coeur::simulation::direction::{PanneauCompose, valeur_km};
 use coeur::simulation::objets::{Dessin, Objet, Panneau};
 use eframe::egui::{Align, ComboBox, Context, Id, Layout, Rect, Ui, pos2};
 use interface::theme::nombre;
@@ -44,6 +47,8 @@ pub(super) struct Brouillon {
     montrer_le_refus: bool,
     /// Champ modifié dont la saisie n'est pas encore prise en compte.
     en_frappe: Option<Id>,
+    /// Instant de la dernière frappe, pour valider automatiquement après une pause.
+    derniere_frappe: Option<Instant>,
 }
 
 /// La partie que l'on modifie. Elle survit aux changements de dessin : chaque saisie acceptée en donne un nouveau.
@@ -125,6 +130,72 @@ fn mettre_au_propre(saisie: &mut PanneauCompose) {
     };
     for distance in distances.into_iter().flatten() {
         *distance = distance.replace('.', ",");
+    }
+    // Sur EB10/EB20, normaliser la casse de la préposition de commune (« De », « DE LA », « D' »…).
+    if let PanneauCompose::Agglomeration {
+        commune: Some(commune),
+        ..
+    } = saisie
+    {
+        const PREPOSITIONS: [&str; 8] =
+            ["de la ", "de l’", "de l'", "des ", "du ", "de ", "d’", "d'"];
+        let trimmed = commune.trim_start();
+        let bas = trimmed.to_lowercase();
+        if let Some(prep) = PREPOSITIONS.iter().find(|p| bas.starts_with(*p)) {
+            let suite = &trimmed[prep.len()..];
+            *commune = format!("{prep}{suite}");
+        }
+    }
+    // Sur D29, retirer un éventuel suffixe « km » et abaisser la hauteur à 62,5 mm dès 2 mentions.
+    if let PanneauCompose::Hameaux { panneaux, hauteur } = saisie {
+        let deux_mentions = panneaux.iter().any(|p| p.mentions.len() >= 2);
+        if deux_mentions && *hauteur > 62.5 {
+            *hauteur = 62.5;
+        }
+        for mention in panneaux.iter_mut().flat_map(|p| &mut p.mentions) {
+            if let Some(distance) = &mut mention.distance {
+                let t = distance.trim();
+                let sans_unite = t
+                    .strip_suffix("km")
+                    .or_else(|| t.strip_suffix("KM"))
+                    .or_else(|| t.strip_suffix("Km"))
+                    .or_else(|| t.strip_suffix("kM"))
+                    .unwrap_or(t)
+                    .trim_end();
+                *distance = sans_unite.to_owned();
+            }
+        }
+    }
+    // Sur une lame D21, les distances décroissent du haut vers le bas (IISR 5e partie, art. 81-1 § C) :
+    // une ville saisie plus loin remonte automatiquement à sa place réglementaire.
+    if let PanneauCompose::Fleches { lames, .. } = saisie {
+        for lame in lames {
+            let mut avec_km: Vec<(usize, f64)> = lame
+                .mentions
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| {
+                    let km = m.distance.as_deref().map(str::trim).and_then(valeur_km)?;
+                    Some((i, km))
+                })
+                .collect();
+            if avec_km.windows(2).any(|w| w[1].1 > w[0].1) {
+                let emplacements: Vec<usize> = avec_km.iter().map(|&(i, _)| i).collect();
+                let mut ordre: Vec<(usize, f64)> = avec_km
+                    .drain(..)
+                    .enumerate()
+                    .map(|(k, (_, km))| (k, km))
+                    .collect();
+                ordre.sort_by(|a, b| b.1.total_cmp(&a.1));
+                let copie: Vec<_> = emplacements
+                    .iter()
+                    .map(|&i| lame.mentions[i].clone())
+                    .collect();
+                for (&dest, (src, _)) in emplacements.iter().zip(ordre) {
+                    lame.mentions[dest] = copie[src].clone();
+                }
+            }
+        }
     }
 }
 
@@ -230,6 +301,7 @@ pub fn edition(ui: &mut Ui, simulation: &mut Simulation, objet: usize) -> bool {
     let mut formulaire = Formulaire {
         cle: (objet, choix.place),
         en_frappe: brouillon.en_frappe,
+        frappe_modifiee: false,
         a_valider: false,
         prendre_la_main: clic || std::mem::take(&mut choix.a_saisir),
         ajout: None,
@@ -238,8 +310,15 @@ pub fn edition(ui: &mut Ui, simulation: &mut Simulation, objet: usize) -> bool {
         editer(ui, &mut formulaire, &mut brouillon.saisie, &mut choix);
     });
     brouillon.en_frappe = formulaire.en_frappe;
+    if formulaire.frappe_modifiee {
+        brouillon.derniere_frappe = Some(Instant::now());
+        ui.ctx().request_repaint_after(DELAI_VALIDATION);
+    }
+    let pause_ecoulee = brouillon
+        .derniere_frappe
+        .is_some_and(|t| t.elapsed() >= DELAI_VALIDATION);
     let frappe = formulaire.ajout.is_some() && brouillon.en_frappe.is_some();
-    if formulaire.a_valider || frappe {
+    if formulaire.a_valider || frappe || pause_ecoulee {
         simulation.prendre_en_compte(&mut brouillon);
         // Le dessin, peint plus haut, a pu changer
         ui.ctx().request_repaint();
@@ -442,12 +521,14 @@ impl Simulation {
             refus: None,
             montrer_le_refus: false,
             en_frappe: None,
+            derniere_frappe: None,
         })
     }
 
     /// Donne au panneau du brouillon le dessin de sa saisie, si elle a changé et se compose. Un seul geste.
     fn prendre_en_compte(&mut self, brouillon: &mut Brouillon) {
         brouillon.en_frappe = None;
+        brouillon.derniere_frappe = None;
         mettre_au_propre(&mut brouillon.saisie);
         let pose = self
             .photos

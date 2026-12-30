@@ -19,8 +19,11 @@ fn angle_en_clair(angle: f64) -> String {
     format!("{}°", nombre(angle, 0))
 }
 
+/// Angle minimal (degrés) d'une branche de giratoire (au-delà, c'est la place de l'entrée).
+const ANGLE_MIN_GIRATOIRE: f64 = -110.0;
+
 /// Un glissement ne compose le panneau qu'au relâchement : un seul geste à annuler.
-fn curseur_d_angle(ui: &mut Ui, formulaire: &mut Formulaire, angle: &mut f64) {
+fn curseur_d_angle(ui: &mut Ui, formulaire: &mut Formulaire, angle: &mut f64, giratoire: bool) {
     ui.horizontal(|ui| {
         ui.label("Direction")
             .on_hover_text("0° tout droit, négatif vers la gauche");
@@ -29,7 +32,12 @@ fn curseur_d_angle(ui: &mut Ui, formulaire: &mut Formulaire, angle: &mut f64) {
         });
     });
     ui.spacing_mut().slider_width = ui.available_width();
-    let curseur = Slider::new(angle, -ANGLE_MAX..=ANGLE_MAX)
+    let min = if giratoire {
+        ANGLE_MIN_GIRATOIRE
+    } else {
+        -ANGLE_MAX
+    };
+    let curseur = Slider::new(angle, min..=ANGLE_MAX)
         .step_by(PAS_DE_L_ANGLE)
         .clamping(SliderClamping::Edits)
         .show_value(false);
@@ -72,17 +80,35 @@ pub(super) fn branche(
     saisie: &mut PanneauCompose,
     rang: usize,
 ) {
-    let PanneauCompose::Carrefour { branches, .. } = saisie else {
+    let PanneauCompose::Carrefour {
+        giratoire,
+        branches,
+        ..
+    } = saisie
+    else {
         return;
     };
     let branche = &mut branches[rang];
-    curseur_d_angle(ui, formulaire, &mut branche.angle);
+    curseur_d_angle(ui, formulaire, &mut branche.angle, *giratoire);
     let nombre_de_blocs = branche.blocs.len();
     let tailles: Vec<usize> = branche.blocs.iter().map(|b| b.mentions.len()).collect();
+    let fonds_utilises: Vec<_> = branche.blocs.iter().map(|b| b.fond).collect();
     let mut ote = None;
     for (i, Bloc { fond, mentions }) in branche.blocs.iter_mut().enumerate() {
+        let interdits: Vec<_> = fonds_utilises
+            .iter()
+            .enumerate()
+            .filter_map(|(j, &f)| (j != i).then_some(f))
+            .collect();
         ui.push_id(("couleur", rang, i), |ui| {
-            if couleurs(ui, formulaire, fond, i == 0, nombre_de_blocs > 1) {
+            if couleurs(
+                ui,
+                formulaire,
+                fond,
+                &interdits,
+                i == 0,
+                nombre_de_blocs > 1,
+            ) {
                 ote = Some(i);
             }
         });
@@ -131,7 +157,7 @@ pub(super) fn registre(
     } = &mut registres[rang];
     ui.label("Direction");
     fleches(ui, formulaire, fleche);
-    couleurs(ui, formulaire, fond, true, false);
+    couleurs(ui, formulaire, fond, &[], true, false);
     villes(ui, formulaire, (rang, 0), mentions);
     ajout_de_ville(ui, formulaire, (rang, 0), mentions.len());
 }

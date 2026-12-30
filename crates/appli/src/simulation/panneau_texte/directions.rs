@@ -24,7 +24,7 @@ pub(super) fn lame(
     ui.label("Direction (toutes les lames)");
     bascule(ui, formulaire, sens, SENS);
     let Lame { fond, mentions } = &mut lames[rang];
-    couleurs(ui, formulaire, fond, true, false);
+    couleurs(ui, formulaire, fond, &[], true, false);
     let seule = mentions.len() == 1;
     let mut otee = None;
     for (i, mention) in mentions.iter_mut().enumerate() {

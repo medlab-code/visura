@@ -148,11 +148,13 @@ pub(super) fn onglets(
     clique
 }
 
-/// Les quatre couleurs, peintes, et ce qu'elles disent ; `oter` : une corbeille en bout de rangée, vrai au clic.
+/// Les quatre couleurs, peintes, et ce qu'elles disent ; `interdits` : couleurs déjà prises sur cette branche ;
+/// `oter` : une corbeille en bout de rangée, vrai au clic.
 pub(super) fn couleurs(
     ui: &mut Ui,
     formulaire: &mut Formulaire,
     fond: &mut Fond,
+    interdits: &[Fond],
     expliquer: bool,
     oter: bool,
 ) -> bool {
@@ -162,12 +164,23 @@ pub(super) fn couleurs(
         let corbeille = if oter { 30.0 } else { 0.0 };
         let largeur = ((ui.available_width() - corbeille - 15.0) / 4.0).floor();
         for (choix, nom, emploi, teinte, encre) in FONDS {
+            let interdit = interdits.contains(&choix);
             let taille = vec2(largeur, ui.spacing().interact_size.y + 8.0);
-            let (zone, reponse) = ui.allocate_exact_size(taille, Sense::click());
+            let sens = if interdit {
+                Sense::hover()
+            } else {
+                Sense::click()
+            };
+            let (zone, reponse) = ui.allocate_exact_size(taille, sens);
             let choisi = *fond == choix;
-            reponse.widget_info(move || WidgetInfo::selected(Role::Button, true, choisi, nom));
+            reponse.widget_info(move || WidgetInfo::selected(Role::Button, !interdit, choisi, nom));
+            let (fond_peint, encre_peinte) = if interdit {
+                (teinte.gamma_multiply(0.35), encre.gamma_multiply(0.5))
+            } else {
+                (teinte, encre)
+            };
             ui.painter()
-                .rect_filled(zone, CornerRadius::same(RAYON), teinte);
+                .rect_filled(zone, CornerRadius::same(RAYON), fond_peint);
             if choisi {
                 // Un liseré sombre détache le cadre bleu d'un bouton bleu
                 let rayon = CornerRadius::same(RAYON);
@@ -183,9 +196,14 @@ pub(super) fn couleurs(
                 eframe::egui::Align2::CENTER_CENTER,
                 nom,
                 eframe::egui::FontId::new(13.0, theme::famille_grasse()),
-                encre,
+                encre_peinte,
             );
-            if reponse.on_hover_text(emploi).clicked() && !choisi {
+            let infobulle = if interdit {
+                "Déjà présente sur cette branche"
+            } else {
+                emploi
+            };
+            if reponse.on_hover_text(infobulle).clicked() && !interdit && !choisi {
                 *fond = choix;
                 formulaire.a_valider = true;
             }

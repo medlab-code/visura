@@ -172,9 +172,14 @@ pub(super) fn ajouter(saisie: &mut PanneauCompose, ajout: Ajout) -> Option<usize
             PanneauCompose::Fleches { lames, .. } => {
                 lames.get_mut(partie)?.mentions.push(Mention::default());
             }
-            PanneauCompose::Hameaux { panneaux, .. } => {
+            PanneauCompose::Hameaux {
+                panneaux, hauteur, ..
+            } => {
                 let panneau = panneaux.get_mut(partie)?;
                 panneau.mentions.push(MentionHameau::default());
+                if panneau.mentions.len() >= 2 && *hauteur > 62.5 {
+                    *hauteur = 62.5;
+                }
             }
             PanneauCompose::Carrefour { branches, .. } => {
                 let bloc = branches.get_mut(partie)?.blocs.get_mut(bloc)?;

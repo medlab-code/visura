@@ -25,6 +25,7 @@ mod trace;
 mod tronc;
 mod zones;
 
+pub use fleches::valeur_km;
 use serde::{Deserialize, Serialize};
 pub use zones::{Zone, partie_au_point};
 
