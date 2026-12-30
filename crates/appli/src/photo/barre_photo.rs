@@ -34,7 +34,7 @@ const BOUTONS_GAUCHE: [Demande; 9] = [
     Demande::ToutEffacer,
 ];
 /// Indices dans `BOUTONS_GAUCHE` suivis d'un diviseur vertical.
-const SEPARATEURS_GAUCHE: [usize; 3] = [3, 5, 7];
+const SEPARATEURS_GAUCHE: [usize; 4] = [2, 3, 5, 7];
 /// Boutons du groupe de droite.
 const BOUTONS_DROITE: [Demande; 4] = [
     Demande::VehiculeMasque,
@@ -576,7 +576,7 @@ mod tests {
             disposition.boutons.len(),
             BOUTONS_GAUCHE.len() + BOUTONS_DROITE.len()
         );
-        assert_eq!(disposition.separateurs.len(), 3);
+        assert_eq!(disposition.separateurs.len(), 4);
         let largeur = rectangle_du_bouton(zone, Demande::Largeur).expect("bouton");
         let hauteur = rectangle_du_bouton(zone, Demande::Hauteur).expect("bouton");
         let profil = rectangle_du_bouton(zone, Demande::Profil).expect("bouton");
@@ -591,15 +591,19 @@ mod tests {
         assert!(releve.right() < simulation.left() && simulation.right() < profil.left());
         assert!(
             releve.right() < disposition.separateurs[0]
-                && disposition.separateurs[0] < profil.left()
+                && disposition.separateurs[0] < simulation.left()
         );
         assert!(
-            dessus.right() < disposition.separateurs[1]
-                && disposition.separateurs[1] < annuler.left()
+            simulation.right() < disposition.separateurs[1]
+                && disposition.separateurs[1] < profil.left()
         );
         assert!(
-            refaire.right() < disposition.separateurs[2]
-                && disposition.separateurs[2] < effacer.left()
+            dessus.right() < disposition.separateurs[2]
+                && disposition.separateurs[2] < annuler.left()
+        );
+        assert!(
+            refaire.right() < disposition.separateurs[3]
+                && disposition.separateurs[3] < effacer.left()
         );
         for fond in &disposition.groupes {
             assert!(zone.contains_rect(*fond));
