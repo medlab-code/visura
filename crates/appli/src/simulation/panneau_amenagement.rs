@@ -10,7 +10,7 @@ use coeur::simulation::objets::{
     Aplat, Appui, BandeCyclable, LARGEUR_LIGNE_DE_BANDE_U, Ligne, Marque, Objet, Panneau,
     largeur_de_ligne, largeur_restante,
 };
-use eframe::egui::{Align2, Color32, FontId, Popup, Rect, Sense, TextStyle, Ui, pos2, vec2};
+use eframe::egui::{Align2, Color32, FontId, Id, Rect, Sense, TextStyle, Ui, pos2, vec2};
 use interface::theme::{self, COULEUR_ACCENT, nombre};
 
 use crate::boite::fiche::gras;
@@ -48,40 +48,75 @@ fn ajouts(ui: &mut Ui, simulation: &mut Simulation) {
     // Un panneau se pose aussi sans bord de route, au carrefour : la photo calée suffit
     let calee = simulation.calcul().is_some();
     let largeur = largeur_de_tuile(ui);
-    let proposer = |ui: &mut Ui, actif: bool, icone, libelle| {
-        ui.add_enabled_ui(actif, |ui| tuile(ui, icone, libelle, largeur, false))
+    let id_choix = Id::unique("simulation : choix de ligne");
+    let mut choix_de_ligne =
+        reference && ui.data(|d| d.get_temp::<bool>(id_choix)).unwrap_or(false);
+    let proposer = |ui: &mut Ui, actif: bool, icone, libelle, choisie| {
+        ui.add_enabled_ui(actif, |ui| tuile(ui, icone, libelle, largeur, choisie))
             .inner
             .on_disabled_hover_text(SANS_REFERENCE)
     };
     ui.horizontal(|ui| {
-        if proposer(ui, reference, Icone::Bande, "Bande cyclable").clicked() {
+        if proposer(ui, reference, Icone::Bande, "Bande cyclable", false).clicked() {
+            choix_de_ligne = false;
             simulation.ajouter(Objet::Bande(BandeCyclable::default()));
         }
-        if proposer(ui, calee, Icone::Panneau, "Panneau…").clicked() {
+        if proposer(ui, calee, Icone::Panneau, "Panneau…", false).clicked() {
+            choix_de_ligne = false;
             simulation.ouvrir_le_catalogue(Geste::Ajouter);
         }
-        let ligne = proposer(ui, reference, Icone::LigneAuSol, "Ligne");
-        Popup::menu(&ligne).show(|ui| menu_de_ligne(ui, simulation));
+        if proposer(ui, reference, Icone::LigneAuSol, "Ligne", choix_de_ligne).clicked() {
+            choix_de_ligne = !choix_de_ligne;
+        }
     });
+    if choix_de_ligne {
+        ui.horizontal(|ui| {
+            if menu_de_ligne(ui, simulation) {
+                choix_de_ligne = false;
+            }
+        });
+    }
     ui.horizontal(|ui| {
-        if proposer(ui, reference, Icone::MarqueAuSol, "Flèche, vélo au sol").clicked() {
+        if proposer(
+            ui,
+            reference,
+            Icone::MarqueAuSol,
+            "Flèche, vélo au sol",
+            false,
+        )
+        .clicked()
+        {
+            choix_de_ligne = false;
             simulation.ajouter(Objet::Marque(Marque::default()));
         }
-        if proposer(ui, reference, Icone::Revetement, "Revêtement de couleur").clicked() {
+        if proposer(
+            ui,
+            reference,
+            Icone::Revetement,
+            "Revêtement de couleur",
+            false,
+        )
+        .clicked()
+        {
+            choix_de_ligne = false;
             simulation.ajouter(Objet::Aplat(Aplat::default()));
         }
-        if proposer(ui, calee, Icone::Importer, "Dessin importé…")
+        if proposer(ui, calee, Icone::Importer, "Dessin importé…", false)
             .on_hover_text("SVG (au 1:5 de préférence), PNG ou JPEG")
             .clicked()
         {
+            choix_de_ligne = false;
             simulation.demander_un_import();
         }
     });
+    ui.data_mut(|d| d.insert_temp(id_choix, choix_de_ligne));
 }
 
-fn menu_de_ligne(ui: &mut Ui, simulation: &mut Simulation) {
+fn menu_de_ligne(ui: &mut Ui, simulation: &mut Simulation) -> bool {
+    let mut choisi = false;
     if ui.button("Ligne de bord").clicked() {
         simulation.ajouter(Objet::Ligne(Ligne::default()));
+        choisi = true;
     }
     if ui.button("Axe au milieu").clicked() {
         simulation.ajouter(Objet::Ligne(Ligne {
@@ -91,7 +126,9 @@ fn menu_de_ligne(ui: &mut Ui, simulation: &mut Simulation) {
             appui: Appui::Milieu,
             ..Ligne::default()
         }));
+        choisi = true;
     }
+    choisi
 }
 
 /// Le nom en clair d'un objet, pour la liste et sa page.

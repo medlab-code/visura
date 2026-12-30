@@ -974,7 +974,7 @@ fn panneau_flottant_hauteur(
     hauteur: &mut SessionHauteur,
 ) {
     Area::new(Id::unique("panneau_flottant_hauteur"))
-        .order(Order::Foreground)
+        .order(Order::Middle)
         .fixed_pos(coin + vec2(0.0, ECART_PANNEAU_HAUTEUR))
         .sense(Sense::click_and_drag())
         .show(ui.ctx(), |ui| {
@@ -993,7 +993,7 @@ fn panneau_flottant_hauteur(
 /// Panneau flottant des commandes de largeur, sous le groupe de gauche de la barre du haut, comme celui de la hauteur.
 fn panneau_flottant_largeur(ui: &Ui, coin: Pos2, hauteur: &mut SessionHauteur) {
     Area::new(Id::unique("panneau_flottant_largeur"))
-        .order(Order::Foreground)
+        .order(Order::Middle)
         .fixed_pos(coin + vec2(0.0, ECART_PANNEAU_HAUTEUR))
         .sense(Sense::click_and_drag())
         .show(ui.ctx(), |ui| {
@@ -1024,7 +1024,7 @@ fn panneau_flottant_simulation(ui: &Ui, coin: Pos2, simulation: &mut Simulation)
     let marges = 2.0 * f32::from(simulation::panneau::MARGE);
     let hauteur = (bas - place.y - marges).max(HAUTEUR_MIN_DU_PANNEAU);
     Area::new(Id::unique(PANNEAU_DE_LA_SIMULATION))
-        .order(Order::Foreground)
+        .order(Order::Middle)
         .fixed_pos(place)
         .sense(Sense::click_and_drag())
         .show(ui.ctx(), |ui| {
@@ -1047,7 +1047,7 @@ fn panneau_flottant_du_releve(
     sig: &mut SessionSig,
 ) -> Option<String> {
     Area::new(Id::unique("panneau_flottant_releve"))
-        .order(Order::Foreground)
+        .order(Order::Middle)
         .fixed_pos(coin + vec2(0.0, ECART_PANNEAU_HAUTEUR))
         .sense(Sense::click_and_drag())
         .show(ui.ctx(), |ui| {

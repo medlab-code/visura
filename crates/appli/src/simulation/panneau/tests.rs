@@ -187,3 +187,154 @@ fn l_alerte_de_recul_ne_decale_pas_les_reglages() {
         );
     }
 }
+
+fn clic_sur(
+    contexte: &Context,
+    simulation: &mut Simulation,
+    flottant: Option<eframe::egui::Order>,
+    pos: Pos2,
+) -> Vec<String> {
+    use eframe::egui::{Area, Event, Frame, PointerButton, pos2};
+    let mut textes = Vec::new();
+    let mut exec = |events: Vec<Event>| {
+        let entree = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0))),
+            events,
+            ..RawInput::default()
+        };
+        let mut sortie = contexte.run_ui(entree, |ui| {
+            if let Some(order) = flottant {
+                Area::new(Id::unique("panneau_flottant_simulation"))
+                    .order(order)
+                    .fixed_pos(pos2(12.0, 48.0))
+                    .sense(Sense::click_and_drag())
+                    .show(ui.ctx(), |ui| {
+                        Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.set_width(LARGEUR);
+                            afficher(ui, simulation, Some(800.0));
+                        });
+                    });
+            } else {
+                ui.set_max_width(LARGEUR);
+                afficher(ui, simulation, None);
+            }
+        });
+        textes.clear();
+        fn lire(shape: &Shape, textes: &mut Vec<String>) {
+            match shape {
+                Shape::Text(texte) => {
+                    textes.push(texte.galley.text().to_owned());
+                }
+                Shape::Vec(liste) => {
+                    for s in liste {
+                        lire(s, textes);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for forme in &sortie.shapes {
+            lire(&forme.shape, &mut textes);
+        }
+        sortie.textures_delta.clear();
+    };
+    exec(vec![Event::PointerMoved(pos)]);
+    exec(vec![
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+    ]);
+    exec(vec![
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ]);
+    exec(vec![Event::PointerMoved(pos)]);
+    textes
+}
+
+fn centre_du_texte(
+    contexte: &Context,
+    simulation: &mut Simulation,
+    flottant: Option<eframe::egui::Order>,
+    attendu: &str,
+) -> Option<Pos2> {
+    use eframe::egui::{Area, Frame, pos2};
+    let entree = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0))),
+        ..RawInput::default()
+    };
+    let mut trouve = None;
+    let mut sortie = contexte.run_ui(entree, |ui| {
+        if let Some(order) = flottant {
+            Area::new(Id::unique("panneau_flottant_simulation"))
+                .order(order)
+                .fixed_pos(pos2(12.0, 48.0))
+                .sense(Sense::click_and_drag())
+                .show(ui.ctx(), |ui| {
+                    Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.set_width(LARGEUR);
+                        afficher(ui, simulation, Some(800.0));
+                    });
+                });
+        } else {
+            ui.set_max_width(LARGEUR);
+            afficher(ui, simulation, None);
+        }
+    });
+    fn lire(shape: &Shape, attendu: &str, trouve: &mut Option<Pos2>) {
+        match shape {
+            Shape::Text(texte) => {
+                if texte.galley.text() == attendu && trouve.is_none() {
+                    let r = texte.galley.rect.translate(texte.pos.to_vec2());
+                    *trouve = Some(r.center());
+                }
+            }
+            Shape::Vec(liste) => liste.iter().for_each(|s| lire(s, attendu, trouve)),
+            _ => {}
+        }
+    }
+    for forme in &sortie.shapes {
+        lire(&forme.shape, attendu, &mut trouve);
+    }
+    sortie.textures_delta.clear();
+    trouve
+}
+
+#[test]
+fn le_menu_ligne_s_ouvre_et_ajoute_une_ligne() {
+    use eframe::egui::Order;
+    for flottant in [Some(Order::Middle), None] {
+        let (mut simulation, _) = scene();
+        simulation.aller_a(Etape::Amenager);
+        let contexte = Context::default();
+        // Stabiliser la hauteur du pied en mode flottant
+        centre_du_texte(&contexte, &mut simulation, flottant, "Ligne");
+        let pos_ligne = centre_du_texte(&contexte, &mut simulation, flottant, "Ligne")
+            .expect("tuile Ligne introuvable");
+        let textes = clic_sur(&contexte, &mut simulation, flottant, pos_ligne);
+        assert!(
+            textes.iter().any(|t| t == "Ligne de bord")
+                && textes.iter().any(|t| t == "Axe au milieu"),
+            "choix de ligne absent ({flottant:?}) : {textes:?}"
+        );
+        let pos_bord = centre_du_texte(&contexte, &mut simulation, flottant, "Ligne de bord")
+            .expect("entrée Ligne de bord introuvable");
+        clic_sur(&contexte, &mut simulation, flottant, pos_bord);
+        assert!(
+            simulation
+                .objets()
+                .iter()
+                .any(|o| matches!(o.objet, Objet::Ligne(_))),
+            "aucune ligne ajoutée ({flottant:?})"
+        );
+    }
+}
