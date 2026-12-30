@@ -34,7 +34,12 @@ fn fs_tampon(entree: Tampon) -> @location(0) vec4<f32> {
     if alpha < 0.002 {
         discard;
     }
-    let copie = photo_vue(sur_l_ecran(entree.source), place, dx, dy);
+    let ecran = sur_l_ecran(entree.source);
+    // Hors de l'écran, le panorama montre le véhicule même quand il est masqué
+    if au_dessus_du_vehicule(entree.source) < 0.5 && (coupe.vehicule.y > 0.5 || ecran.z <= 0.0) {
+        discard;
+    }
+    let copie = photo_vue(ecran, place, dx, dy);
     let gain = u.reglage.x * u.reglage.y;
     return vec4<f32>(saturate(copie + entree.correction * gain), alpha);
 }

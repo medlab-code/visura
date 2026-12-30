@@ -544,7 +544,7 @@ fn la_peinture_est_coupee_par_le_vehicule_visible_pas_par_le_vehicule_masque() {
     };
     let ligne = route.poser(&[continue_devant(5.0)]);
     let pose = || SimulationAPoser {
-        vehicule: Contour::Releve(&CLIO_5_BLANCHE).elevations_du_vehicule(),
+        vehicule: Contour::Releve(&CLIO_5_BLANCHE).pour_le_shader(),
         volet: None,
         ..couches(None, Some(Arc::clone(&ligne)), None)
     };

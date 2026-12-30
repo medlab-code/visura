@@ -39,6 +39,16 @@ fn sous_le_vehicule(contour: Contour, (x, y): (f64, f64)) -> bool {
         .is_some_and(|e| trous::sous_le_vehicule(&e, [x, y], MARGE_DU_VEHICULE))
 }
 
+/// La direction `d` tombe-t-elle dans le contour du véhicule (marge de montage et plancher compris) ?
+pub fn direction_sous_le_vehicule(contour: Contour, cap: f64, d: Direction) -> bool {
+    let Some(elevations) = contour.pour_le_shader() else {
+        return false;
+    };
+    let [est, nord, haut] = direction(d.cap - cap, d.elevation);
+    let (x, y) = place([est, haut, nord]);
+    trous::sous_le_vehicule(&elevations, [x, y], 0.0)
+}
+
 /// La couleur de `image`, photo de cap `cap` (degrés), dans une direction ; `None` sous le véhicule ; sans image, un
 /// gris.
 pub fn lecteur_des_directions(

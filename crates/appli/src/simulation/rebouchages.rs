@@ -12,6 +12,7 @@ use eframe::egui::Context;
 
 use crate::simulation::retrait::{Autour, Avancement, Element, Genre};
 use crate::simulation::retrait_pixels::Sources;
+use crate::simulation::source::direction_sous_le_vehicule;
 use crate::simulation::{EtatDeLaPhoto, Pointage, Simulation};
 
 impl EtatDeLaPhoto {
@@ -46,6 +47,17 @@ impl Simulation {
                 Some(Avancement::Echec(_))
             )
         };
+        let vehicule = self
+            .calcul
+            .as_ref()
+            .map(|c| (c.entrees.contour, c.entrees.pose.cap));
+        let touche_vehicule = |t: &Tampon| {
+            vehicule.is_some_and(|(contour, cap)| {
+                t.points
+                    .iter()
+                    .any(|&d| direction_sous_le_vehicule(contour, cap, d))
+            })
+        };
         Remplaces {
             effacements: effacements
                 .iter()
@@ -55,7 +67,16 @@ impl Simulation {
             tampons: tampons
                 .iter()
                 .enumerate()
-                .map(|(r, t)| image && t.source == SourceDuTampon::Auto && reussi(Genre::Objet, r))
+                .map(|(r, t)| {
+                    image
+                        && t.source == SourceDuTampon::Auto
+                        && reussi(Genre::Objet, r)
+                        && !touche_vehicule(t)
+                        && !matches!(
+                            self.retraits.avancement(Genre::Objet, r),
+                            Some(Avancement::Pret(0))
+                        )
+                })
                 .collect(),
         }
     }
@@ -109,12 +130,18 @@ impl Simulation {
             if tampon.source != SourceDuTampon::Auto {
                 autour.interdits.push(trou);
             } else if !etat.en_trace(Genre::Objet, rang) {
-                elements.push(Element {
-                    genre: Genre::Objet,
-                    rang,
-                    points: tampon.points.clone(),
-                    trous: vec![trou],
-                });
+                let tous_sous = tampon
+                    .points
+                    .iter()
+                    .all(|&d| direction_sous_le_vehicule(calcul.entrees.contour, cap, d));
+                if !tous_sous {
+                    elements.push(Element {
+                        genre: Genre::Objet,
+                        rang,
+                        points: tampon.points.clone(),
+                        trous: vec![trou],
+                    });
+                }
             }
         }
         for (rang, effacement) in effacements.iter().enumerate() {

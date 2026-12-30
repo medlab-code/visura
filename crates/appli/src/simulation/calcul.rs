@@ -24,7 +24,9 @@ use coeur::simulation::redressement::TraceDuBord;
 use coeur::simulation::reference::{EcartAuBord, Reference, points_au_sol};
 use coeur::simulation::repere_de_vue::RepereDeVue;
 use coeur::simulation::sol::SolSimulation;
-use coeur::simulation::tampon::{Contours, Tampon, Tamponnage, Tamponne, tamponner};
+use coeur::simulation::tampon::{
+    Contours, SourceDuTampon, Tampon, Tamponnage, Tamponne, tamponner,
+};
 use coeur::simulation::traits::{Allure, CalageTraits, RefusCalage, caler_sur_les_traits};
 
 use crate::photo::rendu_photo::Image;
@@ -33,7 +35,9 @@ use coeur::simulation::trous::place;
 use crate::simulation::enrobe::couleur_de_l_enrobe;
 use crate::simulation::formes::FormesAuSol;
 use crate::simulation::signaux::Dresses;
-use crate::simulation::source::{angle_d_un_texel, lecteur, lecteur_des_directions};
+use crate::simulation::source::{
+    angle_d_un_texel, direction_sous_le_vehicule, lecteur, lecteur_des_directions,
+};
 
 /// Pas (m) des points de la ligne tracée, et pas plus fin près de la caméra, sous [`PROCHE`].
 const PAS: f64 = 0.5;
@@ -493,10 +497,59 @@ impl Calcul {
                     .map(|(_, donne)| Arc::clone(donne))
                     .next()
                     .unwrap_or_else(|| {
-                        let autres = tampons.iter().enumerate().filter(|&(r, _)| r != rang);
-                        let autres = Contours::nouveaux(autres.map(|(_, t)| t), cap);
-                        let lire = |d| lire(d).filter(|_| !autres.contiennent(d));
-                        Arc::new(tamponner(tampon, cap, &lire))
+                        let touches_vehicule = tampon
+                            .points
+                            .iter()
+                            .any(|&d| direction_sous_le_vehicule(self.entrees.contour, cap, d));
+                        let source_sous_vehicule = if let SourceDuTampon::Decalage {
+                            cap: dc,
+                            elevation: de,
+                        } = tampon.source
+                        {
+                            tampon.points.iter().any(|&d| {
+                                direction_sous_le_vehicule(
+                                    self.entrees.contour,
+                                    cap,
+                                    Direction {
+                                        cap: d.cap + dc,
+                                        elevation: d.elevation + de,
+                                    },
+                                )
+                            })
+                        } else {
+                            false
+                        };
+                        let neutre = |_: Direction| Some([0.5; 3]);
+                        let mut resultat = if tampon.source != SourceDuTampon::Auto
+                            && (touches_vehicule || source_sous_vehicule)
+                        {
+                            tamponner(tampon, cap, &neutre)
+                        } else {
+                            let autres = tampons.iter().enumerate().filter(|&(r, _)| r != rang);
+                            let autres = Contours::nouveaux(autres.map(|(_, t)| t), cap);
+                            let lire = |d| lire(d).filter(|_| !autres.contiennent(d));
+                            let mut fait = tamponner(tampon, cap, &lire);
+                            if touches_vehicule && tampon.source == SourceDuTampon::Auto {
+                                if fait.sans_source {
+                                    let largeur = largeur_en_cap(&tampon.points);
+                                    let repli = Tampon {
+                                        source: SourceDuTampon::Decalage {
+                                            cap: largeur,
+                                            elevation: 0.0,
+                                        },
+                                        ..tampon.clone()
+                                    };
+                                    fait = tamponner(&repli, cap, &neutre);
+                                } else {
+                                    fait.source_genee = false;
+                                }
+                            }
+                            fait
+                        };
+                        if touches_vehicule || source_sous_vehicule {
+                            resultat.source_genee = false;
+                        }
+                        Arc::new(resultat)
                     });
                 (tampon.clone(), fait)
             })
@@ -547,9 +600,15 @@ impl Calcul {
         (!masquage.indices.is_empty()).then(|| Arc::clone(masquage))
     }
 
-    /// Élévations du bord du véhicule de la photo, pour couper la simulation.
+    /// Élévations du bord du véhicule de la photo, sans marge ni plancher, pour le rebouchage.
     pub fn vehicule(&self) -> Option<[f32; COLONNES]> {
         self.entrees.contour.elevations_du_vehicule()
+    }
+
+    /// Contour du véhicule pour la coupe au rendu GPU (marge de montage et plancher latéral compris) :
+    /// évite que la peinture, les effacements ou les tampons ne recouvrent la carrosserie quand le véhicule est visible.
+    pub fn coupe_du_vehicule(&self) -> Option<[f32; COLONNES]> {
+        self.entrees.contour.pour_le_shader()
     }
 
     /// Couleur de l'enrobé lue dans `image`, gardée tant que l'image ne change pas.
@@ -697,5 +756,70 @@ impl Calcul {
             direction: self.sol.direction_du_point(p),
             fiable: p.est.hypot(p.nord) <= self.distance_fiable,
         }
+    }
+}
+
+/// Largeur en cap (degrés) d'un tampon, avec une petite marge pour ne pas recopier l'objet lui-même.
+fn largeur_en_cap(points: &[Direction]) -> f64 {
+    let Some(origine) = points.first().map(|p| p.cap) else {
+        return 4.0;
+    };
+    let (mut min, mut max) = (0.0_f64, 0.0_f64);
+    for p in &points[1..] {
+        let ecart = (p.cap - origine + 180.0).rem_euclid(360.0) - 180.0;
+        min = min.min(ecart);
+        max = max.max(ecart);
+    }
+    ((max - min) * 1.2).max(4.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesures::mesure_largeur::essais::{fiche, posee};
+    use crate::simulation::EtatCalage;
+    use coeur::dessus::contour::CLIO_5_BLANCHE;
+
+    #[test]
+    fn un_tampon_auto_sous_le_vehicule_se_replie_sans_erreur() {
+        let photo = fiche("test", 0.0);
+        let entrees = Entrees {
+            photo: "test".to_owned(),
+            pose: posee(&photo, 1.9, EtatCalage::Calee).pose,
+            couloir: None,
+            contour: Contour::Releve(&CLIO_5_BLANCHE),
+            allure: None,
+            traits: Vec::new(),
+            bord: Vec::new(),
+            trace: TraceDuBord::Redresse,
+        };
+        let mut calcul = Calcul::nouveau(entrees, 0.0, &[]);
+        let tampon = Tampon {
+            points: vec![
+                Direction {
+                    cap: -2.0,
+                    elevation: -55.0,
+                },
+                Direction {
+                    cap: 2.0,
+                    elevation: -55.0,
+                },
+                Direction {
+                    cap: 2.0,
+                    elevation: -50.0,
+                },
+                Direction {
+                    cap: -2.0,
+                    elevation: -50.0,
+                },
+            ],
+            source: SourceDuTampon::Auto,
+            visible: true,
+        };
+        calcul.tamponner(&[tampon], None, &[false]);
+        let fait = calcul.tamponne(0).expect("tampon calculé");
+        assert!(!fait.sans_source);
+        assert!(!fait.source_genee);
+        assert!(!fait.maillage.indices.is_empty());
     }
 }

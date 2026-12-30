@@ -34,6 +34,11 @@ const FIN_DU_FONDU: f64 = 1.2;
 /// Fondu du bout d'une ligne sans fin (m) et sa part au plus de la longueur peinte : choix de Visura.
 const FONDU_DE_BOUT: f64 = 10.0;
 const PART_DU_FONDU_DE_BOUT: f64 = 0.2;
+/// Prolongement (m) derrière la caméra quand le bord de chaussée est cliqué devant elle : couvre tout le dessous du
+/// véhicule masqué.
+pub const PROLONGEMENT_VERS_VEHICULE: f64 = 5.0;
+/// Longueur (m) du fondu doux au bout prolongé derrière le véhicule.
+const FONDU_ARRIERE: f64 = 1.5;
 /// Abscisse (m) d'une des figurines d'une bande sans début : choix de Visura, visible devant le véhicule.
 const PREMIERE_FIGURINE: f64 = 10.0;
 /// Du début d'une bande au centre de sa première figurine (m) : choix de Visura.
@@ -193,6 +198,8 @@ struct Ruban {
     fin: f64,
     /// Abscisse où `s` est nul.
     origine: f64,
+    /// Sans début donné et prolongé au-delà du premier clic, le début finit en fondu derrière le véhicule.
+    debut_prolonge: bool,
     /// Sans fin donnée, le bout finit en fondu.
     fin_donnee: bool,
     /// Sommets en travers.
@@ -229,9 +236,10 @@ impl Chantier<'_> {
         (self.vers_la_photo)(self.point(abscisse, decalage))
     }
 
-    /// Bornes demandées, ramenées dans les bouts de la ligne de référence.
+    /// Bornes demandées, ramenées dans les bouts de la ligne de référence prolongée jusqu'au véhicule.
     fn bornes(&self, debut: Option<f64>, fin: Option<f64>) -> (f64, f64) {
-        let (premier, dernier) = (-self.droit, self.courbe.longueur() - self.droit);
+        let premier = (-self.droit).min(-PROLONGEMENT_VERS_VEHICULE);
+        let dernier = self.courbe.longueur() - self.droit;
         (
             debut.map_or(premier, |d| d.max(premier)),
             fin.map_or(dernier, |f| f.min(dernier)),
@@ -307,6 +315,7 @@ impl Chantier<'_> {
             debut,
             fin,
             origine,
+            debut_prolonge: aplat.debut.is_none() && debut < -self.droit,
             fin_donnee: aplat.fin.is_some(),
             // Une colonne de plus pour la marge : le pas en travers reste sous celui des stations
             colonnes: (aplat.largeur / PAS_DES_STATIONS).ceil() as usize + 2,
@@ -338,6 +347,7 @@ impl Chantier<'_> {
             debut,
             fin,
             origine,
+            debut_prolonge: ligne.debut.is_none() && debut < -self.droit,
             fin_donnee: ligne.fin.is_some(),
             colonnes: 2,
         };
@@ -350,6 +360,7 @@ impl Chantier<'_> {
             debut,
             fin,
             origine,
+            debut_prolonge,
             fin_donnee,
             colonnes,
         } = ruban;
@@ -361,6 +372,9 @@ impl Chantier<'_> {
             let decalage = axe(x);
             let demi = habit.demi_largeur + marge_en_travers(self.distance(x, decalage));
             let mut opacite = self.opacite(x, decalage);
+            if debut_prolonge {
+                opacite *= lisse((x - debut) / FONDU_ARRIERE);
+            }
             if !fin_donnee {
                 opacite *= lisse((fin - x) / fondu_de_bout);
             }
@@ -735,6 +749,35 @@ mod tests {
         };
         let p = peinture(&sol_plat(), &bord(3.0), &[pose], 5.0, 50.0);
         assert!(p.vide() && p.indices.is_empty());
+    }
+
+    #[test]
+    fn un_bord_clique_devant_la_camera_se_prolonge_sous_le_vehicule() {
+        let devant = Reference::nouvelle(&[point(3.0, 8.0), point(3.0, 60.0)], 0.0).expect("bord");
+        for objet in [
+            Objet::Ligne(Ligne::default()),
+            Objet::Aplat(Aplat::default()),
+            Objet::Bande(BandeCyclable::default()),
+        ] {
+            let p = peindre(&devant, objet, 50.0);
+            let ruban: Vec<_> = p.sommets.iter().filter(|s| s.motif < 0.0).collect();
+            let nord_min = ruban.iter().map(|s| nord(s)).fold(f32::INFINITY, f32::min);
+            assert!(
+                nord_min <= -(PROLONGEMENT_VERS_VEHICULE as f32),
+                "{objet:?} : nord_min={nord_min}"
+            );
+            assert!(
+                ruban.iter().any(|s| nord(s).abs() < 0.6 && s.opacite > 0.9),
+                "{objet:?} : opacité au droit du véhicule insuffisante"
+            );
+        }
+        let bornee = Ligne {
+            debut: Some(12.0),
+            ..Ligne::default()
+        };
+        let p = peindre(&devant, Objet::Ligne(bornee), 50.0);
+        assert!(p.sommets.iter().all(|s| proche(s.forme[2], 0.0)));
+        assert!(p.sommets.iter().all(|s| nord(s) >= 11.0));
     }
 
     #[test]

@@ -356,7 +356,7 @@ impl Simulation {
             enrobe: calcul.enrobe(image),
             usure: affichage.usure,
             eclaircissement: affichage.eclaircissement,
-            vehicule: calcul.vehicule(),
+            vehicule: calcul.coupe_du_vehicule(),
             volet: None,
         })
     }

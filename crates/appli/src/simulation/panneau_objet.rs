@@ -10,6 +10,7 @@ use coeur::simulation::lignes::TypeLigne;
 use coeur::simulation::objets::{
     Aplat, Appui, BandeCyclable, Ligne, Marque, Motif, Objet, Panneau, Teinte,
 };
+use coeur::simulation::peinture::PROLONGEMENT_VERS_VEHICULE;
 use eframe::egui::{
     Align, Button, Color32, ComboBox, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui,
     vec2,
@@ -255,18 +256,22 @@ pub fn devant_la_camera(ui: &mut Ui, abscisse: &mut f64, etendue: Option<[f64; 2
 /// La page d'un objet au sol.
 fn autre_objet(ui: &mut Ui, simulation: &mut Simulation, rang: usize, depart: Objet) {
     let cote = simulation.cote_de_la_chaussee();
-    let etendue = simulation
-        .calcul()
-        .and_then(|calcul| calcul.etendue())
-        .map(|(premier, dernier)| [premier.floor(), dernier.ceil()]);
+    let brut = simulation.calcul().and_then(|calcul| calcul.etendue());
+    let etendue = brut.map(|(premier, dernier)| [premier.floor(), dernier.ceil()]);
+    let etendue_ruban = brut.map(|(premier, dernier)| {
+        [
+            premier.min(-PROLONGEMENT_VERS_VEHICULE).floor(),
+            dernier.ceil(),
+        ]
+    });
     ui.label(gras(&nom_de_l_objet(simulation, &depart)));
     let mut objet = depart;
     let mut appui = None;
     match &mut objet {
-        Objet::Bande(bande) => page_de_la_bande(ui, bande, etendue),
-        Objet::Ligne(ligne) => appui = page_de_la_ligne(ui, ligne, etendue, cote),
+        Objet::Bande(bande) => page_de_la_bande(ui, bande, etendue_ruban),
+        Objet::Ligne(ligne) => appui = page_de_la_ligne(ui, ligne, etendue_ruban, cote),
         Objet::Marque(marque) => page_de_la_marque(ui, marque, etendue, cote),
-        Objet::Aplat(aplat) => page_de_l_aplat(ui, aplat, etendue, cote),
+        Objet::Aplat(aplat) => page_de_l_aplat(ui, aplat, etendue_ruban, cote),
         Objet::Panneau(_) => {}
     }
     if let Some(appui) = appui {

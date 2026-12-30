@@ -8,6 +8,7 @@ use std::sync::Arc;
 use coeur::hauteur::Direction;
 use coeur::simulation::milieu::Milieu;
 use coeur::simulation::objets::{LARGEUR_LIGNE_DE_BANDE_U, Objet, largeur_de_ligne};
+use coeur::simulation::peinture::PROLONGEMENT_VERS_VEHICULE;
 
 use crate::simulation::calcul::{Calcul, Sommet};
 use crate::simulation::signaux::{Importes, silhouettes};
@@ -117,6 +118,7 @@ fn forme_au_sol(calcul: &Calcul, objet: &Objet, milieu: &Milieu, u_cm: f64) -> O
         }
         Objet::Panneau(_) => return None,
     };
+    let premier = premier.min(-PROLONGEMENT_VERS_VEHICULE);
     let (mut debut, mut fin) = (
         debut.map_or(premier, |d| d.max(premier)),
         fin.map_or(dernier, |f| f.min(dernier)),
