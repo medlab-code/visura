@@ -278,6 +278,47 @@ pub struct AuCarrefour {
     pub cap: f64,
 }
 
+/// Choix du nombre de mâts d'un support.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum NombreDeMats {
+    /// Un mât jusqu'à 1,30 m de large, deux au-delà.
+    #[default]
+    Auto,
+    Un,
+    Deux,
+}
+
+impl NombreDeMats {
+    fn est_auto(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+}
+
+/// Choix de la section des mâts d'un support.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum SectionDeMat {
+    /// Rectangulaire 40 × 80 mm sur un panneau simple (un mât, catalogue), rond Ø 60 mm sinon.
+    #[default]
+    Auto,
+    Rectangulaire40x80,
+    Rond60,
+    Rond80,
+}
+
+impl SectionDeMat {
+    fn est_auto(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+}
+
+fn echelle_par_defaut() -> f64 {
+    1.0
+}
+
+fn est_echelle_par_defaut(valeur: &f64) -> bool {
+    (*valeur - 1.0).abs() < 1e-9
+}
+
 /// Panneaux d'un même support, et leur place.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Panneau {
@@ -304,6 +345,16 @@ pub struct Panneau {
     /// pour y revenir.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carrefour: Option<AuCarrefour>,
+    #[serde(default, skip_serializing_if = "NombreDeMats::est_auto")]
+    pub nombre_de_mats: NombreDeMats,
+    #[serde(default, skip_serializing_if = "SectionDeMat::est_auto")]
+    pub section_de_mat: SectionDeMat,
+    /// Facteur d'échelle global de l'ensemble (panneaux, hauteur sous panneau et mâts) : 1,0 par défaut.
+    #[serde(
+        default = "echelle_par_defaut",
+        skip_serializing_if = "est_echelle_par_defaut"
+    )]
+    pub echelle: f64,
 }
 
 impl Default for Panneau {
@@ -320,6 +371,9 @@ impl Default for Panneau {
             retourne: false,
             repetition: None,
             carrefour: None,
+            nombre_de_mats: NombreDeMats::Auto,
+            section_de_mat: SectionDeMat::Auto,
+            echelle: 1.0,
         }
     }
 }

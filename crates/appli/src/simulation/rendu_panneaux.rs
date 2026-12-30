@@ -14,7 +14,9 @@ use eframe::egui_wgpu::wgpu;
 
 use crate::photo::rendu_photo::{creer_uniforme, entree_uniforme};
 use crate::simulation::rendu::{Couche, SimulationAPoser, Triangles, creer_pipeline};
-use crate::simulation::textures_panneaux::{Texels, avec_les_niveaux, du_modele};
+use crate::simulation::textures_panneaux::{
+    Texels, avec_les_niveaux, du_modele, texture_galvanisee,
+};
 
 /// Contenu de l'uniforme `Aspect` de `panneaux.wgsl`.
 #[repr(C)]
@@ -23,16 +25,18 @@ struct UniformePanneaux {
     reglage: [f32; 4],
 }
 
-/// Un sommet : direction, uv, nature et lumière.
-const ATTRIBUTS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-    0 => Float32x3, 1 => Float32x2, 2 => Float32, 3 => Float32
+/// Un sommet : direction, uv, nature, lumière, repère du mât et bornes du mât.
+const ATTRIBUTS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    0 => Float32x3, 1 => Float32x2, 2 => Float32, 3 => Float32, 4 => Float32x3, 5 => Float32x2
 ];
-const FLOTTANTS_PAR_SOMMET: usize = 7;
+const FLOTTANTS_PAR_SOMMET: usize = 12;
 
 fn a_plat(s: &SommetPanneau) -> [f32; FLOTTANTS_PAR_SOMMET] {
     let [x, y, z] = s.direction;
     let [u, v] = s.uv;
-    [x, y, z, u, v, s.nature, s.lumiere]
+    let [sx, sz, biais] = s.repere_mat;
+    let [bas, haut] = s.bornes_mat;
+    [x, y, z, u, v, s.nature, s.lumiere, sx, sz, biais, bas, haut]
 }
 
 /// Pipeline de `panneaux.wgsl`, une texture par dessin (créée au premier emploi puis gardée) et maillage en cours.
@@ -41,7 +45,7 @@ pub struct RenduPanneaux {
     disposition: wgpu::BindGroupLayout,
     echantillonneur: wgpu::Sampler,
     uniforme: wgpu::Buffer,
-    blanc: wgpu::BindGroup,
+    galvanise: wgpu::BindGroup,
     groupes: HashMap<Dessin, wgpu::BindGroup>,
     triangles: Triangles<ScenePanneaux>,
     scene: Option<Arc<ScenePanneaux>>,
@@ -75,18 +79,23 @@ impl RenduPanneaux {
             ..wgpu::SamplerDescriptor::default()
         });
         let uniforme = creer_uniforme(device, size_of::<UniformePanneaux>());
-        let texel_blanc = Texels {
-            taille: [1, 1],
-            niveaux: vec![vec![255; 4]],
-        };
-        let vue = creer_texture(device, queue, &texel_blanc);
-        let blanc = creer_groupe(device, &disposition, &uniforme, &vue, &echantillonneur);
+        let echantillonneur_mat = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("galvanise"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..wgpu::SamplerDescriptor::default()
+        });
+        let vue = creer_texture(device, queue, &texture_galvanisee());
+        let galvanise = creer_groupe(device, &disposition, &uniforme, &vue, &echantillonneur_mat);
         Self {
             pipeline,
             disposition,
             echantillonneur,
             uniforme,
-            blanc,
+            galvanise,
             groupes: HashMap::new(),
             triangles: Triangles::default(),
             scene: None,
@@ -154,7 +163,7 @@ impl RenduPanneaux {
         for element in scene.ombres.iter().chain(&scene.elements) {
             let groupe = match element.dessin {
                 Some(dessin) => self.groupes.get(&dessin),
-                None => Some(&self.blanc),
+                None => Some(&self.galvanise),
             };
             if let Some(groupe) = groupe {
                 passe.set_bind_group(3, groupe, &[]);

@@ -4,7 +4,9 @@
 //! Panneaux posés : page d'un panneau (dessins du mât, emplacement, taille, réglages fins).
 
 use coeur::simulation::modeles::{Format, Gamme, Modele};
-use coeur::simulation::objets::{AuCarrefour, Dessin, Objet, Panneau, Repetition};
+use coeur::simulation::objets::{
+    AuCarrefour, Dessin, NombreDeMats, Objet, Panneau, Repetition, SectionDeMat,
+};
 use eframe::egui::{Align, Button, Frame, Label, Layout, Sense, Slider, Ui, vec2};
 use interface::theme::{nombre, selecteur_segmente};
 
@@ -27,6 +29,8 @@ const HAUTEURS: [f64; 2] = [0.0, 3.0];
 const ROTATIONS: [f64; 2] = [-45.0, 45.0];
 /// Bornes (degrés) de l'inclinaison : choix de Visura.
 const INCLINAISONS: [f64; 2] = [-10.0, 10.0];
+/// Bornes (%) de la proportion de l'ensemble : choix de Visura.
+const PROPORTIONS: [f64; 2] = [-50.0, 50.0];
 /// Degrés sous lesquels un panneau au carrefour fait face.
 const EN_FACE: f64 = 0.5;
 /// Exemplaires d'une série, et intervalle (m) : choix de Visura.
@@ -139,6 +143,18 @@ pub fn page(ui: &mut Ui, simulation: &mut Simulation, rang: usize) {
         (0.1, 1, "°"),
         "Redresse à l'œil un panneau qui paraît de travers. Molette : 0,1° par cran",
     );
+    let mut pourcent = (panneau.echelle - 1.0) * 100.0;
+    if glissiere_a_la_molette(
+        ui,
+        "proportion",
+        "Proportion de l'ensemble",
+        &mut pourcent,
+        PROPORTIONS[0]..=PROPORTIONS[1],
+        (1.0, 0, " %"),
+        "Ajuste la taille de l'ensemble (panneau et mât) en pourcentage. Molette : 1 % par cran",
+    ) {
+        panneau.echelle = (1.0 + pourcent / 100.0).clamp(0.5, 1.5);
+    }
     // La taille d'un panneau à texte vient de la hauteur de ses lettres, sous « Réglages fins »
     if !a_texte {
         taille(
@@ -415,23 +431,33 @@ fn largeurs_importees(ui: &mut Ui, simulation: &mut Simulation, panneau: &Pannea
 
 /// « Lettres de 100 mm · hauteur 1,00 m · tourné de 3° · un seul ».
 fn resume_des_reglages_fins(panneau: &Panneau, lettres: Option<&str>) -> String {
+    let mut parts = Vec::new();
     let hauteur = lettres.map_or_else(
         || "Hauteur".to_owned(),
         |lettres| format!("Lettres de {lettres} · hauteur"),
     );
-    let hauteur = format!("{hauteur} {} m", nombre(panneau.hauteur, 2));
-    // Au carrefour, la rotation et la série n'ont pas d'effet
-    if panneau.carrefour.is_some() {
-        return hauteur;
+    parts.push(format!("{hauteur} {} m", nombre(panneau.hauteur, 2)));
+    match panneau.nombre_de_mats {
+        NombreDeMats::Auto => {}
+        NombreDeMats::Un => parts.push("1 mât".to_owned()),
+        NombreDeMats::Deux => parts.push("2 mâts".to_owned()),
     }
-    let serie = panneau.repetition.map_or_else(
-        || "un seul".to_owned(),
-        |serie| format!("répété {} fois", serie.nombre),
-    );
-    format!(
-        "{hauteur} · tourné de {}° · {serie}",
-        nombre(panneau.rotation, 0)
-    )
+    match panneau.section_de_mat {
+        SectionDeMat::Auto => {}
+        SectionDeMat::Rectangulaire40x80 => parts.push("40 × 80".to_owned()),
+        SectionDeMat::Rond60 => parts.push("Ø 60".to_owned()),
+        SectionDeMat::Rond80 => parts.push("Ø 80".to_owned()),
+    }
+    // Au carrefour, la rotation et la série n'ont pas d'effet
+    if panneau.carrefour.is_none() {
+        parts.push(format!("tourné de {}°", nombre(panneau.rotation, 0)));
+        let serie = panneau.repetition.map_or_else(
+            || "un seul".to_owned(),
+            |serie| format!("répété {} fois", serie.nombre),
+        );
+        parts.push(serie);
+    }
+    parts.join(" · ")
 }
 
 fn reglages_secondaires(ui: &mut Ui, panneau: &mut Panneau, cylindre: bool) {
@@ -448,6 +474,46 @@ fn reglages_secondaires(ui: &mut Ui, panneau: &mut Panneau, cylindre: bool) {
             au_centimetre,
         );
     });
+    let reponse = ui.add_enabled_ui(!cylindre, |ui| {
+        titre(ui, "Nombre de mâts");
+        selecteur_segmente(
+            ui,
+            &mut panneau.nombre_de_mats,
+            &[
+                (
+                    NombreDeMats::Auto,
+                    "Auto",
+                    "1 mât jusqu'à 1,30 m, 2 mâts au-delà",
+                ),
+                (NombreDeMats::Un, "1 mât", "Un seul mât centré"),
+                (NombreDeMats::Deux, "2 mâts", "Deux mâts écartés"),
+            ],
+        );
+        titre(ui, "Section du mât");
+        selecteur_segmente(
+            ui,
+            &mut panneau.section_de_mat,
+            &[
+                (
+                    SectionDeMat::Auto,
+                    "Auto",
+                    "Rectangulaire 40 × 80 sur panneau simple, rond Ø 60 sinon",
+                ),
+                (
+                    SectionDeMat::Rectangulaire40x80,
+                    "40 × 80",
+                    "Tube rectangulaire 40 × 80 mm",
+                ),
+                (SectionDeMat::Rond60, "Ø 60", "Tube rond Ø 60 mm"),
+                (SectionDeMat::Rond80, "Ø 80", "Tube rond Ø 80 mm"),
+            ],
+        );
+    });
+    if cylindre {
+        reponse
+            .response
+            .on_disabled_hover_text("Une balise cylindrique n'a pas de mât");
+    }
     let [min, max] = NIVEAUX_DE_L_ACCOTEMENT;
     glissiere_en_metres(
         ui,

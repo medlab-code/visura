@@ -11,7 +11,9 @@ use crate::points::Vecteur;
 use crate::repere::{PointLocal, vers_geographique, vers_local};
 use crate::simulation::courbe::Courbe;
 use crate::simulation::modeles::{Format, Gamme};
-use crate::simulation::objets::{AuCarrefour, Dessin, ObjetPose, Panneau, dans_l_etendue};
+use crate::simulation::objets::{
+    AuCarrefour, Dessin, NombreDeMats, ObjetPose, Panneau, SectionDeMat, dans_l_etendue,
+};
 use crate::simulation::reference::Reference;
 use crate::simulation::sol::SolSimulation;
 use crate::simulation::soleil::Soleil;
@@ -29,8 +31,21 @@ pub use maillage::{Element, ScenePanneaux, SommetPanneau};
 pub const MARGE_DE_LA_TEXTURE: f64 = 1.0 / 32.0;
 /// Jour (m) entre deux dessins d'un support : choix de Visura.
 const JOUR: f64 = 0.02;
-/// Rayon (m) d'un mât : tube de 60,3 mm (IISR 1re partie, art. 6).
-const RAYON_DU_MAT: f64 = 0.030;
+/// Rayon (m) d'un mât rond Ø 60 mm : tube de 60,3 mm (IISR 1re partie, art. 6).
+pub(super) const RAYON_DU_MAT: f64 = 0.030;
+/// Rayon (m) d'un mât rond Ø 80 mm : tube de 80 mm.
+pub(super) const RAYON_DU_MAT_80: f64 = 0.040;
+/// Section (m) d'un mât rectangulaire des panneaux simples : 80 mm de face × 40 mm de profondeur.
+pub(super) const LARGEUR_MAT_RECT: f64 = 0.080;
+pub(super) const PROFONDEUR_MAT_RECT: f64 = 0.040;
+
+/// Profil retenu pour dessiner les mâts d'un exemplaire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ProfilMat {
+    Rectangulaire40x80,
+    Rond60,
+    Rond80,
+}
 /// De l'axe du mât à la face (m) : choix de Visura.
 const AXE_DERRIERE_LA_FACE: f64 = 0.05;
 /// Le mât s'arrête sous le haut du dessin supérieur (m) : choix de Visura.
@@ -155,6 +170,13 @@ struct Exemplaire {
     /// De haut en bas ; une seule pour un cylindre.
     plaques: Vec<Plaque>,
     cylindre: bool,
+    nombre_de_mats: NombreDeMats,
+    section_de_mat: SectionDeMat,
+    echelle: f64,
+}
+
+fn echelle_valide(echelle: f64) -> f64 {
+    echelle.clamp(0.5, 1.5)
 }
 
 /// `p` déplacé de `k` fois `v`.
@@ -187,6 +209,7 @@ fn est_cylindre(dessin: Dessin) -> bool {
 
 /// Les dessins à leur hauteur, de haut en bas. Un cylindre en tête de pile est seul, posé au sol.
 fn pile(panneau: &Panneau, importees: &[[f64; 2]], cartouches: &[f64]) -> (Vec<Plaque>, bool) {
+    let echelle = echelle_valide(panneau.echelle);
     let mut plaques: Vec<Plaque> = panneau
         .dessins
         .iter()
@@ -195,11 +218,13 @@ fn pile(panneau: &Panneau, importees: &[[f64; 2]], cartouches: &[f64]) -> (Vec<P
             let (largeur, hauteur) = dimensions(dessin, panneau.gamme, importees)?;
             Some(Plaque {
                 dessin,
-                largeur,
-                hauteur,
+                largeur: largeur * echelle,
+                hauteur: hauteur * echelle,
                 bas: 0.0,
                 cartouche: match dessin {
-                    Dessin::Importe(rang) => cartouches.get(rang as usize).copied().unwrap_or(0.0),
+                    Dessin::Importe(rang) => {
+                        cartouches.get(rang as usize).copied().unwrap_or(0.0) * echelle
+                    }
                     Dessin::Modele(_) => 0.0,
                 },
             })
@@ -210,10 +235,10 @@ fn pile(panneau: &Panneau, importees: &[[f64; 2]], cartouches: &[f64]) -> (Vec<P
         plaques.truncate(1);
         return (plaques, true);
     }
-    let mut bas = panneau.hauteur;
+    let mut bas = panneau.hauteur * echelle;
     for plaque in plaques.iter_mut().rev() {
         plaque.bas = bas;
-        bas += plaque.hauteur + JOUR;
+        bas += plaque.hauteur + JOUR * echelle;
     }
     (plaques, false)
 }
@@ -279,6 +304,9 @@ fn exemplaires(demande: &Demande, panneau: &Panneau) -> Vec<Exemplaire> {
             inclinaison: panneau.inclinaison.to_radians().sin_cos(),
             plaques,
             cylindre,
+            nombre_de_mats: panneau.nombre_de_mats,
+            section_de_mat: panneau.section_de_mat,
+            echelle: echelle_valide(panneau.echelle),
         }];
     }
     let Some(reference) = demande.reference else {
@@ -302,6 +330,9 @@ fn exemplaires(demande: &Demande, panneau: &Panneau) -> Vec<Exemplaire> {
                 inclinaison: panneau.inclinaison.to_radians().sin_cos(),
                 plaques: plaques.clone(),
                 cylindre,
+                nombre_de_mats: panneau.nombre_de_mats,
+                section_de_mat: panneau.section_de_mat,
+                echelle: echelle_valide(panneau.echelle),
             }
         })
         .collect()
@@ -319,7 +350,7 @@ impl Exemplaire {
 
     /// Point du plan des dessins : `x` m à droite de l'axe pour qui lit la face, `z` m au-dessus du pied.
     fn point_de_face(&self, x: f64, z: f64) -> Vecteur {
-        self.point(x, z, AXE_DERRIERE_LA_FACE)
+        self.point(x, z, AXE_DERRIERE_LA_FACE * self.echelle)
     }
 
     /// Point à `x` m à droite de l'axe du support, `z` m au-dessus du pied et `devant` m devant cet axe.
@@ -346,18 +377,60 @@ impl Exemplaire {
         -(axe.est * self.face.est + axe.nord * self.face.nord) > 0.0
     }
 
-    /// Écarts à l'axe (m) des mâts : un, ou deux sous un dessin très large.
+    /// Écarts à l'axe (m) des mâts : un, ou deux selon le choix de l'utilisateur ou la largeur du panneau.
     fn mats(&self) -> Vec<f64> {
         if self.cylindre {
             return Vec::new();
         }
         let largeur = self.plaques.iter().map(|p| p.largeur).fold(0.0, f64::max);
-        if largeur > LARGEUR_A_DEUX_MATS {
+        let deux = match self.nombre_de_mats {
+            NombreDeMats::Auto => largeur / self.echelle > LARGEUR_A_DEUX_MATS,
+            NombreDeMats::Un => false,
+            NombreDeMats::Deux => true,
+        };
+        if deux {
             let ecart = ECART_DES_DEUX_MATS * largeur;
             vec![-ecart, ecart]
         } else {
             vec![0.0]
         }
+    }
+
+    /// Profil des mâts : choix explicite ou règle automatique (rectangulaire 40 × 80 mm sur un panneau simple du
+    /// catalogue à un seul mât, tube rond Ø 60 mm sinon).
+    pub(super) fn profil_mat(&self) -> ProfilMat {
+        match self.section_de_mat {
+            SectionDeMat::Auto => {
+                if !self.cylindre
+                    && self.mats().len() == 1
+                    && self
+                        .plaques
+                        .iter()
+                        .all(|p| matches!(p.dessin, Dessin::Modele(_)))
+                {
+                    ProfilMat::Rectangulaire40x80
+                } else {
+                    ProfilMat::Rond60
+                }
+            }
+            SectionDeMat::Rectangulaire40x80 => ProfilMat::Rectangulaire40x80,
+            SectionDeMat::Rond60 => ProfilMat::Rond60,
+            SectionDeMat::Rond80 => ProfilMat::Rond80,
+        }
+    }
+
+    /// Facteur d'échelle global de l'ensemble.
+    pub(super) fn echelle(&self) -> f64 {
+        self.echelle
+    }
+
+    /// Rayon (m) retenu pour le tube rond, ou demi-largeur de base pour la silhouette.
+    pub(super) fn rayon_du_mat(&self) -> f64 {
+        let base = match self.profil_mat() {
+            ProfilMat::Rectangulaire40x80 | ProfilMat::Rond80 => RAYON_DU_MAT_80,
+            ProfilMat::Rond60 => RAYON_DU_MAT,
+        };
+        base * self.echelle
     }
 
     /// Avec deux mâts, écartés, un cartouche plus étroit qu'eux les laisserait dépasser : ils s'arrêtent sous lui. Un
@@ -366,7 +439,7 @@ impl Exemplaire {
         let deux = self.mats().len() == 2;
         self.plaques.first().map_or(0.0, |p| {
             let cartouche = if deux { p.cartouche } else { 0.0 };
-            p.bas + p.hauteur - cartouche - MAT_SOUS_LE_HAUT
+            p.bas + p.hauteur - cartouche - MAT_SOUS_LE_HAUT * self.echelle
         })
     }
 
@@ -380,7 +453,8 @@ impl Exemplaire {
         let mats = self.mats();
         let bas = self.bas_de_la_pile();
         let (gauche, droite) = (mats[0], mats[mats.len() - 1]);
-        let mut contour = vec![[gauche - RAYON_DU_MAT, 0.0], [gauche - RAYON_DU_MAT, bas]];
+        let r = self.rayon_du_mat();
+        let mut contour = vec![[gauche - r, 0.0], [gauche - r, bas]];
         for p in self.plaques.iter().rev() {
             contour.push([-p.largeur / 2.0, p.bas]);
             contour.push([-p.largeur / 2.0, p.bas + p.hauteur]);
@@ -389,14 +463,14 @@ impl Exemplaire {
             contour.push([p.largeur / 2.0, p.bas + p.hauteur]);
             contour.push([p.largeur / 2.0, p.bas]);
         }
-        contour.extend([[droite + RAYON_DU_MAT, bas], [droite + RAYON_DU_MAT, 0.0]]);
+        contour.extend([[droite + r, bas], [droite + r, 0.0]]);
         // Deux mâts : le vide entre eux remonte au bas de la pile
         if mats.len() == 2 {
             contour.extend([
-                [droite - RAYON_DU_MAT, 0.0],
-                [droite - RAYON_DU_MAT, bas],
-                [gauche + RAYON_DU_MAT, bas],
-                [gauche + RAYON_DU_MAT, 0.0],
+                [droite - r, 0.0],
+                [droite - r, bas],
+                [gauche + r, bas],
+                [gauche + r, 0.0],
             ]);
         }
         contour

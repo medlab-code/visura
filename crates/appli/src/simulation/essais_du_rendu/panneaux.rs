@@ -164,7 +164,7 @@ fn un_dessin_importe_et_un_dos_se_dessinent_en_opengl() {
     // Le fond bleu du C113, puis le gris de son dos
     let [r, _, b, _] = devant[rang(face + vec2(0.0, -6.0))];
     assert!(b > r + 40, "{r} {b}");
-    let [r, v, b, _] = dos[rang(face)];
+    let [r, v, b, _] = dos[rang(face + vec2(8.0, 0.0))];
     assert!(r.abs_diff(b) < 20 && v > 110, "{r} {v} {b}");
     let inconnu = Panneau {
         dessins: [Some(Dessin::Importe(3)), None, None],

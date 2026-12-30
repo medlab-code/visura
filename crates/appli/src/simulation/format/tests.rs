@@ -234,3 +234,54 @@ fn le_fichier_de_la_version_1_reste_lisible() {
     }
     assert!(matches!(objets[9].objet, Objet::Panneau(p) if p.abscisse == 40.0));
 }
+
+#[test]
+fn les_options_de_mat_et_la_proportion_s_enregistrent_et_se_relisent() {
+    use coeur::simulation::objets::{NombreDeMats, Panneau, SectionDeMat};
+
+    let (mut simulation, _) = scene_de(PHOTO);
+    let panneau = Panneau {
+        nombre_de_mats: NombreDeMats::Deux,
+        section_de_mat: SectionDeMat::Rond80,
+        echelle: 1.25,
+        ..Panneau::default()
+    };
+    simulation.ajouter(Objet::Panneau(panneau));
+
+    let ecrit = texte(&simulation);
+    let valeur: Value = serde_json::from_str(&ecrit).expect("JSON");
+    let json_panneau = &valeur["amenagements"][0]["objets"]
+        .as_array()
+        .expect("objets")
+        .last()
+        .expect("panneau")["objet"]["Panneau"];
+    assert_eq!(json_panneau["nombre_de_mats"], "Deux");
+    assert_eq!(json_panneau["section_de_mat"], "Rond80");
+    assert_eq!(json_panneau["echelle"], 1.25);
+
+    let relue = relire(&ecrit);
+    let dernier = relue.amenagements[&0].objets.last().expect("panneau").objet;
+    assert!(matches!(
+        dernier,
+        Objet::Panneau(p)
+            if p.nombre_de_mats == NombreDeMats::Deux
+                && p.section_de_mat == SectionDeMat::Rond80
+                && (p.echelle - 1.25).abs() < 1e-9
+    ));
+
+    // Une échelle nulle ou négative est refusée à la relecture
+    let rang = valeur["amenagements"][0]["objets"]
+        .as_array()
+        .expect("objets")
+        .len()
+        - 1;
+    for mauvaise in [0.0, -1.0] {
+        let mut abime = valeur.clone();
+        abime["amenagements"][0]["objets"][rang]["objet"]["Panneau"]["echelle"] =
+            serde_json::json!(mauvaise);
+        let err = SimulationGardee::lire(&abime.to_string())
+            .err()
+            .expect("refus attendu");
+        assert!(err.contains("échelle"), "{err}");
+    }
+}

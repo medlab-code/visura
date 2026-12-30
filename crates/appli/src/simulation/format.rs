@@ -217,6 +217,12 @@ impl Contenu {
             if hors_du_globe {
                 return Err("une position est hors du globe".to_owned());
             }
+            let echelle_invalide = amenagement.objets.iter().any(|pose| {
+                matches!(pose.objet, Objet::Panneau(p) if !p.echelle.is_finite() || p.echelle <= 0.0)
+            });
+            if echelle_invalide {
+                return Err("une échelle de panneau est invalide".to_owned());
+            }
         }
         for dessin in &self.dessins {
             dessin.octets()?;

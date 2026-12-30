@@ -436,6 +436,27 @@ pub fn avec_les_niveaux(image: &tiny_skia::Pixmap, proportion: f64) -> Texels {
     }
 }
 
+/// Texture d'acier galvanisé des mâts (`assets/simulation/galvanise.png`, 128 × 128 raccordable) avec ses niveaux de
+/// réduction jusqu'à 1 texel.
+pub fn texture_galvanisee() -> Texels {
+    let image = tiny_skia::Pixmap::decode_png(include_bytes!(
+        "../../../../assets/simulation/galvanise.png"
+    ))
+    .expect("texture galvanise.png");
+    let mut taille = [image.width(), image.height()];
+    let mut niveaux = vec![image.data().to_vec()];
+    while taille != [1, 1] {
+        let (etroits, etroite) = moitie(&niveaux[niveaux.len() - 1], taille, true);
+        let (reduits, reduite) = moitie(&etroits, etroite, false);
+        niveaux.push(reduits);
+        taille = reduite;
+    }
+    Texels {
+        taille: [image.width(), image.height()],
+        niveaux,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,5 +525,13 @@ mod tests {
         assert_eq!((large, taille), (vec![100, 50, 25, 128], [1, 1]));
         let (haute, taille) = moitie(&texels, [2, 1], false);
         assert_eq!((haute, taille), (texels, [2, 1]));
+    }
+
+    #[test]
+    fn la_texture_galvanisee_a_tous_ses_niveaux() {
+        let texels = texture_galvanisee();
+        assert_eq!(texels.taille, [128, 128]);
+        assert_eq!(texels.niveaux.len(), 8);
+        assert_eq!(texels.niveaux[7].len(), 4);
     }
 }

@@ -11,16 +11,17 @@ use crate::repere::PointLocal;
 use crate::simulation::objets::{Dessin, Objet};
 
 use super::{
-    Demande, Exemplaire, MARGE_DE_LA_TEXTURE, Plaque, RAYON_DU_MAT, a_droite_de, avance,
-    exemplaires, ombre,
+    Demande, Exemplaire, LARGEUR_MAT_RECT, MARGE_DE_LA_TEXTURE, PROFONDEUR_MAT_RECT, Plaque,
+    ProfilMat, a_droite_de, avance, exemplaires, ombre,
 };
 
 pub(super) const FACE: f32 = 0.0;
 pub(super) const DOS: f32 = 1.0;
 pub(super) const MAT: f32 = 2.0;
 pub(super) const CYLINDRE: f32 = 3.0;
-pub(super) const OMBRE_DE_DESSIN: f32 = 4.0;
-pub(super) const OMBRE_DE_MAT: f32 = 5.0;
+pub(super) const MAT_RECT: f32 = 4.0;
+pub(super) const OMBRE_DE_DESSIN: f32 = 5.0;
+pub(super) const OMBRE_DE_MAT: f32 = 6.0;
 
 /// Demi-largeur du quadrilatère d'un mât, en rayons : choix de Visura. Plus d'un pixel jusqu'au bout de la simulation,
 /// sans quoi le mât serait haché ; ce qui dépasse du tube est transparent.
@@ -37,12 +38,17 @@ const LUMIERE_DU_METAL: f32 = 0.9;
 pub struct SommetPanneau {
     /// Depuis la caméra, repère de la photo, en mètres, non normalisée.
     pub direction: [f32; 3],
-    /// Dessin : de 0 à 1 dans sa texture, marge comprise, depuis le haut gauche de la face. Mât : x en rayons depuis
-    /// son axe (±1 : bord du tube), y en mètres au-dessus du pied.
+    /// Dessin : de 0 à 1 dans sa texture, marge comprise, depuis le haut gauche de la face. Mât : x en demi-largeurs
+    /// apparentes depuis son axe (±1 : bords du mât), y en mètres au-dessus du pied.
     pub uv: [f32; 2],
-    /// 0 face, 1 dos, 2 mât, 3 cylindre, 4 ombre d'un dessin, 5 ombre d'un mât.
+    /// 0 face, 1 dos, 2 mât rond, 3 cylindre, 4 mât rectangulaire 40 × 80, 5 ombre d'un dessin, 6 ombre d'un mât.
     pub nature: f32,
     pub lumiere: f32,
+    /// Mât uniquement (`[0.0; 3]` sinon) : composante horizontale du soleil vers la droite et vers la caméra, et sinus
+    /// du biais de vue de la face de 40 mm.
+    pub repere_mat: [f32; 3],
+    /// Mât uniquement (`[0.0; 2]` sinon) : hauteur du bas de la pile de dessins et hauteur totale du mât (m).
+    pub bornes_mat: [f32; 2],
 }
 
 /// Triangles d'un même dessin (`None` : mât).
@@ -74,8 +80,19 @@ impl Chantier<'_> {
     /// mailles. Rend leurs indices.
     pub(super) fn grille(
         &mut self,
+        dimensions: (usize, usize),
+        habit: (f32, f32),
+        sommet: impl Fn(usize, usize) -> (Vecteur, [f64; 2]),
+        garde: impl Fn(Vecteur) -> bool,
+    ) -> Range<u32> {
+        self.grille_avec_mat(dimensions, habit, ([0.0; 3], [0.0; 2]), sommet, garde)
+    }
+
+    fn grille_avec_mat(
+        &mut self,
         (rangs, colonnes): (usize, usize),
         (nature, lumiere): (f32, f32),
+        (repere_mat, bornes_mat): ([f32; 3], [f32; 2]),
         sommet: impl Fn(usize, usize) -> (Vecteur, [f64; 2]),
         garde: impl Fn(Vecteur) -> bool,
     ) -> Range<u32> {
@@ -92,6 +109,8 @@ impl Chantier<'_> {
                     uv: uv.map(|x| x as f32),
                     nature,
                     lumiere,
+                    repere_mat,
+                    bornes_mat,
                 });
             }
         }
@@ -129,16 +148,17 @@ pub(super) fn maille_du_dessin(
 }
 
 /// Quadrilatère d'un tube : `centre` son pied en plan, `travers` sa largeur, `bord` sa demi-largeur en
-/// rayons du tube, à `z` m au-dessus de `altitude`.
+/// rayons du tube, `rayon` le rayon (m) du tube, à `z` m au-dessus de `altitude`.
 pub(super) fn coin_du_tube(
     centre: PointLocal,
     travers: PointLocal,
     altitude: f64,
     (colonne, bord): (usize, f64),
+    rayon: f64,
     z: f64,
 ) -> (Vecteur, [f64; 2]) {
     let x = if colonne == 0 { -bord } else { bord };
-    let p = avance(centre, travers, x * RAYON_DU_MAT);
+    let p = avance(centre, travers, x * rayon);
     ([p.est, p.nord, altitude + z], [x, z])
 }
 
@@ -150,23 +170,75 @@ fn lumiere_de_la_face(normale: PointLocal, soleil: Option<Vecteur>) -> f32 {
     })
 }
 
-fn mats(chantier: &mut Chantier, exemplaire: &Exemplaire) {
+fn mats(chantier: &mut Chantier, exemplaire: &Exemplaire, soleil: Option<Vecteur>) {
+    let profil = exemplaire.profil_mat();
+    let rectangulaire = profil == ProfilMat::Rectangulaire40x80;
+    let echelle = exemplaire.echelle();
+    let rayon = exemplaire.rayon_du_mat();
+    let haut = exemplaire.haut_des_mats();
+    let bas = exemplaire.bas_de_la_pile();
+    let bornes_mat = [bas as f32, haut as f32];
     for ecart in exemplaire.mats() {
         let centre = avance(exemplaire.pied, exemplaire.travers(), ecart);
         let travers = a_droite_de(centre);
-        let haut = exemplaire.haut_des_mats();
-        let indices = chantier.grille(
+        let dist = centre.est.hypot(centre.nord).max(1e-12);
+        let vers_camera = PointLocal {
+            est: -centre.est / dist,
+            nord: -centre.nord / dist,
+        };
+        let (sx, sz) = soleil.map_or((0.0, 0.0), |s| {
+            (
+                s[0] * travers.est + s[1] * travers.nord,
+                s[0] * vers_camera.est + s[1] * vers_camera.nord,
+            )
+        });
+        let (nature, demi_largeur, biais_sin) = if rectangulaire {
+            let c_brut =
+                exemplaire.face.est * vers_camera.est + exemplaire.face.nord * vers_camera.nord;
+            let n_face = if c_brut >= 0.0 {
+                exemplaire.face
+            } else {
+                PointLocal {
+                    est: -exemplaire.face.est,
+                    nord: -exemplaire.face.nord,
+                }
+            };
+            let biais_cos =
+                (n_face.est * vers_camera.est + n_face.nord * vers_camera.nord).clamp(0.0, 1.0);
+            let biais_sin =
+                (n_face.est * travers.est + n_face.nord * travers.nord).clamp(-1.0, 1.0);
+            let demi = 0.5
+                * echelle
+                * (LARGEUR_MAT_RECT * biais_cos + PROFONDEUR_MAT_RECT * biais_sin.abs());
+            (MAT_RECT, demi, biais_sin)
+        } else {
+            (MAT, rayon, 0.0)
+        };
+        let repere_mat = [sx as f32, sz as f32, biais_sin as f32];
+        let indices = chantier.grille_avec_mat(
             (2, 2),
-            (MAT, LUMIERE_DU_METAL),
+            (nature, LUMIERE_DU_METAL),
+            (repere_mat, bornes_mat),
             |rang, colonne| {
                 let z = if rang == 0 { haut } else { 0.0 };
-                let (p, uv) = coin_du_tube(
-                    centre,
-                    travers,
-                    exemplaire.altitude,
-                    (colonne, BORD_DU_MAT),
-                    z,
-                );
+                let (p, uv) = if rectangulaire {
+                    let x = if colonne == 0 {
+                        -BORD_DU_MAT
+                    } else {
+                        BORD_DU_MAT
+                    };
+                    let q = avance(centre, travers, x * demi_largeur);
+                    ([q.est, q.nord, exemplaire.altitude + z], [x, z])
+                } else {
+                    coin_du_tube(
+                        centre,
+                        travers,
+                        exemplaire.altitude,
+                        (colonne, BORD_DU_MAT),
+                        rayon,
+                        z,
+                    )
+                };
                 (exemplaire.penche(p), uv)
             },
             |_| true,
@@ -246,11 +318,11 @@ impl ScenePanneaux {
                 ombre::porter(&mut chantier, demande.sol, &exemplaire, soleil);
             }
             if exemplaire.vu_de_face() {
-                mats(&mut chantier, &exemplaire);
+                mats(&mut chantier, &exemplaire, soleil);
                 dessins(&mut chantier, &exemplaire, soleil);
             } else {
                 dessins(&mut chantier, &exemplaire, soleil);
-                mats(&mut chantier, &exemplaire);
+                mats(&mut chantier, &exemplaire, soleil);
             }
         }
         chantier.scene

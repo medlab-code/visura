@@ -117,6 +117,7 @@ fn mats(
 ) {
     let haut = exemplaire.bas_de_la_pile();
     let troncons = (haut / TRONCON_DE_MAT).ceil().max(1.0) as usize;
+    let rayon = exemplaire.rayon_du_mat();
     for ecart in exemplaire.mats() {
         let centre = avance(exemplaire.pied, exemplaire.travers(), ecart);
         let indices = chantier.grille(
@@ -129,6 +130,7 @@ fn mats(
                     travers,
                     exemplaire.altitude,
                     (colonne, BORD_DE_L_OMBRE_DU_MAT),
+                    rayon,
                     z,
                 );
                 (sol.ombre_de(q), uv)

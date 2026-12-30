@@ -7,7 +7,7 @@ use crate::simulation::essais::{PHOTO, point, pose};
 use crate::simulation::modeles::Modele;
 use crate::simulation::objets::{Objet, Repetition};
 
-use super::maillage::{DOS, FACE, MAT, OMBRE_DE_MAT};
+use super::maillage::{DOS, FACE, MAT, MAT_RECT, OMBRE_DE_MAT};
 use super::*;
 
 /// Caméra à 2 m, de niveau, cap nord ; référence droite à 3 m à droite, milieu de chaussée dans l'axe.
@@ -122,7 +122,7 @@ fn le_mat_est_vertical_malgre_une_pose_inclinee() {
     let banc = Scene::nouvelle(3.0, -2.0);
     let scene = banc.mailler(&[panneau(2.0)], None);
     let mat = sommets_de(&scene, &scene.elements[0]);
-    assert!(mat.iter().all(|s| s.nature == MAT));
+    assert!(mat.iter().all(|s| s.nature == MAT_RECT));
     let verticale = banc.sol.pose().verticale_vraie;
     let cap_vrai = |s: &SommetPanneau| {
         let [x, y, z] = s.direction.map(f64::from);
@@ -425,4 +425,226 @@ fn deux_mats_s_arretent_sous_le_cartouche_un_seul_le_porte() {
     };
     assert!((haut([2.0, 1.0], 0.0) - haut([2.0, 1.0], 0.3) - 0.3).abs() < 1e-9);
     assert_eq!(haut([1.0, 1.0], 0.0), haut([1.0, 1.0], 0.3));
+}
+
+#[test]
+fn panneau_simple_a_mat_rectangulaire_et_directionnel_a_mats_ronds() {
+    let banc = Scene::nouvelle(0.0, 0.0);
+    // Soleil à droite (azimut 90°, hauteur 45°)
+    let soleil_droite = Soleil {
+        azimut: 90.0,
+        hauteur: 45.0,
+    };
+    let simple = Panneau {
+        rotation: 20.0,
+        ..panneau(2.0)
+    };
+    let scene_simple = banc.mailler(&[simple], Some(soleil_droite));
+    let mat_simple = sommets_de(&scene_simple, &scene_simple.elements[0]);
+    assert!(mat_simple.iter().all(|s| s.nature == MAT_RECT));
+    assert!(
+        mat_simple[0].repere_mat[0] > 0.5,
+        "soleil à droite attendu : {:?}",
+        mat_simple[0].repere_mat
+    );
+    assert!(
+        mat_simple[0].repere_mat[2].abs() > 0.1,
+        "biais non nul attendu : {:?}",
+        mat_simple[0].repere_mat
+    );
+    assert!(mat_simple[0].bornes_mat[0] > 0.5);
+    assert!(mat_simple[0].bornes_mat[1] > mat_simple[0].bornes_mat[0]);
+
+    // Sans soleil : direction solaire nulle
+    let sans_soleil = banc.mailler(&[simple], None);
+    let mat_couvert = sommets_de(&sans_soleil, &sans_soleil.elements[0]);
+    assert_eq!(mat_couvert[0].repere_mat[0], 0.0);
+    assert_eq!(mat_couvert[0].repere_mat[1], 0.0);
+
+    // Panneau importé (directionnel) : mâts ronds
+    let importe = Panneau {
+        dessins: [Some(Dessin::Importe(0)), None, None],
+        ..panneau(2.0)
+    };
+    let demande = Demande {
+        dimensions_importees: &[[2.0, 0.8]],
+        cartouches_importes: &[0.0],
+        ..banc.demande(&[], Some(soleil_droite))
+    };
+    let objets = [ObjetPose {
+        objet: Objet::Panneau(importe),
+        visible: true,
+        gardees: Default::default(),
+    }];
+    let scene_dir = ScenePanneaux::nouvelle(&Demande {
+        objets: &objets,
+        ..demande
+    });
+    let mats_dir: Vec<_> = scene_dir
+        .elements
+        .iter()
+        .filter(|e| e.dessin.is_none())
+        .collect();
+    assert_eq!(mats_dir.len(), 2);
+    for m in mats_dir {
+        let s = sommets_de(&scene_dir, m);
+        assert!(s.iter().all(|p| p.nature == MAT));
+        assert_eq!(s[0].repere_mat[2], 0.0);
+    }
+}
+
+#[test]
+fn choix_du_nombre_et_de_la_section_de_mat() {
+    use crate::simulation::objets::{NombreDeMats, SectionDeMat};
+
+    let banc = Scene::nouvelle(0.0, 0.0);
+    // Deux mâts forcés sur un panneau simple étroit (C113)
+    let deux_mats = Panneau {
+        nombre_de_mats: NombreDeMats::Deux,
+        ..panneau(2.0)
+    };
+    let scene_deux = banc.mailler(&[deux_mats], None);
+    let nb = scene_deux
+        .elements
+        .iter()
+        .filter(|e| e.dessin.is_none())
+        .count();
+    assert_eq!(nb, 2);
+
+    // Un seul mât forcé sur un panneau large de 2,0 m
+    let un_mat = Panneau {
+        dessins: [Some(Dessin::Importe(0)), None, None],
+        nombre_de_mats: NombreDeMats::Un,
+        ..panneau(2.0)
+    };
+    let objets = [ObjetPose {
+        objet: Objet::Panneau(un_mat),
+        visible: true,
+        gardees: Default::default(),
+    }];
+    let scene_un = ScenePanneaux::nouvelle(&Demande {
+        dimensions_importees: &[[2.0, 0.8]],
+        cartouches_importes: &[0.0],
+        objets: &objets,
+        ..banc.demande(&[], None)
+    });
+    assert_eq!(
+        scene_un
+            .elements
+            .iter()
+            .filter(|e| e.dessin.is_none())
+            .count(),
+        1
+    );
+
+    // Mât rond Ø 80 mm exactement 4/3 plus large qu'un mât rond Ø 60 mm
+    let largeur_mat = |section| {
+        let p = Panneau {
+            section_de_mat: section,
+            ..panneau(2.0)
+        };
+        let scene = banc.mailler(&[p], None);
+        let s = sommets_de(&scene, &scene.elements[0]);
+        assert!(s.iter().all(|v| v.nature == MAT));
+        let xs: Vec<f32> = s.iter().map(|v| v.direction[0]).collect();
+        let min = xs.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        max - min
+    };
+    let l60 = largeur_mat(SectionDeMat::Rond60);
+    let l80 = largeur_mat(SectionDeMat::Rond80);
+    assert!(
+        (l80 / l60 - 80.0 / 60.0).abs() < 1e-3,
+        "rapport attendu 4/3, obtenu {l80} / {l60}"
+    );
+
+    // Mât rectangulaire 40 × 80 vu de face : même largeur que le rond Ø 80 mm
+    let largeur_de_face = |section| {
+        let p = Panneau {
+            decalage: -3.0,
+            rotation: 0.0,
+            section_de_mat: section,
+            ..panneau(0.0)
+        };
+        let scene = banc.mailler(&[p], None);
+        let s = sommets_de(&scene, &scene.elements[0]);
+        let xs: Vec<f32> = s.iter().map(|v| v.direction[0]).collect();
+        let min = xs.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        max - min
+    };
+    let l_rect_face = largeur_de_face(SectionDeMat::Rectangulaire40x80);
+    let l_rond_80_face = largeur_de_face(SectionDeMat::Rond80);
+    assert!(
+        (l_rect_face - l_rond_80_face).abs() < 1e-4,
+        "largeur de face attendue identique : {l_rect_face} vs {l_rond_80_face}"
+    );
+
+    // Rétrocompatibilité JSON : un panneau sans ces champs désérialise en Auto
+    let mut valeur = serde_json::to_value(Panneau::default()).expect("json");
+    assert!(valeur.get("nombre_de_mats").is_none());
+    assert!(valeur.get("section_de_mat").is_none());
+    let relu: Panneau = serde_json::from_value(valeur).expect("relu");
+    assert_eq!(relu.nombre_de_mats, NombreDeMats::Auto);
+    assert_eq!(relu.section_de_mat, SectionDeMat::Auto);
+    valeur = serde_json::json!({
+        "dessins": [null, null, null],
+        "gamme": "Normale",
+        "decalage": 2.0,
+        "abscisse": 10.0,
+        "pied": 0.0,
+        "hauteur": 1.0,
+        "rotation": 0.0,
+        "retourne": false,
+        "repetition": null
+    });
+    let ancien: Panneau = serde_json::from_value(valeur).expect("ancien");
+    assert_eq!(ancien.nombre_de_mats, NombreDeMats::Auto);
+    assert_eq!(ancien.section_de_mat, SectionDeMat::Auto);
+    assert_eq!(ancien.echelle, 1.0);
+}
+
+#[test]
+fn l_echelle_redimensionne_l_ensemble_sans_changer_le_nombre_de_mats() {
+    let banc = Scene::nouvelle(0.0, 0.0);
+    // Panneau de 1,20 m : reste à 1 mât même à +20 % (1,44 m > 1,30 m)
+    let base = Panneau {
+        dessins: [Some(Dessin::Importe(0)), None, None],
+        echelle: 1.0,
+        ..panneau(2.0)
+    };
+    let agrandi = Panneau {
+        echelle: 1.2,
+        ..base
+    };
+    let mesurer = |p: Panneau| {
+        let objets = [ObjetPose {
+            objet: Objet::Panneau(p),
+            visible: true,
+            gardees: Default::default(),
+        }];
+        let demande = Demande {
+            dimensions_importees: &[[1.2, 0.6]],
+            cartouches_importes: &[0.0],
+            objets: &objets,
+            ..banc.demande(&[], None)
+        };
+        let scene = ScenePanneaux::nouvelle(&demande);
+        let mats: Vec<_> = scene
+            .elements
+            .iter()
+            .filter(|e| e.dessin.is_none())
+            .collect();
+        assert_eq!(mats.len(), 1);
+        let s = sommets_de(&scene, mats[0]);
+        let xs: Vec<f32> = s.iter().map(|v| v.direction[0]).collect();
+        let larg = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+            - xs.iter().copied().fold(f32::INFINITY, f32::min);
+        (s[0].bornes_mat[0], s[0].bornes_mat[1], larg)
+    };
+    let (bas0, haut0, larg0) = mesurer(base);
+    let (bas1, haut1, larg1) = mesurer(agrandi);
+    assert!((bas1 / bas0 - 1.2).abs() < 1e-3, "{bas1} / {bas0}");
+    assert!((haut1 / haut0 - 1.2).abs() < 1e-3, "{haut1} / {haut0}");
+    assert!((larg1 / larg0 - 1.2).abs() < 1e-3, "{larg1} / {larg0}");
 }
