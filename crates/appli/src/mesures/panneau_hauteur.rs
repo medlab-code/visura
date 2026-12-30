@@ -20,7 +20,10 @@ use crate::boite::fiche::{
     voyant,
 };
 use crate::icones::Icone;
-use crate::mesures::ligne_de_mesure::{ActionDeMesure, LigneDeMesure};
+use crate::mesures::ligne_de_mesure::{
+    ActionDeMesure, GenreMesure, LigneDeMesure, RenommageMesure, afficher_renommage,
+    copier_avec_retour, definir_renommage, est_copiee, renommage_courant,
+};
 use crate::mesures::mesure_carte::{INFOBULLE_INCERTITUDE, MesureCarte, Resultat};
 use crate::mesures::mesure_hauteur::{Detail, Mesure, Mesures, est_inclinee};
 use crate::mesures::panneau_largeur;
@@ -309,9 +312,30 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
     let mut a_ouvrir = None;
     let mut a_supprimer = None;
     let mut sommet_a_supprimer = None;
+    let mut renommage = renommage_courant(ui);
+    let mut a_renommer = None;
+    let mut a_copier = None;
     let courante = mesures.indice_courante();
     for (indice, mesure) in mesures.liste().iter().enumerate() {
+        let choisie = !mesures.outil_de_photo_actif() && courante == Some(indice);
+        if renommage
+            .as_ref()
+            .is_some_and(|r| r.genre == GenreMesure::Hauteur && r.indice == indice)
+        {
+            if let Some(nouveau) =
+                afficher_renommage(ui, &mesure.saisie.nom, choisie, &mut renommage)
+            {
+                a_renommer = Some((indice, nouveau));
+            }
+            continue;
+        }
         let valeur = mesure.valeur();
+        let details_multi = if mesure.saisie.sommets.len() >= 2 {
+            mesure.details()
+        } else {
+            Vec::new()
+        };
+        let copiable = valeur.is_some() || !details_multi.is_empty();
         // Plusieurs sommets : les lignes de détail disent tout.
         let resume = if mesure.saisie.sommets.len() >= 2 {
             String::new()
@@ -319,13 +343,16 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
             mesure.resume()
         };
         let ligne = LigneDeMesure {
+            id: indice,
             icone: Icone::Hauteur,
             nom: &mesure.saisie.nom,
             resultat: valeur.as_ref().ok_or(resume.as_str()),
             // Pendant une mesure, sa fiche est encadrée au-dessus : pas de second cadre.
-            choisie: !mesures.outil_de_photo_actif() && courante == Some(indice),
+            choisie,
             infobulle: Some("Rendre cette mesure courante et ouvrir sa photo"),
             ouvrable: true,
+            copiable,
+            copiee: est_copiee(ui, GenreMesure::Hauteur, indice),
         };
         let clic = ligne.afficher(ui, |ui| {
             for detail in mesure.details() {
@@ -343,13 +370,36 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
         });
         match clic.action {
             Some(ActionDeMesure::Ouvrir) => a_ouvrir = Some(indice),
+            Some(ActionDeMesure::Copier) => {
+                a_copier = Some((indice, texte_hauteur_a_copier(mesure)))
+            }
+            Some(ActionDeMesure::Renommer) => {
+                renommage = Some(RenommageMesure {
+                    genre: GenreMesure::Hauteur,
+                    indice,
+                    saisie: mesure.saisie.nom.clone(),
+                    focus_demande: true,
+                });
+            }
             Some(ActionDeMesure::Supprimer) => a_supprimer = Some(indice),
             None => {}
         }
     }
+    definir_renommage(ui, renommage);
+    if let Some((indice, texte)) = a_copier {
+        copier_avec_retour(ui, GenreMesure::Hauteur, indice, texte);
+    }
+    if let Some((indice, nouveau)) = a_renommer {
+        mesures.renommer(indice, &nouveau);
+    }
     let largeur_a_ouvrir = panneau_largeur::liste(ui, mesures);
-    let (carte_a_supprimer, survol) = lignes_des_mesures_de_la_carte(ui, mesures.cartes());
+    let (carte_a_supprimer, carte_a_renommer, survol) =
+        lignes_des_mesures_de_la_carte(ui, mesures.cartes());
     mesures.survoler_carte(survol);
+    if let Some((indice, nouveau)) = carte_a_renommer {
+        mesures.renommer_carte(indice, &nouveau);
+        return None;
+    }
     if let Some(indice) = carte_a_supprimer {
         mesures.supprimer_carte(indice);
         return None;
@@ -370,14 +420,25 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
     mesures.courante()?.photo_a_ouvrir().map(str::to_owned)
 }
 
-/// Une fiche par mesure de la carte (l'infobulle dit d'où vient l'incertitude). Retourne la mesure à supprimer et celle
-/// que le pointeur survole.
+/// Une fiche par mesure de la carte (l'infobulle dit d'où vient l'incertitude). Retourne la mesure à supprimer,
+/// un renommage validé éventuel et celle que le pointeur survole.
 fn lignes_des_mesures_de_la_carte(
     ui: &mut Ui,
     cartes: &[MesureCarte],
-) -> (Option<usize>, Option<usize>) {
-    let (mut a_supprimer, mut survolee) = (None, None);
+) -> (Option<usize>, Option<(usize, String)>, Option<usize>) {
+    let (mut a_supprimer, mut a_renommer, mut survolee) = (None, None, None);
+    let mut renommage = renommage_courant(ui);
+    let mut a_copier = None;
     for (indice, mesure) in cartes.iter().enumerate() {
+        if renommage
+            .as_ref()
+            .is_some_and(|r| r.genre == GenreMesure::Carte && r.indice == indice)
+        {
+            if let Some(nouveau) = afficher_renommage(ui, &mesure.nom, false, &mut renommage) {
+                a_renommer = Some((indice, nouveau));
+            }
+            continue;
+        }
         let (icone, infobulle) = match mesure.resultat {
             Resultat::Longueur { incertitude, .. } => {
                 (Icone::Mesures, incertitude.map(|_| INFOBULLE_INCERTITUDE))
@@ -385,22 +446,70 @@ fn lignes_des_mesures_de_la_carte(
             Resultat::Surface { .. } => (Icone::Surface, None),
         };
         let ligne = LigneDeMesure {
+            id: indice,
             icone,
             nom: &mesure.nom,
             resultat: Ok(&mesure.resultat.valeur()),
             choisie: false,
             infobulle,
             ouvrable: false,
+            copiable: true,
+            copiee: est_copiee(ui, GenreMesure::Carte, indice),
         };
         let clic = ligne.afficher(ui, |_| {});
-        if clic.action == Some(ActionDeMesure::Supprimer) {
-            a_supprimer = Some(indice);
+        match clic.action {
+            Some(ActionDeMesure::Copier) => a_copier = Some((indice, texte_carte_a_copier(mesure))),
+            Some(ActionDeMesure::Renommer) => {
+                renommage = Some(RenommageMesure {
+                    genre: GenreMesure::Carte,
+                    indice,
+                    saisie: mesure.nom.clone(),
+                    focus_demande: true,
+                });
+            }
+            Some(ActionDeMesure::Supprimer) => a_supprimer = Some(indice),
+            Some(ActionDeMesure::Ouvrir) | None => {}
         }
         if clic.survolee {
             survolee = Some(indice);
         }
     }
-    (a_supprimer, survolee)
+    definir_renommage(ui, renommage);
+    if let Some((indice, texte)) = a_copier {
+        copier_avec_retour(ui, GenreMesure::Carte, indice, texte);
+    }
+    (a_supprimer, a_renommer, survolee)
+}
+
+fn texte_hauteur_a_copier(mesure: &Mesure) -> String {
+    let corps = if let Some(v) = mesure.valeur() {
+        format!("{} {}", v.valeur, v.precision).trim().to_owned()
+    } else {
+        mesure
+            .details()
+            .into_iter()
+            .map(|d| format!("{} {}", d.nom, d.texte))
+            .collect::<Vec<_>>()
+            .join(" ; ")
+    };
+    let mut texte = format!("{} : {corps}", mesure.saisie.nom);
+    if let Ok(t) = &mesure.calcul.triangulation {
+        texte.push_str(&format!(" · {:.6}, {:.6}", t.position.lat, t.position.lon));
+    }
+    texte
+}
+
+fn texte_carte_a_copier(mesure: &MesureCarte) -> String {
+    let v = mesure.resultat.valeur();
+    let corps = format!("{} {}", v.valeur, v.precision).trim().to_owned();
+    let mut texte = format!("{} : {corps}", mesure.nom);
+    if !mesure.points.is_empty() {
+        let n = mesure.points.len() as f64;
+        let lat = mesure.points.iter().map(|p| p.lat).sum::<f64>() / n;
+        let lon = mesure.points.iter().map(|p| p.lon).sum::<f64>() / n;
+        texte.push_str(&format!(" · {lat:.6}, {lon:.6}"));
+    }
+    texte
 }
 
 /// Ligne en retrait d'un sommet, du curseur en attente ou d'un écart. Vrai si sa croix est cliquée.
@@ -548,5 +657,16 @@ mod tests {
         let alerte = alertes.first().expect("une alerte sur le GPS");
         assert!(textes_de_la_liste(false, alerte));
         assert!(!textes_de_la_liste(true, alerte), "déjà dans la fiche");
+    }
+
+    #[test]
+    fn texte_copie_contient_nom_valeur_et_coordonnees() {
+        let (mut mesures, preparations) = mesures_a_deux_visees();
+        mesures.poser_sommet(preparations.calage(), "a", 0, 3.0);
+        mesures.actualiser(&preparations);
+        let texte = texte_hauteur_a_copier(mesures.courante().unwrap());
+        assert!(texte.starts_with("Hauteur 1 : "));
+        assert!(texte.contains(" m"));
+        assert!(texte.contains(" · 47."));
     }
 }

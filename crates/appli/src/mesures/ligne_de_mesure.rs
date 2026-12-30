@@ -1,21 +1,43 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Fiche d'une mesure dans la liste de l'onglet « Mesures » : icône, nom, valeur en gras, précision, suppression.
+//! Fiche d'une mesure dans la liste de l'onglet « Mesures » : icône, nom, valeur en gras, précision, copie,
+//! renommage et suppression.
+
+use std::time::Duration;
 
 use eframe::egui::{
-    Align, CursorIcon, Id, Label, Layout, Rect, RichText, Sense, Ui, UiBuilder, vec2,
+    Align, CursorIcon, Id, Key, Label, Layout, Rect, RichText, Sense, TextEdit, Ui, UiBuilder, vec2,
 };
 use interface::theme;
 
-use crate::boite::fiche::{bouton_icone, fiche_selon, gras};
+use crate::boite::fiche::{bouton_icone, bouton_icone_ou_raison, fiche_selon, gras};
 use crate::icones::Icone;
 use crate::mesures::valeur_mesuree::ValeurMesuree;
 
 /// Largeur sous laquelle la précision passe sous la valeur.
 const LARGEUR_POUR_LA_PRECISION: f32 = 340.0;
+const DUREE_COPIE: f64 = 2.0;
+const AIDE_RENOMMAGE: &str =
+    "Nom de la mesure (vide : nom automatique). Entrée enregistre, Échap annule";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GenreMesure {
+    Hauteur,
+    Largeur,
+    Carte,
+}
+
+#[derive(Clone, Debug)]
+pub struct RenommageMesure {
+    pub genre: GenreMesure,
+    pub indice: usize,
+    pub saisie: String,
+    pub focus_demande: bool,
+}
 
 pub struct LigneDeMesure<'a> {
+    pub id: usize,
     pub icone: Icone,
     pub nom: &'a str,
     /// La valeur, ou ce qu'il reste à faire pour l'obtenir (vide si les détails suffisent).
@@ -25,18 +47,98 @@ pub struct LigneDeMesure<'a> {
     pub infobulle: Option<&'a str>,
     /// Un clic ouvre la mesure ; sinon la ligne ne réagit pas.
     pub ouvrable: bool,
+    pub copiable: bool,
+    pub copiee: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionDeMesure {
     /// Clic sur la ligne.
     Ouvrir,
+    Copier,
+    Renommer,
     Supprimer,
 }
 
 pub struct ReponseDeMesure {
     pub action: Option<ActionDeMesure>,
     pub survolee: bool,
+}
+
+/// Renommage en cours stocké dans la mémoire temporaire d'egui.
+pub fn renommage_courant(ui: &Ui) -> Option<RenommageMesure> {
+    ui.data(|d| d.get_temp(Id::unique("mesures : renommage")))
+}
+
+/// Enregistre ou efface le renommage en cours.
+pub fn definir_renommage(ui: &Ui, etat: Option<RenommageMesure>) {
+    ui.data_mut(|d| match etat {
+        Some(etat) => {
+            d.insert_temp(Id::unique("mesures : renommage"), etat);
+        }
+        None => d.remove::<RenommageMesure>(Id::unique("mesures : renommage")),
+    });
+}
+
+/// Vrai pendant [`DUREE_COPIE`] secondes après la copie de cette mesure.
+pub fn est_copiee(ui: &Ui, genre: GenreMesure, indice: usize) -> bool {
+    let cle = Id::unique("mesures : copie");
+    let maintenant = ui.input(|i| i.time);
+    let etat: Option<(GenreMesure, usize, f64)> = ui.data(|d| d.get_temp(cle));
+    let Some(reste) = etat
+        .filter(|&(g, i, _)| g == genre && i == indice)
+        .map(|(_, _, heure)| heure + DUREE_COPIE - maintenant)
+        .filter(|&reste| reste > 0.0)
+    else {
+        return false;
+    };
+    ui.ctx()
+        .request_repaint_after(Duration::from_secs_f64(reste));
+    true
+}
+
+/// Copie `texte` dans le presse-papiers et mémorise la confirmation pour l'icône.
+pub fn copier_avec_retour(ui: &Ui, genre: GenreMesure, indice: usize, texte: String) {
+    let cle = Id::unique("mesures : copie");
+    let maintenant = ui.input(|i| i.time);
+    ui.ctx().copy_text(texte);
+    ui.data_mut(|d| d.insert_temp(cle, (genre, indice, maintenant)));
+    ui.ctx().request_repaint();
+}
+
+/// Affiche le champ de saisie en place de la ligne principale ; rend le nouveau nom validé.
+pub fn afficher_renommage(
+    ui: &mut Ui,
+    nom_actuel: &str,
+    choisie: bool,
+    etat: &mut Option<RenommageMesure>,
+) -> Option<String> {
+    let mut valide = None;
+    fiche_selon(ui, choisie, |ui| {
+        let Some(en_cours) = etat.as_mut() else {
+            return;
+        };
+        let champ = ui
+            .add(
+                TextEdit::singleline(&mut en_cours.saisie)
+                    .desired_width(ui.available_width())
+                    .hint_text(nom_actuel),
+            )
+            .on_hover_text(AIDE_RENOMMAGE);
+        if en_cours.focus_demande {
+            champ.request_focus();
+            en_cours.focus_demande = false;
+        }
+        if champ.lost_focus() {
+            let annule = ui.input(|i| i.key_pressed(Key::Escape));
+            if let Some(fini) = etat.take()
+                && !annule
+            {
+                valide = Some(fini.saisie);
+            }
+        }
+    });
+    valide
 }
 
 impl LigneDeMesure<'_> {
@@ -57,17 +159,17 @@ impl LigneDeMesure<'_> {
         }
     }
 
-    /// Icône, nom, valeur et suppression ; un clic ailleurs que sur la suppression ouvre la mesure.
+    /// Icône, nom, valeur, copie, renommage et suppression ; un clic ailleurs ouvre la mesure.
     fn ligne_principale(&self, ui: &mut Ui) -> Option<ActionDeMesure> {
         let taille = vec2(ui.available_width(), ui.spacing().interact_size.y);
         let (zone, _) = ui.allocate_exact_size(taille, Sense::hover());
-        // Avant le contenu : le bouton de suppression, posé par-dessus, garde ses propres clics.
+        // Avant le contenu : les boutons d'action posés par-dessus gardent leurs propres clics.
         let sens = if self.ouvrable {
             Sense::click()
         } else {
             Sense::hover()
         };
-        let mut ligne = ui.interact(zone, Id::unique(("mesure", self.nom)), sens);
+        let mut ligne = ui.interact(zone, Id::unique(("mesure", self.icone, self.id)), sens);
         if self.ouvrable {
             ligne = ligne.on_hover_cursor(CursorIcon::PointingHand);
         }
@@ -86,9 +188,17 @@ impl LigneDeMesure<'_> {
             ui.visuals().weak_text_color()
         };
         self.icone.afficher(ui, couleur);
-        let supprimer = ui
+        let bouton_action = ui
             .with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let supprimer = bouton_icone(ui, Icone::Supprimer, "Supprimer cette mesure");
+                let renommer = bouton_icone(ui, Icone::Crayon, "Renommer cette mesure");
+                let (icone_copie, aide_copie) = if self.copiee {
+                    (Icone::Copie, "Mesure copiée")
+                } else {
+                    (Icone::Copier, "Copier la mesure et ses coordonnées")
+                };
+                let raison_copie = (!self.copiable).then_some("Aucune valeur à copier");
+                let copier = bouton_icone_ou_raison(ui, icone_copie, aide_copie, raison_copie);
                 if let Ok(valeur) = self.resultat {
                     if self.precision_sur_la_ligne(zone) {
                         texte(ui, RichText::new(&valeur.precision).small().weak());
@@ -98,14 +208,18 @@ impl LigneDeMesure<'_> {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(Label::new(gras(self.nom)).selectable(false).truncate());
                 });
-                supprimer.clicked()
+                if supprimer.clicked() {
+                    Some(ActionDeMesure::Supprimer)
+                } else if renommer.clicked() {
+                    Some(ActionDeMesure::Renommer)
+                } else if copier.clicked() {
+                    Some(ActionDeMesure::Copier)
+                } else {
+                    None
+                }
             })
             .inner;
-        if supprimer {
-            Some(ActionDeMesure::Supprimer)
-        } else {
-            ligne.clicked().then_some(ActionDeMesure::Ouvrir)
-        }
+        bouton_action.or_else(|| ligne.clicked().then_some(ActionDeMesure::Ouvrir))
     }
 
     fn precision_sur_la_ligne(&self, zone: Rect) -> bool {
@@ -161,12 +275,15 @@ mod tests {
             let mut sortie = contexte.run_ui(entree, |ui| {
                 CentralPanel::default().show(ui, |ui| {
                     let ligne = LigneDeMesure {
+                        id: 0,
                         icone: Icone::Largeur,
                         nom: "Largeur 1",
                         resultat: Ok(&valeur),
                         choisie: false,
                         infobulle: None,
                         ouvrable,
+                        copiable: true,
+                        copiee: false,
                     };
                     action = action.or(ligne.afficher(ui, |_| {}).action);
                     cadre = ui.min_rect();
@@ -179,7 +296,7 @@ mod tests {
     }
 
     #[test]
-    fn un_clic_ouvre_la_mesure_sauf_sur_la_suppression() {
+    fn un_clic_ouvre_la_mesure_sauf_sur_les_boutons_d_action() {
         let contexte = Context::default();
         let (rien, nom, cadre) = cliquer(&contexte, true, None);
         assert_eq!(rien, None);
@@ -191,6 +308,16 @@ mod tests {
         assert_eq!(
             cliquer(&contexte, true, Some(suppression)).0,
             Some(ActionDeMesure::Supprimer)
+        );
+        let renommer = pos2(suppression.x - 28.0, nom.y);
+        assert_eq!(
+            cliquer(&contexte, true, Some(renommer)).0,
+            Some(ActionDeMesure::Renommer)
+        );
+        let copier = pos2(renommer.x - 28.0, nom.y);
+        assert_eq!(
+            cliquer(&contexte, true, Some(copier)).0,
+            Some(ActionDeMesure::Copier)
         );
     }
 

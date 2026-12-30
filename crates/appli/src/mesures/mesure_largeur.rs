@@ -404,14 +404,10 @@ impl EtatLargeur {
 
     /// Prochain numéro de « Largeur n » : la suite du plus grand.
     fn prochain_nom(&self) -> String {
-        let numero = self
-            .liste
-            .iter()
-            .filter_map(|l| l.nom.strip_prefix("Largeur ")?.parse::<usize>().ok())
-            .max()
-            .unwrap_or(0)
-            + 1;
-        format!("Largeur {numero}")
+        crate::mesures::mesure_hauteur::prochain_nom(
+            "Largeur",
+            self.liste.iter().map(|l| l.nom.as_str()),
+        )
     }
 
     /// Applique le geste, depuis la photo affichée : la largeur courante est rattachée à cette photo (directions des deux
@@ -778,6 +774,30 @@ impl Mesures {
             Some(c) if c > indice => Some(c - 1),
             autre => autre,
         };
+    }
+
+    /// Renomme la largeur d'indice `indice` (vide : rétablit « Largeur n »). Le geste s'annule.
+    pub fn renommer_largeur(&mut self, indice: usize, nouveau: &str) {
+        let Some(actuelle) = self.largeur.liste.get(indice) else {
+            return;
+        };
+        let voulu = match nouveau.trim() {
+            "" => crate::mesures::mesure_hauteur::prochain_nom(
+                "Largeur",
+                self.largeur
+                    .liste
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| i != indice)
+                    .map(|(_, l)| l.nom.as_str()),
+            ),
+            texte => texte.to_owned(),
+        };
+        if voulu == actuelle.nom {
+            return;
+        }
+        self.memoriser();
+        self.largeur.liste[indice].nom = voulu;
     }
 
     // -- Ce que l'interface montre ---------------------------------------------------------------------------------
@@ -1614,5 +1634,22 @@ mod tests {
         // 10 m à la suivante + 1 m de recouvrement + 4,5 m : 15,5 m au plus.
         let distance = mesures.bilan().expect("bilan").distance;
         assert!(distance > 11.0 && distance <= 15.5 + 1e-6, "{distance}");
+    }
+
+    #[test]
+    fn renommer_une_largeur_s_annule_et_se_refait() {
+        let a = fiche("a", 0.0);
+        let mut mesures = mesures_sur(&a);
+        let direction = direction_a(&mesures, -4.0);
+        assert!(mesures.regler_bord(Bord::Gauche, (direction, 0.0), true));
+        assert_eq!(mesures.largeurs()[0].nom, "Largeur 1");
+        mesures.renommer_largeur(0, "Chaussée D974");
+        assert_eq!(mesures.largeurs()[0].nom, "Chaussée D974");
+        mesures.annuler();
+        assert_eq!(mesures.largeurs()[0].nom, "Largeur 1");
+        mesures.refaire();
+        assert_eq!(mesures.largeurs()[0].nom, "Chaussée D974");
+        mesures.renommer_largeur(0, "");
+        assert_eq!(mesures.largeurs()[0].nom, "Largeur 1");
     }
 }

@@ -538,14 +538,7 @@ impl Mesures {
     /// du même genre). Le geste s'annule.
     pub fn ajouter_carte(&mut self, mut mesure: MesureCarte) {
         let genre = mesure.resultat.genre();
-        let numero = self
-            .cartes
-            .iter()
-            .filter_map(|m| m.nom.strip_prefix(genre)?.trim().parse::<usize>().ok())
-            .max()
-            .unwrap_or(0)
-            + 1;
-        mesure.nom = format!("{genre} {numero}");
+        mesure.nom = prochain_nom(genre, self.cartes.iter().map(|m| m.nom.as_str()));
         self.memoriser();
         self.cartes.push(mesure);
     }
@@ -557,6 +550,53 @@ impl Mesures {
         }
         self.memoriser();
         self.cartes.remove(indice);
+    }
+
+    /// Renomme une mesure de hauteur (vide : rétablit un nom automatique « Hauteur n »). Le geste s'annule.
+    pub fn renommer(&mut self, indice: usize, nouveau: &str) {
+        let Some(actuelle) = self.mesures.get(indice) else {
+            return;
+        };
+        let voulu = match nouveau.trim() {
+            "" => prochain_nom(
+                "Hauteur",
+                self.mesures
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| i != indice)
+                    .map(|(_, m)| m.saisie.nom.as_str()),
+            ),
+            texte => texte.to_owned(),
+        };
+        if voulu == actuelle.saisie.nom {
+            return;
+        }
+        self.memoriser();
+        self.mesures[indice].saisie.nom = voulu;
+    }
+
+    /// Renomme une mesure de la carte (vide : rétablit un nom automatique). Le geste s'annule.
+    pub fn renommer_carte(&mut self, indice: usize, nouveau: &str) {
+        let Some(actuelle) = self.cartes.get(indice) else {
+            return;
+        };
+        let genre = actuelle.resultat.genre();
+        let voulu = match nouveau.trim() {
+            "" => prochain_nom(
+                genre,
+                self.cartes
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| i != indice)
+                    .map(|(_, m)| m.nom.as_str()),
+            ),
+            texte => texte.to_owned(),
+        };
+        if voulu == actuelle.nom {
+            return;
+        }
+        self.memoriser();
+        self.cartes[indice].nom = voulu;
     }
 
     pub fn survol_carte(&self) -> Option<usize> {
@@ -970,15 +1010,12 @@ impl Mesures {
 
     /// Ajoute une mesure vide, nommée « Hauteur n » (n : suite du plus grand numéro), et la rend courante.
     fn ajouter_mesure(&mut self) -> usize {
-        let numero = self
-            .mesures
-            .iter()
-            .filter_map(|m| m.saisie.nom.strip_prefix("Hauteur ")?.parse::<usize>().ok())
-            .max()
-            .unwrap_or(0)
-            + 1;
+        let nom = prochain_nom(
+            "Hauteur",
+            self.mesures.iter().map(|m| m.saisie.nom.as_str()),
+        );
         self.mesures.push(Mesure::nouvelle(Saisie {
-            nom: format!("Hauteur {numero}"),
+            nom,
             visees: Vec::new(),
             sommets: Vec::new(),
             ajout: false,
@@ -1549,6 +1586,17 @@ fn ecart_entre_photos(
         incertitude,
         distance: haut.distance,
     })
+}
+
+/// Prochain nom numéroté « `genre` n » (n : suite du plus grand numéro existant pour ce genre).
+pub(crate) fn prochain_nom<'a>(genre: &str, existants: impl Iterator<Item = &'a str>) -> String {
+    let prefixe = format!("{genre} ");
+    let numero = existants
+        .filter_map(|nom| nom.strip_prefix(&prefixe)?.trim().parse::<usize>().ok())
+        .max()
+        .unwrap_or(0)
+        + 1;
+    format!("{prefixe}{numero}")
 }
 
 #[cfg(test)]
@@ -3150,5 +3198,38 @@ mod tests {
         a.date = Some(profil.premier_jour.clone());
         a.sequence = profil.sequences.first().cloned();
         assert_eq!(hauteur_camera(&prep_rtk, &a), profil.hauteur);
+    }
+
+    #[test]
+    fn renommer_hauteur_et_carte_s_annule_et_retablit_le_nom_auto_si_vide() {
+        let mut mesures = Mesures::default();
+        mesures.nouvelle_mesure();
+        mesures.ajouter_mesure();
+        assert_eq!(mesures.liste()[0].saisie.nom, "Hauteur 1");
+
+        mesures.renommer(0, "  Panneau bourg  ");
+        assert_eq!(mesures.liste()[0].saisie.nom, "Panneau bourg");
+        mesures.annuler();
+        assert_eq!(mesures.liste()[0].saisie.nom, "Hauteur 1");
+        mesures.refaire();
+        assert_eq!(mesures.liste()[0].saisie.nom, "Panneau bourg");
+
+        mesures.renommer(0, "   ");
+        assert_eq!(mesures.liste()[0].saisie.nom, "Hauteur 1");
+
+        mesures.ajouter_carte(MesureCarte {
+            nom: String::new(),
+            points: Vec::new(),
+            resultat: crate::mesures::mesure_carte::Resultat::Surface {
+                aire: 4.0,
+                perimetre: 8.0,
+            },
+            photo: None,
+        });
+        assert_eq!(mesures.cartes()[0].nom, "Surface 1");
+        mesures.renommer_carte(0, "Îlot");
+        assert_eq!(mesures.cartes()[0].nom, "Îlot");
+        mesures.annuler();
+        assert_eq!(mesures.cartes()[0].nom, "Surface 1");
     }
 }

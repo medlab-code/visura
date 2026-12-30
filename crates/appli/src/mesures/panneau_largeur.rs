@@ -12,10 +12,13 @@ use crate::boite::fiche::{
 };
 use crate::dessus::vue_dessus::{texte_hauteur_de_la_photo, texte_inclinaison};
 use crate::icones::Icone;
-use crate::mesures::ligne_de_mesure::{ActionDeMesure, LigneDeMesure};
+use crate::mesures::ligne_de_mesure::{
+    ActionDeMesure, GenreMesure, LigneDeMesure, RenommageMesure, afficher_renommage,
+    copier_avec_retour, definir_renommage, est_copiee, renommage_courant,
+};
 use crate::mesures::mesure_carte::INFOBULLE_INCERTITUDE;
 use crate::mesures::mesure_hauteur::Mesures;
-use crate::mesures::mesure_largeur::{Bilan, ROTATION_NEGLIGEABLE};
+use crate::mesures::mesure_largeur::{Bilan, Largeur, ROTATION_NEGLIGEABLE};
 
 /// Alerte d'une largeur de la liste mesurée sur une photo non calée.
 pub const ALERTE_NON_CALEE: &str = "Photo non calée : largeur peu sûre";
@@ -184,19 +187,35 @@ fn commandes(ui: &mut Ui, mesures: &mut Mesures) {
 /// Une fiche par largeur (l'infobulle dit d'où vient l'incertitude). Retourne la photo à ouvrir après un clic.
 pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
     let (mut a_ouvrir, mut a_supprimer) = (None, None);
+    let mut renommage = renommage_courant(ui);
+    let mut a_renommer = None;
+    let mut a_copier = None;
     let courante = mesures.indice_largeur_courante();
     let infobulle = format!(
         "Rendre cette largeur courante et ouvrir sa photo. Incertitude : {}",
         INFOBULLE_INCERTITUDE.to_lowercase()
     );
     for (indice, largeur) in mesures.largeurs().iter().enumerate() {
+        let choisie = !mesures.outil_de_photo_actif() && courante == Some(indice);
+        if renommage
+            .as_ref()
+            .is_some_and(|r| r.genre == GenreMesure::Largeur && r.indice == indice)
+        {
+            if let Some(nouveau) = afficher_renommage(ui, &largeur.nom, choisie, &mut renommage) {
+                a_renommer = Some((indice, nouveau));
+            }
+            continue;
+        }
         let ligne = LigneDeMesure {
+            id: indice,
             icone: Icone::Largeur,
             nom: &largeur.nom,
             resultat: Ok(&largeur.resume()),
-            choisie: !mesures.outil_de_photo_actif() && courante == Some(indice),
+            choisie,
             infobulle: Some(&infobulle),
             ouvrable: true,
+            copiable: true,
+            copiee: est_copiee(ui, GenreMesure::Largeur, indice),
         };
         let en_cours = mesures.largeur_active() && courante == Some(indice);
         let clic = ligne.afficher(ui, |ui| {
@@ -207,9 +226,27 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
         });
         match clic.action {
             Some(ActionDeMesure::Ouvrir) => a_ouvrir = Some(indice),
+            Some(ActionDeMesure::Copier) => {
+                a_copier = Some((indice, texte_largeur_a_copier(largeur)))
+            }
+            Some(ActionDeMesure::Renommer) => {
+                renommage = Some(RenommageMesure {
+                    genre: GenreMesure::Largeur,
+                    indice,
+                    saisie: largeur.nom.clone(),
+                    focus_demande: true,
+                });
+            }
             Some(ActionDeMesure::Supprimer) => a_supprimer = Some(indice),
             None => {}
         }
+    }
+    definir_renommage(ui, renommage);
+    if let Some((indice, texte)) = a_copier {
+        copier_avec_retour(ui, GenreMesure::Largeur, indice, texte);
+    }
+    if let Some((indice, nouveau)) = a_renommer {
+        mesures.renommer_largeur(indice, &nouveau);
     }
     if let Some(indice) = a_supprimer {
         mesures.supprimer_largeur(indice);
@@ -218,6 +255,17 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
     let indice = a_ouvrir?;
     mesures.choisir_largeur(indice);
     mesures.largeur_courante().map(|l| l.fiche.id.clone())
+}
+
+fn texte_largeur_a_copier(largeur: &Largeur) -> String {
+    let r = largeur.resume();
+    let [a, b] = largeur.bords_sur_la_carte();
+    let lat = (a.lat + b.lat) * 0.5;
+    let lon = (a.lon + b.lon) * 0.5;
+    format!(
+        "{} : {} {} · {lat:.6}, {lon:.6}",
+        largeur.nom, r.valeur, r.precision
+    )
 }
 
 #[cfg(test)]
