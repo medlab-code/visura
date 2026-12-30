@@ -47,8 +47,6 @@ pub struct Affichage {
     pub reperes: bool,
     /// Marquage peint ; sans lui, la photo d'origine.
     pub projet_visible: bool,
-    /// L'image, exports compris, tourne pour que la verticale y soit verticale.
-    pub image_redressee: bool,
     /// Ombres portées des panneaux ; à éteindre par ciel couvert.
     pub ombres: bool,
     /// De 0 à 1.
@@ -65,7 +63,6 @@ impl Default for Affichage {
             eclaircissement: ECLAIRCISSEMENT_DE_DEPART,
             reperes: true,
             projet_visible: true,
-            image_redressee: true,
             ombres: true,
             force_des_ombres: FORCE_DES_OMBRES_DE_DEPART,
             luminosite_des_panneaux: LUMINOSITE_DE_DEPART,

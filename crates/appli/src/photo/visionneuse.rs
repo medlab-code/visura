@@ -243,9 +243,6 @@ pub fn afficher(
     if let Some(reste) = photo.reste_avant_hd(Instant::now()) {
         ui.ctx().request_repaint_after(reste);
     }
-    photo.vue = photo
-        .vue
-        .redressee(hauteur.simulation.zenith(&photo.fiche.id));
     let (cadre, trace, trace_largeur) = cadre_et_traces(photo, zone, rapport, hauteur, !reduite);
     // Avant les mesures : au survol d'un curseur ou d'une droite, leur flèche remplace la main.
     if affichable(photo) && reponse.hovered() {
@@ -388,9 +385,6 @@ pub fn afficher(
     {
         action = Some(ActionVisionneuse::Aller(premiere.fiche.id.clone()));
     }
-    photo.vue = photo
-        .vue
-        .redressee(hauteur.simulation.zenith(&photo.fiche.id));
     let (cadre, trace, trace_largeur) = cadre_et_traces(photo, zone, rapport, hauteur, !reduite);
     let facteurs = outils.reglage.facteurs();
     let vehicule_masque =

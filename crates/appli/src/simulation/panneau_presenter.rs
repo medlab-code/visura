@@ -50,10 +50,6 @@ pub fn afficher(ui: &mut Ui, simulation: &mut Simulation) {
     ui.checkbox(&mut reglages.ombres, "Ombres des panneaux")
         .on_hover_text(ETEINDRE_PAR_CIEL_COUVERT);
     aide(ui, &texte_du_soleil(simulation.soleil()));
-    ui.checkbox(&mut reglages.image_redressee, "Image redressée")
-        .on_hover_text(
-            "Corrige l'appareil penché, à l'écran et dans l'export ; décochée : la photo telle quelle",
-        );
     let resume = format!(
         "Usure {} % · ombres {} % · panneaux {} %",
         nombre(f64::from(reglages.usure * 100.0), 0),

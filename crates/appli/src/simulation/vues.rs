@@ -37,7 +37,6 @@ pub struct Teintes {
     pub ombres: bool,
     pub force_des_ombres: f32,
     pub luminosite_des_panneaux: f32,
-    pub image_redressee: bool,
 }
 
 impl Teintes {
@@ -48,7 +47,6 @@ impl Teintes {
             ombres: affichage.ombres,
             force_des_ombres: affichage.force_des_ombres,
             luminosite_des_panneaux: affichage.luminosite_des_panneaux,
-            image_redressee: affichage.image_redressee,
         }
     }
 
@@ -58,7 +56,6 @@ impl Teintes {
         affichage.ombres = self.ombres;
         affichage.force_des_ombres = self.force_des_ombres;
         affichage.luminosite_des_panneaux = self.luminosite_des_panneaux;
-        affichage.image_redressee = self.image_redressee;
     }
 }
 

@@ -101,7 +101,6 @@ pub mod vues;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use coeur::dessus::projection::Projection;
 use coeur::hauteur::Direction;
 use coeur::simulation::couloir::Couloir;
 use coeur::simulation::effacement::Effacement;
@@ -538,16 +537,6 @@ impl Simulation {
 
     fn posee(&self) -> Option<&PhotoCalee> {
         self.affichee.as_ref()?.posee.as_ref()
-    }
-
-    /// Verticale vraie dans le repère de `photo` (droite, haut, avant), pour redresser sa vue ; `None` : ne pas la
-    /// redresser (outil arrêté, case décochée ou photo pas encore calée). Sans la correction des traits, pour que l'image
-    /// ne bouge pas pendant qu'on les clique.
-    pub fn zenith(&self, photo: &str) -> Option<[f64; 3]> {
-        let affichee = self.affichee.as_ref()?;
-        let voulue = self.active && self.affichage.image_redressee && affichee.photo == photo;
-        let pose = affichee.posee.as_ref().filter(|_| voulue)?.pose;
-        Some(Projection::nouvelle(pose.verticale_vraie, pose.cap).direction_photo([0.0, 0.0, 1.0]))
     }
 
     /// Issue de la lecture du relief de la photo affichée ; `None` tant qu'elle est en cours.
