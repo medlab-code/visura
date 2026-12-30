@@ -37,8 +37,8 @@ use std::time::{Duration, Instant};
 
 use coeur::dessus::cadre::DEMI_LONG;
 use eframe::egui::{
-    Align2, Area, Color32, Context, Frame, Id, Key, Margin, Modifiers, Order, Popup, RawInput,
-    Rect, RichText, Ui, Vec2,
+    Align2, Area, Color32, Context, Event, Frame, Id, Key, Margin, Modifiers, Order, Popup,
+    RawInput, Rect, RichText, Ui, Vec2, ViewportCommand,
 };
 use geo::geodesie::LonLat;
 use interface::requeteur::RequeteurGeo;
@@ -68,13 +68,14 @@ use favoris::SessionFavoris;
 use fenetre::affichage::Affichage;
 use fenetre::cadence::Cadence;
 use fenetre::vues::Vues;
-use fenetre::{a_propos, accueil, partage};
+use fenetre::{a_propos, accueil, partage, raccourcis};
 use filtres::Filtres;
 use mesures::export::ExportMesures;
 use mesures::mesure_carte;
 use mesures::mesure_carte::{Clic, Issue, Outil, OutilsCarte};
 use mesures::mesure_hauteur::SessionHauteur;
 use mesures::panneau_releve::{self, ChoixDeLaCouche};
+use mesures::releve::OutilPhoto;
 use mesures::seconde_photo::VuePartagee;
 use photo::capture::Capture;
 use photo::carte_dates::Legende;
@@ -188,6 +189,8 @@ struct Visura {
     /// Écran d'accueil affiché tant que l'utilisateur n'a pas cliqué sur « J'ai compris ».
     accueil_ouvert: bool,
     a_propos: bool,
+    raccourcis: bool,
+    titre_fenetre: String,
     services: VerificationServices,
     /// Carte graphique qui dessine, montrée dans l'onglet « Application ».
     carte_graphique: CarteGraphique,
@@ -391,6 +394,8 @@ impl Visura {
             message: None,
             accueil_ouvert: true,
             a_propos: false,
+            raccourcis: false,
+            titre_fenetre: "Visura".to_owned(),
             services,
             carte_graphique,
             cadence: Cadence::new(
@@ -1712,6 +1717,9 @@ impl Visura {
         if reponse.ouvrir_a_propos {
             self.a_propos = true;
         }
+        if reponse.ouvrir_raccourcis {
+            self.raccourcis = true;
+        }
         if reponse.departement_modifie {
             self.changer_de_departement(contexte);
         }
@@ -1842,6 +1850,7 @@ impl Visura {
         self.demander_la_couche_du_releve(contexte, cadre);
         self.proposer_le_dossier(contexte);
         simulation::catalogue::fenetre(contexte, &mut self.hauteur.simulation);
+        raccourcis::fenetre(contexte, &mut self.raccourcis);
         a_propos::fenetre(contexte, &mut self.a_propos);
     }
 
@@ -1906,6 +1915,84 @@ impl Visura {
                 hd_en_cours: self.photo.as_ref().is_some_and(PhotoOuverte::hd_en_cours),
             });
             afficher_chrono(contexte, &chrono.texte());
+        }
+    }
+
+    fn modale_bloquante_ouverte(&self) -> bool {
+        self.accueil_ouvert
+            || self.a_propos
+            || self.fiches_sig.est_occupee()
+            || self.sig.a_confirmer().is_some()
+            || self.dossier.choix_ouvert()
+            || self.hauteur.attend_le_choix_de_la_couche(&self.sig)
+            || self.hauteur.simulation.catalogue_ouvert()
+    }
+
+    fn mettre_a_jour_le_titre(&mut self, contexte: &Context) {
+        let nouveau = titre_de_la_fenetre(self.dossier.nom_courant().as_deref());
+        if nouveau != self.titre_fenetre {
+            self.titre_fenetre = nouveau.clone();
+            contexte.send_viewport_cmd(ViewportCommand::Title(nouveau));
+        }
+    }
+
+    /// Raccourcis de l'application (dossier, recherche, aide-mémoire, outils de la photo).
+    fn traiter_les_raccourcis_globaux(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        if self.modale_bloquante_ouverte() {
+            return;
+        }
+        let saisie_bloquee = self.clavier_bloque(contexte);
+        if self.raccourcis {
+            if touche_aide(contexte, contexte.text_edit_focused()) {
+                self.raccourcis = false;
+            }
+            return;
+        }
+        if touche_aide(contexte, saisie_bloquee) {
+            self.raccourcis = true;
+            return;
+        }
+        if contexte.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S)) {
+            self.enregistrer_le_dossier(contexte, cadre);
+            return;
+        }
+        if contexte.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
+            self.enregistrer_le_dossier_rapide(contexte, cadre);
+            return;
+        }
+        if contexte.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)) {
+            self.ouvrir_un_dossier(contexte, cadre);
+            return;
+        }
+        if contexte.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            if !self.affichage.carte_masquee() {
+                self.requeteur.demander_le_focus();
+                contexte.request_repaint();
+            }
+            return;
+        }
+        if saisie_bloquee {
+            return;
+        }
+        if contexte.input_mut(|i| i.consume_key(Modifiers::NONE, Key::P)) {
+            if self.photo.is_some() {
+                self.basculer_le_profil();
+            }
+        } else if contexte.input_mut(|i| i.consume_key(Modifiers::NONE, Key::V)) {
+            if self.photo.is_some()
+                && self.vue_dessus.masquable()
+                && visionneuse::masquage_permis(&self.hauteur, &self.sig, None)
+            {
+                self.vue_dessus.masque_dans_la_photo = !self.vue_dessus.masque_dans_la_photo;
+            }
+        } else if contexte.input_mut(|i| i.consume_key(Modifiers::NONE, Key::L)) {
+            if self.photo.as_ref().is_some_and(visionneuse::peut_mesurer) {
+                self.hauteur.basculer_l_outil(OutilPhoto::Largeur);
+            }
+        } else if contexte.input_mut(|i| i.consume_key(Modifiers::NONE, Key::H))
+            && self.photo.as_ref().is_some_and(visionneuse::peut_mesurer)
+        {
+            self.hauteur.basculer_l_outil(OutilPhoto::Hauteur);
         }
     }
 }
@@ -1977,12 +2064,14 @@ impl eframe::App for Visura {
         self.clavier_photo_bloque = saisie_texte
             || self.accueil_ouvert
             || self.a_propos
+            || self.raccourcis
             || self.fiches_sig.est_occupee()
             || self.sig.a_confirmer().is_some()
             || self.dossier.choix_ouvert()
             || self.hauteur.attend_le_choix_de_la_couche(&self.sig)
             || self.hauteur.simulation.catalogue_ouvert()
             || Popup::is_any_open(&contexte);
+        self.traiter_les_raccourcis_globaux(&contexte, cadre);
         self.fermer_la_vue_partagee_si_echap(&contexte);
         self.liberer_la_touche_entree(&contexte);
         self.supprimer_l_objet_au_clavier(&contexte);
@@ -2084,8 +2173,50 @@ impl eframe::App for Visura {
         self.reboucher_la_photo(&contexte);
         self.peindre_la_simulation(&contexte, cadre);
         self.suivre_l_export_de_la_simulation(&contexte, cadre);
+        self.mettre_a_jour_le_titre(&contexte);
         self.terminer_le_chrono(&contexte, carte.as_ref());
     }
+}
+
+/// Titre de la fenêtre principale : « Visura », suivi du nom du dossier ouvert s'il y en a un.
+fn titre_de_la_fenetre(nom_dossier: Option<&str>) -> String {
+    match nom_dossier {
+        Some(nom) => format!("Visura – {nom}"),
+        None => "Visura".to_owned(),
+    }
+}
+
+/// `F1`, ou `?` hors saisie de texte (y compris via `Event::Text("?")` sur clavier AZERTY).
+fn touche_aide(contexte: &Context, saisie_bloquee: bool) -> bool {
+    let f1 = contexte.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1));
+    if f1 {
+        return true;
+    }
+    if saisie_bloquee {
+        return false;
+    }
+    let question_touche = contexte.input_mut(|i| {
+        i.consume_key(Modifiers::NONE, Key::Questionmark)
+            || i.consume_key(Modifiers::SHIFT, Key::Questionmark)
+    });
+    if question_touche {
+        return true;
+    }
+    let mut trouve = false;
+    contexte.input_mut(|i| {
+        if i.modifiers.command || i.modifiers.alt {
+            return;
+        }
+        i.events.retain(|e| {
+            if matches!(e, Event::Text(t) if t == "?") {
+                trouve = true;
+                false
+            } else {
+                true
+            }
+        });
+    });
+    trouve
 }
 
 /// Chronomètre qui enregistre dans le dossier de cache de l'application (`chrono`), sinon dans le dossier temporaire.
@@ -2178,4 +2309,63 @@ fn signaler_le_visura_muet() {
 fn dossier_du_lancement() -> Option<std::path::PathBuf> {
     let chemin = std::path::PathBuf::from(std::env::args_os().nth(1)?);
     est_un_dossier(&chemin).then_some(chemin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titre_de_la_fenetre_suit_le_dossier_ouvert() {
+        assert_eq!(titre_de_la_fenetre(None), "Visura");
+        assert_eq!(
+            titre_de_la_fenetre(Some("Démo_Simulation_2.visura")),
+            "Visura – Démo_Simulation_2.visura"
+        );
+    }
+
+    #[test]
+    fn touche_aide_reconnait_f1_et_point_d_interrogation() {
+        let contexte = Context::default();
+        let entree_f1 = RawInput {
+            events: vec![Event::Key {
+                key: Key::F1,
+                physical_key: Some(Key::F1),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..RawInput::default()
+        };
+        let mut f1 = false;
+        contexte
+            .run_ui(entree_f1, |ui| {
+                f1 = touche_aide(ui.ctx(), true);
+            })
+            .textures_delta
+            .clear();
+        assert!(f1);
+
+        let entree_question = RawInput {
+            events: vec![Event::Text("?".to_owned())],
+            ..RawInput::default()
+        };
+        let mut ignore_en_saisie = false;
+        contexte
+            .run_ui(entree_question.clone(), |ui| {
+                ignore_en_saisie = touche_aide(ui.ctx(), true);
+            })
+            .textures_delta
+            .clear();
+        assert!(!ignore_en_saisie);
+
+        let mut ouvert = false;
+        contexte
+            .run_ui(entree_question, |ui| {
+                ouvert = touche_aide(ui.ctx(), false);
+            })
+            .textures_delta
+            .clear();
+        assert!(ouvert);
+    }
 }

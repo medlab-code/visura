@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Le panneau des réglages de la simulation : en-tête et étapes fixes, contenu de l'étape, pied fixe. Fiche de l'onglet
-//! « Mesures », et panneau flottant en plein écran (`docs/SIMULATION.md` § 4).
+//! « Simulation », et panneau flottant en plein écran (`docs/SIMULATION.md` § 4).
 
 use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{

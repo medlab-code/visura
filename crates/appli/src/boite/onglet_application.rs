@@ -101,6 +101,17 @@ pub fn onglet_application(
         },
     );
     reponse.basculer_cadence = fiche_de_la_carte(ui, carte_graphique, cadence_limitee);
+    reponse.ouvrir_raccourcis = fiche_titree(
+        ui,
+        Icone::Informations,
+        "Raccourcis clavier",
+        "Navigation, mesures et dossier (F1 ou ?)",
+        |ui| {
+            ui.button("Raccourcis")
+                .on_hover_text("Aide-mémoire des raccourcis clavier (F1 ou ?)")
+                .clicked()
+        },
+    );
     reponse.ouvrir_a_propos = fiche_titree(
         ui,
         Icone::Informations,
@@ -139,12 +150,12 @@ fn fiche_du_dossier(ui: &mut Ui, dossier: EtatDuDossier<'_>, reponse: &mut Repon
         };
         reponse.enregistrer_dossier = bouton(
             ENREGISTRER_LE_DOSSIER,
-            "Tout garder dans un fichier, à rouvrir ici ou sur un autre poste",
+            "Tout garder dans un fichier, à rouvrir ici ou sur un autre poste (Ctrl+S, ou Ctrl+Maj+S pour choisir un autre nom)",
             dossier.enregistrement_interdit,
         );
         reponse.ouvrir_dossier = bouton(
             OUVRIR_UN_DOSSIER,
-            "Rouvrir un dossier enregistré : vous choisirez ce qui est repris",
+            "Rouvrir un dossier enregistré : vous choisirez ce qui est repris (Ctrl+O)",
             dossier.ouverture_interdite,
         );
     });
@@ -429,6 +440,18 @@ mod tests {
         image(&contexte, &services, false, appui);
         let (reponse, _) = image(&contexte, &services, false, vec![clic(bouton, false)]);
         assert!(reponse.ouvrir_a_propos);
+    }
+
+    #[test]
+    fn l_onglet_ouvre_les_raccourcis() {
+        let contexte = Context::default();
+        let services = VerificationServices::avec_etats_pour_essai();
+        let (_, formes) = image(&contexte, &services, false, Vec::new());
+        let bouton = centre_du_texte(&formes, "Raccourcis");
+        let appui = vec![Event::PointerMoved(bouton), clic(bouton, true)];
+        image(&contexte, &services, false, appui);
+        let (reponse, _) = image(&contexte, &services, false, vec![clic(bouton, false)]);
+        assert!(reponse.ouvrir_raccourcis);
     }
 
     #[test]

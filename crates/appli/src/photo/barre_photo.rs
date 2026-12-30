@@ -159,19 +159,19 @@ impl Etat<'_> {
                 Err("La mesure de hauteur demande une photo à 360° qui a son cap : ouvrez-en une")
             }
             Demande::Hauteur if self.hauteur_active => {
-                Ok("Arrêter la mesure de hauteur (les mesures faites restent affichées)")
+                Ok("Arrêter la mesure de hauteur (H — les mesures faites restent affichées)")
             }
             Demande::Hauteur => {
-                Ok("Mesurer la hauteur d'un objet : cliquez à son pied depuis deux photos")
+                Ok("Mesurer la hauteur d'un objet (H) : cliquez à son pied depuis deux photos")
             }
             Demande::Largeur if !self.largeur_possible => {
                 Err("La mesure de largeur demande une photo à 360° qui a son cap : ouvrez-en une")
             }
             Demande::Largeur if self.largeur_active => {
-                Ok("Arrêter la mesure de largeur (les largeurs faites restent affichées)")
+                Ok("Arrêter la mesure de largeur (L — les largeurs faites restent affichées)")
             }
             Demande::Largeur => Ok(
-                "Mesurer la largeur de la route : réglez les deux bords sur la droite posée au sol",
+                "Mesurer la largeur de la route (L) : réglez les deux bords sur la droite posée au sol",
             ),
             Demande::Releve if !self.releve_possible => {
                 Err("Le relevé d'objets demande une photo à 360° qui a son cap : ouvrez-en une")
@@ -203,9 +203,9 @@ impl Etat<'_> {
             Demande::Profil if !self.profil_possible => {
                 Err("Le profil en travers demande une photo : ouvrez-en une")
             }
-            Demande::Profil if self.profil_ouvert => Ok("Fermer le profil en travers"),
+            Demande::Profil if self.profil_ouvert => Ok("Fermer le profil en travers (P)"),
             Demande::Profil => {
-                Ok("Profil en travers : chute, talus et dévers de la route sous la photo")
+                Ok("Profil en travers (P) : chute, talus et dévers de la route sous la photo")
             }
             Demande::VueDuDessus if !self.dessus_possible => {
                 Err("La vue du dessus demande une photo à 360° qui a son cap : ouvrez-en une")
@@ -217,12 +217,12 @@ impl Etat<'_> {
             Demande::VehiculeMasque if self.masque_suspendu => Err(
                 "Le véhicule reste visible pendant une mesure de hauteur, un relevé ou un recalage",
             ),
-            Demande::VehiculeMasque if self.masque_allume => Ok("Montrer le véhicule"),
+            Demande::VehiculeMasque if self.masque_allume => Ok("Montrer le véhicule (V)"),
             Demande::VehiculeMasque if !self.masque_possible => Err(
                 "Masquer le véhicule demande une photo du Département de la Côte-d'Or, avec une photo précédente ou suivante à 15 m au plus",
             ),
             Demande::VehiculeMasque => Ok(
-                "Masquer le véhicule : le sol qu'il cache vient des photos précédente et suivante. Tout est supposé au ras de la route, un objet en hauteur est déformé",
+                "Masquer le véhicule (V) : le sol qu'il cache vient des photos précédente et suivante. Tout est supposé au ras de la route, un objet en hauteur est déformé",
             ),
             Demande::Image if self.sans_photo => Err("Aucune photo à régler"),
             Demande::Image if self.image_modifiee => {

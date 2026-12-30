@@ -155,6 +155,8 @@ pub struct ReponseBoite {
     pub basculer_cadence: bool,
     /// La fenêtre « À propos » est demandée.
     pub ouvrir_a_propos: bool,
+    /// La fenêtre des raccourcis clavier est demandée.
+    pub ouvrir_raccourcis: bool,
     /// Au moins un critère de filtrage des photos a changé.
     pub filtres_modifies: bool,
     /// L'instance Panoramax sélectionnée a changé.

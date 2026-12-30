@@ -1202,7 +1202,11 @@ pub(crate) fn affichable(photo: &PhotoOuverte) -> bool {
 /// Le véhicule peut être masqué : pas quand on pointe un point quelconque de la photo (mesure de hauteur, relevé ou recalage
 /// d'un objet SIG), car le sol reconstitué vient d'une autre photo, ni dans une fiche PDF, qui montre la photo telle quelle. Une mesure de
 /// largeur le permet : le masque s'arrête alors avant la droite (`SousLeVehicule::limite`).
-fn masquage_permis(hauteur: &SessionHauteur, sig: &SessionSig, capture: Option<Mode>) -> bool {
+pub(crate) fn masquage_permis(
+    hauteur: &SessionHauteur,
+    sig: &SessionSig,
+    capture: Option<Mode>,
+) -> bool {
     !hauteur.pointage().active() && !sig.recalage_en_cours() && capture != Some(Mode::Fiche)
 }
 

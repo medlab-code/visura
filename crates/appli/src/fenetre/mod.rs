@@ -10,4 +10,5 @@ pub mod cadence;
 pub mod disposition;
 pub mod partage;
 pub mod presentation;
+pub mod raccourcis;
 pub mod vues;

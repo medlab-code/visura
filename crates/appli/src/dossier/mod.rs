@@ -112,6 +112,14 @@ impl DossierDeTravail {
         self.choix.is_some()
     }
 
+    pub fn nom_courant(&self) -> Option<String> {
+        self.dernier.as_deref().map(nom_du_fichier)
+    }
+
+    pub fn occupe(&self, fiches_occupees: bool) -> bool {
+        self.tache.is_some() || fiches_occupees
+    }
+
     /// `fiches_occupees` : des fiches PDF capturent la fenêtre, qui ne doit pas changer.
     pub fn etat(&self, rien_a_enregistrer: bool, fiches_occupees: bool) -> EtatDuDossier<'_> {
         let occupe = if self.tache.is_some() {
@@ -158,6 +166,19 @@ impl DossierDeTravail {
             enregistrer_sous(dialogue, EXTENSION, || contenu.ecrire(date))
                 .map(|chemin| chemin.map(Fin::Enregistre))
                 .map_err(|erreur| format!("Enregistrement impossible : {erreur}"))
+        });
+    }
+
+    /// Écrit directement le dossier dans `chemin`, sans fenêtre de choix, sur un fil de fond.
+    fn enregistrer_direct(&mut self, contexte: &Context, chemin: PathBuf, contenu: AEnregistrer) {
+        let date = horloge::maintenant();
+        self.lancer(contexte, move || {
+            let octets = contenu
+                .ecrire(date)
+                .map_err(|erreur| format!("Enregistrement impossible : {erreur}"))?;
+            services::fichier::ecrire_atomique(&chemin, &octets)
+                .map_err(|erreur| format!("Enregistrement impossible : {erreur}"))?;
+            Ok(Some(Fin::Enregistre(chemin)))
         });
     }
 
@@ -238,30 +259,56 @@ impl Visura {
             && self.hauteur.simulation.rien_a_garder()
     }
 
-    pub(crate) fn enregistrer_le_dossier(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+    fn preparer_le_dossier(&mut self) -> Option<AEnregistrer> {
         self.sig.appliquer_saisie();
         let mesures = match self.hauteur.a_garder() {
             Ok(mesures) => mesures,
             Err(erreur) => {
                 self.dossier.message = Some(format!("Enregistrement impossible : {erreur}"));
-                return;
+                return None;
             }
         };
         let simulation = match self.hauteur.simulation.a_garder() {
             Ok(simulation) => simulation,
             Err(erreur) => {
                 self.dossier.message = Some(format!("Enregistrement impossible : {erreur}"));
-                return;
+                return None;
             }
         };
-        let contenu = AEnregistrer {
+        Some(AEnregistrer {
             vue: self.vue_a_garder(),
             favoris: self.favoris.liste.clone(),
             mesures,
             couche: self.sig.couche_a_garder(),
             simulation,
+        })
+    }
+
+    pub(crate) fn enregistrer_le_dossier(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        if self.rien_a_enregistrer() || self.dossier.occupe(self.fiches_sig.est_occupee()) {
+            return;
+        }
+        if let Some(contenu) = self.preparer_le_dossier() {
+            self.dossier.enregistrer(contexte, cadre, contenu);
+        }
+    }
+
+    pub(crate) fn enregistrer_le_dossier_rapide(
+        &mut self,
+        contexte: &Context,
+        cadre: &eframe::Frame,
+    ) {
+        if self.rien_a_enregistrer() || self.dossier.occupe(self.fiches_sig.est_occupee()) {
+            return;
+        }
+        let Some(contenu) = self.preparer_le_dossier() else {
+            return;
         };
-        self.dossier.enregistrer(contexte, cadre, contenu);
+        if let Some(chemin) = self.dossier.dernier.clone() {
+            self.dossier.enregistrer_direct(contexte, chemin, contenu);
+        } else {
+            self.dossier.enregistrer(contexte, cadre, contenu);
+        }
     }
 
     #[cfg(windows)]
@@ -270,6 +317,9 @@ impl Visura {
     }
 
     pub(crate) fn ouvrir_un_dossier(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        if self.dossier.occupe(self.fiches_sig.est_occupee()) {
+            return;
+        }
         self.dossier.ouvrir(contexte, cadre);
     }
 
@@ -455,5 +505,52 @@ mod tests {
         }
         let message = dossier.message.unwrap();
         assert!(message.starts_with("« visura-essai-dossier-absent.visura » ne s'ouvre pas : "));
+    }
+
+    #[test]
+    fn nom_courant_et_occupation_suivent_l_etat_du_dossier() {
+        let mut dossier = DossierDeTravail::default();
+        assert_eq!(dossier.nom_courant(), None);
+        assert!(!dossier.occupe(false));
+        assert!(dossier.occupe(true));
+
+        dossier.dernier = Some("/tmp/mon_projet.visura".into());
+        assert_eq!(dossier.nom_courant().as_deref(), Some("mon_projet.visura"));
+
+        dossier.lancer(&Context::default(), || Ok(None));
+        assert!(dossier.occupe(false));
+    }
+
+    #[test]
+    fn enregistrement_direct_ecrit_le_fichier_et_le_retient() {
+        let chemin =
+            std::env::temp_dir().join(format!("visura-essai-direct-{}.visura", std::process::id()));
+        let _ = fs::remove_file(&chemin);
+        let mut dossier = DossierDeTravail::default();
+        let contenu = AEnregistrer {
+            vue: None,
+            favoris: crate::favoris::Favoris::default(),
+            mesures: Default::default(),
+            couche: None,
+            simulation: Default::default(),
+        };
+        dossier.enregistrer_direct(&Context::default(), chemin.clone(), contenu);
+        while dossier.tache.is_some() {
+            assert!(dossier.relever().is_none());
+            std::thread::yield_now();
+        }
+        assert!(chemin.exists());
+        assert_eq!(dossier.dernier.as_deref(), Some(chemin.as_path()));
+        assert_eq!(
+            dossier.nom_courant().as_deref(),
+            chemin.file_name().and_then(|n| n.to_str())
+        );
+        assert!(
+            dossier
+                .message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("Dossier enregistré : "))
+        );
+        let _ = fs::remove_file(&chemin);
     }
 }

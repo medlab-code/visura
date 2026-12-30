@@ -38,9 +38,11 @@ const AJOUTER_FAVORI: &str =
 /// Pourquoi le bouton d'ajout de favori est grisé pendant la recherche du lieu.
 const AJOUT_FAVORI_EN_COURS: &str = "Recherche du lieu en cours";
 /// Infobulle du bouton d'export.
-const EXPORTER_FAVORIS: &str = "Enregistre les favoris dans un fichier JSON, à reprendre sur un autre poste ou dans web-measures";
+const EXPORTER_FAVORIS: &str =
+    "Enregistre les favoris dans un fichier JSON, à reprendre sur un autre poste";
 /// Infobulle du bouton d'import.
-const IMPORTER_FAVORIS: &str = "Ajoute les favoris d'un fichier JSON (export de Visura ou de web-measures) ; les photos déjà favorites restent une fois chacune";
+const IMPORTER_FAVORIS: &str =
+    "Ajoute les favoris d'un fichier JSON ; les photos déjà favorites restent une fois chacune";
 /// Pourquoi les boutons d'export et d'import sont grisés pendant une opération de fichier.
 const FICHIER_FAVORIS_EN_COURS: &str = "Opération de fichier en cours";
 /// Infobulle de la saisie du titre d'un favori.
@@ -49,8 +51,8 @@ const TITRE_FAVORI: &str =
 /// Infobulle de la poignée de réorganisation d'un favori.
 const POIGNEE_FAVORI: &str = "Glisser pour changer l'ordre";
 
-/// Onglet Favoris : ajout de la photo affichée, export et import, puis la liste, que l'on renomme, réorganise
-/// au glisser-déposer et ampute, comme dans web-measures.
+/// Onglet Favoris : ajout de la photo affichée, export et import, puis la liste, que l'on renomme et réorganise
+/// au glisser-déposer.
 pub fn onglet_favoris(
     ui: &mut Ui,
     favoris: &mut Favoris,
