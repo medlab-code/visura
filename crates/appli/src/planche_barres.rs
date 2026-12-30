@@ -165,7 +165,7 @@ fn visionneuse(contexte: &Context, taille: Vec2, ouvert: Option<Demande>) -> Ful
         pont: Some(&pont),
     };
     image(contexte, taille, |ui, zone| {
-        barre_photo::afficher(ui, zone, &etat);
+        let _ = barre_photo::afficher(ui, zone, &etat);
         commandes_photo::afficher(ui, zone, &commandes);
         let encart = carte_dates::largeur_encart(ui, zone, &dates, legende);
         barre_lecture::afficher(ui, zone, encart, &lecture);

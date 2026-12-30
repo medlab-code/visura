@@ -4,7 +4,9 @@
 //! Fin commune des exports, sur un fil de fond : fenêtre « Enregistrer sous », extension du nom et écriture du fichier.
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
+use eframe::egui::{RichText, Ui};
 use rfd::FileDialog;
 use services::fichier::ecrire_atomique;
 
@@ -51,6 +53,35 @@ pub fn nom_du_fichier(chemin: &Path) -> String {
         || chemin.display().to_string(),
         |nom| nom.to_string_lossy().into_owned(),
     )
+}
+
+/// Ouvre `dossier` dans l'explorateur de fichiers du système sans bloquer l'interface.
+pub fn ouvrir_dossier(dossier: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let mut commande = Command::new("explorer");
+    #[cfg(target_os = "macos")]
+    let mut commande = Command::new("open");
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let mut commande = Command::new("xdg-open");
+    commande
+        .arg(dossier)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|erreur| format!("Impossible d'ouvrir {} : {erreur}", dossier.display()))
+}
+
+/// Lien discret « Ouvrir le dossier » affiché sous un message d'export réussi.
+pub fn lien_ouvrir_dossier(ui: &mut Ui, dossier: &Path) {
+    if ui
+        .link(RichText::new("Ouvrir le dossier").small())
+        .on_hover_text(dossier.display().to_string())
+        .clicked()
+    {
+        let _ = ouvrir_dossier(dossier);
+    }
 }
 
 #[cfg(test)]

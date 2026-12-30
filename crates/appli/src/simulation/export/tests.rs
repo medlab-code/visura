@@ -69,6 +69,11 @@ fn la_fin_dit_le_nombre_d_images_les_echecs_et_l_annulation() {
         "1 image enregistrée dans Images / Visura"
     );
     assert_eq!(
+        issue_de_la_file(1, dossier, &[], false).dossier.as_deref(),
+        Some(dossier)
+    );
+    assert_eq!(issue_de_la_file(0, dossier, &[], true).dossier, None);
+    assert_eq!(
         dit(6, &[], false),
         "6 images enregistrées dans Images / Visura"
     );

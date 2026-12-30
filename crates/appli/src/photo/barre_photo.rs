@@ -111,6 +111,15 @@ pub struct Etat<'a> {
     pub sans_photo: bool,
     /// Message d'une ligne au centre, s'il y en a un.
     pub message: Option<&'a str>,
+    /// Infobulle du message quand un clic dessus doit agir (ouvrir le dossier d'une capture).
+    pub infobulle_message: Option<&'a str>,
+}
+
+/// Ce que la barre renvoie après dessin : un éventuel clic sur un bouton d'outil ou sur le message central.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReponseBarre {
+    pub demande: Option<Demande>,
+    pub clic_message: bool,
 }
 
 impl Demande {
@@ -217,12 +226,14 @@ impl Etat<'_> {
             Demande::VehiculeMasque if self.masque_suspendu => Err(
                 "Le véhicule reste visible pendant une mesure de hauteur, un relevé ou un recalage",
             ),
-            Demande::VehiculeMasque if self.masque_allume => Ok("Montrer le véhicule (V)"),
+            Demande::VehiculeMasque if self.masque_allume => {
+                Ok("Montrer le véhicule dans la photo (V)")
+            }
             Demande::VehiculeMasque if !self.masque_possible => Err(
                 "Masquer le véhicule demande une photo du Département de la Côte-d'Or, avec une photo précédente ou suivante à 15 m au plus",
             ),
             Demande::VehiculeMasque => Ok(
-                "Masquer le véhicule (V) : le sol qu'il cache vient des photos précédente et suivante. Tout est supposé au ras de la route, un objet en hauteur est déformé",
+                "Masquer le véhicule dans la photo (V) : le sol qu'il cache vient des photos précédente et suivante. Tout est supposé au ras de la route, un objet en hauteur est déformé",
             ),
             Demande::Image if self.sans_photo => Err("Aucune photo à régler"),
             Demande::Image if self.image_modifiee => {
@@ -438,8 +449,10 @@ pub fn pointeur_dessus(ui: &Ui, zone: Rect, texte: Option<&str>) -> bool {
 }
 
 /// Dessine la barre ; retourne ce sur quoi l'utilisateur vient de cliquer.
-pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Demande> {
-    let disposition = disposition(zone)?;
+pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> ReponseBarre {
+    let Some(disposition) = disposition(zone) else {
+        return ReponseBarre::default();
+    };
     let peintre = ui.painter_at(zone);
     for (indice, fond) in disposition.groupes.iter().enumerate() {
         barre_sombre::fond(&peintre, *fond);
@@ -450,12 +463,23 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Demande> {
             Sense::click_and_drag(),
         );
     }
+    let mut clic_message = false;
     if let Some((fond, galerie)) = etat
         .message
         .and_then(|texte| message(ui, zone, &disposition, texte))
     {
-        barre_sombre::fond(&peintre, fond);
-        ui.interact(fond, Id::unique("message_photo"), Sense::click_and_drag());
+        let reponse = ui.interact(fond, Id::unique("message_photo"), Sense::click_and_drag());
+        if let Some(infobulle) = etat.infobulle_message {
+            let reponse = reponse.on_hover_text(infobulle);
+            let survole = reponse.hovered();
+            if survole {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            barre_sombre::fond_du_bouton(&peintre, fond, false, survole);
+            clic_message = reponse.clicked();
+        } else {
+            barre_sombre::fond(&peintre, fond);
+        }
         peintre.galley(
             fond.min + vec2(2.0 * REMBOURRAGE, REMBOURRAGE),
             galerie,
@@ -476,7 +500,10 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Demande> {
             demande = Some(quoi);
         }
     }
-    demande
+    ReponseBarre {
+        demande,
+        clic_message,
+    }
 }
 
 /// Un bouton de la barre, dessiné et sensible dans `rect` ; vrai s'il peut agir et vient d'être cliqué.
@@ -565,6 +592,7 @@ mod tests {
             plein_ecran: false,
             sans_photo: false,
             message: None,
+            infobulle_message: None,
         }
     }
 
@@ -754,5 +782,76 @@ mod tests {
         }
         assert!(rien.aide(Demande::PleinEcran).is_ok());
         assert!(rien.aide(Demande::Image).is_ok());
+    }
+
+    #[test]
+    fn le_clic_sur_le_message_ne_repond_que_s_il_a_une_action() {
+        use eframe::egui::{Event, PointerButton, RawInput};
+        let zone = zone(800.0);
+        let disposition = disposition(zone).expect("disposition");
+        let texte = "Capture enregistrée : vue.png · Ouvrir le dossier";
+        for infobulle in [Some("Ouvrir le dossier"), None] {
+            let contexte = Context::default();
+            let centre = {
+                let mut rect = Rect::NOTHING;
+                let mut sortie = contexte.run_ui(
+                    RawInput {
+                        screen_rect: Some(zone),
+                        ..RawInput::default()
+                    },
+                    |ui| {
+                        let etat = Etat {
+                            message: Some(texte),
+                            infobulle_message: infobulle,
+                            ..etat()
+                        };
+                        afficher(ui, zone, &etat);
+                        rect = message(ui, zone, &disposition, texte).expect("message").0;
+                    },
+                );
+                sortie.textures_delta.clear();
+                rect.center()
+            };
+            let mut reponse = ReponseBarre::default();
+            for events in [
+                vec![Event::PointerMoved(centre)],
+                vec![
+                    Event::PointerMoved(centre),
+                    Event::PointerButton {
+                        pos: centre,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                vec![
+                    Event::PointerMoved(centre),
+                    Event::PointerButton {
+                        pos: centre,
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            ] {
+                let mut sortie = contexte.run_ui(
+                    RawInput {
+                        screen_rect: Some(zone),
+                        events,
+                        ..RawInput::default()
+                    },
+                    |ui| {
+                        let etat = Etat {
+                            message: Some(texte),
+                            infobulle_message: infobulle,
+                            ..etat()
+                        };
+                        reponse = afficher(ui, zone, &etat);
+                    },
+                );
+                sortie.textures_delta.clear();
+            }
+            assert_eq!(reponse.clic_message, infobulle.is_some());
+        }
     }
 }

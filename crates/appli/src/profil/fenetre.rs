@@ -282,6 +282,9 @@ fn analyse_et_export(ui: &mut Ui, profil: &ProfilEnTravers, photo: Option<&Photo
             ui.label(RichText::new(texte).color(theme::texte_colore(ui, theme::COULEUR_VIGILANCE)));
         } else {
             theme::note(ui, texte);
+            if let Some(dossier) = profil.export.dossier() {
+                crate::enregistrer_sous::lien_ouvrir_dossier(ui, dossier);
+            }
         }
     }
 }

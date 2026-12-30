@@ -259,6 +259,7 @@ pub enum ActionFiches {
 pub struct SessionFichesSig {
     etat: Etat,
     message: Option<String>,
+    dossier: Option<PathBuf>,
 }
 
 impl Default for SessionFichesSig {
@@ -266,6 +267,7 @@ impl Default for SessionFichesSig {
         Self {
             etat: Etat::Inactif,
             message: None,
+            dossier: None,
         }
     }
 }
@@ -277,6 +279,10 @@ impl SessionFichesSig {
 
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
+    }
+
+    pub fn dossier(&self) -> Option<&Path> {
+        self.dossier.as_deref()
     }
 
     /// Vrai pendant les frames où l'application doit masquer ses barres pour capturer photo et mini-carte.
@@ -300,6 +306,7 @@ impl SessionFichesSig {
             return;
         }
         self.message = None;
+        self.dossier = None;
         self.etat = Etat::Dialogue(DialogueFiche::unique(c, index_objet));
     }
 
@@ -312,6 +319,7 @@ impl SessionFichesSig {
             return;
         }
         self.message = None;
+        self.dossier = None;
         self.etat = Etat::Dialogue(DialogueFiche::plusieurs(c));
     }
 
@@ -342,6 +350,7 @@ impl SessionFichesSig {
 
     /// Garde le message et abandonne les fiches.
     fn abandonner(&mut self, message: impl Into<String>) -> Etat {
+        self.dossier = None;
         self.message = Some(message.into());
         Etat::Inactif
     }
@@ -721,6 +730,7 @@ impl SessionFichesSig {
             Suite::Annuler => {
                 let (position, zoom) = lot.vue_carte_initiale;
                 app.carte.centrer_sur(position, zoom);
+                self.dossier = None;
                 self.message = Some("Export PDF annulé.".to_owned());
                 return (true, None);
             }
@@ -735,15 +745,24 @@ impl SessionFichesSig {
         let Some(tache) = &mut lot.ecriture else {
             return true;
         };
-        self.message = Some(match tache.relever() {
-            Some(Ok(nb)) => message_d_enregistrement(nb, &lot.chemin, &lot.manques),
-            Some(Err(e)) => format!("Fiche PDF impossible : {e}"),
+        match tache.relever() {
+            Some(Ok(nb)) => {
+                self.dossier = lot.chemin.parent().map(Path::to_path_buf);
+                self.message = Some(message_d_enregistrement(nb, &lot.chemin, &lot.manques));
+            }
+            Some(Err(e)) => {
+                self.dossier = None;
+                self.message = Some(format!("Fiche PDF impossible : {e}"));
+            }
             None if tache.en_cours() => {
                 dessiner_bandeau_attente(app.ctx, app.zone_photo, "Écriture du PDF…", false);
                 return false;
             }
-            None => "Fiche PDF impossible : écriture interrompue.".to_owned(),
-        });
+            None => {
+                self.dossier = None;
+                self.message = Some("Fiche PDF impossible : écriture interrompue.".to_owned());
+            }
+        }
         true
     }
 

@@ -106,6 +106,7 @@ impl ImagesChoisies {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Issue {
     pub texte: String,
+    pub dossier: Option<PathBuf>,
     pub erreur: bool,
 }
 
@@ -144,6 +145,7 @@ fn issue_de_la_file(
     );
     Issue {
         texte: lignes.join("\n"),
+        dossier: (ecrites > 0).then(|| dossier.to_path_buf()),
         erreur: !echecs.is_empty(),
     }
 }
@@ -263,6 +265,7 @@ impl Export {
     pub fn echouer(&mut self, erreur: &str) {
         self.issue = Some(Issue {
             texte: format!("Enregistrement impossible : {erreur}"),
+            dossier: None,
             erreur: true,
         });
     }

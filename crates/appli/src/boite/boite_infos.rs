@@ -5,6 +5,8 @@
 //! « SIG »), en bas les réglages et outils (« Simulation », « Dessus », « Filtres », « Application »)
 //! (`barre_onglets`). La mesure qui démarre ouvre « Mesures » ; la simulation ouvre « Simulation ».
 
+use std::path::Path;
+
 use eframe::egui::{Align, Frame, Label, Layout, Margin, Popup, RichText, ScrollArea, Ui, vec2};
 use interface::theme::{COULEUR_DANGER, alerte};
 
@@ -281,7 +283,7 @@ impl Boite {
             EtatDuDossier<'_>,
         ),
         filtres: &mut Filtres,
-        (sig, fiche_en_cours, message_fiche): (&mut SessionSig, bool, Option<&str>),
+        (sig, fiche_en_cours, fiche_info): (&mut SessionSig, bool, Option<(&str, Option<&Path>)>),
     ) -> ReponseBoite {
         let resume_filtres = filtres
             .criteres
@@ -333,7 +335,7 @@ impl Boite {
                         let preparations = &mut hauteur.preparations;
                         onglet_dessus(ui, (dessus, export), preparations, photo, limite_texture)
                     }
-                    Onglet::Sig => onglet_sig(ui, hauteur, (sig, fiche_en_cours, message_fiche)),
+                    Onglet::Sig => onglet_sig(ui, hauteur, (sig, fiche_en_cours, fiche_info)),
                     Onglet::Filtres => onglet_filtres(
                         ui,
                         filtres,
@@ -438,7 +440,7 @@ fn titre_et_export(ui: &mut Ui, mesures: &Mesures, export: &ExportMesures) -> Op
 fn onglet_sig(
     ui: &mut Ui,
     hauteur: &mut SessionHauteur,
-    (sig, fiche_en_cours, message_fiche): (&mut SessionSig, bool, Option<&str>),
+    (sig, fiche_en_cours, fiche_info): (&mut SessionSig, bool, Option<(&str, Option<&Path>)>),
 ) -> ReponseBoite {
     let mut a_ouvrir = None;
     if hauteur.releve.actif() {
@@ -447,7 +449,7 @@ fn onglet_sig(
     }
     ReponseBoite {
         a_ouvrir: a_ouvrir.map(ChoixPhoto::seule),
-        action_sig: panneau_sig::afficher(ui, sig, fiche_en_cours, message_fiche),
+        action_sig: panneau_sig::afficher(ui, sig, fiche_en_cours, fiche_info),
         ..ReponseBoite::default()
     }
 }
@@ -479,6 +481,9 @@ fn onglet_mesures(
     };
     if let Some(message) = export.message() {
         texte_grise(ui, message);
+        if let Some(dossier) = export.dossier() {
+            crate::enregistrer_sous::lien_ouvrir_dossier(ui, dossier);
+        }
     }
     if mesures.nombre_total() > 0 {
         reponse.a_ouvrir = panneau_hauteur::liste(ui, mesures).map(ChoixPhoto::seule);

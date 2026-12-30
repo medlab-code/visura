@@ -24,7 +24,7 @@ impl Visura {
                 sans_photo: true,
                 ..self.etat_des_gestes()
             };
-            if let Some(demande) = barre_photo::afficher(ui, zone, &etat) {
+            if let Some(demande) = barre_photo::afficher(ui, zone, &etat).demande {
                 self.executer_le_geste(demande);
             }
         }

@@ -89,7 +89,7 @@ pub fn afficher(ui: &Ui, bouton: Rect, ancre: Pos2, reglage: &mut ReglageImage) 
     }
     let contexte = ui.ctx();
     let reponse = Area::new(Id::unique("panneau_reglage_image"))
-        .order(Order::Foreground)
+        .order(Order::Middle)
         .pivot(Align2::RIGHT_TOP)
         .fixed_pos(ancre + vec2(0.0, ECART_PANNEAU))
         .sense(Sense::click_and_drag())

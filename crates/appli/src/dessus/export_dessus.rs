@@ -10,6 +10,8 @@
 //! (sous-dossier `Visura`), nommé d'après le lieu (voir `fichier_image`). Le résultat s'affiche dans l'onglet « Vue du
 //! dessus ». Une seule exportation à la fois.
 
+use std::path::{Path, PathBuf};
+
 use coeur::dessus::geotiff::{depremultiplier, geotiff};
 use eframe::egui::Context;
 use geo::geodesie::LonLat;
@@ -21,8 +23,8 @@ use crate::dessus::vue_dessus::VueAffichee;
 use crate::horloge::{self, DateHeure};
 use crate::photo::fichier_image;
 
-/// Fin d'une exportation : le nom du fichier écrit, ou l'erreur.
-type Fin = Result<String, String>;
+/// Fin d'une exportation : le nom du fichier écrit et son dossier, ou l'erreur.
+type Fin = Result<(String, PathBuf), String>;
 
 /// Ce que la vue affichée a de figé au clic : son image et de quoi décrire le fichier.
 struct Figee {
@@ -33,12 +35,13 @@ struct Figee {
     nom: String,
 }
 
-/// État de l'export : demande de l'onglet, exportation en cours, dernier message.
+/// État de l'export : demande de l'onglet, exportation en cours, dernier message et son dossier.
 #[derive(Default)]
 pub struct ExportDessus {
     demande: bool,
     tache: Option<Tache<Fin>>,
     message: Option<String>,
+    dossier: Option<PathBuf>,
 }
 
 impl ExportDessus {
@@ -68,8 +71,14 @@ impl ExportDessus {
         self.message.as_deref()
     }
 
+    /// Dossier du dernier export réussi, tant qu'un autre n'a pas commencé.
+    pub fn dossier(&self) -> Option<&Path> {
+        self.dossier.as_deref()
+    }
+
     /// Une erreur avant le lancement (copie de la texture impossible, vue disparue).
     pub fn echouer(&mut self, erreur: &str) {
+        self.dossier = None;
         self.message = Some(format!("Export GeoTIFF impossible : {erreur}"));
     }
 
@@ -100,6 +109,7 @@ impl ExportDessus {
             nom: nom_de_la_vue(nom_du_lieu, horloge::maintenant(), &vue.photo),
         };
         self.message = None;
+        self.dossier = None;
         self.tache = Some(Tache::lancer(contexte, move || exporter(figee)));
     }
 
@@ -118,7 +128,10 @@ impl ExportDessus {
         };
         self.tache = None;
         match fin {
-            Ok(nom) => self.message = Some(format!("GeoTIFF enregistré : {nom}")),
+            Ok((nom, dossier)) => {
+                self.dossier = Some(dossier);
+                self.message = Some(format!("GeoTIFF enregistré : {nom}"));
+            }
             Err(erreur) => self.echouer(&erreur),
         }
     }
@@ -165,7 +178,7 @@ fn exporter(figee: Figee) -> Fin {
     let dossier = fichier_image::dossier()?;
     let nom = fichier_image::nom_libre(&dossier, &figee.nom, "tif");
     ecrire_atomique(&dossier.join(&nom), &image)?;
-    Ok(nom)
+    Ok((nom, dossier))
 }
 
 #[cfg(test)]
@@ -223,7 +236,9 @@ mod tests {
                 .contains("Aucune vue")
         );
         let en_cours = ExportDessus {
-            tache: Some(Tache::lancer(&Context::default(), || Ok(String::new()))),
+            tache: Some(Tache::lancer(&Context::default(), || {
+                Ok((String::new(), PathBuf::new()))
+            })),
             ..ExportDessus::default()
         };
         assert!(

@@ -12,7 +12,7 @@
 //! presse-papiers (longs en 4K) se font dans un fil, pour ne pas bloquer l'affichage. La visionneuse garde la version
 //! voulue jusqu'à l'arrivée de la capture.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
@@ -29,7 +29,7 @@ use crate::horloge::{self, DateHeure};
 use crate::photo::{barre_photo, fichier_image};
 
 /// Durée d'affichage du message de confirmation (valeur de départ, à ajuster à l'essai).
-const DUREE_MESSAGE: Duration = Duration::from_secs(3);
+const DUREE_MESSAGE: Duration = Duration::from_secs(6);
 /// Délai au-delà duquel on renonce à attendre l'image capturée (valeur de départ, à ajuster à l'essai).
 const DELAI_CAPTURE: Duration = Duration::from_secs(3);
 /// Écart entre le bouton de la barre et le menu (valeur de départ, à ajuster à l'essai).
@@ -68,15 +68,24 @@ struct Demande {
     etape: Etape,
 }
 
-/// Ce que le fil d'enregistrement renvoie : le résultat (nom du fichier, copie réussie ou non) et le presse-papiers.
-type Fin = (Result<(String, bool), String>, Option<arboard::Clipboard>);
+/// Ce que le fil d'enregistrement renvoie : le résultat (nom du fichier, dossier, copie réussie ou non) et le presse-papiers.
+type Fin = (
+    Result<(String, PathBuf, bool), String>,
+    Option<arboard::Clipboard>,
+);
+
+struct MessageCapture {
+    texte: String,
+    dossier: Option<PathBuf>,
+    depuis: Instant,
+}
 
 /// État des captures : menu, demande en cours, message de confirmation, presse-papiers.
 #[derive(Default)]
 pub struct Capture {
     pub menu_ouvert: bool,
     demande: Option<Demande>,
-    message: Option<(String, Instant)>,
+    message: Option<MessageCapture>,
     /// Gardé en vie : sous X11, le contenu copié disparaît avec le presse-papiers qui l'a posé.
     /// Prêté au fil d'enregistrement pendant son travail, puis rendu.
     presse_papiers: Option<arboard::Clipboard>,
@@ -122,8 +131,25 @@ impl Capture {
     pub fn message(&self) -> Option<&str> {
         self.message
             .as_ref()
-            .filter(|(_, instant)| instant.elapsed() < DUREE_MESSAGE)
-            .map(|(texte, _)| texte.as_str())
+            .filter(|m| m.depuis.elapsed() < DUREE_MESSAGE)
+            .map(|m| m.texte.as_str())
+    }
+
+    /// Dossier de la capture réussie tant que le message est affiché.
+    pub fn dossier_du_message(&self) -> Option<&Path> {
+        self.message
+            .as_ref()
+            .filter(|m| m.depuis.elapsed() < DUREE_MESSAGE)
+            .and_then(|m| m.dossier.as_deref())
+    }
+
+    /// Affiche une erreur dans le bandeau (par exemple si l'ouverture du dossier a échoué).
+    pub fn signaler_erreur(&mut self, erreur: String) {
+        self.message = Some(MessageCapture {
+            texte: erreur,
+            dossier: None,
+            depuis: Instant::now(),
+        });
     }
 
     /// À appeler à la fin de chaque image de la visionneuse : fait avancer la demande ; `zone` est le rectangle de la
@@ -134,8 +160,8 @@ impl Capture {
             // Un message périmé redemanderait un dessin à chaque image.
             self.message = None;
         }
-        if let Some((_, instant)) = &self.message {
-            ctx.request_repaint_after(DUREE_MESSAGE.saturating_sub(instant.elapsed()));
+        if let Some(message) = &self.message {
+            ctx.request_repaint_after(DUREE_MESSAGE.saturating_sub(message.depuis.elapsed()));
         }
         self.recevoir_fin_du_travail();
         let Some(demande) = &mut self.demande else {
@@ -184,15 +210,25 @@ impl Capture {
         }
     }
 
-    fn annoncer(&mut self, resultat: Result<(String, bool), String>) {
-        let texte = match resultat {
-            Ok((nom, true)) => format!("Capture enregistrée : {nom}"),
-            Ok((nom, false)) => {
-                format!("Capture enregistrée : {nom} (copie dans le presse-papiers impossible)")
-            }
-            Err(erreur) => erreur,
+    fn annoncer(&mut self, resultat: Result<(String, PathBuf, bool), String>) {
+        let (texte, dossier) = match resultat {
+            Ok((nom, dossier, true)) => (
+                format!("Capture enregistrée : {nom} · Ouvrir le dossier"),
+                Some(dossier),
+            ),
+            Ok((nom, dossier, false)) => (
+                format!(
+                    "Capture enregistrée : {nom} (copie dans le presse-papiers impossible) · Ouvrir le dossier"
+                ),
+                Some(dossier),
+            ),
+            Err(erreur) => (erreur, None),
         };
-        self.message = Some((texte, Instant::now()));
+        self.message = Some(MessageCapture {
+            texte,
+            dossier,
+            depuis: Instant::now(),
+        });
     }
 
     /// Si le fil d'enregistrement a fini, reprend son presse-papiers et annonce le résultat.
@@ -237,14 +273,8 @@ impl Capture {
         let (envoi, reception) = channel();
         let contexte = ctx.clone();
         thread::spawn(move || {
-            let resultat = enregistrer_et_copier(
-                &dossier.join(&nom),
-                nom,
-                largeur,
-                hauteur,
-                octets,
-                &mut presse_papiers,
-            );
+            let resultat =
+                enregistrer_et_copier(dossier, nom, largeur, hauteur, octets, &mut presse_papiers);
             // Le récepteur n'existe plus si l'application s'est fermée : rien à faire.
             let _ = envoi.send((resultat, presse_papiers));
             contexte.request_repaint();
@@ -255,18 +285,18 @@ impl Capture {
 }
 
 /// Enregistre le PNG puis, s'il a réussi, copie l'image dans le presse-papiers (créé au besoin) ; rend le nom du
-/// fichier et si la copie a réussi.
+/// fichier, son dossier et si la copie a réussi.
 fn enregistrer_et_copier(
-    chemin: &Path,
+    dossier: PathBuf,
     nom: String,
     largeur: u32,
     hauteur: u32,
     octets: Vec<u8>,
     presse_papiers: &mut Option<arboard::Clipboard>,
-) -> Result<(String, bool), String> {
-    enregistrer_png(chemin, largeur, hauteur, &octets)?;
+) -> Result<(String, PathBuf, bool), String> {
+    enregistrer_png(&dossier.join(&nom), largeur, hauteur, &octets)?;
     let copiee = copier(presse_papiers, largeur, hauteur, octets).is_ok();
-    Ok((nom, copiee))
+    Ok((nom, dossier, copiee))
 }
 
 fn copier(
@@ -477,6 +507,22 @@ mod tests {
         capture.demander(Mode::Annotee, "id", None, false);
         assert_eq!(capture.masque(), None);
         assert!(capture.menu_ouvert);
+    }
+
+    #[test]
+    fn une_capture_reussie_expose_son_dossier_pas_une_erreur() {
+        let mut capture = Capture::default();
+        let dossier = PathBuf::from("/tmp/visura-captures");
+        capture.annoncer(Ok(("vue.png".to_owned(), dossier.clone(), true)));
+        assert_eq!(capture.dossier_du_message(), Some(dossier.as_path()));
+        assert!(
+            capture
+                .message()
+                .is_some_and(|m| m.contains("Ouvrir le dossier"))
+        );
+        capture.annoncer(Err("Erreur".to_owned()));
+        assert_eq!(capture.dossier_du_message(), None);
+        assert_eq!(capture.message(), Some("Erreur"));
     }
 
     #[test]

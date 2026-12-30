@@ -267,6 +267,9 @@ fn message(ui: &mut Ui, simulation: &Simulation) {
     }
     // Sélectionnable : le chemin se copie.
     ui.add(Label::new(texte).selectable(true).wrap());
+    if let Some(dossier) = &issue.dossier {
+        crate::enregistrer_sous::lien_ouvrir_dossier(ui, dossier);
+    }
 }
 
 /// Pendant la file : où elle en est, et « Annuler », seul bouton qui agisse alors.

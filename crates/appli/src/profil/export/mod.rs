@@ -11,7 +11,7 @@ mod pdf;
 mod png;
 pub(crate) mod polices;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui::Context;
@@ -34,7 +34,7 @@ use crate::profil::preferences::COUPES_VOISINES;
 use crate::profil::scene::Sujet;
 use crate::profil::{en_long, legende, scene};
 
-type Fin = Result<Option<String>, String>;
+type Fin = Result<Option<PathBuf>, String>;
 
 /// État de l'export PNG/PDF dans la fenêtre du profil.
 #[derive(Default)]
@@ -42,6 +42,7 @@ pub struct ExportProfil {
     tache: Option<Tache<Fin>>,
     /// Dernier message affiché à l'utilisateur : texte et indicateur d'erreur.
     message: Option<(String, bool)>,
+    dossier: Option<PathBuf>,
 }
 
 impl ExportProfil {
@@ -56,6 +57,11 @@ impl ExportProfil {
             .map(|(texte, erreur)| (texte.as_str(), *erreur))
     }
 
+    /// Dossier du dernier export réussi, tant qu'un autre export n'a pas commencé.
+    pub fn dossier(&self) -> Option<&Path> {
+        self.dossier.as_deref()
+    }
+
     pub fn relever(&mut self) {
         let Some(tache) = &mut self.tache else {
             return;
@@ -63,16 +69,26 @@ impl ExportProfil {
         let Some(fin) = tache.relever() else {
             if !tache.en_cours() {
                 self.tache = None;
+                self.dossier = None;
                 self.message = Some(("Export du profil interrompu".to_owned(), true));
             }
             return;
         };
         self.tache = None;
-        self.message = match fin {
-            Ok(Some(nom)) => Some((format!("Enregistré : {nom}"), false)),
-            Ok(None) => None,
-            Err(erreur) => Some((format!("Export impossible : {erreur}"), true)),
-        };
+        match fin {
+            Ok(Some(chemin)) => {
+                self.dossier = chemin.parent().map(Path::to_path_buf);
+                self.message = Some((format!("Enregistré : {}", nom_du_fichier(&chemin)), false));
+            }
+            Ok(None) => {
+                self.dossier = None;
+                self.message = None;
+            }
+            Err(erreur) => {
+                self.dossier = None;
+                self.message = Some((format!("Export impossible : {erreur}"), true));
+            }
+        }
     }
 
     pub fn lancer_png(
@@ -86,6 +102,7 @@ impl ExportProfil {
         if self.tache.is_some() {
             return;
         }
+        self.dossier = None;
         let Ok(polices) = Polices::charger() else {
             self.message = Some(("Polices d'export introuvables".to_owned(), true));
             return;
@@ -122,7 +139,6 @@ impl ExportProfil {
         self.message = None;
         self.tache = Some(Tache::lancer(contexte, move || {
             enregistrer_sous(dialogue, "png", || encoder_png(&donnees))
-                .map(|chemin| chemin.map(|chemin| nom_du_fichier(&chemin)))
         }));
     }
 
@@ -140,6 +156,7 @@ impl ExportProfil {
         if self.tache.is_some() {
             return;
         }
+        self.dossier = None;
         let Ok(polices) = Polices::charger() else {
             self.message = Some(("Polices d'export introuvables".to_owned(), true));
             return;
@@ -231,7 +248,6 @@ impl ExportProfil {
                 }
                 encoder_pdf(&donnees)
             })
-            .map(|chemin| chemin.map(|chemin| nom_du_fichier(&chemin)))
         }));
     }
 }

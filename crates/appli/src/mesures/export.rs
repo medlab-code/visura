@@ -7,6 +7,8 @@
 //! hauteur, une ligne pour une largeur ou une longueur, un polygone pour une surface. Une mesure sans valeur (visée ou
 //! sommet manquant, résultat refusé) n'est pas exportée, et le message de fin le dit.
 
+use std::path::{Path, PathBuf};
+
 use coeur::sig::csv::ecrire_csv;
 use coeur::sig::geojson::ecrire_geojson;
 use coeur::sig::{CoucheSig, Crs, Geometrie, ObjetSig, PointGeo, Valeur};
@@ -335,12 +337,15 @@ fn nom_propose(format: Format) -> String {
     )
 }
 
-/// État de l'export : fichier en cours, dernier message.
+/// Fin d'export : message et dossier écrit (`None` si l'utilisateur a annulé), ou erreur.
+type FinExport = Result<Option<(String, PathBuf)>, String>;
+
+/// État de l'export : fichier en cours, dernier message et son dossier.
 #[derive(Default)]
 pub struct ExportMesures {
-    /// Rend le message de fin, `None` si l'utilisateur a annulé.
-    tache: Option<Tache<Result<Option<String>, String>>>,
+    tache: Option<Tache<FinExport>>,
     message: Option<String>,
+    dossier: Option<PathBuf>,
 }
 
 impl ExportMesures {
@@ -355,6 +360,11 @@ impl ExportMesures {
     /// Message du dernier export (réussite ou erreur), tant qu'un autre n'a pas commencé.
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
+    }
+
+    /// Dossier du dernier export réussi, tant qu'un autre n'a pas commencé.
+    pub fn dossier(&self) -> Option<&Path> {
+        self.dossier.as_deref()
     }
 
     /// Fige les mesures, puis demande où les enregistrer et les écrit, sur un fil de fond.
@@ -383,10 +393,14 @@ impl ExportMesures {
             dialogue = dialogue.set_directory(dossier);
         }
         self.message = None;
+        self.dossier = None;
         self.tache = Some(Tache::lancer(contexte, move || {
             let chemin = enregistrer_sous(dialogue, extension, || format.encoder(&couche))?;
-            Ok(chemin
-                .map(|chemin| message_de_fin(&nom_du_fichier(&chemin), exportees, sans_valeur)))
+            Ok(chemin.map(|chemin| {
+                let message = message_de_fin(&nom_du_fichier(&chemin), exportees, sans_valeur);
+                let dossier = chemin.parent().map(Path::to_path_buf).unwrap_or_default();
+                (message, dossier)
+            }))
         }));
     }
 
@@ -402,7 +416,20 @@ impl ExportMesures {
             None => Err("l'export s'est interrompu".to_owned()),
         };
         self.tache = None;
-        self.message = fin.unwrap_or_else(|erreur| Some(format!("Export impossible : {erreur}")));
+        match fin {
+            Ok(Some((message, dossier))) => {
+                self.dossier = (!dossier.as_os_str().is_empty()).then_some(dossier);
+                self.message = Some(message);
+            }
+            Ok(None) => {
+                self.dossier = None;
+                self.message = None;
+            }
+            Err(erreur) => {
+                self.dossier = None;
+                self.message = Some(format!("Export impossible : {erreur}"));
+            }
+        }
     }
 }
 

@@ -25,6 +25,9 @@ const HAUTEUR_LISTE: f32 = 420.0;
 /// Avertissement quand les photos ne sont pas réduites à celles du conseil départemental.
 const AUTRE_PRODUCTEUR: &str =
     "Mesures peu fiables hors des photos RTK du conseil départemental, que demandent les calculs.";
+/// Avertissement hors Côte-d'Or quand aucun producteur de référence n'est filtré.
+const AUTRE_DEPARTEMENT: &str =
+    "Mesures peu fiables hors des photos à 360° géolocalisées RTK issues d'un véhicule calibré.";
 const INSTANCE: &str = "Par défaut : l'IGN, qui sert les photos du conseil départemental, plus vite que le méta-catalogue";
 const PORTEE: &str =
     "Valent pour les lignes orange de la carte et pour les photos ouvertes d'un clic sur elle";
@@ -60,11 +63,22 @@ pub fn onglet_filtres(
         reponse.filtres_modifies |= criteres_des_photos(ui, filtres, date_saisie);
         filtre_par_sequence(ui, filtres, sequence_saisie, &mut reponse);
     });
-    if !filtres.est_le_producteur_par_defaut() {
+    if let Some(alerte) = avertissement_producteur(filtres) {
         let couleur = theme::texte_colore(ui, theme::COULEUR_VIGILANCE);
-        theme::alerte(ui, couleur, AUTRE_PRODUCTEUR);
+        theme::alerte(ui, couleur, alerte);
     }
     reponse
+}
+
+/// Message de vigilance si les photos ne sont pas restreintes au producteur par défaut.
+fn avertissement_producteur(filtres: &Filtres) -> Option<&'static str> {
+    if filtres.est_le_producteur_par_defaut() {
+        None
+    } else if filtres.departement == Departement::cote_dor() {
+        Some(AUTRE_PRODUCTEUR)
+    } else {
+        Some(AUTRE_DEPARTEMENT)
+    }
 }
 
 fn note(ui: &mut Ui, texte: &str) {
@@ -400,5 +414,19 @@ mod tests {
         assert_eq!(resume(&filtres), "département « Drôme »");
         filtres.criteres.type_photo = Some(TypePhoto::Panoramique);
         assert_eq!(resume(&filtres), "département « Drôme », 360°");
+    }
+
+    #[test]
+    fn l_avertissement_producteur_s_adapte_au_departement() {
+        let mut filtres = Filtres::par_defaut();
+        assert_eq!(avertissement_producteur(&filtres), None);
+
+        filtres.criteres.producteur = None;
+        assert_eq!(avertissement_producteur(&filtres), Some(AUTRE_PRODUCTEUR));
+
+        filtres.choisir_departement(Departement::trouver("26").expect("Drôme"));
+        let hors = avertissement_producteur(&filtres);
+        assert_eq!(hors, Some(AUTRE_DEPARTEMENT));
+        assert!(!hors.unwrap().contains("conseil départemental"));
     }
 }

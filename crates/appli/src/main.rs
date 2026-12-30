@@ -1235,7 +1235,9 @@ impl Visura {
             (
                 &mut self.sig,
                 self.fiches_sig.est_occupee(),
-                self.fiches_sig.message(),
+                self.fiches_sig
+                    .message()
+                    .map(|message| (message, self.fiches_sig.dossier())),
             ),
         )
     }

@@ -868,6 +868,13 @@ fn barre_du_haut(
 ) -> Option<ActionVisionneuse> {
     let masque_suspendu = !masquage_permis(hauteur, sig, None);
     let mesures = &hauteur.mesures;
+    let dossier_capture = capture
+        .dossier_du_message()
+        .filter(|_| capture.message() == barre.message)
+        .map(std::path::Path::to_path_buf);
+    let infobulle_message = dossier_capture
+        .as_ref()
+        .map(|d| format!("Ouvrir le dossier {}", d.display()));
     let etat = barre_photo::Etat {
         hauteur_possible: peut_mesurer(photo),
         hauteur_active: mesures.active(),
@@ -893,9 +900,16 @@ fn barre_du_haut(
         plein_ecran: barre.plein_ecran,
         sans_photo: false,
         message: barre.message,
+        infobulle_message: infobulle_message.as_deref(),
     };
-    let demande = barre_photo::afficher(ui, zone, &etat);
-    match demande {
+    let reponse = barre_photo::afficher(ui, zone, &etat);
+    if reponse.clic_message
+        && let Some(dossier) = dossier_capture
+        && let Err(e) = crate::enregistrer_sous::ouvrir_dossier(&dossier)
+    {
+        capture.signaler_erreur(e);
+    }
+    match reponse.demande {
         Some(Demande::Hauteur) => hauteur.basculer_l_outil(OutilPhoto::Hauteur),
         Some(Demande::Largeur) => hauteur.basculer_l_outil(OutilPhoto::Largeur),
         Some(Demande::Releve) => hauteur.basculer_l_outil(OutilPhoto::Releve),

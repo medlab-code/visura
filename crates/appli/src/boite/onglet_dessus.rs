@@ -161,6 +161,9 @@ fn bouton_export(ui: &mut Ui, export: &mut ExportDessus, vue_sur_la_carte: bool)
     }
     if let Some(message) = export.message() {
         ui.add(Label::new(message).wrap());
+        if let Some(dossier) = export.dossier() {
+            crate::enregistrer_sous::lien_ouvrir_dossier(ui, dossier);
+        }
     }
 }
 
@@ -168,7 +171,7 @@ fn bouton_export(ui: &mut Ui, export: &mut ExportDessus, vue_sur_la_carte: bool)
 const RACCORDS: &str = "Les photos voisines servent à lire l'inclinaison du véhicule et à ajuster les raccords entre photos. En cas de refus, la vue garde les positions d'origine.";
 
 /// Infobulle de l'interrupteur « Véhicule masqué » quand il peut servir.
-const VEHICULE_MASQUE: &str = "Le sol que cache le véhicule vient des photos précédente et suivante, à 15 m au plus. Dans la photo, le véhicule se masque par le bouton de sa barre d'outils";
+const VEHICULE_MASQUE: &str = "Sur la vue du dessus, le sol que cache le véhicule vient des photos précédente et suivante, à 15 m au plus. Dans la photo, le véhicule se masque indépendamment par le bouton de sa barre d'outils (V)";
 /// Pourquoi l'interrupteur « Véhicule masqué » est grisé.
 const VEHICULE_MASQUE_GRISE: &str = "Aucune photo voisine ne peut servir : pas de photo précédente ni suivante, ou toutes à plus de 15 m, sans cap ou pas à 360°";
 
@@ -178,7 +181,11 @@ fn vehicule_masque(ui: &mut Ui, dessus: &mut VueDuDessus) {
     let largeur = ui.available_width();
     ui.add_enabled(
         possible,
-        interrupteur(largeur, &mut dessus.vehicule_masque, "Véhicule masqué"),
+        interrupteur(
+            largeur,
+            &mut dessus.vehicule_masque,
+            "Véhicule masqué (vue du dessus)",
+        ),
     )
     .on_hover_text(VEHICULE_MASQUE)
     .on_disabled_hover_text(VEHICULE_MASQUE_GRISE);

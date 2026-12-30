@@ -4,6 +4,8 @@
 //! Contenu de l'onglet « SIG » : import/export (GeoJSON, Shapefile, CSV), filtre par attribut, parcours et
 //! modification des objets, couleur par colonne (légende interactive) et étiquettes carte/photo.
 
+use std::path::Path;
+
 use coeur::sig::Valeur;
 use coeur::sig::style::{CHOIX_PALETTE, FiltreAttribut, OperateurFiltre, ReglageEtiquette};
 use eframe::egui::{
@@ -69,12 +71,18 @@ pub fn afficher(
     ui: &mut Ui,
     sig: &mut SessionSig,
     fiche_en_cours: bool,
-    message_fiche: Option<&str>,
+    fiche_info: Option<(&str, Option<&Path>)>,
 ) -> Option<ActionSig> {
     ui.spacing_mut().item_spacing.y = ESPACE_FICHES;
     let en_cours = sig.en_cours_fichier();
 
-    if let Some(message) = message_fiche.or_else(|| sig.message()) {
+    if let Some((message, dossier)) = fiche_info {
+        let couleur = theme::bleu_texte(ui);
+        ui.add(Label::new(RichText::new(message).color(couleur)).wrap());
+        if let Some(dossier) = dossier {
+            crate::enregistrer_sous::lien_ouvrir_dossier(ui, dossier);
+        }
+    } else if let Some(message) = sig.message() {
         let couleur = theme::bleu_texte(ui);
         ui.add(Label::new(RichText::new(message).color(couleur)).wrap());
     }
