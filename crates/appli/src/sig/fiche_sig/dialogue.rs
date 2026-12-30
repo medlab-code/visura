@@ -423,11 +423,8 @@ pub fn dessiner_cadre_cadrage(
     }
 
     if let Some(zone) = zone_carte
-        && let Some(cadre) = rectangle_cadre_centre(
-            zone,
-            LARGEUR_CARTE_FICHE / HAUTEUR_CARTE_FICHE,
-            Some(LARGEUR_CARTE_FICHE),
-        )
+        && let Some(cadre) =
+            rectangle_cadre_centre(zone, LARGEUR_CARTE_FICHE / HAUTEUR_CARTE_FICHE, None)
     {
         dessiner_masque_et_cadre(&painter, zone, cadre, "Fiche");
     }

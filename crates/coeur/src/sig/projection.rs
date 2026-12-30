@@ -23,12 +23,12 @@ pub const PORTEE_SOL_M: f64 = 150.0;
 pub const DISTANCE_MIN_M: f64 = 0.5;
 /// Nombre maximal de points d'altimétrie demandés par photo.
 pub const MAX_POINTS_SOL_PAR_PHOTO: usize = 150;
-/// Proportions de la photo dans la fiche PDF (`web-measures/src/fiche.js`).
-pub const LARGEUR_PHOTO_FICHE: f64 = 698.0;
-pub const HAUTEUR_PHOTO_FICHE: f64 = 356.0;
-/// Proportions de la mini-carte dans la fiche PDF (`web-measures/src/fiche.js`).
-pub const LARGEUR_CARTE_FICHE: f64 = 230.0;
-pub const HAUTEUR_CARTE_FICHE: f64 = 300.0;
+/// Proportions de la photo dans la fiche PDF A4 paysage (modèle D1, 64 %).
+pub const LARGEUR_PHOTO_FICHE: f64 = 494.0;
+pub const HAUTEUR_PHOTO_FICHE: f64 = 248.0;
+/// Proportions de la mini-carte dans la fiche PDF A4 paysage (modèle D1, 36 %).
+pub const LARGEUR_CARTE_FICHE: f64 = 278.0;
+pub const HAUTEUR_CARTE_FICHE: f64 = 248.0;
 /// Champ vertical (degrés) retenu pour cadrer un point seul.
 pub const CHAMP_POINT_SEUL_DEG: f64 = 35.0;
 /// Champ vertical maximal (degrés) retenu lors d'un cadrage automatique.
@@ -656,7 +656,7 @@ mod tests {
         let bord = boite_recadrage(1200, 900, rapport, None, Some((10.0, 10.0))).unwrap();
         assert_eq!((bord.0, bord.1), (0, 0));
 
-        // Largeur max 230 sur 1000×800
+        // Largeur max correspondant à la mini-carte de la fiche sur 1000×800
         let carte = boite_recadrage(
             1000,
             800,
@@ -665,8 +665,8 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(carte.2, 230);
-        assert_eq!(carte.3, 300);
+        assert_eq!(carte.2, LARGEUR_CARTE_FICHE as u32);
+        assert_eq!(carte.3, HAUTEUR_CARTE_FICHE as u32);
     }
 
     #[test]

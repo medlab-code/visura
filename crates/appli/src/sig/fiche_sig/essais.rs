@@ -177,6 +177,8 @@ fn lot(etape: EtapeObjet) -> LotExport {
         vue_carte_initiale: (DEPART, ZOOM_DEPART),
         sequence_commune: None,
         decalage_rang: None,
+        prochain: None,
+        lieux_connus: HashMap::new(),
         id_photo: ID_PHOTO.to_owned(),
         etape,
         fiches_pretes: Vec::new(),
@@ -497,4 +499,14 @@ fn une_ecriture_interrompue_est_annoncee() {
         montage.message(),
         "Fiche PDF impossible : écriture interrompue."
     );
+}
+
+#[test]
+fn date_iso_formatee_en_francais() {
+    assert_eq!(
+        formater_date_iso("2025-07-01T11:11:22.091000+02:00"),
+        "01/07/2025"
+    );
+    assert_eq!(formater_date_iso("2025-07-01"), "01/07/2025");
+    assert_eq!(formater_date_iso("01/07/2025"), "01/07/2025");
 }

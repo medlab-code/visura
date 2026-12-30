@@ -9,6 +9,7 @@ pub mod dialogue;
 mod essais;
 pub mod pdf;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -44,7 +45,7 @@ use crate::photo::capture::{decouper, rectangle_en_pixels};
 use crate::sig::{SessionSig, directions_dans_la_photo};
 
 use self::dialogue::{ActionDialogue, DialogueFiche, ReponseCadrage, dessiner_cadre_cadrage};
-use self::pdf::{FicheObjetPdf, MorceauLieu, encoder_fiches_pdf, encoder_jpeg_rgb};
+use self::pdf::{FicheObjetPdf, encoder_fiches_pdf, encoder_jpeg_plafonne};
 
 /// Consignes affichées pendant le recadrage à la main.
 const CONSIGNE_CADRAGE_TYPE: &str = "Réglez le zoom et la hauteur de vue (molette, glisser), changez de photo dans la \
@@ -54,6 +55,7 @@ const CONSIGNE_VUE_ACTUELLE: &str = "Recadrez la vue dans la visionneuse et la m
 const RAYON_PHOTO_OBJET_M: f64 = 100.0;
 const DELAI_PHOTO_S: Duration = Duration::from_secs(12);
 const DELAI_RENDU_S: Duration = Duration::from_secs(20);
+const DELAI_CARTE_S: Duration = Duration::from_secs(3);
 const DELAI_CAPTURE_S: Duration = Duration::from_secs(4);
 const DELAI_ALTITUDES_S: Duration = Duration::from_secs(2);
 const PAS_DECALAGE_MAX: i32 = 15;
@@ -181,6 +183,10 @@ struct LotExport {
     vue_carte_initiale: (LonLat, f64),
     sequence_commune: Option<String>,
     decalage_rang: Option<i32>,
+    /// Résolution pré-lancée de l'objet suivant pendant le rendu de l'objet courant.
+    prochain: Option<(usize, Tache<Result<ResolutionObjet, String>>)>,
+    /// Lieux déjà résolus par identifiant de photo Panoramax (évite des appels IGN redondants).
+    lieux_connus: HashMap<String, Option<Lieu>>,
     /// Photo attendue pour l'objet courant : la capture d'une autre serait fausse.
     id_photo: String,
     etape: EtapeObjet,
@@ -517,7 +523,15 @@ impl SessionFichesSig {
             ..
         } = choix;
         let propre_photo = ids.len() > 1 || matches!(mode, ModeCadrage::Type(_));
-        let resolution = self.lancer_resolution_objet(app, ids[0], propre_photo, None, None, &mode);
+        let resolution = self.lancer_resolution_objet(
+            app,
+            ids[0],
+            propre_photo,
+            None,
+            None,
+            &mode,
+            HashMap::new(),
+        );
         LotExport {
             ids,
             index_courant: 0,
@@ -530,6 +544,8 @@ impl SessionFichesSig {
             vue_carte_initiale: app.carte.vue_actuelle(),
             sequence_commune: None,
             decalage_rang: None,
+            prochain: None,
+            lieux_connus: HashMap::new(),
             id_photo: String::new(),
             etape: EtapeObjet::ResoudrePhoto(resolution),
             fiches_pretes: Vec::new(),
@@ -538,6 +554,7 @@ impl SessionFichesSig {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn lancer_resolution_objet(
         &self,
         app: &ContexteFiches<'_>,
@@ -546,6 +563,7 @@ impl SessionFichesSig {
         sequence_commune: Option<String>,
         decalage_rang: Option<i32>,
         mode: &ModeCadrage,
+        lieux_connus: HashMap<String, Option<Lieu>>,
     ) -> Tache<Result<ResolutionObjet, String>> {
         let obj = app
             .sig
@@ -646,6 +664,9 @@ impl SessionFichesSig {
             }
 
             let lieu = photo_trouvee.as_ref().and_then(|p| {
+                if let Some(connu) = lieux_connus.get(&p.id) {
+                    return connu.clone();
+                }
                 decrire_lieu(
                     &client,
                     p.position.lon,
@@ -677,6 +698,23 @@ impl SessionFichesSig {
         match avancer_l_objet(lot, &objet, &mut app) {
             Suite::Attendre => return (false, None),
             Suite::Etape(etape, a_ouvrir) => {
+                // Dès que la photo courante est retenue, pré-résoudre l'objet suivant en parallèle du rendu.
+                if matches!(etape, EtapeObjet::AttendrePhotoEtCadrer { .. })
+                    && lot.prochain.is_none()
+                    && lot.index_courant + 1 < lot.ids.len()
+                {
+                    let suivant = lot.ids[lot.index_courant + 1];
+                    let tache = self.lancer_resolution_objet(
+                        &app,
+                        suivant,
+                        lot.propre_photo,
+                        lot.sequence_commune.clone(),
+                        lot.decalage_rang,
+                        &lot.mode,
+                        lot.lieux_connus.clone(),
+                    );
+                    lot.prochain = Some((suivant, tache));
+                }
                 lot.etape = etape;
                 return (false, a_ouvrir.map(|p| ActionFiches::OuvrirPhoto(*p)));
             }
@@ -717,14 +755,18 @@ impl SessionFichesSig {
         if lot.index_courant + 1 < lot.ids.len() {
             lot.index_courant += 1;
             let suivant = lot.ids[lot.index_courant];
-            let tache = self.lancer_resolution_objet(
-                app,
-                suivant,
-                lot.propre_photo,
-                lot.sequence_commune.clone(),
-                lot.decalage_rang,
-                &lot.mode,
-            );
+            let tache = match lot.prochain.take() {
+                Some((id, t)) if id == suivant => t,
+                _ => self.lancer_resolution_objet(
+                    app,
+                    suivant,
+                    lot.propre_photo,
+                    lot.sequence_commune.clone(),
+                    lot.decalage_rang,
+                    &lot.mode,
+                    lot.lieux_connus.clone(),
+                ),
+            };
             lot.etape = EtapeObjet::ResoudrePhoto(tache);
             return false;
         }
@@ -830,6 +872,10 @@ fn retenir_la_photo(
     let Some(photo) = resolution.photo else {
         return Suite::Manque(objet.nom.clone());
     };
+    if resolution.lieu.is_some() {
+        lot.lieux_connus
+            .insert(photo.id.clone(), resolution.lieu.clone());
+    }
     app.sig
         .actualiser_altitudes(app.ctx, app.client, &[photo.position]);
     lot.id_photo.clone_from(&photo.id);
@@ -875,7 +921,7 @@ fn attendre_la_photo(
     if debut.elapsed() >= DELAI_PHOTO_S {
         return objet.manque("photo non ouverte");
     }
-    app.ctx.request_repaint_after(Duration::from_millis(100));
+    app.ctx.request_repaint_after(Duration::from_millis(30));
     objet.attendre(app, "ouverture de la photo")
 }
 
@@ -945,6 +991,7 @@ fn attendre_le_rendu(
         || app.carte.zone_visible().is_none()
         || !app.carte.en_cours(app.fond);
     let delai_passe = debut.elapsed() >= DELAI_RENDU_S;
+    let carte_prete = carte_prete || debut.elapsed() >= DELAI_CARTE_S;
     // Une carte incomplète n'empêche pas la fiche, une photo incomplète si.
     if *images_propres == 0 && delai_passe && !photo_prete {
         let delai = DELAI_RENDU_S.as_secs();
@@ -952,7 +999,7 @@ fn attendre_le_rendu(
     }
     let complet = *frames_vues >= 2 && photo_prete && carte_prete;
     if *images_propres == 0 && !complet && !delai_passe {
-        app.ctx.request_repaint_after(Duration::from_millis(100));
+        app.ctx.request_repaint_after(Duration::from_millis(30));
         return objet.attendre(app, "chargement de l'image");
     }
     *images_propres = images_propres.saturating_add(1);
@@ -990,7 +1037,7 @@ fn relever_la_capture(
     let image = match reception.try_recv() {
         Ok(image) => image,
         Err(TryRecvError::Empty) if debut.elapsed() < DELAI_CAPTURE_S => {
-            app.ctx.request_repaint_after(Duration::from_millis(50));
+            app.ctx.request_repaint_after(Duration::from_millis(25));
             return Suite::Attendre;
         }
         Err(_) => return objet.manque("capture expirée"),
@@ -1136,7 +1183,7 @@ fn construire_fiche_depuis_capture(
             ch as usize,
         ],
     );
-    let photo_jpeg = encoder_jpeg_rgb(cw, ch, &rgba_vers_rgb(&rgba_photo))?;
+    let photo_jpeg = encoder_jpeg_plafonne(cw, ch, &rgba_vers_rgb(&rgba_photo), 1400)?;
 
     let carte_jpeg = if app.disposition != Disposition::Detachee
         && let Some(zone_carte) = app.carte.zone_visible()
@@ -1146,7 +1193,7 @@ fn construire_fiche_depuis_capture(
             rect_carte_px[2] as u32,
             rect_carte_px[3] as u32,
             LARGEUR_CARTE_FICHE / HAUTEUR_CARTE_FICHE,
-            Some(LARGEUR_CARTE_FICHE * f64::from(ppp)),
+            None,
             None,
         ) {
         let (_, _, rgba_carte) = decouper(
@@ -1158,28 +1205,23 @@ fn construire_fiche_depuis_capture(
                 mh as usize,
             ],
         );
-        encoder_jpeg_rgb(mw, mh, &rgba_vers_rgb(&rgba_carte)).ok()
+        encoder_jpeg_plafonne(mw, mh, &rgba_vers_rgb(&rgba_carte), 900).ok()
     } else {
         None
     };
 
     let nom_objet = objet.nom_affichage(index_objet);
-    let titre_base = if titre.is_empty() {
+    let titre = if titre.is_empty() {
         nom_couche.to_owned()
     } else {
         titre.to_owned()
-    };
-    let sous_titre = if nb_ids > 1 {
-        format!("Fiche d'objet — {titre_base}, objet {nom_objet}")
-    } else {
-        format!("Fiche d'objet — {titre_base}")
     };
 
     let sommet = objet
         .premier_sommet()
         .map_or(photo.fiche.position, |p| p.lon_lat());
-    let position_texte = format!(
-        "Objet {nom_objet} : {}° N · {}° E",
+    let coordonnees = format!(
+        "{}° N · {}° E",
         format!("{:.5}", sommet.lat).replace('.', ","),
         format!("{:.5}", sommet.lon).replace('.', ",")
     );
@@ -1201,7 +1243,6 @@ fn construire_fiche_depuis_capture(
 
     let legende_photo = [
         photo.fiche.producteur.as_deref(),
-        photo.fiche.date.as_deref(),
         photo.fiche.licence.as_deref(),
     ]
     .into_iter()
@@ -1211,13 +1252,17 @@ fn construire_fiche_depuis_capture(
 
     let site = app.api.site().trim_end_matches('/');
     let lien_photo = format!("{site}/#focus=pic&pic={}", photo.fiche.id);
+    let _ = nb_ids;
 
     Ok(FicheObjetPdf {
+        titre,
+        nom_couche: nom_couche.to_owned(),
         nom_objet,
-        sous_titre,
+        voie: lieu.and_then(|l| l.voie.clone()),
+        lieu_texte: texte_du_lieu_hors_voie(lieu),
+        coordonnees,
         date_edition: date_heure_edition(),
-        lieu: morceaux_du_lieu(lieu),
-        position_texte,
+        date_photo: photo.fiche.date.as_deref().map(formater_date_iso),
         photo_jpeg,
         carte_jpeg,
         nom_fond: app.fond.nom_officiel().to_owned(),
@@ -1228,6 +1273,23 @@ fn construire_fiche_depuis_capture(
         instance: app.api.base().to_owned(),
         lien_photo,
     })
+}
+
+/// Convertit une date ISO (`YYYY-MM-DD…`) en format français `DD/MM/YYYY`.
+fn formater_date_iso(iso: &str) -> String {
+    let t = iso.trim();
+    if t.len() >= 10 {
+        let bytes = t.as_bytes();
+        if bytes[4] == b'-'
+            && bytes[7] == b'-'
+            && bytes[0..4].iter().all(u8::is_ascii_digit)
+            && bytes[5..7].iter().all(u8::is_ascii_digit)
+            && bytes[8..10].iter().all(u8::is_ascii_digit)
+        {
+            return format!("{}/{}/{}", &t[8..10], &t[5..7], &t[0..4]);
+        }
+    }
+    t.to_owned()
 }
 
 /// Hauteur de caméra réellement utilisée, dite « supposée » quand rien ne la donne.
@@ -1251,43 +1313,32 @@ fn mention_altitude(origine: OrigineAltitude) -> &'static str {
     }
 }
 
-fn morceaux_du_lieu(lieu: Option<&Lieu>) -> Vec<MorceauLieu> {
+/// Assemble les éléments du lieu hors voie routière (affichée à part dans le cartouche).
+fn texte_du_lieu_hors_voie(lieu: Option<&Lieu>) -> String {
     let Some(lieu) = lieu else {
-        return vec![MorceauLieu {
-            texte: "Lieu inconnu".to_owned(),
-            gras: false,
-        }];
+        return "Lieu inconnu".to_owned();
     };
-    let elements: Vec<(String, bool)> = [
-        lieu.voie.clone().map(|v| (v, true)),
-        lieu.pr.map(|(n, d)| (texte_pr(n, d), false)),
-        lieu.rue.clone().map(|r| (r, false)),
-        lieu.veloroute.clone().map(|v| (v, false)),
-        lieu.ecluse.clone().map(|e| (e, false)),
-        lieu.lieudit.clone().map(|l| (l, false)),
-        lieu.commune.clone().map(|c| (c, true)),
+    let elements: Vec<String> = [
+        lieu.pr.map(|(n, d)| texte_pr(n, d)),
+        lieu.rue.clone(),
+        lieu.veloroute.clone(),
+        lieu.ecluse.clone(),
+        lieu.lieudit.clone(),
+        lieu.commune.clone(),
     ]
     .into_iter()
     .flatten()
     .collect();
 
     if elements.is_empty() {
-        return vec![MorceauLieu {
-            texte: "Lieu inconnu".to_owned(),
-            gras: false,
-        }];
-    }
-    let mut morceaux = Vec::new();
-    for (i, (texte, gras)) in elements.into_iter().enumerate() {
-        if i > 0 {
-            morceaux.push(MorceauLieu {
-                texte: " – ".to_owned(),
-                gras: false,
-            });
+        if lieu.voie.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+            String::new()
+        } else {
+            "Lieu inconnu".to_owned()
         }
-        morceaux.push(MorceauLieu { texte, gras });
+    } else {
+        elements.join(" · ")
     }
-    morceaux
 }
 
 fn rgba_vers_rgb(rgba: &[u8]) -> Vec<u8> {
