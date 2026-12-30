@@ -76,6 +76,7 @@ impl RenduPanneaux {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
             ..wgpu::SamplerDescriptor::default()
         });
         let uniforme = creer_uniforme(device, size_of::<UniformePanneaux>());

@@ -13,8 +13,8 @@ use super::trace::{
 };
 
 /// Couleurs du petit support champagne reliant le cartouche au panneau du dessous.
-const SUPPORT_BORD: &str = "#9c907b";
-const SUPPORT_CENTRE: &str = "#cfc4ad";
+const SUPPORT_BORD: &str = "#a89970";
+const SUPPORT_CENTRE: &str = "#d6c89c";
 /// Largeur maximale (mm) du support vertical de liaison, alignée sur un mât de 40 mm.
 const LARGEUR_SUPPORT_MM: f64 = 40.0;
 

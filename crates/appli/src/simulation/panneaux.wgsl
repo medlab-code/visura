@@ -31,10 +31,10 @@ const MAT_CARRE: i32 = 7;
 const GRIS_DU_DOS: vec3<f32> = vec3<f32>(0.620, 0.643, 0.651);
 const GRIS_DU_MAT: vec3<f32> = vec3<f32>(0.549, 0.569, 0.588);
 // Mât rond cannelé (Ø 60 / Ø 80) : aluminium anodisé champagne satiné.
-const CHAMPAGNE_DU_MAT: vec3<f32> = vec3<f32>(0.760, 0.710, 0.615);
+const CHAMPAGNE_DU_MAT: vec3<f32> = vec3<f32>(0.790, 0.730, 0.565);
 // 14 cannelures sur 360°, soit 7 visibles sur la face avant.
 const NB_CANNELURES_MAT: f32 = 14.0;
-const AMPLITUDE_CANNELURE: f32 = 0.44;
+const AMPLITUDE_CANNELURE: f32 = 0.24;
 // Paramètres de la texture galvanisée (variante A : galvanisé discret).
 const FORCE_TEXTURE_MAT: f32 = 0.75;
 const PERIODE_V_MAT: f32 = 0.45;
@@ -47,6 +47,8 @@ const VENTRE_D_UN_TUBE: f32 = 0.45;
 const TEINTE_DE_L_OMBRE: vec3<f32> = vec3<f32>(0.96, 0.98, 1.04);
 // Part transparente de la texture de chaque côté (`MARGE_DE_LA_TEXTURE`).
 const MARGE: f32 = 0.03125;
+// Biais de netteté sur les faces (environ −0,62 niveau de mipmap) : compense la moyenne 2×2.
+const NETTETE_FACE: f32 = 0.65;
 
 struct Pose {
     @builtin(position) position: vec4<f32>,
@@ -173,9 +175,9 @@ fn aspect_du_mat(
         nx = nx_c * inv_len;
         nz = nz_c * inv_len;
         // Occlusion dans les creux (moyenne proche de 1 pour éviter un saut de luminosité à distance).
-        let ao_cannelure = 1.0 + att * (0.30 * crete - 0.16);
+        let ao_cannelure = 1.0 + att * (0.14 * crete - 0.08);
         base = CHAMPAGNE_DU_MAT * ao_cannelure;
-        relief = 1.0 + att * (0.28 * crete - 0.10);
+        relief = 1.0 + att * (0.14 * crete - 0.05);
         spec_gain = 1.15;
     }
 
@@ -251,8 +253,10 @@ fn fs_panneau(entree: Pose) -> @location(0) vec4<f32> {
     let texels = (abs(sans_la_couture(dpdx(place))) + abs(sans_la_couture(dpdy(place)))) * taille_en_texels();
     // Jamais plus net que la photo : agrandie, elle est floue, et le dessin l'est autant.
     let flou = max(1.0 / max(max(texels.x, texels.y), 1e-3), 1.0);
-    let dx = dpdx(entree.uv) * flou;
-    let dy = dpdy(entree.uv) * flou;
+    let dpdx_uv = dpdx(entree.uv);
+    let dpdy_uv = dpdy(entree.uv);
+    let dx = dpdx_uv * flou;
+    let dy = dpdy_uv * flou;
     let etendue = abs(dx.x) + abs(dy.x);
     let nature = i32(entree.nature + 0.5);
     var alpha: f32;
@@ -282,9 +286,16 @@ fn fs_panneau(entree: Pose) -> @location(0) vec4<f32> {
         }
         rgb = saturate(couche_en(entree.position.xy) * (1.0 - aspect.reglage.x) * TEINTE_DE_L_OMBRE);
     } else {
-        // L'ombre est un niveau plus floue que son dessin.
-        let adouci = select(1.0, 2.0, nature == OMBRE_DE_DESSIN);
-        let lu = textureSampleGrad(dessin, lecteur_du_dessin, entree.uv, dx * adouci, dy * adouci);
+        // L'ombre est un niveau plus floue que son dessin ; la face garde de la netteté de loin.
+        let flou_ech = 1.0 + (flou - 1.0) * 0.45;
+        let echelle_ech = select(flou_ech * NETTETE_FACE, flou * 2.0, nature == OMBRE_DE_DESSIN);
+        let lu = textureSampleGrad(
+            dessin,
+            lecteur_du_dessin,
+            entree.uv,
+            dpdx_uv * echelle_ech,
+            dpdy_uv * echelle_ech,
+        );
         alpha = lu.a;
         if nature == OMBRE_DE_DESSIN {
             // Le maillage dépasse de la texture : la part du pixel qu'elle couvre adoucit le bord
