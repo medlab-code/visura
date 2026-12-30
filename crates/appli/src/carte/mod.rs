@@ -1190,6 +1190,17 @@ impl Carte {
                     .map(|c| c.formes_parcelles(projector, zone, decoupe, zoom, parcelles))
                     .unwrap_or_default();
                 groupes.extend(voies);
+                // Sous le filaire, le cadastre et toutes les étiquettes (et en surligneur translucide sur Plan IGN).
+                if let (Some(couches), Some(route)) = (ortho_plus, route_active) {
+                    let formes = if fond == Fond::PlanIgn {
+                        couches.formes_route_surlignee_translucide(&vue_ortho_plus, route)
+                    } else {
+                        couches.formes_route_surlignee(&vue_ortho_plus, route)
+                    };
+                    if !formes.is_empty() {
+                        groupes.push(FormesDecoupees { decoupe, formes });
+                    }
+                }
                 groupes.extend(formes_couches_fixes(
                     afficher_filaire.then_some(filaire),
                     territoire
@@ -1201,12 +1212,6 @@ impl Carte {
                     decoupe,
                     zoom,
                 ));
-                if let (Some(couches), Some(route)) = (ortho_plus, route_active) {
-                    let formes = couches.formes_route_surlignee(&vue_ortho_plus, route);
-                    if !formes.is_empty() {
-                        groupes.push(FormesDecoupees { decoupe, formes });
-                    }
-                }
                 if let Some(cadastre) = cadastre {
                     let formes = cadastre.formes_bornes_et_numeros(ui.ctx(), projector, zone, zoom);
                     groupes.push(FormesDecoupees { decoupe, formes });

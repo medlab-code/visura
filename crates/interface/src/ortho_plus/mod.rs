@@ -238,6 +238,25 @@ impl CouchesOrthoPlus {
 
     /// Surligne la route sélectionnée dans le style de Trajecta : halo translucide 9 px puis cœur 3,5 px.
     pub fn formes_route_surlignee(&self, vue: &VueOrthoPlus, route_active: &str) -> Vec<Shape> {
+        self.formes_route_surlignee_alpha(vue, route_active, 90, 255)
+    }
+
+    /// Variante semi-transparente (effet surligneur) pour les fonds où les noms sont dans les tuiles raster (Plan IGN).
+    pub fn formes_route_surlignee_translucide(
+        &self,
+        vue: &VueOrthoPlus,
+        route_active: &str,
+    ) -> Vec<Shape> {
+        self.formes_route_surlignee_alpha(vue, route_active, 55, 125)
+    }
+
+    fn formes_route_surlignee_alpha(
+        &self,
+        vue: &VueOrthoPlus,
+        route_active: &str,
+        alpha_halo: u8,
+        alpha_coeur: u8,
+    ) -> Vec<Shape> {
         let cible = normaliser_route(route_active);
         if cible.is_empty() {
             return Vec::new();
@@ -249,10 +268,18 @@ impl CouchesOrthoPlus {
                 COULEUR_ACCENT.r(),
                 COULEUR_ACCENT.g(),
                 COULEUR_ACCENT.b(),
-                90,
+                alpha_halo,
             ),
         );
-        let stroke_coeur = Stroke::new(3.5, COULEUR_ACCENT);
+        let stroke_coeur = Stroke::new(
+            3.5,
+            Color32::from_rgba_unmultiplied(
+                COULEUR_ACCENT.r(),
+                COULEUR_ACCENT.g(),
+                COULEUR_ACCENT.b(),
+                alpha_coeur,
+            ),
+        );
         let mut halos = Vec::new();
         let mut coeurs = Vec::new();
         for donnees in self.chargeur.pretes(&demandes.routes) {
@@ -408,11 +435,12 @@ impl CouchesOrthoPlus {
         for (_, centre, texte, police) in grandes_et_chefs {
             place.nom(centre, texte, police);
         }
-        for (_, active, pos, texte) in routes_principales {
-            place.cartouche(pos, texte, active);
-        }
+        // Les noms de communes passent avant les cartouches (y compris celui de la route sélectionnée).
         for (_, centre, texte, police) in communes {
             place.nom(centre, texte, police);
+        }
+        for (_, active, pos, texte) in routes_principales {
+            place.cartouche(pos, texte, active);
         }
         for (_, pos, texte) in routes_secondaires {
             place.cartouche(pos, texte, false);
@@ -1318,5 +1346,56 @@ mod tests {
         assert!(correspond_route("E17 A31", "A31"));
         assert!(!correspond_route("D974A", "D974"));
         assert!(!correspond_route("D 74", "D974"));
+    }
+
+    #[test]
+    fn le_nom_de_commune_prime_sur_la_route_selectionnee() {
+        let position = LonLat {
+            lon: 5.5,
+            lat: 47.5,
+        };
+        let couches = couches_d_essai();
+        let formes = dans_une_vue(13.5, |peintre, vue| {
+            let demandes = couches.demandes(vue);
+            for d in &demandes.noms {
+                couches.chargeur.poser(
+                    *d,
+                    Donnees {
+                        localites: vec![Localite {
+                            position,
+                            texte: "Auxant".to_owned(),
+                            rang_ign: RangLocalite::Commune,
+                        }],
+                        ..Donnees::default()
+                    },
+                );
+            }
+            couches.chargeur.poser(
+                demandes.routes[0],
+                Donnees {
+                    numeros: vec![NumeroRoute {
+                        position,
+                        texte: "D970".to_owned(),
+                        importance: Some(2),
+                    }],
+                    ..Donnees::default()
+                },
+            );
+            couches.dessiner_textes_avec_route(peintre, vue, Some("D970"));
+        });
+        fn contient_texte(forme: &Shape, cible: &str) -> bool {
+            match forme {
+                Shape::Text(t) => t.galley.text() == cible,
+                Shape::Vec(v) => v.iter().any(|f| contient_texte(f, cible)),
+                _ => false,
+            }
+        }
+        let a_auxant = formes.iter().any(|f| contient_texte(f, "Auxant"));
+        let a_cartouche = formes.iter().any(|f| matches!(f, Shape::Rect(_)));
+        assert!(a_auxant, "le nom de commune doit rester affiché");
+        assert!(
+            !a_cartouche,
+            "le cartouche de la route sélectionnée ne doit pas masquer la commune"
+        );
     }
 }
