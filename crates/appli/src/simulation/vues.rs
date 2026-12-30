@@ -253,7 +253,6 @@ impl Simulation {
             return;
         };
         let relatif = repere.sens * source.repere.sens;
-        let modulation = source.saisie.modulation;
         let decalage = relatif * source.saisie.decalage;
         // Une largeur mesurée l'emporte sur le décalage de contrôle, qui ne sert pas quand le bord opposé est cliqué
         let mesure = source
@@ -265,7 +264,6 @@ impl Simulation {
         etat.origine_calculee = Some(repere.origine);
         etat.choisi = None;
         if etat.saisie.traits.is_empty() && etat.saisie.bord.is_empty() {
-            etat.saisie.modulation = modulation;
             etat.saisie.decalage = decalage;
         }
         if let Some(mesure) = mesure.filter(|_| etat.saisie.bord_oppose.is_empty()) {

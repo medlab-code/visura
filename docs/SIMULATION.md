@@ -87,7 +87,7 @@ La vue du dessus lit le relief à ±25 m et n'en montre que ±15 m. La simulatio
   que dans un carré plus grand.
 - Relief lissé à 5 m le long de la route (§ 2.1), avec son dévers.
 - Affinage du tangage, par ordre de préférence :
-  1. une ligne à traits réguliers, désignée avec son type ;
+  1. une ligne à traits réguliers, dont Visura reconnaît l'espacement (§ 3.1.1) ;
   2. un point du sol (joint, reprise d'enrobé) visé dans deux photos, avec la triangulation existante ;
   3. les deux bords supposés parallèles, signalé comme approximatif.
   S1 ne fait que la première ; les deux autres viendront avec un cas réel sans marquage régulier.
@@ -95,6 +95,22 @@ La vue du dessus lit le relief à ±25 m et n'en montre que ±15 m. La simulatio
 - Au-delà de la distance où le sol est fiable, la peinture s'arrête en fondu et l'interface le signale. Si le bord est
   cliqué plus loin, elle le suit jusqu'au dernier point de sa ligne. Un clic à plus de 200 m, juste au-dessus du sol,
   donne la direction de la ligne, qui s'arrête à 200 m ; seuls les clics dans le ciel sont ignorés.
+
+#### 3.1.1 Espacement des traits (30/12/2026)
+
+L'utilisateur ne sait pas nommer un marquage : on ne lui demande pas le type de la ligne. Les trois périodes (13 m, 6,50 m,
+4,33 m) sont ajustées toutes ; la meilleure n'est retenue que si elle l'emporte nettement (Δχ² de 9 au moins), car une période
+fausse fausserait les distances en silence. Essai par tirages, route plate, clics à 0,06°, 4 à 8 traits, 300 tirages par cas :
+
+| Hauteur de caméra | Reconnu | Faux | Indécis |
+|---|---|---|---|
+| Connue à 5 cm (profil) | 91 à 100 % | 0 | 9 % au plus, à 4 traits |
+| Connue à 10 cm | 85 à 100 % | 0 | 15 % au plus, à 4 traits |
+| Supposée (30 cm) | 0 à 1 % à 6,50 m, 42 à 89 % aux autres | 1 sur 4 500 | le reste |
+
+Avec des clics deux fois moins précis, jusqu'à 1 % d'erreurs. En cas d'indécision, le panneau demande un trait
+de plus ou l'allure de la ligne, sur trois dessins à l'échelle (vides plus courts, égaux ou bien plus longs que les traits).
+Un trait sur deux d'une ligne `T2` donne le même calage. Une ligne `T'3` (26 m) n'est pas reconnue.
 
 ### 3.2 Ligne de référence
 
@@ -240,7 +256,7 @@ Sans jamais bloquer, avec la source de chaque valeur :
 tomberait à côté. Chaque vue garde donc son bord cliqué, juste au pixel, et seule la place le long de la route vient des positions.
 
 - **Aménagement** : objets, valeur de u, agglomération ou non. Partagé entre ses vues.
-- **Vue** : une photo et ce qui n'appartient qu'à elle : modulation, traits, bords, tracé de contrôle, effacements, masques,
+- **Vue** : une photo et ce qui n'appartient qu'à elle : traits, allure de leur ligne, bords, tracé de contrôle, effacements, masques,
   teintes (usure, éclaircissement, ombres, luminosité, image redressée), cadrage.
 - **Repère d'une vue** : son **origine** (abscisse, dans l'aménagement, du droit de sa caméra) et son **sens** (+1, ou −1 pour une
   photo prise dans l'autre sens de circulation). Abscisse d'aménagement = origine + sens × abscisse de la vue ; décalage
@@ -377,7 +393,7 @@ l'ordre du travail ; on circule librement de l'une à l'autre.
 
 | Étape | Contenu | Remplace |
 |---|---|---|
-| Caler | Trois tâches en cartes : le sol, le bord de la route (redressé ou non), le bord d'en face (facultatif). La route : rase campagne ou agglomération, u. Réglages fins : type de ligne, tracé parallèle, largeurs mesurées | les traits, le bord de chaussée, le bord opposé |
+| Caler | Trois tâches en cartes : le sol, le bord de la route (redressé ou non), le bord d'en face (facultatif). La route : rase campagne ou agglomération, u. Réglages fins : tracé parallèle, largeurs mesurées | les traits, le bord de chaussée, le bord opposé |
 | Retoucher | Trois outils : effacer une ligne, ôter un objet, garder devant. La tâche en cours et ses réglages (reboucher tout seul, ou copier ; § 3.12). « Déjà retouché » : une seule liste | les lignes à effacer, les panneaux à ôter, les masques |
 | Aménager | Ajouter, dans le projet (vignette, nom, l'essentiel), coupe de la route (voitures, vélos). Un objet choisi prend toute la place, avec un retour « Projet » | l'aménagement |
 | Présenter | Avant, volet, après. Aspect : usure en trois crans, ombres ; réglages fins. Images à enregistrer, par vue | affichage, export |

@@ -6,9 +6,13 @@
 
 use coeur::simulation::alertes::Lieu;
 use coeur::simulation::redressement::TraceDuBord;
-use coeur::simulation::traits::{CalageTraits, Modulation, TRAITS_MIN};
-use eframe::egui::{Align, Button, Layout, RichText, Sense, Ui, vec2};
-use interface::theme::{nombre, nombre_signe, selecteur_segmente};
+use coeur::simulation::traits::{Allure, CalageTraits, RefusCalage, TRAITS_MIN};
+use eframe::egui::accesskit::Role;
+use eframe::egui::{
+    Align, Align2, Button, Color32, Layout, Rect, Response, RichText, Sense, Stroke, StrokeKind,
+    TextStyle, Ui, WidgetInfo, pos2, vec2,
+};
+use interface::theme::{COULEUR_ACCENT, nombre, nombre_signe, selecteur_segmente};
 
 use crate::boite::fiche::{Ligne, bouton_bleu, gras, lignes};
 use crate::dessus::vue_dessus::{EtatCalage, texte_raison};
@@ -21,6 +25,10 @@ use crate::simulation::{DECALAGE_MAX, Pointage, Simulation};
 
 /// Distance fiable (m) sous laquelle on conseille de caler sur des traits.
 const DISTANCE_FIABLE_COURTE: f64 = 30.0;
+/// Dessin des allures : hauteur du bouton, longueur de ligne montrée (m) et gris de la chaussée.
+const HAUTEUR_D_UNE_ALLURE: f32 = 36.0;
+const LONGUEUR_DESSINEE_M: f32 = 30.0;
+const CHAUSSEE: Color32 = Color32::from_gray(70);
 /// Raison de la glissière grisée.
 const BORD_OPPOSE_CLIQUE: &str =
     "Le bord d'en face est cliqué : recommencez-le pour revenir à un tracé parallèle";
@@ -162,17 +170,27 @@ fn le_sol(ui: &mut Ui, simulation: &mut Simulation) {
             .map(|c| (c.distance_fiable, c.sol.cale()));
         match &calage {
             Some(Ok(calage)) => aide(ui, &resume_du_calage(simulation, calage)),
+            Some(Err(RefusCalage::PeriodeIndecise)) => aide(
+                ui,
+                "Pas encore assez pour connaître l'espacement des traits : cliquez le suivant, ou montrez à quoi \
+                 ressemble la ligne.",
+            ),
             Some(Err(refus)) if traits >= TRAITS_MIN => vigilance(ui, &refus.to_string()),
             _ if traits == 0 => aide(
                 ui,
                 &format!(
-                    "Le début d'au moins {TRAITS_MIN} traits successifs d'une ligne discontinue."
+                    "Le début d'au moins {TRAITS_MIN} traits successifs d'une ligne discontinue, sans en sauter. Visura \
+                     reconnaît leur espacement."
                 ),
             ),
             _ => aide(
                 ui,
                 &format!("Cliqués : {traits} sur {TRAITS_MIN} au moins."),
             ),
+        }
+        let indecis = matches!(calage, Some(Err(RefusCalage::PeriodeIndecise)));
+        if indecis || simulation.saisie().allure.is_some() {
+            choix_de_l_allure(ui, simulation);
         }
         if let Some((distance, cale)) = fiable.filter(|&(d, _)| d < DISTANCE_FIABLE_COURTE) {
             let texte = format!("Distance fiable : {} m", nombre(distance, 0));
@@ -186,13 +204,13 @@ fn le_sol(ui: &mut Ui, simulation: &mut Simulation) {
     });
 }
 
-/// « Calé sur 6 traits d'une ligne T2. Fiable jusqu'à 62 m. »
+/// « Calé sur 6 traits, un tous les 6,50 m. Fiable jusqu'à 62 m. »
 fn resume_du_calage(simulation: &Simulation, calage: &CalageTraits) -> String {
     let fiable = simulation.calcul().map_or(0.0, |c| c.distance_fiable);
     format!(
-        "Calé sur {} traits d'une ligne {}. Fiable jusqu'à {} m.",
+        "Calé sur {} traits, un tous les {} m. Fiable jusqu'à {} m.",
         calage.traits,
-        simulation.saisie().modulation.nom(),
+        nombre(calage.periode, 2),
         nombre(fiable, 0)
     )
 }
@@ -342,12 +360,7 @@ fn la_route(ui: &mut Ui, simulation: &mut Simulation) {
 }
 
 fn fins(ui: &mut Ui, simulation: &mut Simulation) {
-    let resume = format!(
-        "Type de ligne {} · tracé de contrôle",
-        simulation.saisie().modulation.nom()
-    );
-    reglages_fins(ui, "fins du calage", &resume, |ui| {
-        choix_de_la_modulation(ui, simulation);
+    reglages_fins(ui, "fins du calage", "Tracé de contrôle", |ui| {
         if let Some(Ok(calage)) = simulation.calcul().and_then(|c| c.calage.as_ref()) {
             aide(ui, &texte_du_calage(calage));
         }
@@ -357,31 +370,58 @@ fn fins(ui: &mut Ui, simulation: &mut Simulation) {
     });
 }
 
-fn choix_de_la_modulation(ui: &mut Ui, simulation: &mut Simulation) {
-    let actuelle = simulation.saisie().modulation;
-    let mut choisie = actuelle;
-    ui.label("Type de la ligne discontinue");
-    let choix = [
-        Modulation::T1,
-        Modulation::T1Court,
-        Modulation::T2,
-        Modulation::T3,
-    ];
-    let aides = choix.map(|m| {
-        format!(
-            "Trait de {} m, vide de {} m",
-            nombre(m.trait_m(), 2),
-            nombre(m.periode() - m.trait_m(), 2)
-        )
-    });
-    selecteur_segmente(
-        ui,
-        &mut choisie,
-        &std::array::from_fn::<_, 4, _>(|i| (choix[i], choix[i].nom(), aides[i].as_str())),
-    );
-    if choisie != actuelle {
-        simulation.choisir_la_modulation(choisie);
+/// Les allures possibles, dessinées ; recliquer celle qui est choisie l'enlève.
+fn choix_de_l_allure(ui: &mut Ui, simulation: &mut Simulation) {
+    let actuelle = simulation.saisie().allure;
+    for allure in Allure::TOUTES {
+        let choisie = actuelle == Some(allure);
+        if ligne_dessinee(ui, allure, choisie).clicked() {
+            simulation.choisir_l_allure((!choisie).then_some(allure));
+        }
     }
+}
+
+fn texte_de_l_allure(allure: Allure) -> &'static str {
+    match allure {
+        Allure::VideCourt => "Vides plus courts que les traits",
+        Allure::VideEgal => "Vides à peu près comme les traits",
+        Allure::VideLong => "Vides bien plus longs que les traits",
+    }
+}
+
+/// Bouton qui montre la ligne vue de dessus, à l'échelle, sur un fond de chaussée.
+fn ligne_dessinee(ui: &mut Ui, allure: Allure, choisie: bool) -> Response {
+    let texte = texte_de_l_allure(allure);
+    let taille = vec2(ui.available_width(), HAUTEUR_D_UNE_ALLURE);
+    let (zone, reponse) = ui.allocate_exact_size(taille, Sense::click());
+    reponse.widget_info(|| WidgetInfo::selected(Role::Button, true, choisie, texte));
+    let contour = if choisie {
+        Stroke::new(2.0, COULEUR_ACCENT)
+    } else if reponse.hovered() {
+        ui.visuals().widgets.hovered.bg_stroke
+    } else {
+        Stroke::NONE
+    };
+    let peintre = ui.painter_at(zone);
+    peintre.rect(zone, 4.0, CHAUSSEE, contour, StrokeKind::Inside);
+    let modulation = allure.modulations()[0];
+    let points_par_metre = zone.width() / LONGUEUR_DESSINEE_M;
+    let trait_ = modulation.trait_m() as f32 * points_par_metre;
+    let periode = modulation.periode() as f32 * points_par_metre;
+    let mut gauche = zone.left() + 8.0;
+    while gauche < zone.right() {
+        let peinture = Rect::from_min_size(pos2(gauche, zone.top() + 7.0), vec2(trait_, 4.0));
+        peintre.rect_filled(peinture, 0.0, Color32::WHITE);
+        gauche += periode;
+    }
+    peintre.text(
+        pos2(zone.center().x, zone.bottom() - 4.0),
+        Align2::CENTER_BOTTOM,
+        texte,
+        TextStyle::Small.resolve(ui.style()),
+        Color32::WHITE,
+    );
+    reponse
 }
 
 /// « Calé sur 6 traits : tangage +0,83°, hauteur −0,02 m, écart moyen 0,04 m ».

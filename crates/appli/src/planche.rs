@@ -239,6 +239,13 @@ impl Decor {
         decor
     }
 
+    /// La question de secours du calage du sol.
+    fn avec_une_allure_a_choisir() -> Self {
+        let mut decor = Self::new();
+        decor.hauteur.simulation = crate::simulation::essais::scene_a_hauteur_supposee();
+        decor
+    }
+
     /// Deux vues d'un même aménagement, la seconde affichée.
     fn avec_deux_vues() -> Self {
         let mut decor = Self::new();
@@ -574,6 +581,12 @@ fn planche_de_la_boite() {
             vec2(taille.x, 1800.0),
             mesures,
             Decor::avec_la_simulation,
+        ),
+        (
+            "simulation-allure",
+            vec2(taille.x, 900.0),
+            mesures,
+            Decor::avec_une_allure_a_choisir,
         ),
         (
             "simulation-deux-vues",

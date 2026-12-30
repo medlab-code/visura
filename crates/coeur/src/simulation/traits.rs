@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Calage du tangage et de la hauteur sur les traits d'une ligne discontinue, dont la période est connue.
+//! Calage du tangage et de la hauteur sur les traits d'une ligne discontinue. L'utilisateur ne dit pas de quelle ligne il
+//! s'agit : les périodes réglementaires sont essayées toutes, et celle qui colle le mieux aux clics est retenue.
 //!
 //! On ajuste les positions cumulées des traits le long de la ligne, et non les écarts entre traits successifs : cet
 //! autre ajustement tombe dans un minimum local (essai du 28/12/2026 : 12 m d'erreur à 77 m).
@@ -35,15 +36,20 @@ const DIVISIONS: usize = 20;
 /// Racine du χ² réduit (a priori compris) au-delà de laquelle les traits ne collent pas : choix de Visura, trois
 /// écarts-types. Les a priori comptent : un faux type de ligne s'ajuste en partie par une hauteur invraisemblable.
 const RESIDU_MAX: f64 = 3.0;
-/// Baisse du coût (Δχ²) à partir de laquelle une autre période l'emporte : choix de Visura, deux écarts-types.
-const GAIN_D_UNE_AUTRE_LIGNE: f64 = 4.0;
-/// Une modulation par période distincte.
-const PERIODES: [Modulation; 3] = [Modulation::T1, Modulation::T2, Modulation::T3];
+/// Écart de coût (Δχ²) sous lequel deux périodes ne se départagent pas : une période fausse donnerait des distances fausses
+/// sans que rien ne le montre. Choix de Visura, trois écarts-types.
+const ECART_ENTRE_PERIODES: f64 = 9.0;
+/// Périodes (m) essayées. T'1 a celle de T2 : le calage est le même.
+const PERIODES: [f64; 3] = [
+    Modulation::T1.periode(),
+    Modulation::T2.periode(),
+    Modulation::T3.periode(),
+];
 /// Plus petit écart-type a priori, pour ne pas diviser par zéro : choix de Visura.
 const SIGMA_MIN: f64 = 1e-6;
 
 /// Modulation d'une ligne discontinue (IISR 7e partie, § B : multiples ou sous-multiples de 13 m).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Modulation {
     T1,
     /// T'1.
@@ -54,7 +60,7 @@ pub enum Modulation {
 
 impl Modulation {
     /// Trait plus vide (m).
-    pub fn periode(self) -> f64 {
+    pub const fn periode(self) -> f64 {
         match self {
             Self::T1 => 13.0,
             Self::T1Court | Self::T2 => 6.5,
@@ -80,6 +86,32 @@ impl Modulation {
     }
 }
 
+/// Allure d'une ligne discontinue, que chacun reconnaît sans connaître son nom : le vide comparé au trait. Demandée
+/// seulement quand les clics ne suffisent pas à trouver l'espacement (hauteur de caméra mal connue).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Allure {
+    VideCourt,
+    VideEgal,
+    VideLong,
+}
+
+impl Allure {
+    pub const TOUTES: [Self; 3] = [Self::VideCourt, Self::VideEgal, Self::VideLong];
+
+    /// Lignes de cette allure.
+    pub fn modulations(self) -> &'static [Modulation] {
+        match self {
+            Self::VideCourt => &[Modulation::T3],
+            Self::VideEgal => &[Modulation::T2],
+            Self::VideLong => &[Modulation::T1, Modulation::T1Court],
+        }
+    }
+
+    fn admet(self, periode: f64) -> bool {
+        self.modulations().iter().any(|m| m.periode() == periode)
+    }
+}
+
 /// Calage trouvé.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CalageTraits {
@@ -89,6 +121,8 @@ pub struct CalageTraits {
     /// Écart (m) de chaque trait à sa place, du plus proche au plus lointain.
     pub ecarts: Vec<f64>,
     pub traits: usize,
+    /// Distance (m) d'un trait au suivant, reconnue parmi [`PERIODES`].
+    pub periode: f64,
 }
 
 /// Calage refusé.
@@ -97,8 +131,8 @@ pub enum RefusCalage {
     PasAssezDeTraits,
     HorsDuSol,
     NeCollentPas,
-    /// Une autre période explique mieux les clics : `T2` vaut aussi pour T'1.
-    PlutotUneAutreLigne(Modulation),
+    /// Plusieurs périodes expliquent les clics.
+    PeriodeIndecise,
 }
 
 impl fmt::Display for RefusCalage {
@@ -114,18 +148,12 @@ impl fmt::Display for RefusCalage {
             ),
             Self::NeCollentPas => write!(
                 f,
-                "Les traits ne collent pas : vérifiez le type de ligne, et qu'aucun trait n'est sauté."
+                "Les traits ne collent pas : cliquez le même bout de chaque trait, sans en sauter."
             ),
-            Self::PlutotUneAutreLigne(autre) => {
-                let nom = match autre {
-                    Modulation::T2 | Modulation::T1Court => "T2 ou T'1",
-                    Modulation::T1 | Modulation::T3 => autre.nom(),
-                };
-                write!(
-                    f,
-                    "Les traits ressemblent plutôt à une ligne {nom} : vérifiez le type choisi."
-                )
-            }
+            Self::PeriodeIndecise => write!(
+                f,
+                "Pas encore assez de traits pour connaître leur espacement : cliquez le suivant."
+            ),
         }
     }
 }
@@ -336,34 +364,51 @@ impl Probleme {
         self.reduit(s).sqrt() <= RESIDU_MAX
     }
 
-    /// La meilleure période acceptable autre que `periode`, avec son coût.
-    fn autre_ligne(&self, periode: f64, balayage: &Balayage) -> Option<(Modulation, f64)> {
-        PERIODES
+    /// Un ajustement par période, du meilleur au moins bon.
+    fn essais(&self) -> Vec<(Hypothese, Solution)> {
+        let balayage = self.balayage();
+        let mut essais: Vec<_> = PERIODES
             .into_iter()
-            .filter(|m| m.periode() != periode)
-            .filter_map(|m| {
-                let s = self.ajuster(&self.hypothese(m.periode()), balayage)?;
-                self.acceptable(&s).then(|| (m, s.r.cout()))
+            .filter_map(|periode| {
+                let h = self.hypothese(periode);
+                let s = self.ajuster(&h, &balayage)?;
+                Some((h, s))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .collect();
+        essais.sort_by(|a, b| a.1.r.cout().total_cmp(&b.1.r.cout()));
+        essais
     }
 
-    fn resoudre(&self, periode: f64) -> Result<CalageTraits, RefusCalage> {
-        let balayage = self.balayage();
-        let h = self.hypothese(periode);
-        let choisie = self.ajuster(&h, &balayage);
-        if let Some((autre, cout)) = self.autre_ligne(periode, &balayage) {
-            let tient = choisie
-                .as_ref()
-                .is_some_and(|s| self.acceptable(s) && s.r.cout() - cout < GAIN_D_UNE_AUTRE_LIGNE);
-            if !tient {
-                return Err(RefusCalage::PlutotUneAutreLigne(autre));
-            }
-        }
-        let s = choisie.ok_or(RefusCalage::HorsDuSol)?;
-        if !self.acceptable(&s) {
+    /// Le premier des `essais` colle-t-il, et nettement mieux que le deuxième ? L'écart demandé grandit avec la dispersion
+    /// des clics.
+    fn departager(&self, essais: &[(Hypothese, Solution)]) -> Result<(), RefusCalage> {
+        let (_, meilleur) = essais.first().ok_or(RefusCalage::HorsDuSol)?;
+        if !self.acceptable(meilleur) {
             return Err(RefusCalage::NeCollentPas);
         }
+        let ecart_demande = ECART_ENTRE_PERIODES * self.reduit(meilleur).max(1.0);
+        match essais.get(1) {
+            Some((_, autre)) if autre.r.cout() - meilleur.r.cout() < ecart_demande => {
+                Err(RefusCalage::PeriodeIndecise)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// La période des traits et son ajustement. L'allure ne sert que si les clics hésitent : des clics clairs l'emportent.
+    fn reconnaitre(&self, allure: Option<Allure>) -> Result<(Hypothese, Solution), RefusCalage> {
+        let mut essais = self.essais();
+        let mut verdict = self.departager(&essais);
+        if let (Err(RefusCalage::PeriodeIndecise), Some(allure)) = (verdict, allure) {
+            essais.retain(|(h, _)| allure.admet(h.periode));
+            verdict = self.departager(&essais);
+        }
+        verdict?;
+        essais.into_iter().next().ok_or(RefusCalage::HorsDuSol)
+    }
+
+    fn resoudre(&self, allure: Option<Allure>) -> Result<CalageTraits, RefusCalage> {
+        let (h, s) = self.reconnaitre(allure)?;
         let (jtj, _) = self.normales(&h, s.x, &s.r).ok_or(RefusCalage::HorsDuSol)?;
         let inv = inverse(jtj).ok_or(RefusCalage::NeCollentPas)?;
         let facteur = self.reduit(&s).max(1.0);
@@ -375,23 +420,24 @@ impl Probleme {
             covariance: inv.map(|ligne| ligne.map(|v| v * facteur)),
             ecarts: s.r.ecarts,
             traits: self.clics.len(),
+            periode: h.periode,
         })
     }
 }
 
-/// Cale le tangage et la hauteur sur les débuts (même bout) de traits successifs, donnés dans n'importe quel ordre.
-/// Part toujours du sol non calé. Les autres périodes sont essayées aussi, pour signaler un type de ligne mal choisi.
+/// Cale le tangage et la hauteur sur les débuts (même bout) de traits successifs, donnés dans n'importe quel ordre, et
+/// reconnaît leur espacement, aidé de l'`allure` de la ligne si les clics n'y suffisent pas. Part toujours du sol non calé.
 pub fn caler_sur_les_traits(
     sol: &SolSimulation,
     clics: &[Direction],
-    modulation: Modulation,
+    allure: Option<Allure>,
 ) -> Result<CalageTraits, RefusCalage> {
     if clics.len() < TRAITS_MIN {
         return Err(RefusCalage::PasAssezDeTraits);
     }
     Probleme::nouveau(sol, clics)
         .ok_or(RefusCalage::HorsDuSol)?
-        .resoudre(modulation.periode())
+        .resoudre(allure)
 }
 
 #[cfg(test)]
@@ -442,16 +488,20 @@ mod tests {
                 let mut supposee = *sol.pose();
                 supposee.hauteur_sigma = 0.3;
                 let sol = SolSimulation::nouveau(supposee, Some(relief(rayon)));
-                let calage = caler_sur_les_traits(&sol, &clics, modulation).expect("calage");
+                let allure = Allure::TOUTES
+                    .into_iter()
+                    .find(|a| a.modulations().contains(&modulation));
+                let calage = caler_sur_les_traits(&sol, &clics, allure).expect("calage");
                 let c = calage.correction;
                 assert!(
                     (c.tangage - TANGAGE).abs() < 0.03 && (c.hauteur - HAUTEUR).abs() < 0.01,
                     "{modulation:?} {rayon:?} : {c:?}"
                 );
                 assert_eq!(calage.traits, 8);
+                assert_eq!(calage.periode, modulation.periode());
                 assert!(sol.avec_calage(&calage).cale());
                 // Un second calage repart du sol non calé
-                let encore = caler_sur_les_traits(&sol.avec_calage(&calage), &clics, modulation);
+                let encore = caler_sur_les_traits(&sol.avec_calage(&calage), &clics, allure);
                 assert_eq!(encore, Ok(calage));
             }
         }
@@ -465,7 +515,7 @@ mod tests {
                 clic.elevation += 0.05 * (i as f64 * 2.4 + 0.5).sin();
                 clic.cap += 0.05 * (i as f64 * 1.7).cos();
             }
-            let calage = caler_sur_les_traits(&sol, &clics, Modulation::T2).expect("calage");
+            let calage = caler_sur_les_traits(&sol, &clics, None).expect("calage");
             let (c, v) = (calage.correction, calage.covariance);
             assert!(
                 (c.tangage - TANGAGE).abs() < 3.0 * v[0][0].sqrt(),
@@ -479,21 +529,23 @@ mod tests {
     }
 
     #[test]
-    fn mauvais_type_et_trait_saute_ne_collent_pas() {
-        let (sol, clics) = scene(None, 6.5, 9);
-        for type_faux in [Modulation::T1, Modulation::T3] {
-            assert_eq!(
-                caler_sur_les_traits(&sol, &clics, type_faux),
-                Err(RefusCalage::PlutotUneAutreLigne(Modulation::T2)),
-                "{type_faux:?}"
-            );
-        }
-        let mut trou = clics.clone();
-        trou.remove(3);
+    fn un_trait_saute_ne_colle_pas() {
+        let (sol, mut clics) = scene(None, 6.5, 9);
+        clics.remove(3);
         assert_eq!(
-            caler_sur_les_traits(&sol, &trou, Modulation::T2),
+            caler_sur_les_traits(&sol, &clics, None),
             Err(RefusCalage::NeCollentPas)
         );
+    }
+
+    /// Un trait T2 sur deux : l'espacement est celui de T1, et le calage reste juste.
+    #[test]
+    fn un_trait_sur_deux_donne_le_meme_calage() {
+        let (sol, clics) = scene(None, 6.5, 12);
+        let un_sur_deux: Vec<_> = clics.iter().copied().step_by(2).collect();
+        let calage = caler_sur_les_traits(&sol, &un_sur_deux, None).expect("calage");
+        assert_eq!(calage.periode, 13.0);
+        assert!((calage.correction.tangage - TANGAGE).abs() < 0.03);
     }
 
     #[test]
@@ -501,8 +553,8 @@ mod tests {
         let (sol, clics) = scene(None, 6.5, 6);
         let melanges: Vec<_> = [3, 0, 5, 1, 4, 2].iter().map(|&i| clics[i]).collect();
         assert_eq!(
-            caler_sur_les_traits(&sol, &melanges, Modulation::T2),
-            caler_sur_les_traits(&sol, &clics, Modulation::T2)
+            caler_sur_les_traits(&sol, &melanges, None),
+            caler_sur_les_traits(&sol, &clics, None)
         );
     }
 
@@ -510,7 +562,7 @@ mod tests {
     fn refus_sans_assez_de_traits_ou_hors_du_sol() {
         let (sol, mut clics) = scene(None, 6.5, 4);
         assert_eq!(
-            caler_sur_les_traits(&sol, &clics[..3], Modulation::T2),
+            caler_sur_les_traits(&sol, &clics[..3], None),
             Err(RefusCalage::PasAssezDeTraits)
         );
         clics[0].elevation = 30.0;
@@ -518,7 +570,7 @@ mod tests {
         clics[2].elevation = 32.0;
         clics[3].elevation = 33.0;
         assert_eq!(
-            caler_sur_les_traits(&sol, &clics, Modulation::T2),
+            caler_sur_les_traits(&sol, &clics, None),
             Err(RefusCalage::HorsDuSol)
         );
     }
@@ -546,19 +598,36 @@ mod tests {
     }
 
     #[test]
-    fn cas_reel_mauvais_type_de_ligne() {
+    fn cas_reel_espacement_reconnu() {
         let clics = clics_reels();
-        for sigma in [0.05, 0.1, 0.3] {
-            let sol = sol_reel(sigma);
-            assert!(caler_sur_les_traits(&sol, &clics[..10], Modulation::T2).is_ok());
-            for faux in [Modulation::T3, Modulation::T1] {
-                assert_eq!(
-                    caler_sur_les_traits(&sol, &clics[..10], faux),
-                    Err(RefusCalage::PlutotUneAutreLigne(Modulation::T2)),
-                    "{faux:?} σ {sigma}"
-                );
+        for sigma in [0.05, 0.1] {
+            for n in [4, 5, 6, 10] {
+                let calage =
+                    caler_sur_les_traits(&sol_reel(sigma), &clics[..n], None).expect("calage");
+                assert_eq!(calage.periode, 6.5, "σ {sigma}, {n} traits");
             }
         }
+    }
+
+    /// Hauteur seulement supposée : plutôt que de se tromper en silence, on demande l'allure de la ligne.
+    #[test]
+    fn cas_reel_hauteur_supposee_l_allure_tranche() {
+        let (sol, clics) = (sol_reel(0.3), clics_reels());
+        assert_eq!(
+            caler_sur_les_traits(&sol, &clics[..10], None),
+            Err(RefusCalage::PeriodeIndecise)
+        );
+        let calage =
+            caler_sur_les_traits(&sol, &clics[..10], Some(Allure::VideEgal)).expect("calage");
+        assert_eq!(calage.periode, 6.5);
+    }
+
+    #[test]
+    fn des_clics_clairs_l_emportent_sur_l_allure() {
+        let clics = clics_reels();
+        let calage = caler_sur_les_traits(&sol_reel(0.05), &clics[..10], Some(Allure::VideLong))
+            .expect("calage");
+        assert_eq!(calage.periode, 6.5);
     }
 
     #[test]
@@ -568,8 +637,7 @@ mod tests {
         for sigma in [0.05, 0.1] {
             for n in [5, 6, 8, 10] {
                 let sol = sol_reel(sigma);
-                let calage =
-                    caler_sur_les_traits(&sol, &clics[..n], Modulation::T2).expect("calage");
+                let calage = caler_sur_les_traits(&sol, &clics[..n], None).expect("calage");
                 let cale = sol.avec_calage(&calage);
                 let distance = |i: usize| {
                     let p = cale.point_de_la_direction(clics[i]).expect("sol");
@@ -593,7 +661,7 @@ mod tests {
     fn cas_reel_de_la_route_plate() {
         let clics = clics_reels();
         let sol = sol_reel(0.05);
-        let calage = caler_sur_les_traits(&sol, &clics[..10], Modulation::T2).expect("calage");
+        let calage = caler_sur_les_traits(&sol, &clics[..10], None).expect("calage");
         // Au loin, les distances lues sont trop courtes : la vraie visée est plus haute, l'avant est relevé
         assert!(
             (calage.correction.tangage - 0.83).abs() < 0.1,
@@ -619,7 +687,7 @@ mod tests {
         assert!(ecart(&sol, 15) < -30.0);
         // Hauteur connue à 5 mm : les 16 traits à moins de 3 m
         let sol = sol_reel(0.005);
-        let calage = caler_sur_les_traits(&sol, &clics[..10], Modulation::T2).expect("calage");
+        let calage = caler_sur_les_traits(&sol, &clics[..10], None).expect("calage");
         let cale = sol.avec_calage(&calage);
         for i in 0..16 {
             assert!(

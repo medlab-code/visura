@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use eframe::egui::epaint::ClippedShape;
 use eframe::egui::{
     Context, Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, RawInput, Rect, TouchPhase,
     vec2,
 };
 
 use super::*;
-use crate::simulation::essais::scene;
+use crate::boite::boite_infos::essais::{centre_du_texte, clic};
+use crate::simulation::essais::{scene, scene_a_hauteur_supposee};
 use crate::simulation::panneau_composants::{apres_crans, id_du_defilement};
 
 /// Hauteur (points) du milieu de la glissière, sous son libellé.
@@ -74,4 +76,51 @@ fn une_glissiere_amenee_sous_le_pointeur_par_le_defilement_ne_bouge_pas() {
     image(&contexte, &mut simulation, vec![Event::PointerMoved(place)]);
     image(&contexte, &mut simulation, vec![cran()]);
     assert!((simulation.saisie().decalage - depart - 0.01).abs() < 1e-9);
+}
+
+/// Une image de la carte « Le sol ».
+fn image_du_sol(
+    contexte: &Context,
+    simulation: &mut Simulation,
+    events: Vec<Event>,
+) -> Vec<ClippedShape> {
+    let entree = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 500.0))),
+        events,
+        ..RawInput::default()
+    };
+    let mut sortie = contexte.run_ui(entree, |ui| le_sol(ui, simulation));
+    sortie.textures_delta.clear();
+    sortie.shapes
+}
+
+fn periode(simulation: &Simulation) -> Result<f64, RefusCalage> {
+    let calcul = simulation.calcul().expect("calcul");
+    let calage = calcul.calage.clone().expect("des traits sont cliqués");
+    calage.map(|calage| calage.periode)
+}
+
+#[test]
+fn l_espacement_est_reconnu_sans_rien_demander() {
+    let (simulation, _) = scene();
+    assert_eq!(periode(&simulation), Ok(6.5));
+    assert_eq!(simulation.saisie().allure, None);
+}
+
+/// Hauteur de caméra seulement supposée : les traits seuls ne disent pas leur espacement.
+#[test]
+fn l_allure_de_la_ligne_tranche_quand_les_traits_ne_suffisent_pas() {
+    let mut simulation = scene_a_hauteur_supposee();
+    assert_eq!(periode(&simulation), Err(RefusCalage::PeriodeIndecise));
+    let contexte = Context::default();
+    image_du_sol(&contexte, &mut simulation, Vec::new());
+    let formes = image_du_sol(&contexte, &mut simulation, Vec::new());
+    let place = centre_du_texte(&formes, "Vides à peu près comme les traits");
+    image_du_sol(&contexte, &mut simulation, vec![Event::PointerMoved(place)]);
+    image_du_sol(&contexte, &mut simulation, vec![clic(place, true)]);
+    image_du_sol(&contexte, &mut simulation, vec![clic(place, false)]);
+    assert_eq!(simulation.saisie().allure, Some(Allure::VideEgal));
+
+    simulation.effacer_la_liste();
+    assert_eq!(simulation.saisie().allure, None, "oubliée avec les traits");
 }

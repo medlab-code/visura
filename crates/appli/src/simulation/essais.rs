@@ -3,7 +3,7 @@
 
 //! Scène de synthèse de la simulation : une route plate, et une pose de départ un peu fausse.
 
-use coeur::dessus::pose::PoseDessus;
+use coeur::dessus::pose::{HAUTEUR_SIGMA_SUPPOSEE, PoseDessus};
 use coeur::inclinaison::verticale_depuis_composantes;
 use coeur::repere::PointLocal;
 use coeur::simulation::sol::SolSimulation;
@@ -43,6 +43,20 @@ pub fn scene() -> (Simulation, Photo) {
 pub fn scene_de(id: &str) -> (Simulation, Photo) {
     let photo = fiche(id, 0.0);
     let posee = posee(&photo, 2.0, EtatCalage::Calee);
+    scene_posee(photo, posee)
+}
+
+/// [`scene`] avec une caméra inconnue, de hauteur seulement supposée ; l'outil des traits est en main.
+pub fn scene_a_hauteur_supposee() -> Simulation {
+    let photo = fiche("a", 0.0);
+    let mut posee = posee(&photo, 2.0, EtatCalage::Calee);
+    posee.pose.hauteur_sigma = HAUTEUR_SIGMA_SUPPOSEE;
+    let (mut simulation, _) = scene_posee(photo, posee);
+    simulation.choisir_le_pointage(Pointage::Traits);
+    simulation
+}
+
+fn scene_posee(photo: Photo, posee: crate::dessus::vue_dessus::PhotoCalee) -> (Simulation, Photo) {
     let sol = verite(posee.pose);
     let mut simulation = Simulation::default();
     simulation.definir_active(true);

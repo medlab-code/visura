@@ -25,7 +25,7 @@ use coeur::simulation::reference::{EcartAuBord, Reference, points_au_sol};
 use coeur::simulation::repere_de_vue::RepereDeVue;
 use coeur::simulation::sol::SolSimulation;
 use coeur::simulation::tampon::{Contours, Tampon, Tamponnage, Tamponne, tamponner};
-use coeur::simulation::traits::{CalageTraits, Modulation, RefusCalage, caler_sur_les_traits};
+use coeur::simulation::traits::{Allure, CalageTraits, RefusCalage, caler_sur_les_traits};
 
 use crate::photo::rendu_photo::Image;
 use coeur::simulation::trous::place;
@@ -59,7 +59,7 @@ pub struct Entrees {
     pub pose: PoseDessus,
     pub couloir: Option<Arc<Couloir>>,
     pub contour: Contour,
-    pub modulation: Modulation,
+    pub allure: Option<Allure>,
     pub traits: Vec<Direction>,
     pub bord: Vec<Direction>,
     pub trace: TraceDuBord,
@@ -75,7 +75,7 @@ impl PartialEq for Entrees {
             && self.photo == autre.photo
             && self.pose == autre.pose
             && self.contour == autre.contour
-            && self.modulation == autre.modulation
+            && self.allure == autre.allure
             && self.traits == autre.traits
             && self.bord == autre.bord
             && self.trace == autre.trace
@@ -243,7 +243,7 @@ impl Calcul {
     pub fn nouveau(entrees: Entrees, decalage: f64, bord_oppose: &[Direction]) -> Self {
         let depart = SolSimulation::nouveau(entrees.pose, entrees.couloir.clone());
         let calage = (!entrees.traits.is_empty())
-            .then(|| caler_sur_les_traits(&depart, &entrees.traits, entrees.modulation));
+            .then(|| caler_sur_les_traits(&depart, &entrees.traits, entrees.allure));
         let sol = match &calage {
             Some(Ok(calage)) => depart.avec_calage(calage),
             _ => depart,

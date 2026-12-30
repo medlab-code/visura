@@ -155,6 +155,9 @@ impl Simulation {
             if let Some(liste) = etat.liste() {
                 liste.clear();
                 etat.oter_le_vide();
+                if etat.saisie.traits.is_empty() {
+                    etat.saisie.allure = None;
+                }
             }
         });
     }

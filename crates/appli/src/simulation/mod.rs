@@ -111,7 +111,7 @@ use coeur::simulation::redressement::TraceDuBord;
 use coeur::simulation::repere_de_vue::RepereDeVue;
 use coeur::simulation::soleil::Soleil;
 use coeur::simulation::tampon::{SourceDuTampon, Tampon};
-use coeur::simulation::traits::{Modulation, TRAITS_MIN};
+use coeur::simulation::traits::{Allure, RefusCalage, TRAITS_MIN};
 use eframe::egui::Context;
 use geo::geodesie::LonLat;
 use serde::{Deserialize, Serialize};
@@ -160,7 +160,9 @@ pub enum Pointage {
 /// Ce que l'utilisateur a saisi sur une photo, dans l'ordre des clics.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Saisie {
-    pub modulation: Modulation,
+    /// Allure de la ligne discontinue, si le calage a dû la demander.
+    #[serde(default)]
+    pub allure: Option<Allure>,
     pub traits: Vec<Direction>,
     pub bord: Vec<Direction>,
     #[serde(default)]
@@ -183,7 +185,7 @@ pub struct Saisie {
 impl Default for Saisie {
     fn default() -> Self {
         Self {
-            modulation: Modulation::T2,
+            allure: None,
             traits: Vec::new(),
             bord: Vec::new(),
             bord_oppose: Vec::new(),
@@ -411,7 +413,7 @@ impl Simulation {
             pose: posee.pose,
             couloir: self.couloir(),
             contour: posee.contour,
-            modulation: saisie.modulation,
+            allure: saisie.allure,
             traits: saisie.traits.clone(),
             bord: saisie.bord.clone(),
             trace: saisie.trace,
@@ -472,8 +474,8 @@ impl Simulation {
         });
     }
 
-    pub fn choisir_la_modulation(&mut self, modulation: Modulation) {
-        self.modifier(|etat| etat.saisie.modulation = modulation);
+    pub fn choisir_l_allure(&mut self, allure: Option<Allure>) {
+        self.modifier(|etat| etat.saisie.allure = allure);
     }
 
     pub fn choisir_le_trace(&mut self, trace: TraceDuBord) {
@@ -586,6 +588,10 @@ impl Simulation {
         match self.pointage() {
             Pointage::Traits => match calage {
                 Some(Ok(_)) => "Sol calé : ajoutez des traits, ou terminez (Entrée)".to_owned(),
+                Some(Err(RefusCalage::PeriodeIndecise)) => {
+                    "Cliquez le trait suivant, ou choisissez la ligne ressemblante dans le panneau"
+                        .to_owned()
+                }
                 Some(Err(_)) if saisie.traits.len() >= TRAITS_MIN => {
                     "Calage refusé : voir le panneau".to_owned()
                 }
