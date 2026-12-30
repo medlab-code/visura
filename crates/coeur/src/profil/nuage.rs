@@ -219,22 +219,29 @@ impl Case {
         }
     }
 
-    /// Part de végétation de la case : retours multiples, ou végétation basse près du sol de la case.
+    /// Part de végétation de la case : seuls les points proches du sol comptent ; sous une canopée haute
+    /// (branches au-dessus de [`PRES_DU_SOL`]), les retours multiples du sol ne signalent pas de l'herbe.
     fn compter_la_vegetation(&mut self) {
-        self.tot = self.mix.len();
         let sol = mediane_haute(
             self.mix
                 .iter()
                 .filter(|(_, cls, _)| *cls == 2)
                 .map(|&(z, _, _)| z),
         );
-        self.veg = self
+        let a_canopee = self
             .mix
             .iter()
-            .filter(|&&(z, cls, retours)| {
-                retours > 1
-                    || ((3..=5).contains(&cls) && sol.is_some_and(|sol| z - sol <= PRES_DU_SOL))
-            })
+            .any(|&(z, cls, _)| (3..=5).contains(&cls) && sol.is_some_and(|s| z - s > PRES_DU_SOL));
+        let proches: Vec<_> = self
+            .mix
+            .iter()
+            .copied()
+            .filter(|&(z, _, _)| sol.is_none_or(|s| z - s <= PRES_DU_SOL))
+            .collect();
+        self.tot = proches.len();
+        self.veg = proches
+            .into_iter()
+            .filter(|&(_, cls, retours)| (3..=5).contains(&cls) || (!a_canopee && retours > 1))
             .count();
     }
 }
@@ -771,6 +778,28 @@ mod tests {
             fine.vegetation.len() == 8,
             "la végétation est notée case par case"
         );
+    }
+
+    #[test]
+    fn une_canopee_au_dessus_de_la_chaussee_n_est_pas_de_l_herbe_au_sol() {
+        let mut points = enrobe();
+        // Chaussée sous des branches hautes (+8 m) : retours multiples sur l'enrobé et la canopée,
+        // intensité modérée (70, entre 1,6× et 3,5× la référence 40). Aucune herbe au sol.
+        for k in 12..20 {
+            let x = k as f64 * CASE;
+            for rang in 0..6 {
+                points.push([x + 0.001 * f64::from(rang), 0.0, 100.0, 70.0, 2.0, 2.0]);
+            }
+            points.push([x + 0.01, 0.0, 108.0, 120.0, 5.0, 2.0]);
+            points.push([x + 0.02, 0.0, 108.2, 120.0, 5.0, 2.0]);
+        }
+        let fine = analyser(&demande(&points)).expect("analyse");
+        assert!(
+            fine.herbe.is_empty(),
+            "une canopée haute ne doit pas produire d'herbe au sol : {:?}",
+            fine.herbe
+        );
+        assert_eq!(fine.vegetation.len(), 8);
     }
 
     #[test]
