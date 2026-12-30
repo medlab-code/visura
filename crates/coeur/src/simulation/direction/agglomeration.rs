@@ -79,8 +79,8 @@ pub fn composer(
     if let Some(cartouche) = cartouche {
         w_total = w.max(cartouche.largeur);
         x_p = (w_total - w) / 2.0;
-        elements = cartouche.dessiner(w_total / 2.0 - cartouche.largeur / 2.0);
         y_p = cartouche.hauteur + 0.02 * hc;
+        elements = cartouche.dessiner(w_total / 2.0 - cartouche.largeur / 2.0, y_p);
     }
 
     let rect = |retrait: f64, rayon: f64| {

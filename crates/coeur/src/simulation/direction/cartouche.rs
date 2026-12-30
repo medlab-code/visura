@@ -12,6 +12,12 @@ use super::trace::{
     BLANC, CONTOUR, CYAN, JAUNE, NOIR, ROUGE, VERT, borde, plein, pose, rect_arrondi,
 };
 
+/// Couleurs du petit support galvanisé reliant le cartouche au panneau du dessous.
+const SUPPORT_BORD: &str = "#787d82";
+const SUPPORT_CENTRE: &str = "#969ba0";
+/// Largeur maximale (mm) du support vertical de liaison, alignée sur un mât de 40 mm.
+const LARGEUR_SUPPORT_MM: f64 = 40.0;
+
 struct Style {
     code: &'static str,
     fond: &'static str,
@@ -96,12 +102,27 @@ pub fn cartouche(
 }
 
 impl Cartouche {
-    /// Éléments SVG, coin haut gauche en (`x`, 0).
-    pub fn dessiner(&self, x: f64) -> Vec<String> {
+    /// Éléments SVG, coin haut gauche en (`x`, 0), avec un petit support vertical galvanisé jusqu'à `y_panneau`.
+    pub fn dessiner(&self, x: f64, y_panneau: f64) -> Vec<String> {
         let (w, h, hc) = (self.largeur, self.hauteur, self.hc);
         let rayon = 0.25 * hc;
         let fond = rect_arrondi(x, 0.0, w, h, [rayon, rayon, 0.0, 0.0]);
         let mut elements = Vec::new();
+        if y_panneau > h {
+            let largeur = (LARGEUR_SUPPORT_MM * UNITES_PAR_MM).min(0.28 * w);
+            let y0 = h - 2.0 * UNITES_PAR_MM;
+            let y1 = y_panneau + 4.0 * UNITES_PAR_MM;
+            let x_s = x + (w - largeur) / 2.0;
+            elements.push(plein(
+                SUPPORT_BORD,
+                &rect_arrondi(x_s, y0, largeur, y1 - y0, [0.0; 4]),
+            ));
+            let centre = 0.62 * largeur;
+            elements.push(plein(
+                SUPPORT_CENTRE,
+                &rect_arrondi(x + (w - centre) / 2.0, y0, centre, y1 - y0, [0.0; 4]),
+            ));
+        }
         if let Some(listel) = self.style.listel {
             let ep = (0.03 * hc).max(16.0);
             let r = (rayon - ep).max(0.0);

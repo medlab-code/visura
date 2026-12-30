@@ -3,7 +3,7 @@
 
 //! Panneaux de position à pointe de flèche D21a et D21b (`d21.py`, `mentions.py`).
 
-use super::cartouche::{Cartouche, cartouche};
+use super::cartouche::cartouche;
 use super::dimensions::{UNITES_PAR_MM, gamme_superieure, normaliser};
 use super::ligne::{Ligne, vectoriser};
 use super::polices::Police;
@@ -205,12 +205,11 @@ pub fn composer(
     let hauteurs: Vec<f64> = mesurees.iter().map(|l| l.hauteur / UNITES_PAR_MM).collect();
     let largeur_pour = |hauteurs: &[f64]| {
         let reculs = hauteurs.iter().map(|h| EPAULE * h * UNITES_PAR_MM);
-        let cartouche = w_cartouche.map(|w| w + reculs.clone().fold(0.0, f64::max));
         mesurees
             .iter()
             .zip(reculs)
             .map(|(l, r)| l.largeur_sans_pointe + r)
-            .chain(cartouche)
+            .chain(w_cartouche)
             .fold(0.0, f64::max)
             / UNITES_PAR_MM
     };
@@ -224,8 +223,8 @@ pub fn composer(
     let mut elements = Vec::new();
     let mut y = 0.0;
     if let Some(cartouche) = &cartouche {
-        elements = poser_cartouche(cartouche, sens, w, &mesurees);
         y = cartouche.hauteur + 0.28 * hc_max;
+        elements = cartouche.dessiner((w - cartouche.largeur) / 2.0, y);
     }
     let haut_du_cartouche = y;
     let mut places = Vec::new();
@@ -243,22 +242,6 @@ pub fn composer(
         compose.ajouter_une_zone(partie, rect);
     }
     Ok(compose)
-}
-
-/// Cartouche centré sur la partie rectangulaire commune à toutes les lames.
-fn poser_cartouche(
-    cartouche: &Cartouche,
-    sens: Sens,
-    w: f64,
-    lames: &[LameMesuree],
-) -> Vec<String> {
-    let recul = EPAULE * lames.iter().map(|l| l.hauteur).fold(0.0, f64::max);
-    let centre = (w - recul) / 2.0;
-    let centre = match sens {
-        Sens::Droite => centre,
-        Sens::Gauche => recul + centre,
-    };
-    cartouche.dessiner(centre - cartouche.largeur / 2.0)
 }
 
 fn dessiner(lame: &LameMesuree, sens: Sens, y: f64, w: f64, elements: &mut Vec<String>) {

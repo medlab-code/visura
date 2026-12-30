@@ -421,5 +421,48 @@ fn le_cartouche_dit_la_hauteur_qu_il_prend_en_haut() {
         let compose = panneau.composer().expect("dessin");
         assert_eq!(compose.cartouche > 0.0, avec, "{route:?}");
         assert!(compose.cartouche < compose.taille[1] / 2.0);
+        assert_eq!(compose.svg.contains("#787d82"), avec, "{route:?}");
+        assert_eq!(compose.svg.contains("#969ba0"), avec, "{route:?}");
     }
+}
+
+#[test]
+fn le_cartouche_d21_est_centre_sur_le_mat() {
+    let x_support = |sens| {
+        let mut saisie = PanneauCompose::fleches();
+        let PanneauCompose::Fleches { route, sens: s, .. } = &mut saisie else {
+            unreachable!()
+        };
+        *route = Some("D 970".to_owned());
+        *s = sens;
+        let compose = saisie.composer().expect("dessin");
+        let svg = &compose.svg;
+        // Premier tracé du support (#787d82) : "M <x0>,<y0> H <x1> ..."
+        let debut = svg.find("fill=\"#787d82\"").expect("support");
+        let d = svg[debut..].find(" d=\"M ").expect("chemin") + debut + 6;
+        let x0: f64 = svg[d..]
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .next()
+            .expect("x0")
+            .parse()
+            .expect("nombre");
+        let h = svg[d..].find(" H ").expect("H") + d + 3;
+        let x1: f64 = svg[h..]
+            .split(|c: char| c.is_whitespace() || c == '"')
+            .next()
+            .expect("x1")
+            .parse()
+            .expect("nombre");
+        let viewbox = svg.find("viewBox=\"").expect("viewBox") + 9;
+        let fin = viewbox + svg[viewbox..].find('"').expect("guillemet");
+        let w: f64 = svg[viewbox..fin]
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .nth(2)
+            .expect("largeur")
+            .parse()
+            .expect("nombre");
+        ((x0 + x1) / 2.0 - w / 2.0).abs()
+    };
+    assert!(x_support(Sens::Droite) < 1.0);
+    assert!(x_support(Sens::Gauche) < 1.0);
 }

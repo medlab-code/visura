@@ -119,8 +119,8 @@ pub fn composer(registres: &[Registre], route: Option<&str>, hb: f64) -> Result<
     let mut elements = Vec::new();
     let mut y = 0.0;
     if let Some(cartouche) = &cartouche {
-        elements = cartouche.dessiner((w - cartouche.largeur) / 2.0);
         y = cartouche.hauteur + 0.28 * hc_max;
+        elements = cartouche.dessiner((w - cartouche.largeur) / 2.0, y);
     }
     let haut_du_cartouche = y;
     let mut places = Vec::new();
