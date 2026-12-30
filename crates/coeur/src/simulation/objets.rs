@@ -506,6 +506,34 @@ impl Panneau {
             .map_or((1, 0.0), |serie| (serie.exemplaires(), serie.intervalle));
         (0..nombre).map(move |k| premiere + f64::from(k) * intervalle)
     }
+
+    /// Famille officielle du support d'après le dessin le plus contraignant qu'il porte.
+    pub fn type_support(&self, supports_importes: &[TypeSupport]) -> TypeSupport {
+        self.dessins
+            .iter()
+            .flatten()
+            .filter_map(|&d| match d {
+                Dessin::Modele(_) => Some(TypeSupport::Sp),
+                Dessin::Importe(rang) => supports_importes.get(rang as usize).copied(),
+            })
+            .max()
+            .unwrap_or(TypeSupport::Sp)
+    }
+
+    /// Remet `section_de_mat` sur `Auto` si la section choisie n'est plus compatible avec `supports_importes`.
+    pub fn normaliser_section(&mut self, supports_importes: &[TypeSupport]) -> bool {
+        if self.section_de_mat != SectionDeMat::Auto
+            && !self
+                .type_support(supports_importes)
+                .sections()
+                .contains(&self.section_de_mat)
+        {
+            self.section_de_mat = SectionDeMat::Auto;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -619,5 +647,33 @@ mod tests {
         ancien.as_object_mut().expect("objet").remove("inclinaison");
         let lu: Panneau = serde_json::from_value(ancien).expect("lecture");
         assert_eq!(lu, Panneau::default());
+    }
+
+    #[test]
+    fn la_section_de_mat_se_normalise_selon_le_support() {
+        let supports = [TypeSupport::Sd1, TypeSupport::Sd2, TypeSupport::Sd3];
+        let mut panneau = Panneau {
+            dessins: [Some(Dessin::Modele(Modele::default())), None, None],
+            section_de_mat: SectionDeMat::Rond90,
+            ..Panneau::default()
+        };
+        assert_eq!(panneau.type_support(&supports), TypeSupport::Sp);
+        // Rond 90 mm refusé en SP → revient en Auto
+        assert!(panneau.normaliser_section(&supports));
+        assert_eq!(panneau.section_de_mat, SectionDeMat::Auto);
+
+        // Ajout d'un dessin SD2 + SD1 : le plus contraignant (SD2) l'emporte et garde Rond 90 mm
+        panneau.dessins[1] = Some(Dessin::Importe(1));
+        panneau.dessins[2] = Some(Dessin::Importe(0));
+        panneau.section_de_mat = SectionDeMat::Rond90;
+        assert_eq!(panneau.type_support(&supports), TypeSupport::Sd2);
+        assert!(!panneau.normaliser_section(&supports));
+        assert_eq!(panneau.section_de_mat, SectionDeMat::Rond90);
+
+        // En SD3, Rond 90 mm n'est plus proposé → normalisé à Auto
+        panneau.dessins[0] = Some(Dessin::Importe(2));
+        assert_eq!(panneau.type_support(&supports), TypeSupport::Sd3);
+        assert!(panneau.normaliser_section(&supports));
+        assert_eq!(panneau.section_de_mat, SectionDeMat::Auto);
     }
 }

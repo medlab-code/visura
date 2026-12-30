@@ -566,6 +566,8 @@ impl Simulation {
         brouillon.dessin = self.rang_du_dessin(dessin);
         brouillon.refus = None;
         panneau.dessins[brouillon.place] = Some(Dessin::Importe(brouillon.dessin));
+        let supports = self.supports_importes();
+        panneau.normaliser_section(&supports);
         let objet = brouillon.objet;
         self.modifier_sur(&brouillon.photo, |etat| {
             etat.saisie.objets[objet].objet = Objet::Panneau(panneau);

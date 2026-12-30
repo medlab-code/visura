@@ -247,6 +247,7 @@ fn liste(ui: &mut Ui, simulation: &mut Simulation) {
             detail: detail(simulation, rang, &pose.objet),
             alerte: pose.visible && !simulation.alertes_a_voir(rang).is_empty(),
             visible: pose.visible,
+            dupliquer: Some(simulation.copie_de(rang).map(|_| ())),
             choisie: false,
             infobulle: "Régler",
         };
@@ -257,6 +258,7 @@ fn liste(ui: &mut Ui, simulation: &mut Simulation) {
     match demande {
         Some((rang, Demande::Choisir)) => simulation.choisir(rang),
         Some((rang, Demande::Basculer)) => simulation.basculer_la_visibilite(rang),
+        Some((rang, Demande::Dupliquer)) => simulation.dupliquer(rang),
         Some((rang, Demande::Supprimer)) => simulation.supprimer(rang),
         None => {}
     }

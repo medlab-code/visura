@@ -166,6 +166,120 @@ fn un_dessin_importe_se_pose_et_se_redimensionne() {
 }
 
 #[test]
+fn la_section_de_mat_se_normalise_dans_le_modele() {
+    use coeur::simulation::modeles::Modele;
+    use coeur::simulation::objets::SectionDeMat;
+
+    // 1. Changer un panneau SD2 (Rond90) en SP normalise aussitôt sa section en Auto
+    let (mut simulation, _photo) = scene();
+    let dessin = crate::simulation::format::tests::svg("#00aa00");
+    simulation.ajouter_un_dessin_importe(dessin);
+    let p_sd2 = Panneau {
+        section_de_mat: SectionDeMat::Rond90,
+        ..panneau(&simulation)
+    };
+    simulation.changer(0, Objet::Panneau(p_sd2));
+    assert_eq!(panneau(&simulation).section_de_mat, SectionDeMat::Rond90);
+    simulation.changer(
+        0,
+        Objet::Panneau(Panneau {
+            dessins: [Some(Dessin::Modele(Modele::default())), None, None],
+            ..panneau(&simulation)
+        }),
+    );
+    assert_eq!(panneau(&simulation).section_de_mat, SectionDeMat::Auto);
+
+    // 2. Élargir un dessin importé au-delà de 2,50 m (SD2 -> SD3) normalise Rond76 en Auto
+    let mut p_sd2_76 = Panneau {
+        dessins: [Some(Dessin::Importe(0)), None, None],
+        section_de_mat: SectionDeMat::Rond76,
+        ..panneau(&simulation)
+    };
+    simulation.changer(0, Objet::Panneau(p_sd2_76));
+    assert_eq!(panneau(&simulation).section_de_mat, SectionDeMat::Rond76);
+    simulation.regler_la_largeur_importee(0, 3.0);
+    assert_eq!(panneau(&simulation).section_de_mat, SectionDeMat::Auto);
+
+    // 3. Intégrer une simulation contenant une section incompatible la normalise dès l'ouverture
+    let photo_uuid = crate::dossier::format::essais::PHOTO;
+    let (_, photo_reprise) = crate::simulation::essais::scene_de(photo_uuid);
+    let json = serde_json::json!({
+        "format": "visura/simulation",
+        "version": 1,
+        "dessins": [],
+        "amenagements": [{
+            "objets": [{
+                "objet": {
+                    "Panneau": {
+                        "dessins": [{"Modele": "C113"}, null, null],
+                        "gamme": "Normale",
+                        "decalage": 2.0,
+                        "abscisse": 15.0,
+                        "pied": 0.0,
+                        "hauteur": 1.0,
+                        "rotation": 3.0,
+                        "retourne": false,
+                        "repetition": null,
+                        "section_de_mat": "Rond90"
+                    }
+                },
+                "visible": true
+            }],
+            "u_cm": 5.0,
+            "lieu": "RaseCampagne"
+        }],
+        "vues": [{
+            "photo": photo_reprise.id,
+            "amenagement": 0,
+            "repere": {"origine": 0.0, "sens": 1.0},
+            "origine_calculee": null,
+            "saisie": {
+                "modulation": "T2",
+                "traits": [],
+                "bord": [],
+                "bord_oppose": [],
+                "decalage": -7.0,
+                "effacements": [],
+                "masques": [],
+                "tampons": []
+            },
+            "teintes": {
+                "usure": 0.15,
+                "eclaircissement": 0.25,
+                "ombres": true,
+                "force_des_ombres": 0.5,
+                "luminosite_des_panneaux": 1.0,
+                "image_redressee": true
+            },
+            "teintes_de_depart": {
+                "usure": 0.15,
+                "eclaircissement": 0.25,
+                "ombres": true,
+                "force_des_ombres": 0.5,
+                "luminosite_des_panneaux": 1.0,
+                "image_redressee": true
+            },
+            "cadrage": null,
+            "position": {"lon": 5.04, "lat": 47.32},
+            "cap": 0.0,
+            "reference": []
+        }]
+    });
+    // Garantir que l'objet du JSON garde bien l'attribut avant lecture
+    assert_eq!(
+        json["amenagements"][0]["objets"][0]["objet"]["Panneau"]["section_de_mat"],
+        "Rond90"
+    );
+    let texte = serde_json::to_string(&json).expect("json");
+    let gardee = crate::simulation::format::SimulationGardee::lire(&texte).expect("lecture");
+    let mut reprise = Simulation::default();
+    reprise.suivre(Some(&photo_reprise), None);
+    reprise.integrer(gardee);
+    p_sd2_76 = panneau(&reprise);
+    assert_eq!(p_sd2_76.section_de_mat, SectionDeMat::Auto);
+}
+
+#[test]
 fn l_heure_universelle_de_l_imajbox_n_est_pas_prise_pour_l_heure_locale() {
     let (_, mut photo) = scene();
     photo.date = Some("2025-05-22T13:59:08.692+02:00".to_owned());

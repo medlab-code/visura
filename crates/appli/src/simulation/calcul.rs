@@ -43,7 +43,10 @@ use crate::simulation::source::{
 const PAS: f64 = 0.5;
 const PAS_PROCHE: f64 = 0.25;
 const PROCHE: f64 = 15.0;
-/// Écart (m) entre les traits transversaux.
+/// Écart (m) entre les traits transversaux près de la caméra, jusqu'à [`TRANSVERSAUX_PROCHES`].
+const ECART_DES_TRANSVERSAUX_PROCHES: f64 = 5.0;
+const TRANSVERSAUX_PROCHES: f64 = 30.0;
+/// Écart (m) entre les traits transversaux au-delà de [`TRANSVERSAUX_PROCHES`].
 const ECART_DES_TRANSVERSAUX: f64 = 10.0;
 /// Distance (m) au-delà de laquelle ils s'espacent, et leur écart alors : choix de Visura, ils se toucheraient.
 const TRANSVERSAUX_SERRES: f64 = 100.0;
@@ -719,10 +722,15 @@ impl Calcul {
         ecart_a: impl Fn(f64) -> Option<f64>,
     ) -> Vec<Transversal> {
         (1..)
-            .map(|k| f64::from(k) * ECART_DES_TRANSVERSAUX)
+            .map(|k| f64::from(k) * ECART_DES_TRANSVERSAUX_PROCHES)
             .take_while(|distance| droit + distance <= courbe.longueur())
             .filter(|distance| droit + distance >= 0.0)
-            .filter(|distance| *distance <= TRANSVERSAUX_SERRES || distance % ECART_AU_LOIN == 0.0)
+            .filter(|distance| {
+                *distance <= TRANSVERSAUX_PROCHES
+                    || (*distance <= TRANSVERSAUX_SERRES
+                        && distance % ECART_DES_TRANSVERSAUX == 0.0)
+                    || distance % ECART_AU_LOIN == 0.0
+            })
             .filter_map(|distance| {
                 let ecart = ecart_a(droit + distance)?;
                 let pas = (ecart.abs() / PAS).ceil().max(1.0) as u32;

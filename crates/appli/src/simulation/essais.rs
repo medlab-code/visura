@@ -301,6 +301,28 @@ mod tests {
         assert!(calcul.bord_oppose.is_none());
     }
 
+    #[test]
+    fn les_reperes_sont_tous_les_5_m_pres_de_la_camera_puis_tous_les_10_m() {
+        let (mut simulation, photo) = scene();
+        let sol = verite(simulation.posee().expect("posée").pose);
+        simulation.choisir_le_pointage(Pointage::Bord);
+        simulation.pointer(&photo.id, vue(&sol, BORD, 4.0));
+        let calcul = simulation.calcul().expect("calcul");
+        let distances: Vec<f64> = calcul
+            .traces
+            .transversaux
+            .iter()
+            .map(|t| t.distance)
+            .collect();
+        for attendu in [5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0] {
+            assert!(
+                distances.contains(&attendu),
+                "{attendu} absent : {distances:?}"
+            );
+        }
+        assert!(!distances.contains(&35.0), "35 m ne devrait pas être tracé");
+    }
+
     impl Simulation {
         fn effacer_la_liste_des_traits_pour_essai(&mut self) {
             self.choisir_le_pointage(Pointage::Traits);

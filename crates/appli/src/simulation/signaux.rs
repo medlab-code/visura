@@ -348,6 +348,7 @@ impl Simulation {
         if let Some(dessin) = Arc::make_mut(&mut self.importes).get_mut(rang) {
             dessin.regler_la_largeur(largeur);
         }
+        self.normaliser_sections_panneaux();
         self.annulation.noter_un_changement();
         self.actualiser();
     }

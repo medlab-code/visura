@@ -414,6 +414,7 @@ fn deja_retouche(ui: &mut Ui, simulation: &mut Simulation) {
                 Some(Avancement::Echec(_) | Avancement::Pret(0))
             ),
             visible: element.visible,
+            dupliquer: None,
             choisie: element.outil == outil && en_cours == Some(element.rang),
             infobulle: "Reprendre",
         };
@@ -433,6 +434,6 @@ fn deja_retouche(ui: &mut Ui, simulation: &mut Simulation) {
         }
         Some((Pointage::Tampons, rang, Demande::Supprimer)) => simulation.supprimer_le_tampon(rang),
         Some((_, rang, Demande::Supprimer)) => simulation.supprimer_le_masque(rang),
-        None => {}
+        Some((_, _, Demande::Dupliquer)) | None => {}
     }
 }

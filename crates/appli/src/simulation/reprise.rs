@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use coeur::simulation::objets::Objet;
+
 use crate::simulation::etape::{Etape, tache_de_calage};
 use crate::simulation::format::{Contenu, SimulationGardee, VueEcrite, rangs_des_dessins};
 use crate::simulation::gestes::Prise;
@@ -102,10 +104,16 @@ impl Simulation {
             .map(|dessin| self.rang_du_dessin(dessin))
             .collect();
         let premier = self.prochain_amenagement;
+        let supports = self.supports_importes();
         for mut amenagement in contenu.amenagements {
             for rang in rangs_des_dessins(&mut amenagement.objets) {
                 // Les rangs ont été vérifiés à la lecture
                 *rang = rangs[*rang as usize];
+            }
+            for pose in &mut amenagement.objets {
+                if let Objet::Panneau(panneau) = &mut pose.objet {
+                    panneau.normaliser_section(&supports);
+                }
             }
             self.amenagements
                 .insert(self.prochain_amenagement, amenagement);
@@ -116,7 +124,12 @@ impl Simulation {
             let a_des_objets = amenagement
                 .and_then(|id| self.amenagements.get(&id))
                 .is_some_and(|a| !a.objets.is_empty());
-            let saisie = vue.saisie;
+            let mut saisie = vue.saisie;
+            for pose in &mut saisie.objets {
+                if let Objet::Panneau(panneau) = &mut pose.objet {
+                    panneau.normaliser_section(&supports);
+                }
+            }
             let etape = Etape::de_depart(&saisie, a_des_objets);
             let mut etat = EtatDeLaPhoto {
                 // Sur l'aménagement, un clic n'ajoute aucun point à ce qui est repris

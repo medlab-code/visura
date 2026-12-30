@@ -28,7 +28,7 @@ const POINTEUR_IMMOBILE: f32 = 4.0;
 const RAYON_DE_CARTE: u8 = 8;
 const RAYON_DE_PASTILLE: f32 = 10.0;
 const HAUTEUR_DE_TUILE: f32 = 72.0;
-const HAUTEUR_DE_LIGNE: f32 = 46.0;
+pub(crate) const HAUTEUR_DE_LIGNE: f32 = 46.0;
 const COTE_DE_VIGNETTE: f32 = 32.0;
 
 pub fn vigilance(ui: &mut Ui, texte: &str) {
@@ -153,6 +153,7 @@ pub fn largeur_de_tuile(ui: &Ui) -> f32 {
 pub enum Demande {
     Choisir,
     Basculer,
+    Dupliquer,
     Supprimer,
 }
 
@@ -167,6 +168,7 @@ pub struct LigneDeListe<'a> {
     pub detail: String,
     pub alerte: bool,
     pub visible: bool,
+    pub dupliquer: Option<Result<(), &'static str>>,
     pub choisie: bool,
     pub infobulle: &'a str,
 }
@@ -226,6 +228,20 @@ pub fn ligne_de_liste(
     ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
     if bouton_icone(ui, Icone::Supprimer, "Supprimer").clicked() {
         demande = Some(Demande::Supprimer);
+    }
+    if let Some(possible) = ligne.dupliquer {
+        let clic = ui
+            .add_enabled_ui(possible.is_ok(), |ui| {
+                bouton_icone(ui, Icone::Copier, "Dupliquer")
+            })
+            .inner;
+        match possible {
+            Ok(()) if clic.clicked() => demande = Some(Demande::Dupliquer),
+            Ok(()) => {}
+            Err(raison) => {
+                clic.on_disabled_hover_text(raison);
+            }
+        }
     }
     let (oeil, infobulle) = if ligne.visible {
         (Icone::Oeil, "Masquer")

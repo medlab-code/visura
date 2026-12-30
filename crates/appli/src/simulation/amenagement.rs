@@ -193,6 +193,7 @@ impl Simulation {
 
     /// Ajoute `objet` tel qu'il est et le choisit.
     pub(super) fn poser(&mut self, objet: Objet) {
+        let objet = self.normaliser_objet(objet);
         self.modifier(|etat| {
             etat.saisie.objets.push(ObjetPose {
                 objet,
@@ -253,11 +254,38 @@ impl Simulation {
     }
 
     pub fn changer(&mut self, rang: usize, objet: Objet) {
+        let objet = self.normaliser_objet(objet);
         self.modifier(|etat| {
             if let Some(pose) = etat.saisie.objets.get_mut(rang) {
                 pose.objet = objet;
             }
         });
+    }
+
+    fn normaliser_objet(&self, mut objet: Objet) -> Objet {
+        if let Objet::Panneau(panneau) = &mut objet {
+            let supports = self.supports_importes();
+            panneau.normaliser_section(&supports);
+        }
+        objet
+    }
+
+    pub(super) fn normaliser_sections_panneaux(&mut self) {
+        let supports = self.supports_importes();
+        for amenagement in self.amenagements.values_mut() {
+            for pose in &mut amenagement.objets {
+                if let Objet::Panneau(panneau) = &mut pose.objet {
+                    panneau.normaliser_section(&supports);
+                }
+            }
+        }
+        for etat in self.photos.values_mut() {
+            for pose in &mut etat.saisie.objets {
+                if let Objet::Panneau(panneau) = &mut pose.objet {
+                    panneau.normaliser_section(&supports);
+                }
+            }
+        }
     }
 
     pub fn basculer_la_visibilite(&mut self, rang: usize) {

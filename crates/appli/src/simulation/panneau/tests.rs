@@ -338,3 +338,50 @@ fn le_menu_ligne_s_ouvre_et_ajoute_une_ligne() {
         );
     }
 }
+
+#[test]
+fn cliquer_dupliquer_dans_la_liste_du_projet_ajoute_une_copie() {
+    let (mut simulation, _) = scene();
+    simulation.ajouter(Objet::Panneau(Panneau::default()));
+    simulation.deselectionner();
+    assert_eq!(simulation.objets().len(), 1);
+    let contexte = Context::default();
+    let mut cote = None;
+    let mut ligne_rect = None;
+    let entree = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0))),
+        ..RawInput::default()
+    };
+    let mut sortie = contexte.run_ui(entree, |ui| {
+        ui.set_max_width(LARGEUR);
+        afficher(ui, &mut simulation, None);
+        cote = Some(ui.spacing().interact_size.y);
+    });
+    fn chercher_ligne(shape: &Shape, trouve: &mut Option<Rect>) {
+        match shape {
+            Shape::Rect(rect)
+                if (rect.rect.height()
+                    - crate::simulation::panneau_composants::HAUTEUR_DE_LIGNE)
+                    .abs()
+                    < 0.5
+                    && rect.rect.width() > 150.0 =>
+            {
+                *trouve = Some(rect.rect);
+            }
+            Shape::Vec(liste) => liste.iter().for_each(|s| chercher_ligne(s, trouve)),
+            _ => {}
+        }
+    }
+    for forme in &sortie.shapes {
+        chercher_ligne(&forme.shape, &mut ligne_rect);
+    }
+    sortie.textures_delta.clear();
+    let zone = ligne_rect.expect("rectangle de la ligne de liste");
+    let cote = cote.expect("cote");
+    let y_boutons = (zone.top() + 5.0 + zone.bottom() - 4.0) / 2.0;
+    let x_dupliquer = zone.right() - 4.0 - cote - 2.0 - cote / 2.0;
+    let cible = pos2(x_dupliquer, y_boutons);
+    clic_sur(&contexte, &mut simulation, None, cible);
+    assert_eq!(simulation.objets().len(), 2);
+    assert_eq!(simulation.objet_en_page(), Some(1));
+}

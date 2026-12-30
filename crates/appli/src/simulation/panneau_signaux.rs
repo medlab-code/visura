@@ -161,21 +161,7 @@ pub fn page(ui: &mut Ui, simulation: &mut Simulation, rang: usize) {
     support(ui, simulation, &mut panneau);
     largeurs_importees(ui, simulation, &panneau);
     let supports = simulation.supports_importes();
-    let type_support = panneau
-        .dessins
-        .iter()
-        .flatten()
-        .filter_map(|&d| match d {
-            Dessin::Modele(_) => Some(TypeSupport::Sp),
-            Dessin::Importe(rang) => supports.get(rang as usize).copied(),
-        })
-        .max()
-        .unwrap_or(TypeSupport::Sp);
-    if panneau.section_de_mat != SectionDeMat::Auto
-        && !type_support.sections().contains(&panneau.section_de_mat)
-    {
-        panneau.section_de_mat = SectionDeMat::Auto;
-    }
+    let type_support = panneau.type_support(&supports);
     let lettres = panneau_texte::lettres(simulation, rang);
     let resume = resume_des_reglages_fins(&panneau, lettres.as_deref());
     reglages_fins(ui, "fins du panneau", &resume, |ui| {
