@@ -871,6 +871,25 @@ impl Visura {
                 == services::panoramax::Projection::Equirectangulaire,
         });
         let mesures = &mut self.hauteur.mesures;
+        let vue_dessus = &mut self.vue_dessus;
+        let rendu_dessus = &mut self.rendu_dessus;
+        let mut rendre_vignette = || {
+            let wgpu = cadre.wgpu_render_state()?;
+            let mut renderer = wgpu.renderer.write();
+            let rendu_photo = renderer.callback_resources.get_mut::<RenduPhoto>()?;
+            let masque = (!rendu_photo.masque_defini())
+                .then(|| vue_dessus.masque_pour_export((&wgpu.device, &wgpu.queue), rendu_dessus))
+                .flatten();
+            rendu_photo.rendre_vignette_pdf(
+                &wgpu.device,
+                &wgpu.queue,
+                [
+                    profil::export::LARGEUR_VIGNETTE_PX,
+                    profil::export::HAUTEUR_VIGNETTE_PX,
+                ],
+                masque,
+            )
+        };
         if profil::afficher(
             contexte,
             Some(cadre),
@@ -878,6 +897,7 @@ impl Visura {
             &mut self.profil,
             photo,
             mesures,
+            &mut rendre_vignette,
         ) {
             self.basculer_le_profil();
         }

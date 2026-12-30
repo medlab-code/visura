@@ -24,6 +24,7 @@ use crate::boite::fiche::{interrupteur, intertitre};
 use crate::carte::barre_outils_carte::{self, bouton_de_barre};
 use crate::icones::Icone;
 use crate::mesures::mesure_hauteur::Mesures;
+use crate::photo::rendu_photo::CopieVignette;
 
 /// Taille à la première ouverture (valeur de départ, à ajuster à l'essai) : egui retient ensuite taille et place.
 const TAILLE: Vec2 = vec2(780.0, 460.0);
@@ -71,6 +72,7 @@ pub fn afficher(
     profil: &mut ProfilEnTravers,
     photo: Option<PhotoDuProfil>,
     mesures: &mut Mesures,
+    rendre_vignette: &mut dyn FnMut() -> Option<CopieVignette>,
 ) -> bool {
     let place = contexte.content_rect().shrink(MARGE);
     let mut ouverte = true;
@@ -101,6 +103,7 @@ pub fn afficher(
             profil,
             photo.as_ref(),
             mesures,
+            rendre_vignette,
         );
         analyse_et_export(ui, profil, photo.as_ref());
         contenu(ui, profil, photo.as_ref(), mesures);
@@ -115,11 +118,19 @@ fn commandes(
     profil: &mut ProfilEnTravers,
     photo: Option<&PhotoDuProfil>,
     mesures: &mut Mesures,
+    rendre_vignette: &mut dyn FnMut() -> Option<CopieVignette>,
 ) {
     ui.scope(|ui| {
         // Texte, réglette et boutons à la même hauteur, donc sur la même ligne de base.
         ui.spacing_mut().interact_size.y = barre_outils_carte::HAUTEUR;
-        rangee_de_commandes(ui, (fenetre_parente, client), profil, photo, mesures);
+        rangee_de_commandes(
+            ui,
+            (fenetre_parente, client),
+            profil,
+            photo,
+            mesures,
+            rendre_vignette,
+        );
     });
 }
 
@@ -129,6 +140,7 @@ fn rangee_de_commandes(
     profil: &mut ProfilEnTravers,
     photo: Option<&PhotoDuProfil>,
     mesures: &mut Mesures,
+    rendre_vignette: &mut dyn FnMut() -> Option<CopieVignette>,
 ) {
     ui.spacing_mut().item_spacing.x = 4.0;
     ui.spacing_mut().slider_width = LARGEUR_REGLETTE;
@@ -163,7 +175,7 @@ fn rangee_de_commandes(
         }
         ui.separator();
         bouton_d_analyse(ui, client, profil, photo);
-        commandes_export(ui, fenetre_parente, client, profil, photo);
+        commandes_export(ui, fenetre_parente, client, profil, photo, rendre_vignette);
     });
 }
 
@@ -173,6 +185,7 @@ fn commandes_export(
     client: &Arc<ClientWeb>,
     profil: &mut ProfilEnTravers,
     photo: Option<&PhotoDuProfil>,
+    rendre_vignette: &mut dyn FnMut() -> Option<CopieVignette>,
 ) {
     let pret = photo.filter(|p| matches!(profil.etape(p.id), Etape::Pret(_)));
     let en_cours = profil.export.en_cours();
@@ -205,6 +218,7 @@ fn commandes_export(
         if clic_png {
             export.lancer_png(&ctx, fenetre_parente, &sujet, lieu.as_deref(), sombre);
         } else if clic_pdf {
+            let copie_vignette = rendre_vignette();
             export.lancer_pdf(
                 &ctx,
                 fenetre_parente,
@@ -212,6 +226,7 @@ fn commandes_export(
                 &sujet,
                 photo,
                 lieu.as_deref(),
+                copie_vignette,
             );
         }
     }
@@ -622,7 +637,8 @@ mod tests {
                             &client,
                             &mut profil,
                             Some(photo),
-                            &mut Mesures::default()
+                            &mut Mesures::default(),
+                            &mut || None,
                         ));
                     });
                     sortie.textures_delta.clear();

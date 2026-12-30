@@ -490,17 +490,20 @@ fn echantillon_bilineaire(img: &RgbImage, u: f64, v: f64) -> Rgb<u8> {
     Rgb(c)
 }
 
-fn encoder_jpeg(img: &RgbImage) -> Option<Vec<u8>> {
+/// Encode un tampon RGB8 serré (`largeur × hauteur × 3`) en JPEG (qualité 85).
+pub fn encoder_rgb_jpeg(largeur: u32, hauteur: u32, rgb: &[u8]) -> Option<Vec<u8>> {
+    if largeur == 0 || hauteur == 0 || rgb.len() != (largeur * hauteur * 3) as usize {
+        return None;
+    }
     let mut sortie = Vec::new();
     let mut enc = JpegEncoder::new_with_quality(Cursor::new(&mut sortie), QUALITE_JPEG);
-    enc.encode(
-        img.as_raw(),
-        img.width(),
-        img.height(),
-        ExtendedColorType::Rgb8,
-    )
-    .ok()?;
+    enc.encode(rgb, largeur, hauteur, ExtendedColorType::Rgb8)
+        .ok()?;
     Some(sortie)
+}
+
+fn encoder_jpeg(img: &RgbImage) -> Option<Vec<u8>> {
+    encoder_rgb_jpeg(img.width(), img.height(), img.as_raw())
 }
 
 fn mercator_x(lon_deg: f64) -> f64 {
@@ -547,5 +550,12 @@ mod tests {
         let vue = projeter_equirectangulaire(&img, 32, 16);
         assert_eq!(vue.dimensions(), (32, 16));
         assert_eq!(vue.get_pixel(16, 8).0, [120, 140, 160]);
+    }
+
+    #[test]
+    fn l_encodage_rgb_jpeg_verifie_la_taille_et_ecrit_un_jpeg() {
+        assert!(encoder_rgb_jpeg(4, 4, &[0u8; 3]).is_none());
+        let jpeg = encoder_rgb_jpeg(4, 4, &[128u8; 4 * 4 * 3]).expect("JPEG valide");
+        assert!(jpeg.starts_with(&[0xff, 0xd8]));
     }
 }

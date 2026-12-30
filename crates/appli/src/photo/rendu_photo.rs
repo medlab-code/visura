@@ -639,6 +639,88 @@ impl RenduPhoto {
         }
     }
 
+    /// Rend une vignette frontale de la photo affichée (pour le PDF du profil en travers) avec le véhicule masqué
+    /// quand un masque est déjà présent ou fourni par `masque_temporaire`. Ne modifie pas l'état affiché.
+    pub fn rendre_vignette_pdf(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        taille: [u32; 2],
+        masque_temporaire: Option<Masque>,
+    ) -> Option<CopieVignette> {
+        let (mut parametres, table) = self.affiche?;
+        let [largeur, hauteur] = taille;
+        if largeur == 0 || hauteur == 0 {
+            return None;
+        }
+        let rapport = f64::from(largeur) / f64::from(hauteur);
+        if parametres.projection == ProjectionImage::Equirectangulaire {
+            parametres.vue.lacet = 0.0;
+            parametres.vue.tangage = -0.07;
+            parametres.vue.champ_vertical =
+                2.0 * ((85.0_f64.to_radians() * 0.5).tan() / rapport).atan();
+        }
+        parametres.rapport = rapport;
+        parametres.taille_pixels = taille.map(|n| n as f32);
+        parametres.vehicule_masque = true;
+
+        let mut masque_pose = false;
+        if self.masque.is_none() && masque_temporaire.is_some() {
+            self.definir_le_masque(device, queue, masque_temporaire);
+            masque_pose = true;
+        }
+
+        self.ecrire_parametres(queue, Cible::Principale, &parametres, &table);
+        let cible = creer_image_exportee(device, taille, self.format);
+        let alignement = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let octets_par_ligne = (largeur * 4).div_ceil(alignement) * alignement;
+        let tampon = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("vignette PDF"),
+            size: u64::from(octets_par_ligne) * u64::from(hauteur),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut encodeur =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let vue = cible.create_view(&wgpu::TextureViewDescriptor::default());
+        self.dessiner_la_photo(&mut passe_de_couche(&mut encodeur, &vue, true), &parametres);
+        encodeur.copy_texture_to_buffer(
+            cible.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &tampon,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(octets_par_ligne),
+                    rows_per_image: Some(hauteur),
+                },
+            },
+            wgpu::Extent3d {
+                width: largeur,
+                height: hauteur,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encodeur.finish()]);
+
+        if masque_pose {
+            self.definir_le_masque(device, queue, None);
+        }
+
+        let bgra = matches!(
+            self.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        Some(CopieVignette {
+            device: device.clone(),
+            tampon,
+            largeur,
+            hauteur,
+            octets_par_ligne,
+            bgra,
+        })
+    }
+
     fn masque_a_dessiner(&self, parametres: &Parametres) -> bool {
         parametres.vehicule_masque
             && self
@@ -780,6 +862,55 @@ fn creer_image_exportee(
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     })
+}
+
+/// Vignette rendue sur le GPU et copiée dans un tampon lisible sur un fil de fond.
+pub struct CopieVignette {
+    device: wgpu::Device,
+    tampon: wgpu::Buffer,
+    largeur: u32,
+    hauteur: u32,
+    octets_par_ligne: u32,
+    bgra: bool,
+}
+
+impl CopieVignette {
+    /// Attend la fin du rendu GPU puis convertit le tampon en pixels RGB8 serrés (ligne par ligne depuis le haut).
+    pub fn lire_rgb8(self) -> Result<(u32, u32, Vec<u8>), String> {
+        let (envoi, reception) = std::sync::mpsc::channel();
+        self.tampon
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |resultat| {
+                let _ = envoi.send(resultat);
+            });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| format!("attente de la carte graphique impossible : {e}"))?;
+        reception
+            .recv()
+            .map_err(|e| format!("lecture de la vignette impossible : {e}"))?
+            .map_err(|e| format!("lecture de la vignette impossible : {e}"))?;
+        let brut = self
+            .tampon
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| format!("tampon de vignette illisible : {e}"))?;
+        let mut rgb = Vec::with_capacity((self.largeur * self.hauteur * 3) as usize);
+        for y in 0..self.hauteur {
+            let debut = (y * self.octets_par_ligne) as usize;
+            let ligne = &brut[debut..debut + (self.largeur * 4) as usize];
+            for px in ligne.as_chunks::<4>().0 {
+                if self.bgra {
+                    rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+                } else {
+                    rgb.extend_from_slice(&[px[0], px[1], px[2]]);
+                }
+            }
+        }
+        drop(brut);
+        self.tampon.unmap();
+        Ok((self.largeur, self.hauteur, rgb))
+    }
 }
 
 /// Passe de rendu sur `vue`, d'abord effacée en noir si `effacer`, sinon gardée telle qu'elle est.

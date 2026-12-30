@@ -288,7 +288,15 @@ fn fenetre_du_profil(contexte: &Context, taille: Vec2) -> FullOutput {
             equirectangulaire: false,
         };
         let mesures = &mut Mesures::default();
-        profil::afficher(ui.ctx(), None, &client, &mut profil, Some(photo), mesures);
+        profil::afficher(
+            ui.ctx(),
+            None,
+            &client,
+            &mut profil,
+            Some(photo),
+            mesures,
+            &mut || None,
+        );
     })
 }
 

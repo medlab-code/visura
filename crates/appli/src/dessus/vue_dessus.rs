@@ -883,6 +883,20 @@ impl VueDuDessus {
         rendu.masque_de_la_visionneuse(queue, &entrees)
     }
 
+    /// Même principe que [`Self::masque_de_cette_image`], mais sans exiger que le bouton « Masquer le véhicule »
+    /// soit activé dans la visionneuse : utilisé pour l'export PDF du profil en travers.
+    pub fn masque_pour_export(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        rendu: &mut RenduDessus,
+    ) -> Option<Masque> {
+        for (cote, envois) in self.envois_des_voisines() {
+            rendu.appliquer_aux_voisines(device, queue, cote, envois);
+        }
+        let entrees = self.entrees_du_masque_avec(None, true)?;
+        rendu.masque_de_la_visionneuse(queue, &entrees)
+    }
+
     /// Voisines que la vue du dessus compose : aucune, case décochée, même si la visionneuse s'en sert.
     fn voisines_composees(&self) -> Vec<Dessinable<'_>> {
         if self.vehicule_masque {
@@ -919,10 +933,20 @@ impl VueDuDessus {
     /// De quoi masquer le véhicule dans la visionneuse ; `None` si son bouton est éteint, ou si les voisines tenues ne sont
     /// pas encore toutes dans la carte graphique. `droite` : la droite de largeur que montre la photo ([`EntreesDuMasque::limite`]).
     pub fn entrees_du_masque(&mut self, droite: Option<&Droite>) -> Option<EntreesDuMasque<'_>> {
+        self.entrees_du_masque_avec(droite, false)
+    }
+
+    fn entrees_du_masque_avec(
+        &mut self,
+        droite: Option<&Droite>,
+        forcer: bool,
+    ) -> Option<EntreesDuMasque<'_>> {
         let a_jour = {
             let scene = self.scene.as_ref()?;
             let dessinables = self.voisines.dessinables();
-            if !self.masque_la_photo() || dessinables.is_empty() || self.voisines.nappe().is_none()
+            if (!forcer && !self.masque_la_photo())
+                || dessinables.is_empty()
+                || self.voisines.nappe().is_none()
             {
                 None
             } else {

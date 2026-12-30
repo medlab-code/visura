@@ -20,13 +20,15 @@ use rfd::FileDialog;
 use services::ClientWeb;
 use services::panoramax::lien_photo;
 
-use self::medias::{preparer_carte_pdf, preparer_photo_pdf};
+pub use self::medias::{HAUTEUR_VIGNETTE_PX, LARGEUR_VIGNETTE_PX};
+use self::medias::{encoder_rgb_jpeg, preparer_carte_pdf, preparer_photo_pdf};
 use self::pdf::{DonneesPdf, SourceTerrainPdf, encoder_pdf};
 use self::png::{DonneesPng, encoder_png, largeur_logique};
 use self::polices::Polices;
 use crate::enregistrer_sous::{enregistrer_sous, nom_du_fichier};
 use crate::horloge;
 use crate::photo::fichier_image;
+use crate::photo::rendu_photo::CopieVignette;
 use crate::profil::fenetre::{PhotoDuProfil, titre_du_lieu};
 use crate::profil::preferences::COUPES_VOISINES;
 use crate::profil::scene::Sujet;
@@ -124,6 +126,7 @@ impl ExportProfil {
         }));
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn lancer_pdf(
         &mut self,
         contexte: &Context,
@@ -132,6 +135,7 @@ impl ExportProfil {
         sujet: &Sujet,
         photo: &PhotoDuProfil,
         lieu: Option<&str>,
+        copie_vignette: Option<CopieVignette>,
     ) {
         if self.tache.is_some() {
             return;
@@ -207,8 +211,16 @@ impl ExportProfil {
         self.message = None;
         self.tache = Some(Tache::lancer(contexte, move || {
             enregistrer_sous(dialogue, "pdf", || {
-                donnees.vignette_photo =
-                    preparer_photo_pdf(&client, url_image.as_deref(), equirectangulaire);
+                donnees.vignette_photo = copie_vignette
+                    .and_then(|copie| {
+                        copie
+                            .lire_rgb8()
+                            .ok()
+                            .and_then(|(w, h, rgb)| encoder_rgb_jpeg(w, h, &rgb))
+                    })
+                    .or_else(|| {
+                        preparer_photo_pdf(&client, url_image.as_deref(), equirectangulaire)
+                    });
                 if let Some(position) = donnees.position {
                     donnees.carte_situation = Some(preparer_carte_pdf(
                         &client,
