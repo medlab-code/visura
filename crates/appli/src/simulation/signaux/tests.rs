@@ -109,6 +109,7 @@ fn silhouettes_du_premier(simulation: &Simulation) -> Vec<Vec<Direction>> {
     let importes = Importes {
         dimensions: &[],
         cartouches: &[],
+        supports: &[],
     };
     silhouettes(calcul, Some(&milieu), importes, &panneau(simulation))
 }

@@ -12,7 +12,8 @@ use crate::repere::{PointLocal, vers_geographique, vers_local};
 use crate::simulation::courbe::Courbe;
 use crate::simulation::modeles::{Format, Gamme};
 use crate::simulation::objets::{
-    AuCarrefour, Dessin, NombreDeMats, ObjetPose, Panneau, SectionDeMat, dans_l_etendue,
+    AuCarrefour, Dessin, NombreDeMats, ObjetPose, Panneau, SectionDeMat, TypeSupport,
+    dans_l_etendue,
 };
 use crate::simulation::reference::Reference;
 use crate::simulation::sol::SolSimulation;
@@ -31,20 +32,19 @@ pub use maillage::{Element, ScenePanneaux, SommetPanneau};
 pub const MARGE_DE_LA_TEXTURE: f64 = 1.0 / 32.0;
 /// Jour (m) entre deux dessins d'un support : choix de Visura.
 const JOUR: f64 = 0.02;
-/// Rayon (m) d'un mât rond Ø 60 mm : tube de 60,3 mm (IISR 1re partie, art. 6).
-pub(super) const RAYON_DU_MAT: f64 = 0.030;
-/// Rayon (m) d'un mât rond Ø 80 mm : tube de 80 mm.
-pub(super) const RAYON_DU_MAT_80: f64 = 0.040;
-/// Section (m) d'un mât rectangulaire des panneaux simples : 80 mm de face × 40 mm de profondeur.
-pub(super) const LARGEUR_MAT_RECT: f64 = 0.080;
-pub(super) const PROFONDEUR_MAT_RECT: f64 = 0.040;
+/// Rayons (m) des mâts ronds normalisés (Ø 60,3 / 76 / 90 / 114 / 140 / 168 mm).
+pub(super) const RAYON_MAT_60: f64 = 0.03015;
+pub(super) const RAYON_MAT_76: f64 = 0.038;
+pub(super) const RAYON_MAT_90: f64 = 0.045;
+pub(super) const RAYON_MAT_114: f64 = 0.057;
+pub(super) const RAYON_MAT_140: f64 = 0.070;
+pub(super) const RAYON_MAT_168: f64 = 0.084;
 
 /// Profil retenu pour dessiner les mâts d'un exemplaire.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum ProfilMat {
-    Rectangulaire40x80,
-    Rond60,
-    Rond80,
+    Rectangulaire { largeur: f64, profondeur: f64 },
+    Rond { rayon: f64 },
 }
 /// De l'axe du mât à la face (m) : choix de Visura.
 const AXE_DERRIERE_LA_FACE: f64 = 0.05;
@@ -141,6 +141,8 @@ pub struct Demande<'a> {
     pub dimensions_importees: &'a [[f64; 2]],
     /// Hauteur (m) que prend le cartouche en haut de chaque dessin importé, parallèle aux dimensions.
     pub cartouches_importes: &'a [f64],
+    /// Famille officielle de support de chaque dessin importé, parallèle aux dimensions.
+    pub supports_importes: &'a [TypeSupport],
     /// `None` : pas d'ombre.
     pub soleil: Option<Soleil>,
 }
@@ -155,6 +157,7 @@ struct Plaque {
     bas: f64,
     /// Hauteur (m) prise en haut du dessin par le cartouche de route.
     cartouche: f64,
+    support: TypeSupport,
 }
 
 /// Un exemplaire d'un panneau posé.
@@ -208,7 +211,12 @@ fn est_cylindre(dessin: Dessin) -> bool {
 }
 
 /// Les dessins à leur hauteur, de haut en bas. Un cylindre en tête de pile est seul, posé au sol.
-fn pile(panneau: &Panneau, importees: &[[f64; 2]], cartouches: &[f64]) -> (Vec<Plaque>, bool) {
+fn pile(
+    panneau: &Panneau,
+    importees: &[[f64; 2]],
+    cartouches: &[f64],
+    supports: &[TypeSupport],
+) -> (Vec<Plaque>, bool) {
     let echelle = echelle_valide(panneau.echelle);
     let mut plaques: Vec<Plaque> = panneau
         .dessins
@@ -216,6 +224,19 @@ fn pile(panneau: &Panneau, importees: &[[f64; 2]], cartouches: &[f64]) -> (Vec<P
         .flatten()
         .filter_map(|&dessin| {
             let (largeur, hauteur) = dimensions(dessin, panneau.gamme, importees)?;
+            let support = match dessin {
+                Dessin::Modele(_) => TypeSupport::Sp,
+                Dessin::Importe(rang) => {
+                    supports
+                        .get(rang as usize)
+                        .copied()
+                        .unwrap_or(if largeur > 2.50 {
+                            TypeSupport::Sd3
+                        } else {
+                            TypeSupport::Sd2
+                        })
+                }
+            };
             Some(Plaque {
                 dessin,
                 largeur: largeur * echelle,
@@ -227,6 +248,7 @@ fn pile(panneau: &Panneau, importees: &[[f64; 2]], cartouches: &[f64]) -> (Vec<P
                     }
                     Dessin::Modele(_) => 0.0,
                 },
+                support,
             })
         })
         .collect();
@@ -285,6 +307,7 @@ fn exemplaires(demande: &Demande, panneau: &Panneau) -> Vec<Exemplaire> {
         panneau,
         demande.dimensions_importees,
         demande.cartouches_importes,
+        demande.supports_importes,
     );
     if plaques.is_empty() {
         return Vec::new();
@@ -396,26 +419,55 @@ impl Exemplaire {
         }
     }
 
-    /// Profil des mâts : choix explicite ou règle automatique (rectangulaire 40 × 80 mm sur un panneau simple du
-    /// catalogue à un seul mât, tube rond Ø 60 mm sinon).
+    /// Profil des mâts : choix explicite (s'il convient à la famille du panneau) ou règle automatique officielle.
     pub(super) fn profil_mat(&self) -> ProfilMat {
-        match self.section_de_mat {
-            SectionDeMat::Auto => {
-                if !self.cylindre
-                    && self.mats().len() == 1
-                    && self
-                        .plaques
-                        .iter()
-                        .all(|p| matches!(p.dessin, Dessin::Modele(_)))
-                {
-                    ProfilMat::Rectangulaire40x80
-                } else {
-                    ProfilMat::Rond60
-                }
-            }
-            SectionDeMat::Rectangulaire40x80 => ProfilMat::Rectangulaire40x80,
-            SectionDeMat::Rond60 => ProfilMat::Rond60,
-            SectionDeMat::Rond80 => ProfilMat::Rond80,
+        let support = self
+            .plaques
+            .iter()
+            .map(|p| p.support)
+            .max()
+            .unwrap_or(TypeSupport::Sp);
+        let largeur = self.plaques.iter().map(|p| p.largeur).fold(0.0, f64::max) / self.echelle;
+        let deux_mats = self.mats().len() == 2;
+        let section = if self.section_de_mat != SectionDeMat::Auto
+            && support.sections().contains(&self.section_de_mat)
+        {
+            self.section_de_mat
+        } else {
+            support.section_auto(largeur, deux_mats)
+        };
+        match section {
+            SectionDeMat::Carre40x40 => ProfilMat::Rectangulaire {
+                largeur: 0.040,
+                profondeur: 0.040,
+            },
+            SectionDeMat::Rectangulaire40x80 => ProfilMat::Rectangulaire {
+                largeur: 0.080,
+                profondeur: 0.040,
+            },
+            SectionDeMat::Carre80x80 => ProfilMat::Rectangulaire {
+                largeur: 0.080,
+                profondeur: 0.080,
+            },
+            SectionDeMat::Rond60 => ProfilMat::Rond {
+                rayon: RAYON_MAT_60,
+            },
+            SectionDeMat::Rond76 => ProfilMat::Rond {
+                rayon: RAYON_MAT_76,
+            },
+            SectionDeMat::Rond90 => ProfilMat::Rond {
+                rayon: RAYON_MAT_90,
+            },
+            SectionDeMat::Rond114 => ProfilMat::Rond {
+                rayon: RAYON_MAT_114,
+            },
+            SectionDeMat::Rond140 => ProfilMat::Rond {
+                rayon: RAYON_MAT_140,
+            },
+            SectionDeMat::Rond168 => ProfilMat::Rond {
+                rayon: RAYON_MAT_168,
+            },
+            SectionDeMat::Auto => unreachable!("section déjà résolue"),
         }
     }
 
@@ -427,8 +479,8 @@ impl Exemplaire {
     /// Rayon (m) retenu pour le tube rond, ou demi-largeur de base pour la silhouette.
     pub(super) fn rayon_du_mat(&self) -> f64 {
         let base = match self.profil_mat() {
-            ProfilMat::Rectangulaire40x80 | ProfilMat::Rond80 => RAYON_DU_MAT_80,
-            ProfilMat::Rond60 => RAYON_DU_MAT,
+            ProfilMat::Rectangulaire { largeur, .. } => largeur / 2.0,
+            ProfilMat::Rond { rayon } => rayon,
         };
         base * self.echelle
     }

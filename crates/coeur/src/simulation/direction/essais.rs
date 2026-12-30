@@ -421,8 +421,8 @@ fn le_cartouche_dit_la_hauteur_qu_il_prend_en_haut() {
         let compose = panneau.composer().expect("dessin");
         assert_eq!(compose.cartouche > 0.0, avec, "{route:?}");
         assert!(compose.cartouche < compose.taille[1] / 2.0);
-        assert_eq!(compose.svg.contains("#787d82"), avec, "{route:?}");
-        assert_eq!(compose.svg.contains("#969ba0"), avec, "{route:?}");
+        assert_eq!(compose.svg.contains("#9c907b"), avec, "{route:?}");
+        assert_eq!(compose.svg.contains("#cfc4ad"), avec, "{route:?}");
     }
 }
 
@@ -437,8 +437,8 @@ fn le_cartouche_d21_est_centre_sur_le_mat() {
         *s = sens;
         let compose = saisie.composer().expect("dessin");
         let svg = &compose.svg;
-        // Premier tracé du support (#787d82) : "M <x0>,<y0> H <x1> ..."
-        let debut = svg.find("fill=\"#787d82\"").expect("support");
+        // Premier tracé du support (#9c907b) : "M <x0>,<y0> H <x1> ..."
+        let debut = svg.find("fill=\"#9c907b\"").expect("support");
         let d = svg[debut..].find(" d=\"M ").expect("chemin") + debut + 6;
         let x0: f64 = svg[d..]
             .split(|c: char| c.is_whitespace() || c == ',')

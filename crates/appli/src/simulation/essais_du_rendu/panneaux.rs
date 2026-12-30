@@ -38,6 +38,7 @@ fn avec_la_demande<T>(
         objets: &objets,
         dimensions_importees: &[],
         cartouches_importes: &[],
+        supports_importes: &[],
         soleil,
     })
 }
@@ -231,6 +232,7 @@ fn planche_des_panneaux() {
         objets: &objets,
         dimensions_importees: &[],
         cartouches_importes: &[],
+        supports_importes: &[],
         soleil: Some(Soleil {
             azimut: route.pose.cap + 130.0,
             hauteur: 35.0,

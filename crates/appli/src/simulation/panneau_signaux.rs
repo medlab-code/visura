@@ -5,7 +5,7 @@
 
 use coeur::simulation::modeles::{Format, Gamme, Modele};
 use coeur::simulation::objets::{
-    AuCarrefour, Dessin, NombreDeMats, Objet, Panneau, Repetition, SectionDeMat,
+    AuCarrefour, Dessin, NombreDeMats, Objet, Panneau, Repetition, SectionDeMat, TypeSupport,
 };
 use eframe::egui::{Align, Button, Frame, Label, Layout, Sense, Slider, Ui, vec2};
 use interface::theme::{nombre, selecteur_segmente};
@@ -165,11 +165,27 @@ pub fn page(ui: &mut Ui, simulation: &mut Simulation, rang: usize) {
     }
     support(ui, simulation, &mut panneau);
     largeurs_importees(ui, simulation, &panneau);
+    let supports = simulation.supports_importes();
+    let type_support = panneau
+        .dessins
+        .iter()
+        .flatten()
+        .filter_map(|&d| match d {
+            Dessin::Modele(_) => Some(TypeSupport::Sp),
+            Dessin::Importe(rang) => supports.get(rang as usize).copied(),
+        })
+        .max()
+        .unwrap_or(TypeSupport::Sp);
+    if panneau.section_de_mat != SectionDeMat::Auto
+        && !type_support.sections().contains(&panneau.section_de_mat)
+    {
+        panneau.section_de_mat = SectionDeMat::Auto;
+    }
     let lettres = panneau_texte::lettres(simulation, rang);
     let resume = resume_des_reglages_fins(&panneau, lettres.as_deref());
     reglages_fins(ui, "fins du panneau", &resume, |ui| {
         panneau_texte::choix_de_la_hauteur(ui, simulation, rang);
-        reglages_secondaires(ui, &mut panneau, cylindre);
+        reglages_secondaires(ui, &mut panneau, cylindre, type_support);
     });
     if panneau != depart {
         simulation.changer(rang, Objet::Panneau(panneau));
@@ -442,11 +458,8 @@ fn resume_des_reglages_fins(panneau: &Panneau, lettres: Option<&str>) -> String 
         NombreDeMats::Un => parts.push("1 mât".to_owned()),
         NombreDeMats::Deux => parts.push("2 mâts".to_owned()),
     }
-    match panneau.section_de_mat {
-        SectionDeMat::Auto => {}
-        SectionDeMat::Rectangulaire40x80 => parts.push("40 × 80".to_owned()),
-        SectionDeMat::Rond60 => parts.push("Ø 60".to_owned()),
-        SectionDeMat::Rond80 => parts.push("Ø 80".to_owned()),
+    if panneau.section_de_mat != SectionDeMat::Auto {
+        parts.push(panneau.section_de_mat.libelle().to_owned());
     }
     // Au carrefour, la rotation et la série n'ont pas d'effet
     if panneau.carrefour.is_none() {
@@ -460,7 +473,12 @@ fn resume_des_reglages_fins(panneau: &Panneau, lettres: Option<&str>) -> String 
     parts.join(" · ")
 }
 
-fn reglages_secondaires(ui: &mut Ui, panneau: &mut Panneau, cylindre: bool) {
+fn reglages_secondaires(
+    ui: &mut Ui,
+    panneau: &mut Panneau,
+    cylindre: bool,
+    type_support: TypeSupport,
+) {
     let au_centimetre = "Molette : 1 cm par cran";
     ui.add_enabled_ui(!cylindre, |ui| {
         let [min, max] = HAUTEURS;
@@ -489,25 +507,16 @@ fn reglages_secondaires(ui: &mut Ui, panneau: &mut Panneau, cylindre: bool) {
                 (NombreDeMats::Deux, "2 mâts", "Deux mâts écartés"),
             ],
         );
-        titre(ui, "Section du mât");
-        selecteur_segmente(
-            ui,
-            &mut panneau.section_de_mat,
-            &[
-                (
-                    SectionDeMat::Auto,
-                    "Auto",
-                    "Rectangulaire 40 × 80 sur panneau simple, rond Ø 60 sinon",
-                ),
-                (
-                    SectionDeMat::Rectangulaire40x80,
-                    "40 × 80",
-                    "Tube rectangulaire 40 × 80 mm",
-                ),
-                (SectionDeMat::Rond60, "Ø 60", "Tube rond Ø 60 mm"),
-                (SectionDeMat::Rond80, "Ø 80", "Tube rond Ø 80 mm"),
-            ],
-        );
+        titre(ui, &format!("Section du mât ({})", type_support.code()));
+        let mut options = vec![(
+            SectionDeMat::Auto,
+            SectionDeMat::Auto.libelle(),
+            type_support.infobulle_auto(),
+        )];
+        for &section in type_support.sections() {
+            options.push((section, section.libelle(), section.infobulle()));
+        }
+        selecteur_segmente(ui, &mut panneau.section_de_mat, &options);
     });
     if cylindre {
         reponse

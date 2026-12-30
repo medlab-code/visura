@@ -12,9 +12,9 @@ use super::trace::{
     BLANC, CONTOUR, CYAN, JAUNE, NOIR, ROUGE, VERT, borde, plein, pose, rect_arrondi,
 };
 
-/// Couleurs du petit support galvanisé reliant le cartouche au panneau du dessous.
-const SUPPORT_BORD: &str = "#787d82";
-const SUPPORT_CENTRE: &str = "#969ba0";
+/// Couleurs du petit support champagne reliant le cartouche au panneau du dessous.
+const SUPPORT_BORD: &str = "#9c907b";
+const SUPPORT_CENTRE: &str = "#cfc4ad";
 /// Largeur maximale (mm) du support vertical de liaison, alignée sur un mât de 40 mm.
 const LARGEUR_SUPPORT_MM: f64 = 40.0;
 
@@ -102,7 +102,7 @@ pub fn cartouche(
 }
 
 impl Cartouche {
-    /// Éléments SVG, coin haut gauche en (`x`, 0), avec un petit support vertical galvanisé jusqu'à `y_panneau`.
+    /// Éléments SVG, coin haut gauche en (`x`, 0), avec un petit support vertical champagne jusqu'à `y_panneau`.
     pub fn dessiner(&self, x: f64, y_panneau: f64) -> Vec<String> {
         let (w, h, hc) = (self.largeur, self.hauteur, self.hc);
         let rayon = 0.25 * hc;

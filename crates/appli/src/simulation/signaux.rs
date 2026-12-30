@@ -10,7 +10,7 @@ use coeur::dessus::incertitude::instant_iso;
 use coeur::hauteur::Direction;
 use coeur::simulation::alertes::{Alerte, alertes};
 use coeur::simulation::milieu::Milieu;
-use coeur::simulation::objets::{Marque, Objet, ObjetPose, Panneau};
+use coeur::simulation::objets::{Marque, Objet, ObjetPose, Panneau, TypeSupport};
 use coeur::simulation::panneau::{
     Demande, Glissement, ScenePanneaux, contours, direction_du_pied, glisser, glisser_le_pied,
 };
@@ -56,6 +56,7 @@ struct Dependances {
     soleil: Option<Soleil>,
     dimensions: Vec<[f64; 2]>,
     cartouches: Vec<f64>,
+    supports: Vec<TypeSupport>,
 }
 
 /// Les panneaux dressés d'un calcul.
@@ -71,6 +72,7 @@ pub struct Dresses {
 pub struct Importes<'a> {
     pub dimensions: &'a [[f64; 2]],
     pub cartouches: &'a [f64],
+    pub supports: &'a [TypeSupport],
 }
 
 /// Appelle `avec` sur la demande de placement. Sans ligne de référence (`milieu` alors inconnu), seuls les panneaux au
@@ -91,6 +93,7 @@ pub fn demander<T>(
         objets,
         dimensions_importees: importes.dimensions,
         cartouches_importes: importes.cartouches,
+        supports_importes: importes.supports,
         soleil,
     };
     avec(&demande)
@@ -128,6 +131,7 @@ impl Simulation {
     pub(super) fn dresser(&mut self, photo: &str) {
         let dimensions = self.dimensions_importees();
         let cartouches = self.cartouches_importes();
+        let supports = self.supports_importes();
         let affichage = self.affichage;
         let soleil = self.soleil().filter(|_| affichage.ombres);
         let Some((calcul, etat)) = self.calcul.as_mut().zip(self.photos.get(photo)) else {
@@ -147,6 +151,7 @@ impl Simulation {
             soleil,
             dimensions,
             cartouches,
+            supports,
         };
         if calcul.dresses.dependances.as_ref() == Some(&voulues) {
             return;
@@ -161,6 +166,7 @@ impl Simulation {
                 let importes = Importes {
                     dimensions: &voulues.dimensions,
                     cartouches: &voulues.cartouches,
+                    supports: &voulues.supports,
                 };
                 let nouvelle = ScenePanneaux::nouvelle;
                 demander(calcul, milieu.as_ref(), importes, soleil, objets, nouvelle)
@@ -178,6 +184,25 @@ impl Simulation {
     /// Hauteur (m) prise par le cartouche de chaque dessin importé, à son rang.
     pub fn cartouches_importes(&self) -> Vec<f64> {
         self.importes.iter().map(|d| d.cartouche).collect()
+    }
+
+    /// Famille officielle de support de chaque dessin importé, à son rang.
+    pub fn supports_importes(&self) -> Vec<TypeSupport> {
+        self.importes
+            .iter()
+            .map(|d| {
+                d.compose.as_ref().map_or_else(
+                    || {
+                        if d.taille[0] > 2.50 {
+                            TypeSupport::Sd3
+                        } else {
+                            TypeSupport::Sd2
+                        }
+                    },
+                    |c| c.type_support(d.taille[0]),
+                )
+            })
+            .collect()
     }
 
     pub fn importes(&self) -> &[DessinImporte] {
@@ -251,10 +276,15 @@ impl Simulation {
         };
         let calcul = self.calcul()?;
         let milieu = calcul.milieu(self.objets(), self.affichage.u_cm);
-        let (dimensions, cartouches) = (self.dimensions_importees(), self.cartouches_importes());
+        let (dimensions, cartouches, supports) = (
+            self.dimensions_importees(),
+            self.cartouches_importes(),
+            self.supports_importes(),
+        );
         let importes = Importes {
             dimensions: &dimensions,
             cartouches: &cartouches,
+            supports: &supports,
         };
         Some(demander(
             calcul,

@@ -11,8 +11,8 @@ use crate::repere::PointLocal;
 use crate::simulation::objets::{Dessin, Objet};
 
 use super::{
-    Demande, Exemplaire, LARGEUR_MAT_RECT, MARGE_DE_LA_TEXTURE, PROFONDEUR_MAT_RECT, Plaque,
-    ProfilMat, a_droite_de, avance, exemplaires, ombre,
+    Demande, Exemplaire, MARGE_DE_LA_TEXTURE, Plaque, ProfilMat, a_droite_de, avance, exemplaires,
+    ombre,
 };
 
 pub(super) const FACE: f32 = 0.0;
@@ -22,6 +22,7 @@ pub(super) const CYLINDRE: f32 = 3.0;
 pub(super) const MAT_RECT: f32 = 4.0;
 pub(super) const OMBRE_DE_DESSIN: f32 = 5.0;
 pub(super) const OMBRE_DE_MAT: f32 = 6.0;
+pub(super) const MAT_CARRE: f32 = 7.0;
 
 /// Demi-largeur du quadrilatère d'un mât, en rayons : choix de Visura. Plus d'un pixel jusqu'au bout de la simulation,
 /// sans quoi le mât serait haché ; ce qui dépasse du tube est transparent.
@@ -172,7 +173,7 @@ fn lumiere_de_la_face(normale: PointLocal, soleil: Option<Vecteur>) -> f32 {
 
 fn mats(chantier: &mut Chantier, exemplaire: &Exemplaire, soleil: Option<Vecteur>) {
     let profil = exemplaire.profil_mat();
-    let rectangulaire = profil == ProfilMat::Rectangulaire40x80;
+    let rectangulaire = matches!(profil, ProfilMat::Rectangulaire { .. });
     let echelle = exemplaire.echelle();
     let rayon = exemplaire.rayon_du_mat();
     let haut = exemplaire.haut_des_mats();
@@ -192,27 +193,34 @@ fn mats(chantier: &mut Chantier, exemplaire: &Exemplaire, soleil: Option<Vecteur
                 s[0] * vers_camera.est + s[1] * vers_camera.nord,
             )
         });
-        let (nature, demi_largeur, biais_sin) = if rectangulaire {
-            let c_brut =
-                exemplaire.face.est * vers_camera.est + exemplaire.face.nord * vers_camera.nord;
-            let n_face = if c_brut >= 0.0 {
-                exemplaire.face
-            } else {
-                PointLocal {
-                    est: -exemplaire.face.est,
-                    nord: -exemplaire.face.nord,
-                }
-            };
-            let biais_cos =
-                (n_face.est * vers_camera.est + n_face.nord * vers_camera.nord).clamp(0.0, 1.0);
-            let biais_sin =
-                (n_face.est * travers.est + n_face.nord * travers.nord).clamp(-1.0, 1.0);
-            let demi = 0.5
-                * echelle
-                * (LARGEUR_MAT_RECT * biais_cos + PROFONDEUR_MAT_RECT * biais_sin.abs());
-            (MAT_RECT, demi, biais_sin)
-        } else {
-            (MAT, rayon, 0.0)
+        let (nature, demi_largeur, biais_sin) = match profil {
+            ProfilMat::Rectangulaire {
+                largeur,
+                profondeur,
+            } => {
+                let c_brut =
+                    exemplaire.face.est * vers_camera.est + exemplaire.face.nord * vers_camera.nord;
+                let n_face = if c_brut >= 0.0 {
+                    exemplaire.face
+                } else {
+                    PointLocal {
+                        est: -exemplaire.face.est,
+                        nord: -exemplaire.face.nord,
+                    }
+                };
+                let biais_cos =
+                    (n_face.est * vers_camera.est + n_face.nord * vers_camera.nord).clamp(0.0, 1.0);
+                let biais_sin =
+                    (n_face.est * travers.est + n_face.nord * travers.nord).clamp(-1.0, 1.0);
+                let demi = 0.5 * echelle * (largeur * biais_cos + profondeur * biais_sin.abs());
+                let nature = if (largeur - profondeur).abs() < 1e-6 {
+                    MAT_CARRE
+                } else {
+                    MAT_RECT
+                };
+                (nature, demi, biais_sin)
+            }
+            ProfilMat::Rond { .. } => (MAT, rayon, 0.0),
         };
         let repere_mat = [sx as f32, sz as f32, biais_sin as f32];
         let indices = chantier.grille_avec_mat(

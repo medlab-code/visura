@@ -430,9 +430,11 @@ fn objet_sous(cadre: &Cadre, simulation: &Simulation, point: Pos2) -> Option<usi
     let panneau = |rang: &usize| matches!(objets[*rang].objet, Objet::Panneau(_));
     let dimensions = simulation.dimensions_importees();
     let cartouches = simulation.cartouches_importes();
+    let supports = simulation.supports_importes();
     let importes = Importes {
         dimensions: &dimensions,
         cartouches: &cartouches,
+        supports: &supports,
     };
     let aplat = |rang: &usize| matches!(objets[*rang].objet, Objet::Aplat(_));
     let choisi = simulation.choisi();

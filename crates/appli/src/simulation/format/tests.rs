@@ -242,7 +242,7 @@ fn les_options_de_mat_et_la_proportion_s_enregistrent_et_se_relisent() {
     let (mut simulation, _) = scene_de(PHOTO);
     let panneau = Panneau {
         nombre_de_mats: NombreDeMats::Deux,
-        section_de_mat: SectionDeMat::Rond80,
+        section_de_mat: SectionDeMat::Rond76,
         echelle: 1.25,
         ..Panneau::default()
     };
@@ -256,7 +256,7 @@ fn les_options_de_mat_et_la_proportion_s_enregistrent_et_se_relisent() {
         .last()
         .expect("panneau")["objet"]["Panneau"];
     assert_eq!(json_panneau["nombre_de_mats"], "Deux");
-    assert_eq!(json_panneau["section_de_mat"], "Rond80");
+    assert_eq!(json_panneau["section_de_mat"], "Rond76");
     assert_eq!(json_panneau["echelle"], 1.25);
 
     let relue = relire(&ecrit);
@@ -265,7 +265,7 @@ fn les_options_de_mat_et_la_proportion_s_enregistrent_et_se_relisent() {
         dernier,
         Objet::Panneau(p)
             if p.nombre_de_mats == NombreDeMats::Deux
-                && p.section_de_mat == SectionDeMat::Rond80
+                && p.section_de_mat == SectionDeMat::Rond76
                 && (p.echelle - 1.25).abs() < 1e-9
     ));
 

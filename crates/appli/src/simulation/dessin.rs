@@ -209,9 +209,11 @@ fn contour(peintre: &Painter, cadre: &Cadre, simulation: &Simulation, calcul: &C
     };
     let dimensions = simulation.dimensions_importees();
     let cartouches = simulation.cartouches_importes();
+    let supports = simulation.supports_importes();
     let importes = Importes {
         dimensions: &dimensions,
         cartouches: &cartouches,
+        supports: &supports,
     };
     let forme = forme(
         calcul,

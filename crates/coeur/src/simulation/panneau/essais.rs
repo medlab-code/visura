@@ -7,7 +7,7 @@ use crate::simulation::essais::{PHOTO, point, pose};
 use crate::simulation::modeles::Modele;
 use crate::simulation::objets::{Objet, Repetition};
 
-use super::maillage::{DOS, FACE, MAT, MAT_RECT, OMBRE_DE_MAT};
+use super::maillage::{DOS, FACE, MAT, MAT_CARRE, MAT_RECT, OMBRE_DE_MAT};
 use super::*;
 
 /// Caméra à 2 m, de niveau, cap nord ; référence droite à 3 m à droite, milieu de chaussée dans l'axe.
@@ -34,6 +34,7 @@ impl Scene {
             objets,
             dimensions_importees: &[[2.0, 1.0]],
             cartouches_importes: &[0.0],
+            supports_importes: &[],
             soleil,
         }
     }
@@ -537,7 +538,7 @@ fn choix_du_nombre_et_de_la_section_de_mat() {
         1
     );
 
-    // Mât rond Ø 80 mm exactement 4/3 plus large qu'un mât rond Ø 60 mm
+    // Mât rond Ø 76 mm exactement 76 / 60,3 plus large qu'un mât rond Ø 60,3 mm
     let largeur_mat = |section| {
         let p = Panneau {
             section_de_mat: section,
@@ -552,13 +553,13 @@ fn choix_du_nombre_et_de_la_section_de_mat() {
         max - min
     };
     let l60 = largeur_mat(SectionDeMat::Rond60);
-    let l80 = largeur_mat(SectionDeMat::Rond80);
+    let l76 = largeur_mat(SectionDeMat::Rond76);
     assert!(
-        (l80 / l60 - 80.0 / 60.0).abs() < 1e-3,
-        "rapport attendu 4/3, obtenu {l80} / {l60}"
+        (l76 / l60 - 76.0 / 60.3).abs() < 1e-3,
+        "rapport attendu 76/60,3, obtenu {l76} / {l60}"
     );
 
-    // Mât rectangulaire 40 × 80 vu de face : même largeur que le rond Ø 80 mm
+    // Mât carré 80 × 80 vu de face : même largeur que 80 × 40, et nature MAT_CARRE
     let largeur_de_face = |section| {
         let p = Panneau {
             decalage: -3.0,
@@ -571,14 +572,58 @@ fn choix_du_nombre_et_de_la_section_de_mat() {
         let xs: Vec<f32> = s.iter().map(|v| v.direction[0]).collect();
         let min = xs.iter().copied().fold(f32::INFINITY, f32::min);
         let max = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        max - min
+        (max - min, s[0].nature)
     };
-    let l_rect_face = largeur_de_face(SectionDeMat::Rectangulaire40x80);
-    let l_rond_80_face = largeur_de_face(SectionDeMat::Rond80);
+    let (l_rect_face, n_rect) = largeur_de_face(SectionDeMat::Rectangulaire40x80);
+    let (l_carre_face, n_carre) = largeur_de_face(SectionDeMat::Carre80x80);
+    assert_eq!(n_rect, MAT_RECT);
+    assert_eq!(n_carre, MAT_CARRE);
     assert!(
-        (l_rect_face - l_rond_80_face).abs() < 1e-4,
-        "largeur de face attendue identique : {l_rect_face} vs {l_rond_80_face}"
+        (l_rect_face - l_carre_face).abs() < 1e-4,
+        "largeur de face attendue identique : {l_rect_face} vs {l_carre_face}"
     );
+
+    // SD2 et SD3 : sections officielles (Ø 114 / Ø 76 = 1,5)
+    let largeur_importe = |taille: [f64; 2], section| {
+        let p = Panneau {
+            dessins: [Some(Dessin::Importe(0)), None, None],
+            section_de_mat: section,
+            decalage: -3.0,
+            rotation: 0.0,
+            nombre_de_mats: NombreDeMats::Un,
+            ..panneau(0.0)
+        };
+        let objets = [ObjetPose {
+            objet: Objet::Panneau(p),
+            visible: true,
+            gardees: Default::default(),
+        }];
+        let scene = ScenePanneaux::nouvelle(&Demande {
+            dimensions_importees: &[taille],
+            cartouches_importes: &[0.0],
+            objets: &objets,
+            ..banc.demande(&[], None)
+        });
+        let mat = scene
+            .elements
+            .iter()
+            .find(|e| e.dessin.is_none())
+            .expect("mat");
+        let s = sommets_de(&scene, mat);
+        let xs: Vec<f32> = s.iter().map(|v| v.direction[0]).collect();
+        xs.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+            - xs.iter().copied().fold(f32::INFINITY, f32::min)
+    };
+    let l_sd2_76 = largeur_importe([2.0, 0.8], SectionDeMat::Rond76);
+    let l_sd3_114 = largeur_importe([3.0, 1.0], SectionDeMat::Rond114);
+    assert!(
+        (l_sd3_114 / l_sd2_76 - 114.0 / 76.0).abs() < 1e-3,
+        "rapport attendu 114/76, obtenu {l_sd3_114} / {l_sd2_76}"
+    );
+
+    // Alias JSON : un ancien fichier avec "Rond80" se relit en Rond76
+    let ancien_rond: SectionDeMat = serde_json::from_str("\"Rond80\"").expect("alias");
+    assert_eq!(ancien_rond, SectionDeMat::Rond76);
 
     // Rétrocompatibilité JSON : un panneau sans ces champs désérialise en Auto
     let mut valeur = serde_json::to_value(Panneau::default()).expect("json");

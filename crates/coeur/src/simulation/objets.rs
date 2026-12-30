@@ -294,20 +294,139 @@ impl NombreDeMats {
     }
 }
 
+/// Famille officielle de support routier (normes NF EN 12899 / IISR).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
+pub enum TypeSupport {
+    /// Signalisation permanente (panneaux de police du catalogue).
+    #[default]
+    Sp,
+    /// Signalisation directionnelle légère (EB10, EB20, E31, D29).
+    Sd1,
+    /// Signalisation directionnelle standard (D21, D42, D43 ≤ 2,50 m).
+    Sd2,
+    /// Signalisation directionnelle de grande dimension (> 2,50 m).
+    Sd3,
+}
+
+impl TypeSupport {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Sp => "SP",
+            Self::Sd1 => "SD1",
+            Self::Sd2 => "SD2",
+            Self::Sd3 => "SD3",
+        }
+    }
+
+    pub fn sections(self) -> &'static [SectionDeMat] {
+        match self {
+            Self::Sp => &[
+                SectionDeMat::Rectangulaire40x80,
+                SectionDeMat::Carre80x80,
+                SectionDeMat::Rond60,
+                SectionDeMat::Rond76,
+            ],
+            Self::Sd1 => &[
+                SectionDeMat::Carre40x40,
+                SectionDeMat::Rectangulaire40x80,
+                SectionDeMat::Rond60,
+                SectionDeMat::Rond76,
+            ],
+            Self::Sd2 => &[
+                SectionDeMat::Rond76,
+                SectionDeMat::Rond90,
+                SectionDeMat::Rond114,
+            ],
+            Self::Sd3 => &[
+                SectionDeMat::Rond114,
+                SectionDeMat::Rond140,
+                SectionDeMat::Rond168,
+            ],
+        }
+    }
+
+    pub fn section_auto(self, largeur: f64, deux_mats: bool) -> SectionDeMat {
+        match self {
+            Self::Sp => {
+                if deux_mats {
+                    SectionDeMat::Rond60
+                } else {
+                    SectionDeMat::Rectangulaire40x80
+                }
+            }
+            Self::Sd1 => SectionDeMat::Rond60,
+            Self::Sd2 => {
+                if largeur > 1.30 {
+                    SectionDeMat::Rond90
+                } else {
+                    SectionDeMat::Rond76
+                }
+            }
+            Self::Sd3 => SectionDeMat::Rond114,
+        }
+    }
+
+    pub fn infobulle_auto(self) -> &'static str {
+        match self {
+            Self::Sp => "Auto (SP : 80 × 40 sur 1 mât, Ø 60 sur 2 mâts)",
+            Self::Sd1 => "Auto (SD1 : rond cannelé Ø 60 champagne)",
+            Self::Sd2 => "Auto (SD2 : Ø 76 jusqu'à 1,30 m, Ø 90 au-delà)",
+            Self::Sd3 => "Auto (SD3 : rond cannelé Ø 114 champagne)",
+        }
+    }
+}
+
 /// Choix de la section des mâts d'un support.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum SectionDeMat {
-    /// Rectangulaire 40 × 80 mm sur un panneau simple (un mât, catalogue), rond Ø 60 mm sinon.
+    /// Section retenue automatiquement selon le type de support (`SP`, `SD1`, `SD2`, `SD3`).
     #[default]
     Auto,
+    Carre40x40,
     Rectangulaire40x80,
+    Carre80x80,
     Rond60,
-    Rond80,
+    #[serde(alias = "Rond80")]
+    Rond76,
+    Rond90,
+    Rond114,
+    Rond140,
+    Rond168,
 }
 
 impl SectionDeMat {
     fn est_auto(&self) -> bool {
         matches!(self, Self::Auto)
+    }
+
+    pub fn libelle(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Carre40x40 => "40 × 40",
+            Self::Rectangulaire40x80 => "80 × 40",
+            Self::Carre80x80 => "80 × 80",
+            Self::Rond60 => "Ø 60",
+            Self::Rond76 => "Ø 76",
+            Self::Rond90 => "Ø 90",
+            Self::Rond114 => "Ø 114",
+            Self::Rond140 => "Ø 140",
+            Self::Rond168 => "Ø 168",
+        }
+    }
+
+    pub fn infobulle(self) -> &'static str {
+        match self {
+            Self::Auto => "Section choisie automatiquement selon le type de panneau",
+            Self::Carre40x40 => "Tube carré galvanisé 40 × 40 mm",
+            Self::Rectangulaire40x80 => "Tube rectangulaire galvanisé 80 × 40 mm",
+            Self::Carre80x80 => "Tube carré galvanisé 80 × 80 mm",
+            Self::Rond60 => "Mât rond cannelé Ø 60,3 mm (champagne)",
+            Self::Rond76 => "Mât rond cannelé Ø 76 mm (champagne)",
+            Self::Rond90 => "Mât rond cannelé Ø 90 mm (champagne)",
+            Self::Rond114 => "Mât rond cannelé Ø 114 mm (champagne)",
+            Self::Rond140 => "Mât rond cannelé Ø 140 mm (champagne)",
+            Self::Rond168 => "Mât rond cannelé Ø 168 mm (champagne)",
+        }
     }
 }
 

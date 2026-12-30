@@ -23,13 +23,18 @@ const MAT: i32 = 2;
 const CYLINDRE: i32 = 3;
 const MAT_RECT: i32 = 4;
 const OMBRE_DE_DESSIN: i32 = 5;
+const OMBRE_DE_MAT: i32 = 6;
+const MAT_CARRE: i32 = 7;
 
 // Dos d'une plaque et mât en acier galvanisé (`materiaux_complementaires_indicatifs` de
 // `couleurs-signalisation.json`).
 const GRIS_DU_DOS: vec3<f32> = vec3<f32>(0.620, 0.643, 0.651);
 const GRIS_DU_MAT: vec3<f32> = vec3<f32>(0.549, 0.569, 0.588);
-// Mât rond (Ø 60 / Ø 80) : teinte aluminium/laqué champagne satiné.
-const CHAMPAGNE_DU_MAT: vec3<f32> = vec3<f32>(0.735, 0.685, 0.595);
+// Mât rond cannelé (Ø 60 / Ø 80) : aluminium anodisé champagne satiné.
+const CHAMPAGNE_DU_MAT: vec3<f32> = vec3<f32>(0.760, 0.710, 0.615);
+// 14 cannelures sur 360°, soit 7 visibles sur la face avant.
+const NB_CANNELURES_MAT: f32 = 14.0;
+const AMPLITUDE_CANNELURE: f32 = 0.44;
 // Paramètres de la texture galvanisée (variante A : galvanisé discret).
 const FORCE_TEXTURE_MAT: f32 = 0.75;
 const PERIODE_V_MAT: f32 = 0.45;
@@ -89,41 +94,48 @@ fn aspect_du_mat(
     let x = clamp(uv.x, -1.0, 1.0);
     var nx = x;
     var nz = sqrt(max(1.0 - x * x, 0.0));
-    var u = 0.5 + x * (0.3183 + 0.1817 * x * x);
     var arete = 0.0;
     var bord_ombre = 1.0;
+    var base: vec3<f32>;
+    var relief: f32;
+    var spec_gain = 1.0;
 
-    if nature == MAT_RECT {
+    if nature == MAT_RECT || nature == MAT_CARRE {
+        let est_carre = nature == MAT_CARRE;
+        let profondeur = select(PROFONDEUR_MAT_RECT, LARGEUR_MAT_RECT, est_carre);
+        let part_face = select(2.0 / 3.0, 0.5, est_carre);
+        let part_flanc = 1.0 - part_face;
+        var u = 0.5;
         let biais_sin = repere.z;
         let biais_cos = sqrt(max(1.0 - biais_sin * biais_sin, 0.0));
         let s = abs(biais_sin);
         let wf = LARGEUR_MAT_RECT * biais_cos;
-        let wd = PROFONDEUR_MAT_RECT * s;
+        let wd = profondeur * s;
         let total_w = max(wf + wd, 1e-4);
         let x_arete = select((wf - wd) / total_w, (wd - wf) / total_w, biais_sin >= 0.0);
-        // Normale et coordonnée u continues autour de l'arête (face 80 mm : 0..2/3, flanc 40 mm : 2/3..1).
+        // Normale et coordonnée u continues autour de l'arête.
         if biais_sin >= 0.0 {
             if x <= x_arete && wd > 1e-4 {
                 let t = clamp((x + 1.0) / max(x_arete + 1.0, 1e-4), 0.0, 1.0);
                 nx = -biais_cos;
                 nz = s;
-                u = (2.0 / 3.0) + (1.0 - t) * (1.0 / 3.0);
+                u = part_face + (1.0 - t) * part_flanc;
             } else {
                 let t = clamp((x - x_arete) / max(1.0 - x_arete, 1e-4), 0.0, 1.0);
                 nx = biais_sin;
                 nz = biais_cos;
-                u = t * (2.0 / 3.0);
+                u = t * part_face;
             }
         } else if x <= x_arete && wf > 1e-4 {
             let t = clamp((x + 1.0) / max(x_arete + 1.0, 1e-4), 0.0, 1.0);
             nx = biais_sin;
             nz = biais_cos;
-            u = t * (2.0 / 3.0);
+            u = t * part_face;
         } else {
             let t = clamp((x - x_arete) / max(1.0 - x_arete, 1e-4), 0.0, 1.0);
             nx = biais_cos;
             nz = s;
-            u = (2.0 / 3.0) + t * (1.0 / 3.0);
+            u = part_face + t * part_flanc;
         }
         // Petit chanfrein lumineux sur l'arête lorsque les deux faces sont visibles.
         if wf > total_w * 0.04 && wd > total_w * 0.04 {
@@ -131,24 +143,41 @@ fn aspect_du_mat(
             arete = max(0.0, 1.0 - abs(x - x_arete) / largeur_chanfrein);
         }
         bord_ombre = mix(0.88, 1.0, smoothstep(0.0, max(2.0 * etendue, 1e-3), 1.0 - abs(x)));
-    }
 
-    let v = uv.y / PERIODE_V_MAT;
-    let texel = textureSampleGrad(
-        dessin,
-        lecteur_du_dessin,
-        vec2<f32>(u, v),
-        vec2<f32>(etendue * 0.5, dx_v),
-        vec2<f32>(etendue * 0.25, dy_v),
-    ).rgb;
-    let mip = 1.0 / (1.0 + 2.5 * etendue);
-    let lum_tex = (texel.r + texel.g + texel.b) / 3.0;
-    let base = select(
-        CHAMPAGNE_DU_MAT * (1.0 + (lum_tex - 0.568) * 0.55 * mip),
-        mix(GRIS_DU_MAT, texel, FORCE_TEXTURE_MAT * mip),
-        nature == MAT_RECT,
-    );
-    let relief = clamp(1.0 + (lum_tex - 0.568) * 3.2 * mip, 0.75, 1.35);
+        let v = uv.y / PERIODE_V_MAT;
+        let texel = textureSampleGrad(
+            dessin,
+            lecteur_du_dessin,
+            vec2<f32>(u, v),
+            vec2<f32>(etendue * 0.5, dx_v),
+            vec2<f32>(etendue * 0.25, dy_v),
+        ).rgb;
+        let mip = 1.0 / (1.0 + 2.5 * etendue);
+        let lum_tex = (texel.r + texel.g + texel.b) / 3.0;
+        base = mix(GRIS_DU_MAT, texel, FORCE_TEXTURE_MAT * mip);
+        relief = clamp(1.0 + (lum_tex - 0.568) * 3.2 * mip, 0.75, 1.35);
+    } else {
+        // Mât rond cannelé champagne : perturbation analytique de normale, sans lecture de texture.
+        let nx_cyl = nx;
+        let nz_cyl = nz;
+        let theta = asin(x);
+        let phase = NB_CANNELURES_MAT * theta;
+        // Atténuation de Nyquist pour éviter tout moiré à distance.
+        let cycles_par_pixel = etendue * (NB_CANNELURES_MAT / (2.0 * PI)) / max(nz_cyl, 0.25);
+        let att = 1.0 - smoothstep(0.15, 0.55, cycles_par_pixel);
+        let crete = 0.5 + 0.5 * cos(phase);
+        let pente = -AMPLITUDE_CANNELURE * sin(phase) * att;
+        let nx_c = nx_cyl + pente * nz_cyl;
+        let nz_c = nz_cyl - pente * nx_cyl;
+        let inv_len = inverseSqrt(max(nx_c * nx_c + nz_c * nz_c, 1e-4));
+        nx = nx_c * inv_len;
+        nz = nz_c * inv_len;
+        // Occlusion dans les creux (moyenne proche de 1 pour éviter un saut de luminosité à distance).
+        let ao_cannelure = 1.0 + att * (0.30 * crete - 0.16);
+        base = CHAMPAGNE_DU_MAT * ao_cannelure;
+        relief = 1.0 + att * (0.28 * crete - 0.10);
+        spec_gain = 1.15;
+    }
 
     let nz_pos = max(nz, 0.0);
     let inv_nz = 1.0 - nz_pos;
@@ -174,7 +203,7 @@ fn aspect_du_mat(
         let p32 = p16 * p16;
         let p64 = p32 * p32;
         let masque_spec = smoothstep(-0.15, 0.25, ndotl);
-        let spec = (0.22 * p14 + 0.18 * p64) * soleil_h * masque_spec * relief;
+        let spec = (0.22 * p14 + 0.18 * p64) * soleil_h * masque_spec * relief * spec_gain;
         let fresnel = 0.08 * fresnel_base;
         let amb = 0.52 + 0.16 * nz_pos;
         let diff = 0.38 * ndotl;
@@ -185,7 +214,7 @@ fn aspect_du_mat(
     } else {
         let nz2 = nz_pos * nz_pos;
         let amb = 0.62 + 0.26 * nz_pos;
-        let spec = 0.14 * nz2 * nz2 * nz_pos * relief;
+        let spec = 0.14 * nz2 * nz2 * nz_pos * relief * spec_gain;
         let fresnel = 0.06 * fresnel_base;
         eclairement = (amb + spec + fresnel) * vec3<f32>(0.97, 0.99, 1.03);
     }
@@ -229,7 +258,7 @@ fn fs_panneau(entree: Pose) -> @location(0) vec4<f32> {
     var alpha: f32;
     var rgb: vec3<f32>;
 
-    if nature == MAT || nature == MAT_RECT {
+    if nature == MAT || nature == MAT_RECT || nature == MAT_CARRE {
         // Rejet précoce des marges transparentes du mât (`BORD_DU_MAT = 3.0`) avant toute lecture de texture.
         alpha = part_du_tube(entree.uv.x, etendue);
         if alpha < 0.002 {
@@ -245,7 +274,7 @@ fn fs_panneau(entree: Pose) -> @location(0) vec4<f32> {
             dy.y / PERIODE_V_MAT,
         );
         rgb = regler(saturate(teinte * entree.lumiere * aspect.reglage.y));
-    } else if nature > OMBRE_DE_DESSIN {
+    } else if nature == OMBRE_DE_MAT {
         // Rejet précoce de l'ombre d'un mât (`BORD_DE_L_OMBRE_DU_MAT = 12.0`) sans échantillonner la texture.
         alpha = part_du_tube(entree.uv.x, etendue * 2.0);
         if alpha < 0.002 {

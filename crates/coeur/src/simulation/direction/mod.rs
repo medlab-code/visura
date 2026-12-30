@@ -28,6 +28,8 @@ mod zones;
 use serde::{Deserialize, Serialize};
 pub use zones::{Zone, partie_au_point};
 
+use crate::simulation::objets::TypeSupport;
+
 /// Longueur maximale d'un texte saisi, en caractères.
 pub const TEXTE_MAX: usize = 60;
 /// Nombre maximal de lignes d'un lieu-dit.
@@ -367,6 +369,22 @@ impl PanneauCompose {
                 giratoire: true, ..
             } => "D42b",
             Self::Presignalisation { .. } => "D43",
+        }
+    }
+
+    /// Famille officielle de support correspondant à ce panneau composé et à sa largeur (m).
+    pub fn type_support(&self, largeur: f64) -> TypeSupport {
+        match self {
+            Self::Agglomeration { .. } | Self::LieuDit { .. } | Self::Hameaux { .. } => {
+                TypeSupport::Sd1
+            }
+            Self::Fleches { .. } | Self::Carrefour { .. } | Self::Presignalisation { .. } => {
+                if largeur > 2.50 {
+                    TypeSupport::Sd3
+                } else {
+                    TypeSupport::Sd2
+                }
+            }
         }
     }
 
