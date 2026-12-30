@@ -312,11 +312,19 @@ pub fn edition(ui: &mut Ui, simulation: &mut Simulation, objet: usize) -> bool {
     brouillon.en_frappe = formulaire.en_frappe;
     if formulaire.frappe_modifiee {
         brouillon.derniere_frappe = Some(Instant::now());
-        ui.ctx().request_repaint_after(DELAI_VALIDATION);
     }
-    let pause_ecoulee = brouillon
-        .derniere_frappe
-        .is_some_and(|t| t.elapsed() >= DELAI_VALIDATION);
+    let pause_ecoulee = match brouillon.derniere_frappe {
+        Some(t) => {
+            let ecoule = t.elapsed();
+            if ecoule >= DELAI_VALIDATION {
+                true
+            } else {
+                ui.ctx().request_repaint_after(DELAI_VALIDATION - ecoule);
+                false
+            }
+        }
+        None => false,
+    };
     let frappe = formulaire.ajout.is_some() && brouillon.en_frappe.is_some();
     if formulaire.a_valider || frappe || pause_ecoulee {
         simulation.prendre_en_compte(&mut brouillon);
