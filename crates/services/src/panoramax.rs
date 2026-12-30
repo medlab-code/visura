@@ -665,7 +665,7 @@ impl ApiPanoramax {
         y: u32,
     ) -> Result<Vec<CoucheMvt>, String> {
         let url = format!("{}/map/{z}/{x}/{y}.mvt", self.base);
-        Ok(obtenir(client, &url, true)?
+        Ok(obtenir(client, &url, File::Filaire)?
             .map(|octets| decoder_tuile_mvt(&octets, z, x, y, &["sequences", "pictures"]))
             .unwrap_or_default())
     }
@@ -681,7 +681,7 @@ impl ApiPanoramax {
             return Err(format!("identifiant de séquence invalide : {id}"));
         }
         let url_collection = format!("{}/collections/{id}", self.base);
-        if let Some(octets) = obtenir(client, &url_collection, true)? {
+        if let Some(octets) = obtenir(client, &url_collection, File::Fiches)? {
             let emprise = parser_emprise_collection(&octets);
             return Ok(SequenceResolue {
                 id: id.to_owned(),
@@ -696,7 +696,7 @@ impl ApiPanoramax {
             return Err("Séquence introuvable sur l'instance choisie.".to_owned());
         };
         let url_sequence = format!("{}/collections/{sequence}", self.base);
-        let emprise = obtenir(client, &url_sequence, true)?
+        let emprise = obtenir(client, &url_sequence, File::Fiches)?
             .and_then(|octets| parser_emprise_collection(&octets));
         Ok(SequenceResolue {
             id: sequence,
@@ -759,9 +759,39 @@ fn parser_emprise_collection(octets: &[u8]) -> Option<EmpriseWgs84> {
     })
 }
 
+/// File d'attente d'une requête. Chacune a sa cadence et ses refus « 429 » : une photo à ouvrir n'attend ni les tuiles de
+/// la carte, ni l'inverse.
+#[derive(Clone, Copy)]
+enum File {
+    /// Fiches et recherches de l'API, espacées de [`ECART_API`].
+    Fiches,
+    /// Tuiles du filaire, espacées de [`ECART_API`] entre elles.
+    Filaire,
+    /// Images, sans écart entre elles.
+    Images,
+}
+
+impl File {
+    fn attendre(self, client: &ClientWeb) {
+        match self {
+            Self::Fiches => client.cadencer_panoramax(ECART_API),
+            Self::Filaire => client.cadencer_filaire(ECART_API),
+            Self::Images => client.cadencer_image(),
+        }
+    }
+
+    fn repousser(self, client: &ClientWeb, delai: Duration) {
+        match self {
+            Self::Fiches => client.repousser_panoramax(delai),
+            Self::Filaire => client.repousser_filaire(delai),
+            Self::Images => client.repousser_image(delai),
+        }
+    }
+}
+
 /// Réponse d'une adresse : `None` pour « pas de contenu » ou « introuvable » (tuile vide). Un serveur trop lent n'est pas
-/// relancé : l'attente serait doublée pour rien. `cadencer` : requête de l'API, espacée des autres ; faux pour une image.
-fn obtenir(client: &ClientWeb, url: &str, cadencer: bool) -> Result<Option<Vec<u8>>, String> {
+/// relancé : l'attente serait doublée pour rien.
+fn obtenir(client: &ClientWeb, url: &str, file: File) -> Result<Option<Vec<u8>>, String> {
     let mut derniere_erreur = String::new();
     let mut essais_429 = 0;
     let mut essai = 0;
@@ -770,11 +800,7 @@ fn obtenir(client: &ClientWeb, url: &str, cadencer: bool) -> Result<Option<Vec<u
             std::thread::sleep(PAUSE_ENTRE_REPRISES);
         }
         essai += 1;
-        if cadencer {
-            client.cadencer_panoramax(ECART_API);
-        } else {
-            client.cadencer_image();
-        }
+        file.attendre(client);
         match client.http().get(url).send() {
             Ok(reponse) if reponse.status().as_u16() == 429 => {
                 essais_429 += 1;
@@ -784,12 +810,7 @@ fn obtenir(client: &ClientWeb, url: &str, cadencer: bool) -> Result<Option<Vec<u
                             .to_owned(),
                     );
                 }
-                let attente = attente_apres_429(&reponse);
-                if cadencer {
-                    client.repousser_panoramax(attente);
-                } else {
-                    client.repousser_image(attente);
-                }
+                file.repousser(client, attente_apres_429(&reponse));
                 essai -= 1; // un 429 ne consomme pas les reprises sur erreur serveur
             }
             Ok(reponse) if reponse.status().is_success() && reponse.status().as_u16() != 204 => {
@@ -818,7 +839,7 @@ fn obtenir(client: &ClientWeb, url: &str, cadencer: bool) -> Result<Option<Vec<u
 }
 
 fn json(client: &ClientWeb, url: &str) -> Result<String, String> {
-    let octets = obtenir(client, url, true)?.ok_or("Panoramax n'a rien répondu")?;
+    let octets = obtenir(client, url, File::Fiches)?.ok_or("Panoramax n'a rien répondu")?;
     String::from_utf8(octets).map_err(|_| "réponse Panoramax illisible".to_owned())
 }
 
@@ -971,7 +992,7 @@ pub fn tuile_filaire(client: &ClientWeb, z: u8, x: u32, y: u32) -> Result<Vec<Co
 
 /// Octets d'une adresse (image JPEG) ; rien n'est écrit sur disque.
 pub fn octets(client: &ClientWeb, url: &str) -> Result<Vec<u8>, String> {
-    obtenir(client, url, false)?.ok_or_else(|| "image introuvable".to_owned())
+    obtenir(client, url, File::Images)?.ok_or_else(|| "image introuvable".to_owned())
 }
 
 #[cfg(test)]
@@ -1314,6 +1335,33 @@ mod tests {
         // Adresse refusée sans réseau : seule compte l'attente avant l'envoi.
         assert!(octets(&client, "http://127.0.0.1:9/image.jpg").is_err());
         assert!(debut.elapsed() < Duration::from_secs(3));
+    }
+
+    /// Une carte qui défile demande des dizaines de tuiles : la fiche de la photo à ouvrir ne doit pas passer après elles.
+    #[test]
+    fn les_fiches_n_attendent_pas_les_tuiles_du_filaire() {
+        let client = ClientWeb::new(
+            crate::Application {
+                dossier_cache: "test",
+                agent: "test",
+            },
+            None,
+        );
+        // Adresses refusées sans réseau : seule compte l'attente avant l'envoi.
+        let api = ApiPanoramax {
+            base: "http://127.0.0.1:9/api".to_owned(),
+        };
+        let debut = std::time::Instant::now();
+        std::thread::scope(|fils| {
+            for x in 0..40 {
+                let (api, client) = (&api, &client);
+                fils.spawn(move || api.tuile_filaire(client, 15, x, 0));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            let fiche = api.photo_par_id(&client, "7dba515a-bd64-4de9-9f6d-789ae5a80afd");
+            assert!(fiche.is_err());
+            assert!(debut.elapsed() < Duration::from_secs(3));
+        });
     }
 
     #[test]

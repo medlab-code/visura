@@ -39,6 +39,8 @@ pub struct ClientWeb {
     prochaine_panoramax: Mutex<Instant>,
     /// Images de Panoramax : à part, pour qu'elles n'attendent pas derrière les requêtes de l'API.
     prochaine_image: Mutex<Instant>,
+    /// Tuiles du filaire : à part aussi, car la carte qui suit la photo en demande sans cesse.
+    prochain_filaire: Mutex<Instant>,
     prochaine_nuage: Mutex<Instant>,
 }
 
@@ -59,6 +61,7 @@ impl ClientWeb {
             prochaine_alti: Mutex::new(Instant::now()),
             prochaine_panoramax: Mutex::new(Instant::now()),
             prochaine_image: Mutex::new(Instant::now()),
+            prochain_filaire: Mutex::new(Instant::now()),
             prochaine_nuage: Mutex::new(Instant::now()),
         }
     }
@@ -105,6 +108,14 @@ impl ClientWeb {
 
     pub(crate) fn repousser_image(&self, delai: Duration) {
         repousser(&self.prochaine_image, delai);
+    }
+
+    pub(crate) fn cadencer_filaire(&self, ecart: Duration) {
+        cadencer(&self.prochain_filaire, ecart);
+    }
+
+    pub(crate) fn repousser_filaire(&self, delai: Duration) {
+        repousser(&self.prochain_filaire, delai);
     }
 
     pub(crate) fn cadencer_nuage(&self, ecart: Duration) {
