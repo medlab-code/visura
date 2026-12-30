@@ -16,7 +16,7 @@ use eframe::egui::{
 };
 use interface::theme::{self, COULEUR_ACCENT, COULEUR_CONFORT, COULEUR_VIGILANCE, nombre};
 
-use crate::boite::fiche::{bouton_icone, gras};
+use crate::boite::fiche::{bouton_icone, bouton_icone_ou_raison, gras};
 use crate::boite::onglet_dessus::prendre_la_molette;
 use crate::icones::Icone;
 use crate::simulation::{Simulation, vignettes};
@@ -229,19 +229,10 @@ pub fn ligne_de_liste(
     if bouton_icone(ui, Icone::Supprimer, "Supprimer").clicked() {
         demande = Some(Demande::Supprimer);
     }
-    if let Some(possible) = ligne.dupliquer {
-        let clic = ui
-            .add_enabled_ui(possible.is_ok(), |ui| {
-                bouton_icone(ui, Icone::Copier, "Dupliquer")
-            })
-            .inner;
-        match possible {
-            Ok(()) if clic.clicked() => demande = Some(Demande::Dupliquer),
-            Ok(()) => {}
-            Err(raison) => {
-                clic.on_disabled_hover_text(raison);
-            }
-        }
+    if let Some(possible) = ligne.dupliquer
+        && bouton_icone_ou_raison(ui, Icone::Copier, "Dupliquer", possible.err()).clicked()
+    {
+        demande = Some(Demande::Dupliquer);
     }
     let (oeil, infobulle) = if ligne.visible {
         (Icone::Oeil, "Masquer")

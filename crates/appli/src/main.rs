@@ -310,7 +310,7 @@ impl Visura {
             territoire,
             telechargeur: Telechargeur::new(Arc::clone(&client), contexte.clone()),
             vignettes: Vignettes::new(Arc::clone(&client)),
-            requeteur: RequeteurGeo::new(Arc::clone(&client), filtres.departement),
+            requeteur: RequeteurGeo::new(Arc::clone(&client), filtres.departement).avec_id_photo(),
             lieux: LieuxPhoto::new(Arc::clone(&client)),
             ponts: Ponts::new(Arc::clone(&client)),
             photo: None,
@@ -1360,6 +1360,7 @@ impl Visura {
     /// Vrai si les touches de la photo et de l'objet SIG sont sans effet dans la fenêtre de `contexte`.
     fn clavier_bloque(&self, contexte: &Context) -> bool {
         self.clavier_photo_bloque
+            || contexte.text_edit_focused()
             || visionneuse::panneau_retient_le_clavier(
                 contexte,
                 self.photo.is_some(),
@@ -1939,7 +1940,11 @@ impl Visura {
     }
 
     /// Raccourcis de l'application (dossier, recherche, aide-mémoire, outils de la photo).
-    fn traiter_les_raccourcis_globaux(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+    pub(crate) fn traiter_les_raccourcis_globaux(
+        &mut self,
+        contexte: &Context,
+        cadre: &eframe::Frame,
+    ) {
         if self.modale_bloquante_ouverte() {
             return;
         }
@@ -2138,7 +2143,7 @@ impl eframe::App for Visura {
             reponse_boite,
             action_photo,
             carte,
-        } = self.afficher_les_vues(ui);
+        } = self.afficher_les_vues(ui, cadre);
         if let Some(point) = self.requeteur.prendre_point_pr() {
             self.chercher_photo_au_point(&contexte, point);
         }

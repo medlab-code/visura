@@ -120,6 +120,7 @@ pub struct Etat<'a> {
 pub struct ReponseBarre {
     pub demande: Option<Demande>,
     pub clic_message: bool,
+    pub survol_message: bool,
 }
 
 impl Demande {
@@ -464,6 +465,7 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> ReponseBarre {
         );
     }
     let mut clic_message = false;
+    let mut survol_message = false;
     if let Some((fond, galerie)) = etat
         .message
         .and_then(|texte| message(ui, zone, &disposition, texte))
@@ -477,6 +479,7 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> ReponseBarre {
             }
             barre_sombre::fond_du_bouton(&peintre, fond, false, survole);
             clic_message = reponse.clicked();
+            survol_message = survole;
         } else {
             barre_sombre::fond(&peintre, fond);
         }
@@ -503,6 +506,7 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> ReponseBarre {
     ReponseBarre {
         demande,
         clic_message,
+        survol_message,
     }
 }
 

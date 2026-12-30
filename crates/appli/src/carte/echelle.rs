@@ -66,7 +66,7 @@ pub fn calculer(latitude: f64, zoom: f64, largeur_max_px: f32) -> Option<Echelle
 }
 
 /// Dessine la barre d'échelle en bas à gauche de `zone` (ou au-dessus de `attribution` si la largeur manque).
-/// Retourne sa hauteur prise en bas à gauche (0 si elle est placée au-dessus de l'attribution ou masquée).
+/// Retourne le décalage vertical au-dessus de la marge basse (0 si elle est placée au-dessus de l'attribution ou masquée).
 pub fn afficher(ui: &Ui, zone: Rect, attribution: Rect, latitude: f64, zoom: f64) -> f32 {
     if !visible(zone) {
         return 0.0;
@@ -111,11 +111,7 @@ pub fn afficher(ui: &Ui, zone: Rect, attribution: Rect, latitude: f64, zoom: f64
     let y_bas = fond.bottom() - REMBOURRAGE.y;
     let y_haut = y_bas - HAUTEUR_COCHE;
     dessiner_trait(peintre, x0, x1, y_haut, y_bas, encre);
-    if a_gauche {
-        fond.height() + barre_sombre::MARGE + 6.0
-    } else {
-        0.0
-    }
+    if a_gauche { fond.height() + 6.0 } else { 0.0 }
 }
 
 /// Vrai si la carte est assez grande pour afficher la barre d'échelle sans gêner.

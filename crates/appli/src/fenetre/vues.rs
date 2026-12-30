@@ -38,7 +38,7 @@ fn zone<R>(ui: &mut Ui, nom: &str, rect: Rect, contenu: impl FnOnce(&mut Ui) -> 
 impl Visura {
     /// Affiche la boîte d'informations, la carte et la photo selon la disposition choisie. En plein écran, la photo est
     /// seule.
-    pub fn afficher_les_vues(&mut self, ui: &mut Ui) -> Vues {
+    pub fn afficher_les_vues(&mut self, ui: &mut Ui, cadre: &eframe::Frame) -> Vues {
         // Choix figés pour l'image : un clic sur un bouton de disposition ne compte qu'à la suivante.
         let echangees = self.affichage.vues_echangees();
         let detachee = self.affichage.carte_detachee();
@@ -72,7 +72,7 @@ impl Visura {
         // tournent.
         let mut clavier = ClavierDeLaCarte::default();
         if detachee {
-            let (affichee, touches) = self.afficher_la_fenetre_de_la_carte(ui.ctx());
+            let (affichee, touches) = self.afficher_la_fenetre_de_la_carte(ui.ctx(), cadre);
             carte = Some(affichee);
             clavier = touches;
         } else {

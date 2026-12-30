@@ -14,7 +14,7 @@ use crate::dessus::vue_dessus::{texte_hauteur_de_la_photo, texte_inclinaison};
 use crate::icones::Icone;
 use crate::mesures::ligne_de_mesure::{
     ActionDeMesure, GenreMesure, LigneDeMesure, RenommageMesure, afficher_renommage,
-    copier_avec_retour, definir_renommage, est_copiee, renommage_courant,
+    copier_avec_retour, effacer_retour_copie, est_copiee,
 };
 use crate::mesures::mesure_carte::INFOBULLE_INCERTITUDE;
 use crate::mesures::mesure_hauteur::Mesures;
@@ -185,9 +185,12 @@ fn commandes(ui: &mut Ui, mesures: &mut Mesures) {
 }
 
 /// Une fiche par largeur (l'infobulle dit d'où vient l'incertitude). Retourne la photo à ouvrir après un clic.
-pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
+pub fn liste(
+    ui: &mut Ui,
+    mesures: &mut Mesures,
+    renommage: &mut Option<RenommageMesure>,
+) -> Option<String> {
     let (mut a_ouvrir, mut a_supprimer) = (None, None);
-    let mut renommage = renommage_courant(ui);
     let mut a_renommer = None;
     let mut a_copier = None;
     let courante = mesures.indice_largeur_courante();
@@ -201,7 +204,7 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
             .as_ref()
             .is_some_and(|r| r.genre == GenreMesure::Largeur && r.indice == indice)
         {
-            if let Some(nouveau) = afficher_renommage(ui, &largeur.nom, choisie, &mut renommage) {
+            if let Some(nouveau) = afficher_renommage(ui, &largeur.nom, choisie, renommage) {
                 a_renommer = Some((indice, nouveau));
             }
             continue;
@@ -215,7 +218,7 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
             infobulle: Some(&infobulle),
             ouvrable: true,
             copiable: true,
-            copiee: est_copiee(ui, GenreMesure::Largeur, indice),
+            copiee: est_copiee(ui, GenreMesure::Largeur, indice, &largeur.nom),
         };
         let en_cours = mesures.largeur_active() && courante == Some(indice);
         let clic = ligne.afficher(ui, |ui| {
@@ -227,10 +230,10 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
         match clic.action {
             Some(ActionDeMesure::Ouvrir) => a_ouvrir = Some(indice),
             Some(ActionDeMesure::Copier) => {
-                a_copier = Some((indice, texte_largeur_a_copier(largeur)))
+                a_copier = Some((indice, largeur.nom.clone(), texte_largeur_a_copier(largeur)))
             }
             Some(ActionDeMesure::Renommer) => {
-                renommage = Some(RenommageMesure {
+                *renommage = Some(RenommageMesure {
                     genre: GenreMesure::Largeur,
                     indice,
                     saisie: largeur.nom.clone(),
@@ -241,14 +244,15 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
             None => {}
         }
     }
-    definir_renommage(ui, renommage);
-    if let Some((indice, texte)) = a_copier {
-        copier_avec_retour(ui, GenreMesure::Largeur, indice, texte);
+    if let Some((indice, nom, texte)) = a_copier {
+        copier_avec_retour(ui, GenreMesure::Largeur, indice, &nom, texte);
     }
     if let Some((indice, nouveau)) = a_renommer {
         mesures.renommer_largeur(indice, &nouveau);
     }
     if let Some(indice) = a_supprimer {
+        *renommage = None;
+        effacer_retour_copie(ui);
         mesures.supprimer_largeur(indice);
         return None;
     }

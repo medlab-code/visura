@@ -22,7 +22,7 @@ use crate::boite::fiche::{
 use crate::icones::Icone;
 use crate::mesures::ligne_de_mesure::{
     ActionDeMesure, GenreMesure, LigneDeMesure, RenommageMesure, afficher_renommage,
-    copier_avec_retour, definir_renommage, est_copiee, renommage_courant,
+    copier_avec_retour, effacer_retour_copie, est_copiee,
 };
 use crate::mesures::mesure_carte::{INFOBULLE_INCERTITUDE, MesureCarte, Resultat};
 use crate::mesures::mesure_hauteur::{Detail, Mesure, Mesures, est_inclinee};
@@ -307,12 +307,28 @@ fn bouton_ajouter_un_sommet(ui: &mut Ui, mesures: &mut Mesures, taille: Vec2) {
     }
 }
 
+/// Oublie un renommage dont l'indice ne correspond plus à aucune mesure existante.
+fn nettoyer_renommage(mesures: &Mesures, renommage: &mut Option<RenommageMesure>) {
+    let valide = renommage.as_ref().is_some_and(|r| match r.genre {
+        GenreMesure::Hauteur => r.indice < mesures.liste().len(),
+        GenreMesure::Largeur => r.indice < mesures.largeurs().len(),
+        GenreMesure::Carte => r.indice < mesures.cartes().len(),
+    });
+    if !valide {
+        *renommage = None;
+    }
+}
+
 /// Liste des mesures ; retourne la photo à ouvrir après un clic sur une ligne.
-pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
+pub fn liste(
+    ui: &mut Ui,
+    mesures: &mut Mesures,
+    renommage: &mut Option<RenommageMesure>,
+) -> Option<String> {
+    nettoyer_renommage(mesures, renommage);
     let mut a_ouvrir = None;
     let mut a_supprimer = None;
     let mut sommet_a_supprimer = None;
-    let mut renommage = renommage_courant(ui);
     let mut a_renommer = None;
     let mut a_copier = None;
     let courante = mesures.indice_courante();
@@ -322,9 +338,7 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
             .as_ref()
             .is_some_and(|r| r.genre == GenreMesure::Hauteur && r.indice == indice)
         {
-            if let Some(nouveau) =
-                afficher_renommage(ui, &mesure.saisie.nom, choisie, &mut renommage)
-            {
+            if let Some(nouveau) = afficher_renommage(ui, &mesure.saisie.nom, choisie, renommage) {
                 a_renommer = Some((indice, nouveau));
             }
             continue;
@@ -352,7 +366,7 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
             infobulle: Some("Rendre cette mesure courante et ouvrir sa photo"),
             ouvrable: true,
             copiable,
-            copiee: est_copiee(ui, GenreMesure::Hauteur, indice),
+            copiee: est_copiee(ui, GenreMesure::Hauteur, indice, &mesure.saisie.nom),
         };
         let clic = ligne.afficher(ui, |ui| {
             for detail in mesure.details() {
@@ -371,10 +385,14 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
         match clic.action {
             Some(ActionDeMesure::Ouvrir) => a_ouvrir = Some(indice),
             Some(ActionDeMesure::Copier) => {
-                a_copier = Some((indice, texte_hauteur_a_copier(mesure)))
+                a_copier = Some((
+                    indice,
+                    mesure.saisie.nom.clone(),
+                    texte_hauteur_a_copier(mesure),
+                ))
             }
             Some(ActionDeMesure::Renommer) => {
-                renommage = Some(RenommageMesure {
+                *renommage = Some(RenommageMesure {
                     genre: GenreMesure::Hauteur,
                     indice,
                     saisie: mesure.saisie.nom.clone(),
@@ -385,22 +403,23 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
             None => {}
         }
     }
-    definir_renommage(ui, renommage);
-    if let Some((indice, texte)) = a_copier {
-        copier_avec_retour(ui, GenreMesure::Hauteur, indice, texte);
+    if let Some((indice, nom, texte)) = a_copier {
+        copier_avec_retour(ui, GenreMesure::Hauteur, indice, &nom, texte);
     }
     if let Some((indice, nouveau)) = a_renommer {
         mesures.renommer(indice, &nouveau);
     }
-    let largeur_a_ouvrir = panneau_largeur::liste(ui, mesures);
+    let largeur_a_ouvrir = panneau_largeur::liste(ui, mesures, renommage);
     let (carte_a_supprimer, carte_a_renommer, survol) =
-        lignes_des_mesures_de_la_carte(ui, mesures.cartes());
+        lignes_des_mesures_de_la_carte(ui, mesures.cartes(), renommage);
     mesures.survoler_carte(survol);
     if let Some((indice, nouveau)) = carte_a_renommer {
         mesures.renommer_carte(indice, &nouveau);
         return None;
     }
     if let Some(indice) = carte_a_supprimer {
+        *renommage = None;
+        effacer_retour_copie(ui);
         mesures.supprimer_carte(indice);
         return None;
     }
@@ -409,6 +428,8 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
         return None;
     }
     if let Some(indice) = a_supprimer {
+        *renommage = None;
+        effacer_retour_copie(ui);
         mesures.supprimer(indice);
         return None;
     }
@@ -425,16 +446,16 @@ pub fn liste(ui: &mut Ui, mesures: &mut Mesures) -> Option<String> {
 fn lignes_des_mesures_de_la_carte(
     ui: &mut Ui,
     cartes: &[MesureCarte],
+    renommage: &mut Option<RenommageMesure>,
 ) -> (Option<usize>, Option<(usize, String)>, Option<usize>) {
     let (mut a_supprimer, mut a_renommer, mut survolee) = (None, None, None);
-    let mut renommage = renommage_courant(ui);
     let mut a_copier = None;
     for (indice, mesure) in cartes.iter().enumerate() {
         if renommage
             .as_ref()
             .is_some_and(|r| r.genre == GenreMesure::Carte && r.indice == indice)
         {
-            if let Some(nouveau) = afficher_renommage(ui, &mesure.nom, false, &mut renommage) {
+            if let Some(nouveau) = afficher_renommage(ui, &mesure.nom, false, renommage) {
                 a_renommer = Some((indice, nouveau));
             }
             continue;
@@ -454,13 +475,15 @@ fn lignes_des_mesures_de_la_carte(
             infobulle,
             ouvrable: false,
             copiable: true,
-            copiee: est_copiee(ui, GenreMesure::Carte, indice),
+            copiee: est_copiee(ui, GenreMesure::Carte, indice, &mesure.nom),
         };
         let clic = ligne.afficher(ui, |_| {});
         match clic.action {
-            Some(ActionDeMesure::Copier) => a_copier = Some((indice, texte_carte_a_copier(mesure))),
+            Some(ActionDeMesure::Copier) => {
+                a_copier = Some((indice, mesure.nom.clone(), texte_carte_a_copier(mesure)))
+            }
             Some(ActionDeMesure::Renommer) => {
-                renommage = Some(RenommageMesure {
+                *renommage = Some(RenommageMesure {
                     genre: GenreMesure::Carte,
                     indice,
                     saisie: mesure.nom.clone(),
@@ -474,9 +497,8 @@ fn lignes_des_mesures_de_la_carte(
             survolee = Some(indice);
         }
     }
-    definir_renommage(ui, renommage);
-    if let Some((indice, texte)) = a_copier {
-        copier_avec_retour(ui, GenreMesure::Carte, indice, texte);
+    if let Some((indice, nom, texte)) = a_copier {
+        copier_avec_retour(ui, GenreMesure::Carte, indice, &nom, texte);
     }
     (a_supprimer, a_renommer, survolee)
 }
@@ -640,8 +662,9 @@ mod tests {
         }
         let (mut mesures, _) = mesures_a_deux_visees();
         mesures.definir_active(active);
+        let mut renommage = None;
         let mut sortie = Context::default().run_ui(RawInput::default(), |ui| {
-            CentralPanel::default().show(ui, |ui| liste(ui, &mut mesures));
+            CentralPanel::default().show(ui, |ui| liste(ui, &mut mesures, &mut renommage));
         });
         sortie.textures_delta.clear();
         sortie
@@ -668,5 +691,27 @@ mod tests {
         assert!(texte.starts_with("Hauteur 1 : "));
         assert!(texte.contains(" m"));
         assert!(texte.contains(" · 47."));
+    }
+
+    #[test]
+    fn un_renommage_hors_bornes_est_nettoye() {
+        let (mesures, _) = mesures_a_deux_visees();
+        let mut renommage = Some(RenommageMesure {
+            genre: GenreMesure::Hauteur,
+            indice: 3,
+            saisie: "Ancien".to_owned(),
+            focus_demande: false,
+        });
+        nettoyer_renommage(&mesures, &mut renommage);
+        assert!(renommage.is_none());
+
+        let mut valide = Some(RenommageMesure {
+            genre: GenreMesure::Hauteur,
+            indice: 0,
+            saisie: "Valide".to_owned(),
+            focus_demande: false,
+        });
+        nettoyer_renommage(&mesures, &mut valide);
+        assert!(valide.is_some());
     }
 }

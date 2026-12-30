@@ -152,6 +152,13 @@ impl Capture {
         });
     }
 
+    /// Prolonge la durée du message tant que l'utilisateur survole la pilule pour cliquer dessus.
+    pub fn maintenir_message(&mut self) {
+        if let Some(message) = &mut self.message {
+            message.depuis = Instant::now();
+        }
+    }
+
     /// À appeler à la fin de chaque image de la visionneuse : fait avancer la demande ; `zone` est le rectangle de la
     /// photo à l'écran.
     /// `attendre` : ce que la photo doit montrer se calcule encore.
@@ -523,6 +530,18 @@ mod tests {
         capture.annoncer(Err("Erreur".to_owned()));
         assert_eq!(capture.dossier_du_message(), None);
         assert_eq!(capture.message(), Some("Erreur"));
+    }
+
+    #[test]
+    fn maintenir_message_prolonge_son_affichage() {
+        let mut capture = Capture::default();
+        capture.annoncer(Ok(("vue.png".to_owned(), PathBuf::from("/tmp"), true)));
+        if let Some(m) = &mut capture.message {
+            m.depuis = Instant::now() - DUREE_MESSAGE;
+        }
+        assert!(capture.message().is_none());
+        capture.maintenir_message();
+        assert!(capture.message().is_some());
     }
 
     #[test]

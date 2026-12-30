@@ -77,7 +77,7 @@ impl ExportProfil {
         self.tache = None;
         match fin {
             Ok(Some(chemin)) => {
-                self.dossier = chemin.parent().map(Path::to_path_buf);
+                self.dossier = crate::enregistrer_sous::dossier_parent(&chemin);
                 self.message = Some((format!("Enregistré : {}", nom_du_fichier(&chemin)), false));
             }
             Ok(None) => {

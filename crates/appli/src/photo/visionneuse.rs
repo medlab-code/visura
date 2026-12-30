@@ -903,6 +903,9 @@ fn barre_du_haut(
         infobulle_message: infobulle_message.as_deref(),
     };
     let reponse = barre_photo::afficher(ui, zone, &etat);
+    if reponse.survol_message && dossier_capture.is_some() {
+        capture.maintenir_message();
+    }
     if reponse.clic_message
         && let Some(dossier) = dossier_capture
         && let Err(e) = crate::enregistrer_sous::ouvrir_dossier(&dossier)

@@ -73,6 +73,8 @@ pub struct RequeteurGeo {
     suggestions_ouvertes: bool,
     directe_ouverte: bool,
     focus_demande: bool,
+    /// Reconnaît aussi un UUID ou un lien Panoramax dans le champ lieu (activé par les applications à visionneuse).
+    accepter_id_photo: bool,
     /// Réponses déjà reçues, par texte cherché : effacer une lettre ou refaire une recherche n'attend plus le réseau.
     lieux_connus: HashMap<String, Vec<SuggestionLieu>>,
     en_attente_lieu: Option<Instant>,
@@ -122,6 +124,7 @@ impl RequeteurGeo {
             suggestions_ouvertes: false,
             directe_ouverte: false,
             focus_demande: false,
+            accepter_id_photo: false,
             lieux_connus: HashMap::new(),
             en_attente_lieu: None,
             tache_lieu: None,
@@ -266,6 +269,12 @@ impl RequeteurGeo {
         self.focus_demande = true;
     }
 
+    /// Active la reconnaissance directe d'un identifiant ou lien de photo Panoramax dans le champ lieu.
+    pub fn avec_id_photo(mut self) -> Self {
+        self.accepter_id_photo = true;
+        self
+    }
+
     fn assurer_routes_chargees(&mut self, ctx: &Context) {
         if self.routes.is_some() || self.tache_routes.is_some() {
             return;
@@ -391,10 +400,15 @@ impl RequeteurGeo {
             // Le champ prend la largeur laissée par le bouton carré.
             let largeur_champ =
                 ui.available_width() - ui.spacing().interact_size.y - ui.spacing().item_spacing.x;
+            let indication = if self.accepter_id_photo {
+                "Lieu, coordonnées ou ID photo…"
+            } else {
+                "Lieu ou coordonnées…"
+            };
             let resp = ui.add(
                 TextEdit::singleline(&mut self.champ_lieu)
                     .desired_width(largeur_champ)
-                    .hint_text("Lieu, coordonnées ou ID photo…"),
+                    .hint_text(indication),
             );
             if std::mem::take(&mut self.focus_demande) {
                 resp.request_focus();
@@ -405,7 +419,7 @@ impl RequeteurGeo {
                 self.tache_lieu = None;
                 self.en_attente_lieu = None;
                 let texte = self.champ_lieu.trim();
-                self.directe_ouverte = saisie_directe(texte).is_some();
+                self.directe_ouverte = saisie_directe(texte, self.accepter_id_photo).is_some();
                 if !self.directe_ouverte {
                     if let Some(connus) = self.lieux_connus.get(texte) {
                         self.suggestions.clone_from(connus);
@@ -418,14 +432,16 @@ impl RequeteurGeo {
                 }
             }
             if resp.gained_focus() {
-                if saisie_directe(self.champ_lieu.trim()).is_some() {
+                if saisie_directe(self.champ_lieu.trim(), self.accepter_id_photo).is_some() {
                     self.directe_ouverte = true;
                 } else if !self.suggestions.is_empty() {
                     self.suggestions_ouvertes = true;
                 }
             }
             if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                if let Some(directe) = saisie_directe(self.champ_lieu.trim()) {
+                if let Some(directe) =
+                    saisie_directe(self.champ_lieu.trim(), self.accepter_id_photo)
+                {
                     self.appliquer_saisie_directe(directe, actions);
                 } else if let Some(premier) = self.suggestions.first().cloned() {
                     self.choisir_lieu(ui.ctx(), premier, actions);
@@ -448,7 +464,7 @@ impl RequeteurGeo {
         });
 
         if self.directe_ouverte
-            && let Some(directe) = saisie_directe(self.champ_lieu.trim())
+            && let Some(directe) = saisie_directe(self.champ_lieu.trim(), self.accepter_id_photo)
         {
             let libelle = match &directe {
                 SaisieDirecte::Coordonnees { position, systeme } => {
@@ -697,12 +713,16 @@ impl RequeteurGeo {
     }
 }
 
-/// Reconnaît une saisie directe de coordonnées ou d'un identifiant/lien Panoramax.
-fn saisie_directe(texte: &str) -> Option<SaisieDirecte> {
+/// Reconnaît une saisie directe de coordonnées ou, si `accepter_id_photo` est vrai, un identifiant/lien Panoramax.
+fn saisie_directe(texte: &str, accepter_id_photo: bool) -> Option<SaisieDirecte> {
     if let Some((position, systeme)) = analyser_coordonnees(texte) {
         return Some(SaisieDirecte::Coordonnees { position, systeme });
     }
-    identifiant_photo(texte).map(SaisieDirecte::Photo)
+    if accepter_id_photo {
+        identifiant_photo(texte).map(SaisieDirecte::Photo)
+    } else {
+        None
+    }
 }
 
 /// Lit une paire de coordonnées en WGS 84 (degrés) ou Lambert 93 (mètres, EPSG:2154).
@@ -737,15 +757,21 @@ fn separer_paire(texte: &str) -> Option<(&str, &str)> {
     if let Some((a, b)) = texte.split_once(';') {
         return (!b.contains(';')).then_some((a.trim(), b.trim()));
     }
+    if let Some((a, b)) = texte.split_once(',')
+        && !b.contains(',')
+    {
+        let (a, b) = (a.trim(), b.trim());
+        if !a.is_empty()
+            && !b.is_empty()
+            && !a.contains(char::is_whitespace)
+            && !b.contains(char::is_whitespace)
+        {
+            return Some((a, b));
+        }
+    }
     let morceaux: Vec<&str> = texte.split_whitespace().collect();
     if morceaux.len() == 2 {
         return Some((morceaux[0].trim_end_matches(',').trim(), morceaux[1].trim()));
-    }
-    if morceaux.len() == 1
-        && let Some((a, b)) = texte.split_once(',')
-        && !b.contains(',')
-    {
-        return Some((a.trim(), b.trim()));
     }
     None
 }
@@ -907,18 +933,32 @@ mod tests {
         assert_eq!(sys_l93, "Lambert 93");
         assert!((p_l93.lat - 47.32).abs() < 0.05 && (p_l93.lon - 5.04).abs() < 0.05);
 
+        let (p_esp, _) =
+            analyser_coordonnees("47.321540 , 5.041230").expect("espace avant virgule");
+        assert!((p_esp.lat - 47.32154).abs() < 1e-6 && (p_esp.lon - 5.04123).abs() < 1e-6);
+        let (_, sys_l93_esp) =
+            analyser_coordonnees("854312.4 , 6692841.2").expect("Lambert 93 virgule espacée");
+        assert_eq!(sys_l93_esp, "Lambert 93");
+
         assert_eq!(analyser_coordonnees("21000 Dijon"), None);
         assert_eq!(analyser_coordonnees("12 45"), None);
+        assert_eq!(analyser_coordonnees("47,32"), None);
+        assert_eq!(analyser_coordonnees("12, rue de la Paix"), None);
     }
 
     #[test]
-    fn saisie_directe_reconnait_coordonnees_et_uuid_et_emet_les_actions() {
+    fn saisie_directe_reconnait_coordonnees_et_uuid_selon_l_option_photo() {
         let mut requeteur = requeteur();
         let id = "333ff0ba-b1e5-4038-983f-5cff95b45f6b";
+        let lien = format!("https://panoramax.ign.fr/#focus=pic&pic={id}");
+        assert!(!requeteur.accepter_id_photo);
+        assert_eq!(saisie_directe(&lien, false), None);
         assert_eq!(
-            saisie_directe(&format!("https://panoramax.ign.fr/#focus=pic&pic={id}")),
+            saisie_directe(&lien, true),
             Some(SaisieDirecte::Photo(id.to_owned()))
         );
+        requeteur = requeteur.avec_id_photo();
+        assert!(requeteur.accepter_id_photo);
 
         let mut actions = Vec::new();
         requeteur.appliquer_saisie_directe(SaisieDirecte::Photo(id.to_owned()), &mut actions);

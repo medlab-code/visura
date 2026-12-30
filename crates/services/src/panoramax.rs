@@ -427,13 +427,29 @@ pub fn lien_photo(id: &str) -> String {
 }
 
 /// Premier identifiant de photo dans le texte : un UUID (8-4-4-4-12 caractères hexadécimaux), en minuscules.
-/// Accepte un identifiant collé seul ou un lien Panoramax qui le contient.
+/// Accepte un identifiant collé seul ou un lien Panoramax qui le contient (privilégie `pic=` ou `/items/`).
 pub fn identifiant_photo(texte: &str) -> Option<String> {
     let minuscules = texte.to_lowercase();
     let octets = minuscules.as_bytes();
+    for marqueur in ["pic=", "/items/"] {
+        let mut depart = 0;
+        while let Some(pos) = minuscules[depart..].find(marqueur) {
+            let debut = depart + pos + marqueur.len();
+            if debut + 36 <= octets.len() && est_un_identifiant_borne(octets, debut) {
+                return Some(minuscules[debut..debut + 36].to_owned());
+            }
+            depart = debut;
+        }
+    }
     (0..octets.len().saturating_sub(35))
-        .find(|&debut| est_un_identifiant(&octets[debut..debut + 36]))
+        .find(|&debut| est_un_identifiant_borne(octets, debut))
         .map(|debut| minuscules[debut..debut + 36].to_owned())
+}
+
+fn est_un_identifiant_borne(octets: &[u8], debut: usize) -> bool {
+    let avant_hex = debut > 0 && octets[debut - 1].is_ascii_hexdigit();
+    let apres_hex = debut + 36 < octets.len() && octets[debut + 36].is_ascii_hexdigit();
+    !avant_hex && !apres_hex && est_un_identifiant(&octets[debut..debut + 36])
 }
 
 fn est_un_identifiant(octets: &[u8]) -> bool {
@@ -1708,6 +1724,28 @@ mod tests {
             })
         );
         assert_eq!(parser_emprise_collection(br"{}"), None);
+    }
+
+    #[test]
+    fn identifiant_photo_prefere_pic_et_items_et_verifie_les_bornes() {
+        let seq = "11111111-1111-1111-1111-111111111111";
+        let pic = "333ff0ba-b1e5-4038-983f-5cff95b45f6b";
+        assert_eq!(
+            identifiant_photo(&format!(
+                "https://panoramax.ign.fr/#focus=pic&seq={seq}&pic={pic}"
+            ))
+            .as_deref(),
+            Some(pic)
+        );
+        assert_eq!(
+            identifiant_photo(&format!(
+                "https://panoramax.ign.fr/api/collections/{seq}/items/{pic}"
+            ))
+            .as_deref(),
+            Some(pic)
+        );
+        assert_eq!(identifiant_photo(&format!("a{pic}")), None);
+        assert_eq!(identifiant_photo(&format!("{pic}f")), None);
     }
 
     #[test]

@@ -27,6 +27,7 @@ use crate::favoris::Favoris;
 use crate::filtres::{Filtres, formater_date_fr};
 use crate::icones::Icone;
 use crate::mesures::export::{ExportMesures, Format};
+use crate::mesures::ligne_de_mesure::{GenreMesure, RenommageMesure};
 use crate::mesures::mesure_hauteur::{Mesures, SessionHauteur};
 use crate::mesures::panneau_hauteur;
 use crate::mesures::panneau_largeur;
@@ -201,6 +202,8 @@ pub struct Boite {
     sequence_saisie: String,
     /// Favori en cours de renommage.
     renommage: Option<Renommage>,
+    /// Mesure en cours de renommage dans l'onglet « Mesures ».
+    renommage_mesure: Option<RenommageMesure>,
     /// Message du dernier export ou import de favoris, tant qu'une autre opération n'a pas commencé.
     message_favoris: Option<String>,
     /// Onglet que voulait l'outil actif à l'image précédente.
@@ -217,6 +220,7 @@ impl Boite {
             date_saisie: String::new(),
             sequence_saisie: String::new(),
             renommage: None,
+            renommage_mesure: None,
             message_favoris: None,
             onglet_de_l_outil: None,
         }
@@ -253,6 +257,18 @@ impl Boite {
             self.ouvrir(onglet);
         }
         self.onglet_de_l_outil = voulu;
+    }
+
+    /// Valide et termine un éventuel renommage de mesure en cours (avant un enregistrement par `Ctrl+S`).
+    pub fn appliquer_renommage_mesure(&mut self, mesures: &mut Mesures) {
+        let Some(en_cours) = self.renommage_mesure.take() else {
+            return;
+        };
+        match en_cours.genre {
+            GenreMesure::Hauteur => mesures.renommer(en_cours.indice, &en_cours.saisie),
+            GenreMesure::Largeur => mesures.renommer_largeur(en_cours.indice, &en_cours.saisie),
+            GenreMesure::Carte => mesures.renommer_carte(en_cours.indice, &en_cours.saisie),
+        }
     }
 
     /// Ouvre l'onglet, boîte dépliée.
@@ -319,7 +335,13 @@ impl Boite {
                             preparations,
                             ..
                         } = hauteur;
-                        onglet_mesures(ui, (mesures, export_mesures), preparations, photo)
+                        onglet_mesures(
+                            ui,
+                            (mesures, export_mesures),
+                            preparations,
+                            photo,
+                            &mut self.renommage_mesure,
+                        )
                     }
                     Onglet::Simulation => onglet_simulation(ui, hauteur),
                     Onglet::Photo => onglet_photo(ui, &mut self.id_saisi, photo, legende, filtres),
@@ -360,6 +382,9 @@ impl Boite {
         self.suivre_le_clic(clic);
         if repliee || self.onglet != Onglet::Favoris {
             self.renommage = None;
+        }
+        if repliee || self.onglet != Onglet::Mesures {
+            self.renommage_mesure = None;
         }
         reponse
     }
@@ -460,6 +485,7 @@ fn onglet_mesures(
     (mesures, export): (&mut Mesures, &ExportMesures),
     preparations: &mut Preparations,
     photo: Option<&PhotoOuverte>,
+    renommage: &mut Option<RenommageMesure>,
 ) -> ReponseBoite {
     ui.spacing_mut().item_spacing.y = ESPACE_FICHES;
     if let Some(avertissement) = &mesures.avertissement {
@@ -486,14 +512,17 @@ fn onglet_mesures(
         }
     }
     if mesures.nombre_total() > 0 {
-        reponse.a_ouvrir = panneau_hauteur::liste(ui, mesures).map(ChoixPhoto::seule);
-    } else if en_cours.is_none() {
-        fiche_vide(
-            ui,
-            Icone::Mesures,
-            "Aucune mesure pour l'instant",
-            "Hauteur et largeur se lancent depuis la photo ; longueur et surface, depuis la carte.",
-        );
+        reponse.a_ouvrir = panneau_hauteur::liste(ui, mesures, renommage).map(ChoixPhoto::seule);
+    } else {
+        *renommage = None;
+        if en_cours.is_none() {
+            fiche_vide(
+                ui,
+                Icone::Mesures,
+                "Aucune mesure pour l'instant",
+                "Hauteur et largeur se lancent depuis la photo ; longueur et surface, depuis la carte.",
+            );
+        }
     }
     reponse
 }
@@ -639,5 +668,30 @@ mod tests {
         boite.suivre_le_clic(Some(Clic::Onglet(Onglet::Filtres)));
         assert!(!boite.repliee);
         assert_eq!(boite.onglet, Onglet::Filtres);
+    }
+
+    #[test]
+    fn appliquer_renommage_mesure_valide_la_saisie_en_cours() {
+        use crate::photo::essais::fiche_a_360;
+        use coeur::hauteur::Direction;
+
+        let mut boite = Boite::new(Onglet::Mesures, false);
+        let mut mesures = Mesures::default();
+        mesures.poser_visee(
+            &fiche_a_360(Some(0.0)),
+            Direction {
+                cap: 0.0,
+                elevation: -5.0,
+            },
+        );
+        boite.renommage_mesure = Some(RenommageMesure {
+            genre: GenreMesure::Hauteur,
+            indice: 0,
+            saisie: "Portique nord".to_owned(),
+            focus_demande: false,
+        });
+        boite.appliquer_renommage_mesure(&mut mesures);
+        assert!(boite.renommage_mesure.is_none());
+        assert_eq!(mesures.liste()[0].saisie.nom, "Portique nord");
     }
 }

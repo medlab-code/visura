@@ -150,7 +150,7 @@ fn fiche_du_dossier(ui: &mut Ui, dossier: EtatDuDossier<'_>, reponse: &mut Repon
         };
         reponse.enregistrer_dossier = bouton(
             ENREGISTRER_LE_DOSSIER,
-            "Tout garder dans un fichier, à rouvrir ici ou sur un autre poste (Ctrl+S, ou Ctrl+Maj+S pour choisir un autre nom)",
+            "Choisir un fichier où tout enregistrer, à rouvrir ici ou sur un autre poste (Ctrl+Maj+S ; Ctrl+S réenregistre directement dans le dossier ouvert)",
             dossier.enregistrement_interdit,
         );
         reponse.ouvrir_dossier = bouton(

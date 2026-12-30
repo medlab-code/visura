@@ -117,6 +117,7 @@ impl Visura {
     pub fn afficher_la_fenetre_de_la_carte(
         &mut self,
         contexte: &Context,
+        cadre: &eframe::Frame,
     ) -> (CarteAffichee, ClavierDeLaCarte) {
         let demande = self.affichage.fenetre_carte.demande();
         let id = ViewportId::from_hash_of("fenetre_carte");
@@ -124,6 +125,7 @@ impl Visura {
             let contexte = ui.ctx().clone();
             self.affichage.fenetre_carte.suivre_le_format(&contexte);
             // Avant la carte et ses touches, comme dans la fenêtre principale.
+            self.traiter_les_raccourcis_globaux(&contexte, cadre);
             self.fermer_la_vue_partagee_si_echap(&contexte);
             self.abandonner_la_mesure_de_la_carte_si_echap(&contexte);
             let carte = CentralPanel::default()

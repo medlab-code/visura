@@ -747,7 +747,7 @@ impl SessionFichesSig {
         };
         match tache.relever() {
             Some(Ok(nb)) => {
-                self.dossier = lot.chemin.parent().map(Path::to_path_buf);
+                self.dossier = crate::enregistrer_sous::dossier_parent(&lot.chemin);
                 self.message = Some(message_d_enregistrement(nb, &lot.chemin, &lot.manques));
             }
             Some(Err(e)) => {

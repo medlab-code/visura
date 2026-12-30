@@ -6,7 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use eframe::egui::{RichText, Ui};
+use eframe::egui::{Id, Label, RichText, Ui};
+use interface::theme::COULEUR_DANGER;
 use rfd::FileDialog;
 use services::fichier::ecrire_atomique;
 
@@ -55,8 +56,19 @@ pub fn nom_du_fichier(chemin: &Path) -> String {
     )
 }
 
+/// Dossier parent non vide de `chemin` (`Path::new("x.pdf").parent()` vaut `Some("")`, écarté ici).
+pub fn dossier_parent(chemin: &Path) -> Option<PathBuf> {
+    chemin
+        .parent()
+        .filter(|dossier| !dossier.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+}
+
 /// Ouvre `dossier` dans l'explorateur de fichiers du système sans bloquer l'interface.
 pub fn ouvrir_dossier(dossier: &Path) -> Result<(), String> {
+    if !dossier.is_dir() {
+        return Err(format!("Dossier introuvable : {}", dossier.display()));
+    }
     #[cfg(target_os = "windows")]
     let mut commande = Command::new("explorer");
     #[cfg(target_os = "macos")]
@@ -75,12 +87,21 @@ pub fn ouvrir_dossier(dossier: &Path) -> Result<(), String> {
 
 /// Lien discret « Ouvrir le dossier » affiché sous un message d'export réussi.
 pub fn lien_ouvrir_dossier(ui: &mut Ui, dossier: &Path) {
+    let cle = Id::unique(("ouvrir_dossier_erreur", dossier));
     if ui
         .link(RichText::new("Ouvrir le dossier").small())
         .on_hover_text(dossier.display().to_string())
         .clicked()
     {
-        let _ = ouvrir_dossier(dossier);
+        match ouvrir_dossier(dossier) {
+            Ok(()) => ui.data_mut(|d| d.remove::<String>(cle)),
+            Err(erreur) => ui.data_mut(|d| {
+                d.insert_temp(cle, erreur);
+            }),
+        }
+    }
+    if let Some(erreur) = ui.data(|d| d.get_temp::<String>(cle)) {
+        ui.add(Label::new(RichText::new(erreur).small().color(COULEUR_DANGER)).wrap());
     }
 }
 
@@ -123,5 +144,16 @@ mod tests {
     #[test]
     fn le_nom_du_fichier_est_celui_de_son_dernier_element() {
         assert_eq!(nom_du_fichier(Path::new("/a/b/vue.tif")), "vue.tif");
+    }
+
+    #[test]
+    fn dossier_parent_ecarte_un_chemin_sans_dossier_et_ouvrir_refuse_un_absent() {
+        assert_eq!(dossier_parent(Path::new("vue.tif")), None);
+        assert_eq!(
+            dossier_parent(Path::new("/a/b/vue.tif")),
+            Some(PathBuf::from("/a/b"))
+        );
+        let absent = std::env::temp_dir().join("visura-dossier-introuvable-test");
+        assert!(ouvrir_dossier(&absent).is_err());
     }
 }

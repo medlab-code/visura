@@ -338,7 +338,7 @@ fn nom_propose(format: Format) -> String {
 }
 
 /// Fin d'export : message et dossier écrit (`None` si l'utilisateur a annulé), ou erreur.
-type FinExport = Result<Option<(String, PathBuf)>, String>;
+type FinExport = Result<Option<(String, Option<PathBuf>)>, String>;
 
 /// État de l'export : fichier en cours, dernier message et son dossier.
 #[derive(Default)]
@@ -398,7 +398,7 @@ impl ExportMesures {
             let chemin = enregistrer_sous(dialogue, extension, || format.encoder(&couche))?;
             Ok(chemin.map(|chemin| {
                 let message = message_de_fin(&nom_du_fichier(&chemin), exportees, sans_valeur);
-                let dossier = chemin.parent().map(Path::to_path_buf).unwrap_or_default();
+                let dossier = crate::enregistrer_sous::dossier_parent(&chemin);
                 (message, dossier)
             }))
         }));
@@ -418,7 +418,7 @@ impl ExportMesures {
         self.tache = None;
         match fin {
             Ok(Some((message, dossier))) => {
-                self.dossier = (!dossier.as_os_str().is_empty()).then_some(dossier);
+                self.dossier = dossier;
                 self.message = Some(message);
             }
             Ok(None) => {

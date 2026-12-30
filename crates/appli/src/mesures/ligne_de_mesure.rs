@@ -65,29 +65,14 @@ pub struct ReponseDeMesure {
     pub survolee: bool,
 }
 
-/// Renommage en cours stocké dans la mémoire temporaire d'egui.
-pub fn renommage_courant(ui: &Ui) -> Option<RenommageMesure> {
-    ui.data(|d| d.get_temp(Id::unique("mesures : renommage")))
-}
-
-/// Enregistre ou efface le renommage en cours.
-pub fn definir_renommage(ui: &Ui, etat: Option<RenommageMesure>) {
-    ui.data_mut(|d| match etat {
-        Some(etat) => {
-            d.insert_temp(Id::unique("mesures : renommage"), etat);
-        }
-        None => d.remove::<RenommageMesure>(Id::unique("mesures : renommage")),
-    });
-}
-
-/// Vrai pendant [`DUREE_COPIE`] secondes après la copie de cette mesure.
-pub fn est_copiee(ui: &Ui, genre: GenreMesure, indice: usize) -> bool {
+/// Vrai pendant [`DUREE_COPIE`] secondes après la copie de cette mesure (même genre, indice et nom).
+pub fn est_copiee(ui: &Ui, genre: GenreMesure, indice: usize, nom: &str) -> bool {
     let cle = Id::unique("mesures : copie");
     let maintenant = ui.input(|i| i.time);
-    let etat: Option<(GenreMesure, usize, f64)> = ui.data(|d| d.get_temp(cle));
+    let etat: Option<(GenreMesure, usize, String, f64)> = ui.data(|d| d.get_temp(cle));
     let Some(reste) = etat
-        .filter(|&(g, i, _)| g == genre && i == indice)
-        .map(|(_, _, heure)| heure + DUREE_COPIE - maintenant)
+        .filter(|(g, i, n, _)| *g == genre && *i == indice && n == nom)
+        .map(|(_, _, _, heure)| heure + DUREE_COPIE - maintenant)
         .filter(|&reste| reste > 0.0)
     else {
         return false;
@@ -98,12 +83,17 @@ pub fn est_copiee(ui: &Ui, genre: GenreMesure, indice: usize) -> bool {
 }
 
 /// Copie `texte` dans le presse-papiers et mémorise la confirmation pour l'icône.
-pub fn copier_avec_retour(ui: &Ui, genre: GenreMesure, indice: usize, texte: String) {
+pub fn copier_avec_retour(ui: &Ui, genre: GenreMesure, indice: usize, nom: &str, texte: String) {
     let cle = Id::unique("mesures : copie");
     let maintenant = ui.input(|i| i.time);
     ui.ctx().copy_text(texte);
-    ui.data_mut(|d| d.insert_temp(cle, (genre, indice, maintenant)));
+    ui.data_mut(|d| d.insert_temp(cle, (genre, indice, nom.to_owned(), maintenant)));
     ui.ctx().request_repaint();
+}
+
+/// Oublie la confirmation de copie (après suppression d'une mesure, pour ne pas décaler la coche).
+pub fn effacer_retour_copie(ui: &Ui) {
+    ui.data_mut(|d| d.remove::<(GenreMesure, usize, String, f64)>(Id::unique("mesures : copie")));
 }
 
 /// Affiche le champ de saisie en place de la ligne principale ; rend le nouveau nom validé.
@@ -329,5 +319,26 @@ mod tests {
         let suppression = pos2(cadre.right() - 20.0, nom.y);
         let action = cliquer(&contexte, false, Some(suppression)).0;
         assert_eq!(action, Some(ActionDeMesure::Supprimer));
+    }
+
+    #[test]
+    fn est_copiee_ne_decale_pas_sur_un_autre_nom_au_meme_indice() {
+        let contexte = Context::default();
+        let mut apres_copie = false;
+        let mut autre_nom = false;
+        let mut apres_effacement = false;
+        contexte
+            .run_ui(RawInput::default(), |ui| {
+                copier_avec_retour(ui, GenreMesure::Hauteur, 1, "Hauteur 2", "txt".to_owned());
+                apres_copie = est_copiee(ui, GenreMesure::Hauteur, 1, "Hauteur 2");
+                autre_nom = est_copiee(ui, GenreMesure::Hauteur, 1, "Hauteur 3");
+                effacer_retour_copie(ui);
+                apres_effacement = est_copiee(ui, GenreMesure::Hauteur, 1, "Hauteur 2");
+            })
+            .textures_delta
+            .clear();
+        assert!(apres_copie);
+        assert!(!autre_nom);
+        assert!(!apres_effacement);
     }
 }
