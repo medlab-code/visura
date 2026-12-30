@@ -111,3 +111,79 @@ fn replie_le_panneau_ne_garde_que_son_en_tete() {
     assert!(textes.iter().any(|t| t == "Simulation"));
     assert!(!textes.iter().any(|t| t == "Caler"));
 }
+
+/// Position `y` du texte exact `attendu` dans le rendu du panneau flottant.
+fn position_du_texte(
+    contexte: &Context,
+    simulation: &mut Simulation,
+    hauteur_max: Option<f32>,
+    attendu: &str,
+) -> (Option<f32>, Vec<String>) {
+    let entree = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 2000.0))),
+        ..RawInput::default()
+    };
+    let mut sortie = contexte.run_ui(entree, |ui| {
+        ui.set_max_width(LARGEUR);
+        afficher(ui, simulation, hauteur_max);
+    });
+    let mut textes = Vec::new();
+    let mut trouve = None;
+    fn lire(shape: &Shape, attendu: &str, textes: &mut Vec<String>, trouve: &mut Option<f32>) {
+        match shape {
+            Shape::Text(texte) => {
+                let contenu = texte.galley.text();
+                if contenu == attendu && trouve.is_none() {
+                    *trouve = Some(texte.pos.y);
+                }
+                textes.push(contenu.to_owned());
+            }
+            Shape::Vec(liste) => liste.iter().for_each(|s| lire(s, attendu, textes, trouve)),
+            _ => {}
+        }
+    }
+    for forme in &sortie.shapes {
+        lire(&forme.shape, attendu, &mut textes, &mut trouve);
+    }
+    sortie.textures_delta.clear();
+    (trouve, textes)
+}
+
+#[test]
+fn l_alerte_de_recul_ne_decale_pas_les_reglages() {
+    for hauteur_max in [Some(1200.0), None] {
+        let (mut simulation, _) = scene();
+        let loin = Panneau {
+            decalage: 2.5,
+            ..Panneau::default()
+        };
+        simulation.ajouter(Objet::Panneau(loin));
+        simulation.choisir(0);
+        let contexte = Context::default();
+        let (y_sans, textes_sans) =
+            position_du_texte(&contexte, &mut simulation, hauteur_max, "Emplacement");
+        let y_sans = y_sans.expect("Emplacement absent sans alerte");
+        assert!(simulation.alertes_a_voir(0).is_empty());
+        assert!(!textes_sans.iter().any(|t| t == "Un peu près de la route."));
+
+        let pres = Panneau {
+            decalage: 1.5,
+            ..loin
+        };
+        simulation.changer(0, Objet::Panneau(pres));
+        assert!(!simulation.alertes_a_voir(0).is_empty());
+        // Deux images pour stabiliser la hauteur mémorisée du pied en mode flottant
+        position_du_texte(&contexte, &mut simulation, hauteur_max, "Emplacement");
+        let (y_avec, textes_avec) =
+            position_du_texte(&contexte, &mut simulation, hauteur_max, "Emplacement");
+        let y_avec = y_avec.expect("Emplacement absent avec alerte");
+        assert!(
+            textes_avec.iter().any(|t| t == "Un peu près de la route."),
+            "alerte absente ({hauteur_max:?}) : {textes_avec:?}"
+        );
+        assert_eq!(
+            y_sans, y_avec,
+            "le haut des réglages a bougé ({hauteur_max:?})"
+        );
+    }
+}

@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! La page de l'objet choisi, qui prend la place de la liste : retour au projet, alertes, réglages essentiels, puis les
-//! réglages fins. Celle d'un panneau est complétée par [`panneau_signaux`].
+//! La page de l'objet choisi, qui prend la place de la liste : retour au projet, réglages essentiels, puis les
+//! réglages fins. Les alertes s'affichent dans le pied du panneau (`panneau.rs`) pour ne pas décaler les réglages.
+//! Celle d'un panneau est complétée par [`panneau_signaux`].
 
 use coeur::simulation::alertes::{Alerte, Correction, Lieu, correction};
 use coeur::simulation::lignes::TypeLigne;
@@ -259,7 +260,6 @@ fn autre_objet(ui: &mut Ui, simulation: &mut Simulation, rang: usize, depart: Ob
         .and_then(|calcul| calcul.etendue())
         .map(|(premier, dernier)| [premier.floor(), dernier.ceil()]);
     ui.label(gras(&nom_de_l_objet(simulation, &depart)));
-    alertes(ui, simulation, rang);
     let mut objet = depart;
     let mut appui = None;
     match &mut objet {

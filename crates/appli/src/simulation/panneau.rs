@@ -197,14 +197,18 @@ fn contenu(ui: &mut Ui, simulation: &mut Simulation) {
     noter_le_defilement(ui);
 }
 
-/// Points à vérifier et action suivante ; la page d'un objet n'en a pas.
+/// Points à vérifier et action suivante ; sur la page d'un objet, ses alertes (sans décaler les réglages au-dessus).
 fn pied(ui: &mut Ui, simulation: &mut Simulation) {
     if simulation.export.en_file() {
         ui.separator();
         panneau_images::avancement(ui, simulation);
         return;
     }
-    if simulation.objet_en_page().is_some() {
+    if let Some(rang) = simulation.objet_en_page() {
+        if !simulation.alertes_de_l_objet(rang).is_empty() {
+            ui.separator();
+            panneau_objet::alertes(ui, simulation, rang);
+        }
         return;
     }
     ui.separator();

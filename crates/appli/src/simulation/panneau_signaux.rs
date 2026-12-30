@@ -18,7 +18,7 @@ use crate::simulation::panneau_composants::{
     PAS_AU_CENTIMETRE, aide, glissiere, glissiere_a_la_molette, glissiere_en_metres, reglages_fins,
     titre,
 };
-use crate::simulation::panneau_objet::{alertes, devant_la_camera, distance_au_bord};
+use crate::simulation::panneau_objet::{devant_la_camera, distance_au_bord};
 use crate::simulation::{Simulation, panneau_texte, vignettes};
 
 /// Bornes (m) du niveau de l'accotement : fossé ou talus. Choix de Visura.
@@ -109,11 +109,6 @@ pub fn page(ui: &mut Ui, simulation: &mut Simulation, rang: usize) {
         panneau.dessins[0].is_some_and(|d| panneau_texte::est_a_texte(simulation, d));
     if !a_saisir || !premier_a_texte {
         en_tete(ui, simulation, &panneau);
-    }
-    alertes(ui, simulation, rang);
-    // Une correction d'alerte vient de changer le panneau : la page repart de lui à l'image suivante
-    if simulation.objets()[rang].objet != Objet::Panneau(depart) {
-        return;
     }
     let etendue = simulation
         .calcul()
