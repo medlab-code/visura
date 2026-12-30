@@ -7,6 +7,6 @@ SPDX-License-Identifier: GPL-2.0-or-later
   <mime-type type="application/x-visura">
     <comment>Dossier de travail de Visura</comment>
     <glob pattern="*.visura"/>
-    <icon name="application-x-visura"/>
+    <icon name="visura-dossier"/>
   </mime-type>
 </mime-info>
