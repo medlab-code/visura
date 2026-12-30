@@ -306,6 +306,7 @@ impl Visura {
             peut_annuler: historique::peut_annuler(hauteur, sig),
             peut_refaire: historique::peut_refaire(hauteur, sig),
             peut_tout_effacer: hauteur.mesures.peut_tout_effacer(),
+            simulation_active: hauteur.simulation.active(),
             ..barre_photo::Etat::default()
         }
     }

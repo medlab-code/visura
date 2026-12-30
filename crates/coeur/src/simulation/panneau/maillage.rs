@@ -160,13 +160,14 @@ fn mats(chantier: &mut Chantier, exemplaire: &Exemplaire) {
             (MAT, LUMIERE_DU_METAL),
             |rang, colonne| {
                 let z = if rang == 0 { haut } else { 0.0 };
-                coin_du_tube(
+                let (p, uv) = coin_du_tube(
                     centre,
                     travers,
                     exemplaire.altitude,
                     (colonne, BORD_DU_MAT),
                     z,
-                )
+                );
+                (exemplaire.penche(p), uv)
             },
             |_| true,
         );
@@ -194,12 +195,12 @@ fn dessins(chantier: &mut Chantier, exemplaire: &Exemplaire, soleil: Option<Vect
     for plaque in &exemplaire.plaques {
         // Les uv tiennent à la plaque : de dos, la silhouette se retourne d'elle-même
         let coin = |x: f64, z: f64| {
-            if exemplaire.cylindre {
+            exemplaire.penche(if exemplaire.cylindre {
                 let p = avance(exemplaire.pied, travers, x);
                 [p.est, p.nord, exemplaire.altitude + z]
             } else {
                 exemplaire.point_de_face(x, z)
-            }
+            })
         };
         let indices = chantier.grille(
             (2, 2),
@@ -222,7 +223,7 @@ fn tous_les_exemplaires(demande: &Demande) -> Vec<Exemplaire> {
         .filter(|pose| pose.visible)
         .filter_map(|pose| match pose.objet {
             Objet::Panneau(panneau) => Some(panneau),
-            Objet::Bande(_) | Objet::Ligne(_) | Objet::Marque(_) => None,
+            Objet::Bande(_) | Objet::Ligne(_) | Objet::Marque(_) | Objet::Aplat(_) => None,
         })
         .flat_map(|panneau| exemplaires(demande, &panneau))
         .collect();

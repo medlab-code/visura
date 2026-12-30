@@ -460,7 +460,7 @@ fn onglet_mesures(
         });
     }
     if simulation.active() {
-        fiche_selon(ui, true, |ui| panneau::afficher(ui, simulation));
+        fiche_selon(ui, true, |ui| panneau::afficher(ui, simulation, None));
     }
     let mut reponse = ReponseBoite {
         exporter_mesures: titre_et_export(ui, mesures, export),

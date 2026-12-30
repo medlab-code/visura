@@ -19,7 +19,12 @@ use crate::triangulation::ERREUR_PENTE_SOL;
 /// Distance (m) en plan sous laquelle un point est sous le véhicule, sans direction utile : choix de Visura.
 const DISTANCE_MIN: f64 = 0.5;
 /// Portée (m) en plan d'un rayon : choix de Visura, le double de la portée de la simulation.
-const PORTEE_RAYON: f64 = 200.0;
+pub(super) const PORTEE_RAYON: f64 = 200.0;
+/// Élévation (degrés) au plus au-dessus du sol à [`PORTEE_RAYON`] m pour qu'un clic soit lointain et non dans le
+/// ciel : choix de Visura.
+const ELEVATION_DU_LOINTAIN: f64 = 1.5;
+/// Distance (m) en plan où se place un clic lointain : choix de Visura, deux fois la portée.
+pub const DISTANCE_DU_LOINTAIN: f64 = 2.0 * PORTEE_RAYON;
 /// Pas (m) en plan le plus court de la recherche du sol le long d'un rayon : choix de Visura, sous le pas des stations
 /// du couloir.
 const PAS_DU_RAYON: f64 = 0.5;
@@ -55,6 +60,8 @@ pub struct SolSimulation {
     pose: PoseDessus,
     /// `None` : sol plat.
     couloir: Option<Arc<Couloir>>,
+    /// Altitude (m) du sol sous la caméra, relue pour chaque point projeté.
+    altitude_sous_la_camera: f64,
     correction: Correction,
     /// Covariance de (tangage en degrés, hauteur en m).
     covariance: [[f64; 2]; 2],
@@ -68,8 +75,13 @@ impl SolSimulation {
             [pose.sigma_inclinaison.tangage.powi(2), 0.0],
             [0.0, pose.hauteur_sigma.powi(2)],
         ];
+        let sous_la_camera = PointLocal {
+            est: 0.0,
+            nord: 0.0,
+        };
         Self {
             pose,
+            altitude_sous_la_camera: couloir.as_ref().map_or(0.0, |c| c.altitude(sous_la_camera)),
             couloir,
             correction: Correction::default(),
             covariance,
@@ -126,11 +138,7 @@ impl SolSimulation {
 
     /// Altitude (m) de la caméra, dans le même repère que le sol.
     pub(crate) fn altitude_camera(&self) -> f64 {
-        let sous_la_camera = PointLocal {
-            est: 0.0,
-            nord: 0.0,
-        };
-        self.altitude(sous_la_camera) + self.hauteur_camera()
+        self.altitude_sous_la_camera + self.hauteur_camera()
     }
 
     fn verticale(&self) -> Vecteur {
@@ -185,6 +193,25 @@ impl SolSimulation {
     /// suit. `None` si le rayon ne touche pas le sol à [`PORTEE_RAYON`] m.
     pub fn point_de_la_direction(&self, brute: Direction) -> Option<PointLocal> {
         self.point_a_hauteur(brute, 0.0)
+    }
+
+    /// Pour une direction qui passe juste au-dessus du sol à [`PORTEE_RAYON`] m sans le toucher : le point au sol de
+    /// son azimut vrai à [`DISTANCE_DU_LOINTAIN`] m. `None` si elle touche le sol, ou vise le ciel.
+    pub fn point_lointain(&self, brute: Direction) -> Option<PointLocal> {
+        if self.point_de_la_direction(brute).is_some() {
+            return None;
+        }
+        let (cap, elevation) = redresser(self.verticale(), brute.cap, brute.elevation);
+        let (sin, cos) = cap.to_radians().sin_cos();
+        let a = |distance: f64| PointLocal {
+            est: distance * sin,
+            nord: distance * cos,
+        };
+        let denivele = self.altitude(a(PORTEE_RAYON)) - self.altitude_camera();
+        let au_dessus = elevation - denivele.atan2(PORTEE_RAYON).to_degrees();
+        (0.0..=ELEVATION_DU_LOINTAIN)
+            .contains(&au_dessus)
+            .then(|| a(DISTANCE_DU_LOINTAIN))
     }
 
     /// Comme [`SolSimulation::point_de_la_direction`], sur le sol relevé de `h` m : le pied du point à cette hauteur

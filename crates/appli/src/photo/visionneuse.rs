@@ -11,7 +11,7 @@ use coeur::hauteur::Direction;
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{
     Align2, Area, Color32, Context, CursorIcon, Event, FontId, Frame, Id, Key, Order, Pos2, Rect,
-    ScrollArea, Sense, Ui, ViewportId, vec2,
+    Sense, Ui, ViewportId, vec2,
 };
 use eframe::egui_wgpu::Callback;
 
@@ -43,6 +43,7 @@ use crate::photo::rendu_photo::{Cible, Parametres, RappelPhoto};
 use crate::photo::telechargement::{REGROUPEMENT, Telechargeur};
 use crate::photo::vignettes::Vignettes;
 use crate::sig::{SessionSig, VueSig};
+use crate::simulation::volet::Trait;
 use crate::simulation::{self, Simulation};
 
 /// Zoom par point de molette (facteur = exp(point × ce coefficient)).
@@ -200,6 +201,12 @@ pub fn clavier_de_la_carte(
 ) -> ClavierDeLaCarte {
     let mesure_active = hauteur.outil().is_some();
     let mut navigation = Navigation::nouvelle(mouvement, dosage, interrupteurs, mesure_active);
+    if hauteur.outil() == Some(OutilPhoto::Simulation) {
+        // Avant la rotation, que les mêmes flèches commandent
+        hauteur
+            .simulation
+            .prendre_les_fleches(ui, navigation.saisie_texte);
+    }
     ClavierDeLaCarte {
         rotation: rotation_demandee(ui, &navigation),
         action: touches(ui, photo, hauteur, sig, &mut navigation),
@@ -254,15 +261,38 @@ pub fn afficher(
         &mut hauteur.mesures,
     );
     let outil_simulation = hauteur.outil() == Some(OutilPhoto::Simulation);
+    let masque = outils
+        .capture
+        .masque()
+        .or_else(|| outils.masque_fiche.then_some(Mode::Fiche));
+    let volet_montre = outil_simulation
+        && !reduite
+        && masque.is_none()
+        && affichable(photo)
+        && hauteur.simulation.volet_voulu();
+    let mut volet = volet_montre.then(|| {
+        let couvert = bord_du_panneau(ui.ctx(), interrupteurs.plein_ecran);
+        Trait::nouveau(&hauteur.simulation, zone, couvert)
+    });
+    let sur_le_volet = volet
+        .as_mut()
+        .is_some_and(|volet| volet.saisir(ui, &mut hauteur.simulation));
+    hauteur.simulation.volet.coupe = volet.as_ref().map(Trait::part);
+    // À gauche du volet, les objets ne se voient pas : ils ne se saisissent pas
+    let du_cote_du_projet = volet.as_ref().is_none_or(|volet| {
+        ui.input(|i| i.pointer.interact_pos())
+            .is_none_or(|p| p.x >= volet.x)
+    });
     let trace_de_controle = outil_simulation
         && !reduite
         && simulation::gestes::saisir(
             ui,
             cadre.as_ref(),
-            reponse.contains_pointer(),
+            // Survolée, et non seulement sous le pointeur : une barre posée dessus garde ses appuis
+            reponse.hovered() && du_cote_du_projet,
             &mut hauteur.simulation,
         );
-    let curseurs = curseur_de_hauteur || curseur_de_largeur || trace_de_controle;
+    let curseurs = curseur_de_hauteur || curseur_de_largeur || trace_de_controle || sur_le_volet;
     let mut navigation =
         Navigation::nouvelle(mouvement, dosage, interrupteurs, hauteur.outil().is_some());
     if navigation.mesure_active || reduite {
@@ -270,6 +300,12 @@ pub fn afficher(
     }
     navigation.recalage_sig = outils.sig.recalage_en_cours();
     navigation.saisie_texte |= outils.reglage.ouvert || outils.capture.menu_ouvert;
+    if outil_simulation && !reduite {
+        // Avant la vue, que les mêmes flèches tournent
+        hauteur
+            .simulation
+            .prendre_les_fleches(ui, navigation.saisie_texte);
+    }
     gerer_gestes(ui, photo, zone, &reponse, curseurs, &mut navigation);
     let dates = (affichable(photo) && !interrupteurs.vue_partagee)
         .then(|| dates::dates(photo))
@@ -280,10 +316,6 @@ pub fn afficher(
     let largeur_encart = dates.as_ref().map_or(0.0, |dates| {
         carte_dates::largeur_encart(ui, zone, dates, outils.legende)
     });
-    let masque = outils
-        .capture
-        .masque()
-        .or_else(|| outils.masque_fiche.then_some(Mode::Fiche));
     let message = outils
         .capture
         .message()
@@ -295,8 +327,23 @@ pub fn afficher(
     let instance = outils
         .instance
         .filter(|_| message.is_none() && !interrupteurs.vue_partagee);
+    let place_de_la_barre = (outil_simulation
+        && !reduite
+        && masque.is_none()
+        && !interrupteurs.vue_partagee
+        && affichable(photo)
+        && hauteur.simulation.outils_montres())
+    .then(|| barre_lecture::rectangle(zone, largeur_encart))
+    .flatten()
+    .map(|barre| {
+        let avec_l_avant = hauteur.simulation.peut_voir_l_avant();
+        simulation::barre_affichage::place(zone, barre, avec_l_avant)
+    });
     let sur_barre = !interrupteurs.vue_partagee
         && barre_lecture::pointeur_dessus(ui, zone, largeur_encart)
+        || place_de_la_barre
+            .zip(ui.input(|i| i.pointer.interact_pos()))
+            .is_some_and(|(place, p)| place.contains(p))
         || instance.is_some_and(|instance| {
             etiquette_instance::pointeur_dessus(
                 ui,
@@ -405,6 +452,10 @@ pub fn afficher(
             let peintre = ui.painter_at(zone);
             simulation::dessin::dessiner(&peintre, &cadre, &hauteur.simulation, &photo.fiche.id);
         }
+        // Pas de cote sur les captures
+        if outil_simulation && masque.is_none() && !reduite {
+            simulation::cote::dessiner(ui, &cadre, &hauteur.simulation, &photo.fiche.id);
+        }
         let sans_geste = !(curseurs || sur_commandes || reponse.dragged());
         if outil_simulation && masque.is_none() && !reduite && sans_geste && reponse.hovered() {
             // Sans loupe : elle cachait la route au moment de pointer (demande de l'auteur).
@@ -420,6 +471,9 @@ pub fn afficher(
             };
             parcelle.dessiner_dans_la_photo(&ui.painter_at(zone), &cadre, &camera);
         }
+    }
+    if let Some(volet) = &volet {
+        volet.dessiner(ui);
     }
     if outils.parcelle.is_some() && affichable(photo) && masque.is_none() && !reduite {
         parcelle_visee::dessiner_croix(&ui.painter_at(zone), zone.center());
@@ -510,6 +564,13 @@ pub fn afficher(
         let champ = photo.vue.champ_vertical;
         simulation::dessin::cadre_de_l_export(&ui.painter_at(zone), zone, champ);
     }
+    let avant_tenu = place_de_la_barre.is_some_and(|place| {
+        let saisie = navigation.saisie_texte;
+        simulation::barre_affichage::afficher(ui, place, &mut hauteur.simulation, saisie)
+    });
+    if hauteur.simulation.tenir_l_avant(avant_tenu) {
+        ui.ctx().request_repaint();
+    }
     action = action.or(touches(ui, photo, hauteur, outils.sig, &mut navigation));
     if affichable(photo) && navigation.mouvement.en_cours() {
         ui.ctx().request_repaint();
@@ -518,7 +579,8 @@ pub fn afficher(
     if affichable(photo) && photo.envois_en_attente() {
         ui.ctx().request_repaint_after(REGROUPEMENT);
     }
-    outils.capture.avancer(ui.ctx(), zone);
+    let attendre = hauteur.simulation.calcul_en_attente();
+    outils.capture.avancer(ui.ctx(), zone, attendre);
     action
 }
 
@@ -945,27 +1007,36 @@ fn panneau_flottant_largeur(ui: &Ui, coin: Pos2, hauteur: &mut SessionHauteur) {
 
 /// Marge entre le bas du panneau de la simulation et celui de la fenêtre, et hauteur la plus petite qu'il garde quand il
 /// défile (points) : choix de Visura.
-const MARGE_SOUS_LE_PANNEAU: f32 = 16.0;
-const HAUTEUR_MIN_DU_PANNEAU: f32 = 120.0;
+const MARGE_SOUS_LE_PANNEAU: f32 = 6.0;
+const HAUTEUR_MIN_DU_PANNEAU: f32 = 200.0;
+const PANNEAU_DE_LA_SIMULATION: &str = "panneau_flottant_simulation";
 
-/// Panneau flottant de la simulation, comme celui de la largeur.
+/// Bord droit du panneau de la simulation flottant sur la photo, à l'image précédente.
+fn bord_du_panneau(contexte: &Context, plein_ecran: bool) -> Option<f32> {
+    let zone = contexte.memory(|m| m.area_rect(Id::unique(PANNEAU_DE_LA_SIMULATION)));
+    zone.filter(|_| plein_ecran).map(|zone| zone.right())
+}
+
+/// Panneau flottant de la simulation : en-tête, étapes et pied fixes, contenu qui défile.
 fn panneau_flottant_simulation(ui: &Ui, coin: Pos2, simulation: &mut Simulation) {
-    Area::new(Id::unique("panneau_flottant_simulation"))
+    let place = coin + vec2(0.0, ECART_PANNEAU_HAUTEUR);
+    // D'après la place voulue et non celle obtenue : trop haut, egui remonte la zone, qui grandirait d'autant
+    let bas = ui.ctx().content_rect().bottom() - MARGE_SOUS_LE_PANNEAU;
+    let marges = 2.0 * f32::from(simulation::panneau::MARGE);
+    let hauteur = (bas - place.y - marges).max(HAUTEUR_MIN_DU_PANNEAU);
+    Area::new(Id::unique(PANNEAU_DE_LA_SIMULATION))
         .order(Order::Foreground)
-        .fixed_pos(coin + vec2(0.0, ECART_PANNEAU_HAUTEUR))
+        .fixed_pos(place)
         .sense(Sense::click_and_drag())
         .show(ui.ctx(), |ui| {
-            Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_width(LARGEUR_PANNEAU_HAUTEUR);
-                // Beaucoup de réglages : le panneau défile plutôt que de sortir de la fenêtre.
-                let bas = ui.ctx().content_rect().bottom() - MARGE_SOUS_LE_PANNEAU;
-                let hauteur = (bas - ui.cursor().top()).max(HAUTEUR_MIN_DU_PANNEAU);
-                // egui borne d'office une zone flottante à 400 points.
-                ui.set_max_height(hauteur);
-                ScrollArea::vertical()
-                    .max_height(hauteur)
-                    .show(ui, |ui| simulation::panneau::afficher(ui, simulation));
-            });
+            Frame::popup(ui.style())
+                .inner_margin(simulation::panneau::MARGE)
+                .show(ui, |ui| {
+                    ui.set_width(simulation::panneau::largeur(ui.ctx()));
+                    // egui borne d'office une zone flottante à 400 points.
+                    ui.set_max_height(hauteur);
+                    simulation::panneau::afficher(ui, simulation, Some(hauteur));
+                });
         });
 }
 
@@ -1315,6 +1386,10 @@ fn touches(
     sig: &mut SessionSig,
     navigation: &mut Navigation,
 ) -> Option<ActionVisionneuse> {
+    // Avant les ordres : Échap abandonne d'abord la tâche, puis seulement quitte le plein écran
+    if hauteur.outil() == Some(OutilPhoto::Simulation) {
+        hauteur.simulation.clavier(ui, navigation.saisie_texte);
+    }
     if saisie_texte_active(ui, navigation.saisie_texte) {
         return None;
     }
@@ -1739,6 +1814,36 @@ mod tests {
         cliquer_barre(&mut banc, Demande::Image);
         assert_eq!(traits_cliques(&banc), 1);
         assert_eq!(banc.hauteur.outil(), Some(OutilPhoto::Simulation));
+    }
+
+    #[test]
+    fn en_attente_du_pied_glisser_tourne_la_vue_et_le_clic_pose_le_panneau() {
+        use coeur::simulation::objets::{Objet, Panneau};
+
+        let mut banc = Banc::nouveau();
+        let (mut simulation, fiche) = crate::simulation::essais::sans_bord();
+        simulation.ajouter(Objet::Panneau(Panneau::default()));
+        banc.photo.fiche = fiche;
+        banc.photo.vue.tangage = -0.2;
+        banc.photo.vue.lacet = 0.0;
+        banc.hauteur.choisir_l_outil(None);
+        banc.hauteur.simulation = simulation;
+        banc.image(Vec::new());
+        banc.image(Vec::new());
+        assert_eq!(banc.hauteur.simulation.attend_le_pied(), Some(0));
+        let avant = banc.hauteur.simulation.objets()[0];
+        let ici = banc.zone_photo.center() + vec2(60.0, 40.0);
+        let (la, vue) = (ici + vec2(80.0, 0.0), banc.photo.vue);
+        banc.image(pointeur(ici, None));
+        banc.image(pointeur(ici, Some(true)));
+        banc.image(pointeur(la, None));
+        banc.image(pointeur(la, Some(false)));
+        assert_ne!(banc.photo.vue, vue);
+        assert_eq!(banc.hauteur.simulation.objets()[0], avant);
+        assert_eq!(banc.hauteur.simulation.attend_le_pied(), Some(0));
+        cliquer(&mut banc, ici);
+        assert_eq!(banc.hauteur.simulation.attend_le_pied(), None);
+        assert_ne!(banc.hauteur.simulation.objets()[0], avant);
     }
 
     #[test]

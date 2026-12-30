@@ -4,8 +4,10 @@
 //! Ce que l'utilisateur pose sur le sol. Les décalages (m) sont positifs à droite du véhicule depuis la ligne de
 //! référence ; les abscisses (m) courent le long de cette ligne depuis le droit de la caméra, positives devant.
 
+use geo::geodesie::LonLat;
 use serde::{Deserialize, Serialize};
 
+use crate::simulation::alertes::Regles;
 use crate::simulation::lignes::TypeLigne;
 use crate::simulation::modeles::{Gamme, Modele};
 
@@ -14,6 +16,9 @@ pub const LARGEUR_LIGNE_DE_BANDE_U: f64 = 5.0;
 
 /// Largeur (m) d'une bande cyclable posée : choix de Visura, la largeur recommandée usuelle.
 const LARGEUR_DE_BANDE: f64 = 1.5;
+/// Largeur (m) d'un aplat posé sans bande, et de son axe : contre le bord, choix de Visura.
+const LARGEUR_D_APLAT: f64 = 1.5;
+const DECALAGE_D_APLAT: f64 = -0.75;
 /// Intervalle (m) entre les figurines d'une bande posée : choix de Visura.
 const INTERVALLE_DES_FIGURINES: f64 = 25.0;
 /// Largeur (u) et décalage (m) d'une ligne posée : choix de Visura.
@@ -30,6 +35,16 @@ const DECALAGE_DE_PANNEAU: f64 = 2.0;
 const HAUTEUR_SOUS_PANNEAU: f64 = 1.0;
 /// Rotation (degrés) vers l'extérieur de la route : choix de Visura, l'art. 8 a la veut légère.
 const ROTATION_DE_PANNEAU: f64 = 3.0;
+
+/// Exemplaires au plus d'une série : choix de Visura.
+const EXEMPLAIRES_MAX: u32 = 30;
+/// Tolérance (m) d'une pose exactement au bout de la ligne de référence : choix de Visura.
+const TOLERANCE_AU_BOUT: f64 = 0.05;
+
+/// `abscisse` est entre `premier` et `dernier`, les bouts de la ligne de référence.
+pub fn dans_l_etendue(abscisse: f64, premier: f64, dernier: f64) -> bool {
+    (premier - TOLERANCE_AU_BOUT..=dernier + TOLERANCE_AU_BOUT).contains(&abscisse)
+}
 
 /// Marquage d'un seul tenant, dessiné d'après un fichier SVG.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +202,50 @@ impl Default for Marque {
     }
 }
 
+/// Teinte d'un revêtement de couleur.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Teinte {
+    Vert,
+    Ocre,
+    Rouge,
+}
+
+impl Teinte {
+    pub const TOUTES: [Self; 3] = [Self::Vert, Self::Ocre, Self::Rouge];
+
+    pub fn nom(self) -> &'static str {
+        match self {
+            Self::Vert => "vert",
+            Self::Ocre => "ocre",
+            Self::Rouge => "rouge",
+        }
+    }
+}
+
+/// Revêtement de couleur, peint sous les marques : il ne les remplace pas (IISR 7e partie, art. 113-1).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Aplat {
+    pub teinte: Teinte,
+    pub largeur: f64,
+    /// De son axe, comme pour une ligne.
+    pub decalage: f64,
+    /// `None` : bout de la ligne de référence.
+    pub debut: Option<f64>,
+    pub fin: Option<f64>,
+}
+
+impl Default for Aplat {
+    fn default() -> Self {
+        Self {
+            teinte: Teinte::Vert,
+            largeur: LARGEUR_D_APLAT,
+            decalage: DECALAGE_D_APLAT,
+            debut: None,
+            fin: None,
+        }
+    }
+}
+
 /// Ce qui est dessiné sur une place d'un support.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Dessin {
@@ -204,6 +263,21 @@ pub struct Repetition {
     pub intervalle: f64,
 }
 
+impl Repetition {
+    /// Exemplaires dressés.
+    pub fn exemplaires(self) -> u32 {
+        self.nombre.clamp(1, EXEMPLAIRES_MAX)
+    }
+}
+
+/// Un panneau posé librement, à un carrefour.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AuCarrefour {
+    pub pied: LonLat,
+    /// Cap (degrés) vers lequel la face regarde.
+    pub cap: f64,
+}
+
 /// Panneaux d'un même support, et leur place.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Panneau {
@@ -219,9 +293,17 @@ pub struct Panneau {
     pub hauteur: f64,
     /// Degrés, positive vers l'extérieur de la route.
     pub rotation: f64,
+    /// Degrés dont le panneau penche autour de son pied, positive vers la droite de qui le voit de la photo : elle corrige
+    /// à l'œil un panneau qui paraît de travers.
+    #[serde(default)]
+    pub inclinaison: f64,
     /// Lu en venant de l'autre sens.
     pub retourne: bool,
     pub repetition: Option<Repetition>,
+    /// Posé au carrefour : la place le long de la route, la rotation, « vu de dos » et la série sont ignorés mais gardés,
+    /// pour y revenir.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carrefour: Option<AuCarrefour>,
 }
 
 impl Default for Panneau {
@@ -234,9 +316,22 @@ impl Default for Panneau {
             pied: 0.0,
             hauteur: HAUTEUR_SOUS_PANNEAU,
             rotation: ROTATION_DE_PANNEAU,
+            inclinaison: 0.0,
             retourne: false,
             repetition: None,
+            carrefour: None,
         }
+    }
+}
+
+impl Panneau {
+    /// Abscisses des exemplaires, croissantes.
+    pub fn abscisses(&self) -> impl Iterator<Item = f64> {
+        let premiere = self.abscisse;
+        let (nombre, intervalle) = self
+            .repetition
+            .map_or((1, 0.0), |serie| (serie.exemplaires(), serie.intervalle));
+        (0..nombre).map(move |k| premiere + f64::from(k) * intervalle)
     }
 }
 
@@ -246,12 +341,34 @@ pub enum Objet {
     Ligne(Ligne),
     Marque(Marque),
     Panneau(Panneau),
+    Aplat(Aplat),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ObjetPose {
     pub objet: Objet,
     pub visible: bool,
+    /// Règles enfreintes que l'utilisateur garde : leurs alertes ne comptent plus.
+    #[serde(default, skip_serializing_if = "Regles::est_vide")]
+    pub gardees: Regles,
+}
+
+impl Objet {
+    /// Une marque ou un panneau dont rien n'est entre les bouts `premier` et `dernier` de la ligne de référence : il
+    /// n'est pas dessiné.
+    pub fn hors_de(&self, premier: f64, dernier: f64) -> bool {
+        match self {
+            Self::Marque(marque) => !dans_l_etendue(marque.abscisse, premier, dernier),
+            // Un panneau au carrefour ne dépend pas de la ligne
+            Self::Panneau(panneau) => {
+                panneau.carrefour.is_none()
+                    && !panneau
+                        .abscisses()
+                        .any(|a| dans_l_etendue(a, premier, dernier))
+            }
+            Self::Bande(_) | Self::Ligne(_) | Self::Aplat(_) => false,
+        }
+    }
 }
 
 /// Largeur (m) d'une ligne de `largeur_u` unités u, u valant `u_cm` cm.
@@ -267,7 +384,7 @@ pub fn largeur_restante(chaussee: f64, objets: &[ObjetPose], u_cm: f64) -> f64 {
         .filter(|pose| pose.visible)
         .filter_map(|pose| match pose.objet {
             Objet::Bande(bande) => Some(bande.largeur + ligne),
-            Objet::Ligne(_) | Objet::Marque(_) | Objet::Panneau(_) => None,
+            Objet::Ligne(_) | Objet::Marque(_) | Objet::Panneau(_) | Objet::Aplat(_) => None,
         })
         .sum();
     chaussee - prise
@@ -282,10 +399,12 @@ mod tests {
         let bande = |visible| ObjetPose {
             objet: Objet::Bande(BandeCyclable::default()),
             visible,
+            gardees: Default::default(),
         };
         let ligne = ObjetPose {
             objet: Objet::Ligne(Ligne::default()),
             visible: true,
+            gardees: Default::default(),
         };
         let restante = largeur_restante(7.10, &[bande(true), bande(false), ligne], 5.0);
         assert!((restante - 5.35).abs() < 1e-9, "{restante}");
@@ -296,6 +415,7 @@ mod tests {
         let pose = ObjetPose {
             objet: Objet::Marque(Marque::default()),
             visible: true,
+            gardees: Default::default(),
         };
         let texte = serde_json::to_string(&pose).expect("écriture");
         assert_eq!(serde_json::from_str::<ObjetPose>(&texte).ok(), Some(pose));
@@ -313,8 +433,18 @@ mod tests {
                 ..Panneau::default()
             }),
             visible: true,
+            gardees: Default::default(),
         };
         let texte = serde_json::to_string(&pose).expect("écriture");
         assert_eq!(serde_json::from_str::<ObjetPose>(&texte).ok(), Some(pose));
+    }
+
+    #[test]
+    fn un_ancien_panneau_se_lit_sans_carrefour() {
+        let mut ancien = serde_json::to_value(Panneau::default()).expect("écriture");
+        assert!(ancien.get("carrefour").is_none());
+        ancien.as_object_mut().expect("objet").remove("inclinaison");
+        let lu: Panneau = serde_json::from_value(ancien).expect("lecture");
+        assert_eq!(lu, Panneau::default());
     }
 }

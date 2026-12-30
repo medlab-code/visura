@@ -76,14 +76,7 @@ impl Masquage {
     fn franger(&mut self, plan: &Plan, contour: &[[f64; 2]]) {
         let largeur = FRANGE.to_radians().tan();
         let n = contour.len();
-        let dehors: Vec<[f64; 2]> = (0..n)
-            .map(|i| {
-                let (a, b) = (contour[i], contour[(i + 1) % n]);
-                let (x, y) = (b[0] - a[0], b[1] - a[1]);
-                let longueur = x.hypot(y);
-                [y / longueur * largeur, -x / longueur * largeur]
-            })
-            .collect();
+        let dehors = vers_le_dehors(contour, largeur);
         let plus = |p: [f64; 2], d: [f64; 2]| [p[0] + d[0], p[1] + d[1]];
         for i in 0..n {
             let (a, b) = (contour[i], contour[(i + 1) % n]);
@@ -96,12 +89,26 @@ impl Masquage {
     }
 }
 
+/// Pour chaque côté d'un contour de sens direct (le côté `i` part du point `i`), le vecteur de longueur `largeur` qui
+/// s'en éloigne.
+pub(super) fn vers_le_dehors(contour: &[[f64; 2]], largeur: f64) -> Vec<[f64; 2]> {
+    let n = contour.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (contour[i], contour[(i + 1) % n]);
+            let (x, y) = (b[0] - a[0], b[1] - a[1]);
+            let longueur = x.hypot(y);
+            [y / longueur * largeur, -x / longueur * largeur]
+        })
+        .collect()
+}
+
 /// Plan tangent à la direction moyenne d'un contour, et ses points dans ce plan.
-struct Plan {
+pub(super) struct Plan {
     centre: Vecteur,
     droite: Vecteur,
     haut: Vecteur,
-    points: Vec<[f64; 2]>,
+    pub(super) points: Vec<[f64; 2]>,
 }
 
 fn scalaire(a: Vecteur, b: Vecteur) -> f64 {
@@ -121,7 +128,7 @@ fn dans_la_photo(d: Direction, cap: f64) -> Vecteur {
 
 impl Plan {
     /// `None` sans points, ou s'ils couvrent trop large.
-    fn nouveau(points: &[Direction], cap: f64) -> Option<Self> {
+    pub(super) fn nouveau(points: &[Direction], cap: f64) -> Option<Self> {
         let vecteurs: Vec<Vecteur> = points.iter().map(|&d| dans_la_photo(d, cap)).collect();
         let somme = vecteurs
             .iter()
@@ -133,23 +140,32 @@ impl Plan {
             centre[2] * droite[0] - centre[0] * droite[2],
             centre[0] * droite[1] - centre[1] * droite[0],
         ];
-        let points = vecteurs
-            .iter()
-            .map(|&v| {
-                let devant = scalaire(v, centre);
-                (devant > COSINUS_MIN)
-                    .then(|| [scalaire(v, droite) / devant, scalaire(v, haut) / devant])
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(Self {
+        let mut plan = Self {
             centre,
             droite,
             haut,
-            points,
-        })
+            points: Vec::new(),
+        };
+        plan.points = vecteurs
+            .iter()
+            .map(|&v| plan.place(v))
+            .collect::<Option<_>>()?;
+        Some(plan)
     }
 
-    fn direction(&self, [x, y]: [f64; 2]) -> Vecteur {
+    /// `None` trop loin du centre.
+    fn place(&self, v: Vecteur) -> Option<[f64; 2]> {
+        let devant = scalaire(v, self.centre);
+        (devant > COSINUS_MIN)
+            .then(|| [self.droite, self.haut].map(|axe| scalaire(v, axe) / devant))
+    }
+
+    /// Place d'une direction de la photo de cap `cap` ; `None` trop loin du centre.
+    pub(super) fn place_de(&self, d: Direction, cap: f64) -> Option<[f64; 2]> {
+        self.place(dans_la_photo(d, cap))
+    }
+
+    pub(super) fn direction(&self, [x, y]: [f64; 2]) -> Vecteur {
         std::array::from_fn(|i| self.centre[i] + x * self.droite[i] + y * self.haut[i])
     }
 }
@@ -160,7 +176,7 @@ fn tournant(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
 }
 
 /// Aire signée : positive dans le sens direct.
-fn aire(points: &[[f64; 2]]) -> f64 {
+pub(super) fn aire(points: &[[f64; 2]]) -> f64 {
     let n = points.len();
     (0..n)
         .map(|i| {
@@ -172,7 +188,7 @@ fn aire(points: &[[f64; 2]]) -> f64 {
 }
 
 /// Le contour sans points confondus, dans le sens direct.
-fn contour_oriente(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+pub(super) fn contour_oriente(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let proches = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < CONFONDUS;
     let mut contour: Vec<[f64; 2]> = Vec::with_capacity(points.len());
     for &p in points {
@@ -189,12 +205,12 @@ fn contour_oriente(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     contour
 }
 
-fn dans_le_triangle(p: [f64; 2], [a, b, c]: [[f64; 2]; 3]) -> bool {
+pub(super) fn dans_le_triangle(p: [f64; 2], [a, b, c]: [[f64; 2]; 3]) -> bool {
     tournant(a, b, p) >= 0.0 && tournant(b, c, p) >= 0.0 && tournant(c, a, p) >= 0.0
 }
 
 /// Découpage par oreilles d'un contour de sens direct. Un contour croisé rend les triangles qu'on a pu en tirer.
-fn trianguler(points: &[[f64; 2]]) -> Vec<[usize; 3]> {
+pub(super) fn trianguler(points: &[[f64; 2]]) -> Vec<[usize; 3]> {
     let mut restants: Vec<usize> = (0..points.len()).collect();
     let mut triangles = Vec::new();
     while restants.len() >= 3 {

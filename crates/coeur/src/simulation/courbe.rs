@@ -5,6 +5,7 @@
 //! sont inégalement espacés), échantillonnée en polyligne.
 
 use crate::repere::PointLocal;
+use crate::simulation::redressement::{TraceDuBord, redresser};
 
 /// Pas d'échantillonnage (m) : choix de Visura, la flèche entre deux sommets reste sous 1 mm dès 10 m de rayon.
 const PAS: f64 = 0.25;
@@ -16,8 +17,8 @@ const ITERATIONS: usize = 20;
 /// pied que d'un segment ou deux.
 const VOISINS: usize = 2;
 
-/// Un segment sur tant au premier tour de la recherche du plus proche : choix de Visura, 4 m au pas de [`PAS`].
-const PAS_GROSSIER: usize = 16;
+/// Segments par paquet dans la recherche du plus proche : choix de Visura, 4 m au pas de [`PAS`].
+const PAQUET: usize = 16;
 
 /// Polyligne lisse et ses abscisses curvilignes (m).
 #[derive(Clone, Debug, PartialEq)]
@@ -87,18 +88,24 @@ fn normale(p: &[PointLocal], i: usize) -> PointLocal {
     unitaire(plus(avant, a_droite(p[j], p[j + 1]), 1.0))
 }
 
+/// Les points, sans ceux confondus avec le précédent.
+fn distincts(points: &[PointLocal]) -> Vec<PointLocal> {
+    let mut gardes: Vec<PointLocal> = Vec::with_capacity(points.len());
+    for &p in points {
+        if gardes
+            .last()
+            .is_none_or(|&q| norme(moins(p, q)) >= CONFONDUS)
+        {
+            gardes.push(p);
+        }
+    }
+    gardes
+}
+
 impl Courbe {
     /// Courbe passant par les points, dans leur ordre ; `None` s'il y en a moins de deux distincts.
     pub fn par(points: &[PointLocal]) -> Option<Self> {
-        let mut controle: Vec<PointLocal> = Vec::with_capacity(points.len());
-        for &p in points {
-            if controle
-                .last()
-                .is_none_or(|&q| norme(moins(p, q)) >= CONFONDUS)
-            {
-                controle.push(p);
-            }
-        }
+        let controle = distincts(points);
         let n = controle.len();
         if n < 2 {
             return None;
@@ -123,6 +130,26 @@ impl Courbe {
         Some(Self::par_sommets(echantillons))
     }
 
+    /// Courbe la plus tendue qui reste à la précision d'un clic des points, cliqués d'une caméra à `hauteur` m du sol, à
+    /// l'origine du repère ; `None` s'il y en a moins de deux distincts.
+    pub fn redressee(points: &[PointLocal], hauteur: f64) -> Option<Self> {
+        Self::des_sommets(&redresser(&distincts(points), hauteur, PAS))
+    }
+
+    /// Courbe d'un bord cliqué, reliant les points de la façon demandée.
+    pub fn du_bord(points: &[PointLocal], trace: TraceDuBord, hauteur: f64) -> Option<Self> {
+        match trace {
+            TraceDuBord::Redresse => Self::redressee(points, hauteur),
+            TraceDuBord::ParLesClics => Self::par(points),
+        }
+    }
+
+    /// Polyligne passant par des sommets déjà lissés ; `None` s'il y en a moins de deux distincts.
+    pub(crate) fn des_sommets(points: &[PointLocal]) -> Option<Self> {
+        let gardes = distincts(points);
+        (gardes.len() >= 2).then(|| Self::par_sommets(gardes))
+    }
+
     fn par_sommets(points: Vec<PointLocal>) -> Self {
         let mut abscisses = vec![0.0];
         let mut s = 0.0;
@@ -136,6 +163,44 @@ impl Courbe {
             abscisses,
             normales,
         }
+    }
+
+    /// La partie d'un seul tenant à `portee` m au plus de la caméra, à l'origine du repère, autour du sommet le plus
+    /// proche d'elle, avec un sommet interpolé à chaque coupe. Inchangée si rien ne dépasse ; `None` s'il n'en reste
+    /// rien.
+    pub fn coupee(&self, portee: f64) -> Option<Self> {
+        let dehors = |p: &PointLocal| norme(*p) > portee;
+        if !self.points.iter().any(dehors) {
+            return Some(self.clone());
+        }
+        let proche = (0..self.points.len())
+            .min_by(|&a, &b| norme(self.points[a]).total_cmp(&norme(self.points[b])))?;
+        if dehors(&self.points[proche]) {
+            return None;
+        }
+        let debut = self.points[..proche]
+            .iter()
+            .rposition(dehors)
+            .map_or(0, |i| i + 1);
+        let fin = self.points[proche..]
+            .iter()
+            .position(dehors)
+            .map_or(self.points.len(), |i| proche + i);
+        // Du sommet gardé `a` au sommet ôté `b` : le point à `portee` m
+        let coupe = |a: PointLocal, b: PointLocal| {
+            let d = moins(b, a);
+            let (ad, dd) = (scalaire(a, d), scalaire(d, d));
+            let t = ((ad * ad + dd * (portee * portee - scalaire(a, a))).sqrt() - ad) / dd;
+            plus(a, d, t)
+        };
+        let mut gardes = self.points[debut..fin].to_vec();
+        if debut > 0 {
+            gardes.insert(0, coupe(self.points[debut], self.points[debut - 1]));
+        }
+        if fin < self.points.len() {
+            gardes.push(coupe(self.points[fin - 1], self.points[fin]));
+        }
+        Self::des_sommets(&gardes)
     }
 
     pub fn longueur(&self) -> f64 {
@@ -174,8 +239,8 @@ impl Courbe {
         plus(p, n, decalage)
     }
 
-    /// Distance de `p` au segment `i`, les segments des bouts prolongés en demi-droites.
-    fn distance_au_segment(&self, i: usize, p: PointLocal) -> f64 {
+    /// Carré de la distance de `p` au segment `i`, les segments des bouts prolongés en demi-droites.
+    fn carre_au_segment(&self, i: usize, p: PointLocal) -> f64 {
         let (a, b) = (self.points[i], self.points[i + 1]);
         let d = moins(b, a);
         let mut t = scalaire(moins(p, a), d) / scalaire(d, d);
@@ -185,34 +250,48 @@ impl Courbe {
         if i + 2 < self.points.len() {
             t = t.min(1.0);
         }
-        norme(moins(p, plus(a, d, t)))
+        let ecart = moins(p, plus(a, d, t));
+        scalaire(ecart, ecart)
     }
 
-    /// Segment le plus proche de `p`. La distance à la courbe ne varie pas plus vite que l'abscisse : les segments trop
-    /// courts pour rattraper le meilleur sont sautés.
+    /// Segment le plus proche de `p`. La projection sert à chaque point du sol dessiné : seuls sont parcourus les paquets
+    /// de segments qui peuvent battre le meilleur. Un paquet tient dans le cercle centré sur son sommet du milieu, de
+    /// rayon la plus grande longueur de courbe jusqu'à ses bouts.
     fn segment_le_plus_proche(&self, p: PointLocal) -> usize {
         let dernier = self.points.len() - 2;
-        let mut meilleur = (self.distance_au_segment(0, p), 0);
+        // Les segments des bouts, prolongés, sortent de tout cercle
+        let mut meilleur = (self.carre_au_segment(0, p), 0);
         let mut essayer = |i: usize| {
-            let d = self.distance_au_segment(i, p);
-            if d < meilleur.0 {
-                meilleur = (d, i);
+            let carre = self.carre_au_segment(i, p);
+            if carre < meilleur.0 {
+                meilleur = (carre, i);
             }
             meilleur.0
         };
-        // Un premier tour grossier donne un bon record, sans lequel rien n'est sauté avant le point
-        for i in (0..dernier).step_by(PAS_GROSSIER) {
-            essayer(i);
+        let mut record = essayer(dernier);
+        let milieu = |debut: usize| (debut + PAQUET / 2).min(dernier);
+        // Le paquet au milieu le plus proche d'abord : un bon record écarte presque tous les autres
+        let carre_du_milieu = |debut: usize| {
+            let ecart = moins(p, self.points[milieu(debut)]);
+            scalaire(ecart, ecart)
+        };
+        let debuts = || (0..=dernier).step_by(PAQUET);
+        let premier = debuts()
+            .map(|debut| (carre_du_milieu(debut), debut))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(0, |(_, debut)| debut);
+        let fin = |debut: usize| (debut + PAQUET - 1).min(dernier);
+        for i in premier..=fin(premier) {
+            record = essayer(i);
         }
-        essayer(dernier);
-        let mut i = 1;
-        while i < dernier {
-            let record = essayer(i);
-            let marge = norme(moins(p, self.points[i])) - record;
-            let depart = self.abscisses[i];
-            i += 1;
-            while i < dernier && self.abscisses[i + 1] - depart < marge {
-                i += 1;
+        for debut in debuts().filter(|&debut| debut != premier) {
+            let ici = self.abscisses[milieu(debut)];
+            let rayon = (ici - self.abscisses[debut]).max(self.abscisses[fin(debut) + 1] - ici);
+            let portee = record.sqrt() + rayon;
+            if carre_du_milieu(debut) < portee * portee {
+                for i in debut..=fin(debut) {
+                    record = essayer(i);
+                }
             }
         }
         meilleur.1
@@ -345,5 +424,34 @@ mod tests {
             assert!(paire[1].nord > paire[0].nord, "{paire:?}");
         }
         assert!((courbe.longueur() - 58.0).abs() < 1.0);
+    }
+
+    /// La recherche par paquets trouve la même place que le parcours de tous les segments.
+    #[test]
+    fn le_segment_trouve_est_le_plus_proche() {
+        let virage: Vec<PointLocal> = (0..40)
+            .map(|k| {
+                let nord = 5.0 * f64::from(k) - 90.0;
+                point(12.0 * (nord / 25.0).sin(), nord)
+            })
+            .collect();
+        for courbe in [
+            Courbe::par(&virage).expect("courbe"),
+            Courbe::par(&virage[..3]).expect("courbe"),
+            Courbe::par_sommets(virage[..2].to_vec()),
+            Courbe::par_sommets(virage.clone()),
+        ] {
+            for k in 0..3000 {
+                let p = point(
+                    f64::from(k * 37 % 601) / 5.0 - 60.0,
+                    f64::from(k * 53 % 1201) / 5.0 - 120.0,
+                );
+                let trouve = courbe.carre_au_segment(courbe.segment_le_plus_proche(p), p);
+                let attendu = (0..courbe.points.len() - 1)
+                    .map(|i| courbe.carre_au_segment(i, p))
+                    .fold(f64::INFINITY, f64::min);
+                assert_eq!(trouve, attendu, "{p:?}");
+            }
+        }
     }
 }

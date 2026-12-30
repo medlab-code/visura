@@ -4,6 +4,8 @@
 //! Calcul d'une saisie : sol calé sur les traits, ligne de référence, bord opposé, et ce qui se trace dans la photo.
 //! Les tracés sont gardés en directions de la photo : tourner la vue ne les recalcule pas.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 
 use coeur::dessus::contour::{COLONNES, Contour};
@@ -12,19 +14,26 @@ use coeur::hauteur::Direction;
 use coeur::repere::PointLocal;
 use coeur::simulation::couloir::Couloir;
 use coeur::simulation::courbe::Courbe;
-use coeur::simulation::effacement::{Compte, Effacement, Gomme, Terrain, effacer};
+use coeur::simulation::effacement::{Compte, Copie, Effacement, Gomme, Terrain, effacer};
 use coeur::simulation::masque::{Masquage, Masque};
 use coeur::simulation::milieu::Milieu;
 use coeur::simulation::objets::{Objet, ObjetPose};
 use coeur::simulation::peinture::Peinture;
+use coeur::simulation::rebouchage::{Trou, trous_de_la_bande};
+use coeur::simulation::redressement::TraceDuBord;
 use coeur::simulation::reference::{EcartAuBord, Reference, points_au_sol};
+use coeur::simulation::repere_de_vue::RepereDeVue;
 use coeur::simulation::sol::SolSimulation;
+use coeur::simulation::tampon::{Contours, Tampon, Tamponnage, Tamponne, tamponner};
 use coeur::simulation::traits::{CalageTraits, Modulation, RefusCalage, caler_sur_les_traits};
 
 use crate::photo::rendu_photo::Image;
+use coeur::simulation::trous::place;
+
 use crate::simulation::enrobe::couleur_de_l_enrobe;
+use crate::simulation::formes::FormesAuSol;
 use crate::simulation::signaux::Dresses;
-use crate::simulation::source::{angle_d_un_texel, lecteur};
+use crate::simulation::source::{angle_d_un_texel, lecteur, lecteur_des_directions};
 
 /// Pas (m) des points de la ligne tracée, et pas plus fin près de la caméra, sous [`PROCHE`].
 const PAS: f64 = 0.5;
@@ -32,8 +41,16 @@ const PAS_PROCHE: f64 = 0.25;
 const PROCHE: f64 = 15.0;
 /// Écart (m) entre les traits transversaux.
 const ECART_DES_TRANSVERSAUX: f64 = 10.0;
+/// Distance (m) au-delà de laquelle ils s'espacent, et leur écart alors : choix de Visura, ils se toucheraient.
+const TRANSVERSAUX_SERRES: f64 = 100.0;
+const ECART_AU_LOIN: f64 = 50.0;
 /// Distances (m) auxquelles la largeur est donnée avec son incertitude.
 pub const DISTANCES_DES_LARGEURS: [f64; 4] = [10.0, 30.0, 60.0, 100.0];
+
+/// Mailles par côté du panorama où se regroupent les places copiées : bien plus fines que les tuiles.
+const PLACES_COPIEES: f64 = 256.0;
+/// Distance (m) devant la caméra où se mesure la largeur qu'une autre vue reprend.
+const LARGEUR_REPRISE_A: f64 = 10.0;
 
 /// Ce dont un calcul dépend : il n'est refait que si cela change.
 #[derive(Clone, Debug)]
@@ -45,6 +62,7 @@ pub struct Entrees {
     pub modulation: Modulation,
     pub traits: Vec<Direction>,
     pub bord: Vec<Direction>,
+    pub trace: TraceDuBord,
 }
 
 impl PartialEq for Entrees {
@@ -60,6 +78,7 @@ impl PartialEq for Entrees {
             && self.modulation == autre.modulation
             && self.traits == autre.traits
             && self.bord == autre.bord
+            && self.trace == autre.trace
     }
 }
 
@@ -107,6 +126,7 @@ struct Peinte {
     u_cm: f64,
     decalage: f64,
     bord_oppose: Vec<Direction>,
+    repere: RepereDeVue,
 }
 
 /// Les effacements calculés, et ce dont ils dépendent.
@@ -114,10 +134,45 @@ struct Efface {
     effacements: Vec<Effacement>,
     bord_oppose: Vec<Direction>,
     image: Weak<Image>,
-    /// Triangles des effacements visibles ; `None` s'il n'y en a pas.
+    /// Ceux qu'une pièce rebouchée efface.
+    remplaces: Vec<bool>,
+    /// Triangles des effacements visibles peints en entier ; `None` s'il n'y en a pas.
     gomme: Option<Arc<Gomme>>,
+    /// Triangles des effacements qu'une pièce efface : peints sous le véhicule masqué.
+    gomme_sous: Option<Arc<Gomme>>,
     /// Un par effacement.
     comptes: Vec<Compte>,
+    /// Les trous à reboucher de chaque effacement visible : lus à chaque image, trop longs à refaire.
+    trous: Vec<Vec<Trou>>,
+}
+
+/// Les tampons calculés, et ce dont ils dépendent : un tampon inchangé n'est pas recalculé.
+struct Tamponnes {
+    image: Weak<Image>,
+    /// Ceux qu'une pièce rebouchée ôte : ils ne sont pas calculés.
+    remplaces: Vec<bool>,
+    faits: Vec<(Tampon, Arc<Tamponne>)>,
+    /// Les maillages des tampons visibles, ensemble ; `None` s'il n'y en a pas.
+    tamponnage: Option<Arc<Tamponnage>>,
+    /// Places du panorama que copient ces maillages, au pas de [`PLACES_COPIEES`].
+    copiees: Vec<(f64, f64)>,
+}
+
+/// Les places du panorama que copie `tamponnage`, sans répéter les voisines.
+fn places_copiees(tamponnage: &Tamponnage) -> Vec<(f64, f64)> {
+    let mailles: BTreeSet<[i64; 2]> = tamponnage
+        .sommets
+        .iter()
+        .map(|sommet| {
+            let (x, y) = place(sommet.source.map(f64::from));
+            [x, y].map(|v| (v * PLACES_COPIEES).floor() as i64)
+        })
+        .collect();
+    let centre = |rang: i64| (rang as f64 + 0.5) / PLACES_COPIEES;
+    mailles
+        .into_iter()
+        .map(|[x, y]| (centre(x), centre(y)))
+        .collect()
 }
 
 /// Résultat d'une saisie.
@@ -128,22 +183,31 @@ pub struct Calcul {
     /// `None` : aucun trait cliqué.
     pub calage: Option<Result<CalageTraits, RefusCalage>>,
     pub distance_fiable: f64,
+    /// Distance (m) jusqu'où peindre ([`Reference::portee_de_peinture`]).
+    portee_de_peinture: f64,
     pub reference: Option<Reference>,
-    /// Clics du bord qui ne touchent pas le sol.
+    /// Plus grand écart (m) entre les clics du bord et la ligne de référence.
+    pub ecart_aux_clics: Option<f64>,
+    /// Clics du bord dans le ciel, ignorés.
     pub hors_du_sol: usize,
     /// Clics du bord opposé, hors des [`Entrees`] : les changer ne refait ni le calage ni la ligne de référence.
     clics_opposes: Vec<Direction>,
     /// Bord opposé cliqué ; `None` : le tracé de contrôle est parallèle à la ligne de référence.
     pub bord_oppose: Option<Courbe>,
+    /// Son écart à la ligne de référence, lu plusieurs fois par image et long à calculer.
+    ecart: Option<Arc<EcartAuBord>>,
     pub hors_du_sol_oppose: usize,
     pub traces: Traces,
     /// Marquage à peindre ; `None` sans référence ou sans objet visible.
     pub peinture: Option<Arc<Peinture>>,
     /// Ce dont [`Calcul::peinture`] est faite.
     peinte: Option<Peinte>,
+    /// Contours des objets au sol, pour la souris.
+    pub formes: RefCell<FormesAuSol>,
     /// Les panneaux dressés.
     pub dresses: Dresses,
     efface: Option<Efface>,
+    tamponnes: Option<Tamponnes>,
     /// Les masques et leur maillage.
     masque: Option<(Vec<Masque>, Arc<Masquage>)>,
     /// Couleur de l'enrobé, et l'image où elle a été lue.
@@ -184,22 +248,36 @@ impl Calcul {
             Some(Ok(calage)) => depart.avec_calage(calage),
             _ => depart,
         };
-        let (points, hors_du_sol) = points_au_sol(&sol, &entrees.bord);
+        let au_sol = points_au_sol(&sol, &entrees.bord);
+        let (cap, hauteur) = (entrees.pose.cap, sol.hauteur_camera());
+        let reference = Reference::du_bord(&au_sol.points, cap, entrees.trace, hauteur)
+            .and_then(|r| au_sol.couper_la_reference(r));
+        let distance_fiable = sol.distance_fiable();
+        let portee_de_peinture = reference.as_ref().map_or(distance_fiable, |r| {
+            r.portee_de_peinture(&au_sol.points, cap, distance_fiable)
+        });
+        let proches = au_sol.proches();
+        let hors_du_sol = au_sol.ignores;
         let mut calcul = Self {
-            distance_fiable: sol.distance_fiable(),
-            reference: Reference::nouvelle(&points, entrees.pose.cap),
+            distance_fiable,
+            portee_de_peinture,
+            ecart_aux_clics: reference.as_ref().map(|r| r.ecart_aux_clics(&proches)),
+            reference,
             entrees,
             sol,
             calage,
             hors_du_sol,
             clics_opposes: Vec::new(),
             bord_oppose: None,
+            ecart: None,
             hors_du_sol_oppose: 0,
             traces: Traces::default(),
             peinture: None,
             peinte: None,
+            formes: RefCell::default(),
             dresses: Dresses::default(),
             efface: None,
+            tamponnes: None,
             masque: None,
             enrobe: None,
         };
@@ -220,15 +298,33 @@ impl Calcul {
     }
 
     fn poser_le_bord_oppose(&mut self, clics: &[Direction]) {
-        let (points, hors_du_sol) = points_au_sol(&self.sol, clics);
+        let au_sol = points_au_sol(&self.sol, clics);
         self.clics_opposes = clics.to_vec();
-        self.bord_oppose = Courbe::par(&points);
-        self.hors_du_sol_oppose = hors_du_sol;
+        let hauteur = self.sol.hauteur_camera();
+        self.bord_oppose = Courbe::du_bord(&au_sol.points, self.entrees.trace, hauteur)
+            .and_then(|bord| au_sol.couper(bord));
+        self.ecart = self
+            .reference
+            .as_ref()
+            .zip(self.bord_oppose.as_ref())
+            .map(|(reference, bord)| Arc::new(EcartAuBord::nouveau(reference, bord)));
+        self.hors_du_sol_oppose = au_sol.ignores;
+    }
+
+    /// Décalage (m) du bord opposé cliqué, positif à droite, au plus près de [`LARGEUR_REPRISE_A`] devant la caméra ;
+    /// `None` sans bord opposé.
+    pub fn ecart_au_bord_oppose(&self) -> Option<f64> {
+        let (reference, ecart) = self.reference.as_ref().zip(self.ecart.as_ref())?;
+        let (droit, _) = place_de_la_camera(reference);
+        (0..=100)
+            .map(f64::from)
+            .flat_map(|k| [LARGEUR_REPRISE_A + k, LARGEUR_REPRISE_A - k])
+            .find_map(|distance| ecart.a(droit + distance))
     }
 
     /// Refait le maillage du marquage seulement si les objets, u ou les bords ont changé ; le sol et la ligne de
     /// référence ne changent qu'avec le calcul entier.
-    pub fn peindre(&mut self, objets: &[ObjetPose], u_cm: f64) {
+    pub fn peindre(&mut self, objets: &[ObjetPose], u_cm: f64, repere: RepereDeVue) {
         // Un panneau ne change rien au marquage : le déplacer ne le repeint pas
         let voulue = Peinte {
             objets: objets
@@ -239,6 +335,7 @@ impl Calcul {
             u_cm,
             decalage: self.traces.decalage,
             bord_oppose: self.clics_opposes.clone(),
+            repere,
         };
         if self.peinte.as_ref() == Some(&voulue) {
             return;
@@ -250,8 +347,8 @@ impl Calcul {
             .filter(|_| objets.iter().any(|pose| pose.visible))
             .zip(self.milieu(objets, u_cm))
             .map(|(reference, milieu)| {
-                let fiable = self.distance_fiable;
-                Peinture::nouvelle(&self.sol, reference, &milieu, objets, u_cm, fiable)
+                let portee = self.portee_de_peinture;
+                Peinture::nouvelle(&self.sol, reference, &milieu, objets, u_cm, portee, repere)
             })
             .filter(|peinture| !peinture.vide())
             .map(Arc::new);
@@ -260,18 +357,24 @@ impl Calcul {
     /// Le milieu de la chaussée, les bandes visibles de `objets` ôtées ; `None` sans ligne de référence.
     pub fn milieu(&self, objets: &[ObjetPose], u_cm: f64) -> Option<Milieu> {
         let reference = self.reference.as_ref()?;
-        let oppose = self.bord_oppose.as_ref();
+        let ecart = self.ecart.clone();
         let parallele = self.traces.decalage;
-        Some(Milieu::nouveau(reference, oppose, parallele, objets, u_cm))
+        Some(Milieu::nouveau(reference, ecart, parallele, objets, u_cm))
     }
 
     /// Refait les effacements seulement s'ils ont changé, eux, le bord opposé ou l'image.
-    pub fn effacer(&mut self, effacements: &[Effacement], image: Option<&Arc<Image>>) {
+    pub fn effacer(
+        &mut self,
+        effacements: &[Effacement],
+        image: Option<&Arc<Image>>,
+        remplaces: &[bool],
+    ) {
         let lue_dans = image.map_or_else(Weak::new, Arc::downgrade);
         let a_jour = self.efface.as_ref().is_some_and(|fait| {
             fait.effacements == effacements
                 && fait.bord_oppose == self.clics_opposes
                 && fait.image.ptr_eq(&lue_dans)
+                && fait.remplaces == remplaces
         });
         if a_jour {
             return;
@@ -285,22 +388,47 @@ impl Calcul {
         let terrain = Terrain {
             sol: &self.sol,
             reference,
-            bord_oppose: self.bord_oppose.as_ref(),
+            ecart: self.ecart.as_deref(),
             distance_fiable: self.distance_fiable,
             texel: angle_d_un_texel(image),
             lire: &lire,
         };
-        let mut gomme = Gomme::default();
+        let (mut gomme, mut gomme_sous) = (Gomme::default(), Gomme::default());
         let comptes = effacements
             .iter()
-            .map(|effacement| effacer(&terrain, effacement, &mut gomme))
+            .enumerate()
+            .map(|(rang, effacement)| {
+                let remplace = remplaces.get(rang).is_some_and(|&r| r);
+                let cible = if remplace {
+                    &mut gomme_sous
+                } else {
+                    &mut gomme
+                };
+                effacer(&terrain, effacement, cible)
+            })
+            .collect::<Vec<Compte>>();
+        let trous = effacements
+            .iter()
+            .zip(&comptes)
+            .map(|(effacement, compte)| {
+                if !effacement.visible {
+                    return Vec::new();
+                }
+                // Une ligne copiée d'à côté est interdite entière au rebouchage des autres
+                let entiere = effacement.copie != Copie::Auto || effacement.toute_la_bande;
+                trous_de_la_bande(&self.sol, &compte.bords, &compte.lointains, entiere)
+            })
             .collect();
+        let garder = |gomme: Gomme| (!gomme.indices.is_empty()).then(|| Arc::new(gomme));
         self.efface = Some(Efface {
             effacements: effacements.to_vec(),
             bord_oppose: self.clics_opposes.clone(),
             image: lue_dans,
-            gomme: (!gomme.indices.is_empty()).then(|| Arc::new(gomme)),
+            remplaces: remplaces.to_vec(),
+            gomme: garder(gomme),
+            gomme_sous: garder(gomme_sous),
             comptes,
+            trous,
         });
     }
 
@@ -309,9 +437,100 @@ impl Calcul {
         self.efface.as_ref()?.gomme.as_ref()
     }
 
+    /// Triangles à effacer sous le seul véhicule masqué.
+    pub fn gomme_sous_le_vehicule(&self) -> Option<&Arc<Gomme>> {
+        self.efface.as_ref()?.gomme_sous.as_ref()
+    }
+
+    /// Les trous que l'effacement visible de rang `rang` donne à reboucher ; aucun tant qu'il n'est pas calculé.
+    pub fn trous_de_l_effacement(&self, rang: usize) -> &[Trou] {
+        self.efface
+            .as_ref()
+            .and_then(|efface| efface.trous.get(rang))
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// Ce que donne l'effacement de rang `rang`.
     pub fn compte(&self, rang: usize) -> Option<&Compte> {
         self.efface.as_ref()?.comptes.get(rang)
+    }
+
+    /// Recalcule les seuls tampons qui ont changé, eux ou l'image.
+    pub fn tamponner(
+        &mut self,
+        tampons: &[Tampon],
+        image: Option<&Arc<Image>>,
+        remplaces: &[bool],
+    ) {
+        let lue_dans = image.map_or_else(Weak::new, Arc::downgrade);
+        let a_jour = self.tamponnes.as_ref().is_some_and(|fait| {
+            fait.image.ptr_eq(&lue_dans)
+                && fait.remplaces == remplaces
+                && fait.faits.iter().map(|(t, _)| t).eq(tampons)
+        });
+        if a_jour {
+            return;
+        }
+        // Un contour changé peut gêner tous les autres tampons
+        let anciens = self.tamponnes.take().filter(|t| {
+            let contours = t.faits.iter().map(|(t, _)| &t.points);
+            t.image.ptr_eq(&lue_dans)
+                && t.remplaces == remplaces
+                && contours.eq(tampons.iter().map(|t| &t.points))
+        });
+        let cap = self.entrees.pose.cap;
+        let lire = lecteur_des_directions(image.map(Arc::as_ref), cap, self.entrees.contour);
+        let faits: Vec<(Tampon, Arc<Tamponne>)> = tampons
+            .iter()
+            .enumerate()
+            .map(|(rang, tampon)| {
+                if remplaces.get(rang).is_some_and(|&r| r) {
+                    return (tampon.clone(), Arc::default());
+                }
+                let deja = anciens.iter().flat_map(|a| &a.faits);
+                let fait = deja
+                    .filter(|(fait, _)| fait == tampon)
+                    .map(|(_, donne)| Arc::clone(donne))
+                    .next()
+                    .unwrap_or_else(|| {
+                        let autres = tampons.iter().enumerate().filter(|&(r, _)| r != rang);
+                        let autres = Contours::nouveaux(autres.map(|(_, t)| t), cap);
+                        let lire = |d| lire(d).filter(|_| !autres.contiennent(d));
+                        Arc::new(tamponner(tampon, cap, &lire))
+                    });
+                (tampon.clone(), fait)
+            })
+            .collect();
+        let mut ensemble = Tamponnage::default();
+        for (_, donne) in faits.iter().filter(|(tampon, _)| tampon.visible) {
+            ensemble.ajouter(&donne.maillage);
+        }
+        self.tamponnes = Some(Tamponnes {
+            image: lue_dans,
+            remplaces: remplaces.to_vec(),
+            faits,
+            copiees: places_copiees(&ensemble),
+            tamponnage: (!ensemble.indices.is_empty()).then(|| Arc::new(ensemble)),
+        });
+    }
+
+    /// Triangles des tampons visibles.
+    pub fn tamponnage(&self) -> Option<&Arc<Tamponnage>> {
+        self.tamponnes.as_ref()?.tamponnage.as_ref()
+    }
+
+    /// Places du panorama que copient les tampons visibles : leurs tuiles HD sont utiles même hors de la vue.
+    pub fn places_copiees(&self) -> &[(f64, f64)] {
+        self.tamponnes.as_ref().map_or(&[], |t| &t.copiees)
+    }
+
+    /// Ce que donne le tampon de rang `rang`.
+    pub fn tamponne(&self, rang: usize) -> Option<&Tamponne> {
+        self.tamponnes
+            .as_ref()?
+            .faits
+            .get(rang)
+            .map(|(_, donne)| donne.as_ref())
     }
 
     /// Le maillage des masques visibles, refait s'ils changent ; `None` sans rien à masquer.
@@ -406,12 +625,9 @@ impl Calcul {
         if let Some(reference) = &self.reference {
             let courbe = reference.courbe();
             let (droit, _) = place_de_la_camera(reference);
-            let ecart = self
-                .bord_oppose
-                .as_ref()
-                .map(|bord| EcartAuBord::nouveau(reference, bord));
+            let ecart = self.ecart.as_deref();
             // Décalage du tracé de contrôle à une abscisse de la ligne ; `None` : bord opposé inconnu ici.
-            let ecart_a = |s: f64| ecart.as_ref().map_or(Some(decalage), |e| e.a(s));
+            let ecart_a = |s: f64| ecart.map_or(Some(decalage), |e| e.a(s));
             let abscisses = abscisses(courbe.longueur(), droit);
             traces.ligne = self.le_long(courbe, 0.0, &abscisses);
             traces.controle = match &self.bord_oppose {
@@ -447,6 +663,7 @@ impl Calcul {
             .map(|k| f64::from(k) * ECART_DES_TRANSVERSAUX)
             .take_while(|distance| droit + distance <= courbe.longueur())
             .filter(|distance| droit + distance >= 0.0)
+            .filter(|distance| *distance <= TRANSVERSAUX_SERRES || distance % ECART_AU_LOIN == 0.0)
             .filter_map(|distance| {
                 let ecart = ecart_a(droit + distance)?;
                 let pas = (ecart.abs() / PAS).ceil().max(1.0) as u32;

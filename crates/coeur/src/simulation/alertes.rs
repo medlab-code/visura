@@ -5,8 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::simulation::modeles::{Famille, Format, Gamme, Modele};
-use crate::simulation::objets::{Dessin, Panneau};
+use crate::simulation::modeles::{Format, Gamme, Modele};
+use crate::simulation::objets::{Dessin, Objet, ObjetPose, Panneau};
 
 /// Du bord de chaussée à l'aplomb du panneau (m) : IISR 1re partie, art. 8 i).
 const RECUL_DU_PANNEAU: f64 = 0.70;
@@ -28,40 +28,209 @@ pub enum Lieu {
     Agglomeration,
 }
 
+/// Règle d'implantation qu'un objet peut ne pas suivre. Le rang de chacune est enregistré ([`Regles`]) : ajouter à la fin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Regle {
+    PanneauTropPres,
+    SupportTropPres,
+    SupportExclusif,
+    TropBas,
+    TropHaut,
+    Miniature,
+    J1Serrees,
+    AplatSeul,
+}
+
+/// Des règles, enregistrées avec un objet : celles que l'utilisateur garde enfreintes par choix.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Regles(u16);
+
+impl Regles {
+    pub fn est_vide(&self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn contient(self, regle: Regle) -> bool {
+        self.0 & (1 << regle as u16) != 0
+    }
+
+    #[must_use]
+    pub fn avec(self, regle: Regle) -> Self {
+        Self(self.0 | (1 << regle as u16))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Alerte {
+    pub regle: Regle,
     pub texte: &'static str,
     pub source: &'static str,
 }
 
 const PANNEAU_TROP_PRES: Alerte = Alerte {
+    regle: Regle::PanneauTropPres,
     texte: "Panneau à moins de 0,70 m du bord de chaussée, ou au-dessus d'elle.",
     source: "IISR 1re partie, art. 8 i)",
 };
 const SUPPORT_TROP_PRES: Alerte = Alerte {
+    regle: Regle::SupportTropPres,
     texte: "En rase campagne, support à 2 m au moins du bord de chaussée, sauf circonstances particulières.",
     source: "IISR 1re partie, art. 8 i)",
 };
 const SUPPORT_EXCLUSIF: Alerte = Alerte {
+    regle: Regle::SupportExclusif,
     texte: "Le support d'un AB3a ou d'un AB4 ne porte aucun autre panneau.",
     source: "IISR 1re partie, art. 8",
 };
 const TROP_BAS: Alerte = Alerte {
+    regle: Regle::TropBas,
     texte: "En rase campagne, hauteur sous panneau de 1 m en principe.",
     source: "IISR 1re partie, art. 9 a)",
 };
 const TROP_HAUT: Alerte = Alerte {
+    regle: Regle::TropHaut,
     texte: "En agglomération, hauteur sous panneau de 2,30 m au plus.",
     source: "IISR 1re partie, art. 9 b)",
 };
 const MINIATURE: Alerte = Alerte {
+    regle: Regle::Miniature,
     texte: "La gamme miniature est réservée à l'agglomération et aux tunnels.",
     source: "IISR 1re partie, art. 5-3",
 };
 const J1_SERREES: Alerte = Alerte {
+    regle: Regle::J1Serrees,
     texte: "Balises J1 à moins de 8 m les unes des autres.",
     source: "IISR 1re partie, art. 9-2 B",
 };
+
+const APLAT_SEUL: Alerte = Alerte {
+    regle: Regle::AplatSeul,
+    texte: "Un revêtement de couleur ne remplace pas le marquage",
+    source: "IISR 7e partie, art. 113-1",
+};
+
+/// Un revêtement de couleur est visible sans aucune bande ni ligne visible.
+pub fn aplat_sans_marquage(objets: &[ObjetPose]) -> Option<Alerte> {
+    let visible = |filtre: fn(&Objet) -> bool| objets.iter().any(|p| p.visible && filtre(&p.objet));
+    let aplat = visible(|o| matches!(o, Objet::Aplat(_)));
+    let marquage = visible(|o| matches!(o, Objet::Bande(_) | Objet::Ligne(_)));
+    (aplat && !marquage).then_some(APLAT_SEUL)
+}
+
+/// Changement d'un seul réglage qui fait suivre une règle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Correction {
+    /// Support à cette distance (m) du bord de chaussée de son côté.
+    Distance(f64),
+    /// Hauteur (m) sous le panneau.
+    Hauteur(f64),
+    Gamme(Gamme),
+    /// Intervalle (m) entre les exemplaires.
+    Intervalle(f64),
+}
+
+/// Au centimètre supérieur : arrondie vers la chaussée, la place resterait en défaut.
+fn au_centimetre_au_dessus(metres: f64) -> f64 {
+    ((metres - TOLERANCE) * 100.0).ceil() / 100.0
+}
+
+/// Le support de `panneau` écarté du bord de chaussée de son côté, assez pour le support et pour le panneau.
+fn ecarter(
+    panneau: &Panneau,
+    lieu: Lieu,
+    bord_oppose: &dyn Fn(f64) -> f64,
+    importees: &[[f64; 2]],
+) -> (Correction, Panneau) {
+    let support = Support::de(panneau, importees);
+    let demi = support.largeur / 2.0 * panneau.rotation.to_radians().cos().abs();
+    let mut distance = au_centimetre_au_dessus(RECUL_DU_PANNEAU + demi);
+    if lieu == Lieu::RaseCampagne {
+        distance = distance.max(RECUL_DU_SUPPORT);
+    }
+    let oppose = bord_oppose(panneau.abscisse);
+    // Sens qui sort de la chaussée du côté de la référence
+    let dehors = if oppose > 0.0 { -1.0 } else { 1.0 };
+    let en_face = (panneau.decalage - oppose / 2.0) * dehors < 0.0;
+    let bord = if en_face {
+        panneau.abscisses().map(bord_oppose).fold(oppose, |a, b| {
+            if dehors > 0.0 { a.min(b) } else { a.max(b) }
+        })
+    } else {
+        0.0
+    };
+    let sens = if en_face { -dehors } else { dehors };
+    let decalage = sens * au_centimetre_au_dessus(sens * bord + distance);
+    let corrige = Panneau {
+        decalage,
+        ..*panneau
+    };
+    (Correction::Distance(distance), corrige)
+}
+
+/// La correction d'une règle enfreinte et le panneau corrigé ; `None` s'il n'y en a pas de simple et sûre.
+pub fn correction(
+    panneau: &Panneau,
+    regle: Regle,
+    lieu: Lieu,
+    bord_oppose: &dyn Fn(f64) -> f64,
+    importees: &[[f64; 2]],
+) -> Option<(Correction, Panneau)> {
+    let mut corrige = *panneau;
+    let correction = match regle {
+        Regle::PanneauTropPres | Regle::SupportTropPres => {
+            return Some(ecarter(panneau, lieu, bord_oppose, importees));
+        }
+        Regle::TropBas => {
+            corrige.hauteur = HAUTEUR_EN_RASE_CAMPAGNE;
+            Correction::Hauteur(corrige.hauteur)
+        }
+        Regle::TropHaut => {
+            corrige.hauteur = HAUTEUR_EN_AGGLOMERATION;
+            Correction::Hauteur(corrige.hauteur)
+        }
+        Regle::Miniature => {
+            corrige.gamme = Gamme::Petite;
+            Correction::Gamme(corrige.gamme)
+        }
+        Regle::J1Serrees => {
+            let serie = corrige.repetition.as_mut()?;
+            serie.intervalle = INTERVALLE_DES_J1;
+            Correction::Intervalle(serie.intervalle)
+        }
+        Regle::SupportExclusif | Regle::AplatSeul => return None,
+    };
+    Some((correction, corrige))
+}
+
+/// Alertes non gardées des objets visibles ; celle des revêtements sans marquage compte une fois.
+pub fn points_a_verifier(
+    objets: &[ObjetPose],
+    lieu: Lieu,
+    bord_oppose: Option<&dyn Fn(f64) -> f64>,
+    importees: &[[f64; 2]],
+) -> usize {
+    let visibles = || objets.iter().filter(|pose| pose.visible);
+    let des_panneaux: usize = visibles()
+        .filter_map(|pose| {
+            let Objet::Panneau(panneau) = pose.objet else {
+                return None;
+            };
+            // Au carrefour, les règles restantes se vérifient sans ligne de référence
+            let sans_bord: &dyn Fn(f64) -> f64 = &|_| 0.0;
+            let bord = bord_oppose.or(panneau.carrefour.map(|_| sans_bord))?;
+            let a_voir = alertes(&panneau, lieu, bord, importees)
+                .iter()
+                .filter(|a| !pose.gardees.contient(a.regle))
+                .count();
+            Some(a_voir)
+        })
+        .sum();
+    let aplat_non_garde = aplat_sans_marquage(objets).is_some()
+        && visibles().any(|pose| {
+            matches!(pose.objet, Objet::Aplat(_)) && !pose.gardees.contient(Regle::AplatSeul)
+        });
+    des_panneaux + usize::from(aplat_non_garde)
+}
 
 /// Ce que les règles regardent d'un support.
 struct Support {
@@ -110,7 +279,7 @@ impl Support {
     fn panneaux_sans_les_panonceaux(&self) -> usize {
         self.modeles
             .iter()
-            .filter(|m| m.is_none_or(|m| m.fiche().famille != Famille::Panonceaux))
+            .filter(|m| m.is_none_or(|m| m.fiche().format != Format::Panonceau))
             .count()
     }
 }
@@ -143,19 +312,25 @@ pub fn alertes(
     if support.modeles.is_empty() {
         return Vec::new();
     }
+    // Au carrefour, pas de bord de chaussée à respecter, et un seul exemplaire
+    let au_carrefour = panneau.carrefour.is_some();
     let (nombre, intervalle) = panneau
         .repetition
+        .filter(|_| !au_carrefour)
         .map_or((1, 0.0), |r| (r.nombre.max(1), r.intervalle));
+    // Le panneau trop près l'est aussi par son support : une seule alerte, la plus grave
     let reculs: Vec<(bool, bool)> = (0..nombre)
+        .filter(|_| !au_carrefour)
         .map(|k| bord_oppose(panneau.abscisse + f64::from(k) * intervalle))
         .map(|bord| trop_pres(panneau, &support, bord))
         .collect();
     let rase_campagne = lieu == Lieu::RaseCampagne;
+    let panneau_trop_pres = reculs.iter().any(|r| r.0);
     let pose_haute = !support.cylindre;
     let regles = [
-        (reculs.iter().any(|r| r.0), PANNEAU_TROP_PRES),
+        (panneau_trop_pres, PANNEAU_TROP_PRES),
         (
-            rase_campagne && reculs.iter().any(|r| r.1),
+            rase_campagne && !panneau_trop_pres && reculs.iter().any(|r| r.1),
             SUPPORT_TROP_PRES,
         ),
         (
@@ -189,8 +364,10 @@ pub fn alertes(
 
 #[cfg(test)]
 mod tests {
+    use geo::geodesie::LonLat;
+
     use super::*;
-    use crate::simulation::objets::Repetition;
+    use crate::simulation::objets::{Aplat, AuCarrefour, BandeCyclable, Ligne, Marque, Repetition};
 
     fn dessin(code: &str) -> Option<Dessin> {
         Modele::par_code(code).map(Dessin::Modele)
@@ -266,6 +443,30 @@ mod tests {
     }
 
     #[test]
+    fn un_aplat_ne_remplace_pas_le_marquage() {
+        let pose = |objet, visible| ObjetPose {
+            objet,
+            visible,
+            gardees: Regles::default(),
+        };
+        let aplat = pose(Objet::Aplat(Aplat::default()), true);
+        assert_eq!(aplat_sans_marquage(&[]), None);
+        assert_eq!(aplat_sans_marquage(&[aplat]), Some(APLAT_SEUL));
+        let marque = pose(Objet::Marque(Marque::default()), true);
+        assert_eq!(aplat_sans_marquage(&[aplat, marque]), Some(APLAT_SEUL));
+        for marquage in [
+            Objet::Ligne(Ligne::default()),
+            Objet::Bande(BandeCyclable::default()),
+        ] {
+            assert_eq!(aplat_sans_marquage(&[aplat, pose(marquage, true)]), None);
+            let cache = pose(marquage, false);
+            assert_eq!(aplat_sans_marquage(&[aplat, cache]), Some(APLAT_SEUL));
+        }
+        let cache = pose(aplat.objet, false);
+        assert_eq!(aplat_sans_marquage(&[cache]), None);
+    }
+
+    #[test]
     fn les_balises_j1_a_huit_metres_au_moins() {
         let serie = |intervalle| {
             let panneau = Panneau {
@@ -280,5 +481,138 @@ mod tests {
         };
         assert_eq!(serie(8.0), []);
         assert_eq!(serie(7.9), [J1_SERREES]);
+    }
+
+    /// Les règles de distance de `panneau` sur une chaussée de 6 m à gauche de la référence.
+    fn distances_enfreintes(panneau: &Panneau, lieu: Lieu) -> usize {
+        de(*panneau, lieu)
+            .iter()
+            .filter(|a| matches!(a.regle, Regle::PanneauTropPres | Regle::SupportTropPres))
+            .count()
+    }
+
+    #[test]
+    fn le_support_s_ecarte_du_bon_cote_de_la_route() {
+        let bord = |_| -6.0;
+        // Trop près de la référence, sur la chaussée, puis trop près du bord d'en face
+        for (depart, attendu) in [(1.27, 2.0), (-1.0, 2.0), (-6.5, -8.0), (-5.0, -8.0)] {
+            let panneau = pose(depart);
+            let (correction, corrige) = correction(
+                &panneau,
+                Regle::SupportTropPres,
+                Lieu::RaseCampagne,
+                &bord,
+                &[],
+            )
+            .expect("correction");
+            assert_eq!(correction, Correction::Distance(2.0), "{depart}");
+            assert!(
+                (corrige.decalage - attendu).abs() < 1e-9,
+                "{}",
+                corrige.decalage
+            );
+            assert_eq!(distances_enfreintes(&corrige, Lieu::RaseCampagne), 0);
+        }
+    }
+
+    #[test]
+    fn en_agglomeration_le_panneau_s_ecarte_de_sa_demi_largeur() {
+        let (correction, corrige) = correction(
+            &pose(0.2),
+            Regle::PanneauTropPres,
+            Lieu::Agglomeration,
+            &|_| -6.0,
+            &[],
+        )
+        .expect("correction");
+        assert_eq!(correction, Correction::Distance(corrige.decalage));
+        assert!(corrige.decalage > 1.0 && corrige.decalage < 1.1);
+        assert_eq!(distances_enfreintes(&corrige, Lieu::Agglomeration), 0);
+    }
+
+    #[test]
+    fn une_correction_d_un_reglage_ote_l_alerte_les_autres_n_en_ont_pas() {
+        let bord = |_| -6.0;
+        for (hauteur, regle, lieu) in [
+            (0.4, Regle::TropBas, Lieu::RaseCampagne),
+            (2.8, Regle::TropHaut, Lieu::Agglomeration),
+        ] {
+            let panneau = Panneau {
+                hauteur,
+                ..pose(3.0)
+            };
+            let (_, corrige) = correction(&panneau, regle, lieu, &bord, &[]).expect("hauteur");
+            assert_eq!(de(corrige, lieu), []);
+        }
+        let exclusif = correction(
+            &pose(3.0),
+            Regle::SupportExclusif,
+            Lieu::RaseCampagne,
+            &bord,
+            &[],
+        );
+        assert_eq!(exclusif, None);
+    }
+
+    #[test]
+    fn une_regle_gardee_sort_du_compte_une_nouvelle_y_entre() {
+        let mut objet = ObjetPose {
+            objet: Objet::Panneau(pose(1.2)),
+            visible: true,
+            gardees: Regles::default(),
+        };
+        let bord = |_| -6.0;
+        let compte = |objet: ObjetPose, lieu| points_a_verifier(&[objet], lieu, Some(&bord), &[]);
+        assert_eq!(compte(objet, Lieu::RaseCampagne), 1);
+        objet.gardees = objet.gardees.avec(Regle::SupportTropPres);
+        assert_eq!(compte(objet, Lieu::RaseCampagne), 0);
+        let Objet::Panneau(panneau) = &mut objet.objet else {
+            unreachable!()
+        };
+        panneau.hauteur = 0.5;
+        assert_eq!(compte(objet, Lieu::RaseCampagne), 1);
+        objet.visible = false;
+        assert_eq!(compte(objet, Lieu::RaseCampagne), 0);
+    }
+
+    #[test]
+    fn au_carrefour_ni_recul_ni_balises_serrees() {
+        let carrefour = AuCarrefour {
+            pied: LonLat {
+                lon: 5.0,
+                lat: 47.0,
+            },
+            cap: 0.0,
+        };
+        let sur_la_chaussee = Panneau {
+            carrefour: Some(carrefour),
+            ..pose(-3.0)
+        };
+        assert_eq!(de(sur_la_chaussee, Lieu::RaseCampagne), []);
+        let balises = Panneau {
+            dessins: [dessin("J1"), None, None],
+            hauteur: 0.0,
+            repetition: Some(Repetition {
+                nombre: 3,
+                intervalle: 1.0,
+            }),
+            ..sur_la_chaussee
+        };
+        assert_eq!(de(balises, Lieu::RaseCampagne), []);
+        // Les autres règles restent, comptées même sans ligne de référence
+        let bas = Panneau {
+            hauteur: 0.5,
+            ..sur_la_chaussee
+        };
+        assert_eq!(de(bas, Lieu::RaseCampagne), [TROP_BAS]);
+        let objet = ObjetPose {
+            objet: Objet::Panneau(bas),
+            visible: true,
+            gardees: Default::default(),
+        };
+        assert_eq!(
+            points_a_verifier(&[objet], Lieu::RaseCampagne, None, &[]),
+            1
+        );
     }
 }

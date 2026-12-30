@@ -10,10 +10,11 @@ use crate::simulation::courbe::Courbe;
 use crate::simulation::lignes::TypeLigne;
 use crate::simulation::milieu::Milieu;
 use crate::simulation::objets::{
-    Appui, BandeCyclable, LARGEUR_LIGNE_DE_BANDE_U, Ligne, Marque, Motif, Objet, ObjetPose,
-    largeur_de_ligne,
+    Aplat, Appui, BandeCyclable, LARGEUR_LIGNE_DE_BANDE_U, Ligne, Marque, Motif, Objet, ObjetPose,
+    Teinte, dans_l_etendue, largeur_de_ligne,
 };
 use crate::simulation::reference::Reference;
+use crate::simulation::repere_de_vue::RepereDeVue;
 use crate::simulation::sol::SolSimulation;
 
 /// Pas (m) le plus long entre deux stations : choix de Visura, sous les ondulations du sol et des virages.
@@ -39,6 +40,8 @@ const PREMIERE_FIGURINE: f64 = 10.0;
 const FIGURINE_APRES_LE_DEBUT: f64 = 5.0;
 /// Intervalle (m) le plus court entre deux figurines : choix de Visura.
 const INTERVALLE_MIN: f64 = 5.0;
+/// Valeur de [`SommetPeint::motif`] d'une ligne.
+const MOTIF_DE_LIGNE: f32 = -1.0;
 
 /// Sommet du maillage.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,7 +56,7 @@ pub struct SommetPeint {
     /// Ligne : trait, période (0 = continue), début, fin en `s`. Motif : longueur, largeur, 0, 0.
     pub forme: [f32; 4],
     pub demi_largeur: f32,
-    /// Rang du motif dans [`Motif::TOUS`], −1 pour une ligne.
+    /// Rang du motif dans [`Motif::TOUS`] ; −1 pour une ligne ; −2 (vert), −3 (ocre) ou −4 (rouge) pour un aplat.
     pub motif: f32,
 }
 
@@ -66,7 +69,8 @@ pub struct Peinture {
 
 impl Peinture {
     /// Maillage des objets visibles, posés le long de `reference`, u valant `u_cm` cm, fondus au-delà de
-    /// `distance_fiable` m ; `milieu` place les lignes qui s'y appuient.
+    /// `distance_fiable` m ; `milieu` place les lignes qui s'y appuient. `repere` est celui de la vue dans son
+    /// aménagement (par défaut pour une vue seule) : traits et figurines sans début en tiennent leur phase.
     pub fn nouvelle(
         sol: &SolSimulation,
         reference: &Reference,
@@ -74,6 +78,7 @@ impl Peinture {
         objets: &[ObjetPose],
         u_cm: f64,
         distance_fiable: f64,
+        repere: RepereDeVue,
     ) -> Self {
         let courbe = reference.courbe();
         let (droit, camera) = courbe.projeter(PointLocal {
@@ -90,14 +95,22 @@ impl Peinture {
             cote: if camera < 0.0 { -1.0 } else { 1.0 },
             u_cm,
             distance_fiable,
+            repere,
             peinture: Self::default(),
         };
-        for pose in objets.iter().filter(|pose| pose.visible) {
+        let visibles = || objets.iter().filter(|pose| pose.visible);
+        // Les aplats d'abord : tout le reste se peint par-dessus
+        for pose in visibles() {
+            if let Objet::Aplat(aplat) = pose.objet {
+                chantier.aplat(aplat);
+            }
+        }
+        for pose in visibles() {
             match pose.objet {
                 Objet::Bande(bande) => chantier.bande(bande),
                 Objet::Ligne(ligne) => chantier.ligne(ligne),
                 Objet::Marque(marque) => chantier.marque(marque),
-                Objet::Panneau(_) => {}
+                Objet::Panneau(_) | Objet::Aplat(_) => {}
             }
         }
         chantier.peinture
@@ -174,6 +187,18 @@ impl Habit {
     }
 }
 
+/// Étendue et découpe d'un ruban.
+struct Ruban {
+    debut: f64,
+    fin: f64,
+    /// Abscisse où `s` est nul.
+    origine: f64,
+    /// Sans fin donnée, le bout finit en fondu.
+    fin_donnee: bool,
+    /// Sommets en travers.
+    colonnes: usize,
+}
+
 /// Maillage en cours.
 struct Chantier<'a> {
     sol: &'a SolSimulation,
@@ -186,6 +211,7 @@ struct Chantier<'a> {
     cote: f64,
     u_cm: f64,
     distance_fiable: f64,
+    repere: RepereDeVue,
     peinture: Peinture,
 }
 
@@ -239,15 +265,16 @@ impl Chantier<'_> {
         let demi_longueur = Motif::Velo.dimensions().1 / 2.0;
         let (premier_centre, dernier_centre) = (debut + demi_longueur, fin - demi_longueur);
         let intervalle = bande.intervalle.max(INTERVALLE_MIN);
-        let mut centre = match bande.debut {
-            Some(d) => d + FIGURINE_APRES_LE_DEBUT,
-            None => {
-                let rang = ((premier_centre - PREMIERE_FIGURINE) / intervalle).ceil();
-                PREMIERE_FIGURINE + rang * intervalle
-            }
-        };
+        // Comptées dans le sens de l'aménagement, depuis son début ou son zéro
+        let sens = self.repere.sens;
+        let amont = if sens > 0.0 { bande.debut } else { bande.fin };
+        let depart = amont.map_or(self.repere.zero() + sens * PREMIERE_FIGURINE, |a| {
+            a + sens * FIGURINE_APRES_LE_DEBUT
+        });
+        let rang = ((premier_centre - depart) / intervalle).ceil();
+        let mut centre = depart + rang * intervalle;
         while centre <= dernier_centre {
-            if centre >= premier_centre {
+            if amont.is_none() || sens * (centre - depart) > -1e-9 {
                 self.marque(Marque {
                     motif: Motif::Velo,
                     decalage: self.cote * bande.largeur / 2.0,
@@ -260,22 +287,72 @@ impl Chantier<'_> {
         }
     }
 
+    /// Un aplat : le ruban d'une ligne continue, avec assez de colonnes pour suivre le sol sur sa largeur.
+    fn aplat(&mut self, aplat: Aplat) {
+        let (debut, fin) = self.bornes(aplat.debut, aplat.fin);
+        if fin <= debut {
+            return;
+        }
+        let origine = aplat.debut.unwrap_or(self.repere.zero());
+        let habit = Habit {
+            forme: [0.0, 0.0, debut - origine, fin - origine],
+            demi_largeur: aplat.largeur / 2.0,
+            motif: match aplat.teinte {
+                Teinte::Vert => -2.0,
+                Teinte::Ocre => -3.0,
+                Teinte::Rouge => -4.0,
+            },
+        };
+        let ruban = Ruban {
+            debut,
+            fin,
+            origine,
+            fin_donnee: aplat.fin.is_some(),
+            // Une colonne de plus pour la marge : le pas en travers reste sous celui des stations
+            colonnes: (aplat.largeur / PAS_DES_STATIONS).ceil() as usize + 2,
+        };
+        self.ruban(&ruban, habit, |_| aplat.decalage);
+    }
+
     fn ligne(&mut self, ligne: Ligne) {
         let (debut, fin) = self.bornes(ligne.debut, ligne.fin);
         let (debut, fin) = self.milieu.bornes(&ligne, debut, fin);
         if fin <= debut {
             return;
         }
-        // Abscisse où `s` est nul : un trait y commence
-        let origine = ligne.debut.unwrap_or(0.0);
         let (trait_m, periode) = ligne.type_ligne.motif_m().unwrap_or((0.0, 0.0));
+        // Abscisse où `s` est nul : un trait y commence. En sens inverse, c'est là qu'il finit dans l'aménagement.
+        let zero = self.repere.zero();
+        let origine = if self.repere.sens > 0.0 {
+            ligne.debut.unwrap_or(zero)
+        } else {
+            ligne.fin.unwrap_or(zero) - trait_m
+        };
         let habit = Habit {
             forme: [trait_m, periode, debut - origine, fin - origine],
             demi_largeur: largeur_de_ligne(ligne.largeur_u, self.u_cm) / 2.0,
-            motif: -1.0,
+            motif: MOTIF_DE_LIGNE,
         };
         let milieu = self.milieu;
-        let axe = |x: f64| milieu.decalage_de(&ligne, x);
+        let ruban = Ruban {
+            debut,
+            fin,
+            origine,
+            fin_donnee: ligne.fin.is_some(),
+            colonnes: 2,
+        };
+        self.ruban(&ruban, habit, |x| milieu.decalage_de(&ligne, x));
+    }
+
+    /// Maille un ruban d'axe `axe`, un peu plus grand que la peinture.
+    fn ruban(&mut self, ruban: &Ruban, habit: Habit, axe: impl Fn(f64) -> f64) {
+        let &Ruban {
+            debut,
+            fin,
+            origine,
+            fin_donnee,
+            colonnes,
+        } = ruban;
         let fondu_de_bout = FONDU_DE_BOUT.min(PART_DU_FONDU_DE_BOUT * (fin - debut));
         let de = debut - marge_en_long(self.distance(debut, axe(debut)));
         let a = fin + marge_en_long(self.distance(fin, axe(fin)));
@@ -284,20 +361,25 @@ impl Chantier<'_> {
             let decalage = axe(x);
             let demi = habit.demi_largeur + marge_en_travers(self.distance(x, decalage));
             let mut opacite = self.opacite(x, decalage);
-            if ligne.fin.is_none() {
+            if !fin_donnee {
                 opacite *= lisse((fin - x) / fondu_de_bout);
             }
-            for e in [-demi, demi] {
+            for colonne in 0..colonnes {
+                let e = demi * (2.0 * colonne as f64 / (colonnes - 1) as f64 - 1.0);
                 let direction = self.direction(x, decalage + e);
                 let sommet = habit.sommet(direction, x - origine, e, opacite);
                 self.peinture.sommets.push(sommet);
             }
         }
-        let rangs = (self.peinture.sommets.len() - premier) / 2;
-        self.peinture.mailler(premier, rangs, 2);
+        let rangs = (self.peinture.sommets.len() - premier) / colonnes;
+        self.peinture.mailler(premier, rangs, colonnes);
     }
 
     fn marque(&mut self, marque: Marque) {
+        let (premier, dernier) = (-self.droit, self.courbe.longueur() - self.droit);
+        if !dans_l_etendue(marque.abscisse, premier, dernier) {
+            return;
+        }
         let (largeur, longueur) = marque.motif.dimensions();
         let habit = Habit {
             forme: [longueur, largeur, 0.0, 0.0],
@@ -350,19 +432,29 @@ mod tests {
         distance_fiable: f64,
     ) -> Peinture {
         let milieu = Milieu::nouveau(reference, None, -6.0, objets, u_cm);
-        Peinture::nouvelle(sol, reference, &milieu, objets, u_cm, distance_fiable)
+        let repere = RepereDeVue::default();
+        Peinture::nouvelle(
+            sol,
+            reference,
+            &milieu,
+            objets,
+            u_cm,
+            distance_fiable,
+            repere,
+        )
     }
 
     fn peindre(reference: &Reference, objet: Objet, distance_fiable: f64) -> Peinture {
         let pose = ObjetPose {
             objet,
             visible: true,
+            gardees: Default::default(),
         };
         peinture(&sol_plat(), reference, &[pose], 5.0, distance_fiable)
     }
 
     fn lignes(p: &Peinture) -> impl Iterator<Item = &SommetPeint> {
-        p.sommets.iter().filter(|s| s.motif < 0.0)
+        p.sommets.iter().filter(|s| s.motif == MOTIF_DE_LIGNE)
     }
 
     fn motifs(p: &Peinture) -> impl Iterator<Item = &SommetPeint> {
@@ -413,6 +505,7 @@ mod tests {
             let pose = ObjetPose {
                 objet: Objet::Bande(BandeCyclable::default()),
                 visible: true,
+                gardees: Default::default(),
             };
             let p = peinture(&sol_plat(), &bord(3.0), &[pose], u_cm, 50.0);
             assert!(lignes(&p).all(|s| proche(s.demi_largeur, largeur / 2.0)));
@@ -476,6 +569,7 @@ mod tests {
         let pose = ObjetPose {
             objet: Objet::Ligne(Ligne::default()),
             visible: true,
+            gardees: Default::default(),
         };
         let p = peinture(&sol, &bord(3.0), &[pose], 5.0, 200.0);
         let a_l_abscisse = |n: f32| {
@@ -487,6 +581,25 @@ mod tests {
         assert!(a_l_abscisse(20.0).all(|o| o == 1.0));
         assert!(a_l_abscisse(55.0).all(|o| o == 0.0));
         assert!(a_l_abscisse(55.0).next().is_some());
+    }
+
+    #[test]
+    fn le_bord_clique_au_loin_est_peint_au_dela_de_la_distance_fiable() {
+        let reference = bord(3.0);
+        let opacite_a_60_m = |clics: &[PointLocal]| {
+            let portee = reference.portee_de_peinture(clics, 0.0, 30.0);
+            let p = peindre(&reference, Objet::Ligne(Ligne::default()), portee);
+            let a_60_m: Vec<f32> = p
+                .sommets
+                .iter()
+                .filter(|s| (nord(s) - 60.0).abs() < 1.0)
+                .map(|s| s.opacite)
+                .collect();
+            assert!(!a_60_m.is_empty());
+            a_60_m.into_iter().fold(0.0, f32::max)
+        };
+        assert_eq!(opacite_a_60_m(&[point(3.0, 5.0), point(3.0, 100.0)]), 1.0);
+        assert_eq!(opacite_a_60_m(&[point(3.0, 5.0), point(3.0, 25.0)]), 0.0);
     }
 
     #[test]
@@ -510,10 +623,115 @@ mod tests {
     }
 
     #[test]
+    fn deux_vues_peignent_les_memes_traits_et_figurines() {
+        let sol = sol_plat();
+        let reference = bord(3.0);
+        // Caméra de l'autre vue à 37 m dans l'aménagement, dans un sens puis dans l'autre
+        for sens in [1.0, -1.0] {
+            let repere = RepereDeVue {
+                origine: 37.0,
+                sens,
+            };
+            let peindre = |objet| {
+                let pose = repere.vers_la_vue(ObjetPose {
+                    objet,
+                    visible: true,
+                    gardees: Default::default(),
+                });
+                let milieu = Milieu::nouveau(&reference, None, -6.0, &[pose], 5.0);
+                Peinture::nouvelle(&sol, &reference, &milieu, &[pose], 5.0, 200.0, repere)
+            };
+            for debut in [None, Some(20.0)] {
+                let ligne = Ligne {
+                    type_ligne: TypeLigne::T3,
+                    debut,
+                    fin: debut.map(|d| d + 40.0),
+                    ..Ligne::default()
+                };
+                let p = peindre(Objet::Ligne(ligne));
+                let (trait_m, periode) = TypeLigne::T3.motif_m().expect("traits");
+                for s in &p.sommets {
+                    // Le trait commence à 0 ou au début, dans le repère de l'aménagement
+                    let abscisse = repere.origine + sens * f64::from(nord(s));
+                    let attendu = abscisse - debut.unwrap_or(0.0);
+                    let lu = if sens > 0.0 {
+                        f64::from(s.s)
+                    } else {
+                        trait_m - f64::from(s.s)
+                    };
+                    let ecart = (lu - attendu).rem_euclid(periode);
+                    assert!(ecart.min(periode - ecart) < 1e-3, "{sens} {debut:?} {s:?}");
+                }
+            }
+            let bande = BandeCyclable {
+                debut: None,
+                ..BandeCyclable::default()
+            };
+            let p = peindre(Objet::Bande(bande));
+            // Lues selon le côté de la chaussée dans la vue, le même ici dans les deux
+            let lus = centres(&p, 1.0);
+            assert!(!lus.is_empty());
+            // À 10 m du zéro de l'aménagement, puis tous les 25 m
+            for centre in lus {
+                let abscisse = 37 + sens as i32 * centre;
+                assert_eq!((abscisse - 10).rem_euclid(25), 0, "{sens} {centre}");
+            }
+        }
+    }
+
+    #[test]
+    fn une_marque_hors_de_la_ligne_n_est_pas_dessinee() {
+        for (abscisse, dessinee) in [(100.0, true), (100.2, false), (-20.0, true), (-20.2, false)] {
+            let marque = Marque {
+                abscisse,
+                ..Marque::default()
+            };
+            let p = peindre(&bord(3.0), Objet::Marque(marque), 200.0);
+            assert_eq!(!p.vide(), dessinee, "{abscisse}");
+        }
+    }
+
+    #[test]
+    fn un_aplat_est_maille_avant_les_marques_et_finement_en_travers() {
+        let pose = |objet| ObjetPose {
+            objet,
+            visible: true,
+            gardees: Default::default(),
+        };
+        let objets = [
+            pose(Objet::Ligne(Ligne::default())),
+            pose(Objet::Aplat(Aplat {
+                teinte: Teinte::Ocre,
+                largeur: 3.0,
+                ..Aplat::default()
+            })),
+        ];
+        let p = peinture(&sol_plat(), &bord(3.0), &objets, 5.0, 200.0);
+        let aplats = p.sommets.iter().take_while(|s| s.motif == -3.0).count();
+        assert!(aplats > 0);
+        assert!(
+            p.sommets[aplats..]
+                .iter()
+                .all(|s| s.motif == MOTIF_DE_LIGNE)
+        );
+        let colonnes = p.sommets[..aplats]
+            .iter()
+            .take_while(|s| s.s == p.sommets[0].s)
+            .count();
+        for paire in p.sommets[..colonnes].windows(2) {
+            let pas = paire[1].e - paire[0].e;
+            assert!(pas > 0.0 && pas <= PAS_DES_STATIONS as f32, "{pas}");
+        }
+        assert!(p.sommets[0].e <= -1.5 && p.sommets[colonnes - 1].e >= 1.5);
+        assert!(p.indices.iter().all(|&i| (i as usize) < p.sommets.len()));
+    }
+
+    #[test]
     fn un_objet_invisible_n_est_pas_dessine() {
         let pose = ObjetPose {
             objet: Objet::Marque(Marque::default()),
             visible: false,
+            gardees: Default::default(),
         };
         let p = peinture(&sol_plat(), &bord(3.0), &[pose], 5.0, 50.0);
         assert!(p.vide() && p.indices.is_empty());

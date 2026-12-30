@@ -1,17 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Les points cliqués de la photo affichée, liste par liste, et les effacements et masques qu'ils dessinent.
+//! Les points cliqués de la photo affichée, liste par liste, et les effacements, tampons et masques qu'ils dessinent.
 
 use coeur::hauteur::Direction;
 use coeur::simulation::effacement::{Copie, Effacement};
 use coeur::simulation::masque::Masque;
+use coeur::simulation::tampon::{SourceDuTampon, Tampon};
 
 use crate::simulation::{EtatDeLaPhoto, Pointage, Simulation};
 
 impl EtatDeLaPhoto {
-    /// La liste que les clics allongent ; aucune quand ils servent à l'aménagement, ni sans effacement ou masque choisi.
-    fn liste(&mut self) -> Option<&mut Vec<Direction>> {
+    /// La liste que les clics allongent ; aucune quand ils servent à l'aménagement, ni sans effacement, tampon ou masque
+    /// choisi.
+    pub(super) fn liste(&mut self) -> Option<&mut Vec<Direction>> {
         let saisie = &mut self.saisie;
         match self.pointage {
             Pointage::Traits => Some(&mut saisie.traits),
@@ -22,11 +24,12 @@ impl EtatDeLaPhoto {
                 .effacements
                 .get_mut(self.effacement?)
                 .map(|e| &mut e.points),
+            Pointage::Tampons => saisie.tampons.get_mut(self.tampon?).map(|t| &mut t.points),
             Pointage::Masques => saisie.masques.get_mut(self.masque?).map(|m| &mut m.points),
         }
     }
 
-    /// Commence l'effacement ou le masque que les clics vont allonger, s'il n'y en a pas de choisi.
+    /// Commence l'effacement, le tampon ou le masque que les clics vont allonger, s'il n'y en a pas de choisi.
     fn commencer(&mut self) {
         let saisie = &mut self.saisie;
         match self.pointage {
@@ -37,6 +40,12 @@ impl EtatDeLaPhoto {
             {
                 saisie.effacements.push(Effacement::default());
                 self.effacement = Some(saisie.effacements.len() - 1);
+                self.depart.clear();
+            }
+            Pointage::Tampons if self.tampon.is_none_or(|r| r >= saisie.tampons.len()) => {
+                saisie.tampons.push(Tampon::default());
+                self.tampon = Some(saisie.tampons.len() - 1);
+                self.depart.clear();
             }
             Pointage::Masques if self.masque.is_none_or(|r| r >= saisie.masques.len()) => {
                 saisie.masques.push(Masque {
@@ -44,24 +53,32 @@ impl EtatDeLaPhoto {
                     visible: true,
                 });
                 self.masque = Some(saisie.masques.len() - 1);
+                self.depart.clear();
             }
             _ => {}
         }
     }
 
-    /// Ôte l'effacement ou le masque choisi s'il n'a plus de point.
-    fn oter_le_vide(&mut self) {
+    /// Ôte l'effacement, le tampon ou le masque choisi s'il n'a plus de point.
+    pub(super) fn oter_le_vide(&mut self) {
         if !self.liste().is_some_and(|liste| liste.is_empty()) {
             return;
         }
-        match (self.pointage, self.effacement, self.masque) {
-            (Pointage::Effacements, Some(rang), _) => {
-                self.saisie.effacements.remove(rang);
-                self.effacement = None;
+        match self.pointage {
+            Pointage::Effacements => {
+                if let Some(rang) = self.effacement.take() {
+                    self.saisie.effacements.remove(rang);
+                }
             }
-            (Pointage::Masques, _, Some(rang)) => {
-                self.saisie.masques.remove(rang);
-                self.masque = None;
+            Pointage::Tampons => {
+                if let Some(rang) = self.tampon.take() {
+                    self.saisie.tampons.remove(rang);
+                }
+            }
+            Pointage::Masques => {
+                if let Some(rang) = self.masque.take() {
+                    self.saisie.masques.remove(rang);
+                }
             }
             _ => {}
         }
@@ -78,11 +95,16 @@ fn apres_suppression(choisi: Option<usize>, rang: usize) -> Option<usize> {
 impl Simulation {
     /// Un clic dans la photo `photo` : un point de plus dans la liste en cours.
     pub fn pointer(&mut self, photo: &str, direction: Direction) {
-        let etat = self.photos.entry(photo.to_owned()).or_default();
+        if self.attend_le_pied().is_some() && self.photo_affichee().as_deref() == Some(photo) {
+            self.poser_le_pied(direction);
+            return;
+        }
+        let etat = self.toucher(photo);
         etat.commencer();
         if let Some(liste) = etat.liste() {
             liste.push(direction);
         }
+        self.annulation.noter_un_changement();
         self.actualiser();
     }
 
@@ -100,6 +122,9 @@ impl Simulation {
             Pointage::Effacements => self
                 .effacement_choisi()
                 .map_or_else(Vec::new, |r| saisie.effacements[r].points.clone()),
+            Pointage::Tampons => self
+                .tampon_choisi()
+                .map_or_else(Vec::new, |r| saisie.tampons[r].points.clone()),
             Pointage::Masques => self
                 .masque_choisi()
                 .map_or_else(Vec::new, |r| saisie.masques[r].points.clone()),
@@ -140,32 +165,38 @@ impl Simulation {
             .filter(|&rang| rang < etat.saisie.effacements.len())
     }
 
+    pub fn tampon_choisi(&self) -> Option<usize> {
+        let etat = self.etat_affiche()?;
+        etat.tampon.filter(|&rang| rang < etat.saisie.tampons.len())
+    }
+
     pub fn masque_choisi(&self) -> Option<usize> {
         let etat = self.etat_affiche()?;
         etat.masque.filter(|&rang| rang < etat.saisie.masques.len())
     }
 
-    /// Le prochain clic commencera un autre effacement ou masque.
+    /// Le prochain clic commencera un autre effacement, tampon ou masque.
     pub fn commencer_un_autre(&mut self) {
         self.modifier(|etat| match etat.pointage {
             Pointage::Effacements => etat.effacement = None,
+            Pointage::Tampons => etat.tampon = None,
             Pointage::Masques => etat.masque = None,
             _ => {}
         });
-    }
-
-    pub fn choisir_l_effacement(&mut self, rang: usize) {
-        self.modifier(|etat| etat.effacement = Some(rang));
-    }
-
-    pub fn choisir_le_masque(&mut self, rang: usize) {
-        self.modifier(|etat| etat.masque = Some(rang));
     }
 
     pub fn basculer_l_effacement(&mut self, rang: usize) {
         self.modifier(|etat| {
             if let Some(effacement) = etat.saisie.effacements.get_mut(rang) {
                 effacement.visible = !effacement.visible;
+            }
+        });
+    }
+
+    pub fn basculer_le_tampon(&mut self, rang: usize) {
+        self.modifier(|etat| {
+            if let Some(tampon) = etat.saisie.tampons.get_mut(rang) {
+                tampon.visible = !tampon.visible;
             }
         });
     }
@@ -187,6 +218,23 @@ impl Simulation {
         });
     }
 
+    pub fn supprimer_le_tampon(&mut self, rang: usize) {
+        self.modifier(|etat| {
+            if rang < etat.saisie.tampons.len() {
+                etat.saisie.tampons.remove(rang);
+                etat.tampon = apres_suppression(etat.tampon, rang);
+            }
+        });
+    }
+
+    pub fn regler_la_source(&mut self, rang: usize, source: SourceDuTampon) {
+        self.modifier(|etat| {
+            if let Some(tampon) = etat.saisie.tampons.get_mut(rang) {
+                tampon.source = source;
+            }
+        });
+    }
+
     pub fn supprimer_le_masque(&mut self, rang: usize) {
         self.modifier(|etat| {
             if rang < etat.saisie.masques.len() {
@@ -196,12 +244,19 @@ impl Simulation {
         });
     }
 
-    /// Largeur effacée (m) et zone copiée de l'effacement `rang`.
-    pub fn regler_l_effacement(&mut self, rang: usize, largeur: f64, copie: Copie) {
+    /// Largeur effacée (m), zone copiée et « Effacer toute la bande » de l'effacement `rang`.
+    pub fn regler_l_effacement(
+        &mut self,
+        rang: usize,
+        largeur: f64,
+        copie: Copie,
+        toute_la_bande: bool,
+    ) {
         self.modifier(|etat| {
             if let Some(effacement) = etat.saisie.effacements.get_mut(rang) {
                 effacement.largeur = largeur;
                 effacement.copie = copie;
+                effacement.toute_la_bande = toute_la_bande;
             }
         });
     }
@@ -222,7 +277,7 @@ mod tests {
     #[test]
     fn le_premier_clic_commence_un_element_et_le_dernier_retrait_l_ote() {
         let (mut simulation, photo) = scene();
-        for pointage in [Pointage::Effacements, Pointage::Masques] {
+        for pointage in [Pointage::Effacements, Pointage::Tampons, Pointage::Masques] {
             simulation.choisir_le_pointage(pointage);
             simulation.pointer(&photo.id, direction(1.0));
             simulation.pointer(&photo.id, direction(2.0));
@@ -235,6 +290,7 @@ mod tests {
         }
         let saisie = simulation.saisie();
         assert_eq!((saisie.effacements.len(), saisie.masques.len()), (1, 1));
+        assert_eq!(saisie.tampons.len(), 1);
         simulation.choisir_le_pointage(Pointage::Effacements);
         simulation.supprimer_l_effacement(0);
         assert_eq!(simulation.effacement_choisi(), None);

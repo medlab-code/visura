@@ -28,13 +28,16 @@ fn avec_la_demande<T>(
     let objets = [ObjetPose {
         objet: Objet::Panneau(panneau),
         visible: true,
+        gardees: Default::default(),
     }];
     avec(&Demande {
         sol: &route.sol,
-        reference: &route.reference,
+        reference: Some(&route.reference),
+        position: route.pose.position,
         milieu: &|_| -BORD - 1.0,
         objets: &objets,
         dimensions_importees: &[],
+        cartouches_importes: &[],
         soleil,
     })
 }
@@ -218,13 +221,16 @@ fn planche_des_panneaux() {
     .map(|objet| ObjetPose {
         objet,
         visible: true,
+        gardees: Default::default(),
     });
     let scene = ScenePanneaux::nouvelle(&Demande {
         sol: &route.sol,
-        reference: &route.reference,
+        reference: Some(&route.reference),
+        position: route.pose.position,
         milieu: &|_| -BORD_OPPOSE / 2.0,
         objets: &objets,
         dimensions_importees: &[],
+        cartouches_importes: &[],
         soleil: Some(Soleil {
             azimut: route.pose.cap + 130.0,
             hauteur: 35.0,

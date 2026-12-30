@@ -8,22 +8,41 @@ use std::sync::Arc;
 
 use coeur::dessus::incertitude::instant_iso;
 use coeur::hauteur::Direction;
-use coeur::repere::PointLocal;
 use coeur::simulation::alertes::{Alerte, alertes};
 use coeur::simulation::milieu::Milieu;
-use coeur::simulation::objets::{Objet, ObjetPose, Panneau};
-use coeur::simulation::panneau::{Demande, ScenePanneaux, contours, direction_du_pied};
+use coeur::simulation::objets::{Marque, Objet, ObjetPose, Panneau};
+use coeur::simulation::panneau::{
+    Demande, Glissement, ScenePanneaux, contours, direction_du_pied, glisser, glisser_le_pied,
+};
 use coeur::simulation::soleil::Soleil;
 use services::panoramax::Photo;
 
-use crate::simulation::Simulation;
 use crate::simulation::calcul::{Calcul, place_de_la_camera};
 use crate::simulation::import::DessinImporte;
+use crate::simulation::{DECALAGE_MAX, Simulation};
+
+/// Appareils qui écrivent l'heure universelle dans leurs photos sans le dire : l'API la prend pour l'heure locale.
+/// Constaté sur l'ombre de l'appareil, visible sur le véhicule, à cinq dates.
+const HORLOGES_EN_TEMPS_UNIVERSEL: [&str; 1] = ["imajbox"];
+
+/// Instant de la prise de vue (secondes Unix).
+fn instant_de(fiche: &Photo) -> Option<f64> {
+    let date = fiche.date.as_deref()?;
+    let appareil = fiche.appareil.as_deref().unwrap_or_default().to_lowercase();
+    let universelle = HORLOGES_EN_TEMPS_UNIVERSEL
+        .iter()
+        .any(|a| appareil.contains(a));
+    // L'heure lue sans son fuseau
+    let horloge = date
+        .find('T')
+        .and_then(|t| Some(&date[..t + date[t..].find(['+', '-'])?]))
+        .filter(|_| universelle);
+    instant_iso(horloge.unwrap_or(date))
+}
 
 /// Soleil à la prise de vue ; `None` si la photo n'est pas datée.
 pub fn soleil_de(fiche: &Photo) -> Option<Soleil> {
-    let instant = instant_iso(fiche.date.as_deref()?)?;
-    Some(Soleil::a(instant, fiche.position))
+    Some(Soleil::a(instant_de(fiche)?, fiche.position))
 }
 
 /// De quoi le maillage des panneaux dépend, outre le calcul entier.
@@ -36,6 +55,7 @@ struct Dependances {
     bord_oppose: Vec<Direction>,
     soleil: Option<Soleil>,
     dimensions: Vec<[f64; 2]>,
+    cartouches: Vec<f64>,
 }
 
 /// Les panneaux dressés d'un calcul.
@@ -46,42 +66,53 @@ pub struct Dresses {
     dependances: Option<Dependances>,
 }
 
-/// Appelle `avec` sur la demande de placement ; `None` sans ligne de référence.
-fn demander<T>(
+/// Ce que les dessins importés apportent au placement, à leur rang.
+#[derive(Clone, Copy)]
+pub struct Importes<'a> {
+    pub dimensions: &'a [[f64; 2]],
+    pub cartouches: &'a [f64],
+}
+
+/// Appelle `avec` sur la demande de placement. Sans ligne de référence (`milieu` alors inconnu), seuls les panneaux au
+/// carrefour se placent.
+pub fn demander<T>(
     calcul: &Calcul,
-    milieu: &Milieu,
-    dimensions: &[[f64; 2]],
+    milieu: Option<&Milieu>,
+    importes: Importes,
     soleil: Option<Soleil>,
     objets: &[ObjetPose],
     avec: impl FnOnce(&Demande) -> T,
-) -> Option<T> {
-    let reference = calcul.reference.as_ref()?;
+) -> T {
     let demande = Demande {
         sol: &calcul.sol,
-        reference,
-        milieu: &|s| milieu.a(s),
+        reference: calcul.reference.as_ref(),
+        position: calcul.sol.pose().position,
+        milieu: &|s| milieu.map_or(0.0, |m| m.a(s)),
         objets,
-        dimensions_importees: dimensions,
+        dimensions_importees: importes.dimensions,
+        cartouches_importes: importes.cartouches,
         soleil,
     };
-    Some(avec(&demande))
+    avec(&demande)
 }
 
 /// Silhouettes d'un panneau, une par exemplaire.
 pub fn silhouettes(
     calcul: &Calcul,
-    milieu: &Milieu,
-    dimensions: &[[f64; 2]],
+    milieu: Option<&Milieu>,
+    importes: Importes,
     panneau: &Panneau,
 ) -> Vec<Vec<Direction>> {
-    demander(calcul, milieu, dimensions, None, &[], |d| {
+    demander(calcul, milieu, importes, None, &[], |d| {
         contours(d, panneau)
     })
-    .unwrap_or_default()
 }
 
 /// Distance (m) de la caméra au pied d'un panneau : les plus proches se saisissent d'abord.
 pub fn distance_du_pied(calcul: &Calcul, panneau: &Panneau) -> f64 {
+    if let Some(carrefour) = panneau.carrefour {
+        return carrefour.distance(calcul.sol.pose().position);
+    }
     let Some(reference) = &calcul.reference else {
         return f64::INFINITY;
     };
@@ -92,28 +123,18 @@ pub fn distance_du_pied(calcul: &Calcul, panneau: &Panneau) -> f64 {
     pied.est.hypot(pied.nord)
 }
 
-/// (abscisse depuis le droit de la caméra, décalage) du pied à `hauteur` m vu dans `direction`, l'abscisse ramenée
-/// aux bouts de la ligne de référence.
-pub fn place_du_pied(calcul: &Calcul, direction: Direction, hauteur: f64) -> Option<(f64, f64)> {
-    let pied: PointLocal = calcul.sol.point_a_hauteur(direction, hauteur)?;
-    let reference = calcul.reference.as_ref()?;
-    let (s, decalage) = reference.courbe().projeter(pied);
-    let (premier, dernier) = calcul.etendue()?;
-    let abscisse = s - place_de_la_camera(reference).0;
-    Some((abscisse.max(premier).min(dernier), decalage))
-}
-
 impl Simulation {
     /// Peint le marquage et dresse les panneaux de la photo `photo`, si ce dont ils dépendent a changé.
     pub(super) fn dresser(&mut self, photo: &str) {
         let dimensions = self.dimensions_importees();
+        let cartouches = self.cartouches_importes();
         let affichage = self.affichage;
         let soleil = self.soleil().filter(|_| affichage.ombres);
         let Some((calcul, etat)) = self.calcul.as_mut().zip(self.photos.get(photo)) else {
             return;
         };
         let objets = &etat.saisie.objets;
-        calcul.peindre(objets, affichage.u_cm);
+        calcul.peindre(objets, affichage.u_cm, etat.repere);
         let voulues = Dependances {
             objets: objets
                 .iter()
@@ -125,6 +146,7 @@ impl Simulation {
             bord_oppose: etat.saisie.bord_oppose.clone(),
             soleil,
             dimensions,
+            cartouches,
         };
         if calcul.dresses.dependances.as_ref() == Some(&voulues) {
             return;
@@ -134,12 +156,14 @@ impl Simulation {
             .iter()
             .any(|p| p.visible && matches!(p.objet, Objet::Panneau(_)));
         calcul.dresses.scene = dresse
-            .then(|| calcul.milieu(objets, affichage.u_cm))
-            .flatten()
-            .and_then(|milieu| {
-                let dimensions = &voulues.dimensions;
+            .then(|| {
+                let milieu = calcul.milieu(objets, affichage.u_cm);
+                let importes = Importes {
+                    dimensions: &voulues.dimensions,
+                    cartouches: &voulues.cartouches,
+                };
                 let nouvelle = ScenePanneaux::nouvelle;
-                demander(calcul, &milieu, dimensions, soleil, objets, nouvelle)
+                demander(calcul, milieu.as_ref(), importes, soleil, objets, nouvelle)
             })
             .filter(|scene| !scene.vide())
             .map(Arc::new);
@@ -149,6 +173,11 @@ impl Simulation {
     /// (largeur, hauteur) des dessins importés, à leur rang.
     pub fn dimensions_importees(&self) -> Vec<[f64; 2]> {
         self.importes.iter().map(|d| d.taille).collect()
+    }
+
+    /// Hauteur (m) prise par le cartouche de chaque dessin importé, à son rang.
+    pub fn cartouches_importes(&self) -> Vec<f64> {
+        self.importes.iter().map(|d| d.cartouche).collect()
     }
 
     pub fn importes(&self) -> &[DessinImporte] {
@@ -162,26 +191,90 @@ impl Simulation {
 
     /// Direction du pied du panneau de rang `rang`, où la saisie s'accroche.
     pub fn pied_du_panneau(&self, rang: usize) -> Option<Direction> {
+        self.sur_le_panneau(rang, direction_du_pied)?
+    }
+
+    /// Direction de la marque au sol `marque`, où la saisie s'accroche.
+    pub fn direction_de_la_marque(&self, marque: &Marque) -> Option<Direction> {
+        let calcul = self.calcul()?;
+        let reference = calcul.reference.as_ref()?;
+        let droit = place_de_la_camera(reference).0;
+        let point = reference
+            .courbe()
+            .point(droit + marque.abscisse, marque.decalage);
+        calcul.sol.direction_du_point(point)
+    }
+
+    /// L'objet de rang `rang`, panneau ou marque, glissé au plus près de `visee`.
+    pub fn place_glissee(
+        &self,
+        rang: usize,
+        visee: Direction,
+        glissement: Glissement,
+    ) -> Option<Objet> {
+        let bornes = || {
+            Some(match glissement {
+                Glissement::EnLong => self.calcul()?.etendue().map(|(de, a)| [de, a])?,
+                Glissement::EnTravers => [-DECALAGE_MAX, DECALAGE_MAX],
+            })
+        };
+        if let Objet::Marque(marque) = self.objets().get(rang)?.objet {
+            let avec = |valeur: f64| {
+                let mut essai = marque;
+                match glissement {
+                    Glissement::EnLong => essai.abscisse = valeur,
+                    Glissement::EnTravers => essai.decalage = valeur,
+                }
+                essai
+            };
+            let vers = |valeur: f64| self.direction_de_la_marque(&avec(valeur));
+            let valeur = glisser(vers, visee, glissement, bornes()?)?;
+            return Some(Objet::Marque(avec((valeur * 100.0).round() / 100.0)));
+        }
+        self.sur_le_panneau(rang, |demande, panneau| {
+            // Au carrefour, les bornes sont celles de la distance et de l'azimut, sans ligne de référence
+            let bornes = match panneau.carrefour {
+                Some(_) => [0.0; 2],
+                None => bornes()?,
+            };
+            glisser_le_pied(demande, panneau, visee, glissement, bornes).map(Objet::Panneau)
+        })?
+    }
+
+    pub(super) fn sur_le_panneau<T>(
+        &self,
+        rang: usize,
+        avec: impl FnOnce(&Demande, &Panneau) -> T,
+    ) -> Option<T> {
         let Some(Objet::Panneau(panneau)) = self.objets().get(rang).map(|pose| pose.objet) else {
             return None;
         };
         let calcul = self.calcul()?;
-        let milieu = calcul.milieu(self.objets(), self.affichage.u_cm)?;
-        let dimensions = self.dimensions_importees();
-        demander(calcul, &milieu, &dimensions, None, &[], |d| {
-            direction_du_pied(d, &panneau)
-        })?
+        let milieu = calcul.milieu(self.objets(), self.affichage.u_cm);
+        let (dimensions, cartouches) = (self.dimensions_importees(), self.cartouches_importes());
+        let importes = Importes {
+            dimensions: &dimensions,
+            cartouches: &cartouches,
+        };
+        Some(demander(
+            calcul,
+            milieu.as_ref(),
+            importes,
+            None,
+            &[],
+            |d| avec(d, &panneau),
+        ))
     }
 
-    /// Règles que le panneau ne suit pas ; aucune sans ligne de référence.
+    /// Règles que le panneau ne suit pas ; aucune sans ligne de référence, sauf au carrefour.
     pub fn alertes_de(&self, panneau: &Panneau) -> Vec<Alerte> {
         let milieu = self
             .calcul()
             .and_then(|calcul| calcul.milieu(self.objets(), self.affichage.u_cm));
-        let Some(milieu) = milieu else {
+        if milieu.is_none() && panneau.carrefour.is_none() {
             return Vec::new();
-        };
-        let oppose = |s| milieu.oppose(s);
+        }
+        let oppose = |s| milieu.as_ref().map_or(0.0, |m| m.oppose(s));
         let dimensions = self.dimensions_importees();
         alertes(panneau, self.affichage.lieu, &oppose, &dimensions)
     }
@@ -225,6 +318,7 @@ impl Simulation {
         if let Some(dessin) = Arc::make_mut(&mut self.importes).get_mut(rang) {
             dessin.regler_la_largeur(largeur);
         }
+        self.annulation.noter_un_changement();
         self.actualiser();
     }
 }

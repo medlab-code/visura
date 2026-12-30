@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use coeur::simulation::alertes::Lieu;
+use coeur::simulation::alertes::{Lieu, Regle};
 use coeur::simulation::objets::{Dessin, Objet, Panneau};
 
 use super::*;
@@ -72,17 +72,26 @@ fn le_pied_suit_la_souris_sans_saut() {
     let calcul = simulation.calcul().expect("calcul");
     let depart = panneau(&simulation);
     // Le pied vu là où il est : la même place
-    let (abscisse, decalage) = place_du_pied(calcul, pied, depart.pied).expect("sol");
-    assert!((abscisse - depart.abscisse).abs() < 0.01, "{abscisse}");
-    assert!((decalage - depart.decalage).abs() < 0.01, "{decalage}");
-    // Au-delà du bout de la ligne, le pied y reste
-    let (premier, dernier) = calcul.etendue().expect("étendue");
-    let loin = Direction {
-        elevation: -1.5,
-        ..pied
+    let glisse = |visee, glissement| {
+        let objet = simulation.place_glissee(0, visee, glissement);
+        let Some(Objet::Panneau(glisse)) = objet else {
+            panic!("visible");
+        };
+        match glissement {
+            Glissement::EnLong => glisse.abscisse,
+            Glissement::EnTravers => glisse.decalage,
+        }
     };
-    let (abscisse, _) = place_du_pied(calcul, loin, 0.0).expect("sol");
-    assert!((premier..=dernier).contains(&abscisse));
+    let abscisse = glisse(pied, Glissement::EnLong);
+    assert!((abscisse - depart.abscisse).abs() < 0.01, "{abscisse}");
+    let decalage = glisse(pied, Glissement::EnTravers);
+    assert!((decalage - depart.decalage).abs() < 0.01, "{decalage}");
+    // Au-delà du bout de la ligne, et jusqu'au ciel, le pied reste sur elle
+    let (premier, dernier) = calcul.etendue().expect("étendue");
+    for elevation in [-1.5, 5.0] {
+        let abscisse = glisse(Direction { elevation, ..pied }, Glissement::EnLong);
+        assert!((premier..=dernier).contains(&abscisse), "{abscisse}");
+    }
     let avant = silhouettes_du_premier(&simulation);
     simulation.changer(
         0,
@@ -97,23 +106,36 @@ fn le_pied_suit_la_souris_sans_saut() {
 fn silhouettes_du_premier(simulation: &Simulation) -> Vec<Vec<Direction>> {
     let calcul = simulation.calcul().expect("calcul");
     let milieu = calcul.milieu(simulation.objets(), 5.0).expect("milieu");
-    silhouettes(calcul, &milieu, &[], &panneau(simulation))
+    let importes = Importes {
+        dimensions: &[],
+        cartouches: &[],
+    };
+    silhouettes(calcul, Some(&milieu), importes, &panneau(simulation))
 }
 
 #[test]
 fn les_alertes_suivent_le_lieu_et_le_recul() {
     let (mut simulation, _) = avec_un_panneau();
     assert!(simulation.alertes_de(&panneau(&simulation)).is_empty());
-    let pres = Panneau {
-        decalage: 0.5,
+    let a = |decalage| Panneau {
+        decalage,
         ..panneau(&simulation)
     };
-    assert_eq!(simulation.alertes_de(&pres).len(), 2);
+    let (tres_pres, pres) = (a(0.5), a(1.5));
+    // Le panneau trop près ne redit pas que son support l'est aussi
+    assert_eq!(regles(&simulation, &tres_pres), [Regle::PanneauTropPres]);
+    assert_eq!(regles(&simulation, &pres), [Regle::SupportTropPres]);
     simulation.regler_l_affichage(Affichage {
         lieu: Lieu::Agglomeration,
         ..simulation.affichage()
     });
-    assert_eq!(simulation.alertes_de(&pres).len(), 1);
+    assert_eq!(regles(&simulation, &tres_pres), [Regle::PanneauTropPres]);
+    assert_eq!(regles(&simulation, &pres), []);
+}
+
+fn regles(simulation: &Simulation, panneau: &Panneau) -> Vec<Regle> {
+    let alertes = simulation.alertes_de(panneau);
+    alertes.iter().map(|a| a.regle).collect()
 }
 
 #[test]
@@ -140,4 +162,19 @@ fn un_dessin_importe_se_pose_et_se_redimensionne() {
     assert!(simulation.import.noter(Err("refusé".to_owned())).is_none());
     assert_eq!(simulation.message_de_l_import(), Some("refusé"));
     assert_eq!(simulation.importes().len(), 1);
+}
+
+#[test]
+fn l_heure_universelle_de_l_imajbox_n_est_pas_prise_pour_l_heure_locale() {
+    let (_, mut photo) = scene();
+    photo.date = Some("2025-05-22T13:59:08.692+02:00".to_owned());
+    photo.appareil = Some("IMAJING imajbox 360 HD".to_owned());
+    let universelle = instant_iso("2025-05-22T13:59:08.692Z");
+    assert_eq!(instant_de(&photo), universelle);
+    // Un fuseau universel écrit en clair ne change rien
+    photo.date = Some("2025-05-22T13:59:08.692+00:00".to_owned());
+    assert_eq!(instant_de(&photo), universelle);
+    photo.date = Some("2025-05-22T15:59:08.692+02:00".to_owned());
+    photo.appareil = Some("GoPro Max".to_owned());
+    assert_eq!(instant_de(&photo), universelle);
 }

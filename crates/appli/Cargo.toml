@@ -36,6 +36,8 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["raw_value"] }
 # Envoi des paramètres du shader à la carte graphique.
 bytemuck = { version = "=1.25.2", features = ["derive"] }
+# Images importées de la simulation, gardées dans son fichier (déjà compilé par reqwest, même version).
+base64 = "=0.22.1"
 # Poignée de la fenêtre principale, pour y rattacher la fenêtre « Enregistrer sous » (déjà compilé par eframe, même version).
 raw-window-handle = "=0.6.2"
 # Fenêtre « Enregistrer sous » de l'export GeoTIFF : portail XDG (libdbus chargée à l'exécution) et parenté sous Wayland, sans GTK.

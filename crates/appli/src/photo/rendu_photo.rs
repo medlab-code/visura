@@ -688,7 +688,8 @@ impl RenduPhoto {
         self.rendu_simulation = Some(rendu);
     }
 
-    fn masque_defini(&self) -> bool {
+    /// De quoi masquer le véhicule est à la carte graphique.
+    pub fn masque_defini(&self) -> bool {
         #[cfg(test)]
         if self.masque_suppose {
             return true;

@@ -13,6 +13,7 @@ mod chrono;
 mod dessus;
 mod dossier;
 mod enregistrer_sous;
+mod export_de_la_simulation;
 mod favoris;
 mod fenetre;
 mod filtres;
@@ -77,7 +78,6 @@ use mesures::panneau_releve::{self, ChoixDeLaCouche};
 use mesures::seconde_photo::VuePartagee;
 use photo::capture::Capture;
 use photo::carte_dates::Legende;
-use photo::fichier_image;
 use photo::lecteur::{Lecture, choisir_pas};
 use photo::lieu_photo::LieuxPhoto;
 use photo::mouvement::{Dosage, Mouvement};
@@ -92,7 +92,7 @@ use photo::voisines::{
     photos_a_preparer,
 };
 use photo::{Alentours, CHAMP_OUVERTURE_DEG, PhotoOuverte, Regard};
-use photo::{visionneuse, voisines};
+use photo::{grille_utilisable, visionneuse, voisines};
 use ponts::Ponts;
 use profil::{CLE_PROFIL, PhotoDuProfil, Preferences, ProfilEnTravers};
 use services_reseau::VerificationServices;
@@ -101,7 +101,7 @@ use sig::fiche_sig::{ActionFiches, ContexteFiches, SessionFichesSig};
 use sig::objets_du_releve::ChampsDuReleve;
 use sig::panneau_sig::ActionSig;
 use sig::{ActionSensible, SessionSig};
-use simulation::export::Situation;
+use simulation::retrait_pixels::Sources;
 
 /// Identité de Visura pour les services web : dossier du cache disque et agent HTTP.
 const APPLICATION: Application = Application {
@@ -313,7 +313,18 @@ impl Visura {
             photo: None,
             a_rouvrir: Some(derniere_photo.clone()).filter(|id| !id.is_empty()),
             derniere_photo,
-            hauteur: SessionHauteur::reprendre(chemin_des_mesures()),
+            hauteur: {
+                let mut hauteur = SessionHauteur::reprendre(chemin_des_mesures());
+                hauteur
+                    .simulation
+                    .reprendre_la_seance(chemin_de_la_simulation());
+                hauteur.simulation.export.dossier = creation
+                    .storage
+                    .and_then(|s| s.get_string(CLE_DOSSIER_DES_IMAGES))
+                    .filter(|dossier| !dossier.is_empty())
+                    .map(Into::into);
+                hauteur
+            },
             outils_carte: OutilsCarte::default(),
             mouvement: Mouvement::default(),
             vue_partagee: VuePartagee::default(),
@@ -880,6 +891,11 @@ impl Visura {
             .liberer_sauf(&self.vue_dessus.cotes_des_voisines());
         self.masquer_le_vehicule_de_la_photo(contexte, cadre);
         self.suivre_la_photo_pour_la_largeur();
+        if let Some(photo) = &mut self.photo {
+            self.hauteur
+                .simulation
+                .suivre_le_cadrage(&photo.fiche.id, &mut photo.vue);
+        }
         self.hauteur.simulation.avancer(
             contexte,
             &self.client,
@@ -897,6 +913,7 @@ impl Visura {
             return;
         };
         photo.demander_le_sol(allumee && vue_dessus::possible(photo));
+        photo.demander_les_places(self.hauteur.simulation.places_copiees(&photo.fiche.id));
         let (Some(wgpu), Some((table, images_hd))) =
             (cadre.wgpu_render_state(), photo.panorama_pret())
         else {
@@ -952,6 +969,51 @@ impl Visura {
         }
     }
 
+    /// Après l'interface : retient le geste fini de la simulation et ouvre la photo d'une autre vue demandée.
+    fn suivre_les_gestes_de_la_simulation(&mut self, contexte: &Context) {
+        let (tenue, clic) = contexte.input(|i| {
+            let souris = &i.pointer;
+            (
+                souris.any_down(),
+                souris.any_pressed() || souris.any_released(),
+            )
+        });
+        let simulation = &mut self.hauteur.simulation;
+        simulation.valider_les_saisies_quittees(contexte);
+        simulation.noter_le_geste(tenue, clic, Instant::now());
+        if let Some(id) = simulation.prendre_la_vue_demandee() {
+            self.aller_a(contexte, &id, None);
+            contexte.request_repaint();
+        }
+    }
+
+    /// Fait avancer les rebouchages de la photo montrée : leurs pixels viennent de ses images, HD si elle en a.
+    fn reboucher_la_photo(&mut self, contexte: &Context) {
+        let Some(photo) = self
+            .photo
+            .as_ref()
+            .filter(|photo| photo.panorama_pret().is_some())
+        else {
+            self.hauteur.simulation.quitter_les_rebouchages();
+            return;
+        };
+        let sources = photo.sd_gardee().map(|sd| Sources {
+            sd,
+            grille: grille_utilisable(&photo.fiche, self.limite_texture)
+                .and(photo.fiche.grille.clone()),
+            lire: self.telechargeur.lecteur(),
+        });
+        let libre = !contexte.input(|i| i.pointer.any_down());
+        if self.hauteur.simulation.avancer_les_rebouchages(
+            contexte,
+            &photo.fiche.id,
+            sources.as_ref(),
+            libre,
+        ) {
+            contexte.request_repaint();
+        }
+    }
+
     /// Donne à la visionneuse la simulation de la photo qu'elle montre, ou rien. Après l'interface : un geste ou
     /// un réglage de cette image est pris en compte, et une photo changée ne garde pas la simulation de la précédente.
     fn peindre_la_simulation(&mut self, contexte: &Context, cadre: &eframe::Frame) {
@@ -975,44 +1037,6 @@ impl Visura {
                 contexte.request_repaint();
             }
         }
-    }
-
-    /// Dit à l'export de la simulation où en est la photo, et le lance s'il a été demandé. Après
-    /// [`Visura::peindre_la_simulation`], dans l'image du clic.
-    fn suivre_l_export_de_la_simulation(&mut self, contexte: &Context, cadre: &eframe::Frame) {
-        let (Some(wgpu), Some(photo)) = (cadre.wgpu_render_state(), &self.photo) else {
-            return;
-        };
-        let masquable = self.vue_dessus.masquable() && !self.vue_dessus.masque_dans_la_photo;
-        let situation = Situation {
-            chargement: photo.en_chargement() || photo.hd_en_cours() || photo.envois_en_attente(),
-            taille_max: self.limite_texture,
-            vehicule_a_masquer: masquable && self.hauteur.simulation.vehicule_dans_la_vue(photo),
-        };
-        self.hauteur.simulation.lancer_l_import(contexte, cadre);
-        if self.hauteur.simulation.export.situation.replace(situation) != Some(situation) {
-            contexte.request_repaint();
-        }
-        if !self.hauteur.simulation.export.prendre_la_demande() {
-            return;
-        }
-        let id = &photo.fiche.id;
-        let nom = self.lieux.nom_de_fichier(id).map_or_else(
-            || fichier_image::nom_sans_lieu(horloge::maintenant(), id),
-            str::to_owned,
-        );
-        let mut renderer = wgpu.renderer.write();
-        if let Some(rendu_photo) = renderer.callback_resources.get_mut::<RenduPhoto>() {
-            let sd = photo.sd_gardee();
-            self.hauteur.simulation.lancer_l_export(
-                contexte,
-                (&wgpu.device, &wgpu.queue),
-                rendu_photo,
-                (&photo.fiche, sd.as_ref()),
-                nom,
-            );
-        }
-        contexte.request_repaint();
     }
 
     /// Fige la vue du dessus affichée sur la carte (image du dernier rendu, coins, photo, date) et lance son export en
@@ -1044,6 +1068,7 @@ impl Visura {
         if self.affichage.carte_masquee()
             || self.outils_carte.outil().is_none()
             || contexte.text_edit_focused()
+            || self.hauteur.simulation.catalogue_ouvert()
             || !contexte.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             return;
@@ -1443,9 +1468,17 @@ const CLE_SIG: &str = "couche_sig";
 /// Champs d'une couche de relevé neuve (JSON) dans le stockage de l'application.
 const CLE_CHAMPS_DU_RELEVE: &str = "champs_du_releve";
 
+/// Clé de stockage du dossier choisi pour les images de la simulation ; vide : le dossier des captures.
+const CLE_DOSSIER_DES_IMAGES: &str = "dossier_des_images";
+
 /// Fichier JSON où les mesures sont conservées entre séances (dans le dossier de données d'eframe).
 fn chemin_des_mesures() -> Option<std::path::PathBuf> {
     eframe::storage_dir("Visura").map(|dossier| dossier.join("mesures.json"))
+}
+
+/// Fichier de la simulation en cours, à côté de celui des mesures.
+fn chemin_de_la_simulation() -> Option<std::path::PathBuf> {
+    chemin_des_mesures().map(|chemin| chemin.with_file_name("simulation.json"))
 }
 
 /// Fichier GeoJSON où la couche SIG en cours est conservée entre séances (dans le même dossier).
@@ -1459,11 +1492,13 @@ const TAILLE_MAX_CACHE: u64 = 2 * 1024 * 1024 * 1024;
 const PRECHARGEE_A_DEMANDER: u8 = 2;
 
 impl Visura {
-    /// Retire le focus à l'appui sur Entrée : sinon elle actionnerait le bouton qui l'a, dont celui de la lecture.
+    /// Retire le focus à l'appui sur Entrée : sinon elle actionnerait le bouton qui l'a, dont celui de la lecture. Un champ
+    /// de texte traite la touche lui-même (retour à la ligne s'il en a plusieurs).
     fn liberer_la_touche_entree(&self, contexte: &Context) {
         if !self.clavier_bloque(contexte)
             && self.photo.is_some()
             && contexte.memory(|m| m.focused().is_some())
+            && !contexte.text_edit_focused()
             && contexte.input(|i| !i.modifiers.any() && i.key_pressed(Key::Enter))
         {
             contexte.memory_mut(|m| {
@@ -1778,6 +1813,7 @@ impl Visura {
         }
         self.demander_la_couche_du_releve(contexte, cadre);
         self.proposer_le_dossier(contexte);
+        simulation::catalogue::fenetre(contexte, &mut self.hauteur.simulation);
         a_propos::fenetre(contexte, &mut self.a_propos);
     }
 
@@ -1848,8 +1884,9 @@ impl Visura {
 
 impl eframe::App for Visura {
     /// Appelé une fois par image, avant tout calcul (`ui` peut l'être plusieurs fois).
-    fn raw_input_hook(&mut self, _contexte: &Context, _entree: &mut RawInput) {
+    fn raw_input_hook(&mut self, _contexte: &Context, entree: &mut RawInput) {
         self.cadence.patienter();
+        self.retenir_les_gestes_pendant_la_file(entree);
     }
 
     fn save(&mut self, stockage: &mut dyn eframe::Storage) {
@@ -1887,6 +1924,13 @@ impl eframe::App for Visura {
         );
         stockage.set_string(CLE_DERNIERE_PHOTO, self.derniere_photo.clone());
         self.hauteur.enregistrer();
+        self.hauteur.simulation.enregistrer_la_seance();
+        let dossier = &self.hauteur.simulation.export.dossier;
+        let dossier = dossier.as_ref().and_then(|d| d.to_str());
+        stockage.set_string(
+            CLE_DOSSIER_DES_IMAGES,
+            dossier.unwrap_or_default().to_owned(),
+        );
         stockage.set_string(CLE_CHAMPS_DU_RELEVE, self.sig.champs_du_releve.en_json());
         if let Some(chemin) = chemin_couche_sig() {
             stockage.set_string(CLE_SIG, self.sig.sauvegarder_session(&chemin));
@@ -1909,6 +1953,7 @@ impl eframe::App for Visura {
             || self.sig.a_confirmer().is_some()
             || self.dossier.choix_ouvert()
             || self.hauteur.attend_le_choix_de_la_couche(&self.sig)
+            || self.hauteur.simulation.catalogue_ouvert()
             || Popup::is_any_open(&contexte);
         self.fermer_la_vue_partagee_si_echap(&contexte);
         self.liberer_la_touche_entree(&contexte);
@@ -2007,6 +2052,8 @@ impl eframe::App for Visura {
         accueil::afficher(&contexte, &mut self.accueil_ouvert);
         self.avancer_les_fiches(&contexte, cadre);
         self.redessiner_si_la_vue_partagee_change(&contexte);
+        self.suivre_les_gestes_de_la_simulation(&contexte);
+        self.reboucher_la_photo(&contexte);
         self.peindre_la_simulation(&contexte, cadre);
         self.suivre_l_export_de_la_simulation(&contexte, cadre);
         self.terminer_le_chrono(&contexte, carte.as_ref());

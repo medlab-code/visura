@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::inclinaison::{angles, redresser};
-use crate::simulation::essais::{point, pose};
+use crate::repere::{vers_geographique, vers_local};
+use crate::simulation::essais::{PHOTO, point, pose};
 use crate::simulation::modeles::Modele;
 use crate::simulation::objets::{Objet, Repetition};
 
@@ -27,10 +28,12 @@ impl Scene {
     fn demande<'a>(&'a self, objets: &'a [ObjetPose], soleil: Option<Soleil>) -> Demande<'a> {
         Demande {
             sol: &self.sol,
-            reference: &self.reference,
+            reference: Some(&self.reference),
+            position: PHOTO,
             milieu: &|_| -3.0,
             objets,
             dimensions_importees: &[[2.0, 1.0]],
+            cartouches_importes: &[0.0],
             soleil,
         }
     }
@@ -41,6 +44,7 @@ impl Scene {
             .map(|&p| ObjetPose {
                 objet: Objet::Panneau(p),
                 visible: true,
+                gardees: Default::default(),
             })
             .collect();
         ScenePanneaux::nouvelle(&self.demande(&objets, soleil))
@@ -199,14 +203,35 @@ fn la_serie_s_arrete_au_bout_de_la_reference() {
     let scene = banc.mailler(&[balise], None);
     assert_eq!(scene.elements.len(), 6);
     assert!(scene.elements.iter().all(|e| e.dessin.is_some()));
-    // Un pied au-delà de la référence est ramené à son bout
-    let loin = Panneau {
-        abscisse: 90.0,
+}
+
+#[test]
+fn les_exemplaires_hors_de_la_reference_sont_omis() {
+    let banc = Scene::nouvelle(0.0, 0.0);
+    let pied = |abscisse| {
+        let panneau = Panneau {
+            abscisse,
+            ..panneau(2.0)
+        };
+        direction_du_pied(&banc.demande(&[], None), &panneau)
+            .map(|d| banc.sol.point_a_hauteur(d, 0.0).expect("sol").nord)
+    };
+    assert_eq!(pied(90.0), None);
+    assert!(pied(60.02).is_some_and(|nord| (nord - 60.02).abs() < 1e-3));
+    // Le premier exemplaire derrière le bout, les suivants dans la ligne
+    let serie = Panneau {
+        abscisse: -40.0,
+        repetition: Some(Repetition {
+            nombre: 8,
+            intervalle: 10.0,
+        }),
         ..panneau(2.0)
     };
-    let pied = direction_du_pied(&banc.demande(&[], None), &loin).expect("pied");
-    let p = banc.sol.point_a_hauteur(pied, 0.0).expect("sol");
-    assert!((p.nord - 60.0).abs() < 1e-3, "{p:?}");
+    let dedans = serie
+        .abscisses()
+        .filter(|&a| (0.0..=60.0).contains(&a))
+        .count();
+    assert_eq!(contours(&banc.demande(&[], None), &serie).len(), dedans);
 }
 
 #[test]
@@ -227,4 +252,177 @@ fn un_dessin_large_a_deux_mats() {
         ..panneau(2.0)
     };
     assert!(banc.mailler(&[inconnu], None).vide());
+}
+
+#[test]
+fn un_panneau_penche_a_droite_de_qui_le_regarde_sans_quitter_son_pied() {
+    let banc = Scene::nouvelle(0.0, 0.0);
+    // À droite de face, à gauche de dos, et droit devant : « à droite » reste la droite de l'image
+    for (decalage, retourne) in [(2.0, false), (-8.0, false), (-3.0, true)] {
+        let droit = Panneau {
+            retourne,
+            ..panneau(decalage)
+        };
+        let penche = Panneau {
+            inclinaison: 5.0,
+            ..droit
+        };
+        let demande = banc.demande(&[], None);
+        assert_eq!(
+            direction_du_pied(&demande, &droit),
+            direction_du_pied(&demande, &penche)
+        );
+        let haut = |p: &Panneau| {
+            let contour = contours(&demande, p).remove(0);
+            let sommet = contour
+                .iter()
+                .map(|d| d.elevation)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let hauts: Vec<f64> = contour
+                .iter()
+                .filter(|d| d.elevation > sommet - 1.0)
+                .map(|d| (d.cap + 180.0).rem_euclid(360.0))
+                .collect();
+            hauts.iter().sum::<f64>() / hauts.len() as f64
+        };
+        let ecart = haut(&penche) - haut(&droit);
+        assert!((0.5..1.5).contains(&ecart), "{decalage} : {ecart}");
+        let maillage = |p| banc.mailler(&[p], None).sommets;
+        assert_ne!(maillage(droit), maillage(penche));
+    }
+}
+
+/// Un panneau au carrefour à `est` m à droite et `nord` m devant, face à la caméra.
+fn au_carrefour(est: f64, nord: f64) -> Panneau {
+    Panneau {
+        carrefour: Some(AuCarrefour::face_a(
+            vers_geographique(point(est, nord), PHOTO),
+            PHOTO,
+        )),
+        ..Panneau::default()
+    }
+}
+
+/// (distance, azimut en degrés) du pied d'un panneau au carrefour.
+fn place_au_carrefour(panneau: &Panneau) -> (f64, f64) {
+    let p = vers_local(panneau.carrefour.expect("au carrefour").pied, PHOTO);
+    (p.est.hypot(p.nord), p.est.atan2(p.nord).to_degrees())
+}
+
+#[test]
+fn au_carrefour_le_panneau_fait_face_puis_se_tourne() {
+    let banc = Scene::nouvelle(0.0, 0.0);
+    let mut panneau = au_carrefour(-5.0, 10.0);
+    let natures = |p: &Panneau| -> Vec<f32> {
+        let scene = banc.mailler(&[*p], None);
+        scene.sommets.iter().map(|s| s.nature).collect()
+    };
+    let carrefour = panneau.carrefour.expect("au carrefour");
+    assert!(carrefour.tourne(PHOTO).abs() < 1e-9);
+    assert!(natures(&panneau).contains(&FACE) && !natures(&panneau).contains(&DOS));
+    panneau
+        .carrefour
+        .as_mut()
+        .expect("là")
+        .tourner(PHOTO, 180.0);
+    let tourne = panneau.carrefour.expect("là").tourne(PHOTO);
+    assert!((tourne - 180.0).abs() < 1e-9, "{tourne}");
+    assert!(natures(&panneau).contains(&DOS) && !natures(&panneau).contains(&FACE));
+}
+
+#[test]
+fn deplacer_et_pousser_gardent_l_angle_dont_il_est_tourne() {
+    let mut carrefour = au_carrefour(3.0, 10.0).carrefour.expect("au carrefour");
+    carrefour.tourner(PHOTO, 30.0);
+    let loin = carrefour.deplacer(PHOTO, 40.0, -70.0);
+    assert!((loin.tourne(PHOTO) - 30.0).abs() < 1e-6);
+    assert!((loin.distance(PHOTO) - 40.0).abs() < 1e-6);
+    // La distance reste dans ses bornes
+    assert!((carrefour.deplacer(PHOTO, 500.0, 0.0).distance(PHOTO) - 100.0).abs() < 1e-6);
+    let pousse = carrefour.pousser(PHOTO, 0.5, 1.0);
+    assert!((pousse.tourne(PHOTO) - 30.0).abs() < 1e-6);
+    let avant = carrefour.distance(PHOTO);
+    assert!((pousse.distance(PHOTO) - avant - 1.0).abs() < 1e-6);
+    // Vers la droite : l'azimut croît
+    let azimut = |c: AuCarrefour| {
+        place_au_carrefour(&Panneau {
+            carrefour: Some(c),
+            ..Panneau::default()
+        })
+        .1
+    };
+    let ecart = azimut(pousse) - azimut(carrefour);
+    assert!((ecart - (0.5 / avant).to_degrees()).abs() < 1e-6, "{ecart}");
+}
+
+#[test]
+fn sans_reference_seul_le_panneau_au_carrefour_se_dresse() {
+    let banc = Scene::nouvelle(0.0, 0.0);
+    let demande = Demande {
+        reference: None,
+        ..banc.demande(&[], None)
+    };
+    assert_eq!(contours(&demande, &au_carrefour(-5.0, 10.0)).len(), 1);
+    assert!(direction_du_pied(&demande, &au_carrefour(-5.0, 10.0)).is_some());
+    assert!(contours(&demande, &panneau(2.0)).is_empty());
+    assert!(direction_du_pied(&demande, &panneau(2.0)).is_none());
+    // La série est ignorée au carrefour ; trop loin, rien
+    let serie = Panneau {
+        repetition: Some(Repetition {
+            nombre: 4,
+            intervalle: 5.0,
+        }),
+        ..au_carrefour(-5.0, 10.0)
+    };
+    assert_eq!(contours(&demande, &serie).len(), 1);
+    assert!(contours(&demande, &au_carrefour(0.0, 120.0)).is_empty());
+}
+
+#[test]
+fn au_carrefour_le_glissement_en_long_change_la_distance_et_en_travers_l_azimut() {
+    let banc = Scene::nouvelle(0.0, 0.0);
+    let demande = banc.demande(&[], None);
+    let depart = au_carrefour(-4.0, 10.0);
+    let (distance, azimut) = place_au_carrefour(&depart);
+    let glisse = |but: &Panneau, glissement| {
+        let visee = direction_du_pied(&demande, but).expect("visible");
+        glisser_le_pied(&demande, &depart, visee, glissement, [0.0, 0.0]).expect("glissé")
+    };
+    let deplace = |d: f64, a: f64| Panneau {
+        carrefour: depart.carrefour.map(|c| c.deplacer(PHOTO, d, a)),
+        ..depart
+    };
+    for voulue in [2.2, 30.0] {
+        let fin = glisse(&deplace(voulue, azimut), Glissement::EnLong);
+        let (d, a) = place_au_carrefour(&fin);
+        assert!(
+            (d - voulue).abs() < 0.01 && (a - azimut).abs() < 1e-6,
+            "{d} {a}"
+        );
+    }
+    let fin = glisse(&deplace(distance, azimut + 25.0), Glissement::EnTravers);
+    let (d, a) = place_au_carrefour(&fin);
+    assert!(
+        (d - distance).abs() < 1e-6 && (a - azimut - 25.0).abs() < 0.01,
+        "{d} {a}"
+    );
+}
+
+#[test]
+fn deux_mats_s_arretent_sous_le_cartouche_un_seul_le_porte() {
+    let banc = Scene::nouvelle(0.0, 0.0);
+    let importe = Panneau {
+        dessins: [Some(Dessin::Importe(0)), None, None],
+        ..panneau(2.0)
+    };
+    let haut = |taille: [f64; 2], cartouche: f64| {
+        let demande = Demande {
+            dimensions_importees: &[taille],
+            cartouches_importes: &[cartouche],
+            ..banc.demande(&[], None)
+        };
+        exemplaires(&demande, &importe)[0].haut_des_mats()
+    };
+    assert!((haut([2.0, 1.0], 0.0) - haut([2.0, 1.0], 0.3) - 0.3).abs() < 1e-9);
+    assert_eq!(haut([1.0, 1.0], 0.0), haut([1.0, 1.0], 0.3));
 }

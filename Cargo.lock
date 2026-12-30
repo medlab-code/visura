@@ -200,6 +200,7 @@ version = "0.1.1"
 dependencies = [
  "ab_glyph",
  "arboard",
+ "base64 0.22.1",
  "bytemuck",
  "coeur",
  "dirs",
@@ -779,10 +780,12 @@ version = "0.1.1"
 dependencies = [
  "flate2",
  "geo",
+ "harfrust",
  "jpeg-decoder",
  "rustfft",
  "serde",
  "serde_json",
+ "skrifa 0.49.0",
  "tiff",
 ]
 

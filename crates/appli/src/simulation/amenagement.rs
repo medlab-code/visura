@@ -5,12 +5,15 @@
 
 use std::sync::Arc;
 
-use coeur::simulation::alertes::Lieu;
+use coeur::simulation::alertes::{Lieu, Regle};
 use coeur::simulation::objets::{Appui, Objet, ObjetPose};
 
 use crate::photo::rendu_photo::Image;
 use crate::simulation::calcul::Calcul;
+use crate::simulation::etape::Etape;
+use crate::simulation::panneau_objet::correction_possible;
 use crate::simulation::rendu::SimulationAPoser;
+use crate::simulation::vues::Teintes;
 use crate::simulation::{Pointage, Simulation};
 
 /// Largeur (cm) de l'unité u au départ : la plus répandue (IISR 7e partie, § C).
@@ -40,7 +43,7 @@ pub struct Affichage {
     pub usure: f32,
     /// Part de l'ombre ôtée de la peinture (0 à 1).
     pub eclaircissement: f32,
-    /// Lignes verte et bleue, traits en travers et points cliqués.
+    /// Bords et grille montrés à « Caler » ([`Simulation::reperes_de_la_route`]).
     pub reperes: bool,
     /// Marquage peint ; sans lui, la photo d'origine.
     pub projet_visible: bool,
@@ -77,7 +80,11 @@ fn place_libre(objets: &[ObjetPose], decalage: f64) -> f64 {
     let prises: Vec<f64> = objets
         .iter()
         .filter_map(|pose| match pose.objet {
-            Objet::Panneau(panneau) if panneau.decalage * decalage > 0.0 => Some(panneau.abscisse),
+            Objet::Panneau(panneau)
+                if panneau.carrefour.is_none() && panneau.decalage * decalage > 0.0 =>
+            {
+                Some(panneau.abscisse)
+            }
             _ => None,
         })
         .collect();
@@ -102,9 +109,31 @@ impl Simulation {
         self.affichage
     }
 
+    /// Les teintes sont à la photo affichée, u et le lieu à son aménagement ; le reste est commun à la séance.
     pub fn regler_l_affichage(&mut self, affichage: Affichage) {
+        let ancien = self.affichage;
+        let teintes = Teintes::de(affichage) != Teintes::de(ancien);
+        let amenagement = (affichage.u_cm, affichage.lieu) != (ancien.u_cm, ancien.lieu);
+        let photo = self.affichee.as_ref().map(|a| a.photo.clone());
+        // Avant de changer l'affichage : une photo jamais touchée part des teintes montrées
+        if let Some(photo) = photo.as_deref().filter(|_| teintes) {
+            self.toucher(photo).teintes = Teintes::de(affichage);
+            self.annulation.noter_un_changement();
+        }
         self.affichage = affichage;
+        let a_reecrire = photo.filter(|_| {
+            amenagement && self.etat_affiche().is_some_and(|e| e.amenagement.is_some())
+        });
+        if let Some(photo) = a_reecrire {
+            self.reecrire_l_amenagement(&photo);
+            self.annulation.noter_un_changement();
+        }
         self.actualiser();
+    }
+
+    /// Côté de la chaussée par rapport à la ligne de référence : −1 à gauche (le cas courant), +1 à droite.
+    pub fn cote_de_la_chaussee(&self) -> f64 {
+        self.calcul().map_or(-1.0, Calcul::cote)
     }
 
     /// Rang de l'objet choisi sur la photo affichée.
@@ -121,11 +150,22 @@ impl Simulation {
 
     /// Pose un objet du côté de la chaussée, le choisit et fait porter les gestes sur l'aménagement.
     pub fn ajouter(&mut self, mut objet: Objet) {
-        let Some(calcul) = self.calcul().filter(|calcul| calcul.reference.is_some()) else {
+        let Some(calcul) = self.calcul() else {
             return;
         };
+        if calcul.reference.is_none() {
+            // Sans bord de route, seul un panneau se pose, au carrefour
+            if let Objet::Panneau(panneau) = objet {
+                self.ajouter_au_carrefour(panneau);
+            }
+            return;
+        }
         let cote = calcul.cote();
         let etendue = calcul.etendue();
+        let bande = self.objets().iter().find_map(|pose| match pose.objet {
+            Objet::Bande(bande) if pose.visible => Some(bande),
+            _ => None,
+        });
         match &mut objet {
             // La bande se place d'elle-même du côté de la chaussée
             Objet::Bande(_) => {}
@@ -133,6 +173,14 @@ impl Simulation {
             Objet::Ligne(ligne) if ligne.appui == Appui::Milieu => {}
             Objet::Ligne(ligne) => ligne.decalage = cote * ligne.decalage.abs(),
             Objet::Marque(marque) => marque.decalage = cote * marque.decalage.abs(),
+            // Sous la bande cyclable s'il y en a une, contre le bord côté chaussée
+            Objet::Aplat(aplat) => {
+                if let Some(bande) = bande {
+                    aplat.largeur = bande.largeur;
+                    (aplat.debut, aplat.fin) = (bande.debut, bande.fin);
+                }
+                aplat.decalage = cote * aplat.largeur / 2.0;
+            }
             // Sur l'accotement, de l'autre côté du bord cliqué que la chaussée
             Objet::Panneau(panneau) => {
                 panneau.decalage = -cote * RECUL_DE_POSE;
@@ -142,19 +190,47 @@ impl Simulation {
                 }
             }
         }
+        self.poser(objet);
+        self.ecarter_un_grand_panneau(self.objets().len() - 1);
+    }
+
+    /// Ajoute `objet` tel qu'il est et le choisit.
+    pub(super) fn poser(&mut self, objet: Objet) {
         self.modifier(|etat| {
             etat.saisie.objets.push(ObjetPose {
                 objet,
                 visible: true,
+                gardees: Default::default(),
             });
             etat.choisi = Some(etat.saisie.objets.len() - 1);
+            etat.etape = Etape::Amenager;
             etat.pointage = Pointage::Objets;
         });
     }
 
+    /// Un panneau large, juste posé, déborderait vers la chaussée : il se met d'emblée à la distance que l'alerte
+    /// conseillerait.
+    fn ecarter_un_grand_panneau(&mut self, rang: usize) {
+        // Au carrefour, aucun bord de chaussée dont s'écarter
+        if matches!(self.objets().get(rang).map(|p| p.objet), Some(Objet::Panneau(p)) if p.carrefour.is_some())
+        {
+            return;
+        }
+        let ecarte = self
+            .alertes_a_voir(rang)
+            .iter()
+            .filter(|a| a.regle == Regle::PanneauTropPres)
+            .find_map(|a| correction_possible(self, rang, a));
+        if let Some((_, panneau)) = ecarte {
+            self.changer(rang, Objet::Panneau(panneau));
+        }
+    }
+
     pub fn choisir(&mut self, rang: usize) {
+        self.pied_attendu = None;
         self.modifier(|etat| {
             etat.choisi = Some(rang);
+            etat.etape = Etape::Amenager;
             etat.pointage = Pointage::Objets;
         });
     }
@@ -196,6 +272,9 @@ impl Simulation {
     }
 
     pub fn supprimer(&mut self, rang: usize) {
+        // Les rangs des objets suivants changent
+        self.brouillons.clear();
+        self.pied_attendu = None;
         self.modifier(|etat| {
             if rang >= etat.saisie.objets.len() {
                 return;
@@ -208,17 +287,24 @@ impl Simulation {
         });
     }
 
-    /// La photo `photo` montre un marquage peint ou une ligne effacée.
+    /// La photo `photo` montre un marquage peint, une ligne effacée ou un objet ôté.
     pub fn peint(&self, photo: &str) -> bool {
         self.affichage.projet_visible
-            && self
-                .calcul()
-                .is_some_and(|c| c.entrees.photo == photo && montre_quelque_chose(c))
+            && !self.avant_tenu
+            && self.calcul().is_some_and(|c| {
+                c.entrees.photo == photo
+                    && (montre_quelque_chose(c) || !self.retraits.pieces().is_empty())
+            })
     }
 
-    /// La simulation efface, peint ou dresse quelque chose sur la photo affichée, « Projet » coché ou non.
+    /// La simulation ôte, efface, peint ou dresse quelque chose sur la photo affichée, « Projet » coché ou non.
+    #[cfg(test)]
     pub fn retouche_la_photo(&self) -> bool {
-        self.calcul().is_some_and(montre_quelque_chose)
+        self.calcul().is_some_and(|c| {
+            montre_quelque_chose(c)
+                || !self.retraits.pieces().is_empty()
+                || self.retraits.en_attente()
+        })
     }
 
     /// Ce que la carte graphique doit dessiner sur la photo `photo`, dont `image` est la SD.
@@ -228,7 +314,16 @@ impl Simulation {
         image: Option<&Arc<Image>>,
     ) -> Option<SimulationAPoser> {
         let complete = self.simulation_complete(photo, image);
-        complete.filter(|_| self.peint(photo))
+        let volet = self.volet.coupe;
+        complete
+            .filter(|_| self.peint(photo))
+            .map(|pose| SimulationAPoser { volet, ..pose })
+    }
+
+    /// Places du panorama de la photo `photo` que copient ses tampons, aucune si elle n'est pas calculée.
+    pub fn places_copiees(&self, photo: &str) -> &[(f64, f64)] {
+        let calcul = self.calcul.as_ref().filter(|c| c.entrees.photo == photo);
+        calcul.map_or(&[], Calcul::places_copiees)
     }
 
     /// Toute la simulation de la photo `photo`, même « Projet » décoché : ce que l'export montre.
@@ -239,15 +334,22 @@ impl Simulation {
     ) -> Option<SimulationAPoser> {
         let saisie = self.saisie_de(photo)?;
         let (effacements, masques) = (saisie.effacements.clone(), saisie.masques.clone());
+        let tampons = saisie.tampons.clone();
+        let remplaces = self.remplaces(&effacements, &tampons, image.is_some());
+        let pieces = self.retraits.pieces();
         let calcul = self.calcul.as_mut().filter(|c| c.entrees.photo == photo)?;
         // Même projet caché : les tracés des effacements en viennent
-        calcul.effacer(&effacements, image);
-        if !montre_quelque_chose(calcul) {
+        calcul.effacer(&effacements, image, &remplaces.effacements);
+        calcul.tamponner(&tampons, image, &remplaces.tampons);
+        if !montre_quelque_chose(calcul) && pieces.is_empty() {
             return None;
         }
         let affichage = self.affichage;
         Some(SimulationAPoser {
+            pieces,
+            tampons: calcul.tamponnage().cloned(),
             effacements: calcul.gomme().cloned(),
+            effacements_sous_le_vehicule: calcul.gomme_sous_le_vehicule().cloned(),
             peinture: calcul.peinture.clone(),
             panneaux: calcul.dresses.scene.clone(),
             importes: Arc::clone(&self.importes),
@@ -258,18 +360,22 @@ impl Simulation {
             usure: affichage.usure,
             eclaircissement: affichage.eclaircissement,
             vehicule: calcul.vehicule(),
+            volet: None,
         })
     }
 }
 
-/// Il y a une ligne à effacer, de la peinture ou un panneau.
+/// Il y a un objet ôté, une ligne à effacer, de la peinture ou un panneau, outre les pièces rebouchées.
 fn montre_quelque_chose(calcul: &Calcul) -> bool {
-    calcul.peinture.is_some() || calcul.gomme().is_some() || calcul.dresses.scene.is_some()
+    calcul.tamponnage().is_some()
+        || calcul.peinture.is_some()
+        || calcul.gomme().is_some()
+        || calcul.dresses.scene.is_some()
 }
 
 #[cfg(test)]
 mod tests {
-    use coeur::simulation::objets::{BandeCyclable, Ligne, Marque, Panneau};
+    use coeur::simulation::objets::{Aplat, BandeCyclable, Ligne, Marque, Panneau};
 
     use super::*;
     use crate::dessus::vue_dessus::EtatCalage;
@@ -323,7 +429,7 @@ mod tests {
             let decalage = match pose.objet {
                 Objet::Ligne(ligne) => ligne.decalage,
                 Objet::Marque(marque) => marque.decalage,
-                Objet::Bande(_) | Objet::Panneau(_) => continue,
+                Objet::Bande(_) | Objet::Panneau(_) | Objet::Aplat(_) => continue,
             };
             assert!(decalage < 0.0, "{decalage}");
         }
@@ -335,6 +441,31 @@ mod tests {
     }
 
     #[test]
+    fn un_aplat_reprend_la_bande_visible_ou_se_pose_contre_le_bord() {
+        let pose_d_aplat = |simulation: &mut Simulation| {
+            simulation.ajouter(Objet::Aplat(Aplat::default()));
+            let rang = simulation.choisi().expect("choisi");
+            let Objet::Aplat(aplat) = simulation.objets()[rang].objet else {
+                panic!("un aplat");
+            };
+            aplat
+        };
+        let (mut simulation, _) = scene();
+        // Le bord cliqué est à droite : la chaussée est à sa gauche
+        let seul = pose_d_aplat(&mut simulation);
+        assert_eq!((seul.largeur, seul.decalage), (1.5, -0.75));
+        simulation.ajouter(Objet::Bande(BandeCyclable {
+            largeur: 2.0,
+            debut: Some(3.0),
+            fin: Some(40.0),
+            ..BandeCyclable::default()
+        }));
+        let sous = pose_d_aplat(&mut simulation);
+        assert_eq!((sous.largeur, sous.decalage), (2.0, -1.0));
+        assert_eq!((sous.debut, sous.fin), (Some(3.0), Some(40.0)));
+    }
+
+    #[test]
     fn un_nouveau_panneau_n_en_cache_pas_un_autre() {
         let pose = |decalage, abscisse| ObjetPose {
             objet: Objet::Panneau(Panneau {
@@ -343,6 +474,7 @@ mod tests {
                 ..Panneau::default()
             }),
             visible: true,
+            gardees: Default::default(),
         };
         assert_eq!(place_libre(&[], 2.0), 15.0);
         assert_eq!(place_libre(&[pose(2.0, 14.0), pose(3.5, 20.0)], 2.0), 25.0);

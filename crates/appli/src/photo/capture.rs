@@ -128,7 +128,8 @@ impl Capture {
 
     /// À appeler à la fin de chaque image de la visionneuse : fait avancer la demande ; `zone` est le rectangle de la
     /// photo à l'écran.
-    pub fn avancer(&mut self, ctx: &Context, zone: Rect) {
+    /// `attendre` : ce que la photo doit montrer se calcule encore.
+    pub fn avancer(&mut self, ctx: &Context, zone: Rect, attendre: bool) {
         if self.message().is_none() {
             // Un message périmé redemanderait un dessin à chaque image.
             self.message = None;
@@ -141,6 +142,8 @@ impl Capture {
             return;
         };
         match &demande.etape {
+            // Le calcul redessine quand il a fini
+            Etape::Preparation if attendre => {}
             Etape::Preparation => {
                 let (envoi, reception) = channel();
                 let contexte = ctx.clone();

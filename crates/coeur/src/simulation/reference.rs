@@ -4,10 +4,13 @@
 //! Ligne de référence : quelques points du bord de chaussée, cliqués dans n'importe quel ordre, reliés par une courbe
 //! lisse. Les objets se placent à une abscisse et à un décalage de cette courbe.
 
+use geo::geodesie::LonLat;
+
 use crate::hauteur::Direction;
-use crate::repere::PointLocal;
+use crate::repere::{PointLocal, vers_geographique};
 use crate::simulation::courbe::Courbe;
-use crate::simulation::sol::SolSimulation;
+use crate::simulation::redressement::TraceDuBord;
+use crate::simulation::sol::{DISTANCE_DU_LOINTAIN, PORTEE_RAYON, SolSimulation};
 
 fn distance(a: PointLocal, b: PointLocal) -> f64 {
     (a.est - b.est).hypot(a.nord - b.nord)
@@ -29,17 +32,58 @@ pub fn rang_d_insertion(points: &[PointLocal], nouveau: PointLocal) -> usize {
         .unwrap_or(n)
 }
 
-/// Les points cliqués projetés sur le sol, rangés dans l'ordre de la ligne, et le nombre de clics hors du sol.
-pub fn points_au_sol(sol: &SolSimulation, clics: &[Direction]) -> (Vec<PointLocal>, usize) {
-    let mut points = Vec::with_capacity(clics.len());
-    let mut hors_du_sol = 0;
+/// Les clics d'une ligne posés au sol.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PointsAuSol {
+    /// Dans l'ordre de la ligne, les clics lointains compris ([`SolSimulation::point_lointain`]).
+    pub points: Vec<PointLocal>,
+    /// Clics lointains, au-delà de la portée des rayons.
+    pub lointains: Vec<Direction>,
+    /// Clics dans le ciel, laissés de côté.
+    pub ignores: usize,
+}
+
+impl PointsAuSol {
+    /// Les points sans les lointains, dont la distance n'est pas connue.
+    pub fn proches(&self) -> Vec<PointLocal> {
+        self.points
+            .iter()
+            .copied()
+            .filter(|p| p.est.hypot(p.nord) < (PORTEE_RAYON + DISTANCE_DU_LOINTAIN) / 2.0)
+            .collect()
+    }
+
+    /// La courbe faite de ces points, coupée à la portée des rayons si des lointains y ont servi ; `None` s'il n'en
+    /// reste rien.
+    pub fn couper(&self, courbe: Courbe) -> Option<Courbe> {
+        if self.lointains.is_empty() {
+            return Some(courbe);
+        }
+        courbe.coupee(PORTEE_RAYON)
+    }
+
+    /// Comme [`PointsAuSol::couper`], pour une ligne de référence.
+    pub fn couper_la_reference(&self, reference: Reference) -> Option<Reference> {
+        let courbe = self.couper(reference.courbe)?;
+        Some(Reference { courbe })
+    }
+}
+
+/// Les points cliqués projetés sur le sol et rangés dans l'ordre de la ligne.
+pub fn points_au_sol(sol: &SolSimulation, clics: &[Direction]) -> PointsAuSol {
+    let mut au_sol = PointsAuSol::default();
     for &clic in clics {
-        match sol.point_de_la_direction(clic) {
-            Some(p) => points.insert(rang_d_insertion(&points, p), p),
-            None => hors_du_sol += 1,
+        let point = sol.point_de_la_direction(clic).or_else(|| {
+            let lointain = sol.point_lointain(clic)?;
+            au_sol.lointains.push(clic);
+            Some(lointain)
+        });
+        match point {
+            Some(p) => au_sol.points.insert(rang_d_insertion(&au_sol.points, p), p),
+            None => au_sol.ignores += 1,
         }
     }
-    (points, hors_du_sol)
+    au_sol
 }
 
 /// Ligne de référence, orientée dans le sens du cap de la photo : un décalage positif est à droite du véhicule.
@@ -52,6 +96,24 @@ impl Reference {
     /// `points` : dans l'ordre de la ligne ([`rang_d_insertion`]) ; `cap` : celui de la photo (degrés). `None` s'il
     /// n'y a pas deux points distincts.
     pub fn nouvelle(points: &[PointLocal], cap: f64) -> Option<Self> {
+        Self::selon(points, cap, Courbe::par)
+    }
+
+    /// Comme [`Reference::nouvelle`], les points reliés de la façon demandée ; `hauteur` (m) : celle de la caméra.
+    pub fn du_bord(
+        points: &[PointLocal],
+        cap: f64,
+        trace: TraceDuBord,
+        hauteur: f64,
+    ) -> Option<Self> {
+        Self::selon(points, cap, |p| Courbe::du_bord(p, trace, hauteur))
+    }
+
+    fn selon(
+        points: &[PointLocal],
+        cap: f64,
+        courbe: impl FnOnce(&[PointLocal]) -> Option<Courbe>,
+    ) -> Option<Self> {
         let (premier, dernier) = (points.first()?, points.last()?);
         let (sin, cos) = cap.to_radians().sin_cos();
         let mut ordonnes = points.to_vec();
@@ -59,12 +121,45 @@ impl Reference {
             ordonnes.reverse();
         }
         Some(Self {
-            courbe: Courbe::par(&ordonnes)?,
+            courbe: courbe(&ordonnes)?,
         })
     }
 
     pub fn courbe(&self) -> &Courbe {
         &self.courbe
+    }
+
+    /// Distance (m) jusqu'où peindre : la distance fiable, sauf si le bord est cliqué (`points`) plus loin ; les clics
+    /// tiennent alors la ligne à l'image jusqu'à son dernier point devant la caméra (`cap`, degrés).
+    pub fn portee_de_peinture(&self, points: &[PointLocal], cap: f64, distance_fiable: f64) -> f64 {
+        let bout = self.courbe.point(self.courbe.longueur(), 0.0);
+        let (sin, cos) = cap.to_radians().sin_cos();
+        let clique_au_loin = points.iter().any(|p| p.est.hypot(p.nord) > distance_fiable);
+        if clique_au_loin && bout.est * sin + bout.nord * cos > 0.0 {
+            distance_fiable.max(bout.est.hypot(bout.nord))
+        } else {
+            distance_fiable
+        }
+    }
+
+    /// Plus grand écart (m) en travers entre les `points` cliqués et la ligne.
+    pub fn ecart_aux_clics(&self, points: &[PointLocal]) -> f64 {
+        points
+            .iter()
+            .map(|&p| self.courbe.projeter(p).1.abs())
+            .fold(0.0, f64::max)
+    }
+
+    /// La ligne en géographique, un point tous les `pas` m et son bout ; `origine` : position de la caméra.
+    pub fn geographique(&self, origine: LonLat, pas: f64) -> Vec<LonLat> {
+        let longueur = self.courbe.longueur();
+        let nombre = (longueur / pas).ceil().max(1.0) as usize;
+        (0..=nombre)
+            .map(|k| {
+                let s = longueur * k as f64 / nombre as f64;
+                vers_geographique(self.courbe.point(s, 0.0), origine)
+            })
+            .collect()
     }
 }
 
@@ -119,7 +214,7 @@ impl EcartAuBord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::essais::{point, sur_la_route};
+    use crate::simulation::essais::{point, pose, sur_la_route};
 
     #[test]
     fn les_clics_dans_le_desordre_sont_ranges() {
@@ -187,6 +282,54 @@ mod tests {
             let d = ecart.a(s).expect("cliqué");
             assert!((d + 6.0 + s / 60.0).abs() < 0.01, "{s} : {d}");
         }
+    }
+
+    /// Clics au bord droit, à 3 m, d'une route droite à plat, à ces distances (m) devant.
+    fn clics_au_bord(sol: &SolSimulation, distances: &[f64]) -> PointsAuSol {
+        let clics: Vec<Direction> = distances
+            .iter()
+            .map(|&n| sol.direction_du_point(point(3.0, n)).expect("direction"))
+            .collect();
+        points_au_sol(sol, &clics)
+    }
+
+    #[test]
+    fn un_clic_lointain_prolonge_la_courbe_jusqu_a_la_portee() {
+        let sol = SolSimulation::nouveau(pose(0.0, 0.0, 0.0, 2.0), None);
+        let au_sol = clics_au_bord(&sol, &[5.0, 20.0, 40.0, 61.0, 500.0]);
+        assert_eq!((au_sol.lointains.len(), au_sol.ignores), (1, 0));
+        assert_eq!((au_sol.points.len(), au_sol.proches().len()), (5, 4));
+        for trace in [TraceDuBord::Redresse, TraceDuBord::ParLesClics] {
+            let reference = Reference::du_bord(&au_sol.points, 0.0, trace, 2.0)
+                .and_then(|r| au_sol.couper_la_reference(r))
+                .expect("référence");
+            let courbe = reference.courbe();
+            let bout = courbe.point(courbe.longueur(), 0.0);
+            assert!((bout.est.hypot(bout.nord) - 200.0).abs() < 0.02, "{bout:?}");
+            let ecart = courbe.projeter(point(3.0, 110.0)).1;
+            assert!(ecart.abs() < 0.5, "{trace:?} : {ecart}");
+        }
+    }
+
+    #[test]
+    fn un_clic_au_ciel_est_ignore() {
+        let sol = SolSimulation::nouveau(pose(0.0, 0.0, 0.0, 2.0), None);
+        let ciel = Direction {
+            cap: 0.0,
+            elevation: 5.0,
+        };
+        let au_sol = points_au_sol(&sol, &[ciel]);
+        assert!(au_sol.points.is_empty() && au_sol.lointains.is_empty());
+        assert_eq!(au_sol.ignores, 1);
+    }
+
+    #[test]
+    fn sans_clic_lointain_la_courbe_ne_change_pas() {
+        let sol = SolSimulation::nouveau(pose(0.0, 0.0, 0.0, 2.0), None);
+        let au_sol = clics_au_bord(&sol, &[5.0, 30.0, 61.0]);
+        let courbe = Courbe::par(&au_sol.points).expect("courbe");
+        assert_eq!(au_sol.couper(courbe.clone()), Some(courbe.clone()));
+        assert_eq!(courbe.coupee(200.0), Some(courbe));
     }
 
     #[test]

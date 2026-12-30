@@ -439,7 +439,7 @@ Versions portables Windows, fabriquées à la main par `windows-portable.yml` :
 Guide, version portable Windows et installation Linux. À étudier avant une large diffusion : installateur, signature
 du programme Windows, message « nouvelle version disponible ».
 
-### 9. Simulation d'aménagements — à faire
+### 9. Simulation d'aménagements — en cours
 
 Marquage, panneaux et mâts posés dans une photo, pour une image avant/après. Plan et lots S0 à S6 :
 [SIMULATION.md](SIMULATION.md). Développement sur la branche `simulation`.

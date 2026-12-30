@@ -1,38 +1,36 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Export avant/après en trois PNG (`docs/SIMULATION.md` § 3.9).
+//! Images avant, après et côte à côte, en PNG, des vues cochées (`docs/SIMULATION.md` § 3.9).
 //!
-//! Déroulement : au clic, `main.rs` fait rendre hors écran la photo seule puis la photo retouchée, et met tout de suite
-//! en file leur copie vers le processeur ; rien de ce qui change ensuite n'atteint donc les fichiers. Un fil de fond
-//! (`Tache`) lit les copies, pose les bandeaux, compose le côte à côte et écrit les trois fichiers dans le dossier des
-//! captures, sous un même numéro, sans rien remplacer.
+//! Déroulement : au clic, une file ([`file_de_vues`](super::file_de_vues)) ouvre chaque vue ; prête, elle est rendue
+//! hors écran, photo seule puis retouchée, et la copie vers le processeur part aussitôt : rien de ce qui change ensuite
+//! n'atteint les fichiers. Un fil de fond (`Tache`) par vue pose les bandeaux, compose le côte à côte et écrit les
+//! images choisies, sous un même numéro, sans rien remplacer.
 
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::time::Instant;
 
 use coeur::dessus::contour::COLONNES;
 use coeur::vue::Vue;
-use eframe::egui::Context;
-use eframe::egui_wgpu::wgpu;
-use image::codecs::png::PngEncoder;
-use image::{ExtendedColorType, ImageEncoder};
+use eframe::egui::{Context, Rect, TextureHandle};
 use interface::tache::Tache;
-use services::fichier::ecrire_atomique;
-use services::panoramax::Photo;
+use rfd::FileDialog;
 
-use crate::dessus::rendu_dessus::{CopieImage, copier_texture};
 use crate::photo::PhotoOuverte;
 use crate::photo::fichier_image;
-use crate::photo::rendu_photo::{Image as ImageDeLaPhoto, RenduPhoto};
-use crate::profil::export::polices::Polices;
 use crate::simulation::Simulation;
-use crate::simulation::composition::{Image, cote_a_cote, poser_le_bandeau};
-use crate::simulation::legende::{Origine, texte_apres, texte_avant};
+use crate::simulation::file_de_vues::FileDeVues;
 
-/// Fin d'un export : le dossier des trois images, ou l'erreur.
-type Fin = Result<PathBuf, String>;
+mod ecriture;
+mod vues;
+
+pub use vues::VueAEnregistrer;
+
+/// Fin de l'écriture d'une vue : le nombre d'images écrites, ou l'erreur.
+type Fin = Result<usize, String>;
 
 /// Suffixes des trois fichiers, dans l'ordre : avant, après, côte à côte.
 const SUFFIXES: [&str; 3] = ["avant", "apres", "avant-apres"];
@@ -67,34 +65,156 @@ impl Taille {
 pub struct Situation {
     /// La photo ou sa haute définition n'est pas encore à la carte graphique.
     pub chargement: bool,
+    /// Un rebouchage de la photo n'est pas fini.
+    pub calcul: bool,
     /// Plus grande dimension de texture de la carte graphique.
     pub taille_max: u32,
     /// Le véhicule est à l'écran et pourrait être masqué.
     pub vehicule_a_masquer: bool,
 }
 
+/// Les images voulues de chaque vue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImagesChoisies {
+    pub avant: bool,
+    pub apres: bool,
+    pub cote_a_cote: bool,
+}
+
+impl Default for ImagesChoisies {
+    fn default() -> Self {
+        Self {
+            avant: true,
+            apres: true,
+            cote_a_cote: true,
+        }
+    }
+}
+
+impl ImagesChoisies {
+    /// Dans l'ordre de [`SUFFIXES`].
+    fn voulues(self) -> [bool; 3] {
+        [self.avant, self.apres, self.cote_a_cote]
+    }
+
+    pub fn nombre(self) -> usize {
+        self.voulues().into_iter().filter(|&v| v).count()
+    }
+}
+
+/// Ce que le pied dit de la dernière file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Issue {
+    pub texte: String,
+    pub erreur: bool,
+}
+
+/// « 1 image », « 6 images ».
+pub fn images_en_clair(nombre: usize) -> String {
+    format!("{nombre} image{}", if nombre > 1 { "s" } else { "" })
+}
+
+/// Ce qui se dit à la fin d'une file.
+fn issue_de_la_file(
+    ecrites: usize,
+    dossier: &Path,
+    echecs: &[(usize, String)],
+    annulee: bool,
+) -> Issue {
+    let dans = |ecrites: usize| {
+        let accord = if ecrites > 1 { "s" } else { "" };
+        let images = images_en_clair(ecrites);
+        // Le chemin entier se lit au survol du dossier, sous le bouton
+        format!(
+            "{images} enregistrée{accord} dans {}",
+            chemin_court(dossier)
+        )
+    };
+    let mut lignes = Vec::new();
+    match (ecrites, annulee) {
+        (0, true) => lignes.push("Enregistrement annulé : aucune image écrite".to_owned()),
+        (_, true) => lignes.push(format!("Enregistrement annulé : {}", dans(ecrites))),
+        (0, false) => {}
+        (_, false) => lignes.push(dans(ecrites)),
+    }
+    lignes.extend(
+        echecs
+            .iter()
+            .map(|(vue, raison)| format!("Vue {vue} non enregistrée : {raison}")),
+    );
+    Issue {
+        texte: lignes.join("\n"),
+        erreur: !echecs.is_empty(),
+    }
+}
+
+/// « Images / Visura » : les deux derniers noms du chemin.
+pub fn chemin_court(chemin: &Path) -> String {
+    let noms: Vec<_> = chemin
+        .iter()
+        .filter(|nom| *nom != "/")
+        .map(|nom| nom.to_string_lossy())
+        .collect();
+    noms[noms.len().saturating_sub(2)..].join(" / ")
+}
+
+/// Une file en cours, et ce qu'elle a produit.
+struct Lot {
+    file: FileDeVues,
+    dossier: PathBuf,
+    images: ImagesChoisies,
+    taille: Taille,
+    /// Les écritures en cours, avec le numéro de leur vue.
+    ecritures: Vec<(usize, Tache<Fin>)>,
+    ecrites: usize,
+    echecs: Vec<(usize, String)>,
+    /// La file a fini d'ouvrir des vues : il ne reste que les écritures.
+    rendus_finis: bool,
+}
+
 /// État de l'export, tenu par la simulation.
 #[derive(Default)]
 pub struct Export {
     pub taille: Taille,
+    pub images: ImagesChoisies,
+    /// Vues décochées, par photo : toutes le sont au départ.
+    pub decochees: HashSet<String>,
+    /// Dossier choisi ; `None` : le dossier des captures.
+    pub dossier: Option<PathBuf>,
     pub situation: Option<Situation>,
+    /// Vignettes des vues dont l'application connaît la fiche.
+    pub vignettes: HashMap<String, TextureHandle>,
+    /// « Annuler », là où il a été dessiné : seul endroit où un clic agit pendant la file.
+    pub bouton_annuler: Option<Rect>,
     demande: bool,
     /// Image d'egui au dernier survol du bouton : le cadre se montre alors sur la photo.
     survol: Option<u64>,
-    tache: Option<Tache<Fin>>,
-    issue: Option<Fin>,
+    lot: Option<Lot>,
+    choix_du_dossier: Option<Tache<Option<PathBuf>>>,
+    issue: Option<Issue>,
 }
 
 impl Export {
-    /// Pourquoi le bouton est grisé ; `None` s'il peut servir. `retouchee` : la simulation efface ou peint quelque chose.
-    pub fn raison_de_l_interdiction(&self, retouchee: bool) -> Option<&'static str> {
+    /// Pourquoi le bouton est grisé ; `None` s'il peut servir. `proposees` : les vues qui ont de quoi montrer ;
+    /// `cochees` : celles d'entre elles qui le sont.
+    pub fn raison_de_l_interdiction(
+        &self,
+        proposees: usize,
+        cochees: usize,
+    ) -> Option<&'static str> {
         let Some(situation) = self.situation.filter(|s| !s.chargement) else {
             return Some("La photo est en cours de chargement");
         };
-        if self.tache.is_some() {
-            Some("Un export est déjà en cours")
-        } else if !retouchee {
-            Some("Rien à exporter : effacez une ligne ou posez un objet visible")
+        if situation.calcul {
+            Some("Calcul en cours…")
+        } else if self.lot.is_some() {
+            Some("Un enregistrement est déjà en cours")
+        } else if proposees == 0 {
+            Some("Rien à enregistrer : effacez une ligne ou posez un objet visible")
+        } else if cochees == 0 {
+            Some("Cochez au moins une vue")
+        } else if self.images.nombre() == 0 {
+            Some("Cochez « Avant », « Après » ou les deux côte à côte")
         } else if self.taille.pixels()[0] > situation.taille_max {
             Some("La carte graphique est limitée : choisissez une taille plus petite")
         } else {
@@ -120,28 +240,128 @@ impl Export {
         self.survol.is_some_and(|survol| image <= survol + 1)
     }
 
-    pub fn en_cours(&self) -> bool {
-        self.tache.is_some()
+    /// Une file ouvre encore des vues : les commandes sont bloquées.
+    pub fn en_file(&self) -> bool {
+        self.lot.as_ref().is_some_and(|lot| !lot.rendus_finis)
     }
 
-    /// Issue du dernier export : le dossier, ou l'erreur.
-    pub fn issue(&self) -> Option<&Fin> {
+    /// Les dernières images s'écrivent encore.
+    pub fn en_ecriture(&self) -> bool {
+        self.lot.as_ref().is_some_and(|lot| lot.rendus_finis)
+    }
+
+    pub fn avancement(&self) -> String {
+        self.lot
+            .as_ref()
+            .map_or_else(String::new, |lot| lot.file.avancement())
+    }
+
+    pub fn issue(&self) -> Option<&Issue> {
         self.issue.as_ref()
     }
 
     pub fn echouer(&mut self, erreur: &str) {
-        self.issue = Some(Err(format!("Export impossible : {erreur}")));
+        self.issue = Some(Issue {
+            texte: format!("Enregistrement impossible : {erreur}"),
+            erreur: true,
+        });
     }
 
-    /// À chaque image : relève la fin de l'export.
+    /// Le dossier des images, créé au besoin.
+    pub fn dossier_des_images(&self) -> Result<PathBuf, String> {
+        let Some(dossier) = &self.dossier else {
+            return fichier_image::dossier();
+        };
+        std::fs::create_dir_all(dossier)
+            .map_err(|e| format!("dossier {} : {e}", dossier.display()))?;
+        Ok(dossier.clone())
+    }
+
+    /// Demande un autre dossier, sur un fil à part : la fenêtre du système bloque.
+    pub fn changer_de_dossier(&mut self, contexte: &Context) {
+        if self.choix_du_dossier.as_ref().is_some_and(Tache::en_cours) {
+            return;
+        }
+        let depart = self.dossier_des_images().ok();
+        self.choix_du_dossier = Some(Tache::lancer(contexte, move || {
+            let dialogue = FileDialog::new();
+            depart
+                .map_or(dialogue, |d| FileDialog::new().set_directory(d))
+                .pick_folder()
+        }));
+    }
+
+    pub fn commencer(&mut self, file: FileDeVues) -> Result<(), String> {
+        self.issue = None;
+        self.lot = Some(Lot {
+            file,
+            dossier: self.dossier_des_images()?,
+            images: self.images,
+            taille: self.taille,
+            ecritures: Vec::new(),
+            ecrites: 0,
+            echecs: Vec::new(),
+            rendus_finis: false,
+        });
+        Ok(())
+    }
+
+    /// La file, tant qu'elle ouvre des vues.
+    pub fn file(&mut self) -> Option<&mut FileDeVues> {
+        self.lot
+            .as_mut()
+            .filter(|lot| !lot.rendus_finis)
+            .map(|lot| &mut lot.file)
+    }
+
+    /// La file a fini : restent les écritures.
+    pub fn finir_la_file(&mut self) {
+        if let Some(lot) = &mut self.lot {
+            lot.rendus_finis = true;
+        }
+        self.bouton_annuler = None;
+    }
+
+    pub fn annuler(&mut self) {
+        if let Some(file) = self.file() {
+            file.annuler(Instant::now());
+        }
+    }
+
+    /// À chaque image : relève les écritures et le choix du dossier ; dit la fin d'un lot.
     pub fn relever(&mut self) {
-        let Some(fin) = self.tache.as_mut().and_then(Tache::relever_l_issue) else {
+        if let Some(tache) = &mut self.choix_du_dossier {
+            let choisi = tache.relever();
+            if !tache.en_cours() {
+                self.choix_du_dossier = None;
+                if let Some(dossier) = choisi.flatten() {
+                    self.dossier = Some(dossier);
+                }
+            }
+        }
+        let Some(lot) = &mut self.lot else {
             return;
         };
-        self.tache = None;
-        match fin {
-            Ok(dossier) => self.issue = Some(Ok(dossier)),
-            Err(erreur) => self.echouer(&erreur),
+        lot.ecritures.retain_mut(|(vue, tache)| {
+            match tache.relever_l_issue() {
+                Some(Ok(ecrites)) => lot.ecrites += ecrites,
+                Some(Err(erreur)) => lot.echecs.push((*vue, erreur)),
+                None => return true,
+            }
+            false
+        });
+        if lot.rendus_finis && lot.ecritures.is_empty() {
+            let mut echecs = lot.echecs.clone();
+            echecs.extend_from_slice(lot.file.echecs());
+            echecs.sort();
+            let annulee = lot.file.annulee();
+            self.issue = Some(issue_de_la_file(
+                lot.ecrites,
+                &lot.dossier,
+                &echecs,
+                annulee,
+            ));
+            self.lot = None;
         }
     }
 }
@@ -156,50 +376,6 @@ pub fn vehicule_a_l_ecran(elevations: &[f32; COLONNES], vue: &Vue, rapport: f64)
     })
 }
 
-/// Ce qui décrit les fichiers à écrire, figé au clic.
-pub struct Description {
-    pub origine: Origine,
-    /// Nom des fichiers, sans suffixe ni extension.
-    pub nom: String,
-}
-
-/// Une image copiée de la carte graphique, et l'ordre de ses canaux.
-struct Copie {
-    copie: CopieImage,
-    /// Rouge et bleu échangés (format de certains écrans).
-    bleu_en_tete: bool,
-}
-
-impl Copie {
-    fn lire(self) -> Result<Image, String> {
-        let (largeur, hauteur) = self.copie.taille();
-        let mut rgba = self.copie.lire()?;
-        for pixel in rgba.as_chunks_mut::<4>().0 {
-            if self.bleu_en_tete {
-                pixel.swap(0, 2);
-            }
-            pixel[3] = 255;
-        }
-        Ok(Image {
-            largeur,
-            hauteur,
-            rgba,
-        })
-    }
-}
-
-fn copier(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    texture: &wgpu::Texture,
-) -> Result<Copie, String> {
-    use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb};
-    Ok(Copie {
-        bleu_en_tete: matches!(texture.format(), Bgra8Unorm | Bgra8UnormSrgb),
-        copie: copier_texture(device, queue, texture)?,
-    })
-}
-
 impl Simulation {
     /// Le véhicule de la photo affichée, `photo`, dépasse au bas de sa vue.
     pub fn vehicule_dans_la_vue(&self, photo: &PhotoOuverte) -> bool {
@@ -208,228 +384,7 @@ impl Simulation {
             .and_then(|calcul| calcul.vehicule())
             .is_some_and(|elevations| vehicule_a_l_ecran(&elevations, &photo.vue, photo.rapport()))
     }
-
-    /// Rend la photo de `fiche`, seule puis retouchée, et lance l'écriture des trois images.
-    pub fn lancer_l_export(
-        &mut self,
-        contexte: &Context,
-        (device, queue): (&wgpu::Device, &wgpu::Queue),
-        rendu: &mut RenduPhoto,
-        (fiche, sd): (&Photo, Option<&Arc<ImageDeLaPhoto>>),
-        nom: String,
-    ) {
-        self.export.issue = None;
-        let Some(complete) = self.simulation_complete(&fiche.id, sd) else {
-            self.export.echouer("rien à exporter");
-            return;
-        };
-        let taille = self.export.taille.pixels();
-        let Some([avant, apres]) = rendu.rendre_pour_export(device, queue, taille, &complete)
-        else {
-            self.export.echouer("la photo n'est pas affichée");
-            return;
-        };
-        let copies = copier(device, queue, &avant)
-            .and_then(|avant| Ok([avant, copier(device, queue, &apres)?]));
-        let description = Description {
-            origine: Origine::de(fiche),
-            nom,
-        };
-        match copies {
-            Ok(copies) => {
-                self.export.tache = Some(Tache::lancer(contexte, move || {
-                    exporter(copies, &description, &fichier_image::dossier()?)
-                }));
-            }
-            Err(erreur) => self.export.echouer(&erreur),
-        }
-    }
-}
-
-/// Sur le fil de fond : lit les deux images, les compose et les écrit dans `dossier`.
-fn exporter([avant, apres]: [Copie; 2], description: &Description, dossier: &Path) -> Fin {
-    let polices = Polices::charger()?;
-    let (mut avant, mut apres) = (avant.lire()?, apres.lire()?);
-    poser_le_bandeau(&mut avant, polices, &texte_avant(&description.origine));
-    poser_le_bandeau(&mut apres, polices, &texte_apres(&description.origine));
-    let ensemble = cote_a_cote(&avant, &apres, polices);
-    ecrire_les_trois(dossier, &description.nom, [&avant, &apres, &ensemble])?;
-    Ok(dossier.to_path_buf())
-}
-
-/// Noms des trois fichiers au premier rang où aucun des trois n'existe : `nom-avant.png`, puis `nom_2-avant.png`…
-fn noms_libres(dossier: &Path, nom: &str) -> [String; 3] {
-    let mut rang = 1;
-    loop {
-        let base = if rang == 1 {
-            nom.to_owned()
-        } else {
-            format!("{nom}_{rang}")
-        };
-        let noms = SUFFIXES.map(|suffixe| format!("{base}-{suffixe}.png"));
-        if !noms.iter().any(|n| dossier.join(n).exists()) {
-            return noms;
-        }
-        rang += 1;
-    }
-}
-
-fn png(image: &Image) -> Result<Vec<u8>, String> {
-    let rgb: Vec<u8> = image
-        .rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|&[r, v, b, _]| [r, v, b])
-        .collect();
-    let mut octets = Vec::new();
-    PngEncoder::new(&mut octets)
-        .write_image(&rgb, image.largeur, image.hauteur, ExtendedColorType::Rgb8)
-        .map_err(|e| format!("encodage PNG : {e}"))?;
-    Ok(octets)
-}
-
-/// Écrit les trois images ; à la première erreur, retire celles que cet export venait d'écrire.
-fn ecrire_les_trois(dossier: &Path, nom: &str, images: [&Image; 3]) -> Result<(), String> {
-    let chemins = noms_libres(dossier, nom).map(|n| dossier.join(n));
-    for (rang, (image, chemin)) in images.into_iter().zip(&chemins).enumerate() {
-        let ecrite = png(image).and_then(|octets| ecrire_atomique(chemin, &octets));
-        if let Err(erreur) = ecrite {
-            for ecrit in &chemins[..rang] {
-                // Déjà en échec : un fichier qui resterait ne change pas le message.
-                let _ = std::fs::remove_file(ecrit);
-            }
-            return Err(erreur);
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use super::*;
-    use crate::photo::rendu_photo::hors_ecran::peripherique;
-
-    fn situation() -> Situation {
-        Situation {
-            chargement: false,
-            taille_max: 2048,
-            vehicule_a_masquer: false,
-        }
-    }
-
-    #[test]
-    fn le_bouton_dit_pourquoi_il_est_grise() {
-        let mut export = Export::default();
-        let raison = |e: &Export, retouchee| e.raison_de_l_interdiction(retouchee).unwrap_or("");
-        assert!(raison(&export, true).contains("chargement"));
-        export.situation = Some(situation());
-        assert!(raison(&export, false).contains("Rien à exporter"));
-        assert_eq!(export.raison_de_l_interdiction(true), None);
-        export.taille = Taille::Uhd;
-        assert!(raison(&export, true).contains("carte graphique"));
-        export.tache = Some(Tache::lancer(&Context::default(), || Err(String::new())));
-        assert!(raison(&export, true).contains("en cours"));
-    }
-
-    #[test]
-    fn le_vehicule_n_est_a_l_ecran_que_vue_baissee() {
-        let elevations = [-40.0; COLONNES];
-        let vue = |tangage: f64| Vue {
-            lacet: 0.0,
-            tangage: tangage.to_radians(),
-            champ_vertical: 60.0_f64.to_radians(),
-            roulis: 0.0,
-        };
-        assert!(!vehicule_a_l_ecran(&elevations, &vue(0.0), 1.6));
-        assert!(vehicule_a_l_ecran(&elevations, &vue(-30.0), 1.6));
-    }
-
-    fn dossier_d_essai(nom: &str) -> PathBuf {
-        let dossier =
-            std::env::temp_dir().join(format!("visura-essai-{nom}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dossier);
-        fs::create_dir_all(&dossier).expect("dossier d'essai");
-        dossier
-    }
-
-    /// Une texture unie, copiée comme au clic.
-    fn copie((device, queue): &(wgpu::Device, wgpu::Queue), format: wgpu::TextureFormat) -> Copie {
-        let size = wgpu::Extent3d {
-            width: 128,
-            height: 72,
-            depth_or_array_layers: 1,
-        };
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("essai"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let pixels = [10, 20, 30, 255].repeat((size.width * size.height) as usize);
-        let lignes = wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(4 * size.width),
-            rows_per_image: None,
-        };
-        queue.write_texture(texture.as_image_copy(), &pixels, lignes, size);
-        copier(device, queue, &texture).expect("copie")
-    }
-
-    #[test]
-    fn le_fil_de_fond_ecrit_trois_png_aux_bonnes_tailles_et_couleurs() {
-        let Some(peripherique) = peripherique() else {
-            println!("aucun adaptateur graphique : essai de rendu non exécuté");
-            return;
-        };
-        let dossier = dossier_d_essai("export-complet");
-        let formats = [
-            wgpu::TextureFormat::Rgba8Unorm,
-            wgpu::TextureFormat::Bgra8Unorm,
-        ];
-        let copies = formats.map(|format| copie(&peripherique, format));
-        let description = Description {
-            origine: Origine::default(),
-            nom: "D1".to_owned(),
-        };
-        exporter(copies, &description, &dossier).expect("export");
-        let lue = |nom: &str| {
-            let image = image::open(dossier.join(nom)).expect("PNG").to_rgb8();
-            (image.width(), image.height(), image.get_pixel(64, 20).0)
-        };
-        assert_eq!(lue("D1-avant.png"), (128, 72, [10, 20, 30]));
-        // Les octets écrits en tête d'une texture BGRA sont le bleu
-        assert_eq!(lue("D1-apres.png"), (128, 72, [30, 20, 10]));
-        assert_eq!(lue("D1-avant-apres.png").0, 257);
-        fs::remove_dir_all(&dossier).expect("retrait");
-    }
-
-    #[test]
-    fn les_trois_fichiers_partagent_leur_numero_et_ne_remplacent_rien() {
-        let dossier = dossier_d_essai("export");
-        let image = Image {
-            largeur: 2,
-            hauteur: 2,
-            rgba: vec![255; 16],
-        };
-        ecrire_les_trois(&dossier, "D1", [&image; 3]).expect("écriture");
-        assert!(dossier.join("D1-avant.png").exists());
-        assert!(dossier.join("D1-avant-apres.png").exists());
-        // Un seul des trois pris suffit à changer de rang
-        fs::remove_file(dossier.join("D1-avant.png")).expect("retrait");
-        assert_eq!(
-            noms_libres(&dossier, "D1"),
-            ["D1_2-avant.png", "D1_2-apres.png", "D1_2-avant-apres.png"]
-        );
-        let absent = dossier.join("absent");
-        let erreur = ecrire_les_trois(&absent, "D1", [&image; 3]).unwrap_err();
-        assert!(erreur.contains("impossible"), "{erreur}");
-        fs::remove_dir_all(&dossier).expect("retrait");
-    }
-}
+mod tests;

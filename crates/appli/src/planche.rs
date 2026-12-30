@@ -9,7 +9,7 @@ use std::path::Path;
 
 use coeur::hauteur::Direction;
 use coeur::sig::Valeur;
-use coeur::simulation::objets::{Appui, BandeCyclable, Ligne, Marque, Objet};
+use coeur::simulation::objets::{Appui, BandeCyclable, Ligne, Marque, Objet, Panneau};
 use eframe::egui::epaint::{ImageDelta, Mesh, Primitive, Vertex};
 use eframe::egui::{
     CentralPanel, Color32, ColorImage, Context, Frame, FullOutput, ImageData, Pos2, RawInput, Rect,
@@ -239,6 +239,21 @@ impl Decor {
         decor
     }
 
+    /// Deux vues d'un même aménagement, la seconde affichée.
+    fn avec_deux_vues() -> Self {
+        let mut decor = Self::new();
+        let (mut simulation, une, autre) = crate::simulation::essais::deux_vues();
+        crate::simulation::essais::montrer(&mut simulation, &une);
+        simulation.ajouter(Objet::Panneau(Panneau::default()));
+        simulation.ajouter(Objet::Bande(BandeCyclable::default()));
+        crate::simulation::essais::montrer(&mut simulation, &autre);
+        simulation.reprendre_l_amenagement(&une.id);
+        simulation.choisir_le_pointage(Pointage::Objets);
+        decor.photo.fiche = autre;
+        decor.hauteur.simulation = simulation;
+        decor
+    }
+
     /// La même simulation, sur un effacement, un masque ou les réglages d'un axe au milieu.
     fn avec_la_simulation_sur(pointage: Option<Pointage>) -> Self {
         let mut decor = Self::avec_la_simulation();
@@ -267,6 +282,10 @@ impl Decor {
 
     fn avec_un_effacement() -> Self {
         Self::avec_la_simulation_sur(Some(Pointage::Effacements))
+    }
+
+    fn avec_un_tampon() -> Self {
+        Self::avec_la_simulation_sur(Some(Pointage::Tampons))
     }
 
     fn avec_un_masque() -> Self {
@@ -448,8 +467,10 @@ fn aucun_onglet_ne_deborde_du_panneau() {
                 Decor::avec_les_outils,
                 Decor::avec_la_simulation,
                 Decor::avec_un_effacement,
+                Decor::avec_un_tampon,
                 Decor::avec_un_masque,
                 Decor::avec_un_axe_au_milieu,
+                Decor::avec_deux_vues,
             ] {
                 let contexte = Context::default();
                 theme::appliquer(&contexte);
@@ -553,6 +574,12 @@ fn planche_de_la_boite() {
             vec2(taille.x, 1800.0),
             mesures,
             Decor::avec_la_simulation,
+        ),
+        (
+            "simulation-deux-vues",
+            vec2(taille.x, 1800.0),
+            mesures,
+            Decor::avec_deux_vues,
         ),
         ("largeur", taille, mesures, Decor::avec_toutes_les_mesures),
         ("liste", taille, mesures, Decor::avec_toutes_les_mesures),

@@ -36,7 +36,12 @@ fn vue(sol: &SolSimulation, est: f64, nord: f64) -> Direction {
 
 /// Simulation active sur la photo « a », six traits `T2` et quatre points du bord cliqués.
 pub fn scene() -> (Simulation, Photo) {
-    let photo = fiche("a", 0.0);
+    scene_de("a")
+}
+
+/// [`scene`] sur la photo `id`.
+pub fn scene_de(id: &str) -> (Simulation, Photo) {
+    let photo = fiche(id, 0.0);
     let posee = posee(&photo, 2.0, EtatCalage::Calee);
     let sol = verite(posee.pose);
     let mut simulation = Simulation::default();
@@ -50,6 +55,47 @@ pub fn scene() -> (Simulation, Photo) {
         simulation.pointer(&photo.id, vue(&sol, BORD, nord));
     }
     (simulation, photo)
+}
+
+/// Photo calée à l'étape « Aménager », sans trait ni bord cliqué.
+pub fn sans_bord() -> (Simulation, Photo) {
+    let photo = fiche("507b4204-ff1f-411b-93ed-63c88df9e514", 0.0);
+    let mut simulation = Simulation::default();
+    simulation.definir_active(true);
+    montrer(&mut simulation, &photo);
+    simulation.aller_a(Etape::Amenager);
+    assert!(simulation.calcul().expect("calcul").reference.is_none());
+    (simulation, photo)
+}
+
+/// Distance (m) entre les deux photos de [`deux_vues`].
+pub const ENTRE_LES_VUES: f64 = 22.0;
+
+/// Affiche la photo, calée.
+pub fn montrer(simulation: &mut Simulation, photo: &Photo) {
+    let posee = posee(photo, 2.0, EtatCalage::Calee);
+    simulation.suivre(Some(photo), Some(posee));
+}
+
+/// [`scene`], et une photo « b » [`ENTRE_LES_VUES`] m plus loin, ses traits et le même bord cliqués. « b » reste affichée.
+pub fn deux_vues() -> (Simulation, Photo, Photo) {
+    deux_vues_de("a", "b")
+}
+
+/// [`deux_vues`] sur les photos `premiere` et `seconde`.
+pub fn deux_vues_de(premiere: &str, seconde: &str) -> (Simulation, Photo, Photo) {
+    let (mut simulation, une) = scene_de(premiere);
+    let autre = fiche(seconde, ENTRE_LES_VUES);
+    montrer(&mut simulation, &autre);
+    let sol = verite(posee(&autre, 2.0, EtatCalage::Calee).pose);
+    for i in 0..6 {
+        simulation.pointer(&autre.id, vue(&sol, RIVE, 6.0 + 6.5 * f64::from(i)));
+    }
+    simulation.choisir_le_pointage(Pointage::Bord);
+    for nord in [30.0, 6.0, 70.0, 15.0] {
+        simulation.pointer(&autre.id, vue(&sol, BORD, nord));
+    }
+    (simulation, une, autre)
 }
 
 #[cfg(test)]
@@ -188,6 +234,15 @@ mod tests {
         5.0 + 0.04 * nord
     }
 
+    #[test]
+    fn le_bord_passe_par_les_clics_si_on_le_demande() {
+        let (mut simulation, _) = scene();
+        assert_eq!(simulation.saisie().trace, TraceDuBord::Redresse);
+        simulation.choisir_le_trace(TraceDuBord::ParLesClics);
+        let ecart = simulation.calcul().and_then(|c| c.ecart_aux_clics);
+        assert!(ecart.is_some_and(|e| e < 1e-6), "{ecart:?}");
+    }
+
     /// Clique le bord opposé d'une chaussée qui s'élargit.
     fn cliquer_le_bord_oppose(simulation: &mut Simulation, photo: &Photo) {
         let sol = verite(simulation.posee().expect("posée").pose);
@@ -242,7 +297,7 @@ mod tests {
         simulation.choisir_le_pointage(Pointage::BordOppose);
         let ciel = Direction {
             cap: 0.0,
-            elevation: 0.3,
+            elevation: 5.0,
         };
         simulation.pointer(&photo.id, ciel);
         let calcul = simulation.calcul().expect("calcul");

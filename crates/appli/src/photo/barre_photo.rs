@@ -195,6 +195,9 @@ impl Etat<'_> {
             Demande::Annuler => Ok("Annuler (Ctrl+Z)"),
             Demande::Refaire if !self.peut_refaire => Err("Rien à refaire"),
             Demande::Refaire => Ok("Refaire (Ctrl+Y)"),
+            Demande::ToutEffacer if self.simulation_active => {
+                Err("Arrêtez la simulation pour effacer les mesures")
+            }
             Demande::ToutEffacer if !self.peut_tout_effacer => Err("Aucune mesure à effacer"),
             Demande::ToutEffacer => Ok("Tout effacer (annulable)"),
             Demande::Profil if !self.profil_possible => {
@@ -686,6 +689,19 @@ mod tests {
         };
         assert!(mesure.aide(Demande::VehiculeMasque).is_err());
         assert!(!mesure.allume(Demande::VehiculeMasque));
+    }
+
+    #[test]
+    fn pendant_la_simulation_les_mesures_ne_s_effacent_pas() {
+        let simulation = Etat {
+            simulation_active: true,
+            peut_tout_effacer: true,
+            ..Etat::default()
+        };
+        assert_eq!(
+            simulation.aide(Demande::ToutEffacer),
+            Err("Arrêtez la simulation pour effacer les mesures")
+        );
     }
 
     #[test]

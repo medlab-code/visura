@@ -30,8 +30,21 @@ fn vs_effacement(
     return Efface(a_l_ecran(direction), travers, correction, opacite, direction, source);
 }
 
+// Sous le seul véhicule masqué : au-dessus de son contour, une pièce rebouchée a déjà effacé la ligne.
+@fragment
+fn fs_effacement_sous(entree: Efface) -> @location(0) vec4<f32> {
+    let couleur = fs_commun(entree);
+    let masque = coupe.vehicule.x > 0.5 && coupe.vehicule.y < 0.5;
+    let sous = (1.0 - au_dessus_du_vehicule(entree.direction)) * select(0.0, 1.0, masque);
+    return vec4<f32>(couleur.rgb, couleur.a * sous);
+}
+
 @fragment
 fn fs_effacement(entree: Efface) -> @location(0) vec4<f32> {
+    return fs_commun(entree);
+}
+
+fn fs_commun(entree: Efface) -> vec4<f32> {
     // Les écarts entre pixels voisins se prennent avant tout branchement.
     let pixel = fwidth(entree.travers.x);
     let place = place_equirectangulaire(entree.source);
@@ -43,24 +56,12 @@ fn fs_effacement(entree: Efface) -> @location(0) vec4<f32> {
     if alpha < 0.002 {
         discard;
     }
-    let vue = a_l_ecran(entree.source);
-    var a_l_image = false;
-    var normalisee = vec2<f32>(0.0);
-    if vue.w > 0.0 {
-        normalisee = vue.xy / vue.w;
-        a_l_image = max(abs(normalisee.x), abs(normalisee.y)) <= 1.0;
-    }
+    let ecran = sur_l_ecran(entree.source);
     // Hors de l'écran, le panorama montre le véhicule même quand il est masqué
-    if au_dessus_du_vehicule(entree.source) < 0.5 && (coupe.vehicule.y > 0.5 || !a_l_image) {
+    if au_dessus_du_vehicule(entree.source) < 0.5 && (coupe.vehicule.y > 0.5 || ecran.z <= 0.0) {
         discard;
     }
-    var copie: vec3<f32>;
-    if a_l_image {
-        let taille = vec2<f32>(textureDimensions(couche));
-        copie = couche_en((normalisee * vec2<f32>(0.5, -0.5) + 0.5) * taille);
-    } else {
-        copie = regler(couleur_du_pixel(place, dx, dy).rgb);
-    }
+    let copie = photo_vue(ecran, place, dx, dy);
     let gain = u.reglage.x * u.reglage.y;
     return vec4<f32>(saturate(copie + entree.correction * gain), alpha);
 }

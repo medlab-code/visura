@@ -25,6 +25,9 @@ const DEMI_MIN_PAR_M: f64 = 0.0023;
 const FONDU: f64 = 0.06;
 /// Ce dont la bande dépasse les points extrêmes (m) : choix de Visura.
 const DEPASSEMENT: f64 = 0.3;
+/// Ce dont la bande s'allonge encore à chaque bout (m) quand la peinture y est cherchée : un bout de trait au-delà du
+/// dernier clic ne reste pas, et la recherche de peinture épargne l'enrobé. Choix de Visura.
+const PROLONGEMENT: f64 = 1.0;
 /// Pas (m) des stations et des relevés de couleur : choix de Visura.
 const PAS: f64 = 0.25;
 /// Décalages (m) essayés d'eux-mêmes, de chaque côté : choix de Visura.
@@ -64,7 +67,8 @@ pub const DECALAGE_IMPOSE_MAX: f64 = 3.0;
 /// D'où vient l'enrobé copié.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Copie {
-    /// Le décalage est choisi tronçon par tronçon.
+    /// La peinture est rebouchée d'après les alentours (`simulation::rebouchage`). Sans image, ou si le calcul
+    /// échoue, le décalage est choisi tronçon par tronçon.
     #[default]
     Auto,
     /// Décalage imposé (m), positif à droite.
@@ -79,6 +83,9 @@ pub struct Effacement {
     /// Largeur effacée (m).
     pub largeur: f64,
     pub copie: Copie,
+    /// Reboucher toute la bande, et non la seule peinture trouvée : pour une peinture trop usée pour l'être.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub toute_la_bande: bool,
     pub visible: bool,
 }
 
@@ -88,6 +95,7 @@ impl Default for Effacement {
             points: Vec::new(),
             largeur: LARGEUR_EFFACEE,
             copie: Copie::Auto,
+            toute_la_bande: false,
             visible: true,
         }
     }
@@ -135,12 +143,16 @@ pub struct Compte {
     pub troncons: Vec<Vec<StationEffacee>>,
     /// Les deux bords de la bande effacée.
     pub bords: Vec<Vec<PointLocal>>,
+    /// Les directions de [`Compte::bords`], pour les dessiner.
+    pub bords_vus: Vec<Vec<Option<Direction>>>,
     /// Les deux bords de la zone copiée de chaque tronçon.
     pub copie: Vec<Vec<PointLocal>>,
     /// Une partie au moins n'a rien à copier.
     pub sans_source: bool,
-    /// Clics qui ne touchent pas le sol.
+    /// Clics dans le ciel, ignorés.
     pub hors_du_sol: usize,
+    /// Clics lointains : la bande rebouchée se prolonge dans l'image jusqu'à eux.
+    pub lointains: Vec<Direction>,
 }
 
 /// Couleur (0 à 1) de la photo en un point du sol ; `None` s'il est invisible ou sous le véhicule.
@@ -151,7 +163,8 @@ pub struct Terrain<'a> {
     pub sol: &'a SolSimulation,
     /// Le bord de chaussée.
     pub reference: &'a Reference,
-    pub bord_oppose: Option<&'a Courbe>,
+    /// L'écart du bord opposé cliqué à [`Terrain::reference`].
+    pub ecart: Option<&'a EcartAuBord>,
     pub distance_fiable: f64,
     /// Angle (radians) d'un texel de l'image SD.
     pub texel: f64,
@@ -163,7 +176,7 @@ struct Chantier<'a> {
     terrain: &'a Terrain<'a>,
     ligne: Courbe,
     largeur: f64,
-    ecart: Option<EcartAuBord>,
+    ecart: Option<&'a EcartAuBord>,
     /// Côté de la chaussée par rapport à la référence : −1 à gauche, +1 à droite.
     cote: f64,
 }
@@ -205,9 +218,7 @@ impl<'a> Chantier<'a> {
             terrain,
             ligne,
             largeur: effacement.largeur,
-            ecart: terrain
-                .bord_oppose
-                .map(|bord| EcartAuBord::nouveau(terrain.reference, bord)),
+            ecart: terrain.ecart,
             cote: if camera < 0.0 { -1.0 } else { 1.0 },
         }
     }
@@ -215,6 +226,15 @@ impl<'a> Chantier<'a> {
     fn distance(&self, s: f64) -> f64 {
         let p = self.ligne.point(s, 0.0);
         p.est.hypot(p.nord)
+    }
+
+    /// Allongement (m) au-delà de l'abscisse `bout`, dans le sens `sens`, sans passer la distance fiable.
+    fn prolongement(&self, bout: f64, sens: f64) -> f64 {
+        (1..=(PROLONGEMENT / PAS).round() as usize)
+            .map(|k| k as f64 * PAS)
+            .take_while(|&d| self.distance(bout + sens * d) <= self.terrain.distance_fiable)
+            .last()
+            .unwrap_or(0.0)
     }
 
     fn demi(&self, s: f64) -> f64 {
@@ -628,15 +648,18 @@ fn lisser_la_correction(brutes: &[Option<[f32; 3]>]) -> Vec<[f32; 3]> {
         .collect()
 }
 
-/// Les stations de la ligne : d'un bout à l'autre, [`DEPASSEMENT`] compris.
-fn abscisses(longueur: f64) -> Vec<f64> {
-    let (de, a) = (-DEPASSEMENT, longueur + DEPASSEMENT);
+/// Les stations de la ligne, de l'abscisse `de` à l'abscisse `a`.
+fn abscisses(de: f64, a: f64) -> Vec<f64> {
     let intervalles = ((a - de) / PAS).ceil() as usize;
     stations(de, a, intervalles + 1).collect()
 }
 
 /// Ajoute aux bouts de la bande une station transparente, à la marge en long.
-fn fondre_les_bouts(chantier: &Chantier<'_>, troncons: &mut [Vec<StationEffacee>], longueur: f64) {
+fn fondre_les_bouts(
+    chantier: &Chantier<'_>,
+    troncons: &mut [Vec<StationEffacee>],
+    (de, a): (f64, f64),
+) {
     let bout = |station: &StationEffacee, vers: f64| {
         let s = station.abscisse;
         StationEffacee {
@@ -648,12 +671,12 @@ fn fondre_les_bouts(chantier: &Chantier<'_>, troncons: &mut [Vec<StationEffacee>
     let proche = |a: f64, b: f64| (a - b).abs() < 1e-6;
     for troncon in troncons {
         if let Some(premiere) = troncon.first().copied()
-            && proche(premiere.abscisse, -DEPASSEMENT)
+            && proche(premiere.abscisse, de)
         {
             troncon.insert(0, bout(&premiere, -1.0));
         }
         if let Some(derniere) = troncon.last().copied()
-            && proche(derniere.abscisse, longueur + DEPASSEMENT)
+            && proche(derniere.abscisse, a)
         {
             troncon.push(bout(&derniere, 1.0));
         }
@@ -662,18 +685,28 @@ fn fondre_les_bouts(chantier: &Chantier<'_>, troncons: &mut [Vec<StationEffacee>
 
 /// Calcule `effacement` sur ce terrain ; ses triangles s'ajoutent à `gomme` s'il est visible.
 pub fn effacer(terrain: &Terrain<'_>, effacement: &Effacement, gomme: &mut Gomme) -> Compte {
-    let (points, hors_du_sol) = points_au_sol(terrain.sol, &effacement.points);
-    let Some(ligne) = Reference::nouvelle(&points, terrain.sol.pose().cap) else {
+    let au_sol = points_au_sol(terrain.sol, &effacement.points);
+    let ligne = Reference::nouvelle(&au_sol.points, terrain.sol.pose().cap)
+        .and_then(|ligne| au_sol.couper_la_reference(ligne));
+    let (lointains, hors_du_sol) = (au_sol.lointains, au_sol.ignores);
+    let Some(ligne) = ligne else {
         return Compte {
+            lointains,
             hors_du_sol,
             ..Compte::default()
         };
     };
     let chantier = Chantier::nouveau(terrain, effacement, ligne.courbe().clone());
     let longueur = chantier.ligne.longueur();
-    let abscisses = abscisses(longueur);
+    let (mut de, mut a) = (-DEPASSEMENT, longueur + DEPASSEMENT);
+    // Toute la bande ou un décalage imposé couvrent tout, sans chercher la peinture : rien n'est allongé
+    if effacement.copie == Copie::Auto && !effacement.toute_la_bande {
+        de -= chantier.prolongement(de, -1.0);
+        a += chantier.prolongement(a, 1.0);
+    }
+    let abscisses = abscisses(de, a);
     let (mut troncons, sans_source) = chantier.troncons(&abscisses, effacement.copie);
-    fondre_les_bouts(&chantier, &mut troncons, longueur);
+    fondre_les_bouts(&chantier, &mut troncons, (de, a));
     if effacement.visible {
         let vers = terrain.sol.vers_la_photo();
         for troncon in &troncons {
@@ -684,6 +717,12 @@ pub fn effacer(terrain: &Terrain<'_>, effacement: &Effacement, gomme: &mut Gomme
     let bords = [-1.0, 1.0]
         .map(|cote| chantier.bord(&abscisses, |s| cote * chantier.demi(s).max(demi)))
         .to_vec();
+    let vus = |bord: &Vec<PointLocal>| -> Vec<Option<Direction>> {
+        bord.iter()
+            .map(|&p| terrain.sol.direction_du_point(p))
+            .collect()
+    };
+    let bords_vus = bords.iter().map(vus).collect();
     let copie = troncons
         .iter()
         .flat_map(|troncon| {
@@ -701,9 +740,11 @@ pub fn effacer(terrain: &Terrain<'_>, effacement: &Effacement, gomme: &mut Gomme
     Compte {
         troncons,
         bords,
+        bords_vus,
         copie,
         sans_source,
         hors_du_sol,
+        lointains,
     }
 }
 
@@ -736,6 +777,16 @@ mod tests {
 
     /// Efface la ligne à `est` m, de 5 à 40 m devant ; le bord de chaussée est à 3 m à droite.
     fn effacer_a(est: f64, copie: Copie, lire: &Lire<'_>) -> (Compte, Gomme) {
+        effacer_jusqu_a(60.0, est, copie, lire)
+    }
+
+    /// [`effacer_a`] avec cette distance fiable.
+    fn effacer_jusqu_a(
+        distance_fiable: f64,
+        est: f64,
+        copie: Copie,
+        lire: &Lire<'_>,
+    ) -> (Compte, Gomme) {
         let sol = SolSimulation::nouveau(pose(0.0, 0.0, 0.0, 2.0), None);
         let reference =
             Reference::nouvelle(&[point(3.0, -10.0), point(3.0, 80.0)], 0.0).expect("référence");
@@ -749,8 +800,8 @@ mod tests {
         let terrain = Terrain {
             sol: &sol,
             reference: &reference,
-            bord_oppose: None,
-            distance_fiable: 60.0,
+            ecart: None,
+            distance_fiable,
             texel: TEXEL,
             lire,
         };
@@ -886,6 +937,29 @@ mod tests {
                 station.decalage
             );
         }
+    }
+
+    #[test]
+    fn la_bande_depasse_les_clics_d_un_metre_sauf_imposee_ou_entiere() {
+        let lire = avec_la_ligne(0.0, |_| ENROBE);
+        let bouts = |compte: &Compte| {
+            let stations = compte.bords[0].iter().map(|p| p.nord);
+            stations.fold((f64::MAX, f64::MIN), |(a, b), n| (a.min(n), b.max(n)))
+        };
+        // Clics à 5 et 40 m ; 0,3 m de dépassement, et 1 m de plus quand la peinture est cherchée
+        let (debut, fin) = bouts(&effacer_a(0.0, Copie::Auto, &lire).0);
+        assert!(
+            (debut - 3.7).abs() < 0.01 && (fin - 41.3).abs() < 0.01,
+            "{debut} {fin}"
+        );
+        let (debut, fin) = bouts(&effacer_a(0.0, Copie::Decalage(1.0), &lire).0);
+        assert!(
+            (debut - 4.7).abs() < 0.01 && (fin - 40.3).abs() < 0.01,
+            "{debut} {fin}"
+        );
+        // Jamais au-delà de la distance fiable
+        let (_, fin) = bouts(&effacer_jusqu_a(40.8, 0.0, Copie::Auto, &lire).0);
+        assert!((40.3..=40.8).contains(&fin), "{fin}");
     }
 
     #[test]

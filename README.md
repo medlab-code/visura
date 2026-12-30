@@ -94,5 +94,9 @@ Visura est un logiciel libre, sous licence [GPL-2.0 ou ultérieure](LICENSE). ©
 - Cartes, orthophotos, LiDAR HD, BD TOPO et cadastre : © IGN, par la Géoplateforme.
 - Photos : Panoramax, selon la licence de chaque photo. Celles des captures ci-dessus sont du conseil départemental de la
   Côte-d'Or, sous Licence Ouverte Etalab 2.0.
+- Lettres des panneaux à texte (`assets/simulation/polices/`) : police Typoroute L1, © Gwenaël Jouvin, SIL Open Font
+  License 1.1 ; polices L2 et L4 provisoires de `ressources-iisr`, Licence Ouverte Etalab 2.0.
+- Rebouchage des objets ôtés et des lignes effacées : code repris de PhotoCraft, licence MIT
+  (`crates/coeur/src/simulation/retirer/LICENSE-MIT`).
 - Grille du géoïde RAF20 (`crates/coeur/donnees/fr_ign_RAF20.tif`, copie du fichier de PROJ-data) : IGN, Licence Ouverte
   Etalab 2.0, « Dérivé d'un travail de l'IGN France ».

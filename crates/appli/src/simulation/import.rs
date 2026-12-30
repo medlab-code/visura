@@ -7,7 +7,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use coeur::simulation::direction::{PanneauCompose, Zone};
 use eframe::egui::Context;
+use image::ImageFormat;
 use image::imageops::FilterType;
 use interface::tache::Tache;
 use resvg::tiny_skia;
@@ -17,6 +19,8 @@ use crate::simulation::textures_panneaux::{COTE, marge, rasteriser};
 
 /// Taille (octets) la plus grande d'un fichier importé.
 const OCTETS_MAX: u64 = 10 * 1024 * 1024;
+/// Pixels au plus d'une image décodée (8192 × 8192, même plafond que `photo::telechargement`).
+const PIXELS_MAX: u64 = 8192 * 8192;
 /// Bornes (m) de la largeur d'un dessin importé.
 pub const LARGEURS_IMPORTEES: [f64; 2] = [0.20, 6.0];
 /// Largeur (m) d'un dessin dont la taille ne dit rien : choix de Visura.
@@ -25,6 +29,15 @@ const LARGEUR_PAR_DEFAUT: f64 = 1.0;
 const ECHELLE: f64 = 5.0;
 /// Millimètres d'une unité CSS (96 par pouce).
 const MM_PAR_UNITE: f64 = 25.4 / 96.0;
+/// Nature du fichier d'un dessin importé.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sorte {
+    Svg,
+    Png,
+    Jpeg,
+}
+
+const TROP_GROS: &str = "fichier de plus de 10 Mo";
 const SANS_TEXTES: &str = "Les textes de ce SVG ne sont pas dessinés : vectorisez-les (« objet en chemin ») puis \
                            importez de nouveau.";
 
@@ -38,15 +51,35 @@ pub struct DessinImporte {
     pub proportion: f64,
     /// Texture de base, RGBA prémultiplié.
     pub image: Arc<tiny_skia::Pixmap>,
+    /// Le fichier d'origine, gardé avec la simulation.
+    pub sorte: Sorte,
+    pub octets: Arc<[u8]>,
+    /// La saisie d'un panneau à texte, dont les dimensions ne se règlent pas.
+    pub compose: Option<Arc<PanneauCompose>>,
+    /// Les parties cliquables d'un panneau à texte.
+    pub zones: Vec<Zone>,
+    /// Hauteur (m) prise en haut par le cartouche de route d'un panneau à texte : refaite avec lui, jamais gardée.
+    pub cartouche: f64,
 }
 
 impl DessinImporte {
-    fn nouveau(nom: String, largeur: f64, proportion: f64, image: tiny_skia::Pixmap) -> Self {
+    fn nouveau(
+        nom: String,
+        largeur: f64,
+        proportion: f64,
+        image: tiny_skia::Pixmap,
+        (sorte, octets): (Sorte, &[u8]),
+    ) -> Self {
         let mut dessin = Self {
             nom,
             taille: [0.0; 2],
             proportion,
             image: Arc::new(image),
+            sorte,
+            octets: octets.into(),
+            compose: None,
+            zones: Vec::new(),
+            cartouche: 0.0,
         };
         dessin.regler_la_largeur(largeur);
         dessin
@@ -54,6 +87,9 @@ impl DessinImporte {
 
     /// La hauteur suit la proportion.
     pub fn regler_la_largeur(&mut self, largeur: f64) {
+        if self.compose.is_some() {
+            return;
+        }
         let [min, max] = LARGEURS_IMPORTEES;
         let largeur = largeur.clamp(min, max);
         self.taille = [largeur, largeur * self.proportion];
@@ -81,14 +117,46 @@ fn depuis_svg(nom: String, octets: &[u8]) -> Result<Lu, String> {
         LARGEUR_PAR_DEFAUT
     };
     Ok(Lu {
-        dessin: DessinImporte::nouveau(nom, metres, hauteur / largeur, image),
+        dessin: DessinImporte::nouveau(nom, metres, hauteur / largeur, image, (Sorte::Svg, octets)),
         avertissement: svg.contains("<text").then_some(SANS_TEXTES),
     })
 }
 
+/// Le dessin d'un panneau à texte, à la taille que donnent les tableaux de l'IISR : elle n'est pas bornée par
+/// [`LARGEURS_IMPORTEES`].
+pub fn composer(saisie: &PanneauCompose) -> Result<DessinImporte, String> {
+    let compose = saisie.composer()?;
+    let (image, _) = rasteriser(&compose.svg, false)?;
+    let [largeur, hauteur] = compose.taille;
+    Ok(DessinImporte {
+        nom: format!("{} {}", saisie.code(), saisie.nom_court()),
+        taille: compose.taille,
+        proportion: hauteur / largeur,
+        image: Arc::new(image),
+        sorte: Sorte::Svg,
+        octets: compose.svg.into_bytes().into(),
+        compose: Some(Arc::new(saisie.clone())),
+        zones: compose.zones,
+        cartouche: compose.cartouche,
+    })
+}
+
 /// Une image matricielle étirée sur la texture, dans sa marge, et prémultipliée.
-fn depuis_image(nom: String, octets: &[u8]) -> Result<Lu, String> {
-    let image = image::load_from_memory(octets)
+fn depuis_image(nom: String, sorte: Sorte, octets: &[u8]) -> Result<Lu, String> {
+    let format = if sorte == Sorte::Png {
+        ImageFormat::Png
+    } else {
+        ImageFormat::Jpeg
+    };
+    let (largeur_px, hauteur_px) =
+        image::ImageReader::with_format(std::io::Cursor::new(octets), format)
+            .into_dimensions()
+            .map_err(|e| format!("image illisible : {e}"))?;
+    if u64::from(largeur_px) * u64::from(hauteur_px) > PIXELS_MAX {
+        return Err(format!("image trop grande ({largeur_px} × {hauteur_px})"));
+    }
+    let image = image::ImageReader::with_format(std::io::Cursor::new(octets), format)
+        .decode()
         .map_err(|e| format!("image illisible : {e}"))?
         .into_rgba8();
     let proportion = f64::from(image.height()) / f64::from(image.width().max(1));
@@ -110,31 +178,50 @@ fn depuis_image(nom: String, octets: &[u8]) -> Result<Lu, String> {
         }
     }
     Ok(Lu {
-        dessin: DessinImporte::nouveau(nom, LARGEUR_PAR_DEFAUT, proportion, texture),
+        dessin: DessinImporte::nouveau(
+            nom,
+            LARGEUR_PAR_DEFAUT,
+            proportion,
+            texture,
+            (sorte, octets),
+        ),
         avertissement: None,
     })
+}
+
+/// Le dessin des `octets` d'un fichier, à l'import comme à la relecture d'une simulation.
+pub fn dessiner(nom: String, sorte: Sorte, octets: &[u8]) -> Result<Lu, String> {
+    if octets.len() as u64 > OCTETS_MAX {
+        return Err(TROP_GROS.to_owned());
+    }
+    if octets.is_empty() {
+        return Err("fichier vide".to_owned());
+    }
+    match sorte {
+        Sorte::Svg => depuis_svg(nom, octets),
+        Sorte::Png | Sorte::Jpeg => depuis_image(nom, sorte, octets),
+    }
 }
 
 fn decoder(chemin: &Path) -> Result<Lu, String> {
     let taille = std::fs::metadata(chemin).map_err(|e| e.to_string())?.len();
     if taille > OCTETS_MAX {
-        return Err("fichier de plus de 10 Mo".to_owned());
+        return Err(TROP_GROS.to_owned());
     }
     let octets = std::fs::read(chemin).map_err(|e| e.to_string())?;
-    if octets.is_empty() {
-        return Err("fichier vide".to_owned());
-    }
     let nom = chemin
         .file_stem()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let svg = chemin
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
-    if svg {
-        depuis_svg(nom, &octets)
-    } else {
-        depuis_image(nom, &octets)
-    }
+    let sorte = match image::guess_format(&octets) {
+        _ if svg => Sorte::Svg,
+        Ok(ImageFormat::Jpeg) => Sorte::Jpeg,
+        // Le décodage dira ce qui ne va pas
+        _ => Sorte::Png,
+    };
+    dessiner(nom, sorte, &octets)
 }
 
 /// Lit le dessin de `chemin` ; l'erreur nomme le fichier.
@@ -264,5 +351,21 @@ mod tests {
         let milieu = 4 * (COTE * COTE / 2 + COTE / 2) as usize;
         assert_eq!(dessin.image.data()[milieu..milieu + 4], [100, 50, 0, 128]);
         assert_eq!(dessin.image.data()[3], 0);
+    }
+
+    #[test]
+    fn une_image_aux_dimensions_excessives_est_refusee() {
+        // Signature PNG + blocs IHDR (10 000 × 10 000, RGB 8 bits), IDAT vide et IEND avec CRC32 exacts.
+        const PNG_GEANT: [u8; 57] = [
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x27, 0x10, 0x00, 0x00, 0x27, 0x10, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x35, 0x2c, 0xf5, 0x70, 0x00, 0x00, 0x00, 0x00, 0x49, 0x44, 0x41, 0x54, 0x35,
+            0xaf, 0x06, 0x1e, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60,
+            0x82,
+        ];
+        let erreur = dessiner("geant".to_owned(), Sorte::Png, &PNG_GEANT)
+            .err()
+            .expect("refusé");
+        assert!(erreur.contains("image trop grande"), "{erreur}");
     }
 }

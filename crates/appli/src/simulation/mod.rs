@@ -6,7 +6,8 @@
 //! poser des marquages peints dans la photo.
 //!
 //! Les anciennes lignes s'effacent et des masques font repasser la photo devant (lot S3). Des panneaux se posent sur
-//! l'accotement, avec leurs mâts et leurs ombres (lot S4).
+//! l'accotement, avec leurs mâts et leurs ombres (lot S4). Un tampon ôte un objet de la photo (lot S6), sans ligne de
+//! référence : rebouché d'après ses alentours ([`retrait`]), ou recouvert d'un morceau voisin.
 //!
 //! Ici, l'état saisi et les gestes ; les calculs sont ceux de `coeur::simulation`.
 //! - [`calcul`] : sol, calage, ligne de référence, tracés et marquage d'une saisie ;
@@ -14,48 +15,90 @@
 //! - [`amenagement`] : objets posés, réglages d'affichage et ce qu'il faut peindre ;
 //! - [`formes`] : contour d'un objet dans la photo ;
 //! - [`dessin`] : tracés dans la photo ;
-//! - [`gestes`] : saisie à la souris ;
-//! - [`panneau`] et [`panneau_amenagement`] : réglages et résultats ;
+//! - [`gestes`] : saisie à la souris ; [`toucher`] : ce qui est sous le pointeur ;
+//! - [`cote`] : cote de l'objet au bord de la route ;
+//! - [`manipulation`] : copie de l'objet et flèches du clavier ;
+//! - [`barre_affichage`] : « Repères » et « Voir l'avant », à côté de la barre de lecture ;
+//! - [`etape`] : les quatre étapes (caler, retoucher, aménager, présenter), leurs touches et les points à vérifier ;
+//! - [`panneau`] : en-tête, étapes et pied du panneau ; son contenu dans [`panneau_caler`], [`panneau_retoucher`],
+//!   [`panneau_amenagement`], [`panneau_objet`] et [`panneau_presenter`] ; [`panneau_composants`] et [`vignettes`] ;
 //! - [`enrobe`] : couleur de l'enrobé ;
-//! - [`saisies`] : effacements, masques et points cliqués de la photo affichée ;
-//! - [`source`] : couleur de la photo sur le sol, pour les effacements ;
-//! - [`motifs`], [`rendu`], [`rendu_effacement`], [`rendu_peinture`] et [`rendu_masques`] : dessin par la carte graphique
-//!   (`couche.wgsl`, `effacement.wgsl`, `peinture.wgsl`, `masques.wgsl`) ;
-//! - [`panneau_saisies`] : réglages des effacements et des masques ;
+//! - [`saisies`] : effacements, tampons, masques et points cliqués de la photo affichée ;
+//! - [`vues`] et [`panneau_vues`] : un aménagement partagé entre plusieurs photos ;
+//! - [`annulation`] : « Annuler » et « Refaire » de l'état saisi ;
+//! - [`format`] : la simulation gardée dans un fichier (dossier de travail et séance) ;
+//! - [`reprise`] : ajout d'une simulation gardée à l'état ;
+//! - [`seance`] : ce qui est gardé d'une séance à l'autre ;
+//! - [`rebouchages`], [`retrait`] et [`retrait_pixels`] : objets ôtés et lignes effacées rebouchés d'après les
+//!   alentours, sur un fil à part ;
+//! - [`source`] : couleur de la photo sur le sol et dans une direction, pour les effacements et les tampons ;
+//! - [`motifs`], [`rendu`], [`rendu_tampons`], [`rendu_effacement`], [`rendu_pieces`], [`rendu_peinture`] et [`rendu_masques`] : dessin par
+//!   la carte graphique (`couche.wgsl`, `tampon.wgsl`, `effacement.wgsl`, `pieces.wgsl`, `peinture.wgsl`, `masques.wgsl`) ;
 //! - [`signaux`] et [`panneau_signaux`] : panneaux posés, leurs alertes et leurs réglages ;
+//! - [`carrefour`] : panneaux posés d'un clic au sol, sans ligne de référence ;
+//! - [`panneau_texte`] : saisie des panneaux à texte ;
+//! - [`catalogue`] : la fenêtre où choisir un panneau ;
 //! - [`import`] et [`textures_panneaux`] : dessins importés et rastérisation des panneaux ;
 //! - [`rendu_panneaux`] : leur dessin par la carte graphique (`panneaux.wgsl`) ;
-//! - [`export`], [`cadrage`], [`legende`], [`composition`] et [`panneau_export`] : export avant/après en PNG.
+//! - [`volet`] : avant à gauche, projet à droite d'un trait qu'on glisse ;
+//! - [`export`], [`file_de_vues`], [`cadrage`], [`legende`] et [`composition`] : images avant/après en PNG, de toutes les
+//!   vues cochées.
 
 pub mod amenagement;
+mod annulation;
+pub mod barre_affichage;
 pub mod cadrage;
 mod calcul;
+mod carrefour;
+pub mod catalogue;
 mod composition;
+pub mod cote;
 pub mod dessin;
 mod enrobe;
+mod etape;
 pub mod export;
+pub mod file_de_vues;
+pub mod format;
 mod formes;
 pub mod gestes;
 mod import;
 mod lecture;
 mod legende;
+mod manipulation;
 mod motifs;
 pub mod panneau;
 mod panneau_amenagement;
-mod panneau_export;
-mod panneau_saisies;
+mod panneau_caler;
+mod panneau_composants;
+mod panneau_images;
+mod panneau_objet;
+mod panneau_presenter;
+mod panneau_retoucher;
 mod panneau_signaux;
+mod panneau_texte;
+mod panneau_vues;
+mod rebouchages;
 pub mod rendu;
 mod rendu_effacement;
 mod rendu_masques;
 mod rendu_panneaux;
 mod rendu_peinture;
+mod rendu_pieces;
+mod rendu_tampons;
+mod reprise;
+mod retrait;
+pub mod retrait_pixels;
 mod saisies;
+mod seance;
 mod signaux;
 mod source;
 mod textures_panneaux;
+mod toucher;
+mod vignettes;
+pub mod volet;
+pub mod vues;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use coeur::dessus::projection::Projection;
@@ -63,10 +106,14 @@ use coeur::hauteur::Direction;
 use coeur::simulation::couloir::Couloir;
 use coeur::simulation::effacement::Effacement;
 use coeur::simulation::masque::Masque;
-use coeur::simulation::objets::ObjetPose;
+use coeur::simulation::objets::{Objet, ObjetPose};
+use coeur::simulation::redressement::TraceDuBord;
+use coeur::simulation::repere_de_vue::RepereDeVue;
 use coeur::simulation::soleil::Soleil;
+use coeur::simulation::tampon::{SourceDuTampon, Tampon};
 use coeur::simulation::traits::{Modulation, TRAITS_MIN};
 use eframe::egui::Context;
+use geo::geodesie::LonLat;
 use serde::{Deserialize, Serialize};
 use services::ClientWeb;
 use services::panoramax::Photo;
@@ -74,15 +121,21 @@ use services::panoramax::Photo;
 use crate::dessus::vue_dessus::{EtatCalage, PhotoCalee};
 use crate::mesures::lectures::est_a_360;
 use amenagement::Affichage;
+use annulation::Annulation;
 use calcul::{Calcul, Entrees};
+use etape::Etape;
 use gestes::Prise;
 use import::{DessinImporte, Import};
 use lecture::{Lectures, SansCouloir};
+use seance::Seance;
+use vues::{Amenagement, CadrageDeVue, Teintes};
 
 /// Décalage (m) du tracé de contrôle proposé au départ : à gauche du véhicule.
 const DECALAGE_DE_DEPART: f64 = -3.0;
 /// Décalage (m) le plus grand du tracé de contrôle, d'un côté ou de l'autre.
 pub const DECALAGE_MAX: f64 = 15.0;
+/// Pas (m) de la ligne de référence gardée en géographique.
+const PAS_DE_LA_REFERENCE_GARDEE: f64 = 1.0;
 
 /// Ce que désignent les clics dans la photo.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,6 +151,8 @@ pub enum Pointage {
     Objets,
     /// Les anciennes lignes à effacer.
     Effacements,
+    /// Les objets de la photo à ôter.
+    Tampons,
     /// Les contours où la photo repasse devant.
     Masques,
 }
@@ -110,6 +165,9 @@ pub struct Saisie {
     pub bord: Vec<Direction>,
     #[serde(default)]
     pub bord_oppose: Vec<Direction>,
+    /// Façon de relier les points des deux bords.
+    #[serde(default)]
+    pub trace: TraceDuBord,
     /// Décalage (m) du tracé de contrôle, positif à droite du véhicule.
     pub decalage: f64,
     #[serde(default)]
@@ -118,6 +176,8 @@ pub struct Saisie {
     pub effacements: Vec<Effacement>,
     #[serde(default)]
     pub masques: Vec<Masque>,
+    #[serde(default)]
+    pub tampons: Vec<Tampon>,
 }
 
 impl Default for Saisie {
@@ -127,10 +187,12 @@ impl Default for Saisie {
             traits: Vec::new(),
             bord: Vec::new(),
             bord_oppose: Vec::new(),
+            trace: TraceDuBord::default(),
             decalage: DECALAGE_DE_DEPART,
             objets: Vec::new(),
             effacements: Vec::new(),
             masques: Vec::new(),
+            tampons: Vec::new(),
         }
     }
 }
@@ -139,11 +201,48 @@ impl Default for Saisie {
 struct EtatDeLaPhoto {
     saisie: Saisie,
     pointage: Pointage,
+    etape: Etape,
+    /// La liste en cours telle qu'on l'a prise : Échap y revient.
+    depart: Vec<Direction>,
     /// Rang de l'objet choisi.
     choisi: Option<usize>,
-    /// Rang de l'effacement et du masque que les clics allongent ; aucun : le prochain clic en commence un.
+    /// Rang de l'effacement, du tampon et du masque que les clics allongent ; aucun : le prochain clic en commence un.
     effacement: Option<usize>,
+    tampon: Option<usize>,
     masque: Option<usize>,
+    /// L'aménagement dont `saisie.objets` est la copie dans le repère de la photo.
+    amenagement: Option<u32>,
+    repere: RepereDeVue,
+    /// Origine que donnent les positions des photos, pour une vue rattachée : on recale autour d'elle.
+    origine_calculee: Option<f64>,
+    /// Position, cap et ligne de référence au dernier calcul.
+    position: Option<LonLat>,
+    cap: Option<f64>,
+    reference: Vec<LonLat>,
+    /// Décalage (m) du bord opposé cliqué au dernier calcul : une vue qui reprend l'aménagement y met son tracé.
+    ecart_au_bord_oppose: Option<f64>,
+    teintes: Teintes,
+    teintes_de_depart: Teintes,
+    cadrage: Option<CadrageDeVue>,
+}
+
+impl EtatDeLaPhoto {
+    fn nouvelle(teintes: Teintes) -> Self {
+        Self {
+            teintes,
+            teintes_de_depart: teintes,
+            ..Self::default()
+        }
+    }
+
+    /// Les choix restent dans leurs listes.
+    fn borner_les_choix(&mut self) {
+        let saisie = &self.saisie;
+        self.choisi = self.choisi.filter(|&r| r < saisie.objets.len());
+        self.effacement = self.effacement.filter(|&r| r < saisie.effacements.len());
+        self.tampon = self.tampon.filter(|&r| r < saisie.tampons.len());
+        self.masque = self.masque.filter(|&r| r < saisie.masques.len());
+    }
 }
 
 /// La photo affichée à cette image.
@@ -166,13 +265,39 @@ pub struct Simulation {
     lectures: Lectures,
     affichee: Option<Affichee>,
     calcul: Option<Calcul>,
+    /// Les rebouchages de la photo affichée.
+    retraits: retrait::Retraits,
     /// Ce que la souris saisit.
     prise: Prise,
+    /// (photo, rang) du panneau au carrefour qui attend le clic de son pied ; le temps de la séance, hors annulation.
+    pied_attendu: Option<(String, usize)>,
     affichage: Affichage,
+    /// Panneau des réglages réduit à son en-tête.
+    replie: bool,
+    vignettes: vignettes::Vignettes,
+    /// La fenêtre de choix d'un panneau, si elle est ouverte.
+    catalogue: Option<catalogue::Catalogue>,
     pub export: export::Export,
+    pub volet: volet::Volet,
+    /// « Voir l'avant » est tenu : la photo d'origine.
+    avant_tenu: bool,
+    /// Bords et grille montrés à « Retoucher » et « Aménager » : le temps de la séance, cachés au départ.
+    reperes_en_travail: bool,
     /// Dessins importés pendant la séance, jamais retirés : les panneaux les désignent par leur rang.
     importes: Arc<Vec<DessinImporte>>,
     import: Import,
+    /// Saisies en cours des panneaux à texte du panneau choisi.
+    brouillons: Vec<panneau_texte::Brouillon>,
+    /// La partie d'un panneau à texte que l'on modifie.
+    choix_du_texte: Option<panneau_texte::Choix>,
+    /// Les aménagements, par identifiant croissant.
+    amenagements: BTreeMap<u32, Amenagement>,
+    prochain_amenagement: u32,
+    annulation: Annulation,
+    seance: Seance,
+    /// Photo d'une autre vue à ouvrir, puis celle dont le cadrage est à rétablir.
+    vue_demandee: Option<String>,
+    cadrage_a_retablir: Option<String>,
 }
 
 impl Simulation {
@@ -205,6 +330,7 @@ impl Simulation {
 
     /// Retient la photo affichée et sa pose.
     fn suivre(&mut self, affichee: Option<&Photo>, posee: Option<PhotoCalee>) {
+        let precedente = self.affichee.take().map(|a| a.photo);
         self.affichee = affichee.map(|fiche| Affichee {
             photo: fiche.id.clone(),
             possible: possible(fiche),
@@ -212,6 +338,9 @@ impl Simulation {
                 .filter(|posee| posee.photo == fiche.id && posee.etat != EtatCalage::EnCours),
             soleil: signaux::soleil_de(fiche),
         });
+        if precedente.as_deref() != affichee.map(|fiche| fiche.id.as_str()) {
+            self.charger_la_vue();
+        }
         self.actualiser();
     }
 
@@ -223,6 +352,7 @@ impl Simulation {
         };
         let saisie = self.saisie();
         let calcul_photo = entrees.photo.clone();
+        let mut refait = false;
         match &mut self.calcul {
             Some(calcul) if calcul.entrees == entrees => {
                 calcul.regler_le_controle(saisie.decalage, &saisie.bord_oppose);
@@ -230,9 +360,45 @@ impl Simulation {
             _ => {
                 let calcul = Calcul::nouveau(entrees, saisie.decalage, &saisie.bord_oppose);
                 self.calcul = Some(calcul);
+                refait = true;
             }
         }
+        if refait {
+            self.noter_la_reference(&calcul_photo);
+        }
+        self.noter_la_largeur(&calcul_photo);
         self.dresser(&calcul_photo);
+    }
+
+    /// Garde de quoi rattacher d'autres photos à celle-ci.
+    fn noter_la_reference(&mut self, photo: &str) {
+        let (Some(calcul), Some(etat)) = (&self.calcul, self.photos.get_mut(photo)) else {
+            return;
+        };
+        let pose = calcul.entrees.pose;
+        let reference = calcul.reference.as_ref().map_or_else(Vec::new, |r| {
+            r.geographique(pose.position, PAS_DE_LA_REFERENCE_GARDEE)
+        });
+        let change = etat.position != Some(pose.position) || etat.reference != reference;
+        etat.position = Some(pose.position);
+        etat.cap = Some(pose.cap);
+        etat.reference = reference;
+        // Le relief arrive après le geste : la séance doit le savoir
+        if change {
+            self.annulation.noter_un_changement();
+        }
+    }
+
+    /// Garde la largeur mesurée : le bord opposé change sans que le calcul soit refait.
+    fn noter_la_largeur(&mut self, photo: &str) {
+        let (Some(calcul), Some(etat)) = (&self.calcul, self.photos.get_mut(photo)) else {
+            return;
+        };
+        let ecart = calcul.ecart_au_bord_oppose();
+        if etat.ecart_au_bord_oppose != ecart {
+            etat.ecart_au_bord_oppose = ecart;
+            self.annulation.noter_un_changement();
+        }
     }
 
     /// Ce dont le calcul dépend ; `None` outil arrêté, sans pose ou sans rien de saisi.
@@ -248,6 +414,7 @@ impl Simulation {
             modulation: saisie.modulation,
             traits: saisie.traits.clone(),
             bord: saisie.bord.clone(),
+            trace: saisie.trace,
         })
     }
 
@@ -269,21 +436,53 @@ impl Simulation {
 
     // -- Gestes --------------------------------------------------------------------------------------------------
 
-    /// Applique `geste` à la saisie de la photo affichée.
+    /// Applique `geste` à la saisie de la photo affichée ; s'il change les objets, leur aménagement est réécrit.
     fn modifier(&mut self, geste: impl FnOnce(&mut EtatDeLaPhoto)) {
-        let Some(affichee) = &self.affichee else {
+        let Some(photo) = self.affichee.as_ref().map(|a| a.photo.clone()) else {
             return;
         };
-        geste(self.photos.entry(affichee.photo.clone()).or_default());
+        self.modifier_sur(&photo, geste);
+    }
+
+    /// [`Self::modifier`] sur la photo `photo`, affichée ou non.
+    fn modifier_sur(&mut self, photo: &str, geste: impl FnOnce(&mut EtatDeLaPhoto)) {
+        let etat = self.toucher(photo);
+        let avant = etat.saisie.objets.clone();
+        geste(etat);
+        if etat.saisie.objets != avant {
+            self.reecrire_l_amenagement(photo);
+        }
+        self.annulation.noter_un_changement();
         self.actualiser();
     }
 
     pub fn choisir_le_pointage(&mut self, pointage: Pointage) {
-        self.modifier(|etat| etat.pointage = pointage);
+        self.modifier(|etat| {
+            etat.pointage = pointage;
+            match pointage {
+                Pointage::Traits | Pointage::Bord | Pointage::BordOppose => {
+                    etat.etape = Etape::Caler;
+                }
+                Pointage::Effacements | Pointage::Tampons | Pointage::Masques => {
+                    etat.etape = Etape::Retoucher;
+                }
+                Pointage::Objets => {}
+            }
+            etat.noter_le_depart();
+        });
     }
 
     pub fn choisir_la_modulation(&mut self, modulation: Modulation) {
         self.modifier(|etat| etat.saisie.modulation = modulation);
+    }
+
+    pub fn choisir_le_trace(&mut self, trace: TraceDuBord) {
+        self.modifier(|etat| etat.saisie.trace = trace);
+    }
+
+    /// Le tracé de contrôle n'a pas été déplacé : il ne montre pas encore l'autre bord.
+    pub fn trace_a_sa_place(&self) -> bool {
+        self.saisie().decalage == DECALAGE_DE_DEPART
     }
 
     pub fn regler_le_decalage(&mut self, decalage: f64) {
@@ -355,22 +554,38 @@ impl Simulation {
         Some(issue.as_ref().map(|_| ()))
     }
 
+    /// La photo `photo` est affichée, posée, son relief lu et ses rebouchages finis.
+    pub fn prete(&self, photo: &str) -> bool {
+        self.affichee.as_ref().is_some_and(|a| a.photo == photo)
+            && self.posee().is_some()
+            && self.relief().is_some()
+            && !self.calcul_en_attente()
+    }
+
+    /// L'outil est à l'étape « Présenter ».
+    pub fn presente(&self) -> bool {
+        self.active && self.etape() == Etape::Presenter
+    }
+
     /// Consigne d'une ligne en haut de la photo.
     pub fn consigne(&self, possible: bool) -> String {
+        if self.export.en_file() {
+            return "Enregistrement des images… Échap pour annuler".to_owned();
+        }
         if !possible {
             return "La simulation demande une photo à 360° qui a son cap".to_owned();
         }
         if self.posee().is_none() {
             return "Calage de la photo en cours…".to_owned();
         }
+        if self.attend_le_pied().is_some() {
+            return "Cliquez au sol l'endroit du pied du panneau · Échap".to_owned();
+        }
         let saisie = self.saisie();
         let calage = self.calcul().and_then(|calcul| calcul.calage.as_ref());
         match self.pointage() {
             Pointage::Traits => match calage {
-                Some(Ok(_)) => {
-                    "Sol calé : ajoutez des traits, ou passez au bord de chaussée dans le panneau"
-                        .to_owned()
-                }
+                Some(Ok(_)) => "Sol calé : ajoutez des traits, ou terminez (Entrée)".to_owned(),
                 Some(Err(_)) if saisie.traits.len() >= TRAITS_MIN => {
                     "Calage refusé : voir le panneau".to_owned()
                 }
@@ -380,40 +595,75 @@ impl Simulation {
                 ),
             },
             Pointage::Bord if saisie.bord.len() < 2 => {
-                "Cliquez des points le long du bord de chaussée".to_owned()
-            }
-            Pointage::Bord if self.bord_oppose_clique() => {
-                "Ajoutez des points au bord de chaussée".to_owned()
+                "Cliquez des points le long du bord de chaussée, du plus près au plus loin"
+                    .to_owned()
             }
             Pointage::Bord => {
-                "Glissez le tracé bleu pour l'écarter, ou ajoutez des points au bord".to_owned()
+                "Ajoutez ou glissez des points au bord de chaussée · Entrée pour terminer"
+                    .to_owned()
             }
             Pointage::BordOppose if saisie.bord_oppose.len() < 2 => {
-                "Cliquez des points le long du bord opposé".to_owned()
+                "Cliquez des points le long du bord d'en face".to_owned()
             }
             Pointage::BordOppose => {
-                "Ajoutez des points au bord opposé, ou passez à l'aménagement".to_owned()
+                "Ajoutez ou glissez des points au bord d'en face · Entrée pour terminer".to_owned()
             }
-            Pointage::Objets if saisie.objets.is_empty() => {
-                "Ajoutez une bande, une ligne, un motif ou un panneau de signalisation".to_owned()
-            }
-            Pointage::Objets => {
-                "Glissez une ligne, un motif ou un panneau pour le déplacer".to_owned()
-            }
+            Pointage::Objets => self
+                .consigne_sans_outil(saisie.objets.is_empty())
+                .to_owned(),
             Pointage::Effacements if self.points_en_cours().len() < 2 => {
                 "Cliquez au moins deux points le long de l'ancienne ligne".to_owned()
             }
             Pointage::Effacements => {
-                "Ajoutez ou glissez des points, ou commencez une « Nouvelle ligne » dans le panneau"
+                "Ajoutez ou glissez des points · Entrée pour terminer".to_owned()
+            }
+            Pointage::Tampons if self.points_en_cours().len() < 3 => {
+                "Entourez le panneau ou le mât à ôter : au moins trois points".to_owned()
+            }
+            Pointage::Tampons
+                if self
+                    .tampon_choisi()
+                    .is_none_or(|r| saisie.tampons[r].source == SourceDuTampon::Auto) =>
+            {
+                "Ajoutez ou glissez des points · Entrée pour terminer".to_owned()
+            }
+            Pointage::Tampons => {
+                "Ajoutez ou glissez des points, glissez la source en tirets · Entrée pour terminer"
                     .to_owned()
             }
             Pointage::Masques if self.points_en_cours().len() < 3 => {
-                "Entourez ce qui passe devant la peinture : au moins trois points".to_owned()
+                "Entourez ce qui doit rester devant le projet : au moins trois points".to_owned()
             }
-            Pointage::Masques => {
-                "Ajoutez ou glissez des points, ou commencez un « Nouveau masque » dans le panneau"
-                    .to_owned()
+            Pointage::Masques => "Ajoutez ou glissez des points · Entrée pour terminer".to_owned(),
+        }
+    }
+
+    /// La consigne quand les clics n'ajoutent aucun point.
+    fn consigne_sans_outil(&self, sans_objet: bool) -> &'static str {
+        match self.etape() {
+            Etape::Caler => "Reprenez une tâche dans le panneau, ou passez à la retouche",
+            Etape::Retoucher => "Choisissez un outil dans le panneau",
+            Etape::Presenter if self.volet_voulu() => "Glissez le volet pour comparer",
+            Etape::Presenter => "Comparez avant et après, puis enregistrez les images",
+            Etape::Amenager if self.objet_en_page().is_some() => {
+                let rang = self.objet_en_page();
+                let objet = rang.and_then(|rang| self.objets().get(rang));
+                if objet.is_some_and(
+                    |pose| matches!(pose.objet, Objet::Panneau(p) if p.carrefour.is_some()),
+                ) {
+                    "Glissez : bouton gauche, éloigner ou rapprocher · bouton droit, gauche ou droite · flèches · Suppr"
+                } else if objet
+                    .is_some_and(|pose| matches!(pose.objet, Objet::Panneau(_) | Objet::Marque(_)))
+                {
+                    "Glissez : bouton gauche, avancer ou reculer · bouton droit, écarter de la route · flèches · Suppr"
+                } else {
+                    "Glissez l'objet pour le déplacer · ← → au centimètre · Suppr"
+                }
             }
+            Etape::Amenager if sans_objet => {
+                "Ajoutez une bande, une ligne, un motif ou un panneau de signalisation"
+            }
+            Etape::Amenager => "Cliquez un objet pour le régler, glissez-le pour le déplacer",
         }
     }
 }

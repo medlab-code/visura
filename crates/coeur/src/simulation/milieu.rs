@@ -5,8 +5,9 @@
 //! appuyée sur lui suit la route qui change de largeur et se recale quand une bande change. Les abscisses (m) courent le
 //! long de la ligne de référence depuis le droit de la caméra.
 
+use std::sync::Arc;
+
 use crate::repere::PointLocal;
-use crate::simulation::courbe::Courbe;
 use crate::simulation::objets::{
     Appui, LARGEUR_LIGNE_DE_BANDE_U, Ligne, Objet, ObjetPose, largeur_de_ligne,
 };
@@ -18,7 +19,7 @@ const RAMPE: f64 = 20.0;
 const PROLONGEMENT: f64 = 10.0;
 
 /// La place qu'une bande prend depuis la ligne de référence, sa ligne comprise.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Prise {
     largeur: f64,
     debut: Option<f64>,
@@ -35,10 +36,10 @@ impl Prise {
 }
 
 /// Le milieu d'une chaussée, abscisse par abscisse.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Milieu {
     /// `None` : bord opposé parallèle, à [`Milieu::parallele`].
-    ecart: Option<EcartAuBord>,
+    ecart: Option<Arc<EcartAuBord>>,
     /// Décalage (m) du bord opposé supposé parallèle.
     parallele: f64,
     /// Abscisse de la courbe au droit de la caméra.
@@ -49,11 +50,11 @@ pub struct Milieu {
 }
 
 impl Milieu {
-    /// `bord_oppose` : cliqué ; sinon le bord opposé est à `parallele` m de la référence. Les bandes visibles de
+    /// `ecart` : celui du bord opposé cliqué ; sinon il est à `parallele` m de la référence. Les bandes visibles de
     /// `objets` prennent leur place, u valant `u_cm` cm.
     pub fn nouveau(
         reference: &Reference,
-        bord_oppose: Option<&Courbe>,
+        ecart: Option<Arc<EcartAuBord>>,
         parallele: f64,
         objets: &[ObjetPose],
         u_cm: f64,
@@ -72,11 +73,11 @@ impl Milieu {
                     debut: bande.debut,
                     fin: bande.fin,
                 }),
-                Objet::Ligne(_) | Objet::Marque(_) | Objet::Panneau(_) => None,
+                Objet::Ligne(_) | Objet::Marque(_) | Objet::Panneau(_) | Objet::Aplat(_) => None,
             })
             .collect();
         Self {
-            ecart: bord_oppose.map(|bord| EcartAuBord::nouveau(reference, bord)),
+            ecart,
             parallele,
             droit,
             cote: if camera < 0.0 { -1.0 } else { 1.0 },
@@ -143,6 +144,7 @@ impl Milieu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::simulation::courbe::Courbe;
     use crate::simulation::essais::point;
     use crate::simulation::objets::BandeCyclable;
 
@@ -160,6 +162,7 @@ mod tests {
                 ..BandeCyclable::default()
             }),
             visible: true,
+            gardees: Default::default(),
         }
     }
 
@@ -180,7 +183,8 @@ mod tests {
     #[test]
     fn des_bords_qui_s_ecartent_deplacent_le_milieu() {
         let oppose = Courbe::par(&[point(-3.0, 0.0), point(-5.0, 60.0)]).expect("bord");
-        let milieu = Milieu::nouveau(&reference(), Some(&oppose), -7.0, &[], 5.0);
+        let ecart = Arc::new(EcartAuBord::nouveau(&reference(), &oppose));
+        let milieu = Milieu::nouveau(&reference(), Some(ecart), -7.0, &[], 5.0);
         for (s, largeur) in [(0.0, 6.0), (30.0, 7.0), (60.0, 8.0)] {
             assert!(
                 (milieu.a(s) + largeur / 2.0).abs() < 0.01,

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Dossier de travail : mesures, couche SIG, favoris et photo ouverte dans un seul fichier `.visura`, à enregistrer puis à
-//! rouvrir, sur ce poste ou sur un autre, en choisissant ce qui est repris.
+//! Dossier de travail : mesures, simulation, couche SIG, favoris et photo ouverte dans un seul fichier `.visura`, à
+//! enregistrer puis à rouvrir, sur ce poste ou sur un autre, en choisissant ce qui est repris.
 
 #[cfg(windows)]
 mod association;
@@ -25,6 +25,7 @@ use crate::boite::boite_infos::Onglet;
 use crate::enregistrer_sous::{dossier_propose, enregistrer_sous, nom_du_fichier};
 use crate::favoris::cap_de_la_vision;
 use crate::horloge::DateHeure;
+use crate::mesures::releve::OutilPhoto;
 use crate::{Visura, horloge};
 use fenetre::{Choix, Partie, Reponse, TravailEnCours};
 use format::{AEnregistrer, Dossier, Vue};
@@ -120,7 +121,7 @@ impl DossierDeTravail {
         };
         EtatDuDossier {
             enregistrement_interdit: occupe.or(rien_a_enregistrer.then_some(
-                "Rien à enregistrer : ni mesure, ni couche SIG, ni favori, ni photo ouverte",
+                "Rien à enregistrer : ni mesure, ni simulation, ni couche SIG, ni favori, ni photo ouverte",
             )),
             ouverture_interdite: occupe,
             message: self.message.as_deref(),
@@ -234,6 +235,7 @@ impl Visura {
             && self.sig.couche().is_none()
             && self.hauteur.mesures.nombre_total() == 0
             && self.hauteur.mesures.recalages().est_vide()
+            && self.hauteur.simulation.rien_a_garder()
     }
 
     pub(crate) fn enregistrer_le_dossier(&mut self, contexte: &Context, cadre: &eframe::Frame) {
@@ -245,11 +247,19 @@ impl Visura {
                 return;
             }
         };
+        let simulation = match self.hauteur.simulation.a_garder() {
+            Ok(simulation) => simulation,
+            Err(erreur) => {
+                self.dossier.message = Some(format!("Enregistrement impossible : {erreur}"));
+                return;
+            }
+        };
         let contenu = AEnregistrer {
             vue: self.vue_a_garder(),
             favoris: self.favoris.liste.clone(),
             mesures,
             couche: self.sig.couche_a_garder(),
+            simulation,
         };
         self.dossier.enregistrer(contexte, cadre, contenu);
     }
@@ -315,16 +325,27 @@ impl Visura {
         if choix.tout_est_repris() {
             self.dossier.dernier = Some(choix.chemin.clone());
         }
-        let [mesures, couche, favoris, vue] = [
+        let simulation_deja_la = choix.est_deja_la(Partie::Simulation);
+        let [mesures, simulation, couche, favoris, vue] = [
             Partie::Mesures,
+            Partie::Simulation,
             Partie::Couche,
             Partie::Favoris,
             Partie::Vue,
         ]
         .map(|partie| choix.est_reprise(partie));
         let dossier = choix.dossier;
+        // La photo rouverte a sa simulation ici après la reprise : l'outil s'active
+        let simulee = dossier.vue.as_ref().filter(|_| vue).and_then(|vue| {
+            let gardee = dossier.simulation.as_ref()?.as_ref().ok()?;
+            let ici = (simulation || simulation_deja_la) && gardee.contient(&vue.photo);
+            ici.then(|| vue.photo.clone())
+        });
         if let Some(Ok(gardees)) = dossier.mesures.filter(|_| mesures) {
             self.hauteur.ajouter_du_dossier(gardees);
+        }
+        if let Some(Ok(gardee)) = dossier.simulation.filter(|_| simulation) {
+            self.hauteur.simulation.ajouter_du_dossier(gardee);
         }
         if let Some(Ok(gardee)) = dossier.couche.filter(|_| couche) {
             self.sig.reprendre_du_dossier(gardee);
@@ -335,7 +356,15 @@ impl Visura {
         if let Some(vue) = dossier.vue.filter(|_| vue) {
             // La carte suit la photo rouverte, elle ne se cadre pas sur la couche.
             self.sig.prendre_emprise_a_cadrer();
-            self.rouvrir_la_vue(contexte, &vue);
+            let affichee = self.photo.as_ref().map(|photo| photo.fiche.id.as_str());
+            // Déjà affichée, la rouvrir remplacerait le cadrage rétabli par le cap du dossier
+            if simulee.is_none() || affichee != Some(vue.photo.as_str()) {
+                self.rouvrir_la_vue(contexte, &vue);
+            }
+        }
+        if let Some(photo) = simulee {
+            self.hauteur.choisir_l_outil(Some(OutilPhoto::Simulation));
+            self.hauteur.simulation.retablir_le_cadrage(&photo);
         }
     }
 

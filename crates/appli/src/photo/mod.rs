@@ -207,6 +207,8 @@ pub struct PhotoOuverte {
     /// La vue du dessus est allumée : les tuiles HD du sol (moitié basse du panorama) sont demandées en plus de celles
     /// que la vue regarde.
     sol_demande: bool,
+    /// Places du panorama dont les tuiles HD sont demandées même hors de la vue.
+    places_en_plus: Vec<(f64, f64)>,
     /// Toutes les tuiles du sol ne tiennent pas dans la carte graphique avec celles que la vue regarde.
     sol_tronque: bool,
     /// Tuiles HD des photos voisines, demandées par la vue du dessus (« Véhicule masqué ») : à la suite des demandes de la
@@ -319,6 +321,7 @@ impl PhotoOuverte {
             rapport_image: None,
             echecs: HashSet::new(),
             sol_demande: false,
+            places_en_plus: Vec::new(),
             sol_tronque: false,
             demandes_voisines: Vec::new(),
             adresses_d_avance: Vec::new(),
@@ -343,6 +346,16 @@ impl PhotoOuverte {
             self.hd_manquante = true;
         }
         self.sol_demande = voulu;
+    }
+
+    /// Demande les tuiles HD de ces places (0 à 1 en largeur et en hauteur du panorama), même hors de la vue : une couche
+    /// de la photo les copie.
+    pub fn demander_les_places(&mut self, places: &[(f64, f64)]) {
+        if self.places_en_plus != places {
+            // Comme pour le sol
+            self.hd_manquante |= !places.is_empty();
+            self.places_en_plus = places.to_vec();
+        }
     }
 
     /// Remplace les demandes de tuiles HD des photos voisines (vue du dessus), de la plus à la moins urgente. Elles partent
@@ -667,6 +680,12 @@ impl PhotoOuverte {
             let mut visibles = self
                 .vue
                 .tuiles_visibles(rapport, grille.colonnes, grille.lignes);
+            for &place in &self.places_en_plus {
+                let tuile = tuile_de(place, grille.colonnes, grille.lignes);
+                if !visibles.contains(&tuile) {
+                    visibles.push(tuile);
+                }
+            }
             let nombre_visibles = visibles.len();
             if self.sol_demande {
                 for tuile in tuiles_du_sol(grille.colonnes, grille.lignes) {
@@ -718,6 +737,12 @@ fn alterner(premieres: Vec<Demande>, secondes: impl Iterator<Item = Demande>) ->
     }
     demandes.extend(secondes);
     demandes
+}
+
+/// Tuile (colonne, ligne) d'une place du panorama, qui boucle en largeur.
+fn tuile_de((x, y): (f64, f64), colonnes: u32, lignes: u32) -> (u32, u32) {
+    let rang = |part: f64, nombre: u32| ((part * f64::from(nombre)) as u32).min(nombre - 1);
+    (rang(x.rem_euclid(1.0), colonnes), rang(y, lignes))
 }
 
 /// Tuiles (colonne, ligne) du sol vu d'une caméra basse : les lignes de la moitié basse du panorama sous −7°, toutes les
@@ -1178,6 +1203,24 @@ mod tests {
         }
         photo.demander_le_sol(false);
         assert!(au_sol(&photo.demandes(1.5)) < 8);
+    }
+
+    #[test]
+    fn les_tuiles_des_places_copiees_sont_demandees_hors_de_la_vue() {
+        let mut photo = essais::photo_pour_essai(Some(0.0));
+        photo.recevoir(resultat(Contenu::Sd, image_unie(64, 32)), 1.5);
+        // Grille de 8 colonnes sur 4 lignes ; derrière la caméra, de part et d'autre de la couture
+        let derriere = [Contenu::Tuile(0, 1), Contenu::Tuile(7, 1)];
+        let combien = |photo: &mut PhotoOuverte| {
+            let demandes = photo.demandes(1.5);
+            let fois = |c: &Contenu| demandes.iter().filter(|d| d.contenu == *c).count();
+            derriere.each_ref().map(fois)
+        };
+        assert_eq!(combien(&mut photo), [0, 0]);
+        photo.demander_les_places(&[(0.01, 0.4), (1.02, 0.4), (-0.02, 0.4)]);
+        assert_eq!(combien(&mut photo), [1, 1]);
+        photo.demander_les_places(&[]);
+        assert_eq!(combien(&mut photo), [0, 0]);
     }
 
     fn demande_voisine(cote: Cote, colonne: u32, ligne: u32) -> Demande {

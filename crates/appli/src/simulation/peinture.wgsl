@@ -24,6 +24,16 @@ struct Aspect {
 // Blanc d'une peinture neuve et d'une peinture usagée, en couleurs d'écran : choix de Visura, d'après l'essai S0.
 const BLANC_NEUF: vec3<f32> = vec3<f32>(0.965, 0.953, 0.941);
 const BLANC_USAGE: vec3<f32> = vec3<f32>(0.83, 0.82, 0.80);
+// Teintes des aplats, en couleurs d'écran : un enduit routier sobre, choix de Visura.
+const APLAT_VERT: vec3<f32> = vec3<f32>(0.36, 0.52, 0.38);
+const APLAT_OCRE: vec3<f32> = vec3<f32>(0.70, 0.52, 0.33);
+const APLAT_ROUGE: vec3<f32> = vec3<f32>(0.58, 0.31, 0.26);
+// Un aplat usé s'éclaircit et se ternit : part de son gris et gain à l'usure complète. Choix de Visura.
+const APLAT_TERNI: f32 = 0.35;
+const APLAT_ECLAIRCI: f32 = 0.08;
+// Un aplat est un enduit mince : le grain de l'enrobé s'y voit davantage que sous la peinture.
+const PART_DU_GRAIN_D_APLAT: f32 = 0.8;
+const GRAIN_MAX_D_APLAT: f32 = 0.12;
 // Blanc le plus clair qu'une photo garde sans paraître brûlée.
 const BLANC_MAX: f32 = 0.961;
 // Part du grain de l'enrobé qui se voit encore à travers la peinture.
@@ -50,7 +60,7 @@ struct Peint {
     @location(1) opacite: f32,
     // ligne : trait, période (0 : continue), début, fin ; motif : longueur, largeur
     @location(2) @interpolate(flat) forme: vec4<f32>,
-    // demi-largeur (m), couche du motif (-1 : ligne)
+    // demi-largeur (m), couche du motif (-1 : ligne ; -2, -3, -4 : aplat vert, ocre, rouge)
     @location(3) @interpolate(flat) objet: vec2<f32>,
     // de la caméra au point du sol (m), dans le repère de la photo
     @location(4) direction: vec3<f32>,
@@ -150,6 +160,19 @@ fn enrobe_lisse(pixel: vec2<f32>, rayon: f32, nette: vec3<f32>) -> vec3<f32> {
     return somme / 9.0;
 }
 
+// Couleur d'un aplat neuf ou usé ; `code` : -2, -3 ou -4.
+fn couleur_d_aplat(code: f32) -> vec3<f32> {
+    var teinte = APLAT_VERT;
+    if code < -3.5 {
+        teinte = APLAT_ROUGE;
+    } else if code < -2.5 {
+        teinte = APLAT_OCRE;
+    }
+    let gris = vec3<f32>((teinte.r + teinte.g + teinte.b) / 3.0);
+    let ternie = mix(teinte, gris, APLAT_TERNI * aspect.reglage.x);
+    return ternie + APLAT_ECLAIRCI * aspect.reglage.x;
+}
+
 @fragment
 fn fs_peinture(entree: Peint) -> @location(0) vec4<f32> {
     // Les écarts entre pixels voisins se prennent avant tout branchement.
@@ -178,8 +201,15 @@ fn fs_peinture(entree: Peint) -> @location(0) vec4<f32> {
     let teinte = min(max(lisse, vec3<f32>(0.004)) / reference, vec3<f32>(TEINTE_MAX));
     let lumiere = vec3<f32>((teinte.r + teinte.g + teinte.b) / 3.0);
     let eclairement = pow(mix(lumiere, teinte, PART_DE_LA_TEINTE), vec3<f32>(1.0 - aspect.reglage.y));
-    let blanc = mix(BLANC_NEUF, BLANC_USAGE, aspect.reglage.x);
-    let grain = clamp(PART_DU_GRAIN * (nette - lisse), vec3<f32>(-GRAIN_MAX), vec3<f32>(GRAIN_MAX));
-    let peinte = min(regler(blanc * eclairement) + grain, regler(vec3<f32>(BLANC_MAX)));
+    var couleur = mix(BLANC_NEUF, BLANC_USAGE, aspect.reglage.x);
+    var part_du_grain = PART_DU_GRAIN;
+    var grain_max = GRAIN_MAX;
+    if entree.objet.y < -1.5 {
+        couleur = couleur_d_aplat(entree.objet.y);
+        part_du_grain = PART_DU_GRAIN_D_APLAT;
+        grain_max = GRAIN_MAX_D_APLAT;
+    }
+    let grain = clamp(part_du_grain * (nette - lisse), vec3<f32>(-grain_max), vec3<f32>(grain_max));
+    let peinte = min(regler(couleur * eclairement) + grain, regler(vec3<f32>(BLANC_MAX)));
     return vec4<f32>(saturate(peinte), alpha);
 }

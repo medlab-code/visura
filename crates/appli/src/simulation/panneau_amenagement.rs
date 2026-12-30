@@ -1,375 +1,347 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Réglages de l'aménagement : unité u, objets posés et leurs réglages, largeur restante et affichage.
+//! Étape « Aménager » : les tuiles d'ajout, la liste de ce qui est dans le projet et la coupe de la route. La page d'un
+//! objet est dans [`panneau_objet`](crate::simulation::panneau_objet).
 
+use coeur::simulation::alertes::Regle;
 use coeur::simulation::lignes::TypeLigne;
 use coeur::simulation::objets::{
-    Appui, BandeCyclable, Ligne, Marque, Motif, Objet, largeur_restante,
+    Aplat, Appui, BandeCyclable, LARGEUR_LIGNE_DE_BANDE_U, Ligne, Marque, Objet, Panneau,
+    largeur_de_ligne, largeur_restante,
 };
-use eframe::egui::{Align, Button, ComboBox, Layout, RichText, Slider, Ui};
-use interface::theme::nombre;
+use eframe::egui::{Align2, Color32, FontId, Popup, Rect, Sense, TextStyle, Ui, pos2, vec2};
+use interface::theme::{self, COULEUR_ACCENT, nombre};
 
-use crate::boite::fiche::{bouton_icone, gras};
+use crate::boite::fiche::gras;
 use crate::icones::Icone;
 use crate::simulation::calcul::Largeur;
-use crate::simulation::gestes::LARGEURS_DE_BANDE;
-use crate::simulation::panneau::{
-    PAS_AU_CENTIMETRE, glissiere_en_metres, tableau_des_distances, vigilance,
+use crate::simulation::catalogue::Geste;
+use crate::simulation::dessin::a_tant_de_vous;
+use crate::simulation::etape::Etape;
+use crate::simulation::panneau_caler::{SANS_REFERENCE, tableau_des_distances};
+use crate::simulation::panneau_composants::{
+    Demande, LigneDeListe, Vignette, aide, largeur_de_tuile, ligne_de_liste, titre, tuile,
+    vigilance,
 };
-use crate::simulation::{DECALAGE_MAX, Simulation, panneau_signaux};
+use crate::simulation::{Pointage, Simulation, panneau_signaux};
 
 /// Largeur (u) de l'axe posé au milieu : celle d'un axe sur une route ordinaire (IISR 7e partie).
 const LARGEUR_D_AXE_U: f64 = 2.0;
-/// Raison des boutons grisés.
-pub const SANS_REFERENCE: &str = "Cliquez d'abord le bord de chaussée";
-/// Largeurs (cm) de l'unité u et leur emploi (IISR 7e partie, § C).
-const UNITES_U: [(f64, &str); 3] = [
-    (
-        5.0,
-        "5 cm : toutes les autres routes (IISR 7e partie, § C) ; homogène sur tout l'itinéraire",
-    ),
-    (
-        6.0,
-        "6 cm : routes importantes, notamment à grande circulation (IISR 7e partie, § C) ; homogène sur tout \
-         l'itinéraire",
-    ),
-    (
-        7.5,
-        "7,5 cm : routes à chaussées séparées ou à 4 voies de rase campagne (IISR 7e partie, § C) ; homogène sur tout \
-         l'itinéraire",
-    ),
-];
-/// Largeurs (en u) proposées pour une ligne.
-const LARGEURS_DE_LIGNE_U: [f64; 3] = [2.0, 3.0, 5.0];
 /// Largeur (m) sous laquelle la chaussée restante est signalée : deux voies de 2,50 m, repère de Visura.
 const LARGEUR_RESTANTE_MIN: f64 = 5.0;
 const REPERE: &str = "Repère de Visura (2 × 2,50 m), pas une règle";
-/// Bornes (m) de l'intervalle entre figurines et pas d'un cran : choix de Visura.
-const INTERVALLES: [f64; 2] = [5.0, 100.0];
-const PAS_DE_L_INTERVALLE: f64 = 1.0;
-/// Pas (m) du début, de la fin et de la distance.
-const PAS_EN_LONG: f64 = 0.1;
-/// Fin (m devant la caméra) proposée quand on en coche une : choix de Visura.
-const FIN_PROPOSEE: f64 = 50.0;
 
 pub fn afficher(ui: &mut Ui, simulation: &mut Simulation) {
-    ui.label(gras("Aménagement"));
-    unite_u(ui, simulation);
     ajouts(ui, simulation);
     if let Some(message) = simulation.message_de_l_import() {
         vigilance(ui, message);
     }
     liste(ui, simulation);
-    reglages_de_l_objet(ui, simulation);
-    largeur_libre(ui, simulation);
-    ui.separator();
-    affichage(ui, simulation);
+    coupe_de_la_route(ui, simulation);
 }
 
-fn unite_u(ui: &mut Ui, simulation: &mut Simulation) {
-    let mut reglages = simulation.affichage();
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Largeur unité u");
-        for (u_cm, aide) in UNITES_U {
-            let decimales = usize::from(u_cm.fract() != 0.0);
-            let libelle = format!("{} cm", nombre(u_cm, decimales));
-            ui.selectable_value(&mut reglages.u_cm, u_cm, libelle)
-                .on_hover_text(aide);
+/// Les six tuiles « Ajouter ».
+fn ajouts(ui: &mut Ui, simulation: &mut Simulation) {
+    titre(ui, "Ajouter");
+    let reference = simulation.reference_connue();
+    // Un panneau se pose aussi sans bord de route, au carrefour : la photo calée suffit
+    let calee = simulation.calcul().is_some();
+    let largeur = largeur_de_tuile(ui);
+    let proposer = |ui: &mut Ui, actif: bool, icone, libelle| {
+        ui.add_enabled_ui(actif, |ui| tuile(ui, icone, libelle, largeur, false))
+            .inner
+            .on_disabled_hover_text(SANS_REFERENCE)
+    };
+    ui.horizontal(|ui| {
+        if proposer(ui, reference, Icone::Bande, "Bande cyclable").clicked() {
+            simulation.ajouter(Objet::Bande(BandeCyclable::default()));
+        }
+        if proposer(ui, calee, Icone::Panneau, "Panneau…").clicked() {
+            simulation.ouvrir_le_catalogue(Geste::Ajouter);
+        }
+        let ligne = proposer(ui, reference, Icone::LigneAuSol, "Ligne");
+        Popup::menu(&ligne).show(|ui| menu_de_ligne(ui, simulation));
+    });
+    ui.horizontal(|ui| {
+        if proposer(ui, reference, Icone::MarqueAuSol, "Flèche, vélo au sol").clicked() {
+            simulation.ajouter(Objet::Marque(Marque::default()));
+        }
+        if proposer(ui, reference, Icone::Revetement, "Revêtement de couleur").clicked() {
+            simulation.ajouter(Objet::Aplat(Aplat::default()));
+        }
+        if proposer(ui, calee, Icone::Importer, "Dessin importé…")
+            .on_hover_text("SVG (au 1:5 de préférence), PNG ou JPEG")
+            .clicked()
+        {
+            simulation.demander_un_import();
         }
     });
-    if reglages != simulation.affichage() {
-        simulation.regler_l_affichage(reglages);
-    }
 }
 
-fn ajouts(ui: &mut Ui, simulation: &mut Simulation) {
-    let reference = simulation.reference_connue();
-    ui.horizontal_wrapped(|ui| {
-        let axe = Ligne {
+fn menu_de_ligne(ui: &mut Ui, simulation: &mut Simulation) {
+    if ui.button("Ligne de bord").clicked() {
+        simulation.ajouter(Objet::Ligne(Ligne::default()));
+    }
+    if ui.button("Axe au milieu").clicked() {
+        simulation.ajouter(Objet::Ligne(Ligne {
             type_ligne: TypeLigne::T1,
             largeur_u: LARGEUR_D_AXE_U,
             decalage: 0.0,
             appui: Appui::Milieu,
             ..Ligne::default()
-        };
-        for (libelle, objet) in [
-            ("Bande cyclable", Objet::Bande(BandeCyclable::default())),
-            ("Axe au milieu", Objet::Ligne(axe)),
-            ("Ligne", Objet::Ligne(Ligne::default())),
-            ("Motif", Objet::Marque(Marque::default())),
-        ] {
-            if ui
-                .add_enabled(reference, Button::new(libelle))
-                .on_disabled_hover_text(SANS_REFERENCE)
-                .clicked()
-            {
-                simulation.ajouter(objet);
-            }
-            if matches!(objet, Objet::Bande(_)) {
-                panneau_signaux::ajout(ui, simulation);
-            }
-        }
-    });
-}
-
-fn nom_de_l_objet(simulation: &Simulation, objet: &Objet) -> String {
-    match objet {
-        Objet::Bande(bande) => format!("Bande cyclable {} m", nombre(bande.largeur, 2)),
-        Objet::Ligne(ligne) => format!(
-            "Ligne {} {}u{}",
-            ligne.type_ligne.nom(),
-            nombre(ligne.largeur_u, 0),
-            match ligne.appui {
-                Appui::Bord => "",
-                Appui::Milieu => ", au milieu",
-            }
-        ),
-        Objet::Marque(marque) => format!("Motif : {}", marque.motif.nom()),
-        Objet::Panneau(panneau) => panneau_signaux::nom_du_panneau(simulation, panneau),
+        }));
     }
 }
 
-/// Ce que demande une ligne d'une liste.
-pub enum Demande {
-    Choisir(usize),
-    Basculer(usize),
-    Supprimer(usize),
+/// Le nom en clair d'un objet, pour la liste et sa page.
+pub fn nom_de_l_objet(simulation: &Simulation, objet: &Objet) -> String {
+    match objet {
+        Objet::Bande(_) => "Bande cyclable".to_owned(),
+        Objet::Ligne(ligne) => match ligne.appui {
+            Appui::Milieu => "Axe au milieu".to_owned(),
+            Appui::Bord => "Ligne de bord".to_owned(),
+        },
+        Objet::Marque(marque) => {
+            let nom = marque.motif.nom();
+            let mut lettres = nom.chars();
+            lettres.next().map_or_else(String::new, |premiere| {
+                premiere.to_uppercase().chain(lettres).collect()
+            })
+        }
+        Objet::Panneau(panneau) => panneau_signaux::nom_du_panneau(simulation, panneau),
+        Objet::Aplat(aplat) => format!("Revêtement {}", aplat.teinte.nom()),
+    }
 }
 
-/// Une ligne de liste : œil, nom qu'on choisit, corbeille.
-pub fn ligne_de_la_liste(
-    ui: &mut Ui,
-    rang: usize,
-    nom: String,
-    visible: bool,
-    choisi: bool,
-) -> Option<Demande> {
-    let mut demande = None;
-    ui.horizontal(|ui| {
-        let (oeil, infobulle) = if visible {
-            (Icone::Oeil, "Masquer")
-        } else {
-            (Icone::OeilFerme, "Voir")
-        };
-        if bouton_icone(ui, oeil, infobulle).clicked() {
-            demande = Some(Demande::Basculer(rang));
+fn vignette(objet: &Objet) -> Vignette {
+    match objet {
+        Objet::Bande(_) => Vignette::Icone(Icone::Bande),
+        Objet::Ligne(_) => Vignette::Icone(Icone::LigneAuSol),
+        Objet::Marque(_) => Vignette::Icone(Icone::MarqueAuSol),
+        Objet::Aplat(_) => Vignette::Icone(Icone::Revetement),
+        Objet::Panneau(Panneau { dessins, .. }) => {
+            dessins[0].map_or(Vignette::Icone(Icone::Panneau), Vignette::Dessin)
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if bouton_icone(ui, Icone::Supprimer, "Supprimer").clicked() {
-                demande = Some(Demande::Supprimer(rang));
+    }
+}
+
+/// « à 1,27 m du bord », ou « , côté chaussée » quand le pied y est.
+pub fn texte_du_recul(distance: f64) -> String {
+    let metres = nombre(distance.abs(), 2);
+    if distance < 0.0 {
+        format!("à {metres} m du bord, côté chaussée")
+    } else {
+        format!("à {metres} m du bord")
+    }
+}
+
+/// La seconde ligne : l'essentiel de l'objet.
+fn detail(simulation: &Simulation, rang: usize, objet: &Objet) -> String {
+    let cote = simulation.cote_de_la_chaussee();
+    let mut texte = match objet {
+        Objet::Bande(bande) => {
+            let largeur = format!("{} m", nombre(bande.largeur, 2));
+            if bande.figurines {
+                let intervalle = nombre(bande.intervalle, 0);
+                format!("{largeur} · un vélo tous les {intervalle} m")
+            } else {
+                largeur
             }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                if ui.add(Button::selectable(choisi, nom).truncate()).clicked() {
-                    demande = Some(Demande::Choisir(rang));
-                }
-            });
-        });
-    });
-    demande
+        }
+        Objet::Ligne(ligne) => {
+            let type_ligne = format!(
+                "{} · {}u",
+                ligne.type_ligne.nom(),
+                nombre(ligne.largeur_u, 0)
+            );
+            match ligne.appui {
+                Appui::Milieu => type_ligne,
+                Appui::Bord => format!("{type_ligne} · {}", texte_du_recul(cote * ligne.decalage)),
+            }
+        }
+        Objet::Marque(marque) => format!("à {} m devant", nombre(marque.abscisse, 1)),
+        Objet::Aplat(aplat) => format!("{} m de large", nombre(aplat.largeur, 2)),
+        Objet::Panneau(Panneau {
+            carrefour: Some(carrefour),
+            ..
+        }) => {
+            let mut texte = "au carrefour".to_owned();
+            if let Some(calcul) = simulation.calcul() {
+                let distance = carrefour.distance(calcul.sol.pose().position);
+                texte = format!("{texte} · {}", a_tant_de_vous(distance));
+            }
+            if !simulation.alertes_a_voir(rang).is_empty() {
+                texte.push_str(" · à vérifier");
+            }
+            texte
+        }
+        Objet::Panneau(panneau) => {
+            let recul = texte_du_recul(-cote * panneau.decalage);
+            let alertes = simulation.alertes_a_voir(rang);
+            let pres = |r| matches!(r, Regle::PanneauTropPres | Regle::SupportTropPres);
+            if alertes.iter().any(|a| pres(a.regle)) {
+                format!("{recul} · trop près")
+            } else if !alertes.is_empty() {
+                format!("{recul} · à vérifier")
+            } else {
+                format!("{recul} · {} m devant", nombre(panneau.abscisse, 1))
+            }
+        }
+    };
+    if simulation.hors_de_cette_vue(objet) {
+        texte.push_str(" · hors de cette vue");
+    }
+    texte
 }
 
 fn liste(ui: &mut Ui, simulation: &mut Simulation) {
-    let choisi = simulation.choisi();
+    titre(ui, "Dans le projet");
+    if simulation.objets().is_empty() {
+        aide(ui, "Rien pour l'instant : ajoutez un objet ci-dessus.");
+        return;
+    }
+    let objets: Vec<_> = simulation.objets().to_vec();
     let mut demande = None;
-    for (rang, pose) in simulation.objets().iter().enumerate() {
-        let nom = nom_de_l_objet(simulation, &pose.objet);
-        let ligne = ligne_de_la_liste(ui, rang, nom, pose.visible, choisi == Some(rang));
-        demande = ligne.or(demande);
+    for (rang, pose) in objets.iter().enumerate() {
+        let ligne = LigneDeListe {
+            vignette: vignette(&pose.objet),
+            nom: nom_de_l_objet(simulation, &pose.objet),
+            detail: detail(simulation, rang, &pose.objet),
+            alerte: pose.visible && !simulation.alertes_a_voir(rang).is_empty(),
+            visible: pose.visible,
+            choisie: false,
+            infobulle: "Régler",
+        };
+        if let Some(d) = ligne_de_liste(ui, simulation, ligne) {
+            demande = Some((rang, d));
+        }
     }
     match demande {
-        Some(Demande::Choisir(rang)) => simulation.choisir(rang),
-        Some(Demande::Basculer(rang)) => simulation.basculer_la_visibilite(rang),
-        Some(Demande::Supprimer(rang)) => simulation.supprimer(rang),
+        Some((rang, Demande::Choisir)) => simulation.choisir(rang),
+        Some((rang, Demande::Basculer)) => simulation.basculer_la_visibilite(rang),
+        Some((rang, Demande::Supprimer)) => simulation.supprimer(rang),
         None => {}
     }
 }
 
-fn reglages_de_l_objet(ui: &mut Ui, simulation: &mut Simulation) {
-    let Some(rang) = simulation.choisi() else {
-        return;
-    };
-    let Some(pose) = simulation.objets().get(rang) else {
-        return;
-    };
-    let mut objet = pose.objet;
-    let etendue = simulation
-        .calcul()
-        .and_then(|calcul| calcul.etendue())
-        .map(|(premier, dernier)| [premier.floor(), dernier.ceil()]);
-    if let Objet::Ligne(ligne) = objet
-        && let Some(appui) = choix_de_l_appui(ui, ligne.appui)
-    {
-        simulation.placer_depuis(rang, appui);
-        return;
-    }
-    if matches!(objet, Objet::Panneau(_)) {
-        ui.push_id(("objet", rang), |ui| {
-            panneau_signaux::reglages(ui, simulation, rang, etendue);
-        });
-        return;
-    }
-    ui.push_id(("objet", rang), |ui| match &mut objet {
-        Objet::Bande(bande) => reglages_de_la_bande(ui, bande, etendue),
-        Objet::Ligne(ligne) => reglages_de_la_ligne(ui, ligne, etendue),
-        Objet::Marque(marque) => reglages_de_la_marque(ui, marque, etendue),
-        Objet::Panneau(_) => {}
-    });
-    if objet != simulation.objets()[rang].objet {
-        simulation.changer(rang, objet);
-    }
-}
-
-/// « Placée depuis : le bord / le milieu » ; l'appui choisi s'il change.
-fn choix_de_l_appui(ui: &mut Ui, actuel: Appui) -> Option<Appui> {
-    let mut appui = actuel;
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Placée depuis");
-        ui.selectable_value(&mut appui, Appui::Bord, "le bord");
-        ui.selectable_value(&mut appui, Appui::Milieu, "le milieu")
-            .on_hover_text(
-                "Le milieu de la largeur laissée aux voitures, entre la bande cyclable et le bord opposé",
-            );
-    });
-    (appui != actuel).then_some(appui)
-}
-
-fn reglage_en_metres(ui: &mut Ui, libelle: &str, valeur: &mut f64, [min, max]: [f64; 2], pas: f64) {
-    ui.label(libelle);
-    let aide = format!("Molette : {} m par cran", nombre(pas, 2));
-    ui.push_id(libelle, |ui| {
-        glissiere_en_metres(ui, valeur, min..=max, pas, &aide);
-    });
-}
-
-fn reglage_du_decalage(ui: &mut Ui, decalage: &mut f64) {
-    let bornes = [-DECALAGE_MAX, DECALAGE_MAX];
-    reglage_en_metres(ui, "Décalage", decalage, bornes, PAS_AU_CENTIMETRE);
-}
-
-/// Case « Début à » ou « Fin à » ; décochée : le bout de la ligne de référence.
-fn borne(
-    ui: &mut Ui,
-    libelle: &str,
-    valeur: &mut Option<f64>,
-    etendue: Option<[f64; 2]>,
-    proposee: f64,
-) {
-    let Some([min, max]) = etendue else {
-        return;
-    };
-    let mut coche = valeur.is_some();
-    if ui.checkbox(&mut coche, libelle).changed() {
-        *valeur = coche.then_some(proposee.max(min).min(max));
-    }
-    if let Some(v) = valeur {
-        let aide = format!("Molette : {} m par cran", nombre(PAS_EN_LONG, 2));
-        ui.push_id(libelle, |ui| {
-            glissiere_en_metres(ui, v, min..=max, PAS_EN_LONG, &aide);
-        });
-    }
-}
-
-fn bornes_en_long(
-    ui: &mut Ui,
-    debut: &mut Option<f64>,
-    fin: &mut Option<f64>,
-    etendue: Option<[f64; 2]>,
-) {
-    borne(ui, "Début à", debut, etendue, 0.0);
-    borne(ui, "Fin à", fin, etendue, FIN_PROPOSEE);
-}
-
-fn reglages_de_la_bande(ui: &mut Ui, bande: &mut BandeCyclable, etendue: Option<[f64; 2]>) {
-    reglage_en_metres(
-        ui,
-        "Largeur",
-        &mut bande.largeur,
-        LARGEURS_DE_BANDE,
-        PAS_AU_CENTIMETRE,
-    );
-    ui.checkbox(&mut bande.figurines, "Figurines vélo");
-    if bande.figurines {
-        reglage_en_metres(
-            ui,
-            "Intervalle",
-            &mut bande.intervalle,
-            INTERVALLES,
-            PAS_DE_L_INTERVALLE,
-        );
-    }
-    bornes_en_long(ui, &mut bande.debut, &mut bande.fin, etendue);
-}
-
-fn reglages_de_la_ligne(ui: &mut Ui, ligne: &mut Ligne, etendue: Option<[f64; 2]>) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Type");
-        for type_ligne in TypeLigne::TOUS {
-            ui.selectable_value(&mut ligne.type_ligne, type_ligne, type_ligne.nom());
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Largeur");
-        for largeur in LARGEURS_DE_LIGNE_U {
-            let libelle = format!("{}u", nombre(largeur, 0));
-            ui.selectable_value(&mut ligne.largeur_u, largeur, libelle);
-        }
-    });
-    reglage_du_decalage(ui, &mut ligne.decalage);
-    bornes_en_long(ui, &mut ligne.debut, &mut ligne.fin, etendue);
-}
-
-fn reglages_de_la_marque(ui: &mut Ui, marque: &mut Marque, etendue: Option<[f64; 2]>) {
-    ComboBox::from_label("Motif")
-        .selected_text(marque.motif.nom())
-        .show_ui(ui, |ui| {
-            for motif in Motif::TOUS {
-                ui.selectable_value(&mut marque.motif, motif, motif.nom());
-            }
-        });
-    reglage_du_decalage(ui, &mut marque.decalage);
-    if let Some(bornes) = etendue {
-        reglage_en_metres(ui, "Distance", &mut marque.abscisse, bornes, PAS_EN_LONG);
-    }
-    ui.checkbox(
-        &mut marque.retournee,
-        "Retourné (lu en venant de l'autre sens)",
-    );
-}
-
-/// La chaussée qui reste entre les bandes visibles et le tracé de contrôle.
-fn largeur_libre(ui: &mut Ui, simulation: &Simulation) {
+/// La largeur de la route, partagée entre voitures et vélos, quand une bande est visible.
+fn coupe_de_la_route(ui: &mut Ui, simulation: &mut Simulation) {
     let objets = simulation.objets();
-    let bande_visible = objets
-        .iter()
-        .any(|pose| pose.visible && matches!(pose.objet, Objet::Bande(_)));
-    let Some(calcul) = simulation.calcul().filter(|_| bande_visible) else {
+    let bande = objets.iter().find_map(|pose| match pose.objet {
+        Objet::Bande(bande) if pose.visible => Some(bande),
+        _ => None,
+    });
+    let Some((bande, calcul)) = bande.zip(simulation.calcul()) else {
         return;
     };
+    if calcul.bord_oppose.is_none() && simulation.trace_a_sa_place() {
+        largeur_inconnue(ui, simulation);
+        return;
+    }
     let u_cm = simulation.affichage().u_cm;
     let restante = |chaussee: f64| largeur_restante(chaussee, objets, u_cm);
-    if calcul.bord_oppose.is_some() {
+    titre(ui, "Largeur de la route");
+    let avec_bord_oppose = calcul.bord_oppose.is_some();
+    let connue = if avec_bord_oppose {
+        calcul.traces.largeurs.iter().copied().flatten().next()
+    } else {
+        Some(Largeur {
+            metres: calcul.traces.decalage.abs(),
+            incertitude: calcul.traces.largeurs[0].map_or(0.0, |l| l.incertitude),
+        })
+    };
+    if let Some(chaussee) = connue {
+        let ligne = largeur_de_ligne(LARGEUR_LIGNE_DE_BANDE_U, u_cm);
+        let voitures = restante(chaussee.metres);
+        barre(ui, chaussee.metres, voitures, bande.largeur, ligne);
+        // Avec le bord d'en face, le tableau dit déjà la largeur à chaque distance
+        if !avec_bord_oppose {
+            let incertitude = if chaussee.incertitude > 0.0 {
+                format!(" ± {} m", nombre(chaussee.incertitude, 2))
+            } else {
+                String::new()
+            };
+            aide(
+                ui,
+                &format!(
+                    "Voitures {} m{incertitude}, soit 2 × {} m, sur {} m",
+                    nombre(voitures, 2),
+                    nombre(voitures / 2.0, 2),
+                    nombre(chaussee.metres, 2)
+                ),
+            );
+        }
+        if voitures < LARGEUR_RESTANTE_MIN && !avec_bord_oppose {
+            vigilance(ui, &format!("Largeur restante étroite. {REPERE}"));
+        }
+    }
+    if avec_bord_oppose {
         restantes_aux_distances(ui, calcul.traces.largeurs, restante);
+    } else {
+        aide(
+            ui,
+            "Jusqu'au tracé bleu, supposé parallèle : cliquez le bord d'en face si la route change de largeur.",
+        );
+    }
+}
+
+/// Le bord d'en face n'est pas montré : sa tâche plutôt qu'une largeur inventée.
+fn largeur_inconnue(ui: &mut Ui, simulation: &mut Simulation) {
+    titre(ui, "Largeur de la route");
+    aide(
+        ui,
+        "Montrez le bord d'en face pour connaître la largeur qui reste aux voitures.",
+    );
+    if ui.button("Cliquer le bord d'en face").clicked() {
+        simulation.aller_a(Etape::Caler);
+        simulation.choisir_le_pointage(Pointage::BordOppose);
+    }
+}
+
+/// La barre : les voitures en gris, la ligne en blanc, les vélos en bleu.
+fn barre(ui: &mut Ui, chaussee: f64, voitures: f64, velos: f64, ligne: f64) {
+    if chaussee <= 0.0 {
         return;
     }
-    let restante = restante(calcul.traces.decalage.abs());
-    let incertitude = calcul.traces.largeurs[0].map(|l| l.incertitude);
-    let texte = format!(
-        "Largeur restante : {}",
-        texte_de_la_restante(restante, incertitude)
+    let largeur = ui.available_width();
+    let (zone, _) = ui.allocate_exact_size(vec2(largeur, 36.0), Sense::hover());
+    let part = |metres: f64| (metres / chaussee).clamp(0.0, 1.0) as f32 * largeur;
+    let couleur = ui.visuals().text_color();
+    let police = FontId::new(
+        TextStyle::Body.resolve(ui.style()).size,
+        theme::famille_grasse(),
     );
-    if restante < LARGEUR_RESTANTE_MIN {
-        vigilance(ui, &format!("{texte}. {REPERE}"));
-    } else {
-        ui.label(texte);
-    }
-    ui.label(
-        RichText::new(
-            "Jusqu'au tracé bleu, supposé parallèle : cliquez le bord opposé si la route change de largeur",
-        )
-        .small()
-        .weak(),
+    let texte = |position, ancre, contenu: String| {
+        ui.painter()
+            .text(position, ancre, contenu, police.clone(), couleur);
+    };
+    texte(
+        pos2(zone.left() + part(voitures) / 2.0, zone.top()),
+        Align2::CENTER_TOP,
+        format!("Voitures {} m", nombre(voitures, 2)),
     );
+    texte(
+        pos2(zone.right(), zone.top()),
+        Align2::RIGHT_TOP,
+        format!("Vélos {} m", nombre(velos, 2)),
+    );
+    let bas = Rect::from_min_max(pos2(zone.left(), zone.bottom() - 12.0), zone.right_bottom());
+    let gris = ui.visuals().widgets.inactive.bg_fill;
+    ui.painter().rect_filled(bas, 0.0, gris);
+    let debut_de_la_ligne = bas.left() + part(voitures);
+    let debut_des_velos = debut_de_la_ligne + part(ligne);
+    let tranche = |gauche, droite| Rect::from_x_y_ranges(gauche..=droite, bas.y_range());
+    ui.painter().rect_filled(
+        tranche(debut_de_la_ligne, debut_des_velos),
+        0.0,
+        Color32::WHITE,
+    );
+    ui.painter()
+        .rect_filled(tranche(debut_des_velos, bas.right()), 0.0, COULEUR_ACCENT);
+    let axe = bas.left() + part(voitures) / 2.0;
+    ui.painter()
+        .vline(axe, bas.y_range(), (1.5, ui.visuals().strong_text_color()));
 }
 
 /// La chaussée restante à chacune des distances, la route n'ayant pas partout la même largeur.
@@ -379,10 +351,10 @@ fn restantes_aux_distances(
     restante: impl Fn(f64) -> f64,
 ) {
     let restantes = largeurs.map(|l| l.map(|l| (restante(l.metres), l.incertitude)));
-    ui.label("Largeur restante");
+    ui.label(gras("Largeur restante"));
     tableau_des_distances(
         ui,
-        restantes.map(|r| r.map(|(metres, u)| texte_de_la_restante(metres, Some(u)))),
+        restantes.map(|r| r.map(|(metres, u)| texte_de_la_restante(metres, u))),
     );
     if restantes
         .iter()
@@ -394,43 +366,11 @@ fn restantes_aux_distances(
 }
 
 /// « 5,36 m ± 0,19 m, soit 2 × 2,68 m ».
-fn texte_de_la_restante(restante: f64, incertitude: Option<f64>) -> String {
-    let incertitude = incertitude.map_or_else(String::new, |u| format!(" ± {} m", nombre(u, 2)));
+fn texte_de_la_restante(restante: f64, incertitude: f64) -> String {
     format!(
-        "{} m{incertitude}, soit 2 × {} m",
+        "{} m ± {} m, soit 2 × {} m",
         nombre(restante, 2),
+        nombre(incertitude, 2),
         nombre(restante / 2.0, 2)
     )
-}
-
-/// Glissière de 0 à 100 % d'une part de 0 à 1.
-pub fn pourcentage(ui: &mut Ui, libelle: &str, part: &mut f32) {
-    ui.label(libelle);
-    let mut cent = (*part * 100.0).round();
-    let glissiere = Slider::new(&mut cent, 0.0..=100.0)
-        .step_by(1.0)
-        .fixed_decimals(0)
-        .suffix(" %");
-    if ui.add(glissiere).changed() {
-        *part = cent / 100.0;
-    }
-}
-
-pub fn affichage(ui: &mut Ui, simulation: &mut Simulation) {
-    ui.label(gras("Affichage"));
-    let mut reglages = simulation.affichage();
-    ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut reglages.projet_visible, "Projet")
-            .on_hover_text("Décochée : la photo d'origine, pour comparer");
-        ui.checkbox(&mut reglages.reperes, "Repères")
-            .on_hover_text("Lignes verte et bleue, traits en travers et points");
-        ui.checkbox(&mut reglages.image_redressee, "Image redressée")
-            .on_hover_text("Corrige l'appareil penché, à l'écran et dans l'export ; décochée : la photo telle quelle");
-    });
-    pourcentage(ui, "Usure de la peinture", &mut reglages.usure);
-    pourcentage(ui, "Éclaircir à l'ombre", &mut reglages.eclaircissement);
-    if reglages != simulation.affichage() {
-        simulation.regler_l_affichage(reglages);
-    }
-    panneau_signaux::affichage(ui, simulation);
 }

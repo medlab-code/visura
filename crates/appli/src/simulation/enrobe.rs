@@ -4,11 +4,9 @@
 //! Couleur ordinaire de l'enrobé au soleil, relevée dans la photo à côté de la ligne de référence : la peinture part
 //! d'elle (`peinture.wgsl`). Affichage seulement.
 
-use std::f64::consts::{PI, TAU};
-
-use coeur::points::Vecteur;
 use coeur::simulation::reference::Reference;
 use coeur::simulation::sol::SolSimulation;
+use coeur::simulation::trous::place;
 
 use crate::photo::rendu_photo::Image;
 
@@ -24,14 +22,6 @@ const BORNES: [f32; 2] = [0.15, 0.85];
 pub const SANS_IMAGE: [f32; 3] = [0.5; 3];
 /// Poids du rouge, du vert et du bleu dans la luminance (UIT-R BT.709).
 const LUMINANCE: [f32; 3] = [0.2126, 0.7152, 0.0722];
-
-/// Place normalisée (0 à 1) dans le panorama d'une direction de la photo, comme `place_equirectangulaire` de
-/// `panorama.wgsl`.
-pub fn place([x, y, z]: Vecteur) -> (f64, f64) {
-    let lacet = x.atan2(z);
-    let tangage = y.atan2(x.hypot(z));
-    (lacet / TAU + 0.5, 0.5 - tangage / PI)
-}
 
 fn luminance(couleur: [f32; 3]) -> f32 {
     couleur.iter().zip(LUMINANCE).map(|(c, p)| c * p).sum()
@@ -89,13 +79,6 @@ pub fn couleur_de_l_enrobe(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn la_place_suit_le_panorama() {
-        assert_eq!(place([0.0, 0.0, 1.0]), (0.5, 0.5));
-        let (x, y) = place([1.0, -1.0, 0.0]);
-        assert!((x - 0.75).abs() < 1e-9 && (y - 0.75).abs() < 1e-9);
-    }
 
     #[test]
     fn la_mediane_ignore_l_ombre_et_reste_bornee() {

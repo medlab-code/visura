@@ -121,7 +121,7 @@ pub fn onglet_application(
 
 /// Enregistrement et ouverture d'un dossier de travail, avec le message de la dernière opération.
 fn fiche_du_dossier(ui: &mut Ui, dossier: EtatDuDossier<'_>, reponse: &mut ReponseBoite) {
-    let sous_titre = "Mesures, couche SIG, favoris et photo ouverte";
+    let sous_titre = "Mesures, simulation, couche SIG, favoris et photo ouverte";
     en_tete(
         ui,
         Icone::Enregistrer,

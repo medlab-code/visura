@@ -11,11 +11,13 @@ use coeur::dessus::contour::{CLIO_5_BLANCHE, Contour};
 use coeur::dessus::pose::PoseDessus;
 use coeur::hauteur::Direction;
 use coeur::repere::PointLocal;
-use coeur::simulation::effacement::{Effacement, Gomme, Terrain, effacer};
+use coeur::simulation::effacement::{Copie, Effacement, Gomme, Terrain, effacer};
 use coeur::simulation::lignes::TypeLigne;
 use coeur::simulation::masque::{Masquage, Masque};
 use coeur::simulation::milieu::Milieu;
-use coeur::simulation::objets::{BandeCyclable, Ligne, Marque, Motif, Objet, ObjetPose};
+use coeur::simulation::objets::{
+    Aplat, BandeCyclable, Ligne, Marque, Motif, Objet, ObjetPose, Teinte,
+};
 use coeur::simulation::peinture::Peinture;
 use coeur::simulation::reference::Reference;
 use coeur::simulation::sol::SolSimulation;
@@ -42,6 +44,8 @@ const ENROBE: u8 = 100;
 const BORD_OPPOSE: f64 = 6.0;
 
 mod panneaux;
+mod tampons;
+mod volet;
 
 type Peripherique = (wgpu::Device, wgpu::Queue);
 
@@ -77,10 +81,19 @@ impl Route {
             .map(|&objet| ObjetPose {
                 objet,
                 visible: true,
+                gardees: Default::default(),
             })
             .collect();
         let milieu = Milieu::nouveau(&self.reference, None, -BORD_OPPOSE, &poses, 5.0);
-        let peinture = Peinture::nouvelle(&self.sol, &self.reference, &milieu, &poses, 5.0, 60.0);
+        let peinture = Peinture::nouvelle(
+            &self.sol,
+            &self.reference,
+            &milieu,
+            &poses,
+            5.0,
+            60.0,
+            Default::default(),
+        );
         Arc::new(peinture)
     }
 
@@ -209,6 +222,9 @@ impl Banc {
 
 fn peinture(maillage: &Arc<Peinture>, usure: f32, eclaircissement: f32) -> SimulationAPoser {
     SimulationAPoser {
+        pieces: Vec::new(),
+        effacements_sous_le_vehicule: None,
+        tampons: None,
         effacements: None,
         peinture: Some(Arc::clone(maillage)),
         panneaux: None,
@@ -220,6 +236,7 @@ fn peinture(maillage: &Arc<Peinture>, usure: f32, eclaircissement: f32) -> Simul
         usure,
         eclaircissement,
         vehicule: None,
+        volet: None,
     }
 }
 
@@ -254,6 +271,34 @@ fn sans_objet_la_photo_est_intacte_et_une_ligne_est_a_sa_place() {
         assert_eq!(rouge(&peinte, a_cote), rouge(&nue, a_cote), "{droite}");
     }
     assert!(banc.dessiner(None) == nue, "la photo d'origine revient");
+}
+
+#[test]
+fn un_aplat_vert_colore_l_enrobe_et_la_ligne_posee_avant_lui_reste_blanche() {
+    let route = Route::nouvelle();
+    let Some(mut banc) = Banc::nouveau(route.panorama(|_, _, _, _| [ENROBE; 3]), PETITE) else {
+        return;
+    };
+    let aplat = Objet::Aplat(Aplat {
+        teinte: Teinte::Vert,
+        largeur: 2.0,
+        decalage: -BORD,
+        ..Aplat::default()
+    });
+    let maillage = route.poser(&[continue_devant(3.0), aplat]);
+    let pixels = banc.dessiner(Some(peinture(&maillage, 0.0, 0.25)));
+    let vue = parametres(PETITE);
+    let lire = |droite: f64| {
+        let place = route.a_l_ecran(&vue, 8.0, droite);
+        pixels[place.y as usize * PETITE[0] as usize + place.x as usize]
+    };
+    let [r, v, b, _] = lire(0.6);
+    assert!(v > r + 25 && v > b + 20, "{r} {v} {b}");
+    let [r, v, b, _] = lire(0.0);
+    assert!(r > ENROBE + 80, "{r}");
+    assert!(r.abs_diff(v) <= 8 && r.abs_diff(b) <= 10, "{r} {v} {b}");
+    let dehors = lire(1.4);
+    assert!(dehors[1].abs_diff(ENROBE) <= 2, "{dehors:?}");
 }
 
 #[test]
@@ -383,6 +428,10 @@ fn grain(x: u32, y: u32) -> [u8; 3] {
 
 /// L'effacement de la ligne droite devant la caméra, de 4 à 25 m, calculé sur `photo`.
 fn gomme(route: &Route, photo: &Image) -> Arc<Gomme> {
+    gomme_copiee(route, photo, Copie::Auto)
+}
+
+fn gomme_copiee(route: &Route, photo: &Image, copie: Copie) -> Arc<Gomme> {
     let points = [4.0, 25.0].map(|devant| {
         let p = point(route.pose.cap, devant, 0.0);
         route.sol.direction_du_point(p).expect("direction")
@@ -390,13 +439,14 @@ fn gomme(route: &Route, photo: &Image) -> Arc<Gomme> {
     let effacement = Effacement {
         points: points.to_vec(),
         largeur: 0.4,
+        copie,
         ..Effacement::default()
     };
     let lire = lecteur(Some(photo), &route.sol, Contour::Ellipse);
     let terrain = Terrain {
         sol: &route.sol,
         reference: &route.reference,
-        bord_oppose: None,
+        ecart: None,
         distance_fiable: 60.0,
         texel: angle_d_un_texel(Some(photo)),
         lire: &lire,
@@ -495,6 +545,7 @@ fn la_peinture_est_coupee_par_le_vehicule_visible_pas_par_le_vehicule_masque() {
     let ligne = route.poser(&[continue_devant(5.0)]);
     let pose = || SimulationAPoser {
         vehicule: Contour::Releve(&CLIO_5_BLANCHE).elevations_du_vehicule(),
+        volet: None,
         ..couches(None, Some(Arc::clone(&ligne)), None)
     };
     let vue = parametres(PETITE);

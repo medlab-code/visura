@@ -35,11 +35,29 @@ impl RenduEffacement {
         dispositions: [&wgpu::BindGroupLayout; 3],
         format: wgpu::TextureFormat,
     ) -> Self {
+        Self::avec(device, dispositions, format, "fs_effacement")
+    }
+
+    /// Les mêmes triangles, peints seulement sous le véhicule masqué.
+    pub fn sous_le_vehicule(
+        device: &wgpu::Device,
+        dispositions: [&wgpu::BindGroupLayout; 3],
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        Self::avec(device, dispositions, format, "fs_effacement_sous")
+    }
+
+    fn avec(
+        device: &wgpu::Device,
+        dispositions: [&wgpu::BindGroupLayout; 3],
+        format: wgpu::TextureFormat,
+        fragment: &'static str,
+    ) -> Self {
         let couche = Couche {
             nom: "effacement",
             shader: include_str!("effacement.wgsl"),
             sommet: "vs_effacement",
-            fragment: "fs_effacement",
+            fragment,
             attributs: &ATTRIBUTS,
             flottants: FLOTTANTS_PAR_SOMMET,
             dispositions: &dispositions,

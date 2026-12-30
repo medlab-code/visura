@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! La simulation dessinée par la carte graphique, couche sur couche : la photo (véhicule masqué compris) dans une texture
-//! à part, puis, sur la photo gardée, les effacements, la peinture, les panneaux et les masques. Affichage seulement : aucune mesure ne
+//! à part, puis, sur la photo gardée, les tampons et les pièces rebouchées, les effacements, la peinture, les panneaux et les masques. Affichage seulement : aucune mesure ne
 //! s'appuie dessus.
 //!
 //! Limites de la voie GL (`downlevel_webgl2_defaults`) respectées, comme pour la photo.
@@ -16,6 +16,8 @@ use coeur::simulation::effacement::Gomme;
 use coeur::simulation::masque::Masquage;
 use coeur::simulation::panneau::ScenePanneaux;
 use coeur::simulation::peinture::Peinture;
+use coeur::simulation::rebouchage::Piece;
+use coeur::simulation::tampon::Tamponnage;
 use eframe::egui_wgpu::wgpu;
 
 use crate::photo::rendu_photo::{creer_uniforme, entree_uniforme, passe_de_couche};
@@ -24,10 +26,17 @@ use crate::simulation::rendu_effacement::RenduEffacement;
 use crate::simulation::rendu_masques::RenduMasques;
 use crate::simulation::rendu_panneaux::RenduPanneaux;
 use crate::simulation::rendu_peinture::RenduPeinture;
+use crate::simulation::rendu_pieces::RenduPieces;
+use crate::simulation::rendu_tampons::RenduTampons;
 
 /// La simulation d'une photo et son aspect ; deux égales donnent la même image.
 pub struct SimulationAPoser {
+    /// Les pièces rebouchées, à la place des tampons et des effacements qui se calculent d'après les alentours.
+    pub pieces: Vec<Arc<Piece>>,
+    pub tampons: Option<Arc<Tamponnage>>,
     pub effacements: Option<Arc<Gomme>>,
+    /// Les effacements d'après les pièces : sous le véhicule masqué, qu'elles ne couvrent pas, l'ancienne méthode reste.
+    pub effacements_sous_le_vehicule: Option<Arc<Gomme>>,
     pub peinture: Option<Arc<Peinture>>,
     pub panneaux: Option<Arc<ScenePanneaux>>,
     /// Les dessins importés que [`SimulationAPoser::panneaux`] désigne par leur rang.
@@ -42,6 +51,8 @@ pub struct SimulationAPoser {
     pub eclaircissement: f32,
     /// Élévations (degrés) du bord du véhicule vu ; `None` s'il n'est pas relevé.
     pub vehicule: Option<[f32; COLONNES]>,
+    /// Volet : part de la largeur, depuis la gauche, qui reste la photo seule ; `None` : la simulation partout.
+    pub volet: Option<f32>,
 }
 
 /// Le maillage est le même : il ne se compare pas sommet par sommet, étant gardé tant que rien ne le change.
@@ -54,7 +65,18 @@ fn meme<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
 
 impl PartialEq for SimulationAPoser {
     fn eq(&self, autre: &Self) -> bool {
-        meme(self.effacements.as_ref(), autre.effacements.as_ref())
+        self.pieces.len() == autre.pieces.len()
+            && self
+                .pieces
+                .iter()
+                .zip(&autre.pieces)
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+            && meme(
+                self.effacements_sous_le_vehicule.as_ref(),
+                autre.effacements_sous_le_vehicule.as_ref(),
+            )
+            && meme(self.tampons.as_ref(), autre.tampons.as_ref())
+            && meme(self.effacements.as_ref(), autre.effacements.as_ref())
             && meme(self.peinture.as_ref(), autre.peinture.as_ref())
             && meme(self.panneaux.as_ref(), autre.panneaux.as_ref())
             && meme(self.masques.as_ref(), autre.masques.as_ref())
@@ -64,6 +86,7 @@ impl PartialEq for SimulationAPoser {
             && self.usure == autre.usure
             && self.eclaircissement == autre.eclaircissement
             && self.vehicule == autre.vehicule
+            && self.volet == autre.volet
     }
 }
 
@@ -262,8 +285,8 @@ struct Copie {
     groupe: wgpu::BindGroup,
 }
 
-/// Les deux copies, de la taille de la photo gardée : la photo, puis la photo retouchée jusqu'ici (lignes effacées,
-/// puis peinture pour les ombres des panneaux).
+/// Les deux copies, de la taille de la photo gardée : la photo, puis la photo retouchée jusqu'ici (objets ôtés, puis
+/// lignes effacées, puis peinture pour les ombres des panneaux).
 struct Copies {
     taille: [u32; 2],
     photo: Copie,
@@ -277,8 +300,12 @@ pub struct RenduSimulation {
     echantillonneur: wgpu::Sampler,
     coupe: wgpu::Buffer,
     elevations: Option<[f32; COLONNES]>,
+    volet: Option<f32>,
     copies: Option<Copies>,
+    pieces: RenduPieces,
+    tampons: RenduTampons,
     effacement: RenduEffacement,
+    effacement_sous: RenduEffacement,
     peinture: RenduPeinture,
     panneaux: RenduPanneaux,
     masques: RenduMasques,
@@ -316,8 +343,12 @@ impl RenduSimulation {
             }),
             coupe: creer_uniforme(device, size_of::<UniformeCoupe>()),
             elevations: None,
+            volet: None,
             copies: None,
+            pieces: RenduPieces::new(device, dispositions, format),
+            tampons: RenduTampons::new(device, dispositions, format),
             effacement: RenduEffacement::new(device, dispositions, format),
+            effacement_sous: RenduEffacement::sous_le_vehicule(device, dispositions, format),
             peinture: RenduPeinture::new(device, queue, dispositions, format),
             panneaux: RenduPanneaux::new(device, queue, dispositions, format),
             masques: RenduMasques::new(device, dispositions, format),
@@ -328,6 +359,11 @@ impl RenduSimulation {
     /// Écrit les maillages qui ont changé et l'aspect de la peinture, à faire avant de dessiner.
     pub fn ecrire(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, pose: &SimulationAPoser) {
         self.elevations = pose.vehicule;
+        self.volet = pose.volet;
+        self.pieces.ecrire(device, queue, &pose.pieces);
+        self.tampons.ecrire(device, queue, pose.tampons.as_ref());
+        self.effacement_sous
+            .ecrire(device, queue, pose.effacements_sous_le_vehicule.as_ref());
         self.effacement
             .ecrire(device, queue, pose.effacements.as_ref());
         self.peinture.ecrire(device, queue, pose);
@@ -421,6 +457,8 @@ impl RenduSimulation {
         photo: impl FnOnce(&mut wgpu::RenderPass<'_>),
     ) {
         self.ecrire_la_coupe(queue, cible.vehicule_a_l_ecran);
+        // La photo est posée partout, les couches à droite du volet seulement
+        let volet = self.volet;
         let copies = self.copies(device, cible.taille);
         let entiere = copies.photo.texture.size();
         photo(&mut passe_de_couche(encodeur, &copies.photo.vue, true));
@@ -430,9 +468,34 @@ impl RenduSimulation {
             fond.as_image_copy(),
             entiere,
         );
-        if !self.effacement.vide() {
-            let mut passe = passe_liee(encodeur, cible, &copies.photo);
-            self.effacement.dessiner(&mut passe);
+        if !self.tampons.vide() || !self.pieces.vide() {
+            let mut passe = passe_liee(encodeur, cible, volet, &copies.photo);
+            if !self.tampons.vide() {
+                self.tampons.dessiner(&mut passe);
+            }
+            if !self.pieces.vide() {
+                self.pieces.dessiner(&mut passe);
+            }
+        }
+        if !self.effacement.vide() || !self.effacement_sous.vide() {
+            // Sur un objet ôté, l'enrobé se copie dans la photo sans lui : l'effacement ne le ramène pas
+            let lue = if self.tampons.vide() && self.pieces.vide() {
+                &copies.photo
+            } else {
+                encodeur.copy_texture_to_texture(
+                    fond.as_image_copy(),
+                    copies.effacee.texture.as_image_copy(),
+                    entiere,
+                );
+                &copies.effacee
+            };
+            let mut passe = passe_liee(encodeur, cible, volet, lue);
+            if !self.effacement.vide() {
+                self.effacement.dessiner(&mut passe);
+            }
+            if !self.effacement_sous.vide() {
+                self.effacement_sous.dessiner(&mut passe);
+            }
         }
         if !self.peinture.vide() {
             encodeur.copy_texture_to_texture(
@@ -440,7 +503,7 @@ impl RenduSimulation {
                 copies.effacee.texture.as_image_copy(),
                 entiere,
             );
-            let mut passe = passe_liee(encodeur, cible, &copies.effacee);
+            let mut passe = passe_liee(encodeur, cible, volet, &copies.effacee);
             self.peinture.dessiner(&mut passe);
         }
         if !self.panneaux.vide() {
@@ -450,24 +513,30 @@ impl RenduSimulation {
                 copies.effacee.texture.as_image_copy(),
                 entiere,
             );
-            let mut passe = passe_liee(encodeur, cible, &copies.effacee);
+            let mut passe = passe_liee(encodeur, cible, volet, &copies.effacee);
             self.panneaux.dessiner(&mut passe);
         }
         if !self.masques.vide() {
-            let mut passe = passe_liee(encodeur, cible, &copies.photo);
+            let mut passe = passe_liee(encodeur, cible, volet, &copies.photo);
             self.masques.dessiner(&mut passe);
         }
         self.copies = Some(copies);
     }
 }
 
-/// Une passe sur la cible qui garde ce qu'elle porte, les groupes 0 à 2 liés pour lire `copie`.
+/// Une passe sur la cible qui garde ce qu'elle porte, les groupes 0 à 2 liés pour lire `copie`, coupée au volet.
 fn passe_liee<'a>(
     encodeur: &'a mut wgpu::CommandEncoder,
     cible: &Cible<'_>,
+    volet: Option<f32>,
     copie: &Copie,
 ) -> wgpu::RenderPass<'a> {
     let mut passe = passe_de_couche(encodeur, cible.vue, false);
+    if let Some(part) = volet {
+        let [largeur, hauteur] = cible.taille;
+        let gauche = ((part * largeur as f32).round().max(0.0) as u32).min(largeur - 1);
+        passe.set_scissor_rect(gauche, 0, largeur - gauche, hauteur);
+    }
     passe.set_bind_group(0, cible.panorama, &[]);
     passe.set_bind_group(1, cible.uniforme, &[]);
     passe.set_bind_group(2, &copie.groupe, &[]);

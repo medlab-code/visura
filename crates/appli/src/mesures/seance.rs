@@ -443,10 +443,10 @@ fn empreinte(mesure: &impl Serialize) -> String {
     serde_json::to_string(mesure).unwrap_or_default()
 }
 
-/// Renomme un fichier illisible pour qu'il ne soit pas écrasé, et donne son nouveau chemin.
-fn mettre_de_cote(chemin: &Path) -> Result<PathBuf, String> {
+/// Renomme un fichier illisible pour qu'il ne soit pas écrasé, et donne son nouveau chemin : `nom`, numéroté.
+pub(crate) fn mettre_de_cote(chemin: &Path, nom: &str) -> Result<PathBuf, String> {
     let libre = (1..)
-        .map(|n| chemin.with_file_name(format!("mesures-non-reprises-{n}.json")))
+        .map(|n| chemin.with_file_name(format!("{nom}-{n}.json")))
         .find(|chemin| !chemin.exists())
         .ok_or("aucun nom libre")?;
     fs::rename(chemin, &libre).map_err(|erreur| erreur.to_string())?;
@@ -480,7 +480,7 @@ impl SessionHauteur {
                 };
             }
             Err(raison) => {
-                let suite = match mettre_de_cote(&chemin) {
+                let suite = match mettre_de_cote(&chemin, "mesures-non-reprises") {
                     Ok(garde) => {
                         session.seance.chemin = Some(chemin);
                         format!("Leur fichier est gardé : {}", garde.display())
@@ -549,17 +549,11 @@ impl SessionHauteur {
             if texte == self.seance.ecrit {
                 return Ok(());
             }
-            match &texte {
-                Some(texte) => {
-                    // Un nombre infini s'écrit `null` et ne se relirait pas : mieux vaut garder le fichier d'avant.
-                    lire(texte)?;
-                    if let Some(dossier) = chemin.parent() {
-                        fs::create_dir_all(dossier).map_err(|erreur| erreur.to_string())?;
-                    }
-                    ecrire_atomique(chemin, texte.as_bytes())?;
-                }
-                None => retirer(chemin)?,
+            // Un nombre infini s'écrit `null` et ne se relirait pas : mieux vaut garder le fichier d'avant.
+            if let Some(texte) = &texte {
+                lire(texte)?;
             }
+            garder(chemin, texte.as_deref())?;
             self.seance.ecrit = texte;
             Ok(())
         });
@@ -579,11 +573,18 @@ impl SessionHauteur {
     }
 }
 
-fn retirer(chemin: &Path) -> Result<(), String> {
-    match fs::remove_file(chemin) {
-        Err(erreur) if erreur.kind() != ErrorKind::NotFound => Err(erreur.to_string()),
-        _ => Ok(()),
+/// Écrit `texte` dans le fichier d'une séance ; sans texte, le retire.
+pub(crate) fn garder(chemin: &Path, texte: Option<&str>) -> Result<(), String> {
+    let Some(texte) = texte else {
+        return match fs::remove_file(chemin) {
+            Err(erreur) if erreur.kind() != ErrorKind::NotFound => Err(erreur.to_string()),
+            _ => Ok(()),
+        };
+    };
+    if let Some(dossier) = chemin.parent() {
+        fs::create_dir_all(dossier).map_err(|erreur| erreur.to_string())?;
     }
+    ecrire_atomique(chemin, texte.as_bytes())
 }
 
 #[cfg(test)]

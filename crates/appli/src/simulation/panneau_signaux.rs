@@ -1,21 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Réglages des panneaux : menu d'ajout, dessins portés par le support, placement, alertes, et affichage des ombres.
+//! Panneaux posés : page d'un panneau (dessins du mât, emplacement, taille, réglages fins).
 
-use coeur::simulation::alertes::Lieu;
-use coeur::simulation::modeles::{Famille, Format, Gamme, Modele};
-use coeur::simulation::objets::{Dessin, Objet, Panneau, Repetition};
-use coeur::simulation::soleil::Soleil;
-use eframe::egui::{Button, ComboBox, RichText, ScrollArea, Slider, Ui};
-use interface::theme::nombre;
+use coeur::simulation::modeles::{Format, Gamme, Modele};
+use coeur::simulation::objets::{AuCarrefour, Dessin, Objet, Panneau, Repetition};
+use eframe::egui::{Align, Button, Frame, Label, Layout, Sense, Slider, Ui, vec2};
+use interface::theme::{nombre, selecteur_segmente};
 
 use crate::boite::fiche::{bouton_icone, gras};
 use crate::icones::Icone;
+use crate::simulation::catalogue::Geste;
 use crate::simulation::import::LARGEURS_IMPORTEES;
-use crate::simulation::panneau::{PAS_AU_CENTIMETRE, glissiere_en_metres, vigilance};
-use crate::simulation::panneau_amenagement::{SANS_REFERENCE, pourcentage};
-use crate::simulation::{DECALAGE_MAX, Simulation};
+use crate::simulation::panneau_composants::{
+    PAS_AU_CENTIMETRE, aide, glissiere, glissiere_a_la_molette, glissiere_en_metres, reglages_fins,
+    titre,
+};
+use crate::simulation::panneau_objet::{alertes, devant_la_camera, distance_au_bord};
+use crate::simulation::{Simulation, panneau_texte, vignettes};
 
 /// Bornes (m) du niveau de l'accotement : fossé ou talus. Choix de Visura.
 const NIVEAUX_DE_L_ACCOTEMENT: [f64; 2] = [-1.5, 1.5];
@@ -23,6 +25,10 @@ const NIVEAUX_DE_L_ACCOTEMENT: [f64; 2] = [-1.5, 1.5];
 const HAUTEURS: [f64; 2] = [0.0, 3.0];
 /// Bornes (degrés) de la rotation : choix de Visura.
 const ROTATIONS: [f64; 2] = [-45.0, 45.0];
+/// Bornes (degrés) de l'inclinaison : choix de Visura.
+const INCLINAISONS: [f64; 2] = [-10.0, 10.0];
+/// Degrés sous lesquels un panneau au carrefour fait face.
+const EN_FACE: f64 = 0.5;
 /// Exemplaires d'une série, et intervalle (m) : choix de Visura.
 const EXEMPLAIRES: [u32; 2] = [2, 30];
 const INTERVALLES: [f64; 2] = [1.0, 100.0];
@@ -31,12 +37,12 @@ const SERIE_PROPOSEE: Repetition = Repetition {
     nombre: 5,
     intervalle: 10.0,
 };
-/// Bornes de la luminosité des panneaux (%) : choix de Visura.
-const LUMINOSITES: [f32; 2] = [50.0, 150.0];
-/// Hauteur (points) des listes de panneaux.
-const HAUTEUR_DES_LISTES: f32 = 420.0;
-const ETEINDRE_PAR_CIEL_COUVERT: &str = "D'après l'heure de la photo. À éteindre par ciel couvert : les faces sont \
-                                         alors éclairées également.";
+const COTE_DE_LA_VIGNETTE: f32 = 56.0;
+const COTE_DE_LA_PETITE_VIGNETTE: f32 = 32.0;
+/// Place (points) du bouton « Autre » à côté des trois gammes courantes.
+const LARGEUR_D_AUTRE: f32 = 80.0;
+const BALISE_SANS_GAMME: &str =
+    "Une balise cylindrique ne se règle pas en gamme, en hauteur ni en rotation";
 
 fn libelle(modele: Modele) -> String {
     let fiche = modele.fiche();
@@ -61,229 +67,318 @@ fn libelle_du_dessin(simulation: &Simulation, dessin: Dessin) -> String {
     }
 }
 
-/// « Panneau B14 70 + M9z RAPPEL », précédé d'un repère s'il est en alerte.
+/// « B14 70 + M9z RAPPEL », ou le code et le nom d'un panneau seul.
 pub fn nom_du_panneau(simulation: &Simulation, panneau: &Panneau) -> String {
-    let dessins: Vec<String> = panneau
+    let dessins: Vec<Dessin> = panneau.dessins.iter().flatten().copied().collect();
+    match dessins[..] {
+        [seul] => libelle_du_dessin(simulation, seul).replacen(" — ", " ", 1),
+        _ => {
+            let noms: Vec<String> = dessins
+                .iter()
+                .map(|&d| nom_du_dessin(simulation, d))
+                .collect();
+            noms.join(" + ")
+        }
+    }
+}
+
+pub fn est_cylindre(dessin: Dessin) -> bool {
+    matches!(dessin, Dessin::Modele(m) if m.fiche().format == Format::Cylindre)
+}
+
+/// La page du panneau de rang `rang`.
+pub fn page(ui: &mut Ui, simulation: &mut Simulation, rang: usize) {
+    // Avant de lire le panneau : la saisie change le dessin qu'il porte
+    let a_saisir = panneau_texte::edition(ui, simulation, rang);
+    let Some(Objet::Panneau(depart)) = simulation.objets().get(rang).map(|pose| pose.objet) else {
+        return;
+    };
+    let mut panneau = depart;
+    let cylindre = panneau.dessins[0].is_some_and(est_cylindre);
+    let a_texte = panneau
         .dessins
         .iter()
         .flatten()
-        .map(|&d| nom_du_dessin(simulation, d))
-        .collect();
-    let repere = if simulation.alertes_de(panneau).is_empty() {
-        ""
-    } else {
-        "⚠ "
-    };
-    format!("{repere}Panneau {}", dessins.join(" + "))
-}
-
-/// Les modèles d'une famille, et les dessins importés ; le choix.
-fn choix_d_un_dessin(
-    ui: &mut Ui,
-    simulation: &Simulation,
-    actuel: Option<Dessin>,
-) -> Option<Dessin> {
-    let mut choisi = None;
-    let importes = (0..simulation.importes().len() as u32).map(Dessin::Importe);
-    let familles = Famille::TOUTES.map(|famille| {
-        let dessins = Modele::tous()
-            .filter(|m| m.fiche().famille == famille)
-            .map(Dessin::Modele);
-        (famille.nom(), dessins.collect::<Vec<_>>())
-    });
-    for (famille, dessins) in familles
-        .into_iter()
-        .chain([("Importés", importes.collect())])
-        .filter(|(_, dessins)| !dessins.is_empty())
-    {
-        ui.label(gras(famille));
-        for dessin in dessins {
-            let texte = libelle_du_dessin(simulation, dessin);
-            if ui.selectable_label(actuel == Some(dessin), texte).clicked() {
-                choisi = Some(dessin);
-            }
-        }
+        .all(|&d| panneau_texte::est_a_texte(simulation, d));
+    // Sous le dessin en grand, « Changer… » vaut pour le texte choisi : un premier dessin sans texte garde le sien
+    let premier_a_texte =
+        panneau.dessins[0].is_some_and(|d| panneau_texte::est_a_texte(simulation, d));
+    if !a_saisir || !premier_a_texte {
+        en_tete(ui, simulation, &panneau);
     }
-    choisi
-}
-
-/// Bouton « Panneau » : un menu par famille, puis l'import.
-pub fn ajout(ui: &mut Ui, simulation: &mut Simulation) {
-    if !simulation.reference_connue() {
-        ui.add_enabled(false, Button::new("Panneau"))
-            .on_disabled_hover_text(SANS_REFERENCE);
+    alertes(ui, simulation, rang);
+    // Une correction d'alerte vient de changer le panneau : la page repart de lui à l'image suivante
+    if simulation.objets()[rang].objet != Objet::Panneau(depart) {
         return;
     }
-    let mut modele_choisi = None;
-    let mut importer = false;
-    ui.menu_button("Panneau", |ui| {
-        for famille in Famille::TOUTES {
-            ui.menu_button(famille.nom(), |ui| {
-                ScrollArea::vertical()
-                    .max_height(HAUTEUR_DES_LISTES)
-                    .show(ui, |ui| {
-                        for modele in Modele::tous().filter(|m| m.fiche().famille == famille) {
-                            if ui.button(libelle(modele)).clicked() {
-                                modele_choisi = Some(modele);
-                                ui.close();
-                            }
-                        }
-                    });
-            });
-        }
-        ui.separator();
-        if ui
-            .button("Importer un dessin…")
-            .on_hover_text("SVG (au 1:5 de préférence), PNG ou JPEG, pour la séance")
-            .clicked()
-        {
-            importer = true;
-            ui.close();
-        }
+    let etendue = simulation
+        .calcul()
+        .and_then(|calcul| calcul.etendue())
+        .map(|(premier, dernier)| [premier.floor(), dernier.ceil()]);
+    let cote = simulation.cote_de_la_chaussee();
+    titre(ui, "Emplacement");
+    let avant_le_choix = panneau.carrefour.is_some();
+    if let Some(au_carrefour) = choix_de_l_emplacement(ui, simulation, avant_le_choix) {
+        simulation.placer_au_carrefour(rang, au_carrefour);
+        return;
+    }
+    if let Some(carrefour) = &mut panneau.carrefour {
+        au_carrefour(ui, simulation, rang, carrefour);
+    } else {
+        let au_dela = "vers la chaussée et au-delà";
+        distance_au_bord(ui, &mut panneau.decalage, -cote, au_dela);
+        devant_la_camera(ui, &mut panneau.abscisse, etendue);
+    }
+    let [min, max] = INCLINAISONS;
+    glissiere_a_la_molette(
+        ui,
+        "inclinaison",
+        "Penché à gauche (−) ou à droite (+)",
+        &mut panneau.inclinaison,
+        min..=max,
+        (0.1, 1, "°"),
+        "Redresse à l'œil un panneau qui paraît de travers. Molette : 0,1° par cran",
+    );
+    // La taille d'un panneau à texte vient de la hauteur de ses lettres, sous « Réglages fins »
+    if !a_texte {
+        taille(
+            ui,
+            &mut panneau.gamme,
+            cylindre.then_some(BALISE_SANS_GAMME),
+        );
+    }
+    support(ui, simulation, &mut panneau);
+    largeurs_importees(ui, simulation, &panneau);
+    let lettres = panneau_texte::lettres(simulation, rang);
+    let resume = resume_des_reglages_fins(&panneau, lettres.as_deref());
+    reglages_fins(ui, "fins du panneau", &resume, |ui| {
+        panneau_texte::choix_de_la_hauteur(ui, simulation, rang);
+        reglages_secondaires(ui, &mut panneau, cylindre);
     });
-    if let Some(modele) = modele_choisi {
-        simulation.ajouter(Objet::Panneau(Panneau {
-            dessins: [Some(Dessin::Modele(modele)), None, None],
-            ..Panneau::default()
-        }));
-    }
-    if importer {
-        simulation.demander_un_import();
+    if panneau != depart {
+        simulation.changer(rang, Objet::Panneau(panneau));
     }
 }
 
-/// Ce qu'on demande à une ligne « Sur le support ».
-enum SurLeSupport {
-    Changer(usize, Dessin),
-    Oter(usize),
-    Ajouter,
-}
-
-fn support(ui: &mut Ui, simulation: &Simulation, panneau: &mut Panneau) {
-    let mut dessins: Vec<Dessin> = panneau.dessins.iter().flatten().copied().collect();
-    let mut demande = None;
-    ui.label("Sur le support, de haut en bas");
-    for (rang, &dessin) in dessins.iter().enumerate() {
-        ui.horizontal(|ui| {
-            ComboBox::from_id_salt(("support", rang))
-                .selected_text(libelle_du_dessin(simulation, dessin))
-                .width((ui.available_width() - 40.0).max(80.0))
-                .height(HAUTEUR_DES_LISTES)
-                .truncate()
-                .show_ui(ui, |ui| {
-                    if let Some(choisi) = choix_d_un_dessin(ui, simulation, Some(dessin)) {
-                        demande = Some(SurLeSupport::Changer(rang, choisi));
+/// « Le long de la route » ou « Au carrefour » ; le choix s'il change.
+fn choix_de_l_emplacement(
+    ui: &mut Ui,
+    simulation: &Simulation,
+    au_carrefour: bool,
+) -> Option<bool> {
+    let mut choisi = au_carrefour;
+    if simulation.reference_connue() {
+        let cases = [
+            (
+                false,
+                "Le long de la route",
+                "Au bord de la chaussée tracée",
+            ),
+            (true, "Au carrefour", "Posé d'un clic, n'importe où au sol"),
+        ];
+        selecteur_segmente(ui, &mut choisi, &cases);
+    } else {
+        // Sans bord de route, seule la première case est grisée : le sélecteur commun, dont voici l'aspect, ne le permet pas
+        Frame::NONE
+            .fill(ui.visuals().extreme_bg_color)
+            .corner_radius(8)
+            .inner_margin(3)
+            .show(ui, |ui| {
+                ui.columns(2, |colonnes| {
+                    let [route, carrefour] = colonnes else {
+                        return;
+                    };
+                    let taille = vec2(route.available_width(), route.spacing().interact_size.y);
+                    route
+                        .add_enabled_ui(false, |ui| {
+                            ui.add_sized(taille, Button::selectable(!choisi, "Le long de la route"))
+                        })
+                        .inner
+                        .on_disabled_hover_text("Tracez le bord de la route dans « Caler »");
+                    let bouton = Button::selectable(choisi, "Au carrefour");
+                    if carrefour.add_sized(taille, bouton).clicked() {
+                        choisi = true;
                     }
                 });
-            if dessins.len() > 1 && bouton_icone(ui, Icone::Supprimer, "Ôter").clicked() {
-                demande = Some(SurLeSupport::Oter(rang));
-            }
+            });
+    }
+    (choisi != au_carrefour).then_some(choisi)
+}
+
+/// L'aide, « Cliquer un autre endroit » et la glissière « Tourner » d'un panneau au carrefour.
+fn au_carrefour(
+    ui: &mut Ui,
+    simulation: &mut Simulation,
+    rang: usize,
+    carrefour: &mut AuCarrefour,
+) {
+    if simulation.attend_le_pied() == Some(rang) {
+        aide(
+            ui,
+            "Cliquez au sol l'endroit du pied du panneau. Il se tournera vers vous.",
+        );
+        return;
+    }
+    let Some(position) = simulation.calcul().map(|c| c.sol.pose().position) else {
+        return;
+    };
+    let mut tourne = carrefour.tourne(position);
+    aide(
+        ui,
+        if tourne.abs() < EN_FACE {
+            "Il vous fait face. Glissez-le pour le déplacer."
+        } else {
+            "Glissez-le pour le déplacer."
+        },
+    );
+    if ui.button("Cliquer un autre endroit").clicked() {
+        simulation.attendre_le_pied(rang);
+    }
+    // La valeur n'est reprise que réglée : la recalculer ferait bouger le cap d'un rien à chaque image
+    if glissiere_a_la_molette(
+        ui,
+        "tourner",
+        "Tourner",
+        &mut tourne,
+        -180.0..=180.0,
+        (1.0, 0, "°"),
+        "0° : face à vous. Molette : 1° par cran",
+    ) {
+        carrefour.tourner(position, tourne);
+    }
+}
+
+/// Vignette, code, nom et « Changer… » du premier dessin.
+fn en_tete(ui: &mut Ui, simulation: &mut Simulation, panneau: &Panneau) {
+    let Some(dessin) = panneau.dessins[0] else {
+        return;
+    };
+    let nom = libelle_du_dessin(simulation, dessin);
+    let (code, nom) = nom.split_once(" — ").map_or((nom.clone(), None), |(c, n)| {
+        (c.to_owned(), Some(n.to_owned()))
+    });
+    let mut changer = false;
+    ui.horizontal(|ui| {
+        vignette(ui, simulation, dessin, COTE_DE_LA_VIGNETTE);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            changer = ui.button("Changer…").clicked();
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.label(gras(&code));
+                if let Some(nom) = nom {
+                    aide(ui, &nom);
+                }
+            });
         });
+    });
+    if changer {
+        simulation.ouvrir_le_catalogue(Geste::Remplacer(0));
     }
-    let place = dessins.len() < panneau.dessins.len() && !dessins.iter().any(|&d| est_cylindre(d));
-    if place && ui.button("Ajouter dessous").clicked() {
-        demande = Some(SurLeSupport::Ajouter);
+}
+
+fn vignette(ui: &mut Ui, simulation: &mut Simulation, dessin: Dessin, cote: f32) {
+    let (zone, _) = ui.allocate_exact_size(vec2(cote, cote), Sense::hover());
+    if !vignettes::peindre(ui, simulation, dessin, zone) {
+        let couleur = ui.visuals().text_color();
+        Icone::Panneau.dessiner_a_la_taille(ui, zone, couleur, cote * 0.6);
     }
-    match demande {
-        Some(SurLeSupport::Changer(rang, dessin)) => dessins[rang] = dessin,
-        Some(SurLeSupport::Oter(rang)) => {
-            dessins.remove(rang);
-        }
-        // Un panonceau de distance, le plus courant sous un autre
-        Some(SurLeSupport::Ajouter) => {
-            dessins.extend(Modele::par_code("M1 150 m").map(Dessin::Modele));
-        }
-        None => return,
-    }
-    // Une balise cylindrique est posée au sol, seule
+}
+
+/// Les dessins du mât, du haut vers le bas.
+pub fn dessins_de(panneau: &Panneau) -> Vec<Dessin> {
+    panneau.dessins.iter().flatten().copied().collect()
+}
+
+/// Une balise cylindrique est posée au sol, seule.
+pub fn poser_les_dessins(panneau: &mut Panneau, mut dessins: Vec<Dessin>) {
     if let Some(&cylindre) = dessins.iter().find(|&&d| est_cylindre(d)) {
         dessins = vec![cylindre];
     }
     panneau.dessins = std::array::from_fn(|i| dessins.get(i).copied());
 }
 
-fn est_cylindre(dessin: Dessin) -> bool {
-    matches!(dessin, Dessin::Modele(m) if m.fiche().format == Format::Cylindre)
-}
-
-fn glissiere(ui: &mut Ui, libelle: &str, valeur: &mut f64, [min, max]: [f64; 2], aide: &str) {
-    ui.label(libelle).on_hover_text(aide);
-    ui.push_id(libelle, |ui| {
-        let molette = format!("Molette : {} m par cran", nombre(PAS_AU_CENTIMETRE, 2));
-        glissiere_en_metres(ui, valeur, min..=max, PAS_AU_CENTIMETRE, &molette);
+/// « Sur le même mât » : les dessins sous le premier, et de quoi en ajouter.
+fn support(ui: &mut Ui, simulation: &mut Simulation, panneau: &mut Panneau) {
+    let dessins = dessins_de(panneau);
+    let raison = if dessins.iter().any(|&d| est_cylindre(d)) {
+        Some("Une balise cylindrique est posée au sol, seule")
+    } else {
+        (dessins.len() >= panneau.dessins.len()).then_some("Trois panneaux au plus sur un mât")
+    };
+    let mut geste = None;
+    ui.horizontal(|ui| {
+        ui.label(gras("Sur le même mât"));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let mut reponse = ui.add_enabled(raison.is_none(), Button::new("+ Ajouter dessous"));
+            if let Some(raison) = raison {
+                reponse = reponse.on_disabled_hover_text(raison);
+            }
+            if reponse.clicked() {
+                geste = Some(Geste::Dessous);
+            }
+        });
     });
+    let mut ote = None;
+    for (rang, &dessin) in dessins.iter().enumerate().skip(1) {
+        let nom = libelle_du_dessin(simulation, dessin);
+        ui.horizontal(|ui| {
+            vignette(ui, simulation, dessin, COTE_DE_LA_PETITE_VIGNETTE);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if bouton_icone(ui, Icone::Supprimer, "Ôter").clicked() {
+                    ote = Some(rang);
+                }
+                if ui.button("Changer…").clicked() {
+                    geste = Some(Geste::Remplacer(rang));
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(Label::new(nom).truncate());
+                });
+            });
+        });
+    }
+    if let Some(rang) = ote {
+        let mut restants = dessins;
+        restants.remove(rang);
+        poser_les_dessins(panneau, restants);
+    }
+    if let Some(geste) = geste {
+        simulation.ouvrir_le_catalogue(geste);
+    }
 }
 
-fn gamme(ui: &mut Ui, gamme: &mut Gamme) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Gamme");
-        for choix in Gamme::TOUTES {
-            ui.selectable_value(gamme, choix, choix.nom());
+/// « Petite, Normale, Grande », et les deux autres gammes sous « Autre ».
+fn taille(ui: &mut Ui, gamme: &mut Gamme, sans_effet: Option<&str>) {
+    titre(ui, "Taille");
+    let courantes = [
+        (Gamme::Petite, "Petite", "Gamme petite"),
+        (Gamme::Normale, "Normale", "Gamme normale"),
+        (Gamme::Grande, "Grande", "Gamme grande"),
+    ];
+    let mut choisie = *gamme;
+    let reponse = ui.add_enabled_ui(sans_effet.is_none(), |ui| {
+        // Le sélecteur prend toute la largeur qu'on lui laisse : « Autre » reste sur sa ligne
+        let cases = (ui.available_width() - LARGEUR_D_AUTRE).max(0.0);
+        ui.horizontal(|ui| {
+            ui.allocate_ui(vec2(cases, ui.spacing().interact_size.y), |ui| {
+                selecteur_segmente(ui, &mut choisie, &courantes);
+            });
+            ui.menu_button("Autre ▾", |ui| {
+                for autre in [Gamme::Miniature, Gamme::TresGrande] {
+                    if ui.selectable_label(*gamme == autre, autre.nom()).clicked() {
+                        choisie = autre;
+                        ui.close();
+                    }
+                }
+            });
+        });
+        if !courantes.iter().any(|&(g, ..)| g == *gamme) {
+            aide(ui, &format!("Gamme choisie : {}", gamme.nom()));
         }
     });
-}
-
-fn placement(ui: &mut Ui, panneau: &mut Panneau, etendue: Option<[f64; 2]>, cylindre: bool) {
-    ui.add_enabled_ui(!cylindre, |ui| gamme(ui, &mut panneau.gamme));
-    let decalages = [-DECALAGE_MAX, DECALAGE_MAX];
-    glissiere(ui, "Décalage", &mut panneau.decalage, decalages, "Du pied");
-    if let Some(bornes) = etendue {
-        glissiere(
-            ui,
-            "Distance",
-            &mut panneau.abscisse,
-            bornes,
-            "Le long de la route",
-        );
+    if let Some(raison) = sans_effet {
+        reponse.response.on_disabled_hover_text(raison);
+        aide(ui, raison);
     }
-    ui.add_enabled_ui(!cylindre, |ui| {
-        let aide = "Du pied au bas du dernier panneau";
-        glissiere(
-            ui,
-            "Hauteur sous panneau",
-            &mut panneau.hauteur,
-            HAUTEURS,
-            aide,
-        );
-    });
-    glissiere(
-        ui,
-        "Niveau de l'accotement",
-        &mut panneau.pied,
-        NIVEAUX_DE_L_ACCOTEMENT,
-        "Fossé (négatif) ou talus (positif), par rapport à la chaussée prolongée",
-    );
-    ui.add_enabled_ui(!cylindre, |ui| {
-        ui.label("Rotation vers l'extérieur");
-        let [min, max] = ROTATIONS;
-        ui.add(
-            Slider::new(&mut panneau.rotation, min..=max)
-                .step_by(1.0)
-                .fixed_decimals(0)
-                .suffix("°"),
-        );
-    });
-    ui.add_enabled_ui(!cylindre, |ui| {
-        ui.checkbox(
-            &mut panneau.retourne,
-            "Retourner (lu en venant de l'autre sens)",
-        );
-    });
-}
-
-fn serie(ui: &mut Ui, repetition: &mut Option<Repetition>) {
-    let mut en_serie = repetition.is_some();
-    if ui.checkbox(&mut en_serie, "En série").changed() {
-        *repetition = en_serie.then_some(SERIE_PROPOSEE);
-    }
-    let Some(serie) = repetition else {
-        return;
-    };
-    let [min, max] = EXEMPLAIRES;
-    ui.label("Nombre");
-    ui.add(Slider::new(&mut serie.nombre, min..=max));
-    let aide = "Entre deux exemplaires, vers l'avant";
-    glissiere(ui, "Intervalle", &mut serie.intervalle, INTERVALLES, aide);
+    *gamme = choisie;
 }
 
 /// Largeur des dessins importés que porte le panneau.
@@ -293,15 +388,24 @@ fn largeurs_importees(ui: &mut Ui, simulation: &mut Simulation, panneau: &Pannea
         Dessin::Modele(_) => None,
     });
     for rang in rangs {
-        let Some(dessin) = simulation.importes().get(rang) else {
+        let dessin = simulation.importes().get(rang);
+        let Some(dessin) = dessin.filter(|d| d.compose.is_none()) else {
             continue;
         };
         let (nom, mut largeur) = (dessin.nom.clone(), dessin.taille[0]);
         let avant = largeur;
         ui.push_id(("import", rang), |ui| {
-            let aide = "La hauteur suit ; vaut pour tous les panneaux qui le portent";
             let libelle = format!("Largeur de « {nom} »");
-            glissiere(ui, &libelle, &mut largeur, LARGEURS_IMPORTEES, aide);
+            let [min, max] = LARGEURS_IMPORTEES;
+            glissiere_en_metres(
+                ui,
+                "largeur",
+                &libelle,
+                &mut largeur,
+                min..=max,
+                PAS_AU_CENTIMETRE,
+                "La hauteur suit ; vaut pour tous les panneaux qui le portent",
+            );
         });
         if largeur != avant {
             simulation.regler_la_largeur_importee(rang, largeur);
@@ -309,101 +413,99 @@ fn largeurs_importees(ui: &mut Ui, simulation: &mut Simulation, panneau: &Pannea
     }
 }
 
-fn alertes(ui: &mut Ui, simulation: &Simulation, panneau: &Panneau) {
-    for alerte in simulation.alertes_de(panneau) {
-        vigilance(ui, &format!("{} — {}", alerte.texte, alerte.source));
+/// « Lettres de 100 mm · hauteur 1,00 m · tourné de 3° · un seul ».
+fn resume_des_reglages_fins(panneau: &Panneau, lettres: Option<&str>) -> String {
+    let hauteur = lettres.map_or_else(
+        || "Hauteur".to_owned(),
+        |lettres| format!("Lettres de {lettres} · hauteur"),
+    );
+    let hauteur = format!("{hauteur} {} m", nombre(panneau.hauteur, 2));
+    // Au carrefour, la rotation et la série n'ont pas d'effet
+    if panneau.carrefour.is_some() {
+        return hauteur;
     }
+    let serie = panneau.repetition.map_or_else(
+        || "un seul".to_owned(),
+        |serie| format!("répété {} fois", serie.nombre),
+    );
+    format!(
+        "{hauteur} · tourné de {}° · {serie}",
+        nombre(panneau.rotation, 0)
+    )
 }
 
-/// Réglages du panneau de rang `rang`.
-pub fn reglages(ui: &mut Ui, simulation: &mut Simulation, rang: usize, etendue: Option<[f64; 2]>) {
-    let Some(Objet::Panneau(depart)) = simulation.objets().get(rang).map(|pose| pose.objet) else {
+fn reglages_secondaires(ui: &mut Ui, panneau: &mut Panneau, cylindre: bool) {
+    let au_centimetre = "Molette : 1 cm par cran";
+    ui.add_enabled_ui(!cylindre, |ui| {
+        let [min, max] = HAUTEURS;
+        glissiere_en_metres(
+            ui,
+            "hauteur",
+            "Hauteur sous le panneau",
+            &mut panneau.hauteur,
+            min..=max,
+            PAS_AU_CENTIMETRE,
+            au_centimetre,
+        );
+    });
+    let [min, max] = NIVEAUX_DE_L_ACCOTEMENT;
+    glissiere_en_metres(
+        ui,
+        "pied",
+        "Pied : fossé (−) ou talus (+)",
+        &mut panneau.pied,
+        min..=max,
+        PAS_AU_CENTIMETRE,
+        au_centimetre,
+    );
+    if panneau.carrefour.is_some() {
+        return;
+    }
+    ui.add_enabled_ui(!cylindre, |ui| {
+        let [min, max] = ROTATIONS;
+        glissiere(
+            ui,
+            "rotation",
+            "Tourné vers l'extérieur",
+            &mut panneau.rotation,
+            min..=max,
+            (1.0, 0, "°"),
+        );
+        ui.checkbox(&mut panneau.retourne, "Vu de dos, pour l'autre sens");
+    });
+    serie(ui, &mut panneau.repetition);
+}
+
+fn serie(ui: &mut Ui, repetition: &mut Option<Repetition>) {
+    let mut en_serie = repetition.is_some();
+    if ui
+        .checkbox(&mut en_serie, "Répéter le long de la route")
+        .changed()
+    {
+        *repetition = en_serie.then_some(SERIE_PROPOSEE);
+    }
+    let Some(serie) = repetition else {
         return;
     };
-    let mut panneau = depart;
-    let cylindre = panneau.dessins[0].is_some_and(est_cylindre);
-    support(ui, simulation, &mut panneau);
-    placement(ui, &mut panneau, etendue, cylindre);
-    serie(ui, &mut panneau.repetition);
-    if panneau != depart {
-        simulation.changer(rang, Objet::Panneau(panneau));
-    }
-    largeurs_importees(ui, simulation, &panneau);
-    alertes(ui, simulation, &panneau);
-}
-
-/// « 43° de haut, au sud-ouest ».
-fn texte_du_soleil(soleil: Option<Soleil>) -> String {
-    const POINTS: [&str; 8] = [
-        "au nord",
-        "au nord-est",
-        "à l'est",
-        "au sud-est",
-        "au sud",
-        "au sud-ouest",
-        "à l'ouest",
-        "au nord-ouest",
-    ];
-    let Some(soleil) = soleil else {
-        return "Photo sans date : pas d'ombre".to_owned();
-    };
-    if soleil.hauteur <= 0.0 {
-        return "Soleil : sous l'horizon, pas d'ombre".to_owned();
-    }
-    let point = POINTS[(soleil.azimut / 45.0).round() as usize % POINTS.len()];
-    format!("Soleil : {}° de haut, {point}", nombre(soleil.hauteur, 0))
-}
-
-/// Lieu, ombres et luminosité, communs à toutes les photos.
-pub fn affichage(ui: &mut Ui, simulation: &mut Simulation) {
-    let mut reglages = simulation.affichage();
-    ui.horizontal_wrapped(|ui| {
-        ui.selectable_value(&mut reglages.lieu, Lieu::RaseCampagne, "Rase campagne")
-            .on_hover_text("Pour les alertes d'implantation des panneaux");
-        ui.selectable_value(&mut reglages.lieu, Lieu::Agglomeration, "Agglomération");
-    });
-    ui.checkbox(&mut reglages.ombres, "Ombres portées")
-        .on_hover_text(ETEINDRE_PAR_CIEL_COUVERT);
-    if reglages.ombres {
-        pourcentage(ui, "Force des ombres", &mut reglages.force_des_ombres);
-    }
-    ui.label("Luminosité des panneaux");
-    let mut cent = (reglages.luminosite_des_panneaux * 100.0).round();
-    let [min, max] = LUMINOSITES;
-    let luminosite = Slider::new(&mut cent, min..=max)
-        .step_by(1.0)
-        .fixed_decimals(0)
-        .suffix(" %");
-    if ui.add(luminosite).changed() {
-        reglages.luminosite_des_panneaux = cent / 100.0;
-    }
-    ui.label(
-        RichText::new(texte_du_soleil(simulation.soleil()))
-            .small()
-            .weak(),
+    let [min, max] = EXEMPLAIRES;
+    ui.label("Nombre");
+    ui.add(Slider::new(&mut serie.nombre, min..=max));
+    let [min, max] = INTERVALLES;
+    glissiere_en_metres(
+        ui,
+        "intervalle",
+        "Intervalle entre deux, vers l'avant",
+        &mut serie.intervalle,
+        min..=max,
+        PAS_AU_CENTIMETRE,
+        "Molette : 1 cm par cran",
     );
-    if reglages != simulation.affichage() {
-        simulation.regler_l_affichage(reglages);
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::simulation::essais::scene;
-
-    #[test]
-    fn le_soleil_se_dit_en_une_ligne() {
-        let soleil = Soleil {
-            azimut: 230.0,
-            hauteur: 43.2,
-        };
-        assert_eq!(
-            texte_du_soleil(Some(soleil)),
-            "Soleil : 43° de haut, au sud-ouest"
-        );
-        assert!(texte_du_soleil(None).contains("sans date"));
-    }
 
     #[test]
     fn les_reglages_d_un_panneau_s_affichent_sans_le_changer() {
@@ -413,7 +515,7 @@ mod tests {
         let contexte = eframe::egui::Context::default();
         contexte
             .run_ui(Default::default(), |ui| {
-                crate::simulation::panneau_amenagement::afficher(ui, &mut simulation);
+                crate::simulation::panneau_objet::afficher(ui, &mut simulation);
             })
             .textures_delta
             .clear();

@@ -3,18 +3,20 @@
 
 //! Contour, dans la photo, d'un objet posé : ce qu'on saisit à la souris et ce qu'on entoure.
 
+use std::sync::Arc;
+
 use coeur::hauteur::Direction;
 use coeur::simulation::milieu::Milieu;
 use coeur::simulation::objets::{LARGEUR_LIGNE_DE_BANDE_U, Objet, largeur_de_ligne};
 
 use crate::simulation::calcul::{Calcul, Sommet};
-use crate::simulation::signaux::silhouettes;
+use crate::simulation::signaux::{Importes, silhouettes};
 
 /// Stations de chaque grand côté d'une marque : les deux bouts et trois entre eux, pour suivre un virage.
 const STATIONS_D_UNE_MARQUE: u32 = 5;
 
 pub enum Forme {
-    /// Une ligne : son axe et ses deux bords, station par station.
+    /// Une ligne ou un aplat : son axe et ses deux bords, station par station.
     Ligne(Vec<[Option<Direction>; 3]>),
     /// Une marque : son pourtour fermé.
     Marque(Vec<Option<Direction>>),
@@ -22,10 +24,23 @@ pub enum Forme {
     Panneau(Vec<Vec<Direction>>),
 }
 
+/// Formes au sol gardées au plus : un objet qu'on glisse en ajoute une à chaque mouvement.
+const FORMES_GARDEES: usize = 256;
+
+/// Les formes au sol déjà calculées : la souris les relit à chaque image, alors qu'elles ne changent qu'avec l'objet, le
+/// milieu de la chaussée ou u.
+#[derive(Default)]
+pub struct FormesAuSol {
+    /// Ce dont toutes dépendent.
+    selon: Option<(Milieu, f64)>,
+    faites: Vec<(Objet, Arc<Forme>)>,
+}
+
 /// Décalage (m) à une abscisse.
 type Axe<'a> = Box<dyn Fn(f64) -> f64 + 'a>;
 
-/// Décalage à chaque abscisse et largeur (m) de la ligne d'une bande ou d'une ligne ; `None` pour une marque.
+/// Décalage à chaque abscisse et largeur (m) d'une bande (sa ligne), d'une ligne ou d'un aplat ; `None` pour une
+/// marque ou un panneau.
 fn axe_de_ligne<'a>(
     calcul: &Calcul,
     objet: &'a Objet,
@@ -42,6 +57,7 @@ fn axe_de_ligne<'a>(
             Box::new(move |x| milieu.decalage_de(ligne, x)),
             largeur_de_ligne(ligne.largeur_u, u_cm),
         )),
+        Objet::Aplat(aplat) => Some((Box::new(move |_| aplat.decalage), aplat.largeur)),
         Objet::Marque(_) | Objet::Panneau(_) => None,
     }
 }
@@ -50,19 +66,42 @@ fn directions<const N: usize>(stations: &[[Sommet; N]], colonne: usize) -> Vec<O
     stations.iter().map(|s| s[colonne].direction).collect()
 }
 
-/// Forme de `objet`, u valant `u_cm` cm ; `None` sans ligne de référence ou hors de ses bouts. `importees` : les
-/// dimensions des dessins importés.
+/// Forme de `objet`, u valant `u_cm` cm ; `None` sans ligne de référence ou hors de ses bouts, sauf pour un panneau au
+/// carrefour, qui s'en passe.
 pub fn forme(
     calcul: &Calcul,
     objet: &Objet,
-    milieu: &Milieu,
+    milieu: Option<&Milieu>,
     u_cm: f64,
-    importees: &[[f64; 2]],
-) -> Option<Forme> {
+    importes: Importes,
+) -> Option<Arc<Forme>> {
+    if let Objet::Panneau(panneau) = objet {
+        let formes = silhouettes(calcul, milieu, importes, panneau);
+        return (!formes.is_empty()).then(|| Arc::new(Forme::Panneau(formes)));
+    }
+    let milieu = milieu?;
+    let mut gardees = calcul.formes.borrow_mut();
+    let a_jour = |(m, u): &(Milieu, f64)| m == milieu && *u == u_cm;
+    if !gardees.selon.as_ref().is_some_and(a_jour) || gardees.faites.len() >= FORMES_GARDEES {
+        *gardees = FormesAuSol {
+            selon: Some((milieu.clone(), u_cm)),
+            faites: Vec::new(),
+        };
+    }
+    if let Some((_, faite)) = gardees.faites.iter().find(|(o, _)| o == objet) {
+        return Some(Arc::clone(faite));
+    }
+    let faite = Arc::new(forme_au_sol(calcul, objet, milieu, u_cm)?);
+    gardees.faites.push((*objet, Arc::clone(&faite)));
+    Some(faite)
+}
+
+fn forme_au_sol(calcul: &Calcul, objet: &Objet, milieu: &Milieu, u_cm: f64) -> Option<Forme> {
     let (premier, dernier) = calcul.etendue()?;
     let (debut, fin) = match objet {
         Objet::Bande(bande) => (bande.debut, bande.fin),
         Objet::Ligne(ligne) => (ligne.debut, ligne.fin),
+        Objet::Aplat(aplat) => (aplat.debut, aplat.fin),
         Objet::Marque(marque) => {
             let (largeur, longueur) = marque.motif.dimensions();
             let demi = longueur / 2.0;
@@ -76,10 +115,7 @@ pub fn forme(
             pourtour.extend(directions(&stations, 1).into_iter().rev());
             return Some(Forme::Marque(pourtour));
         }
-        Objet::Panneau(panneau) => {
-            let formes = silhouettes(calcul, milieu, importees, panneau);
-            return (!formes.is_empty()).then_some(Forme::Panneau(formes));
-        }
+        Objet::Panneau(_) => return None,
     };
     let (mut debut, mut fin) = (
         debut.map_or(premier, |d| d.max(premier)),

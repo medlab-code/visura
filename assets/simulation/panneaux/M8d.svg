@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="100.09mm" height="40.07mm" viewBox="0 0 10009 4007" preserveAspectRatio="xMidYMid" fill-rule="evenodd" stroke-width="28.222" stroke-linejoin="round" xml:space="preserve" id="svg18">
+  <g class="SlideGroup" id="g18" transform="translate(-5520,-9012)">
+    <path fill="#ffffff" stroke="none" d="m 5522,10015 v 1999 c 0,668 333,1002 1000,1002 h 8003 c 667,0 1001,-334 1001,-1002 v -1999 c 0,-667 -334,-1001 -1001,-1001 H 6522 c -667,0 -1000,334 -1000,1001 z" id="complement-blanc-1" />
+    <path fill="#1b1918" stroke="none" d="m 7602,10715 h 4708 L 11049,9462 h 841 l 1558,1555 -1558,1555 h -838 l 1258,-1258 H 7602 Z" id="path13" />
+    <path fill="none" stroke="#1b1918" stroke-width="3" stroke-linejoin="miter" d="m 7602,10715 h 4708 L 11049,9462 h 841 l 1558,1555 -1558,1555 h -838 l 1258,-1258 H 7602 Z" id="path14" />
+    <path fill="none" stroke="#1b1918" stroke-width="3" stroke-linejoin="miter" d="m 5522,10015 v 1999 c 0,668 333,1002 1000,1002 h 8003 c 667,0 1001,-334 1001,-1002 v -1999 c 0,-667 -334,-1001 -1001,-1001 H 6522 c -667,0 -1000,334 -1000,1001 z" id="path15" />
+  </g>
+</svg>
