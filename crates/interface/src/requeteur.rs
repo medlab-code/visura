@@ -12,9 +12,11 @@ use eframe::egui::{
     Align2, Area, Button, Context, Frame, Id, Key, Order, Pos2, Rect, ScrollArea, TextEdit, Ui,
     pos2, vec2,
 };
+use geo::Point2;
 use geo::departements::Departement;
-use geo::geodesie::LonLat;
+use geo::geodesie::{LonLat, lambert93_vers_wgs84};
 use services::ClientWeb;
+use services::panoramax::identifiant_photo;
 use services::requeteur::{
     PointPr, PrRoute, SuggestionLieu, contour_commune, localiser_pr_oriente, normaliser_route,
     prs_de_route, rechercher_lieux, routes_du_departement,
@@ -45,7 +47,18 @@ pub enum ActionRequeteur {
         effacer_contour: bool,
     },
     ContourCommune(Vec<Vec<LonLat>>),
+    OuvrirPhoto(String),
     EffacerRepere,
+}
+
+/// Interprétation locale de la saisie dans le champ lieu : coordonnées WGS 84 / Lambert 93 ou UUID Panoramax.
+#[derive(Clone, Debug, PartialEq)]
+enum SaisieDirecte {
+    Coordonnees {
+        position: LonLat,
+        systeme: &'static str,
+    },
+    Photo(String),
 }
 
 /// Lecture d'un service, sur un fil de fond.
@@ -58,6 +71,8 @@ pub struct RequeteurGeo {
     champ_lieu: String,
     suggestions: Vec<SuggestionLieu>,
     suggestions_ouvertes: bool,
+    directe_ouverte: bool,
+    focus_demande: bool,
     /// Réponses déjà reçues, par texte cherché : effacer une lettre ou refaire une recherche n'attend plus le réseau.
     lieux_connus: HashMap<String, Vec<SuggestionLieu>>,
     en_attente_lieu: Option<Instant>,
@@ -105,6 +120,8 @@ impl RequeteurGeo {
             champ_lieu: String::new(),
             suggestions: Vec::new(),
             suggestions_ouvertes: false,
+            directe_ouverte: false,
+            focus_demande: false,
             lieux_connus: HashMap::new(),
             en_attente_lieu: None,
             tache_lieu: None,
@@ -244,6 +261,11 @@ impl RequeteurGeo {
         self.point_pr.take()
     }
 
+    /// Donne le focus au champ de recherche de lieu au prochain affichage.
+    pub fn demander_le_focus(&mut self) {
+        self.focus_demande = true;
+    }
+
     fn assurer_routes_chargees(&mut self, ctx: &Context) {
         if self.routes.is_some() || self.tache_routes.is_some() {
             return;
@@ -372,31 +394,42 @@ impl RequeteurGeo {
             let resp = ui.add(
                 TextEdit::singleline(&mut self.champ_lieu)
                     .desired_width(largeur_champ)
-                    .hint_text("Rechercher un lieu…"),
+                    .hint_text("Lieu, coordonnées ou ID photo…"),
             );
+            if std::mem::take(&mut self.focus_demande) {
+                resp.request_focus();
+            }
             if resp.changed() {
                 self.suggestions.clear();
                 self.suggestions_ouvertes = false;
                 self.tache_lieu = None;
                 self.en_attente_lieu = None;
                 let texte = self.champ_lieu.trim();
-                if let Some(connus) = self.lieux_connus.get(texte) {
-                    self.suggestions.clone_from(connus);
-                    self.suggestions_ouvertes = !connus.is_empty();
-                    self.message_erreur = None;
-                } else if texte.chars().count() >= LONGUEUR_MIN_LIEU {
-                    self.en_attente_lieu = Some(Instant::now() + DELAI_FRAPPE);
-                    ui.ctx().request_repaint_after(DELAI_FRAPPE);
+                self.directe_ouverte = saisie_directe(texte).is_some();
+                if !self.directe_ouverte {
+                    if let Some(connus) = self.lieux_connus.get(texte) {
+                        self.suggestions.clone_from(connus);
+                        self.suggestions_ouvertes = !connus.is_empty();
+                        self.message_erreur = None;
+                    } else if texte.chars().count() >= LONGUEUR_MIN_LIEU {
+                        self.en_attente_lieu = Some(Instant::now() + DELAI_FRAPPE);
+                        ui.ctx().request_repaint_after(DELAI_FRAPPE);
+                    }
                 }
             }
-            if resp.gained_focus() && !self.suggestions.is_empty() {
-                self.suggestions_ouvertes = true;
+            if resp.gained_focus() {
+                if saisie_directe(self.champ_lieu.trim()).is_some() {
+                    self.directe_ouverte = true;
+                } else if !self.suggestions.is_empty() {
+                    self.suggestions_ouvertes = true;
+                }
             }
-            if resp.lost_focus()
-                && ui.input(|i| i.key_pressed(Key::Enter))
-                && let Some(premier) = self.suggestions.first().cloned()
-            {
-                self.choisir_lieu(ui.ctx(), premier, actions);
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                if let Some(directe) = saisie_directe(self.champ_lieu.trim()) {
+                    self.appliquer_saisie_directe(directe, actions);
+                } else if let Some(premier) = self.suggestions.first().cloned() {
+                    self.choisir_lieu(ui.ctx(), premier, actions);
+                }
             }
             if ui
                 .add_enabled(!self.champ_lieu.is_empty(), theme::bouton_carre(ui, "✕"))
@@ -406,6 +439,7 @@ impl RequeteurGeo {
                 self.champ_lieu.clear();
                 self.suggestions.clear();
                 self.suggestions_ouvertes = false;
+                self.directe_ouverte = false;
                 self.en_attente_lieu = None;
                 self.tache_lieu = None;
                 self.tache_contour = None;
@@ -413,7 +447,25 @@ impl RequeteurGeo {
             }
         });
 
-        if self.suggestions_ouvertes && !self.suggestions.is_empty() {
+        if self.directe_ouverte
+            && let Some(directe) = saisie_directe(self.champ_lieu.trim())
+        {
+            let libelle = match &directe {
+                SaisieDirecte::Coordonnees { position, systeme } => {
+                    format!(
+                        "Aller en {systeme} ({:.6}, {:.6})",
+                        position.lat, position.lon
+                    )
+                }
+                SaisieDirecte::Photo(id) => format!("Ouvrir la photo {id}"),
+            };
+            Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if ui.selectable_label(false, libelle).clicked() {
+                    self.appliquer_saisie_directe(directe, actions);
+                }
+            });
+        } else if self.suggestions_ouvertes && !self.suggestions.is_empty() {
             let choix = self.suggestions.clone();
             Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -430,6 +482,28 @@ impl RequeteurGeo {
                     }
                 });
             });
+        }
+    }
+
+    fn appliquer_saisie_directe(
+        &mut self,
+        directe: SaisieDirecte,
+        actions: &mut Vec<ActionRequeteur>,
+    ) {
+        self.directe_ouverte = false;
+        self.suggestions_ouvertes = false;
+        self.tache_contour = None;
+        self.message_erreur = None;
+        match directe {
+            SaisieDirecte::Coordonnees { position, .. } => {
+                actions.push(ActionRequeteur::Centrer {
+                    position,
+                    zoom: 17.0,
+                    marquer: true,
+                    effacer_contour: true,
+                });
+            }
+            SaisieDirecte::Photo(id) => actions.push(ActionRequeteur::OuvrirPhoto(id)),
         }
     }
 
@@ -623,6 +697,64 @@ impl RequeteurGeo {
     }
 }
 
+/// Reconnaît une saisie directe de coordonnées ou d'un identifiant/lien Panoramax.
+fn saisie_directe(texte: &str) -> Option<SaisieDirecte> {
+    if let Some((position, systeme)) = analyser_coordonnees(texte) {
+        return Some(SaisieDirecte::Coordonnees { position, systeme });
+    }
+    identifiant_photo(texte).map(SaisieDirecte::Photo)
+}
+
+/// Lit une paire de coordonnées en WGS 84 (degrés) ou Lambert 93 (mètres, EPSG:2154).
+pub fn analyser_coordonnees(texte: &str) -> Option<(LonLat, &'static str)> {
+    let (a_str, b_str) = separer_paire(texte.trim())?;
+    let a = parser_nombre(a_str)?;
+    let b = parser_nombre(b_str)?;
+
+    if (90_000.0..=1_300_000.0).contains(&a) && (6_000_000.0..=7_200_000.0).contains(&b) {
+        return Some((lambert93_vers_wgs84(Point2 { x: a, y: b }), "Lambert 93"));
+    }
+
+    let a_decimale = a_str.contains('.') || a_str.contains(',');
+    let b_decimale = b_str.contains('.') || b_str.contains(',');
+    if !a_decimale && !b_decimale {
+        return None;
+    }
+
+    if (40.0..=52.0).contains(&a) && (-6.0..=11.0).contains(&b) {
+        return Some((LonLat { lon: b, lat: a }, "WGS 84"));
+    }
+    if (-6.0..=11.0).contains(&a) && (40.0..=52.0).contains(&b) {
+        return Some((LonLat { lon: a, lat: b }, "WGS 84"));
+    }
+    if a.abs() <= 90.0 && b.abs() <= 180.0 {
+        return Some((LonLat { lon: b, lat: a }, "WGS 84"));
+    }
+    None
+}
+
+fn separer_paire(texte: &str) -> Option<(&str, &str)> {
+    if let Some((a, b)) = texte.split_once(';') {
+        return (!b.contains(';')).then_some((a.trim(), b.trim()));
+    }
+    let morceaux: Vec<&str> = texte.split_whitespace().collect();
+    if morceaux.len() == 2 {
+        return Some((morceaux[0].trim_end_matches(',').trim(), morceaux[1].trim()));
+    }
+    if morceaux.len() == 1
+        && let Some((a, b)) = texte.split_once(',')
+        && !b.contains(',')
+    {
+        return Some((a.trim(), b.trim()));
+    }
+    None
+}
+
+fn parser_nombre(texte: &str) -> Option<f64> {
+    let normalise = texte.replace(',', ".");
+    normalise.parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -730,5 +862,87 @@ mod tests {
         requeteur.tache_loc = Some(Tache::lancer(&Context::default(), || panic!("essai")));
         relever_jusqu_a(&mut requeteur, |r| r.tache_loc.is_none());
         assert!(requeteur.message_erreur.is_some());
+    }
+
+    #[test]
+    fn demander_le_focus_active_le_champ_de_lieu() {
+        let mut requeteur = requeteur();
+        let contexte = Context::default();
+        let zone = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let barre = Rect::from_min_size(pos2(10.0, 10.0), vec2(40.0, 120.0));
+
+        contexte
+            .run_ui(Default::default(), |ui| {
+                requeteur.afficher(ui.ctx(), zone, barre);
+            })
+            .textures_delta
+            .clear();
+        assert!(!contexte.text_edit_focused());
+
+        requeteur.demander_le_focus();
+        contexte
+            .run_ui(Default::default(), |ui| {
+                requeteur.afficher(ui.ctx(), zone, barre);
+            })
+            .textures_delta
+            .clear();
+        assert!(contexte.text_edit_focused());
+        assert!(!requeteur.focus_demande);
+    }
+
+    #[test]
+    fn analyser_coordonnees_lit_wgs84_et_lambert93_sans_confondre_une_adresse() {
+        let (p, sys) = analyser_coordonnees("47.321540, 5.041230").expect("WGS 84");
+        assert_eq!(sys, "WGS 84");
+        assert!((p.lat - 47.32154).abs() < 1e-6 && (p.lon - 5.04123).abs() < 1e-6);
+
+        let (p_fr, sys_fr) = analyser_coordonnees("47,321540 ; 5,041230").expect("WGS 84 fr");
+        assert_eq!(sys_fr, "WGS 84");
+        assert!((p_fr.lat - 47.32154).abs() < 1e-6);
+
+        let (p_lonlat, _) = analyser_coordonnees("5.04123, 47.32154").expect("lon lat France");
+        assert!((p_lonlat.lat - 47.32154).abs() < 1e-6);
+
+        let (p_l93, sys_l93) = analyser_coordonnees("854312.4 6692841.2").expect("Lambert 93");
+        assert_eq!(sys_l93, "Lambert 93");
+        assert!((p_l93.lat - 47.32).abs() < 0.05 && (p_l93.lon - 5.04).abs() < 0.05);
+
+        assert_eq!(analyser_coordonnees("21000 Dijon"), None);
+        assert_eq!(analyser_coordonnees("12 45"), None);
+    }
+
+    #[test]
+    fn saisie_directe_reconnait_coordonnees_et_uuid_et_emet_les_actions() {
+        let mut requeteur = requeteur();
+        let id = "333ff0ba-b1e5-4038-983f-5cff95b45f6b";
+        assert_eq!(
+            saisie_directe(&format!("https://panoramax.ign.fr/#focus=pic&pic={id}")),
+            Some(SaisieDirecte::Photo(id.to_owned()))
+        );
+
+        let mut actions = Vec::new();
+        requeteur.appliquer_saisie_directe(SaisieDirecte::Photo(id.to_owned()), &mut actions);
+        assert!(matches!(
+            actions.as_slice(),
+            [ActionRequeteur::OuvrirPhoto(u)] if u == id
+        ));
+
+        actions.clear();
+        let pos = LonLat {
+            lon: 5.04123,
+            lat: 47.32154,
+        };
+        requeteur.appliquer_saisie_directe(
+            SaisieDirecte::Coordonnees {
+                position: pos,
+                systeme: "WGS 84",
+            },
+            &mut actions,
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [ActionRequeteur::Centrer { position, zoom, marquer: true, effacer_contour: true }]
+                if (*zoom - 17.0).abs() < 1e-9 && (position.lat - 47.32154).abs() < 1e-6
+        ));
     }
 }

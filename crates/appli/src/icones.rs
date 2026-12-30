@@ -24,7 +24,7 @@ macro_rules! icone {
     };
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icone {
     Informations,
     Mesures,
@@ -71,6 +71,7 @@ pub enum Icone {
     QuitterPleinEcran,
     Echanger,
     Detacher,
+    Recentrer,
     Menu,
     Deplier,
     Replier,
@@ -215,6 +216,10 @@ impl Icone {
             Self::Detacher => icone!(
                 "detacher",
                 r#"<path d="M11 6H5v13h13v-6M11 13l9-9M14 4h6v6"/>"#
+            ),
+            Self::Recentrer => icone!(
+                "recentrer",
+                r#"<circle cx="12" cy="12" r="5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>"#
             ),
             Self::Menu => icone!("menu", r#"<path d="M4 7h16M4 12h16M4 17h16"/>"#),
             Self::Deplier => icone!("deplier", r#"<path d="m6 15 6-6 6 6"/>"#),

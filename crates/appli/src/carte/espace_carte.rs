@@ -23,6 +23,8 @@ use crate::photo::barre_photo::{self, Demande};
 const ECART_BOUTONS: f32 = 2.0;
 /// Largeur de la barre verticale, bords du cadre compris.
 const LARGEUR_BARRE_VERTICALE: f32 = barre_outils_carte::LARGEUR_ICONE_SEULE + 16.0;
+/// Hauteur minimale de la carte pour garder la barre en colonne sans la couper.
+const HAUTEUR_MIN_BARRE_VERTICALE: f32 = 265.0;
 /// Espace entre les boutons et les messages d'état.
 const ECART_ETAT: f32 = 6.0;
 
@@ -41,12 +43,12 @@ enum FormeBarre {
 }
 
 impl FormeBarre {
-    fn choisir(disposition: Disposition, largeur_carte: f32) -> Self {
+    fn choisir(disposition: Disposition, taille_carte: Vec2) -> Self {
         let cote_a_cote =
             requeteur::LARGEUR_MIN_CARTE + requeteur::MARGE_CARTE + LARGEUR_BARRE_VERTICALE;
         if disposition != Disposition::Normale {
             Self::Complete
-        } else if largeur_carte >= cote_a_cote {
+        } else if taille_carte.x >= cote_a_cote && taille_carte.y >= HAUTEUR_MIN_BARRE_VERTICALE {
             Self::Verticale
         } else {
             Self::EnLigne
@@ -100,6 +102,7 @@ impl Visura {
                 sig: Some(&self.sig),
                 parcelles: self.parcelle_visee.en_evidence(),
                 masquer_metropoles: self.filtres.masquer_metropoles,
+                photo_ouverte: self.photo.as_ref().map(|p| p.fiche.position),
             },
         );
         let duree_s = depart.elapsed().as_secs_f32();
@@ -118,13 +121,13 @@ impl Visura {
         };
         if requeteur && let Some(barre) = barre {
             for action in self.requeteur.afficher(ui.ctx(), zone, barre) {
-                self.suivre_le_requeteur(action);
+                self.suivre_le_requeteur(ui.ctx(), action);
             }
         }
         CarteAffichee { action, duree_s }
     }
 
-    fn suivre_le_requeteur(&mut self, action: ActionRequeteur) {
+    fn suivre_le_requeteur(&mut self, contexte: &eframe::egui::Context, action: ActionRequeteur) {
         match action {
             ActionRequeteur::Centrer {
                 position,
@@ -143,6 +146,7 @@ impl Visura {
             ActionRequeteur::ContourCommune(anneaux) => {
                 self.carte.definir_repere_recherche(None, Some(anneaux));
             }
+            ActionRequeteur::OuvrirPhoto(id) => self.aller_a(contexte, &id, None),
             ActionRequeteur::EffacerRepere => self.carte.definir_repere_recherche(None, None),
         }
     }
@@ -166,7 +170,7 @@ impl Visura {
         let cadre = Frame::window(ui.style());
         let largeur_contenu =
             (zone_carte.width() - 2.0 * marge - cadre.total_margin().sum().x).max(0.0);
-        let forme = FormeBarre::choisir(self.affichage.disposition, zone_carte.width());
+        let forme = FormeBarre::choisir(self.affichage.disposition, zone_carte.size());
         // Couchée, elle commence au même bord que la recherche, en dessous.
         let gauche = if forme == FormeBarre::EnLigne {
             zone_carte.right() - marge - requeteur::LARGEUR_CADRE
@@ -205,6 +209,24 @@ impl Visura {
             self.affichage.disposition = self.affichage.disposition.detachee();
             ui.ctx().request_repaint();
         }
+        let pos_photo = self.photo.as_ref().map(|p| p.fiche.position);
+        let clic_recentrer = ui
+            .add_enabled_ui(pos_photo.is_some(), |ui| {
+                barre_outils_carte::bouton_de_barre(
+                    ui,
+                    crate::icones::Icone::Recentrer,
+                    None,
+                    false,
+                    "Recentrer la carte sur la photo ouverte",
+                )
+            })
+            .inner
+            .on_disabled_hover_text("Aucune photo ouverte")
+            .clicked();
+        if clic_recentrer && let Some(pos) = pos_photo {
+            self.carte.recentrer_sur(pos);
+            ui.ctx().request_repaint();
+        }
         ui.separator();
         let complete = forme == FormeBarre::Complete;
         let outil = barre_outils_carte::afficher(ui, self.outils_carte.outil(), complete);
@@ -237,9 +259,10 @@ impl Visura {
         let cadre = Frame::window(ui.style());
         let occupee = 2.0 * marge + LARGEUR_SOURCES + cadre.total_margin().sum().x;
         let largeur_contenu = (zone_carte.width() - occupee).max(0.0);
+        let decalage_echelle = self.carte.hauteur_echelle_gauche();
         Area::new(Id::unique("etat_carte"))
             .order(Order::Middle)
-            .fixed_pos(zone_carte.left_bottom() + vec2(marge, -marge))
+            .fixed_pos(zone_carte.left_bottom() + vec2(marge, -marge - decalage_echelle))
             .pivot(Align2::LEFT_BOTTOM)
             .show(ui.ctx(), |ui| {
                 cadre.show(ui, |ui| {
@@ -332,11 +355,15 @@ mod tests {
 
     #[test]
     fn la_barre_se_couche_quand_la_recherche_ne_tient_plus_a_cote() {
-        let forme = |largeur| FormeBarre::choisir(Disposition::Normale, largeur);
+        let forme = |largeur| FormeBarre::choisir(Disposition::Normale, vec2(largeur, 300.0));
         assert_eq!(forme(480.0), FormeBarre::Verticale);
         assert_eq!(forme(requeteur::LARGEUR_MIN_CARTE), FormeBarre::EnLigne);
         assert_eq!(
-            FormeBarre::choisir(Disposition::Echangee, 1440.0),
+            FormeBarre::choisir(Disposition::Normale, vec2(480.0, 240.0)),
+            FormeBarre::EnLigne
+        );
+        assert_eq!(
+            FormeBarre::choisir(Disposition::Echangee, vec2(1440.0, 900.0)),
             FormeBarre::Complete
         );
     }

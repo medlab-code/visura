@@ -426,6 +426,29 @@ pub fn lien_photo(id: &str) -> String {
     format!("{site}/#focus=pic&pic={id}")
 }
 
+/// Premier identifiant de photo dans le texte : un UUID (8-4-4-4-12 caractères hexadécimaux), en minuscules.
+/// Accepte un identifiant collé seul ou un lien Panoramax qui le contient.
+pub fn identifiant_photo(texte: &str) -> Option<String> {
+    let minuscules = texte.to_lowercase();
+    let octets = minuscules.as_bytes();
+    (0..octets.len().saturating_sub(35))
+        .find(|&debut| est_un_identifiant(&octets[debut..debut + 36]))
+        .map(|debut| minuscules[debut..debut + 36].to_owned())
+}
+
+fn est_un_identifiant(octets: &[u8]) -> bool {
+    for (position, &octet) in octets.iter().enumerate() {
+        if matches!(position, 8 | 13 | 18 | 23) {
+            if octet != b'-' {
+                return false;
+            }
+        } else if !octet.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
 /// Photos d'une réponse `/search`, dans l'ordre ; une fiche inutilisable est ignorée.
 pub fn parser_recherche(json: &str) -> Result<Vec<Photo>, String> {
     let valeur: Value =

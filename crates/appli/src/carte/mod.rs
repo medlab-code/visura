@@ -7,10 +7,12 @@
 pub mod barre_outils_carte;
 pub mod cadastre_carte;
 pub mod couches_fixes;
+pub mod echelle;
 pub mod espace_carte;
 pub mod fenetre_carte;
 pub mod filaire;
 pub mod menu_carte;
+pub mod menu_contextuel;
 pub mod parcelle_visee;
 pub mod remplissage;
 pub mod selecteur_fond;
@@ -49,6 +51,7 @@ use crate::carte::couches_fixes::{
     trianguler,
 };
 use crate::carte::filaire::{Filaire, ZOOM_MIN_POINTS};
+use crate::carte::menu_contextuel::{PointMenu, ReponseMenu};
 use crate::carte::territoire::{Contour, Territoire};
 use crate::dessus::vue_dessus::VueSurCarte;
 use crate::filtres::FiltrePhotos;
@@ -132,6 +135,8 @@ pub struct Surimpressions<'a> {
     pub parcelles: ParcellesEnEvidence<'a>,
     /// Voile et contour sur les métropoles du département.
     pub masquer_metropoles: bool,
+    /// Position de la photo ouverte, pour recentrer depuis le menu contextuel.
+    pub photo_ouverte: Option<LonLat>,
 }
 
 /// Fond de carte au choix de l'utilisateur.
@@ -283,6 +288,10 @@ pub struct Carte {
     pub saisie_du_profil: Saisie,
     /// Raison pour laquelle le cache disque n'est pas utilisé, s'il y en a une.
     pub avertissement_cache: Option<String>,
+    /// Dernier point cliqué au clic droit, pour le menu contextuel.
+    menu_point: Option<PointMenu>,
+    /// Hauteur occupée en bas à gauche par la barre d'échelle (0 si déplacée ou masquée).
+    hauteur_echelle_gauche: f32,
 }
 
 fn tuiles(
@@ -701,7 +710,7 @@ fn formes_couches_fixes(
     groupes
 }
 
-fn afficher_attribution(ui: &Ui, zone: Rect, texte: &str) {
+fn afficher_attribution(ui: &Ui, zone: Rect, texte: &str) -> Rect {
     let peintre = ui.painter();
     let encre = barre_sombre::encre(true);
     let police = TextStyle::Small.resolve(ui.style());
@@ -712,6 +721,7 @@ fn afficher_attribution(ui: &Ui, zone: Rect, texte: &str) {
     );
     barre_sombre::fond(peintre, rectangle);
     peintre.galley(rectangle.min + MARGE_TEXTE_INCRUSTATION, texte, encre);
+    rectangle
 }
 
 impl Carte {
@@ -752,6 +762,8 @@ impl Carte {
             glissement_marqueur: None,
             saisie_du_profil: Saisie::default(),
             avertissement_cache,
+            menu_point: None,
+            hauteur_echelle_gauche: 0.0,
         }
     }
 
@@ -923,6 +935,20 @@ impl Carte {
         });
     }
 
+    /// Recentre sur `position` ; si le zoom actuel est en dessous du filaire détaillé, rapproche à zoom 17.
+    pub fn recentrer_sur(&mut self, position: LonLat) {
+        if self.memoire.zoom() < ZOOM_MIN_POINTS {
+            self.centrer_sur(position, 17.0);
+        } else {
+            self.suivre(position);
+        }
+    }
+
+    /// Hauteur réservée en bas à gauche par la barre d'échelle, pour y poser `etat_carte` au-dessus.
+    pub fn hauteur_echelle_gauche(&self) -> f32 {
+        self.hauteur_echelle_gauche
+    }
+
     /// Fait avancer d'une image le glissement doux vers `suivi.cible`, ou se pose sur la cible si l'écart est
     /// négligeable ou sur un grand saut hors écran au-delà de 200 m.
     fn avancer_suivi(&mut self, ui: &Ui, depart: Position) {
@@ -1092,6 +1118,7 @@ impl Carte {
             sig,
             parcelles,
             masquer_metropoles,
+            photo_ouverte,
         } = surimpressions;
         let route_active = route_active.map(str::trim).filter(|r| !r.is_empty());
         self.ajuster_vue_ouverture(ui.available_size());
@@ -1270,27 +1297,72 @@ impl Carte {
                     && profil
                         .zip(reponse.interact_pointer_pos())
                         .is_some_and(|(profil, pointeur)| profil.clic_rate(projector, pointeur));
+            let mut point_menu = None;
+            let mut fermer_menu = mesurage.outil.is_some();
             if sur_la_carte && !clic_rate {
-                action_du_clic(reponse, projector, zoom, &mesurage, sig)
+                if mesurage.outil.is_none()
+                    && reponse.secondary_clicked()
+                    && let Some(pointeur) = reponse.interact_pointer_pos()
+                {
+                    let position = terre(projector, pointeur);
+                    point_menu = Some(PointMenu {
+                        position,
+                        rayon_m: rayon_de_clic(position.lat, zoom),
+                        zoom,
+                    });
+                }
+                let action = action_du_clic(reponse, projector, zoom, &mesurage, sig);
+                (action, point_menu, fermer_menu)
             } else {
-                None
+                if reponse.secondary_clicked() {
+                    fermer_menu = true;
+                }
+                (None, None, fermer_menu)
             }
         });
+        let (action_clic, nouveau_point_menu, fermer_menu) = reponse.inner;
         if reponse.response.dragged() || self.memoire.zoom() != zoom_avant {
             self.suivi = None;
         }
-        afficher_attribution(
+        let attribution_rect = afficher_attribution(
             ui,
             reponse.response.rect,
             &format!("{attribution} · Panoramax"),
         );
+        let (centre, zoom_courant) = self.vue_actuelle();
+        self.hauteur_echelle_gauche = echelle::afficher(
+            ui,
+            reponse.response.rect,
+            attribution_rect,
+            centre.lat,
+            zoom_courant,
+        );
+        if fermer_menu {
+            self.menu_point = None;
+        } else if let Some(point) = nouveau_point_menu {
+            self.menu_point = Some(point);
+        }
+        let mut action_menu = None;
+        if mesurage.outil.is_none()
+            && let Some(point) = self.menu_point
+            && let Some(choix) = menu_contextuel::afficher(&reponse.response, point, photo_ouverte)
+        {
+            match choix {
+                ReponseMenu::Action(action) => action_menu = Some(action),
+                ReponseMenu::CentrerIci(pos) => self.suivre(pos),
+                ReponseMenu::CentrerSurPhoto(pos) => self.recentrer_sur(pos),
+            }
+        }
         if self.en_cours(fond) {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
         self.derniere_zone = Some(reponse.response.rect);
         self.cachee = false;
-        reglage.map(ActionCarte::ReglerLeProfil).or(reponse.inner)
+        reglage
+            .map(ActionCarte::ReglerLeProfil)
+            .or(action_clic)
+            .or(action_menu)
     }
 
     /// Geste sur les curseurs du profil, lu avant ceux de la carte, sur la zone qu'elle occupait à l'image précédente. Un
