@@ -529,8 +529,8 @@ impl Visura {
             // Le pas a lieu après le dessin : sans nouvelle image demandée, la photo ouverte n'est montrée qu'au
             // prochain événement (souris, tuile reçue), parfois des secondes plus tard.
             contexte.request_repaint();
-        } else if let Some(reste) = lecteur.avant_prochain_pas(maintenant) {
-            contexte.request_repaint_after(reste.max(ATTENTE_IMAGE));
+        } else if let Some(delai) = lecteur.prochain_reveil(maintenant) {
+            contexte.request_repaint_after(delai);
         }
     }
 
@@ -1423,9 +1423,6 @@ impl Visura {
         }
     }
 }
-
-/// Délai minimal avant de revérifier si une photo est prête pour la lecture (valeur de départ, à ajuster à l'essai).
-const ATTENTE_IMAGE: Duration = Duration::from_millis(30);
 
 /// Orientation d'une photo qu'on ouvre.
 #[derive(Clone, Copy)]

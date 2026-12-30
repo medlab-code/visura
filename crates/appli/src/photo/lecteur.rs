@@ -19,6 +19,9 @@ pub const VITESSES: [u32; 5] = [1, 2, 4, 8, 16];
 /// ses tuiles retarderaient les photos suivantes.
 const VITESSE_SANS_HD: u32 = 2;
 
+/// Délai avant de revérifier si une photo est prête, quand le pas est déjà dû (valeur de départ, à ajuster à l'essai).
+const ATTENTE_IMAGE: Duration = Duration::from_millis(30);
+
 /// Ce que l'utilisateur demande au lecteur.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Commande {
@@ -128,13 +131,18 @@ impl Lecteur {
         self.dernier_pas = maintenant;
     }
 
-    /// Temps qu'il reste avant le prochain intervalle (zéro s'il est dû) ; `None` en pause.
-    pub fn avant_prochain_pas(&self, maintenant: Instant) -> Option<Duration> {
+    /// Délai avant de revenir voir si un pas est possible ; `None` en pause. Avant l'échéance, c'est le temps restant, sans
+    /// plancher : une image dessinée juste avant (photo reçue, souris) retarderait sinon le pas, et la lecture saccaderait.
+    pub fn prochain_reveil(&self, maintenant: Instant) -> Option<Duration> {
         if self.en_pause {
             return None;
         }
-        let ecoule = self.attente(maintenant);
-        Some(self.intervalle().saturating_sub(ecoule))
+        let reste = self.intervalle().saturating_sub(self.attente(maintenant));
+        Some(if reste.is_zero() {
+            ATTENTE_IMAGE
+        } else {
+            reste
+        })
     }
 }
 
@@ -415,8 +423,24 @@ mod tests {
         assert_eq!(lecteur.intervalles_dus(apres(depart, 1000)), 1);
         assert_eq!(lecteur.intervalles_dus(apres(depart, 2500)), 2);
         assert_eq!(
-            lecteur.avant_prochain_pas(apres(depart, 400)),
+            lecteur.prochain_reveil(apres(depart, 400)),
             Some(Duration::from_millis(600))
+        );
+    }
+
+    #[test]
+    fn une_image_dessinee_juste_avant_l_echeance_ne_retarde_pas_le_pas() {
+        let depart = Instant::now();
+        let mut lecteur = Lecteur::nouveau(Sens::Avant, 16, depart);
+        lecteur.marquer_pas(depart);
+        assert_eq!(
+            lecteur.prochain_reveil(apres(depart, 62)),
+            Some(Duration::from_micros(500))
+        );
+        // Le pas est dû mais la photo n'est pas prête : on revient voir plus tard, sans redessiner en boucle.
+        assert_eq!(
+            lecteur.prochain_reveil(apres(depart, 63)),
+            Some(ATTENTE_IMAGE)
         );
     }
 
@@ -458,7 +482,7 @@ mod tests {
         lecteur.marquer_pas(depart);
         lecteur.basculer_pause(depart);
         assert_eq!(lecteur.intervalles_dus(apres(depart, 5000)), 0);
-        assert_eq!(lecteur.avant_prochain_pas(apres(depart, 5000)), None);
+        assert_eq!(lecteur.prochain_reveil(apres(depart, 5000)), None);
         // La pause ne compte pas comme du retard : un seul pas est dû à la reprise.
         lecteur.basculer_pause(apres(depart, 5000));
         assert_eq!(lecteur.intervalles_dus(apres(depart, 5000)), 1);
