@@ -43,14 +43,31 @@ fn les_panneaux_sont_ceux_du_generateur() {
         let elements = lire_elements(&compose.svg);
         let references = attendu["elements"].as_array().unwrap();
         assert_eq!(elements.len(), references.len(), "éléments de {nom}");
+        // Sur D21, le cartouche est centré sur le mât dans Visura (f82ad4d) : on vérifie y0, y1 et sa largeur.
+        let cartouche_d21 = matches!(saisie, PanneauCompose::Fleches { route: Some(_), .. });
         for (rang, (element, reference)) in elements.iter().zip(references).enumerate() {
             let ici = format!("élément {rang} de {nom}");
             assert_eq!(Value::from(element.couleur.as_str()), reference[0], "{ici}");
             assert_eq!(element.filet, reference[1] == 1, "{ici}");
-            for i in 0..4 {
-                let ecart = (element.boite[i] - nombre(&reference[2 + i])).abs();
+            let dans_cartouche =
+                cartouche_d21 && element.boite[3] <= compose.cartouche * 20_000.0 + TOLERANCE;
+            if dans_cartouche {
+                for i in [1, 3] {
+                    let ecart = (element.boite[i] - nombre(&reference[2 + i])).abs();
+                    pire_bord = pire_bord.max(ecart);
+                    assert!(ecart <= TOLERANCE, "{ici} : bord {i} à {ecart}");
+                }
+                let largeur = element.boite[2] - element.boite[0];
+                let ref_largeur = nombre(&reference[4]) - nombre(&reference[2]);
+                let ecart = (largeur - ref_largeur).abs();
                 pire_bord = pire_bord.max(ecart);
-                assert!(ecart <= TOLERANCE, "{ici} : bord {i} à {ecart}");
+                assert!(ecart <= TOLERANCE, "{ici} : largeur à {ecart}");
+            } else {
+                for i in 0..4 {
+                    let ecart = (element.boite[i] - nombre(&reference[2 + i])).abs();
+                    pire_bord = pire_bord.max(ecart);
+                    assert!(ecart <= TOLERANCE, "{ici} : bord {i} à {ecart}");
+                }
             }
             let [x0, y0, x1, y1] = element.boite;
             let ecart = (element.aire - nombre(&reference[6])).abs() / (2.0 * (x1 - x0 + y1 - y0));
@@ -76,6 +93,8 @@ fn attribut<'a>(ligne: &'a str, nom: &str) -> Option<&'a str> {
 fn lire_elements(svg: &str) -> Vec<Element> {
     svg.lines()
         .filter(|l| l.trim_start().starts_with("<path "))
+        // Support vertical de liaison du cartouche : ajout propre à Visura, absent des références `ressources-iisr`.
+        .filter(|l| !matches!(attribut(l, "fill"), Some("#a89970" | "#d6c89c")))
         .map(|ligne| {
             let decalage = attribut(ligne, "transform").map_or([0.0, 0.0], |t| {
                 let (x, y) = t
