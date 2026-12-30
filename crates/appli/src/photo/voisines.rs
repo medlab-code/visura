@@ -128,11 +128,12 @@ impl Avance {
         photos: PHOTOS_DEVANT,
         fiches: PHOTOS_DEVANT,
     };
-    /// Lecture rapide ou touche tenue. À 20 photos par seconde, les photos couvrent une image reçue en 0,6 s et les
-    /// fiches un paquet reçu en 1 s (mesures du 28/12/2026). Une image SD pèse 8 Mo en mémoire.
+    /// Lecture rapide ou touche tenue. À 25 photos par seconde, les photos couvrent une image reçue en 0,5 s et les
+    /// fiches plus de 2 s : une demande refusée par le serveur, puis reprise, ne bloque pas le défilement (essais du
+    /// 30/12/2026). Une image SD pèse 8 Mo en mémoire, une fiche presque rien.
     pub const DEFILEMENT: Self = Self {
         photos: 12,
-        fiches: 20,
+        fiches: 60,
     };
 }
 
@@ -421,7 +422,7 @@ mod tests {
 
     #[test]
     fn un_defilement_demande_les_fiches_avant_d_en_manquer() {
-        let noms: Vec<String> = (0..40).map(|i| format!("p{i}")).collect();
+        let noms: Vec<String> = (0..80).map(|i| format!("p{i}")).collect();
         let noms: Vec<&str> = noms.iter().map(String::as_str).collect();
         let photos = sequence(&noms);
         let preparer = |connues: usize| {
@@ -429,13 +430,13 @@ mod tests {
                 photos[..connues].iter().find(|p| p.id == id).cloned()
             })
         };
-        let resultat = preparer(40);
+        let resultat = preparer(80);
         assert_eq!(resultat.ids, noms[1..=Avance::DEFILEMENT.photos]);
         assert_eq!(resultat.fiche_manquante, None);
-        // Quinze fiches d'avance : les photos se préparent encore toutes, et le paquet suivant est demandé.
-        let resultat = preparer(16);
+        // Cinquante fiches d'avance, soit 2 s à 25 photos par seconde : le paquet suivant est déjà demandé.
+        let resultat = preparer(51);
         assert_eq!(resultat.ids, noms[1..=Avance::DEFILEMENT.photos]);
-        assert_eq!(resultat.fiche_manquante.as_deref(), Some("p16"));
+        assert_eq!(resultat.fiche_manquante.as_deref(), Some("p51"));
     }
 
     #[test]

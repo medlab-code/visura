@@ -30,7 +30,7 @@ const RAYON_SEQUENCE_M: f64 = 80.0;
 /// Nombre maximal de photos de la séquence demandées (valeur de départ, à ajuster à l'essai).
 const LIMITE_SEQUENCE: usize = 100;
 /// Nombre de fiches demandées d'un coup pour la séquence devant la photo (valeur de départ, à ajuster à l'essai).
-const TAILLE_PAQUET: usize = 50;
+const TAILLE_PAQUET: usize = 100;
 /// Temps pendant lequel une photo doit rester affichée avant la recherche de ses alentours : une navigation rapide
 /// n'en lance aucune (valeur de départ, à ajuster à l'essai).
 const DELAI_ALENTOURS: Duration = Duration::from_millis(800);
