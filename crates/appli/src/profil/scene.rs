@@ -411,12 +411,22 @@ pub type Mesure<'a> = &'a dyn Fn(&str, Police) -> f32;
 
 /// Compose le graphique complet (travers, clé et profil en long) ; `None` si la place est trop petite.
 pub fn composer(sujet: &Sujet, taille: (f32, f32), mesurer: Mesure) -> Option<Scene> {
-    composer_avec(sujet, taille, mesurer, true)
+    composer_avec(sujet, taille, mesurer, true, true)
 }
 
-/// Compose le graphique du travers seul avec sa clé de lecture (1re page du PDF).
+/// Compose le graphique du travers seul avec sa clé de lecture.
+#[allow(dead_code)]
 pub fn composer_travers(sujet: &Sujet, taille: (f32, f32), mesurer: Mesure) -> Option<Scene> {
-    composer_avec(sujet, taille, mesurer, false)
+    composer_avec(sujet, taille, mesurer, false, true)
+}
+
+/// Compose le graphique du travers seul sans sa clé de lecture (export PDF : la clé est dessinée dans son bandeau).
+pub fn composer_travers_sans_cle(
+    sujet: &Sujet,
+    taille: (f32, f32),
+    mesurer: Mesure,
+) -> Option<Scene> {
+    composer_avec(sujet, taille, mesurer, false, false)
 }
 
 /// Part fixe minimale de la hauteur totale réservée au profil en long.
@@ -467,9 +477,14 @@ fn composer_avec(
     (largeur, hauteur): (f32, f32),
     mesurer: Mesure,
     avec_long: bool,
+    avec_cle: bool,
 ) -> Option<Scene> {
     let photo = sujet.photo()?;
-    let hauteur_cle = hauteur_de_la_cle(sujet, largeur, mesurer);
+    let hauteur_cle = if avec_cle {
+        hauteur_de_la_cle(sujet, largeur, mesurer)
+    } else {
+        0.0
+    };
     // Profil en long sous la clé de lecture : au moins 0,25 de la fenêtre, et davantage s'il manque de place
     // alors que le haut du profil en travers reste libre.
     let en_long = if avec_long {
@@ -541,7 +556,9 @@ fn composer_avec(
     atelier.source();
     let bas_des_avertissements = atelier.avertissements();
     atelier.accotements(bas_des_avertissements);
-    atelier.cle(haut_cle);
+    if avec_cle {
+        atelier.cle(haut_cle);
+    }
     let mut scene = atelier.finir();
     // Le profil en long, décalé sous la clé de lecture, coupé à sa bande au moment de peindre
     if let Some(long) = en_long {
@@ -1606,16 +1623,17 @@ impl Atelier<'_> {
 }
 
 /// Échantillon de la clé de lecture.
-struct Mot {
-    texte: String,
-    montre: bool,
-    encre: Encre,
-    epaisseur: f32,
-    tirets: Option<(f32, f32)>,
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Mot {
+    pub(crate) texte: String,
+    pub(crate) montre: bool,
+    pub(crate) encre: Encre,
+    pub(crate) epaisseur: f32,
+    pub(crate) tirets: Option<(f32, f32)>,
 }
 
 /// Éléments que ce profil contient, masqués ou non.
-fn mots_de_la_cle(sujet: &Sujet) -> Vec<Mot> {
+pub(crate) fn mots_de_la_cle(sujet: &Sujet) -> Vec<Mot> {
     let montre = |element| sujet.preferences.montre(element);
     let mot = |texte: &str, montre, encre, epaisseur, tirets| Mot {
         texte: texte.to_owned(),

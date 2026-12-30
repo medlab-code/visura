@@ -1,63 +1,156 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Export PDF A4 paysage vectoriel du profil en travers, avec 2e page en option pour le profil en long,
-//! police Inter intégrée, lien cliquable et QR code vers la photo Panoramax.
+//! Export PDF A4 paysage (1 page) du profil en travers, dans le style visuel des fiches de pose
+//! de Trajecta : en-tête à cartouche routier et QR code, coupe en travers avec légende dessous,
+//! contexte visuel (photo Panoramax et Plan IGN de situation avec communes encadrantes), profil
+//! en long et tableau synthétique des mesures.
 
 use ab_glyph::{Font, ScaleFont};
 use eframe::egui::Color32;
-use interface::theme::{INTER_GRAS, INTER_NORMAL};
+use geo::geodesie::LonLat;
+use interface::theme::{INTER_GRAS, INTER_NORMAL, nombre};
 use krilla::action::{Action, LinkAction};
 use krilla::annotation::{Annotation, LinkAnnotation, Target};
 use krilla::color::rgb;
-use krilla::geom::{PathBuilder, Point as KPoint, Rect, Transform};
+use krilla::geom::{PathBuilder, Point as KPoint, Rect, Size, Transform};
+use krilla::image::Image;
 use krilla::num::NormalizedF32;
-use krilla::page::{Page, PageSettings};
+use krilla::page::PageSettings;
 use krilla::paint::{Fill, FillRule, LineCap, LineJoin, Stroke, StrokeDash};
 use krilla::surface::Surface;
 use krilla::text::{Font as KFont, TextDirection};
 use krilla::{Data, Document};
-use qrcode::{EcLevel, QrCode};
+use qrcode::{Color as QrColor, EcLevel, QrCode};
 
-use super::polices::{Morceau, MorceauPlace, Polices, couper_en_lignes};
+use super::medias::{CommuneBord, FondSituationPdf};
+use super::polices::{Morceau, Polices, couper_en_lignes};
 use crate::profil::dessin::Palette;
 use crate::profil::en_long::Graphique;
 use crate::profil::etiquettes::Boite;
 use crate::profil::legende::Ligne as LigneResultat;
-use crate::profil::scene::{Align, Encre, Forme, Point, Scene, Texte};
+use crate::profil::scene::{Align, Forme, Mot, Point, Scene, Texte};
 
 const PT_PAR_MM: f32 = 72.0 / 25.4;
+/// A4 paysage : 297 × 210 mm.
 const LARGEUR_A4: f32 = 297.0 * PT_PAR_MM;
 const HAUTEUR_A4: f32 = 210.0 * PT_PAR_MM;
-const MARGE_X: f32 = 11.0 * PT_PAR_MM;
-const MARGE_HAUT: f32 = 9.0 * PT_PAR_MM;
-const MARGE_BAS: f32 = 7.0 * PT_PAR_MM;
-const ECART_COLONNES: f32 = 7.0 * PT_PAR_MM;
-const HAUTEUR_PIED: f32 = 5.6 * PT_PAR_MM;
-/// Côté du QR code (19,05 mm, identique à `web-measures/src/pdf.js`).
-const COTE_QR: f32 = 19.05 * PT_PAR_MM;
-const MARGE_QR: f32 = 2.0 * PT_PAR_MM;
+const MARGE_X: f32 = 10.5 * PT_PAR_MM;
+const MARGE_Y: f32 = 9.0 * PT_PAR_MM;
 
-const TEXTE_SOMBRE: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x1c);
-const ORANGE_FILET: Color32 = Color32::from_rgb(0xe6, 0x51, 0x00);
-const BLEU_LIEN: Color32 = Color32::from_rgb(0x1a, 0x56, 0xc4);
+// Palette de la charte Trajecta (`fiches_pose/pdf.rs`).
+const ENCRE: Color32 = Color32::from_rgb(0x18, 0x20, 0x28);
+const TEXTE_2: Color32 = Color32::from_rgb(0x46, 0x52, 0x5e);
+const TEXTE_3: Color32 = Color32::from_rgb(0x64, 0x72, 0x80);
+const BORD: Color32 = Color32::from_rgb(0xc9, 0xd1, 0xd9);
+const BORD_FORT: Color32 = Color32::from_rgb(0x8b, 0x98, 0xa5);
+const BORD_LIGNE: Color32 = Color32::from_rgb(0xe3, 0xe7, 0xec);
+const FOND_BLOC: Color32 = Color32::from_rgb(0xf4, 0xf6, 0xf8);
+const FOND_ENTETE_TAB: Color32 = Color32::from_rgb(0xee, 0xf1, 0xf4);
+const FOND_CARTE_VIDE: Color32 = Color32::from_rgb(0xee, 0xf1, 0xea);
+const BLEU: Color32 = Color32::from_rgb(0x1d, 0x5f, 0xd6);
+const BLEU_FOND: Color32 = Color32::from_rgb(0xe8, 0xf0, 0xfe);
+const BLEU_BORD: Color32 = Color32::from_rgb(0xb7, 0xcf, 0xf9);
+const JAUNE_D: Color32 = Color32::from_rgb(0xff, 0xd6, 0x24);
+const ROUGE_N: Color32 = Color32::from_rgb(0xc9, 0x2a, 0x2a);
+const CAMERA_BLEU: Color32 = Color32::from_rgb(0x0b, 0x6f, 0xb6);
 
-/// Données prêtes pour la génération du PDF vectoriel.
-pub struct DonneesPdf {
+// Dimensions structurelles de la maquette A2 (points PDF).
+const HAUTEUR_ENTETE: f32 = 44.0;
+const HAUTEUR_PIED: f32 = 12.0;
+const HAUTEUR_TITRE_BLOC: f32 = 12.0;
+const ECART_COL: f32 = 10.0;
+const ECART_BLOCS_V: f32 = 8.0;
+const HAUTEUR_BAS: f32 = 118.0;
+const HAUTEUR_BANDEAU_LEGENDE_1: f32 = 18.0;
+const HAUTEUR_BANDEAU_LEGENDE_2: f32 = 27.0;
+const HAUTEUR_BANDEAU_MEDIA: f32 = 13.0;
+const COTE_QR: f32 = 31.0;
+const RAYON_CARTE: f32 = 3.0;
+const PART_GAUCHE_HAUT: f32 = 0.66;
+const PART_GAUCHE_BAS: f32 = 0.61;
+
+/// Source altimétrique réellement utilisée pour le profil.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SourceTerrainPdf {
+    NuageLidarHd,
+    MntLidarHd,
+    RgeAlti,
+}
+
+impl SourceTerrainPdf {
+    fn pastille(self) -> &'static str {
+        match self {
+            Self::NuageLidarHd | Self::MntLidarHd => "LiDAR HD",
+            Self::RgeAlti => "RGE ALTI",
+        }
+    }
+
+    fn sous_titre(self) -> &'static str {
+        match self {
+            Self::NuageLidarHd => "nuage LiDAR HD IGN",
+            Self::MntLidarHd => "MNT LiDAR HD IGN",
+            Self::RgeAlti => "MNT RGE ALTI IGN",
+        }
+    }
+
+    fn libelle_tableau(self) -> &'static str {
+        match self {
+            Self::NuageLidarHd => "Nuage LiDAR HD IGN",
+            Self::MntLidarHd => "MNT LiDAR HD IGN",
+            Self::RgeAlti => "RGE ALTI IGN",
+        }
+    }
+}
+
+/// Données prêtes pour la génération du PDF A4 paysage (maquette A2).
+pub(crate) struct DonneesPdf {
     pub lieu: Option<String>,
+    pub voie: Option<String>,
     pub date_edition: String,
+    pub date_photo: Option<String>,
     pub photo_id: String,
     pub lien_photo: String,
+    pub position: Option<LonLat>,
+    pub cap_deg: Option<f64>,
+    pub hauteur_camera: f64,
+    pub zone_m: f64,
+    pub coupes_voisines: Vec<f64>,
+    pub source_terrain: SourceTerrainPdf,
+    pub cle_travers: Vec<Mot>,
     pub scene_travers: Scene,
     pub taille_scene: (f32, f32),
     pub graphique_long: Option<Graphique>,
     pub largeur_long: f32,
     pub resultats: Vec<LigneResultat>,
-    pub lecture_travers: Vec<String>,
-    pub lecture_long: Option<String>,
+    pub vignette_photo: Option<Vec<u8>>,
+    pub carte_situation: Option<FondSituationPdf>,
 }
 
-/// Génère un PDF A4 paysage vectoriel (1 page, ou 2 avec le profil en long).
+struct Ctx<'a> {
+    polices: &'a Polices,
+    k_normal: &'a KFont,
+    k_gras: &'a KFont,
+}
+
+#[derive(Clone, Copy)]
+struct StyleTexte {
+    taille: f32,
+    gras: bool,
+    couleur: Color32,
+}
+
+impl StyleTexte {
+    const fn new(taille: f32, gras: bool, couleur: Color32) -> Self {
+        Self {
+            taille,
+            gras,
+            couleur,
+        }
+    }
+}
+
+/// Génère un PDF A4 paysage vectoriel d'une page (style Trajecta, maquette A2).
 pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
     let polices = Polices::charger()?;
     let mut palette = Palette::clair();
@@ -66,639 +159,1248 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
         .ok_or_else(|| "police PDF normale illisible".to_owned())?;
     let k_gras = KFont::new(Data::from(INTER_GRAS), 0)
         .ok_or_else(|| "police PDF grasse illisible".to_owned())?;
+    let ctx = Ctx {
+        polices,
+        k_normal: &k_normal,
+        k_gras: &k_gras,
+    };
     let qr = QrCode::with_error_correction_level(donnees.lien_photo.as_bytes(), EcLevel::M).ok();
 
     let mut document = Document::new();
-    let largeur_utile = LARGEUR_A4 - 2.0 * MARGE_X;
-    let y_pied = HAUTEUR_A4 - MARGE_BAS - HAUTEUR_PIED;
-    let place_qr = if qr.is_some() {
-        COTE_QR + 2.0 * MARGE_QR
-    } else {
-        0.0
-    };
-    let a_deuxieme_page = donnees.graphique_long.is_some();
-
-    // --- 1re page : profil en travers + légende sur 2 colonnes ---
-    let mut page1 = document
+    let mut page = document
         .start_page_with(PageSettings::from_wh(LARGEUR_A4, HAUTEUR_A4).expect("format A4 valide"));
+
+    let x0 = MARGE_X;
+    let w = LARGEUR_A4 - 2.0 * MARGE_X;
+    let y0 = MARGE_Y;
+    let rect_qr;
+
     {
-        let mut surface = page1.surface();
-        let sous_entete = dessiner_entete(
+        let mut surface = page.surface();
+
+        let (bas_entete, qr_rect) =
+            dessiner_entete(&mut surface, &ctx, x0, y0, w, donnees, qr.as_ref());
+        rect_qr = qr_rect;
+
+        let y_pied = HAUTEUR_A4 - MARGE_Y - HAUTEUR_PIED;
+        let y_bas_bloc = y_pied - 7.0 - HAUTEUR_BAS;
+        let y_haut_titres = bas_entete + 7.0;
+        let y_haut_corps = y_haut_titres + HAUTEUR_TITRE_BLOC;
+        let h_haut_corps = (y_bas_bloc - 9.0 - y_haut_corps).max(120.0);
+
+        // --- Zone haute : 66 % coupe en travers / 34 % contexte visuel ---
+        let w_gauche = (w - ECART_COL) * PART_GAUCHE_HAUT;
+        let x_droite = x0 + w_gauche + ECART_COL;
+        let w_droite = w - w_gauche - ECART_COL;
+
+        dessiner_bloc_travers(
             &mut surface,
-            polices,
-            &k_normal,
-            &k_gras,
-            "Profil en travers",
-            donnees.lieu.as_deref(),
-            &donnees.date_edition,
-            largeur_utile,
-        ) + 2.5 * PT_PAR_MM;
-
-        let largeur_col = (largeur_utile - ECART_COLONNES) * 0.5;
-        let specs_travers = preparer_specs_travers(donnees, &palette);
-        let reserve_qr_p1 = if a_deuxieme_page { 0.0 } else { place_qr };
-
-        let mut h_mm = 125.0_f32;
-        let mut taille_leg = 8.5_f32;
-        let mut boite_scene = placer_boite(donnees.taille_scene, largeur_utile, h_mm * PT_PAR_MM);
-        let mut mise_en_page =
-            mettre_en_page_legende(&specs_travers, largeur_col, taille_leg, 2, polices);
-        while sous_entete + boite_scene.h + 2.5 * PT_PAR_MM + mise_en_page.hauteur
-            > y_pied - 1.0 * PT_PAR_MM - reserve_qr_p1
-            && h_mm > 70.0
-        {
-            h_mm -= 5.0;
-            boite_scene = placer_boite(donnees.taille_scene, largeur_utile, h_mm * PT_PAR_MM);
-        }
-        while sous_entete + boite_scene.h + 2.5 * PT_PAR_MM + mise_en_page.hauteur
-            > y_pied - 1.0 * PT_PAR_MM - reserve_qr_p1
-            && taille_leg > 6.0
-        {
-            taille_leg -= 0.5;
-            mise_en_page =
-                mettre_en_page_legende(&specs_travers, largeur_col, taille_leg, 2, polices);
-        }
-
-        dessiner_scene(
-            &mut surface,
+            &ctx,
             &palette,
-            polices,
-            &k_normal,
-            &k_gras,
-            &donnees.scene_travers,
-            boite_scene.x,
-            sous_entete,
-            boite_scene.echelle,
+            x0,
+            y_haut_titres,
+            w_gauche,
+            h_haut_corps,
+            donnees,
         );
-        dessiner_legende(
+        dessiner_contexte_visuel(
             &mut surface,
-            &k_normal,
-            &k_gras,
-            &mise_en_page,
-            MARGE_X,
-            sous_entete + boite_scene.h + 2.5 * PT_PAR_MM,
-            largeur_col,
-            ECART_COLONNES,
+            &ctx,
+            x_droite,
+            y_haut_titres,
+            w_droite,
+            h_haut_corps,
+            donnees,
         );
-        dessiner_pied(
-            &mut surface,
-            &k_normal,
-            polices,
-            y_pied,
-            largeur_utile,
-            &donnees.photo_id,
-        );
-        if !a_deuxieme_page && let Some(qr_code) = &qr {
-            dessiner_qr_et_lien(
+
+        // --- Zone basse : 61 % profil en long / 39 % tableau des mesures ---
+        let y_bas_corps = y_bas_bloc + HAUTEUR_TITRE_BLOC;
+        let h_bas_corps = HAUTEUR_BAS - HAUTEUR_TITRE_BLOC;
+
+        if let Some(long) = &donnees.graphique_long {
+            let w_long = (w - ECART_COL) * PART_GAUCHE_BAS;
+            let x_tab = x0 + w_long + ECART_COL;
+            let w_tab = w - w_long - ECART_COL;
+
+            dessiner_bloc_long(
                 &mut surface,
-                &k_normal,
-                polices,
-                qr_code,
-                &donnees.lien_photo,
-                y_pied,
-                largeur_utile,
-            );
-        }
-        surface.finish();
-    }
-    if !a_deuxieme_page && qr.is_some() {
-        ajouter_annotation_lien(
-            &mut page1,
-            polices,
-            &donnees.lien_photo,
-            y_pied,
-            largeur_utile,
-        );
-    }
-    page1.finish();
-
-    // --- 2e page en option : profil en long ---
-    if let Some(long) = &donnees.graphique_long {
-        let mut page2 = document.start_page_with(
-            PageSettings::from_wh(LARGEUR_A4, HAUTEUR_A4).expect("format A4 valide"),
-        );
-        {
-            let mut surface = page2.surface();
-            let depart = dessiner_entete(
-                &mut surface,
-                polices,
-                &k_normal,
-                &k_gras,
-                "Profil en long",
-                donnees.lieu.as_deref(),
-                &donnees.date_edition,
-                largeur_utile,
-            ) + 2.5 * PT_PAR_MM;
-            let fin = y_pied - place_qr;
-            let specs_long = preparer_specs_long(donnees.lecture_long.as_deref(), &palette);
-
-            let mut h_long_mm = 150.0_f32;
-            let mut taille_long = 10.0_f32;
-            let mut boite_long = placer_boite(
-                (donnees.largeur_long, long.hauteur),
-                largeur_utile,
-                h_long_mm * PT_PAR_MM,
-            );
-            let mut layout_long =
-                mettre_en_page_legende(&specs_long, largeur_utile, taille_long, 1, polices);
-            let ecart_long = 3.0 * PT_PAR_MM;
-            while boite_long.h + ecart_long + layout_long.hauteur > fin - depart && h_long_mm > 60.0
-            {
-                h_long_mm -= 5.0;
-                boite_long = placer_boite(
-                    (donnees.largeur_long, long.hauteur),
-                    largeur_utile,
-                    h_long_mm * PT_PAR_MM,
-                );
-            }
-            while boite_long.h + ecart_long + layout_long.hauteur > fin - depart
-                && taille_long > 6.0
-            {
-                taille_long -= 0.5;
-                layout_long =
-                    mettre_en_page_legende(&specs_long, largeur_utile, taille_long, 1, polices);
-            }
-
-            let contenu_h = boite_long.h + ecart_long + layout_long.hauteur;
-            let y0 = depart + ((fin - depart - contenu_h) * 0.5).max(0.0);
-
-            dessiner_graphique_long(
-                &mut surface,
+                &ctx,
                 &palette,
-                polices,
-                &k_normal,
-                &k_gras,
+                x0,
+                y_bas_bloc,
+                w_long,
+                h_bas_corps,
                 long,
                 donnees.largeur_long,
-                boite_long.x,
-                y0,
-                boite_long.echelle,
             );
-            dessiner_legende(
+            dessiner_tableau_mesures(
                 &mut surface,
-                &k_normal,
-                &k_gras,
-                &layout_long,
-                MARGE_X,
-                y0 + boite_long.h + ecart_long,
-                largeur_utile,
-                0.0,
+                &ctx,
+                x_tab,
+                y_bas_bloc,
+                w_tab,
+                h_bas_corps,
+                donnees,
             );
-            dessiner_pied(
-                &mut surface,
-                &k_normal,
-                polices,
-                y_pied,
-                largeur_utile,
-                &donnees.photo_id,
-            );
-            if let Some(qr_code) = &qr {
-                dessiner_qr_et_lien(
-                    &mut surface,
-                    &k_normal,
-                    polices,
-                    qr_code,
-                    &donnees.lien_photo,
-                    y_pied,
-                    largeur_utile,
-                );
-            }
-            surface.finish();
+        } else {
+            dessiner_tableau_mesures(&mut surface, &ctx, x0, y_bas_bloc, w, h_bas_corps, donnees);
         }
-        if qr.is_some() {
-            ajouter_annotation_lien(
-                &mut page2,
-                polices,
-                &donnees.lien_photo,
-                y_pied,
-                largeur_utile,
-            );
-        }
-        page2.finish();
+        let _ = y_bas_corps;
+
+        dessiner_pied(&mut surface, &ctx, x0, y_pied, w, &donnees.photo_id);
+        surface.finish();
     }
 
+    // Lien cliquable sur l'encadré QR vers la photo Panoramax.
+    if let Some((qx, qy, qw, qh)) = rect_qr
+        && let Some(rect) = Rect::from_xywh(qx, qy, qw, qh)
+    {
+        let annot = LinkAnnotation::new(
+            rect,
+            Target::Action(Action::Link(LinkAction::new(donnees.lien_photo.clone()))),
+        );
+        page.add_annotation(Annotation::new_link(
+            annot,
+            Some(donnees.lien_photo.clone()),
+        ));
+    }
+
+    page.finish();
     document
         .finish()
         .map_err(|e| format!("génération du PDF impossible : {e:?}"))
 }
 
-struct BoitePlacee {
-    x: f32,
-    h: f32,
-    echelle: f32,
+// =========================================================================
+// En-tête et pied de page (charte Trajecta)
+// =========================================================================
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CartoucheStyle {
+    fond: Color32,
+    bord: Color32,
+    texte: Color32,
 }
 
-fn placer_boite(taille_src: (f32, f32), largeur_max: f32, hauteur_max: f32) -> BoitePlacee {
-    let k = (largeur_max / taille_src.0.max(1.0)).min(hauteur_max / taille_src.1.max(1.0));
-    let w = taille_src.0 * k;
-    BoitePlacee {
-        x: MARGE_X + (largeur_max - w) * 0.5,
-        h: taille_src.1 * k,
-        echelle: k,
+fn parser_cartouche(voie: &str) -> (String, CartoucheStyle) {
+    let nettoye = voie.trim();
+    let maj = nettoye.to_ascii_uppercase();
+    let formater = |prefixe: &str, reste: &str| {
+        let r = reste.trim();
+        if r.is_empty() {
+            prefixe.to_owned()
+        } else {
+            format!("{prefixe} {r}")
+        }
+    };
+    if let Some(reste) = maj.strip_prefix('D')
+        && reste.starts_with(|c: char| c.is_ascii_digit() || c == ' ')
+    {
+        return (
+            formater("D", reste),
+            CartoucheStyle {
+                fond: JAUNE_D,
+                bord: ENCRE,
+                texte: ENCRE,
+            },
+        );
     }
+    if let Some(reste) = maj.strip_prefix('N')
+        && reste.starts_with(|c: char| c.is_ascii_digit() || c == ' ')
+    {
+        return (
+            formater("N", reste),
+            CartoucheStyle {
+                fond: ROUGE_N,
+                bord: ROUGE_N,
+                texte: Color32::WHITE,
+            },
+        );
+    }
+    if let Some(reste) = maj.strip_prefix('A')
+        && reste.starts_with(|c: char| c.is_ascii_digit() || c == ' ')
+    {
+        return (
+            formater("A", reste),
+            CartoucheStyle {
+                fond: ROUGE_N,
+                bord: ROUGE_N,
+                texte: Color32::WHITE,
+            },
+        );
+    }
+    (
+        nettoye.to_owned(),
+        CartoucheStyle {
+            fond: FOND_BLOC,
+            bord: BORD_FORT,
+            texte: ENCRE,
+        },
+    )
+}
+
+#[allow(clippy::type_complexity)]
+fn dessiner_entete(
+    surface: &mut Surface,
+    ctx: &Ctx,
+    x0: f32,
+    y0: f32,
+    w: f32,
+    donnees: &DonneesPdf,
+    qr: Option<&QrCode>,
+) -> (f32, Option<(f32, f32, f32, f32)>) {
+    let centre_y = y0 + HAUTEUR_ENTETE * 0.5 - 1.5;
+
+    // 1. Cartouche routier à gauche (centré verticalement sur le couple titre + sous-titre).
+    let mut tx = x0;
+    if let Some(voie) = donnees.voie.as_deref().filter(|v| !v.trim().is_empty()) {
+        let (libelle, style) = parser_cartouche(voie);
+        let style_t = StyleTexte::new(11.0, true, style.texte);
+        let cw = (ctx.polices.largeur(&libelle, style_t.taille, true) + 14.0).max(38.0);
+        let ch = 22.0;
+        let cy = centre_y - 1.0 - ch * 0.5;
+        rect_arrondi(
+            surface,
+            x0,
+            cy,
+            cw,
+            ch,
+            3.5,
+            Some(style.fond),
+            Some((style.bord, 1.3)),
+        );
+        texte_centre_boite(surface, ctx, &libelle, x0, cy, cw, ch, style_t);
+        tx = x0 + cw + 9.0;
+    }
+
+    // 2. Encadré QR code aligné exactement sur x0 + w.
+    let qr_box_w = COTE_QR + 8.0;
+    let qr_box_h = COTE_QR + 9.5;
+    let qr_box_x = x0 + w - qr_box_w;
+    let qr_box_y = y0 + (HAUTEUR_ENTETE - qr_box_h - 3.0) * 0.5;
+    let rect_qr = if let Some(code) = qr {
+        rect_arrondi(
+            surface,
+            qr_box_x,
+            qr_box_y,
+            qr_box_w,
+            qr_box_h,
+            2.5,
+            Some(Color32::WHITE),
+            Some((BORD, 0.7)),
+        );
+        let qx = qr_box_x + 4.0;
+        let qy = qr_box_y + 2.0;
+        dessiner_qr(surface, code, qx, qy, COTE_QR);
+        texte_centre_boite(
+            surface,
+            ctx,
+            "Photo Panoramax",
+            qr_box_x,
+            qy + COTE_QR + 0.3,
+            qr_box_w,
+            7.0,
+            StyleTexte::new(4.2, true, TEXTE_2),
+        );
+        Some((qr_box_x, qr_box_y, qr_box_w, qr_box_h))
+    } else {
+        None
+    };
+
+    // 3. Métadonnées + pastille source à droite (alignées à droite avant le QR).
+    let bx_droite = if rect_qr.is_some() {
+        qr_box_x - 9.0
+    } else {
+        x0 + w
+    };
+    let mut largeur_meta =
+        ctx.polices
+            .largeur(&format!("Édition : {}", donnees.date_edition), 6.2, false);
+    texte_droite(
+        surface,
+        ctx,
+        &format!("Édition : {}", donnees.date_edition),
+        bx_droite,
+        y0 + 11.5,
+        StyleTexte::new(6.2, false, TEXTE_3),
+    );
+    let y_pill = if let Some(date_photo) = &donnees.date_photo {
+        let lib = format!("Photo : {date_photo}");
+        largeur_meta = largeur_meta.max(ctx.polices.largeur(&lib, 6.2, false));
+        texte_droite(
+            surface,
+            ctx,
+            &lib,
+            bx_droite,
+            y0 + 19.5,
+            StyleTexte::new(6.2, false, TEXTE_2),
+        );
+        y0 + 24.5
+    } else {
+        y0 + 17.5
+    };
+    let lib_source = donnees.source_terrain.pastille();
+    let pw = ctx.polices.largeur(lib_source, 5.8, true) + 9.0;
+    let ph = 11.0;
+    largeur_meta = largeur_meta.max(pw);
+    rect_arrondi(
+        surface,
+        bx_droite - pw,
+        y_pill,
+        pw,
+        ph,
+        2.5,
+        Some(BLEU_FOND),
+        Some((BLEU_BORD, 0.7)),
+    );
+    texte_centre_boite(
+        surface,
+        ctx,
+        lib_source,
+        bx_droite - pw,
+        y_pill,
+        pw,
+        ph,
+        StyleTexte::new(5.8, true, BLEU),
+    );
+
+    // 4. Titre principal + sous-titre parfaitement alignés verticalement avec le cartouche.
+    let largeur_titres = (bx_droite - largeur_meta - 10.0 - tx).max(80.0);
+    let titre = match extraire_pr(donnees.lieu.as_deref()) {
+        Some(pr) => format!("Profil en travers — {pr}"),
+        None => "Profil en travers".to_owned(),
+    };
+    let sous_titre = construire_sous_titre(donnees);
+    texte_tronque(
+        surface,
+        ctx,
+        &titre,
+        tx,
+        centre_y - 1.0,
+        largeur_titres,
+        StyleTexte::new(12.2, true, ENCRE),
+    );
+    texte_tronque(
+        surface,
+        ctx,
+        &sous_titre,
+        tx,
+        centre_y + 9.5,
+        largeur_titres,
+        StyleTexte::new(7.4, false, TEXTE_2),
+    );
+
+    // Filet inférieur épais 1,4 pt en ENCRE (signature Trajecta).
+    ligne(
+        surface,
+        x0,
+        y0 + HAUTEUR_ENTETE,
+        x0 + w,
+        y0 + HAUTEUR_ENTETE,
+        ENCRE,
+        1.4,
+    );
+    (y0 + HAUTEUR_ENTETE, rect_qr)
+}
+
+fn extraire_pr(lieu: Option<&str>) -> Option<String> {
+    let lieu = lieu?;
+    lieu.split('–')
+        .map(str::trim)
+        .find(|p| p.starts_with("PR"))
+        .map(ToOwned::to_owned)
+}
+
+fn construire_sous_titre(donnees: &DonneesPdf) -> String {
+    let mut parts = Vec::new();
+    if let Some(lieu) = &donnees.lieu {
+        let morceaux: Vec<&str> = lieu
+            .split('–')
+            .map(str::trim)
+            .filter(|m| !m.is_empty() && !m.starts_with("PR"))
+            .collect();
+        if let Some(commune) = morceaux.last() {
+            parts.push((*commune).to_owned());
+        }
+    }
+    if let Some(pos) = donnees.position {
+        parts.push(formater_coordonnees(pos));
+    }
+    parts.push(donnees.source_terrain.sous_titre().to_owned());
+    parts.join(" · ")
+}
+
+fn formater_coordonnees(p: LonLat) -> String {
+    let lat_ns = if p.lat >= 0.0 { 'N' } else { 'S' };
+    let lon_eo = if p.lon >= 0.0 { 'E' } else { 'O' };
+    format!(
+        "{}° {lat_ns}, {}° {lon_eo}",
+        nombre(p.lat.abs(), 5),
+        nombre(p.lon.abs(), 5)
+    )
+}
+
+fn dessiner_pied(surface: &mut Surface, ctx: &Ctx, x0: f32, y: f32, w: f32, photo_id: &str) {
+    ligne(surface, x0, y, x0 + w, y, BORD, 0.5);
+    let y_base = y_base_centree(ctx.polices, y + 1.5, HAUTEUR_PIED - 1.5, 5.9, false);
+    texte(
+        surface,
+        ctx,
+        "Visura — Profil en travers (IGN · Panoramax)",
+        x0,
+        y_base,
+        StyleTexte::new(5.9, false, TEXTE_3),
+    );
+    let droite = if photo_id.is_empty() {
+        "Page 1/1".to_owned()
+    } else {
+        format!("{photo_id} · Page 1/1")
+    };
+    texte_droite(
+        surface,
+        ctx,
+        &droite,
+        x0 + w,
+        y_base,
+        StyleTexte::new(5.9, true, TEXTE_2),
+    );
+}
+
+fn dessiner_titre_bloc(
+    surface: &mut Surface,
+    ctx: &Ctx,
+    x: f32,
+    y: f32,
+    w: f32,
+    titre: &str,
+    note: &str,
+) -> f32 {
+    let y_base = y_base_centree(ctx.polices, y, HAUTEUR_TITRE_BLOC - 2.0, 6.8, true);
+    texte(
+        surface,
+        ctx,
+        titre,
+        x,
+        y_base,
+        StyleTexte::new(6.8, true, TEXTE_2),
+    );
+    if !note.is_empty() {
+        texte_droite(
+            surface,
+            ctx,
+            note,
+            x + w,
+            y_base,
+            StyleTexte::new(6.1, false, TEXTE_3),
+        );
+    }
+    y + HAUTEUR_TITRE_BLOC
+}
+
+// =========================================================================
+// Zone haute gauche : Coupe en travers + bandeau légende en dessous
+// =========================================================================
+
+#[allow(clippy::too_many_arguments)]
+fn dessiner_bloc_travers(
+    surface: &mut Surface,
+    ctx: &Ctx,
+    palette: &Palette,
+    x: f32,
+    y_titres: f32,
+    w: f32,
+    h_corps: f32,
+    donnees: &DonneesPdf,
+) {
+    let note = texte_note_zone(donnees.zone_m, &donnees.coupes_voisines);
+    let y = dessiner_titre_bloc(surface, ctx, x, y_titres, w, "COUPE EN TRAVERS", &note);
+
+    rect_arrondi(
+        surface,
+        x,
+        y,
+        w,
+        h_corps,
+        RAYON_CARTE,
+        Some(Color32::WHITE),
+        Some((BORD, 0.7)),
+    );
+
+    let rangees = repartir_cle_en_rangees(&donnees.cle_travers, ctx.polices, w - 16.0);
+    let h_bandeau = if rangees.len() > 1 {
+        HAUTEUR_BANDEAU_LEGENDE_2
+    } else {
+        HAUTEUR_BANDEAU_LEGENDE_1
+    };
+
+    let pad = 6.0;
+    let h_graph = (h_corps - h_bandeau - 2.0 * pad).max(40.0);
+    let w_graph = (w - 2.0 * pad).max(40.0);
+    let k =
+        (w_graph / donnees.taille_scene.0.max(1.0)).min(h_graph / donnees.taille_scene.1.max(1.0));
+    let sw = donnees.taille_scene.0 * k;
+    let sh = donnees.taille_scene.1 * k;
+    let sx = x + pad + (w_graph - sw) * 0.5;
+    let sy = y + pad + (h_graph - sh) * 0.5;
+
+    dessiner_scene(
+        surface,
+        palette,
+        ctx.polices,
+        ctx.k_normal,
+        ctx.k_gras,
+        &donnees.scene_travers,
+        sx,
+        sy,
+        k,
+    );
+
+    // Bandeau de légende dynamique sous le graphique, aux coins bas arrondis.
+    let y_leg = y + h_corps - h_bandeau;
+    if let Some(path) = chemin_coins_bas_arrondis(
+        x + 0.35,
+        y_leg,
+        w - 0.7,
+        h_bandeau - 0.35,
+        RAYON_CARTE - 0.3,
+    ) {
+        surface.set_fill(remplissage(FOND_BLOC));
+        surface.set_stroke(None);
+        surface.draw_path(&path);
+    }
+    ligne(surface, x, y_leg, x + w, y_leg, BORD, 0.6);
+    dessiner_bandeau_legende(
+        surface,
+        ctx,
+        palette,
+        x + 8.0,
+        y_leg,
+        w - 16.0,
+        h_bandeau,
+        &rangees,
+    );
+}
+
+fn texte_note_zone(zone_m: f64, coupes: &[f64]) -> String {
+    let base = format!("Zone ±{} m", nombre(zone_m, 0));
+    if coupes.is_empty() {
+        return base;
+    }
+    let mut vals: Vec<f64> = coupes.iter().map(|c| c.abs()).collect();
+    vals.sort_by(|a, b| a.total_cmp(b));
+    vals.dedup_by(|a, b| (*a - *b).abs() < 0.05);
+    let liste: Vec<String> = vals.iter().map(|v| format!("±{}", nombre(*v, 0))).collect();
+    format!("{base} · coupes {} m", liste.join(" / "))
+}
+
+const TAILLE_LEGENDE: f32 = 5.7;
+const LONGUEUR_ECHANTILLON: f32 = 12.0;
+const ECART_ECHANTILLON_MOT: f32 = 3.5;
+const ECART_ENTRE_MOTS: f32 = 9.0;
+
+fn repartir_cle_en_rangees<'a>(
+    mots: &'a [Mot],
+    polices: &Polices,
+    largeur_max: f32,
+) -> Vec<Vec<&'a Mot>> {
+    let x_depart = polices.largeur("LÉGENDE :", TAILLE_LEGENDE, true) + 9.0;
+    let mut rangees: Vec<Vec<&'a Mot>> = vec![Vec::new()];
+    let mut cx = x_depart;
+    for mot in mots {
+        let w_item = LONGUEUR_ECHANTILLON
+            + ECART_ECHANTILLON_MOT
+            + polices.largeur(&mot.texte, TAILLE_LEGENDE, false);
+        if cx > x_depart && cx + w_item > largeur_max && rangees.len() < 2 {
+            rangees.push(Vec::new());
+            cx = x_depart;
+        }
+        rangees.last_mut().expect("au moins une rangée").push(mot);
+        cx += w_item + ECART_ENTRE_MOTS;
+    }
+    rangees
 }
 
 #[allow(clippy::too_many_arguments)]
-fn dessiner_entete(
+fn dessiner_bandeau_legende(
     surface: &mut Surface,
-    polices: &Polices,
-    k_normal: &KFont,
-    k_gras: &KFont,
-    titre: &str,
-    lieu: Option<&str>,
-    date_edition: &str,
-    largeur_utile: f32,
-) -> f32 {
-    let mut base = MARGE_HAUT + 18.0;
-    surface.set_fill(remplissage(TEXTE_SOMBRE));
-    surface.set_stroke(None);
-    surface.draw_text(
-        KPoint::from_xy(MARGE_X, base),
-        k_gras.clone(),
-        20.0,
+    ctx: &Ctx,
+    palette: &Palette,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    rangees: &[Vec<&Mot>],
+) {
+    let titre = "LÉGENDE :";
+    let x_depart = x + ctx.polices.largeur(titre, TAILLE_LEGENDE, true) + 9.0;
+    let y_base_lbl = y_base_centree(ctx.polices, y, h, TAILLE_LEGENDE, true);
+    texte(
+        surface,
+        ctx,
         titre,
-        false,
-        TextDirection::Auto,
+        x,
+        y_base_lbl,
+        StyleTexte::new(TAILLE_LEGENDE, true, TEXTE_3),
     );
 
-    if let Some(lieu) = lieu.filter(|l| !l.is_empty()) {
-        base += 20.0;
-        let place_date = 45.0 * PT_PAR_MM;
-        let mut taille = 14.0_f32;
-        while taille > 9.0 && polices.largeur(lieu, taille, false) > largeur_utile - place_date {
-            taille -= 0.5;
+    let nb = rangees.len().max(1);
+    let h_rangee = h / nb as f32;
+    let style = StyleTexte::new(TAILLE_LEGENDE, false, TEXTE_2);
+
+    for (r, rangee) in rangees.iter().enumerate() {
+        let ry = y + r as f32 * h_rangee;
+        let y_milieu = ry + h_rangee * 0.5;
+        let y_base = y_base_centree(ctx.polices, ry, h_rangee, style.taille, false);
+        let mut cx = x_depart;
+        for mot in rangee {
+            let w_txt = ctx.polices.largeur(&mot.texte, style.taille, false);
+            if cx + LONGUEUR_ECHANTILLON + ECART_ECHANTILLON_MOT + w_txt > x + w {
+                break;
+            }
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx, y_milieu);
+            pb.line_to(cx + LONGUEUR_ECHANTILLON, y_milieu);
+            if let Some(path) = pb.finish() {
+                let ep = (mot.epaisseur * 0.72).clamp(0.9, 3.0);
+                let tirets = mot.tirets.map(|(a, b)| (a * 0.65, b * 0.65));
+                surface.set_fill(None);
+                surface.set_stroke(trait_simple(palette.couleur(mot.encre), ep, tirets));
+                surface.draw_path(&path);
+            }
+            texte(
+                surface,
+                ctx,
+                &mot.texte,
+                cx + LONGUEUR_ECHANTILLON + ECART_ECHANTILLON_MOT,
+                y_base,
+                style,
+            );
+            cx += LONGUEUR_ECHANTILLON + ECART_ECHANTILLON_MOT + w_txt + ECART_ENTRE_MOTS;
         }
-        surface.set_fill(remplissage(TEXTE_SOMBRE));
-        surface.draw_text(
-            KPoint::from_xy(MARGE_X, base),
-            k_normal.clone(),
-            taille,
-            lieu,
-            false,
-            TextDirection::Auto,
-        );
     }
+}
 
-    let w_date = polices.largeur(date_edition, 11.0, false);
-    surface.set_fill(remplissage(Color32::from_rgb(0x55, 0x55, 0x55)));
-    surface.draw_text(
-        KPoint::from_xy(MARGE_X + largeur_utile - w_date, base),
-        k_normal.clone(),
-        11.0,
-        date_edition,
-        false,
-        TextDirection::Auto,
+// =========================================================================
+// Zone haute droite : Photo Panoramax + Plan IGN de situation
+// =========================================================================
+
+fn dessiner_contexte_visuel(
+    surface: &mut Surface,
+    ctx: &Ctx,
+    x: f32,
+    y_titres: f32,
+    w: f32,
+    h_corps: f32,
+    donnees: &DonneesPdf,
+) {
+    let y = dessiner_titre_bloc(
+        surface,
+        ctx,
+        x,
+        y_titres,
+        w,
+        "CONTEXTE VISUEL",
+        "Photo & plan",
+    );
+    let h_vignette = (h_corps - ECART_BLOCS_V) * 0.5;
+    let y_carte = y + h_vignette + ECART_BLOCS_V;
+
+    // 1. Photo Panoramax
+    let gauche_photo = match &donnees.date_photo {
+        Some(d) => format!("Photo Panoramax · {d}"),
+        None => "Photo Panoramax".to_owned(),
+    };
+    let droite_photo = donnees
+        .cap_deg
+        .map(|c| format!("Cap {}°", nombre(c.rem_euclid(360.0), 0)))
+        .unwrap_or_default();
+    dessiner_vignette_photo(
+        surface,
+        ctx,
+        x,
+        y,
+        w,
+        h_vignette,
+        donnees.vignette_photo.as_deref(),
+        &gauche_photo,
+        &droite_photo,
     );
 
-    let y_filet = base + 4.0 + 2.5;
-    let mut pb = PathBuilder::new();
-    pb.move_to(MARGE_X, y_filet);
-    pb.line_to(MARGE_X + largeur_utile, y_filet);
-    if let Some(path) = pb.finish() {
-        surface.set_fill(None);
-        surface.set_stroke(trait_simple(ORANGE_FILET, 2.5, None));
-        surface.draw_path(&path);
-    }
-    y_filet + 1.25
-}
-
-fn dessiner_pied(
-    surface: &mut Surface,
-    k_normal: &KFont,
-    polices: &Polices,
-    y_pied: f32,
-    largeur_utile: f32,
-    photo_id: &str,
-) {
-    let mut pb = PathBuilder::new();
-    pb.move_to(MARGE_X, y_pied);
-    pb.line_to(MARGE_X + largeur_utile, y_pied);
-    if let Some(path) = pb.finish() {
-        surface.set_fill(None);
-        surface.set_stroke(trait_simple(Color32::from_rgb(0xdd, 0xdd, 0xdd), 1.0, None));
-        surface.draw_path(&path);
-    }
-    let gris = Color32::from_rgb(0x66, 0x66, 0x66);
-    let base = y_pied + 2.0 * PT_PAR_MM + 0.97 * 8.0 + 0.1 * PT_PAR_MM;
-    surface.set_fill(remplissage(gris));
-    surface.set_stroke(None);
-    surface.draw_text(
-        KPoint::from_xy(MARGE_X, base),
-        k_normal.clone(),
-        8.0,
-        "Visura — terrain IGN (MNT LiDAR HD ou RGE ALTI), tronçons BD TOPO",
-        false,
-        TextDirection::Auto,
+    // 2. Plan IGN de situation
+    let droite_carte = donnees
+        .carte_situation
+        .as_ref()
+        .map(|c| {
+            let brute = c.projection.metres_par_pt(w) * (72.0 / 0.0254);
+            let arrondie = ((brute / 1_000.0).round() as i64).max(1) * 1_000;
+            format!("~1/{}", formater_milliers(arrondie))
+        })
+        .unwrap_or_default();
+    dessiner_vignette_carte(
+        surface,
+        ctx,
+        x,
+        y_carte,
+        w,
+        h_vignette,
+        donnees.carte_situation.as_ref(),
+        "Situation IGN",
+        &droite_carte,
     );
-    if !photo_id.is_empty() {
-        let droite = format!("Photo Panoramax {photo_id}");
-        let w = polices.largeur(&droite, 8.0, false);
-        surface.draw_text(
-            KPoint::from_xy(MARGE_X + largeur_utile - w, base),
-            k_normal.clone(),
-            8.0,
-            &droite,
-            false,
-            TextDirection::Auto,
-        );
-    }
 }
 
-fn rectangle_lien(
-    polices: &Polices,
-    lien: &str,
-    y_pied: f32,
-    largeur_utile: f32,
-) -> (f32, f32, f32, f32) {
-    let top = y_pied - MARGE_QR - COTE_QR;
-    let x_qr = MARGE_X + largeur_utile - COTE_QR;
-    let w_lien = polices.largeur(lien, 11.5, false);
-    let lh = 11.5 * 1.21;
-    let y_lien = top + (COTE_QR - lh) * 0.5;
-    let x_lien = x_qr - 4.0 * PT_PAR_MM - w_lien;
-    (x_lien, y_lien, w_lien, lh)
-}
-
-fn dessiner_qr_et_lien(
+#[allow(clippy::too_many_arguments)]
+fn dessiner_vignette_photo(
     surface: &mut Surface,
-    k_normal: &KFont,
-    polices: &Polices,
-    qr: &QrCode,
-    lien: &str,
-    y_pied: f32,
-    largeur_utile: f32,
+    ctx: &Ctx,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    jpeg: Option<&[u8]>,
+    legende_g: &str,
+    legende_d: &str,
 ) {
-    let top = y_pied - MARGE_QR - COTE_QR;
-    let x_qr = MARGE_X + largeur_utile - COTE_QR;
-    let n = qr.width();
-    if n > 0 {
-        let pas = COTE_QR / n as f32;
-        let mut pb = PathBuilder::new();
-        for row in 0..n {
-            for col in 0..n {
-                if qr[(col, row)] == qrcode::Color::Dark
-                    && let Some(rect) =
-                        Rect::from_xywh(x_qr + col as f32 * pas, top + row as f32 * pas, pas, pas)
-                {
-                    pb.push_rect(rect);
-                }
+    let h_img = (h - HAUTEUR_BANDEAU_MEDIA).max(10.0);
+    if let Some(clip) = chemin_rect_arrondi(x, y, w, h, RAYON_CARTE) {
+        surface.push_clip_path(&clip, &FillRule::NonZero);
+        if let Some(octets) = jpeg
+            && dessiner_image_jpeg_couvre(surface, octets, x, y, w, h_img).is_ok()
+        {
+            // image dessinée
+        } else {
+            remplir_rect(surface, x, y, w, h_img, FOND_BLOC);
+            texte_centre_boite(
+                surface,
+                ctx,
+                "Photo non disponible",
+                x,
+                y,
+                w,
+                h_img,
+                StyleTexte::new(6.8, false, TEXTE_3),
+            );
+        }
+        dessiner_bandeau_media(
+            surface,
+            ctx,
+            x,
+            y + h_img,
+            w,
+            HAUTEUR_BANDEAU_MEDIA,
+            legende_g,
+            legende_d,
+        );
+        surface.pop();
+    }
+    rect_arrondi(surface, x, y, w, h, RAYON_CARTE, None, Some((BORD, 0.7)));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dessiner_vignette_carte(
+    surface: &mut Surface,
+    ctx: &Ctx,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    fond: Option<&FondSituationPdf>,
+    legende_g: &str,
+    legende_d: &str,
+) {
+    let h_img = (h - HAUTEUR_BANDEAU_MEDIA).max(10.0);
+    if let Some(clip) = chemin_rect_arrondi(x, y, w, h, RAYON_CARTE) {
+        surface.push_clip_path(&clip, &FillRule::NonZero);
+        let img_ok = fond.and_then(|f| f.jpeg.as_deref()).is_some_and(|octets| {
+            dessiner_image_jpeg_couvre(surface, octets, x, y, w, h_img).is_ok()
+        });
+        if !img_ok {
+            remplir_rect(surface, x, y, w, h_img, FOND_CARTE_VIDE);
+            if fond.is_none() {
+                texte_centre_boite(
+                    surface,
+                    ctx,
+                    "Plan IGN non disponible",
+                    x,
+                    y,
+                    w,
+                    h_img,
+                    StyleTexte::new(6.8, false, TEXTE_3),
+                );
             }
         }
+
+        if let Some(f) = fond {
+            let (u, v) = f.projection.projeter(f.position);
+            let px = x + u * w;
+            let py = y + v * h_img;
+            if let Some(cap) = f.cap_deg {
+                dessiner_cone_visee(surface, px, py, cap);
+            }
+            // Repère photo : disque bleu cerclé blanc.
+            let mut pb = PathBuilder::new();
+            ajouter_cercle(&mut pb, px, py, 3.8);
+            if let Some(path) = pb.finish() {
+                surface.set_fill(remplissage(CAMERA_BLEU));
+                surface.set_stroke(trait_simple(Color32::WHITE, 1.3, None));
+                surface.draw_path(&path);
+            }
+            dessiner_fleche_nord(surface, x + 13.0, y + 13.0);
+            dessiner_echelle_carte(
+                surface,
+                ctx,
+                x + w - 7.0,
+                y + h_img - 6.0,
+                f.projection.metres_par_pt(w),
+            );
+            dessiner_communes_bords(surface, ctx, x, y, w, h_img, &f.communes_bords);
+        }
+
+        dessiner_bandeau_media(
+            surface,
+            ctx,
+            x,
+            y + h_img,
+            w,
+            HAUTEUR_BANDEAU_MEDIA,
+            legende_g,
+            legende_d,
+        );
+        surface.pop();
+    }
+    rect_arrondi(surface, x, y, w, h, RAYON_CARTE, None, Some((BORD, 0.7)));
+}
+
+fn dessiner_cone_visee(surface: &mut Surface, cx: f32, cy: f32, cap_deg: f64) {
+    let rad = cap_deg.to_radians();
+    let demi = 28.0_f64.to_radians();
+    let r = 20.0_f32;
+    let x1 = cx + (rad - demi).sin() as f32 * r;
+    let y1 = cy - (rad - demi).cos() as f32 * r;
+    let x2 = cx + (rad + demi).sin() as f32 * r;
+    let y2 = cy - (rad + demi).cos() as f32 * r;
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx, cy);
+    pb.line_to(x1, y1);
+    pb.line_to(x2, y2);
+    pb.close();
+    if let Some(path) = pb.finish() {
+        surface.set_fill(remplissage(Color32::from_rgba_unmultiplied(
+            0x0b, 0x6f, 0xb6, 0x45,
+        )));
+        surface.set_stroke(None);
+        surface.draw_path(&path);
+    }
+}
+
+fn dessiner_fleche_nord(surface: &mut Surface, cx: f32, cy: f32) {
+    let mut pb = PathBuilder::new();
+    ajouter_cercle(&mut pb, cx, cy, 8.0);
+    if let Some(path) = pb.finish() {
+        surface.set_fill(remplissage(Color32::from_rgba_unmultiplied(
+            255, 255, 255, 232,
+        )));
+        surface.set_stroke(trait_simple(BORD, 0.6, None));
+        surface.draw_path(&path);
+    }
+    let mut fl = PathBuilder::new();
+    fl.move_to(cx, cy - 5.2);
+    fl.line_to(cx + 2.8, cy + 2.6);
+    fl.line_to(cx, cy + 0.8);
+    fl.line_to(cx - 2.8, cy + 2.6);
+    fl.close();
+    if let Some(path) = fl.finish() {
+        surface.set_fill(remplissage(ENCRE));
+        surface.set_stroke(None);
+        surface.draw_path(&path);
+    }
+}
+
+fn choisir_echelle_m(metres_par_pt: f64, largeur_max_pt: f32) -> (f64, f32) {
+    let candidats = [500.0, 1_000.0, 2_000.0, 5_000.0];
+    let mut retenu = 1_000.0;
+    for &c in &candidats {
+        let w = (c / metres_par_pt.max(1e-6)) as f32;
+        if w <= largeur_max_pt && w >= 18.0 {
+            retenu = c;
+        }
+    }
+    let w = (retenu / metres_par_pt.max(1e-6)) as f32;
+    (retenu, w.clamp(18.0, largeur_max_pt))
+}
+
+fn dessiner_echelle_carte(
+    surface: &mut Surface,
+    ctx: &Ctx,
+    x_droite: f32,
+    y_bas: f32,
+    metres_par_pt: f64,
+) {
+    let (long_m, bw) = choisir_echelle_m(metres_par_pt, 54.0);
+    let bx = x_droite - bw;
+    let by = y_bas - 3.2;
+    rect_arrondi(
+        surface,
+        bx - 4.0,
+        by - 9.0,
+        bw + 8.0,
+        14.0,
+        2.0,
+        Some(Color32::from_rgba_unmultiplied(255, 255, 255, 224)),
+        None,
+    );
+    remplir_rect(surface, bx, by, bw * 0.5, 3.0, ENCRE);
+    remplir_rect(surface, bx + bw * 0.5, by, bw * 0.5, 3.0, Color32::WHITE);
+    if let Some(rect) = Rect::from_xywh(bx, by, bw, 3.0) {
+        let mut pb = PathBuilder::new();
+        pb.push_rect(rect);
         if let Some(path) = pb.finish() {
-            surface.set_fill(remplissage(Color32::BLACK));
-            surface.set_stroke(None);
+            surface.set_fill(None);
+            surface.set_stroke(trait_simple(ENCRE, 0.55, None));
             surface.draw_path(&path);
         }
     }
-
-    let (x_lien, y_lien, _, _) = rectangle_lien(polices, lien, y_pied, largeur_utile);
-    surface.set_fill(remplissage(BLEU_LIEN));
-    surface.set_stroke(None);
-    surface.draw_text(
-        KPoint::from_xy(x_lien, y_lien + 0.969 * 11.5),
-        k_normal.clone(),
-        11.5,
-        lien,
-        false,
-        TextDirection::Auto,
+    let libelle = if long_m >= 1_000.0 {
+        format!("{} km", nombre(long_m / 1_000.0, 0))
+    } else {
+        format!("{} m", nombre(long_m, 0))
+    };
+    texte(
+        surface,
+        ctx,
+        "0",
+        bx,
+        by - 2.0,
+        StyleTexte::new(5.2, true, ENCRE),
+    );
+    texte_droite(
+        surface,
+        ctx,
+        &libelle,
+        bx + bw,
+        by - 2.0,
+        StyleTexte::new(5.2, true, ENCRE),
     );
 }
 
-fn ajouter_annotation_lien(
-    page: &mut Page,
-    polices: &Polices,
-    lien: &str,
-    y_pied: f32,
-    largeur_utile: f32,
+fn dessiner_communes_bords(
+    surface: &mut Surface,
+    ctx: &Ctx,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    communes: &[CommuneBord],
 ) {
-    let (x_lien, y_lien, w_lien, lh) = rectangle_lien(polices, lien, y_pied, largeur_utile);
-    if let Some(rect) = Rect::from_xywh(x_lien, y_lien, w_lien.max(1.0), lh) {
-        let annot = LinkAnnotation::new(
-            rect,
-            Target::Action(Action::Link(LinkAction::new(lien.to_owned()))),
-        );
-        page.add_annotation(Annotation::new_link(annot, Some(lien.to_owned())));
-    }
-}
-
-struct SpecLigne {
-    puce: bool,
-    morceaux: Vec<Morceau<Color32>>,
-    avant_espace: f32,
-}
-
-fn preparer_specs_travers(donnees: &DonneesPdf, palette: &Palette) -> Vec<SpecLigne> {
-    let vigilance =
-        interface::theme::texte_colore_selon(false, interface::theme::COULEUR_VIGILANCE);
-    let mut specs = Vec::new();
-    for ligne in &donnees.resultats {
-        let couleur = if ligne.vigilance {
-            vigilance
+    let style = StyleTexte::new(5.6, true, ENCRE);
+    let ph = 12.0;
+    let marge = 5.0;
+    for c in communes.iter().take(2) {
+        let fleche = fleche_direction(c.dx, c.dy);
+        let texte_brut = if c.dx < 0.0 {
+            format!("{fleche} {}", c.nom)
         } else {
-            TEXTE_SOMBRE
+            format!("{} {fleche}", c.nom)
         };
-        specs.push(SpecLigne {
-            puce: true,
-            morceaux: vec![
-                Morceau {
-                    texte: format!("{} : ", ligne.titre),
-                    gras: true,
-                    couleur,
-                },
-                Morceau {
-                    texte: ligne.texte.clone(),
-                    gras: false,
-                    couleur,
-                },
-            ],
-            avant_espace: 0.0,
-        });
-    }
-    let discret = palette.couleur(Encre::Discret);
-    for (i, phrase) in donnees.lecture_travers.iter().enumerate() {
-        specs.push(SpecLigne {
-            puce: false,
-            morceaux: vec![Morceau {
-                texte: phrase.clone(),
-                gras: false,
-                couleur: discret,
-            }],
-            avant_espace: if i == 0 && !donnees.resultats.is_empty() {
-                1.0 * PT_PAR_MM
+        let pw = (ctx.polices.largeur(&texte_brut, style.taille, true) + 9.0).min(w * 0.48);
+        let px = if c.dx < 0.0 {
+            x + marge
+        } else {
+            x + w - marge - pw
+        };
+        // Évite le nord (haut gauche) et l'échelle (bas droite).
+        let py = if c.dx < 0.0 {
+            if c.dy < -0.3 {
+                y + 25.0
             } else {
-                0.0
-            },
-        });
-    }
-    specs
-}
-
-fn preparer_specs_long(lecture_long: Option<&str>, palette: &Palette) -> Vec<SpecLigne> {
-    let discret = palette.couleur(Encre::Discret);
-    lecture_long
-        .into_iter()
-        .map(|texte| SpecLigne {
-            puce: false,
-            morceaux: vec![Morceau {
-                texte: texte.to_owned(),
-                gras: false,
-                couleur: discret,
-            }],
-            avant_espace: 0.0,
-        })
-        .collect()
-}
-
-struct BlocPlace {
-    puce: bool,
-    avant_espace: f32,
-    apres_espace: f32,
-    lignes: Vec<Vec<MorceauPlace<Color32>>>,
-    hauteur: f32,
-}
-
-struct MiseEnPageLegende {
-    colonnes: Vec<Vec<BlocPlace>>,
-    hauteur: f32,
-    taille: f32,
-    interligne: f32,
-    retrait: f32,
-}
-
-fn mettre_en_page_legende(
-    specs: &[SpecLigne],
-    largeur: f32,
-    taille: f32,
-    nb_colonnes: usize,
-    polices: &Polices,
-) -> MiseEnPageLegende {
-    let interligne = taille * 1.35;
-    let retrait = 1.1 * taille;
-    let ecart = if nb_colonnes > 1 {
-        0.8 * PT_PAR_MM
-    } else {
-        1.0 * PT_PAR_MM
-    };
-    let mut blocs: Vec<BlocPlace> = specs
-        .iter()
-        .map(|spec| {
-            let debut = if spec.puce { retrait } else { 0.0 };
-            let lignes = couper_en_lignes(&spec.morceaux, (largeur - debut).max(10.0), |t, g| {
-                polices.largeur(t, taille, g)
-            });
-            let apres_espace = if spec.puce {
-                0.8 * PT_PAR_MM
-            } else if !lignes.is_empty() {
-                ecart
-            } else {
-                0.0
-            };
-            let hauteur = lignes.len() as f32 * interligne + apres_espace + spec.avant_espace;
-            BlocPlace {
-                puce: spec.puce,
-                avant_espace: spec.avant_espace,
-                apres_espace,
-                lignes,
-                hauteur,
+                y + h - marge - ph
             }
-        })
-        .collect();
-
-    if nb_colonnes <= 1 || blocs.len() <= 1 {
-        let hauteur = blocs.iter().map(|b| b.hauteur).sum();
-        return MiseEnPageLegende {
-            colonnes: vec![blocs],
-            hauteur,
-            taille,
-            interligne,
-            retrait,
+        } else if c.dy > 0.3 {
+            y + h - marge - ph - 18.0
+        } else {
+            y + marge
         };
+        rect_arrondi(
+            surface,
+            px,
+            py,
+            pw,
+            ph,
+            2.5,
+            Some(Color32::from_rgba_unmultiplied(255, 255, 255, 240)),
+            Some((BORD_FORT, 0.7)),
+        );
+        texte_centre_boite_tronque(surface, ctx, &texte_brut, px + 3.0, py, pw - 6.0, ph, style);
     }
+}
 
-    let total: f32 = blocs.iter().map(|b| b.hauteur).sum();
-    let mut coupure = blocs.len();
-    let mut meilleur = f32::INFINITY;
-    let mut tete = 0.0_f32;
-    for (i, bloc) in blocs.iter().enumerate() {
-        let pire = tete.max(total - tete);
-        if pire < meilleur {
-            meilleur = pire;
-            coupure = i;
-        }
-        tete += bloc.hauteur;
-    }
-    let mut droite = blocs.split_off(coupure);
-    if let Some(premier) = droite.first_mut()
-        && premier.avant_espace > 0.0
-    {
-        premier.hauteur -= premier.avant_espace;
-        premier.avant_espace = 0.0;
-    }
-    let h1: f32 = blocs.iter().map(|b| b.hauteur).sum();
-    let h2: f32 = droite.iter().map(|b| b.hauteur).sum();
-    MiseEnPageLegende {
-        colonnes: vec![blocs, droite],
-        hauteur: h1.max(h2),
-        taille,
-        interligne,
-        retrait,
+fn fleche_direction(dx: f32, dy: f32) -> &'static str {
+    let angle = dy.atan2(dx).to_degrees();
+    if (-22.5..22.5).contains(&angle) {
+        "→"
+    } else if (22.5..67.5).contains(&angle) {
+        "↘"
+    } else if (67.5..112.5).contains(&angle) {
+        "↓"
+    } else if (112.5..157.5).contains(&angle) {
+        "↙"
+    } else if (-67.5..-22.5).contains(&angle) {
+        "↗"
+    } else if (-112.5..-67.5).contains(&angle) {
+        "↑"
+    } else if (-157.5..-112.5).contains(&angle) {
+        "↖"
+    } else {
+        "←"
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn dessiner_legende(
+fn dessiner_bandeau_media(
     surface: &mut Surface,
-    k_normal: &KFont,
-    k_gras: &KFont,
-    mise_en_page: &MiseEnPageLegende,
+    ctx: &Ctx,
     x: f32,
     y: f32,
-    largeur_col: f32,
-    ecart_col: f32,
+    w: f32,
+    h: f32,
+    gauche: &str,
+    droite: &str,
 ) {
-    let fs = mise_en_page.taille;
-    let lh = mise_en_page.interligne;
-    for (c, colonne) in mise_en_page.colonnes.iter().enumerate() {
-        let mut top = y;
-        let gauche = x + c as f32 * (largeur_col + ecart_col);
-        for bloc in colonne {
-            top += bloc.avant_espace;
-            let debut = if bloc.puce { mise_en_page.retrait } else { 0.0 };
-            for (idx, ligne) in bloc.lignes.iter().enumerate() {
-                let base = top + (lh - 1.21 * fs) * 0.5 + 0.97 * fs;
-                if bloc.puce && idx == 0 {
-                    let mut pb = PathBuilder::new();
-                    ajouter_cercle(
-                        &mut pb,
-                        gauche + debut - 0.55 * fs,
-                        base - 0.3 * fs,
-                        0.11 * fs,
-                    );
-                    if let Some(path) = pb.finish() {
-                        surface.set_fill(remplissage(TEXTE_SOMBRE));
-                        surface.set_stroke(None);
-                        surface.draw_path(&path);
-                    }
-                }
-                for morceau in ligne {
-                    let font = if morceau.gras { k_gras } else { k_normal };
-                    surface.set_fill(remplissage(morceau.couleur));
-                    surface.set_stroke(None);
-                    surface.draw_text(
-                        KPoint::from_xy(gauche + debut + morceau.x, base),
-                        font.clone(),
-                        fs,
-                        &morceau.texte,
-                        false,
-                        TextDirection::Auto,
-                    );
-                }
-                top += lh;
-            }
-            top += bloc.apres_espace;
-        }
+    remplir_rect(surface, x, y, w, h, FOND_ENTETE_TAB);
+    ligne(surface, x, y, x + w, y, BORD, 0.6);
+    let y_base = y_base_centree(ctx.polices, y, h, 5.5, true);
+    let wd = if droite.is_empty() {
+        0.0
+    } else {
+        ctx.polices.largeur(droite, 5.3, false) + 6.0
+    };
+    texte_tronque(
+        surface,
+        ctx,
+        gauche,
+        x + 6.0,
+        y_base,
+        (w - 12.0 - wd).max(20.0),
+        StyleTexte::new(5.5, true, TEXTE_2),
+    );
+    if !droite.is_empty() {
+        texte_droite(
+            surface,
+            ctx,
+            droite,
+            x + w - 6.0,
+            y_base,
+            StyleTexte::new(5.3, false, TEXTE_3),
+        );
     }
 }
+
+// =========================================================================
+// Zone basse : Profil en long + Tableau synthétique des mesures
+// =========================================================================
+
+#[allow(clippy::too_many_arguments)]
+fn dessiner_bloc_long(
+    surface: &mut Surface,
+    ctx: &Ctx,
+    palette: &Palette,
+    x: f32,
+    y_titres: f32,
+    w: f32,
+    h_corps: f32,
+    long: &Graphique,
+    largeur_long: f32,
+) {
+    let y = dessiner_titre_bloc(
+        surface,
+        ctx,
+        x,
+        y_titres,
+        w,
+        "PROFIL EN LONG",
+        "Axe de la route",
+    );
+    rect_arrondi(
+        surface,
+        x,
+        y,
+        w,
+        h_corps,
+        RAYON_CARTE,
+        Some(Color32::WHITE),
+        Some((BORD, 0.7)),
+    );
+    let pad = 5.0;
+    let w_avail = (w - 2.0 * pad).max(20.0);
+    let h_avail = (h_corps - 2.0 * pad).max(20.0);
+    let k = (w_avail / largeur_long.max(1.0)).min(h_avail / long.hauteur.max(1.0));
+    let sw = largeur_long * k;
+    let sh = long.hauteur * k;
+    let sx = x + pad + (w_avail - sw) * 0.5;
+    let sy = y + pad + (h_avail - sh) * 0.5;
+    dessiner_graphique_long(
+        surface,
+        palette,
+        ctx.polices,
+        ctx.k_normal,
+        ctx.k_gras,
+        long,
+        largeur_long,
+        sx,
+        sy,
+        k,
+    );
+}
+
+fn dessiner_tableau_mesures(
+    surface: &mut Surface,
+    ctx: &Ctx,
+    x: f32,
+    y_titres: f32,
+    w: f32,
+    h_corps: f32,
+    donnees: &DonneesPdf,
+) {
+    let y = dessiner_titre_bloc(
+        surface,
+        ctx,
+        x,
+        y_titres,
+        w,
+        "MESURES",
+        "Dans le sens de la photo",
+    );
+    let lignes = construire_lignes_tableau(donnees);
+    let h_entete = 14.0;
+    let col_cle = (w * 0.25).clamp(52.0, 88.0);
+    let col_val = (w - col_cle - 16.0).max(40.0);
+    let taille = if lignes.len() > 6 { 5.8 } else { 6.3 };
+    let h_ligne = ((h_corps - h_entete) / lignes.len().max(1) as f32).min(20.0);
+
+    if let Some(clip) = chemin_rect_arrondi(x, y, w, h_corps, RAYON_CARTE) {
+        surface.push_clip_path(&clip, &FillRule::NonZero);
+        remplir_rect(surface, x, y, w, h_corps, Color32::WHITE);
+        remplir_rect(surface, x, y, w, h_entete, FOND_ENTETE_TAB);
+        ligne(surface, x, y + h_entete, x + w, y + h_entete, BORD, 0.7);
+
+        let y_entete = y_base_centree(ctx.polices, y, h_entete, 5.5, true);
+        texte(
+            surface,
+            ctx,
+            "PARAMÈTRE",
+            x + 7.0,
+            y_entete,
+            StyleTexte::new(5.5, true, TEXTE_2),
+        );
+        texte(
+            surface,
+            ctx,
+            "VALEUR",
+            x + col_cle + 9.0,
+            y_entete,
+            StyleTexte::new(5.5, true, TEXTE_2),
+        );
+
+        let interligne = taille * 1.25;
+        for (i, (cle, val)) in lignes.iter().enumerate() {
+            let ly = y + h_entete + i as f32 * h_ligne;
+            if i > 0 {
+                ligne(surface, x, ly, x + w, ly, BORD_LIGNE, 0.55);
+            }
+            let morceaux = [Morceau {
+                texte: val.clone(),
+                gras: false,
+                couleur: ENCRE,
+            }];
+            let decoupees =
+                couper_en_lignes(&morceaux, col_val, |t, g| ctx.polices.largeur(t, taille, g));
+            let nb = decoupees.len().min(2);
+            let h_bloc = nb as f32 * interligne;
+            let y_depart = ly + (h_ligne - h_bloc) * 0.5;
+            let y_cle = y_base_centree(ctx.polices, ly, h_ligne, taille, true);
+            texte_tronque(
+                surface,
+                ctx,
+                cle,
+                x + 7.0,
+                y_cle,
+                col_cle - 4.0,
+                StyleTexte::new(taille, true, TEXTE_2),
+            );
+            for (j, ligne_placee) in decoupees.iter().take(nb).enumerate() {
+                let y_val = y_base_centree(
+                    ctx.polices,
+                    y_depart + j as f32 * interligne,
+                    interligne,
+                    taille,
+                    false,
+                );
+                let mut texte_ligne = String::new();
+                for m in ligne_placee {
+                    texte_ligne.push_str(&m.texte);
+                }
+                if j + 1 == nb && decoupees.len() > nb {
+                    texte_tronque(
+                        surface,
+                        ctx,
+                        &format!("{texte_ligne}…"),
+                        x + col_cle + 9.0,
+                        y_val,
+                        col_val,
+                        StyleTexte::new(taille, false, ENCRE),
+                    );
+                } else {
+                    texte(
+                        surface,
+                        ctx,
+                        &texte_ligne,
+                        x + col_cle + 9.0,
+                        y_val,
+                        StyleTexte::new(taille, false, ENCRE),
+                    );
+                }
+            }
+        }
+        surface.pop();
+    }
+    rect_arrondi(
+        surface,
+        x,
+        y,
+        w,
+        h_corps,
+        RAYON_CARTE,
+        None,
+        Some((BORD, 0.7)),
+    );
+}
+
+/// Construit les lignes factuelles du tableau (sans aucun point de vigilance).
+fn construire_lignes_tableau(donnees: &DonneesPdf) -> Vec<(String, String)> {
+    let mut lignes = Vec::new();
+    for res in &donnees.resultats {
+        if res.vigilance {
+            continue;
+        }
+        let titre = match res.titre {
+            "Largeur de la plateforme" => "Plateforme",
+            "Dévers de la plateforme" => "Dévers",
+            "Hauteur de chute du tablier" => "Hauteur tablier",
+            autre => autre,
+        };
+        lignes.push((titre.to_owned(), res.texte.clone()));
+    }
+    let source = donnees.source_terrain.libelle_tableau();
+    lignes.push((
+        "Source".to_owned(),
+        format!("{source} · caméra {} m", nombre(donnees.hauteur_camera, 2)),
+    ));
+    lignes
+}
+
+// =========================================================================
+// Rendu vectoriel des scènes (profil en travers et profil en long)
+// =========================================================================
 
 #[allow(clippy::too_many_arguments)]
 fn dessiner_scene(
@@ -853,28 +1555,28 @@ fn dessiner_texte_scene_pdf(
     polices: &Polices,
     k_normal: &KFont,
     k_gras: &KFont,
-    texte: &Texte,
+    texte_scene: &Texte,
 ) {
-    let contenu = &texte.ligne.texte;
+    let contenu = &texte_scene.ligne.texte;
     if contenu.is_empty() {
         return;
     }
-    let taille = texte.ligne.police.taille;
-    let gras = texte.ligne.police.grasse;
+    let taille = texte_scene.ligne.police.taille;
+    let gras = texte_scene.ligne.police.grasse;
     let largeur = polices.largeur(contenu, taille, gras);
-    let x = match texte.align {
-        Align::Debut => texte.place.0,
-        Align::Milieu => texte.place.0 - largeur * 0.5,
-        Align::Fin => texte.place.0 - largeur,
+    let x = match texte_scene.align {
+        Align::Debut => texte_scene.place.0,
+        Align::Milieu => texte_scene.place.0 - largeur * 0.5,
+        Align::Fin => texte_scene.place.0 - largeur,
     };
     let scaled = polices.font(gras).as_scaled(polices.echelle(taille, gras));
-    let y_base = texte.place.1 + (scaled.ascent() + scaled.descent()) * 0.5;
+    let y_base = texte_scene.place.1 + (scaled.ascent() + scaled.descent()) * 0.5;
 
-    if texte.sur_fond {
+    if texte_scene.sur_fond {
         let hauteur = scaled.ascent() - scaled.descent();
         if let Some(rect) = Rect::from_xywh(
             x - 2.0,
-            texte.place.1 - hauteur * 0.5,
+            texte_scene.place.1 - hauteur * 0.5,
             largeur + 4.0,
             hauteur,
         ) {
@@ -891,7 +1593,7 @@ fn dessiner_texte_scene_pdf(
     }
 
     let font = if gras { k_gras } else { k_normal };
-    surface.set_fill(remplissage(palette.couleur(texte.ligne.encre)));
+    surface.set_fill(remplissage(palette.couleur(texte_scene.ligne.encre)));
     surface.set_stroke(None);
     surface.draw_text(
         KPoint::from_xy(x, y_base),
@@ -901,6 +1603,259 @@ fn dessiner_texte_scene_pdf(
         false,
         TextDirection::Auto,
     );
+}
+
+// =========================================================================
+// Primitives d'alignement, texte, QR code, images et tracés
+// =========================================================================
+
+fn formater_milliers(n: i64) -> String {
+    let s = n.abs().to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, c) in s.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push('\u{a0}');
+        }
+        out.push(c);
+    }
+    if n < 0 {
+        out.push('-');
+    }
+    out.chars().rev().collect()
+}
+
+/// Ligne de base centrée verticalement dans `[y_top, y_top + h]` d'après les métriques `ab_glyph`.
+fn y_base_centree(polices: &Polices, y_top: f32, h: f32, taille: f32, gras: bool) -> f32 {
+    let scaled = polices.font(gras).as_scaled(polices.echelle(taille, gras));
+    y_top + h * 0.5 + (scaled.ascent() + scaled.descent()) * 0.5
+}
+
+fn texte(surface: &mut Surface, ctx: &Ctx, s: &str, x: f32, y_base: f32, style: StyleTexte) {
+    if s.is_empty() {
+        return;
+    }
+    let font = if style.gras { ctx.k_gras } else { ctx.k_normal };
+    surface.set_fill(remplissage(style.couleur));
+    surface.set_stroke(None);
+    surface.draw_text(
+        KPoint::from_xy(x, y_base),
+        font.clone(),
+        style.taille,
+        s,
+        false,
+        TextDirection::Auto,
+    );
+}
+
+fn texte_droite(
+    surface: &mut Surface,
+    ctx: &Ctx,
+    s: &str,
+    x_fin: f32,
+    y_base: f32,
+    style: StyleTexte,
+) {
+    let w = ctx.polices.largeur(s, style.taille, style.gras);
+    texte(surface, ctx, s, x_fin - w, y_base, style);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn texte_centre_boite(
+    surface: &mut Surface,
+    ctx: &Ctx,
+    s: &str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    style: StyleTexte,
+) {
+    let lw = ctx.polices.largeur(s, style.taille, style.gras);
+    let y_base = y_base_centree(ctx.polices, y, h, style.taille, style.gras);
+    texte(surface, ctx, s, x + (w - lw) * 0.5, y_base, style);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn texte_centre_boite_tronque(
+    surface: &mut Surface,
+    ctx: &Ctx,
+    s: &str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    style: StyleTexte,
+) {
+    let t = tronquer_texte(ctx.polices, s, w, style.taille, style.gras);
+    texte_centre_boite(surface, ctx, &t, x, y, w, h, style);
+}
+
+fn texte_tronque(
+    surface: &mut Surface,
+    ctx: &Ctx,
+    s: &str,
+    x: f32,
+    y_base: f32,
+    largeur_max: f32,
+    style: StyleTexte,
+) {
+    let t = tronquer_texte(ctx.polices, s, largeur_max, style.taille, style.gras);
+    texte(surface, ctx, &t, x, y_base, style);
+}
+
+fn tronquer_texte(polices: &Polices, s: &str, largeur_max: f32, taille: f32, gras: bool) -> String {
+    if polices.largeur(s, taille, gras) <= largeur_max {
+        return s.to_owned();
+    }
+    let mut coupe = s.to_owned();
+    while !coupe.is_empty() {
+        coupe.pop();
+        let essai = format!("{coupe}…");
+        if polices.largeur(&essai, taille, gras) <= largeur_max {
+            return essai;
+        }
+    }
+    String::new()
+}
+
+fn dessiner_qr(surface: &mut Surface, qr: &QrCode, x: f32, y: f32, cote: f32) {
+    let n = qr.width();
+    if n == 0 {
+        return;
+    }
+    let pas = cote / n as f32;
+    let mut pb = PathBuilder::new();
+    for row in 0..n {
+        for col in 0..n {
+            if qr[(col, row)] == QrColor::Dark
+                && let Some(rect) = Rect::from_xywh(
+                    x + col as f32 * pas,
+                    y + row as f32 * pas,
+                    pas + 0.04,
+                    pas + 0.04,
+                )
+            {
+                pb.push_rect(rect);
+            }
+        }
+    }
+    if let Some(path) = pb.finish() {
+        surface.set_fill(remplissage(ENCRE));
+        surface.set_stroke(None);
+        surface.draw_path(&path);
+    }
+}
+
+fn dessiner_image_jpeg_couvre(
+    surface: &mut Surface,
+    octets_jpeg: &[u8],
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+) -> Result<(), String> {
+    let img = Image::from_jpeg(Data::from(octets_jpeg.to_vec()), true)
+        .map_err(|e| format!("image JPEG invalide : {e}"))?;
+    let (iw, ih) = img.size();
+    if iw == 0 || ih == 0 {
+        return Err("image JPEG vide".to_owned());
+    }
+    let k = (w / iw as f32).max(h / ih as f32);
+    let dw = iw as f32 * k;
+    let dh = ih as f32 * k;
+    let ox = x + (w - dw) * 0.5;
+    let oy = y + (h - dh) * 0.5;
+    let Some(taille) = Size::from_wh(dw, dh) else {
+        return Err("dimensions image invalides".to_owned());
+    };
+    if let Some(clip) = Rect::from_xywh(x, y, w, h) {
+        let mut pb = PathBuilder::new();
+        pb.push_rect(clip);
+        if let Some(path) = pb.finish() {
+            surface.push_clip_path(&path, &FillRule::NonZero);
+            surface.push_transform(&Transform::from_translate(ox, oy));
+            surface.draw_image(img, taille);
+            surface.pop();
+            surface.pop();
+            return Ok(());
+        }
+    }
+    surface.push_transform(&Transform::from_translate(ox, oy));
+    surface.draw_image(img, taille);
+    surface.pop();
+    Ok(())
+}
+
+fn remplir_rect(surface: &mut Surface, x: f32, y: f32, w: f32, h: f32, couleur: Color32) {
+    if let Some(rect) = Rect::from_xywh(x, y, w.max(0.0), h.max(0.0)) {
+        let mut pb = PathBuilder::new();
+        pb.push_rect(rect);
+        if let Some(path) = pb.finish() {
+            surface.set_fill(remplissage(couleur));
+            surface.set_stroke(None);
+            surface.draw_path(&path);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rect_arrondi(
+    surface: &mut Surface,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    fond: Option<Color32>,
+    bord: Option<(Color32, f32)>,
+) {
+    if let Some(path) = chemin_rect_arrondi(x, y, w, h, r) {
+        surface.set_fill(fond.and_then(remplissage));
+        surface.set_stroke(bord.and_then(|(c, ep)| trait_simple(c, ep, None)));
+        surface.draw_path(&path);
+    }
+}
+
+fn chemin_rect_arrondi(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<krilla::geom::Path> {
+    let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    let k = r * 0.552_284_8;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
+
+fn chemin_coins_bas_arrondis(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<krilla::geom::Path> {
+    let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    let k = r * 0.552_284_8;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x, y);
+    pb.line_to(x + w, y);
+    pb.line_to(x + w, y + h - r);
+    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.close();
+    pb.finish()
+}
+
+fn ligne(surface: &mut Surface, x1: f32, y1: f32, x2: f32, y2: f32, couleur: Color32, ep: f32) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(x1, y1);
+    pb.line_to(x2, y2);
+    if let Some(path) = pb.finish() {
+        surface.set_fill(None);
+        surface.set_stroke(trait_simple(couleur, ep, None));
+        surface.draw_path(&path);
+    }
 }
 
 fn ajouter_cercle(pb: &mut PathBuilder, cx: f32, cy: f32, r: f32) {
@@ -971,57 +1926,83 @@ mod tests {
     const UUID: &str = "7af95369-e007-4f15-b189-a908a82a78c7";
 
     #[test]
-    fn le_pdf_a_une_page_sans_long_et_deux_avec_long() {
+    fn le_pdf_a2_est_une_page_paysage_avec_lien_et_sans_vigilance() {
         let cas = Cas::en_remblai();
         let sujet = cas.sujet();
         let polices = Polices::charger().expect("polices");
         let largeur = 760.0;
-        let taille_scene = (largeur, 360.0);
+        let taille_scene = (largeur, 440.0);
         let scene_travers =
-            scene::composer_travers(&sujet, taille_scene, &|t, p| polices.mesurer(t, p))
+            scene::composer_travers_sans_cle(&sujet, taille_scene, &|t, p| polices.mesurer(t, p))
                 .expect("scène travers");
-        let resultats = legende::resultats(&sujet);
-        let lecture_travers = legende::lecture_travers(&sujet, scene_travers.canopee);
-
-        let sans_long = encoder_pdf(&DonneesPdf {
-            lieu: Some("D17 · Côte-d'Or".to_owned()),
-            date_edition: "20/12/2026".to_owned(),
-            photo_id: UUID.to_owned(),
-            lien_photo: format!("https://api.panoramax.xyz/#focus=pic&pic={UUID}"),
-            scene_travers: scene_travers.clone(),
-            taille_scene,
-            graphique_long: None,
-            largeur_long: largeur,
-            resultats: resultats.clone(),
-            lecture_travers: lecture_travers.clone(),
-            lecture_long: None,
-        })
-        .expect("PDF sans profil en long");
-        let texte_1 = String::from_utf8_lossy(&sans_long);
-        assert!(texte_1.starts_with("%PDF-"));
-        assert!(texte_1.contains("/Count 1"));
-        assert!(texte_1.contains(&format!("https://api.panoramax.xyz/#focus=pic&pic={UUID}")));
-        assert!(texte_1.contains("/Link") && texte_1.contains("/URI"));
-
+        let cle_travers = scene::mots_de_la_cle(&sujet)
+            .into_iter()
+            .filter(|m| m.montre)
+            .collect();
         let graphique_long =
-            en_long::composer(&sujet, largeur, 260.0, &|t, p| polices.mesurer(t, p))
-                .expect("profil en long présent dans le cas d'essai");
-        let avec_long = encoder_pdf(&DonneesPdf {
-            lieu: Some("D17 · Côte-d'Or".to_owned()),
-            date_edition: "20/12/2026".to_owned(),
+            en_long::composer(&sujet, largeur, 155.0, &|t, p| polices.mesurer(t, p));
+
+        let octets = encoder_pdf(&DonneesPdf {
+            lieu: Some("D974 – PR 12 +0450 – Savigny-lès-Beaune".to_owned()),
+            voie: Some("D974".to_owned()),
+            date_edition: "30/12/2026".to_owned(),
+            date_photo: Some("14/06/2025".to_owned()),
             photo_id: UUID.to_owned(),
             lien_photo: format!("https://api.panoramax.xyz/#focus=pic&pic={UUID}"),
+            position: Some(LonLat {
+                lon: 4.81873,
+                lat: 47.06241,
+            }),
+            cap_deg: Some(142.0),
+            hauteur_camera: 1.62,
+            zone_m: 15.0,
+            coupes_voisines: vec![5.0, 10.0],
+            source_terrain: SourceTerrainPdf::NuageLidarHd,
+            cle_travers,
             scene_travers,
             taille_scene,
-            graphique_long: Some(graphique_long),
+            graphique_long,
             largeur_long: largeur,
-            resultats,
-            lecture_travers,
-            lecture_long: legende::lecture_du_long(&sujet),
+            resultats: legende::resultats(&sujet),
+            vignette_photo: None,
+            carte_situation: None,
         })
-        .expect("PDF avec profil en long");
-        let texte_2 = String::from_utf8_lossy(&avec_long);
-        assert!(texte_2.starts_with("%PDF-"));
-        assert!(texte_2.contains("/Count 2"));
+        .expect("PDF A2 généré");
+
+        let texte = String::from_utf8_lossy(&octets);
+        assert!(texte.starts_with("%PDF-"));
+        assert!(texte.contains("/Count 1"));
+        assert!(texte.contains(&format!("https://api.panoramax.xyz/#focus=pic&pic={UUID}")));
+        assert!(texte.contains("/Link") && texte.contains("/URI"));
+    }
+
+    #[test]
+    fn le_cartouche_colore_selon_le_type_de_route() {
+        let (lib_d, style_d) = parser_cartouche("D974");
+        assert_eq!(lib_d, "D 974");
+        assert_eq!(style_d.fond, JAUNE_D);
+
+        let (lib_n, style_n) = parser_cartouche("N7");
+        assert_eq!(lib_n, "N 7");
+        assert_eq!(style_n.fond, ROUGE_N);
+        assert_eq!(style_n.texte, Color32::WHITE);
+
+        let (lib_autre, style_autre) = parser_cartouche("VC 4");
+        assert_eq!(lib_autre, "VC 4");
+        assert_eq!(style_autre.fond, FOND_BLOC);
+    }
+
+    #[test]
+    fn la_barre_d_echelle_choisit_une_valeur_ronde_lisible() {
+        let (m, w) = choisir_echelle_m(30.0, 54.0);
+        assert_eq!(m, 1_000.0);
+        assert!((w - 33.33).abs() < 0.5, "w={w}");
+    }
+
+    #[test]
+    fn le_centrage_vertical_place_la_baseline_dans_la_boite() {
+        let polices = Polices::charger().expect("polices");
+        let base = y_base_centree(polices, 100.0, 20.0, 10.0, false);
+        assert!(base > 108.0 && base < 118.0, "base={base}");
     }
 }

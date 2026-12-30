@@ -6,24 +6,29 @@
 //! La composition des graphiques et des légendes est figée au clic, puis la fenêtre « Enregistrer sous »,
 //! l'encodage et l'écriture atomique du fichier se font sur un fil de fond (`Tache`).
 
+mod medias;
 mod pdf;
 mod png;
 pub(crate) mod polices;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use eframe::egui::Context;
 use interface::tache::Tache;
 use rfd::FileDialog;
+use services::ClientWeb;
 use services::panoramax::lien_photo;
 
-use self::pdf::{DonneesPdf, encoder_pdf};
+use self::medias::{preparer_carte_pdf, preparer_photo_pdf};
+use self::pdf::{DonneesPdf, SourceTerrainPdf, encoder_pdf};
 use self::png::{DonneesPng, encoder_png, largeur_logique};
 use self::polices::Polices;
 use crate::enregistrer_sous::{enregistrer_sous, nom_du_fichier};
 use crate::horloge;
 use crate::photo::fichier_image;
-use crate::profil::fenetre::titre_du_lieu;
+use crate::profil::fenetre::{PhotoDuProfil, titre_du_lieu};
+use crate::profil::preferences::COUPES_VOISINES;
 use crate::profil::scene::Sujet;
 use crate::profil::{en_long, legende, scene};
 
@@ -123,10 +128,10 @@ impl ExportProfil {
         &mut self,
         contexte: &Context,
         fenetre: Option<&eframe::Frame>,
+        client: &Arc<ClientWeb>,
         sujet: &Sujet,
+        photo: &PhotoDuProfil,
         lieu: Option<&str>,
-        photo_id: &str,
-        avec_long: bool,
     ) {
         if self.tache.is_some() {
             return;
@@ -137,32 +142,57 @@ impl ExportProfil {
         };
         let largeur = largeur_logique();
         let mesurer = |t: &str, p| polices.mesurer(t, p);
-        let hauteur = scene::hauteur_a_exporter(sujet, largeur, &mesurer, false);
-        let taille_scene = (largeur, hauteur);
-        let Some(scene_travers) = scene::composer_travers(sujet, taille_scene, &mesurer) else {
+        // Composé au ratio de la boîte PDF haute gauche (66 % d'A4 paysage) pour éviter les grandes marges blanches.
+        let taille_scene = (largeur, 440.0);
+        let Some(scene_travers) = scene::composer_travers_sans_cle(sujet, taille_scene, &mesurer)
+        else {
             self.message = Some(("Graphique indisponible pour l'export".to_owned(), true));
             return;
         };
-        let graphique_long = if avec_long {
-            en_long::composer(sujet, largeur, 260.0, &mesurer)
+        let cle_travers = scene::mots_de_la_cle(sujet)
+            .into_iter()
+            .filter(|m| m.montre)
+            .collect();
+        // Composé au ratio de la boîte PDF basse gauche (~4,9:1).
+        let graphique_long = en_long::composer(sujet, largeur, 155.0, &mesurer);
+        let source_terrain = if sujet.nuage.is_some_and(|n| n.points_sol > 0) {
+            SourceTerrainPdf::NuageLidarHd
+        } else if sujet.profil.source.nom().contains("LiDAR") {
+            SourceTerrainPdf::MntLidarHd
         } else {
-            None
+            SourceTerrainPdf::RgeAlti
         };
-        let lecture_long = graphique_long
-            .as_ref()
-            .and_then(|_| legende::lecture_du_long(sujet));
-        let donnees = DonneesPdf {
+        let coupes_voisines: Vec<f64> = COUPES_VOISINES
+            .iter()
+            .zip(sujet.preferences.coupes_voisines)
+            .filter_map(|(&d, active)| active.then_some(d))
+            .collect();
+        let commune_courante = lieu
+            .and_then(|l| l.rsplit('–').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let mut donnees = DonneesPdf {
             lieu: lieu.map(ToOwned::to_owned),
+            voie: photo.voie.map(ToOwned::to_owned),
             date_edition: date_du_jour(),
-            photo_id: photo_id.to_owned(),
-            lien_photo: lien_photo(photo_id),
-            lecture_travers: legende::lecture_travers(sujet, scene_travers.canopee),
-            resultats: legende::resultats(sujet),
+            date_photo: photo.date.and_then(formater_date_iso),
+            photo_id: photo.id.to_owned(),
+            lien_photo: lien_photo(photo.id),
+            position: photo.position,
+            cap_deg: photo.cap,
+            hauteur_camera: sujet.hauteur_camera,
+            zone_m: sujet.preferences.zone,
+            coupes_voisines,
+            source_terrain,
+            cle_travers,
             scene_travers,
             taille_scene,
             graphique_long,
             largeur_long: largeur,
-            lecture_long,
+            resultats: legende::resultats(sujet),
+            vignette_photo: None,
+            carte_situation: None,
         };
         let dialogue = dialogue_enregistrer(
             &nom_propose(&titre_du_lieu(lieu), "pdf"),
@@ -171,11 +201,40 @@ impl ExportProfil {
             fichier_image::dossier().ok(),
             fenetre,
         );
+        let client = Arc::clone(client);
+        let url_image = photo.url_image.map(ToOwned::to_owned);
+        let equirectangulaire = photo.equirectangulaire;
         self.message = None;
         self.tache = Some(Tache::lancer(contexte, move || {
-            enregistrer_sous(dialogue, "pdf", || encoder_pdf(&donnees))
-                .map(|chemin| chemin.map(|chemin| nom_du_fichier(&chemin)))
+            enregistrer_sous(dialogue, "pdf", || {
+                donnees.vignette_photo =
+                    preparer_photo_pdf(&client, url_image.as_deref(), equirectangulaire);
+                if let Some(position) = donnees.position {
+                    donnees.carte_situation = Some(preparer_carte_pdf(
+                        &client,
+                        position,
+                        donnees.cap_deg,
+                        commune_courante.as_deref(),
+                    ));
+                }
+                encoder_pdf(&donnees)
+            })
+            .map(|chemin| chemin.map(|chemin| nom_du_fichier(&chemin)))
         }));
+    }
+}
+
+/// Transforme une date ISO `AAAA-MM-JJ…` en `JJ/MM/AAAA`.
+fn formater_date_iso(iso: &str) -> Option<String> {
+    let base = iso.get(..10)?;
+    let mut parties = base.split('-');
+    let annee = parties.next()?;
+    let mois = parties.next()?;
+    let jour = parties.next()?;
+    if annee.len() == 4 && mois.len() == 2 && jour.len() == 2 {
+        Some(format!("{jour}/{mois}/{annee}"))
+    } else {
+        None
     }
 }
 

@@ -220,15 +220,6 @@ pub fn lecture_travers(sujet: &Sujet, canopee: bool) -> Vec<String> {
     lecture_avec_long(sujet, canopee, false)
 }
 
-/// Lecture du profil en long seul (2e page du PDF), si ce profil en contient un.
-pub fn lecture_du_long(sujet: &Sujet) -> Option<String> {
-    sujet
-        .profil
-        .en_long
-        .as_ref()
-        .map(|long| lecture_en_long(sujet, long))
-}
-
 fn lecture_avec_long(sujet: &Sujet, canopee: bool, avec_long: bool) -> Vec<String> {
     let (depuis, sous) = match sujet.origine {
         Origine::Camera => ("la caméra", "sous la caméra"),

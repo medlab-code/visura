@@ -9,6 +9,7 @@ use eframe::egui::{
     Align, Button, Context, Frame, Id, Label, Layout, Popup, PopupCloseBehavior, ProgressBar,
     RichText, ScrollArea, Sense, Slider, Ui, Vec2, Window, pos2, vec2,
 };
+use geo::geodesie::LonLat;
 use interface::theme;
 use services::ClientWeb;
 
@@ -48,6 +49,18 @@ pub struct PhotoDuProfil<'a> {
     pub id: &'a str,
     /// Route, PR et commune, quand ils sont connus.
     pub lieu: Option<&'a str>,
+    /// Numéro de route (« D974 »), s'il est connu.
+    pub voie: Option<&'a str>,
+    /// Coordonnées WGS84 de la photo.
+    pub position: Option<LonLat>,
+    /// Cap de prise de vue (degrés depuis le nord).
+    pub cap: Option<f64>,
+    /// Date de prise de vue (ISO 8601).
+    pub date: Option<&'a str>,
+    /// URL de l'image SD utilisée pour la vignette PDF.
+    pub url_image: Option<&'a str>,
+    /// Vrai si la photo est un panorama équirectangulaire 360°.
+    pub equirectangulaire: bool,
 }
 
 /// Dessine la fenêtre, déplaçable par son titre et redimensionnable ; vrai s'il faut la fermer.
@@ -150,13 +163,14 @@ fn rangee_de_commandes(
         }
         ui.separator();
         bouton_d_analyse(ui, client, profil, photo);
-        commandes_export(ui, fenetre_parente, profil, photo);
+        commandes_export(ui, fenetre_parente, client, profil, photo);
     });
 }
 
 fn commandes_export(
     ui: &mut Ui,
     fenetre_parente: Option<&eframe::Frame>,
+    client: &Arc<ClientWeb>,
     profil: &mut ProfilEnTravers,
     photo: Option<&PhotoDuProfil>,
 ) {
@@ -175,7 +189,7 @@ fn commandes_export(
         .clicked();
     let clic_pdf = ui
         .add_enabled(actif, Button::new("PDF"))
-        .on_hover_text("Enregistrer le graphique et sa légende sur une page A4 paysage vectorielle")
+        .on_hover_text("Enregistrer le profil en travers et sa synthèse sur une page A4 paysage")
         .on_disabled_hover_text(raison)
         .clicked();
 
@@ -191,14 +205,13 @@ fn commandes_export(
         if clic_png {
             export.lancer_png(&ctx, fenetre_parente, &sujet, lieu.as_deref(), sombre);
         } else if clic_pdf {
-            let avec_long = profil.preferences.pdf_en_long && sujet.profil.en_long.is_some();
             export.lancer_pdf(
                 &ctx,
                 fenetre_parente,
+                client,
                 &sujet,
+                photo,
                 lieu.as_deref(),
-                &photo_id,
-                avec_long,
             );
         }
     }
@@ -596,6 +609,12 @@ mod tests {
                         let photo = PhotoDuProfil {
                             id: &photo,
                             lieu: None,
+                            voie: None,
+                            position: None,
+                            cap: None,
+                            date: None,
+                            url_image: None,
+                            equirectangulaire: false,
                         };
                         assert!(!afficher(
                             ui.ctx(),

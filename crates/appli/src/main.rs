@@ -862,6 +862,13 @@ impl Visura {
         let photo = self.photo.as_ref().map(|photo| PhotoDuProfil {
             id: &photo.fiche.id,
             lieu: self.lieux.etiquette(&photo.fiche.id),
+            voie: self.lieux.voie(&photo.fiche.id),
+            position: Some(photo.fiche.position),
+            cap: photo.fiche.cap_de_mesure(),
+            date: photo.fiche.date.as_deref(),
+            url_image: Some(photo.fiche.url_sd.as_str()),
+            equirectangulaire: photo.fiche.projection
+                == services::panoramax::Projection::Equirectangulaire,
         });
         let mesures = &mut self.hauteur.mesures;
         if profil::afficher(

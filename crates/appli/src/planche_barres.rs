@@ -280,6 +280,12 @@ fn fenetre_du_profil(contexte: &Context, taille: Vec2) -> FullOutput {
         let photo = PhotoDuProfil {
             id: &photo,
             lieu: Some("D981 – PR 28 +1619"),
+            voie: Some("D981"),
+            position: None,
+            cap: None,
+            date: None,
+            url_image: None,
+            equirectangulaire: false,
         };
         let mesures = &mut Mesures::default();
         profil::afficher(ui.ctx(), None, &client, &mut profil, Some(photo), mesures);
