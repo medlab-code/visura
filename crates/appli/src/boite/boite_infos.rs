@@ -35,6 +35,7 @@ use crate::photo::carte_dates::Legende;
 use crate::services_reseau::VerificationServices;
 use crate::sig::SessionSig;
 use crate::sig::panneau_sig::{self, ActionSig};
+use crate::simulation::{Simulation, panneau};
 
 /// Onglet de la boîte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,7 +230,7 @@ impl Boite {
     /// À appeler à chaque image : l'outil qui démarre ouvre son onglet, boîte dépliée ; ensuite, l'onglet choisi reste.
     pub fn suivre_l_outil(&mut self, outil: Option<OutilPhoto>) {
         let voulu = outil.map(|outil| match outil {
-            OutilPhoto::Hauteur | OutilPhoto::Largeur => Onglet::Mesures,
+            OutilPhoto::Hauteur | OutilPhoto::Largeur | OutilPhoto::Simulation => Onglet::Mesures,
             OutilPhoto::Releve => Onglet::Sig,
         });
         if let Some(onglet) = voulu.filter(|_| voulu != self.onglet_de_l_outil) {
@@ -299,9 +300,11 @@ impl Boite {
                         let SessionHauteur {
                             mesures,
                             preparations,
+                            simulation,
                             ..
                         } = hauteur;
-                        onglet_mesures(ui, (mesures, export_mesures), preparations, photo)
+                        let outils = (mesures, simulation, export_mesures);
+                        onglet_mesures(ui, outils, preparations, photo)
                     }
                     Onglet::Photo => onglet_photo(ui, &mut self.id_saisi, photo, legende, filtres),
                     Onglet::Favoris => onglet_favoris(
@@ -438,7 +441,7 @@ fn onglet_sig(
 /// Mesure en cours, puis toutes les mesures.
 fn onglet_mesures(
     ui: &mut Ui,
-    (mesures, export): (&mut Mesures, &ExportMesures),
+    (mesures, simulation, export): (&mut Mesures, &mut Simulation, &ExportMesures),
     preparations: &mut Preparations,
     photo: Option<&PhotoOuverte>,
 ) -> ReponseBoite {
@@ -456,6 +459,9 @@ fn onglet_mesures(
             }
         });
     }
+    if simulation.active() {
+        fiche_selon(ui, true, |ui| panneau::afficher(ui, simulation, None));
+    }
     let mut reponse = ReponseBoite {
         exporter_mesures: titre_et_export(ui, mesures, export),
         ..ReponseBoite::default()
@@ -465,7 +471,7 @@ fn onglet_mesures(
     }
     if mesures.nombre_total() > 0 {
         reponse.a_ouvrir = panneau_hauteur::liste(ui, mesures).map(ChoixPhoto::seule);
-    } else if en_cours.is_none() {
+    } else if en_cours.is_none() && !simulation.active() {
         fiche_vide(
             ui,
             Icone::Mesures,

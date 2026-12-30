@@ -295,7 +295,7 @@ impl Mouvement {
             lacet: normaliser_angle(rotation.lacet_depart + rotation.delta_lacet * avancement),
             tangage: (rotation.tangage_depart + rotation.delta_tangage * avancement)
                 .clamp(-FRAC_PI_2, FRAC_PI_2),
-            champ_vertical: vue.champ_vertical,
+            ..vue
         }
     }
 
@@ -356,6 +356,7 @@ mod tests {
             lacet: lacet.to_radians(),
             tangage: tangage.to_radians(),
             champ_vertical: champ.to_radians(),
+            roulis: 0.0,
         }
     }
 

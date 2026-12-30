@@ -241,7 +241,15 @@ fn reglette(ui: &mut Ui, valeur: &mut f64) {
     if !ui.add(curseur).on_hover_text(REGLETTES).hovered() {
         return;
     }
-    let crans = ui.input_mut(|entree| {
+    let crans = prendre_la_molette(ui);
+    if crans != 0 {
+        *valeur = regler_par_crans(*valeur, crans);
+    }
+}
+
+/// Crans de molette de cette image, retirés de l'entrée : la réglette survolée les garde, la boîte ne défile pas.
+pub fn prendre_la_molette(ui: &Ui) -> i32 {
+    ui.input_mut(|entree| {
         let crans = crans_de_molette(&entree.events);
         entree
             .events
@@ -249,10 +257,7 @@ fn reglette(ui: &mut Ui, valeur: &mut f64) {
         // Même sans cran : le défilement fluide qui suit un cran ne doit pas faire glisser la boîte.
         entree.smooth_scroll_delta = Vec2::ZERO;
         crans
-    });
-    if crans != 0 {
-        *valeur = regler_par_crans(*valeur, crans);
-    }
+    })
 }
 
 /// Valeur saisie dans une réglette : « −1,25 », « 1.25° » ou « +0,5 ».

@@ -358,6 +358,8 @@ pub struct PhotoCalee {
     /// Maillage du terrain ; `None` en sol plat.
     pub maillage: Option<Arc<Grille>>,
     pub etat: EtatCalage,
+    /// Contour du véhicule de la photo.
+    pub contour: Contour,
 }
 
 /// Ce que la photo ouverte donne à la vue à cette image.
@@ -1032,6 +1034,7 @@ impl VueDuDessus {
         Some(PhotoCalee {
             photo: scene.photo.clone(),
             pose: scene.pose,
+            contour: scene.contour,
             maillage: self
                 .terrain_de(&scene.photo)
                 .filter(|_| scene.pose.sol_plat.is_none())
@@ -1278,7 +1281,7 @@ fn reste_a_attendre(ecoule: Duration) -> Option<Duration> {
         .filter(|reste| !reste.is_zero())
 }
 
-fn texte_raison(raison: RaisonSolPlat) -> &'static str {
+pub fn texte_raison(raison: RaisonSolPlat) -> &'static str {
     match raison {
         RaisonSolPlat::Case => "« Sol plat » allumé",
         RaisonSolPlat::SurUnPont => "photo prise sur un pont",

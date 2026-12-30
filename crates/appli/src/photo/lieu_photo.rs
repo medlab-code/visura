@@ -109,6 +109,13 @@ impl LieuxPhoto {
         self.etiquettes.get(id)?.nom_de_fichier.as_deref()
     }
 
+    /// Le nom des images de la photo `id` peut encore arriver : son lieu n'est pas demandé, ou se cherche.
+    pub fn en_attente(&self, id: &str) -> bool {
+        self.etiquettes.get(id).is_none_or(|connu| {
+            self.en_cours.is_some() && !connu.complet && connu.nom_de_fichier.is_none()
+        })
+    }
+
     /// Relève le lieu arrivé et lance la recherche de celui de `fiche` (la photo affichée, `None` si aucune ou en
     /// chargement) quand il est temps.
     pub fn avancer(&mut self, contexte: &Context, fiche: Option<&Photo>, lecture_en_cours: bool) {

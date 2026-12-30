@@ -23,6 +23,8 @@ eframe = { version = "=0.38.1", features = ["persistence"] }
 # Déjà compilé par walkers : sert ici à afficher les SVG de l'écran d'accueil et du bandeau.
 egui_extras = { version = "=0.38.1", features = ["svg"] }
 walkers = "=0.68.0"
+# Motifs de marquage de la simulation, rastérisés une fois (déjà compilé par egui_extras, même version).
+resvg = { version = "=0.50.0", default-features = false }
 # Décodage JPEG (déjà compilé par egui_extras, même version) et encodage PNG des captures.
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
 # Dossier Images de l'utilisateur, pour les captures (déjà compilé par eframe, même version).
@@ -34,6 +36,8 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["raw_value"] }
 # Envoi des paramètres du shader à la carte graphique.
 bytemuck = { version = "=1.25.2", features = ["derive"] }
+# Images importées de la simulation, gardées dans son fichier (déjà compilé par reqwest, même version).
+base64 = "=0.22.1"
 # Poignée de la fenêtre principale, pour y rattacher la fenêtre « Enregistrer sous » (déjà compilé par eframe, même version).
 raw-window-handle = "=0.6.2"
 # Fenêtre « Enregistrer sous » de l'export GeoTIFF : portail XDG (libdbus chargée à l'exécution) et parenté sous Wayland, sans GTK.

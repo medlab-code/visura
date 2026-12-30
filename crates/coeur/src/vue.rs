@@ -22,6 +22,9 @@ pub const CHAMP_MIN: f64 = 10.0 * PI / 180.0;
 pub const CHAMP_MAX: f64 = 100.0 * PI / 180.0;
 /// Nombre d'échantillons, par côté de l'écran, pour trouver les tuiles visibles.
 const ECHANTILLONS: usize = 48;
+/// Roulis le plus grand : 10°, au-delà de toute caméra de véhicule. Il borne aussi la rotation de l'écran quand on
+/// regarde le sol ou le ciel, où la verticale n'a plus de direction dans l'image. Choix de Visura.
+const ROULIS_MAX: f64 = 10.0 * PI / 180.0;
 /// Part de l'écran échantillonnée au-delà de ses bords, pour charger les tuiles juste hors champ.
 const MARGE_ECHANTILLONS: f64 = 1.1;
 /// Baisse de l'importance d'un point de l'écran quand il s'éloigne du centre : à une demi-hauteur d'écran, dans tous les
@@ -42,6 +45,8 @@ pub struct Vue {
     pub tangage: f64,
     /// Champ vertical, en radians, dans [`CHAMP_MIN`, `CHAMP_MAX`].
     pub champ_vertical: f64,
+    /// Angle, en radians, du haut de l'écran vers la droite de la photo ; 0 : la photo telle qu'elle a été prise.
+    pub roulis: f64,
 }
 
 /// Ramène un angle dans ]-π, π].
@@ -79,7 +84,17 @@ pub fn azimut(de: LonLat, vers: LonLat) -> f64 {
 
 impl Vue {
     /// Axes de la caméra dans le repère de la photo : (droite, haut, avant).
-    fn axes(&self) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    pub fn axes(&self) -> ([f64; 3], [f64; 3], [f64; 3]) {
+        let (droite, haut, avant) = self.axes_sans_roulis();
+        let (sin, cos) = self.roulis.sin_cos();
+        (
+            std::array::from_fn(|i| cos * droite[i] - sin * haut[i]),
+            std::array::from_fn(|i| cos * haut[i] + sin * droite[i]),
+            avant,
+        )
+    }
+
+    fn axes_sans_roulis(&self) -> ([f64; 3], [f64; 3], [f64; 3]) {
         let droite = [self.lacet.cos(), 0.0, -self.lacet.sin()];
         let haut = [
             -self.tangage.sin() * self.lacet.sin(),
@@ -87,6 +102,18 @@ impl Vue {
             -self.tangage.sin() * self.lacet.cos(),
         ];
         (droite, haut, vecteur(self.lacet, self.tangage))
+    }
+
+    /// La même vue, tournée autour de son centre pour que la verticale `zenith` (droite, haut, avant, dans le repère de
+    /// la photo) y soit verticale ; `None` : la photo telle qu'elle a été prise.
+    pub fn redressee(&self, zenith: Option<[f64; 3]>) -> Self {
+        let (droite, haut, _) = self.axes_sans_roulis();
+        let roulis = zenith.map_or(0.0, |zenith| {
+            produit_scalaire(zenith, droite)
+                .atan2(produit_scalaire(zenith, haut))
+                .clamp(-ROULIS_MAX, ROULIS_MAX)
+        });
+        Self { roulis, ..*self }
     }
 
     /// Demi-hauteur de l'écran à une unité de la caméra.
@@ -176,7 +203,7 @@ impl Vue {
         Self {
             lacet: normaliser_angle(self.lacet + delta_lacet),
             tangage: (self.tangage + delta_tangage).clamp(-FRAC_PI_2, FRAC_PI_2),
-            champ_vertical: self.champ_vertical,
+            ..*self
         }
     }
 
@@ -197,6 +224,7 @@ impl Vue {
             lacet: 0.0,
             tangage: 0.0,
             champ_vertical: (2.0 * demi_hauteur.atan()).clamp(CHAMP_MIN, CHAMP_MAX),
+            roulis: 0.0,
         }
     }
 
@@ -306,6 +334,7 @@ mod tests {
             lacet: deg(lacet),
             tangage: deg(tangage),
             champ_vertical: deg(champ),
+            roulis: 0.0,
         }
     }
 
@@ -344,6 +373,10 @@ mod tests {
             vue(120.0, -35.0, 40.0),
             vue(-170.0, 60.0, 100.0),
             vue(179.0, 80.0, 25.0),
+            Vue {
+                roulis: deg(7.0),
+                ..vue(40.0, 25.0, 60.0)
+            },
         ] {
             for (x, y) in [(0.0, 0.0), (0.7, -0.3), (-1.0, 1.0), (0.2, 0.95)] {
                 let (lacet, tangage) = v.direction(x, y, RAPPORT);
@@ -356,6 +389,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Caméra penchée : un poteau au centre de l'écran est penché dans la photo, droit dans la vue redressée, dans toutes
+    /// les directions.
+    #[test]
+    fn la_vue_redressee_montre_les_poteaux_droits() {
+        let penche = [-0.032, 1.0, 0.017];
+        for lacet in [0.0, 12.0, 90.0, -147.0, 180.0] {
+            let brute = vue(lacet, -8.0, 60.0);
+            let droite = brute.redressee(Some(penche));
+            let pied = vecteur(brute.lacet, brute.tangage);
+            let x_en_haut = |v: &Vue| {
+                let sommet = std::array::from_fn(|i| pied[i] + 0.2 * penche[i]);
+                let (lacet, tangage) = angles(sommet);
+                v.position(lacet, tangage, RAPPORT).expect("devant").0
+            };
+            assert!(proches(x_en_haut(&droite), 0.0), "{lacet}");
+            assert!(x_en_haut(&brute).abs() > 1e-3, "{lacet}");
+            assert_eq!(droite.redressee(None), brute);
+        }
+        // Appareil penché à gauche de la photo : à l'avant, le haut de l'écran va vers la gauche
+        assert!(vue(0.0, 0.0, 60.0).redressee(Some(penche)).roulis < 0.0);
+        let au_sol = vue(0.0, -90.0, 60.0).redressee(Some(penche));
+        assert!(au_sol.roulis.abs() <= ROULIS_MAX);
     }
 
     #[test]

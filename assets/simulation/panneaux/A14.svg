@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="185.18297mm" height="163.08mm" viewBox="0 0 18518.297 16308" preserveAspectRatio="xMidYMid" fill-rule="evenodd" stroke-width="28.222" stroke-linejoin="round" xml:space="preserve" id="svg25">
+  <g class="SlideGroup" id="g25" transform="translate(-752.70338,-5157)">
+    <path fill="#fefefe" stroke="none" d="M 9150,5662 891,19961 c -386,667 108,1501 868,1498 h 16500 c 777,0 1251,-838 874,-1500 L 10887,5665 c -392,-674 -1354,-669 -1737,-3 z" id="path13" />
+    <path fill="none" stroke="#1b1918" stroke-width="8" stroke-linejoin="miter" d="M 9150,5662 891,19961 c -386,667 108,1501 868,1498 h 16500 c 777,0 1251,-838 874,-1500 L 10887,5665 c -392,-674 -1354,-669 -1737,-3 z" id="path14" />
+    <path fill="#ff0000" stroke="none" d="m 1242,20151 c -230,445 82,910 517,910 l 16512,-2 c 469,-3 775,-453 520,-898 L 10540,5865 c -272,-473 -800,-396 -1043,-2 l -4055,6964 -2043,3533 z" id="path15" />
+    <path fill="none" stroke="#e30016" stroke-width="8" stroke-linejoin="miter" d="m 1242,20151 c -230,445 82,910 517,910 l 16512,-2 c 469,-3 775,-453 520,-898 L 10540,5865 c -272,-473 -800,-396 -1043,-2 l -4055,6964 -2043,3533 z" id="path16" />
+    <path fill="#fefefe" stroke="none" d="m 10017,7361 -7226,12506 14412,-2 z" id="path17" />
+    <path fill="none" stroke="#e30016" stroke-width="8" stroke-linejoin="miter" d="m 10017,7361 -7226,12506 14412,-2 z" id="path18" />
+    <path fill="#000000" stroke="none" d="m 10018,17407 c -442,0 -801,358 -801,800 0,442 359,800 801,800 442,0 802,-358 802,-800 0,-442 -360,-800 -802,-800 z m 0,0 z m 404,-933 702,-4908 c 5,-46 10,-94 10,-140 0,-612 -497,-1109 -1111,-1109 -613,0 -1110,497 -1110,1109 0,51 7,105 7,150 l 707,4904 c 36,193 198,337 396,337 201,0 369,-149 399,-343 z" id="path19" />
+    <path fill="none" stroke="#1b1918" stroke-width="8" stroke-linejoin="miter" d="m 10018,17407 c -442,0 -801,358 -801,800 0,442 359,800 801,800 442,0 802,-358 802,-800 0,-442 -360,-800 -802,-800 z" id="path20" />
+    <path fill="none" stroke="#1b1918" stroke-width="8" stroke-linejoin="miter" d="m 10422,16474 702,-4908 c 5,-46 10,-94 10,-140 0,-612 -497,-1109 -1111,-1109 -613,0 -1110,497 -1110,1109 0,51 7,105 7,150 l 707,4904 c 36,193 198,337 396,337 201,0 369,-149 399,-343 z" id="path21" />
+  </g>
+</svg>

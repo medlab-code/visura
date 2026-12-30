@@ -11,6 +11,7 @@ use crate::filtres::formater_date_fr;
 use crate::horloge::DateHeure;
 use crate::mesures::seance::MesuresGardees;
 use crate::sig::couche_de_dossier::CoucheGardee;
+use crate::simulation::format::SimulationGardee;
 
 const FORMAT: &str = "visura/dossier";
 /// À augmenter quand un fichier écrit par cette version ne pourrait plus être lu par la précédente.
@@ -44,6 +45,8 @@ struct Fichier {
     mesures: Option<Box<RawValue>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     couche: Option<Box<RawValue>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    simulation: Option<Box<RawValue>>,
 }
 
 /// Ce qui entre dans un dossier, figé au moment de l'enregistrer.
@@ -53,6 +56,8 @@ pub struct AEnregistrer {
     /// Texte des mesures, comme dans le fichier de la séance.
     pub mesures: Option<String>,
     pub couche: Option<CoucheGardee>,
+    /// Texte de la simulation, comme dans le fichier de la séance.
+    pub simulation: Option<String>,
 }
 
 impl AEnregistrer {
@@ -69,6 +74,7 @@ impl AEnregistrer {
             favoris: favoris.map(en_partie).transpose()?,
             mesures: self.mesures.map(en_partie).transpose()?,
             couche: couche.map(en_partie).transpose()?,
+            simulation: self.simulation.map(en_partie).transpose()?,
         };
         let texte = serde_json::to_string(&fichier).map_err(|erreur| erreur.to_string())?;
         Dossier::lire(&texte)?.verifier()?;
@@ -91,6 +97,7 @@ pub struct Dossier {
     pub favoris: Partie<Favoris>,
     pub mesures: Partie<MesuresGardees>,
     pub couche: Partie<CoucheGardee>,
+    pub simulation: Partie<SimulationGardee>,
 }
 
 impl Dossier {
@@ -116,6 +123,10 @@ impl Dossier {
             couche: fichier
                 .couche
                 .map(|couche| CoucheGardee::lire(couche.get())),
+            simulation: fichier
+                .simulation
+                .map(|simulation| SimulationGardee::lire(simulation.get()))
+                .filter(|lue| !matches!(lue, Ok(gardee) if gardee.nombre_de_photos() == 0)),
         })
     }
 
@@ -124,6 +135,7 @@ impl Dossier {
         self.favoris.transpose()?;
         self.mesures.transpose()?;
         self.couche.transpose()?;
+        self.simulation.transpose()?;
         Ok(())
     }
 }
@@ -163,6 +175,7 @@ pub(crate) mod essais {
             favoris: favoris(&[PHOTO]),
             mesures: session_de_la_version_1().a_garder().unwrap(),
             couche: session_avec_reglages().couche_a_garder(),
+            simulation: None,
         };
         String::from_utf8(contenu.ecrire([2026, 12, 24, 9, 5, 0]).unwrap()).unwrap()
     }
@@ -170,7 +183,7 @@ pub(crate) mod essais {
 
 #[cfg(test)]
 mod tests {
-    use super::essais::{PHOTO, dossier_complet, vue};
+    use super::essais::{PHOTO, dossier_complet, favoris, vue};
     use super::*;
 
     #[test]
@@ -190,6 +203,7 @@ mod tests {
             favoris: Favoris::default(),
             mesures: None,
             couche: None,
+            simulation: None,
         };
         let texte = String::from_utf8(contenu.ecrire([2026, 1, 2, 3, 4, 5]).unwrap()).unwrap();
         assert_eq!(
@@ -206,6 +220,31 @@ mod tests {
         let dossier = Dossier::lire(&texte).unwrap();
         assert!(dossier.mesures.unwrap().is_err());
         assert!(dossier.couche.unwrap().is_ok());
+    }
+
+    #[test]
+    fn une_simulation_illisible_laisse_les_autres_parties() {
+        let simulation = crate::simulation::essais::scene_de(PHOTO)
+            .0
+            .a_garder()
+            .unwrap();
+        let ecrire = |simulation| {
+            let contenu = AEnregistrer {
+                vue: Some(vue()),
+                favoris: favoris(&[PHOTO]),
+                mesures: None,
+                couche: None,
+                simulation,
+            };
+            String::from_utf8(contenu.ecrire([2026, 1, 2, 3, 4, 5]).unwrap()).unwrap()
+        };
+        let texte = ecrire(simulation);
+        let dossier = Dossier::lire(&texte).unwrap();
+        assert_eq!(dossier.simulation.unwrap().unwrap().nombre_de_photos(), 1);
+        let abime = Dossier::lire(&texte.replace("visura/simulation", "autre")).unwrap();
+        assert!(abime.simulation.unwrap().is_err());
+        assert_eq!(abime.favoris.unwrap().unwrap().nombre(), 1);
+        assert_eq!(abime.vue, Some(vue()));
     }
 
     #[test]

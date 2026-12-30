@@ -117,6 +117,11 @@ fn disposition(zone: Rect, largeur_encart: f32) -> Option<Disposition> {
     })
 }
 
+/// Fond de la barre, à côté duquel se rangent les boutons qui l'accompagnent.
+pub fn rectangle(zone: Rect, largeur_encart: f32) -> Option<Rect> {
+    disposition(zone, largeur_encart).map(|disposition| disposition.barre)
+}
+
 /// Centre du bouton d'une commande, pour les essais.
 #[cfg(test)]
 pub fn centre_du_bouton(zone: Rect, largeur_encart: f32, commande: Commande) -> Option<Pos2> {

@@ -45,6 +45,7 @@ pub enum Icone {
     Copie,
     Supprimer,
     Croix,
+    Recherche,
     Crayon,
     Poignee,
     Exporter,
@@ -73,10 +74,19 @@ pub enum Icone {
     Menu,
     Deplier,
     Replier,
+    /// Outils de la simulation : retouches puis ajouts.
+    Gomme,
+    Oter,
+    Devant,
+    Bande,
+    Panneau,
+    LigneAuSol,
+    MarqueAuSol,
+    Revetement,
 }
 
 impl Icone {
-    fn source(self) -> (&'static str, &'static str) {
+    pub fn source(self) -> (&'static str, &'static str) {
         match self {
             Self::Informations => icone!(
                 "informations",
@@ -133,6 +143,10 @@ impl Icone {
             Self::Supprimer => icone!(
                 "supprimer",
                 r#"<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>"#
+            ),
+            Self::Recherche => icone!(
+                "recherche",
+                r#"<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>"#
             ),
             Self::Croix => icone!("croix", r#"<path d="M7 7l10 10M17 7 7 17"/>"#),
             Self::Crayon => icone!("crayon", r#"<path d="M4 20l1-4L16 5l3 3L8 19zM14 7l3 3"/>"#),
@@ -205,6 +219,31 @@ impl Icone {
             Self::Menu => icone!("menu", r#"<path d="M4 7h16M4 12h16M4 17h16"/>"#),
             Self::Deplier => icone!("deplier", r#"<path d="m6 15 6-6 6 6"/>"#),
             Self::Replier => icone!("replier", r#"<path d="m6 9 6 6 6-6"/>"#),
+            Self::Gomme => icone!(
+                "gomme",
+                r#"<path d="M5 15 14 6l5 5-8 8H9zM10 10l5 5M11 19h9"/>"#
+            ),
+            Self::Oter => icone!(
+                "oter",
+                r#"<path stroke-dasharray="3 3" d="M12 3 21 9.5 17.500 20h-11L3 9.5z"/>"#
+            ),
+            Self::Devant => icone!(
+                "devant",
+                r#"<path stroke-dasharray="2.5 2.500" d="M4 4h11v11H4z"/><path d="M9 9h11v11H9z"/>"#
+            ),
+            Self::Bande => icone!("bande", r#"<path d="M9 3 3 21M15 3l6 18M15.5 14l1.5 6"/>"#),
+            Self::Panneau => icone!("panneau", r#"<path d="M5 3h14v11H5zM12 14v7"/>"#),
+            Self::LigneAuSol => icone!(
+                "ligne_au_sol",
+                r#"<path d="M8 3 3 21M16 3l5 18M12 4v3M12 10.500v4M12 17.500V21"/>"#
+            ),
+            Self::MarqueAuSol => {
+                icone!("marque_au_sol", r#"<path d="M12 21V4M6 10l6-7 6 7"/>"#)
+            }
+            Self::Revetement => icone!(
+                "revetement",
+                r#"<path d="M7 3 2 21h20L17 3zM13 3l2 18M17 9l-3 3M19 15l-4.500 4.500"/>"#
+            ),
         }
     }
 

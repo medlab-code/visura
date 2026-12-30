@@ -34,6 +34,7 @@ pub struct TravailEnCours<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Partie {
     Mesures,
+    Simulation,
     Couche,
     Favoris,
     Vue,
@@ -117,6 +118,7 @@ impl Choix {
     ) -> Result<Self, String> {
         let propositions: Vec<Proposition> = [
             proposer_les_mesures(&dossier, en_cours),
+            proposer_la_simulation(&dossier, en_cours),
             proposer_la_couche(&dossier, en_cours),
             proposer_les_favoris(&dossier, en_cours),
             proposer_la_vue(&dossier, en_cours),
@@ -141,6 +143,12 @@ impl Choix {
             .any(|p| p.partie == partie && p.est_reprise())
     }
 
+    pub fn est_deja_la(&self, partie: Partie) -> bool {
+        self.propositions
+            .iter()
+            .any(|p| p.partie == partie && p.etat == Etat::DejaLa)
+    }
+
     /// Vrai si rien du dossier ne manquera ici : l'enregistrer au même endroit n'en perdra rien.
     pub fn tout_est_repris(&self) -> bool {
         self.propositions
@@ -157,6 +165,7 @@ impl Choix {
             .map(|p| {
                 p.texte
                     .replacen("Couche", "couche", 1)
+                    .replacen("Simulation", "simulation", 1)
                     .replacen("Photo", "photo", 1)
             })
             .collect();
@@ -257,6 +266,29 @@ fn proposer_les_mesures(dossier: &Dossier, en_cours: &TravailEnCours<'_>) -> Opt
         incomplete: en_cours.mesures.contredit_des_reglages(mesures),
         ..proposition
     })
+}
+
+/// Une photo déjà simulée ici serait remplacée : la case est alors décochée d'avance.
+fn proposer_la_simulation(dossier: &Dossier, en_cours: &TravailEnCours<'_>) -> Option<Proposition> {
+    const PARTIE: Partie = Partie::Simulation;
+    let gardee = match dossier.simulation.as_ref()? {
+        Ok(gardee) => gardee,
+        Err(raison) => return Some(Proposition::illisible(PARTIE, "Simulation", raison)),
+    };
+    let nombre = gardee.nombre_de_photos();
+    let texte = format!("Simulation ({})", compter(nombre, "photo"));
+    let proposition = match en_cours.mesures.simulation.deja_simulees(gardee) {
+        (identiques, 0) if identiques == nombre => Proposition::deja_la(PARTIE, texte, "Déjà ici"),
+        (identiques, 0) => {
+            let effet = ajout("vos simulations", identiques);
+            Proposition::new(PARTIE, texte, effet, true)
+        }
+        (_, autres) => {
+            let effet = format!("Remplacera la simulation de {}", compter(autres, "photo"));
+            Proposition::new(PARTIE, texte, effet, false)
+        }
+    };
+    Some(proposition)
 }
 
 fn proposer_la_couche(dossier: &Dossier, en_cours: &TravailEnCours<'_>) -> Option<Proposition> {
@@ -502,6 +534,37 @@ mod tests {
         assert_eq!(reprises(&choix), [Partie::Favoris, Partie::Vue]);
         assert!(effets(&choix)[0].starts_with("Illisible : "));
         assert!(!choix.tout_est_repris());
+    }
+
+    #[test]
+    fn la_simulation_n_est_decochee_que_si_elle_en_remplacerait_une() {
+        use crate::simulation::essais::scene_de;
+
+        let gardee = scene_de(PHOTO).0.a_garder().unwrap().unwrap();
+        let texte = format!(r#"{{"format":"visura/dossier","version":1,"simulation":{gardee}}}"#);
+        let avec = |simulation| {
+            let mut travail = Travail::default();
+            travail.mesures.simulation = simulation;
+            travail.choix(&texte).unwrap()
+        };
+        let neuf = avec(Default::default());
+        assert_eq!(neuf.propositions[0].texte, "Simulation (1 photo)");
+        assert_eq!(effets(&neuf), ["En plus de vos simulations"]);
+        assert!(neuf.est_reprise(Partie::Simulation));
+        assert_eq!(
+            neuf.bilan(),
+            "Repris de « d.visura » : simulation (1 photo)"
+        );
+
+        let pareil = avec(scene_de(PHOTO).0);
+        assert_eq!(effets(&pareil), ["Déjà ici"]);
+        assert!(pareil.est_deja_la(Partie::Simulation) && pareil.tout_est_repris());
+
+        let mut autre = scene_de(PHOTO).0;
+        autre.regler_le_decalage(1.0);
+        let autre = avec(autre);
+        assert_eq!(effets(&autre), ["Remplacera la simulation de 1 photo"]);
+        assert!(!autre.est_reprise(Partie::Simulation) && !autre.tout_est_repris());
     }
 
     #[test]

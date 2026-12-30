@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! « Annuler » et « Refaire » : une pile par domaine (mesures, couche SIG), et un seul ordre chronologique entre elles.
+//! « Annuler » et « Refaire » : une pile par domaine (mesures, couche SIG, simulation), et un seul ordre chronologique
+//! entre les deux premières. Outil « Simulation » actif, ils ne concernent que lui ; arrêté, jamais lui.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -89,10 +90,17 @@ enum Domaine {
     /// Visées de l'objet en cours de relevé.
     Releve,
     Sig,
+    Simulation,
 }
 
 /// Domaine du dernier geste fait ; aucun s'il est sur la couche SIG et qu'elle est bloquée.
 fn a_annuler(hauteur: &SessionHauteur, sig: &SessionSig) -> Option<Domaine> {
+    if hauteur.simulation.active() {
+        return hauteur
+            .simulation
+            .dernier_geste()
+            .map(|_| Domaine::Simulation);
+    }
     [
         (hauteur.mesures.dernier_geste(), Domaine::Mesures),
         (hauteur.releve.pointage.dernier_geste(), Domaine::Releve),
@@ -108,6 +116,12 @@ fn a_annuler(hauteur: &SessionHauteur, sig: &SessionSig) -> Option<Domaine> {
 /// Domaine du premier geste à refaire ; aucun si un geste plus récent a été fait depuis dans un autre domaine, ou s'il
 /// touche la couche SIG et qu'elle est bloquée : une visée ne revient pas sans l'objet qu'elle a placé.
 fn a_refaire(hauteur: &SessionHauteur, sig: &SessionSig) -> Option<Domaine> {
+    if hauteur.simulation.active() {
+        return hauteur
+            .simulation
+            .geste_a_refaire()
+            .map(|_| Domaine::Simulation);
+    }
     let pointage = &hauteur.releve.pointage;
     let dernier = hauteur
         .mesures
@@ -126,7 +140,7 @@ fn a_refaire(hauteur: &SessionHauteur, sig: &SessionSig) -> Option<Domaine> {
     .map(|(_, domaine)| domaine)
     .filter(|domaine| {
         let touche_la_couche = match domaine {
-            Domaine::Mesures => false,
+            Domaine::Mesures | Domaine::Simulation => false,
             Domaine::Releve => hauteur
                 .releve
                 .sont_lies(pointage.geste_a_refaire(), sig.geste_a_refaire()),
@@ -157,6 +171,7 @@ pub fn annuler(hauteur: &mut SessionHauteur, sig: &mut SessionSig) {
                 releve.pointage.annuler();
             }
         }
+        Some(Domaine::Simulation) => hauteur.simulation.annuler(),
         None => {}
     }
 }
@@ -174,6 +189,7 @@ pub fn refaire(hauteur: &mut SessionHauteur, sig: &mut SessionSig) {
             }
         }
         Some(Domaine::Sig) => sig.refaire(),
+        Some(Domaine::Simulation) => hauteur.simulation.refaire(),
         None => {}
     }
 }
@@ -265,6 +281,42 @@ mod tests {
         // Une mesure faite entre-temps s'annule toujours.
         mesurer(&mut mesures);
         assert!(peut_annuler(&mesures, &sig));
+    }
+
+    #[test]
+    fn outil_actif_seule_la_simulation_s_annule_arrete_jamais_elle() {
+        let (simulation, _) = crate::simulation::essais::scene();
+        let mut hauteur = SessionHauteur::default();
+        hauteur.simulation = simulation;
+        let mut sig = essais::session(&[(4.8, 47.0)]);
+        sig.supprimer_objet(0);
+        mesurer(&mut hauteur);
+        hauteur
+            .simulation
+            .noter_le_geste(false, true, std::time::Instant::now());
+        let etat =
+            |h: &SessionHauteur, s: &SessionSig| (h.mesures.nombre_total(), nombre_objets(s));
+        let autres = etat(&hauteur, &sig);
+        let bord = |h: &SessionHauteur| h.simulation.saisie().bord.len();
+
+        assert!(peut_annuler(&hauteur, &sig) && !peut_refaire(&hauteur, &sig));
+        annuler(&mut hauteur, &mut sig);
+        assert_eq!((bord(&hauteur), etat(&hauteur, &sig)), (0, autres));
+        assert!(!peut_annuler(&hauteur, &sig));
+        annuler(&mut hauteur, &mut sig);
+        assert_eq!(etat(&hauteur, &sig), autres);
+        refaire(&mut hauteur, &mut sig);
+        assert_eq!((bord(&hauteur), etat(&hauteur, &sig)), (4, autres));
+
+        hauteur.simulation.definir_active(false);
+        annuler(&mut hauteur, &mut sig);
+        annuler(&mut hauteur, &mut sig);
+        assert_eq!(etat(&hauteur, &sig), (0, autres.1 + 1));
+        assert!(!peut_annuler(&hauteur, &sig));
+        assert_eq!(
+            hauteur.simulation.saisie_de("a").map(|s| s.bord.len()),
+            Some(4)
+        );
     }
 
     #[test]

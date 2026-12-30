@@ -327,6 +327,7 @@ pub fn cadrer_directions(points: &[(f64, f64)], rapport: f64) -> Option<Vue> {
         lacet: normaliser_angle(lacet),
         tangage,
         champ_vertical,
+        roulis: 0.0,
     })
 }
 

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Barre d'outils posée en haut de la photo, sans réserver de hauteur : à gauche les mesures de largeur et de hauteur,
-//! le profil en travers, la vue du dessus, puis annuler, refaire et tout effacer (avec diviseurs verticaux), au centre
+//! la simulation, le profil en travers, la vue du dessus, puis annuler, refaire et tout effacer (avec diviseurs verticaux), au centre
 //! un message d'une ligne (consigne de mesure), à droite le véhicule masqué, la luminosité et
 //! le contraste, la capture et le plein écran. Même style que la colonne de commandes (`barre_sombre`).
 //! Dessin et clics seulement : l'état est dans `visionneuse` et `mesure_hauteur`.
@@ -22,10 +22,11 @@ use crate::photo::commandes_photo::{self, zone_assez_grande};
 /// Place d'un diviseur vertical entre deux boutons.
 const ECART_SEPARATEUR: f32 = 10.0;
 /// Boutons du groupe de gauche.
-const BOUTONS_GAUCHE: [Demande; 8] = [
+const BOUTONS_GAUCHE: [Demande; 9] = [
     Demande::Largeur,
     Demande::Hauteur,
     Demande::Releve,
+    Demande::Simulation,
     Demande::Profil,
     Demande::VueDuDessus,
     Demande::Annuler,
@@ -33,7 +34,7 @@ const BOUTONS_GAUCHE: [Demande; 8] = [
     Demande::ToutEffacer,
 ];
 /// Indices dans `BOUTONS_GAUCHE` suivis d'un diviseur vertical.
-const SEPARATEURS_GAUCHE: [usize; 3] = [2, 4, 6];
+const SEPARATEURS_GAUCHE: [usize; 3] = [3, 5, 7];
 /// Boutons du groupe de droite.
 const BOUTONS_DROITE: [Demande; 4] = [
     Demande::VehiculeMasque,
@@ -54,6 +55,8 @@ pub enum Demande {
     Largeur,
     /// Active ou arrête le relevé d'objets.
     Releve,
+    /// Active ou arrête la simulation d'aménagements.
+    Simulation,
     Annuler,
     Refaire,
     ToutEffacer,
@@ -82,6 +85,9 @@ pub struct Etat<'a> {
     /// Le relevé d'objets est possible (photo à 360° munie de son cap).
     pub releve_possible: bool,
     pub releve_actif: bool,
+    /// La simulation est possible (photo à 360° munie de son cap).
+    pub simulation_possible: bool,
+    pub simulation_active: bool,
     pub peut_annuler: bool,
     pub peut_refaire: bool,
     pub peut_tout_effacer: bool,
@@ -114,6 +120,7 @@ impl Demande {
             Self::Hauteur => Icone::Hauteur,
             Self::Largeur => Icone::Largeur,
             Self::Releve => Icone::Lieu,
+            Self::Simulation => Icone::Crayon,
             Self::Annuler => Icone::Annuler,
             Self::Refaire => Icone::Refaire,
             Self::ToutEffacer => Icone::Supprimer,
@@ -136,6 +143,7 @@ impl Etat<'_> {
             Demande::Hauteur => self.hauteur_active && self.hauteur_possible,
             Demande::Largeur => self.largeur_active && self.largeur_possible,
             Demande::Releve => self.releve_actif && self.releve_possible,
+            Demande::Simulation => self.simulation_active && self.simulation_possible,
             Demande::Profil => self.profil_ouvert && self.profil_possible,
             Demande::VueDuDessus => self.dessus_allume && self.dessus_possible,
             Demande::VehiculeMasque => self.masque_allume && !self.masque_suspendu,
@@ -174,10 +182,22 @@ impl Etat<'_> {
             Demande::Releve => Ok(
                 "Relever un objet : cliquez à son pied depuis deux photos, il devient un point de la couche SIG",
             ),
+            Demande::Simulation if !self.simulation_possible => {
+                Err("La simulation demande une photo à 360° qui a son cap : ouvrez-en une")
+            }
+            Demande::Simulation if self.simulation_active => {
+                Ok("Arrêter la simulation (les points cliqués sont gardés)")
+            }
+            Demande::Simulation => Ok(
+                "Simuler un aménagement : calez le sol sur des traits, puis cliquez le bord de chaussée",
+            ),
             Demande::Annuler if !self.peut_annuler => Err("Rien à annuler"),
             Demande::Annuler => Ok("Annuler (Ctrl+Z)"),
             Demande::Refaire if !self.peut_refaire => Err("Rien à refaire"),
             Demande::Refaire => Ok("Refaire (Ctrl+Y)"),
+            Demande::ToutEffacer if self.simulation_active => {
+                Err("Arrêtez la simulation pour effacer les mesures")
+            }
             Demande::ToutEffacer if !self.peut_tout_effacer => Err("Aucune mesure à effacer"),
             Demande::ToutEffacer => Ok("Tout effacer (annulable)"),
             Demande::Profil if !self.profil_possible => {
@@ -528,6 +548,8 @@ mod tests {
             largeur_active: false,
             releve_possible: true,
             releve_actif: false,
+            simulation_possible: true,
+            simulation_active: false,
             peut_annuler: true,
             peut_refaire: true,
             peut_tout_effacer: true,
@@ -565,6 +587,8 @@ mod tests {
         assert!(largeur.right() < hauteur.left());
         let releve = rectangle_du_bouton(zone, Demande::Releve).expect("bouton");
         assert!(hauteur.right() < releve.left());
+        let simulation = rectangle_du_bouton(zone, Demande::Simulation).expect("bouton");
+        assert!(releve.right() < simulation.left() && simulation.right() < profil.left());
         assert!(
             releve.right() < disposition.separateurs[0]
                 && disposition.separateurs[0] < profil.left()
@@ -665,6 +689,19 @@ mod tests {
         };
         assert!(mesure.aide(Demande::VehiculeMasque).is_err());
         assert!(!mesure.allume(Demande::VehiculeMasque));
+    }
+
+    #[test]
+    fn pendant_la_simulation_les_mesures_ne_s_effacent_pas() {
+        let simulation = Etat {
+            simulation_active: true,
+            peut_tout_effacer: true,
+            ..Etat::default()
+        };
+        assert_eq!(
+            simulation.aide(Demande::ToutEffacer),
+            Err("Arrêtez la simulation pour effacer les mesures")
+        );
     }
 
     #[test]

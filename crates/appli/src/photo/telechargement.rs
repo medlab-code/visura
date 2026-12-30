@@ -25,6 +25,9 @@ const FILS: usize = 4;
 /// Pixels au plus d'une image décodée (8192 × 8192, la plus grande HD entière affichée) : au-delà, on ne décode pas.
 const PIXELS_MAX: u64 = 8192 * 8192;
 
+/// Lit les octets de l'image d'une adresse, de la mémoire ou du réseau ; à appeler hors du fil de l'interface.
+pub type LireUneImage = Arc<dyn Fn(&str) -> Result<Arc<Vec<u8>>, String> + Send + Sync>;
+
 /// Côté d'une photo voisine de la photo affichée, dans le sens de la séquence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cote {
@@ -185,6 +188,12 @@ impl Telechargeur {
         if ajoutees {
             self.partage.reveil.notify_all();
         }
+    }
+
+    /// De quoi lire une image (et la garder en mémoire) depuis un autre fil.
+    pub fn lecteur(&self) -> LireUneImage {
+        let partage = Arc::clone(&self.partage);
+        Arc::new(move |url| partage.octets(url))
     }
 
     /// Résultats arrivés depuis le dernier appel.

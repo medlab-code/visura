@@ -22,6 +22,11 @@ serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 # Corrélation de blocs par FFT (`dessus::raccords::blocs`) : Rust pur, MIT ou Apache-2.0.
 rustfft = "=6.4.1"
 
+# Texte des panneaux composés (`simulation::direction`) : mise en place des lettres et contours, en Rust pur, déjà
+# compilés par egui.
+harfrust = "=0.15.0"
+skrifa = { version = "=0.49.0", default-features = false, features = ["std"] }
+
 [dev-dependencies]
 # Relecture des GeoTIFF écrits (`dessus::geotiff`) par un lecteur indépendant : Rust pur, déjà compilé par egui.
 tiff = "=0.11.3"

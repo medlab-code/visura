@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Fenêtre « À propos » : version, licence, auteur, sources de données et bibliothèques externes avec leur licence.
+//! Fenêtre « À propos » : version, licence, auteur, sources de données, bibliothèques externes et polices avec leur
+//! licence.
 
 use std::ops::RangeInclusive;
 
@@ -16,6 +17,11 @@ use crate::fenetre::presentation;
 
 /// Bibliothèques intégrées (Linux et Windows) : nom, versions, licence ; produite par `tools/licences.sh`.
 const BIBLIOTHEQUES: &str = include_str!("../../licences.tsv");
+
+/// Polices des panneaux à texte (`assets/simulation/polices/`) et code repris : nom, version, licence.
+const POLICES: &str = "Typoroute L1, © Gwenaël Jouvin\t2002\tSIL OFL 1.1\n\
+                       L2 et L4 provisoires\t—\tEtalab 2.0\n\
+                       PhotoCraft, © ArtCraft Team\te3a4bb5\tMIT";
 
 /// La plus longue ligne de la présentation y tient.
 const LARGEUR: f32 = 450.0;
@@ -78,14 +84,15 @@ fn afficher_mentions(ui: &mut Ui) {
 }
 
 fn afficher_bibliotheques(ui: &mut Ui) {
-    let lignes: Vec<Vec<&str>> = BIBLIOTHEQUES
+    let lignes: Vec<Vec<&str>> = POLICES
         .lines()
+        .chain(BIBLIOTHEQUES.lines())
         .map(|ligne| ligne.split('\t').collect())
         .collect();
     theme::ligne_repliable(
         ui,
         "repli_bibliotheques",
-        "Bibliothèques externes",
+        "Bibliothèques et polices",
         &lignes.len().to_string(),
         |ui| afficher_liste(ui, &lignes),
     );
@@ -166,7 +173,7 @@ mod tests {
                 .memory(|memoire| memoire.area_rect(Id::unique("a_propos")))
                 .unwrap_or(Rect::NOTHING);
             if image == 3 {
-                titre = centre_du_texte(&sortie.shapes, "Bibliothèques externes");
+                titre = centre_du_texte(&sortie.shapes, "Bibliothèques et polices");
                 hauteur_repliee = zone.height();
             }
         }

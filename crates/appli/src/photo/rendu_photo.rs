@@ -19,6 +19,8 @@ use crate::dessus::rendu_masque::{Masque, RenduMasque};
 use crate::photo::panorama::{Panorama, creer_disposition};
 use crate::photo::photo_gardee::{Cle, PhotoGardee};
 use crate::photo::table_couches::ENTREES_MAX;
+use crate::simulation::cadrage::cadrer;
+use crate::simulation::rendu::{Cible as CibleDeSimulation, RenduSimulation, SimulationAPoser};
 
 /// Couches du tableau de tuiles HD au plus.
 /// 64 couches pour les tuiles du sol de la vue du dessus (moitié basse d'une grille de 16 × 8), plus celles que regarde
@@ -180,20 +182,8 @@ pub struct Uniforme {
 }
 
 /// Axes de la caméra (droite, haut, avant) dans le repère de la photo, avec un quatrième composant nul.
-/// Mêmes formules que `Vue::axes` de `coeur::vue` (privée) : toute modification de l'une doit se retrouver dans l'autre.
 fn axes_de_la_vue(vue: &Vue) -> [[f32; 4]; 3] {
-    let (lacet, tangage) = (vue.lacet, vue.tangage);
-    let droite = [lacet.cos(), 0.0, -lacet.sin()];
-    let haut = [
-        -tangage.sin() * lacet.sin(),
-        tangage.cos(),
-        -tangage.sin() * lacet.cos(),
-    ];
-    let avant = [
-        lacet.sin() * tangage.cos(),
-        tangage.sin(),
-        lacet.cos() * tangage.cos(),
-    ];
+    let (droite, haut, avant) = vue.axes();
     [droite, haut, avant].map(|[x, y, z]| [x as f32, y as f32, z as f32, 0.0])
 }
 
@@ -288,6 +278,16 @@ pub struct RenduPhoto {
     masque: Option<Masque>,
     /// Change avec `masque` : fait partie de la clé de la photo gardée.
     version_du_masque: u64,
+    /// Pipelines de la simulation, créés à la première.
+    rendu_simulation: Option<RenduSimulation>,
+    simulation: Option<SimulationAPoser>,
+    /// Change avec `simulation`, comme `version_du_masque`.
+    version_de_la_simulation: u64,
+    /// Paramètres et table des tuiles de la photo à l'écran : l'export les reprend.
+    affiche: Option<(Parametres, [i32; ENTREES_MAX])>,
+    /// Essais : le véhicule compte comme masqué sans masque défini.
+    #[cfg(test)]
+    pub masque_suppose: bool,
 }
 
 /// Entrée de groupe de liaison pour un uniforme lu par les étapes `etapes`.
@@ -442,6 +442,12 @@ impl RenduPhoto {
             rendu_masque: None,
             masque: None,
             version_du_masque: 0,
+            rendu_simulation: None,
+            simulation: None,
+            version_de_la_simulation: 0,
+            affiche: None,
+            #[cfg(test)]
+            masque_suppose: false,
         }
     }
 
@@ -482,6 +488,35 @@ impl RenduPhoto {
         self.version_du_masque += 1;
     }
 
+    /// Change la simulation dessinée sur la photo affichée ; `None` l'ôte. Une simulation égale à la précédente ne fait
+    /// rien redessiner. Vrai si elle change.
+    pub fn definir_la_simulation(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        simulation: Option<SimulationAPoser>,
+    ) -> bool {
+        if self.simulation == simulation {
+            return false;
+        }
+        if let Some(simulation) = &simulation {
+            self.rendu_simulation
+                .get_or_insert_with(|| {
+                    RenduSimulation::new(
+                        device,
+                        queue,
+                        &self.disposition_panorama,
+                        &self.disposition,
+                        self.format,
+                    )
+                })
+                .ecrire(device, queue, simulation);
+        }
+        self.simulation = simulation;
+        self.version_de_la_simulation += 1;
+        true
+    }
+
     /// Applique les envois en attente et écrit les paramètres de cette image.
     #[cfg(test)]
     pub fn mettre_a_jour(
@@ -518,16 +553,19 @@ impl RenduPhoto {
         taille: [u32; 2],
     ) -> bool {
         self.appliquer_envois(device, queue, envois);
+        self.affiche = Some((*parametres, *table));
         let uniforme = self.calculer_uniforme(Cible::Principale, parametres);
-        let masquer = parametres.vehicule_masque
-            && self
-                .masque
-                .as_ref()
-                .is_some_and(|m| m.dans_la_vue(parametres));
+        let masquer = self.masque_a_dessiner(parametres);
+        // Les maillages sont en directions d'un panorama : rien sur une photo plane.
+        let simuler = self.simulation.is_some()
+            && parametres.projection == ProjectionImage::Equirectangulaire;
+        let vehicule_a_l_ecran = !(parametres.vehicule_masque && self.masque_defini());
         let cle = Cle {
             uniforme,
             table: *table,
             masque: masquer.then_some(self.version_du_masque),
+            simulation: simuler.then_some(self.version_de_la_simulation),
+            coupe: simuler && vehicule_a_l_ecran,
         };
         let Some(vue) = self.gardee.a_redessiner(device, taille, cle) else {
             return false;
@@ -535,14 +573,128 @@ impl RenduPhoto {
         self.ecrire_uniforme(queue, Cible::Principale, &uniforme, table);
         let mut encodeur =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let mut passe = passe_effacee(&mut encodeur, &vue);
-        self.dessiner(&mut passe, Cible::Principale);
-        if masquer {
-            self.masquer_le_vehicule(&mut passe);
+        // Sortie le temps du dessin : elle lit la photo que ce rendu dessine.
+        let mut simulation = if simuler {
+            self.rendu_simulation.take()
+        } else {
+            None
+        };
+        if let Some(simulation) = &mut simulation {
+            let cible = CibleDeSimulation {
+                vue: &vue,
+                taille,
+                panorama: self.panorama.groupe(),
+                uniforme: &self.groupes[Cible::Principale.indice()],
+                vehicule_a_l_ecran,
+            };
+            simulation.dessiner(device, queue, &mut encodeur, &cible, |passe| {
+                self.dessiner_la_photo(passe, parametres);
+            });
+        } else {
+            let mut passe = passe_de_couche(&mut encodeur, &vue, true);
+            self.dessiner_la_photo(&mut passe, parametres);
         }
-        drop(passe);
+        if simulation.is_some() {
+            self.rendu_simulation = simulation;
+        }
         queue.submit([encodeur.finish()]);
         true
+    }
+
+    /// La photo à l'écran rendue hors écran en `taille` pixels, seule puis avec `simulation`, dans le cadre 16:9 de la
+    /// vue affichée (`simulation::cadrage`). `None` si aucune photo à 360° n'est à l'écran. La photo gardée n'est pas
+    /// touchée ; l'uniforme et les copies sont réécrits au dessin suivant.
+    pub fn rendre_pour_export(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        taille: [u32; 2],
+        simulation: &SimulationAPoser,
+    ) -> Option<[wgpu::Texture; 2]> {
+        let (mut parametres, table) = self.affiche?;
+        if parametres.projection != ProjectionImage::Equirectangulaire {
+            return None;
+        }
+        parametres.vue.champ_vertical =
+            cadrer(parametres.vue.champ_vertical, parametres.rapport).champ_vertical;
+        parametres.rapport = f64::from(taille[0]) / f64::from(taille[1]);
+        parametres.taille_pixels = taille.map(|n| n as f32);
+        self.ecrire_parametres(queue, Cible::Principale, &parametres, &table);
+        let images = [(), ()].map(|()| creer_image_exportee(device, taille, self.format));
+        let [avant, apres] = &images;
+        let vue = avant.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encodeur =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        self.dessiner_la_photo(&mut passe_de_couche(&mut encodeur, &vue, true), &parametres);
+        queue.submit([encodeur.finish()]);
+        self.rendre_la_simulation(device, queue, apres, &parametres, simulation);
+        Some(images)
+    }
+
+    /// La photo et, s'il y a lieu, son véhicule masqué.
+    fn dessiner_la_photo(&self, passe: &mut wgpu::RenderPass<'_>, parametres: &Parametres) {
+        self.dessiner(passe, Cible::Principale);
+        if self.masque_a_dessiner(parametres) {
+            self.masquer_le_vehicule(passe);
+        }
+    }
+
+    fn masque_a_dessiner(&self, parametres: &Parametres) -> bool {
+        parametres.vehicule_masque
+            && self
+                .masque
+                .as_ref()
+                .is_some_and(|m| m.dans_la_vue(parametres))
+    }
+
+    /// Dessine sur `cible` la photo et `simulation`, puis rend aux maillages ce qu'ils portaient pour l'écran.
+    fn rendre_la_simulation(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        cible: &wgpu::Texture,
+        parametres: &Parametres,
+        simulation: &SimulationAPoser,
+    ) {
+        // Sorti le temps du dessin : il lit la photo que ce rendu dessine.
+        let mut rendu = self.rendu_simulation.take().unwrap_or_else(|| {
+            RenduSimulation::new(
+                device,
+                queue,
+                &self.disposition_panorama,
+                &self.disposition,
+                self.format,
+            )
+        });
+        rendu.ecrire(device, queue, simulation);
+        let vue = cible.create_view(&wgpu::TextureViewDescriptor::default());
+        let cible = CibleDeSimulation {
+            vue: &vue,
+            taille: [cible.width(), cible.height()],
+            panorama: self.panorama.groupe(),
+            uniforme: &self.groupes[Cible::Principale.indice()],
+            vehicule_a_l_ecran: !(parametres.vehicule_masque && self.masque_defini()),
+        };
+        let mut encodeur =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        rendu.dessiner(device, queue, &mut encodeur, &cible, |passe| {
+            self.dessiner_la_photo(passe, parametres);
+        });
+        queue.submit([encodeur.finish()]);
+        if let Some(a_l_ecran) = &self.simulation {
+            rendu.ecrire(device, queue, a_l_ecran);
+        }
+        rendu.liberer_les_copies();
+        self.rendu_simulation = Some(rendu);
+    }
+
+    /// De quoi masquer le véhicule est à la carte graphique.
+    pub fn masque_defini(&self) -> bool {
+        #[cfg(test)]
+        if self.masque_suppose {
+            return true;
+        }
+        self.masque.is_some()
     }
 
     /// Recopie la photo gardée sur toute la zone du rendu en cours.
@@ -606,10 +758,35 @@ impl RenduPhoto {
     }
 }
 
-/// Passe de rendu qui remplit `vue`, d'abord effacée en noir.
-fn passe_effacee<'a>(
+/// Image d'export de `taille` pixels : on y dessine, la simulation la recopie, puis le processeur la lit.
+fn creer_image_exportee(
+    device: &wgpu::Device,
+    [width, height]: [u32; 2],
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("image exportée"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+/// Passe de rendu sur `vue`, d'abord effacée en noir si `effacer`, sinon gardée telle qu'elle est.
+pub fn passe_de_couche<'a>(
     encodeur: &'a mut wgpu::CommandEncoder,
     vue: &wgpu::TextureView,
+    effacer: bool,
 ) -> wgpu::RenderPass<'a> {
     encodeur.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("photo"),
@@ -618,7 +795,11 @@ fn passe_effacee<'a>(
             resolve_target: None,
             depth_slice: None,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                load: if effacer {
+                    wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+                } else {
+                    wgpu::LoadOp::Load
+                },
                 store: wgpu::StoreOp::Store,
             },
         })],
@@ -850,7 +1031,7 @@ pub mod hors_ecran {
         let mut encodeur =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         let vue = cible.create_view(&wgpu::TextureViewDescriptor::default());
-        dessin(&mut passe_effacee(&mut encodeur, &vue));
+        dessin(&mut passe_de_couche(&mut encodeur, &vue, true));
         encodeur.copy_texture_to_buffer(
             cible.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -928,6 +1109,7 @@ mod tests {
             lacet: degres(lacet),
             tangage: degres(tangage),
             champ_vertical: degres(champ),
+            roulis: 0.0,
         }
     }
 

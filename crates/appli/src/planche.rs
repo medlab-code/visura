@@ -7,7 +7,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use coeur::hauteur::Direction;
 use coeur::sig::Valeur;
+use coeur::simulation::objets::{Appui, BandeCyclable, Ligne, Marque, Objet, Panneau};
 use eframe::egui::epaint::{ImageDelta, Mesh, Primitive, Vertex};
 use eframe::egui::{
     CentralPanel, Color32, ColorImage, Context, Frame, FullOutput, ImageData, Pos2, RawInput, Rect,
@@ -37,6 +39,7 @@ use crate::photo::essais::photo_pour_essai;
 use crate::ponts::essais::pont_joly;
 use crate::services_reseau::VerificationServices;
 use crate::sig::SessionSig;
+use crate::simulation::Pointage;
 
 /// Pixels par point des images.
 const ECHELLE: f32 = 2.0;
@@ -219,6 +222,80 @@ impl Decor {
         decor
     }
 
+    /// La simulation d'une scène de synthèse.
+    fn avec_la_simulation() -> Self {
+        let mut decor = Self::new();
+        let (mut simulation, photo) = crate::simulation::essais::scene();
+        // Un motif, une ligne, puis la bande, qui reste choisie
+        for objet in [
+            Objet::Marque(Marque::default()),
+            Objet::Ligne(Ligne::default()),
+            Objet::Bande(BandeCyclable::default()),
+        ] {
+            simulation.ajouter(objet);
+        }
+        decor.photo.fiche = photo;
+        decor.hauteur.simulation = simulation;
+        decor
+    }
+
+    /// Deux vues d'un même aménagement, la seconde affichée.
+    fn avec_deux_vues() -> Self {
+        let mut decor = Self::new();
+        let (mut simulation, une, autre) = crate::simulation::essais::deux_vues();
+        crate::simulation::essais::montrer(&mut simulation, &une);
+        simulation.ajouter(Objet::Panneau(Panneau::default()));
+        simulation.ajouter(Objet::Bande(BandeCyclable::default()));
+        crate::simulation::essais::montrer(&mut simulation, &autre);
+        simulation.reprendre_l_amenagement(&une.id);
+        simulation.choisir_le_pointage(Pointage::Objets);
+        decor.photo.fiche = autre;
+        decor.hauteur.simulation = simulation;
+        decor
+    }
+
+    /// La même simulation, sur un effacement, un masque ou les réglages d'un axe au milieu.
+    fn avec_la_simulation_sur(pointage: Option<Pointage>) -> Self {
+        let mut decor = Self::avec_la_simulation();
+        let photo = decor.photo.fiche.id.clone();
+        let simulation = &mut decor.hauteur.simulation;
+        match pointage {
+            Some(pointage) => {
+                simulation.choisir_le_pointage(pointage);
+                for (cap, elevation) in [(-4.0, -12.0), (-3.0, -5.0), (2.0, -8.0)] {
+                    simulation.pointer(&photo, Direction { cap, elevation });
+                }
+                // Le calcul de l'effacement, que la carte graphique fait faire
+                simulation.simulation_a_poser(&photo, None);
+            }
+            None => {
+                let axe = Ligne {
+                    appui: Appui::Milieu,
+                    decalage: 0.0,
+                    ..Ligne::default()
+                };
+                simulation.ajouter(Objet::Ligne(axe));
+            }
+        }
+        decor
+    }
+
+    fn avec_un_effacement() -> Self {
+        Self::avec_la_simulation_sur(Some(Pointage::Effacements))
+    }
+
+    fn avec_un_tampon() -> Self {
+        Self::avec_la_simulation_sur(Some(Pointage::Tampons))
+    }
+
+    fn avec_un_masque() -> Self {
+        Self::avec_la_simulation_sur(Some(Pointage::Masques))
+    }
+
+    fn avec_un_axe_au_milieu() -> Self {
+        Self::avec_la_simulation_sur(None)
+    }
+
     /// Les mêmes mesures, une largeur en cours, une longueur et une surface.
     fn avec_toutes_les_mesures() -> Self {
         let mut decor = Self::avec_une_hauteur(true);
@@ -385,7 +462,16 @@ fn aucun_onglet_ne_deborde_du_panneau() {
     for largeur in [280.0, 464.0] {
         let taille = vec2(largeur, 900.0);
         for onglet in Onglet::HAUT.into_iter().chain(Onglet::BAS) {
-            for decor in [Decor::avec_toutes_les_mesures, Decor::avec_les_outils] {
+            for decor in [
+                Decor::avec_toutes_les_mesures,
+                Decor::avec_les_outils,
+                Decor::avec_la_simulation,
+                Decor::avec_un_effacement,
+                Decor::avec_un_tampon,
+                Decor::avec_un_masque,
+                Decor::avec_un_axe_au_milieu,
+                Decor::avec_deux_vues,
+            ] {
                 let contexte = Context::default();
                 theme::appliquer(&contexte);
                 let (mut decor, mut boite) = (decor(), Boite::new(onglet, false));
@@ -483,6 +569,18 @@ fn planche_de_la_boite() {
         ("hauteur-2", taille, mesures, || {
             Decor::avec_une_hauteur(true)
         }),
+        (
+            "simulation",
+            vec2(taille.x, 1800.0),
+            mesures,
+            Decor::avec_la_simulation,
+        ),
+        (
+            "simulation-deux-vues",
+            vec2(taille.x, 1800.0),
+            mesures,
+            Decor::avec_deux_vues,
+        ),
         ("largeur", taille, mesures, Decor::avec_toutes_les_mesures),
         ("liste", taille, mesures, Decor::avec_toutes_les_mesures),
         (
