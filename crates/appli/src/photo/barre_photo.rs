@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use eframe::egui::{
     Color32, Context, CursorIcon, FontId, Galley, Id, Key, Modifiers, Painter, Pos2, Rect, Sense,
-    Stroke, Ui, Vec2, pos2, vec2,
+    Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
 use crate::barre_sombre::{self, COTE, COTE_ICONE, ESPACE, MARGE, REMBOURRAGE};
@@ -471,6 +471,7 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> ReponseBarre {
         .and_then(|texte| message(ui, zone, &disposition, texte))
     {
         let reponse = ui.interact(fond, Id::unique("message_photo"), Sense::click_and_drag());
+        barre_sombre::fond(&peintre, fond);
         if let Some(infobulle) = etat.infobulle_message {
             let reponse = reponse.on_hover_text(infobulle);
             let survole = reponse.hovered();
@@ -478,10 +479,17 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> ReponseBarre {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             barre_sombre::fond_du_bouton(&peintre, fond, false, survole);
+            peintre.rect_stroke(
+                fond,
+                8.0,
+                Stroke::new(
+                    1.0,
+                    Color32::from_white_alpha(if survole { 170 } else { 90 }),
+                ),
+                StrokeKind::Inside,
+            );
             clic_message = reponse.clicked();
             survol_message = survole;
-        } else {
-            barre_sombre::fond(&peintre, fond);
         }
         peintre.galley(
             fond.min + vec2(2.0 * REMBOURRAGE, REMBOURRAGE),
@@ -857,5 +865,53 @@ mod tests {
             }
             assert_eq!(reponse.clic_message, infobulle.is_some());
         }
+    }
+
+    #[test]
+    fn le_message_cliquable_garde_son_fond_sombre() {
+        use eframe::egui::{RawInput, Shape};
+
+        fn contient_fond_sombre(forme: &Shape, cible: Rect) -> bool {
+            match forme {
+                Shape::Rect(r) => {
+                    r.rect == cible
+                        && r.fill.a() >= 150
+                        && r.fill.r() == 0
+                        && r.fill.g() == 0
+                        && r.fill.b() == 0
+                }
+                Shape::Vec(formes) => formes.iter().any(|f| contient_fond_sombre(f, cible)),
+                _ => false,
+            }
+        }
+
+        let zone = zone(800.0);
+        let disposition = disposition(zone).expect("disposition");
+        let texte = "Capture enregistrée : vue.png · Ouvrir le dossier";
+        let contexte = Context::default();
+        let mut rect = Rect::NOTHING;
+        let mut sortie = contexte.run_ui(
+            RawInput {
+                screen_rect: Some(zone),
+                ..RawInput::default()
+            },
+            |ui| {
+                let etat = Etat {
+                    message: Some(texte),
+                    infobulle_message: Some("Ouvrir le dossier /tmp"),
+                    ..etat()
+                };
+                afficher(ui, zone, &etat);
+                rect = message(ui, zone, &disposition, texte).expect("message").0;
+            },
+        );
+        sortie.textures_delta.clear();
+        assert!(
+            sortie
+                .shapes
+                .iter()
+                .any(|c| contient_fond_sombre(&c.shape, rect)),
+            "le message cliquable doit conserver un fond sombre lisible hors survol"
+        );
     }
 }
