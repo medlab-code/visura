@@ -34,6 +34,7 @@ graduée entre deux repères rouges. Texte converti en tracés : aucune police n
 ## Logos de Rust, d'egui et de wgpu
 
 `logos/`, affichés sur l'écran d'accueil et dans la fenêtre « À propos ». Rust et egui sont en blanc : Visura les teinte comme le texte.
+`rust-noir.svg` et `egui-noir.svg`, les mêmes en noir, servent au `README.md` quand GitHub est en thème clair.
 
 - `rust.svg` : `logo/rust-logo-single-path.svg` du dépôt `rust-lang/rust-artwork`, noir changé en blanc. Licence CC BY 4.0
   (<https://creativecommons.org/licenses/by/4.0/>), citée dans la fenêtre « À propos ». Marque déposée de la Rust Foundation : usage non
