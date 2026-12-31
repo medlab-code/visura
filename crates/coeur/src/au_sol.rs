@@ -98,18 +98,25 @@ pub fn cercle(centre: PointSol, rayon: f64, n: usize) -> Vec<PointSol> {
         .collect()
 }
 
-/// Indice de la candidate la plus proche du point visé, si elle en est à moins de max(`ECART_MAX_PHOTO`,
-/// `PART_ECART_PHOTO` × distance du point visé) ; les candidates à moins de 0,5 m de la caméra (la photo courante) sont ignorées.
-pub fn photo_visee(vise: PointSol, candidates: &[PointSol]) -> Option<usize> {
+/// Comme [`photo_visee`], sans imposer de tranche contiguë : renvoie la valeur associée à la candidate retenue.
+pub fn photo_visee_parmi<T>(
+    vise: PointSol,
+    candidates: impl IntoIterator<Item = (T, PointSol)>,
+) -> Option<T> {
     let ecart = |c: &PointSol| distance_entre(vise, *c);
     let ecart_max = ECART_MAX_PHOTO.max(PART_ECART_PHOTO * vise.distance);
     candidates
-        .iter()
-        .enumerate()
+        .into_iter()
         .filter(|(_, c)| c.distance >= DISTANCE_PHOTO_COURANTE)
-        .min_by(|a, b| ecart(a.1).total_cmp(&ecart(b.1)))
+        .min_by(|a, b| ecart(&a.1).total_cmp(&ecart(&b.1)))
         .filter(|(_, c)| ecart(c) <= ecart_max)
-        .map(|(indice, _)| indice)
+        .map(|(valeur, _)| valeur)
+}
+
+/// Indice de la candidate la plus proche du point visé, si elle en est à moins de max(`ECART_MAX_PHOTO`,
+/// `PART_ECART_PHOTO` × distance du point visé) ; les candidates à moins de 0,5 m de la caméra (la photo courante) sont ignorées.
+pub fn photo_visee(vise: PointSol, candidates: &[PointSol]) -> Option<usize> {
+    photo_visee_parmi(vise, candidates.iter().copied().enumerate())
 }
 
 fn distance_entre(a: PointSol, b: PointSol) -> f64 {
@@ -194,6 +201,20 @@ mod tests {
         let candidates = [point(0.0, 20.0), point(0.0, -20.0)];
         assert_eq!(photo_visee(point(0.0, 5.0), &candidates), None);
         assert_eq!(photo_visee(point(0.0, 5.0), &[]), None);
+    }
+
+    #[test]
+    fn photo_visee_parmi_renvoie_la_valeur_associee_la_plus_proche() {
+        let candidates = [
+            ("courante", point(0.0, 0.2)),
+            ("suivante", point(0.0, 5.0)),
+            ("lointaine", point(0.0, 40.0)),
+        ];
+        assert_eq!(
+            photo_visee_parmi(point(0.0, 3.0), candidates),
+            Some("suivante")
+        );
+        assert_eq!(photo_visee_parmi(point(0.0, 15.0), candidates), None);
     }
 
     #[test]

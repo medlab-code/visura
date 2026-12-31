@@ -5,8 +5,6 @@
 //! point visé. Les calculs de géométrie sont dans `coeur::au_sol` ; ici, seulement la projection à l'écran, le dessin
 //! et les clics.
 
-use std::collections::HashSet;
-
 use coeur::au_sol::{self, PointSol};
 use coeur::vue::{Vue, normaliser_angle};
 use eframe::egui::{Color32, CursorIcon, Painter, Pos2, Rect, Response, Shape, Stroke, Ui};
@@ -108,19 +106,23 @@ pub fn axe_de_la_route(photo: &PhotoOuverte) -> Option<f64> {
 }
 
 /// Photos de la séquence en cours (identifiant, position au sol) : celles des alentours, la précédente et la suivante.
-fn photos_de_la_sequence(photo: &PhotoOuverte) -> Vec<(&str, PointSol)> {
-    let voisines = [&photo.fiche.precedente, &photo.fiche.suivante]
-        .into_iter()
-        .flatten();
-    let mut deja_vues = HashSet::new();
-    photo
-        .alentours
-        .meme_sequence
+fn photos_de_la_sequence(photo: &PhotoOuverte) -> impl Iterator<Item = (&str, PointSol)> {
+    let sequence = &photo.alentours.meme_sequence;
+    let precedente = photo
+        .fiche
+        .precedente
+        .as_ref()
+        .filter(|p| !sequence.iter().any(|s| s.id == p.id));
+    let id_precedente = precedente.map(|p| p.id.as_str());
+    let suivante =
+        photo.fiche.suivante.as_ref().filter(|s| {
+            id_precedente != Some(s.id.as_str()) && !sequence.iter().any(|v| v.id == s.id)
+        });
+    sequence
         .iter()
-        .chain(voisines)
-        .filter(|voisine| deja_vues.insert(voisine.id.as_str()))
+        .chain(precedente)
+        .chain(suivante)
         .map(|voisine| (voisine.id.as_str(), point_sol_de(photo, voisine.position)))
-        .collect()
 }
 
 /// Photo de la séquence la plus proche du sol visé en `ecran`, avec le point visé.
@@ -130,10 +132,8 @@ fn photo_sous_le_pointeur<'a>(
     ecran: Pos2,
 ) -> Option<(&'a str, PointSol)> {
     let vise = projection.sol_sous(ecran)?;
-    let candidates = photos_de_la_sequence(photo);
-    let positions: Vec<PointSol> = candidates.iter().map(|(_, point)| *point).collect();
-    let indice = au_sol::photo_visee(vise, &positions)?;
-    Some((candidates[indice].0, vise))
+    let id = au_sol::photo_visee_parmi(vise, photos_de_la_sequence(photo))?;
+    Some((id, vise))
 }
 
 /// Échelle à l'écran du disque visé à `distance` mètres, par rapport à son dessin à la distance de référence : 1 en
