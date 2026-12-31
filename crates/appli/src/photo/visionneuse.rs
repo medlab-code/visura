@@ -312,12 +312,14 @@ pub fn afficher(
     let dates = (affichable(photo) && !interrupteurs.vue_partagee)
         .then(|| dates::dates(photo))
         .flatten();
+    let encart = dates
+        .as_ref()
+        .map(|dates| carte_dates::preparer(ui, zone, dates, outils.legende));
     let sur_carte = dates
         .as_ref()
-        .is_some_and(|dates| carte_dates::pointeur_dessus(ui, zone, dates, outils.legende));
-    let largeur_encart = dates.as_ref().map_or(0.0, |dates| {
-        carte_dates::largeur_encart(ui, zone, dates, outils.legende)
-    });
+        .zip(encart.as_ref())
+        .is_some_and(|(dates, encart)| encart.pointeur_dessus(ui, zone, dates.passages.len()));
+    let largeur_encart = encart.as_ref().map_or(0.0, carte_dates::Encart::largeur);
     let message = outils
         .capture
         .message()
@@ -354,8 +356,11 @@ pub fn afficher(
                 photo.fiche.producteur.as_deref(),
             )
         });
+    let barre_preparee = (!reduite).then(|| barre_photo::preparer(ui, zone, message.as_deref()));
     let sur_outils = commandes_photo::pointeur_dessus(ui, zone)
-        || barre_photo::pointeur_dessus(ui, zone, message.as_deref())
+        || barre_preparee
+            .as_ref()
+            .is_some_and(|b| b.pointeur_dessus(ui))
         || sur_barre;
     let sur_commandes = sur_carte || (sur_outils && !reduite);
     let avait_triangulation = hauteur
@@ -493,15 +498,18 @@ pub fn afficher(
         );
         action = action.or(a_ouvrir.map(ActionVisionneuse::Aller));
     }
-    if let Some(dates) = dates
+    if let Some((dates, encart)) = dates
         .as_ref()
+        .zip(encart)
         .filter(|_| !image_seule && masque != Some(Mode::Fiche))
     {
-        let a_ouvrir = carte_dates::afficher(ui, zone, dates, outils.legende, outils.vignettes);
+        let a_ouvrir = encart.afficher(ui, zone, dates, outils.vignettes);
         action = action.or(a_ouvrir.map(ActionVisionneuse::Aller));
     }
     // Pendant une capture ou sur la petite photo, ni barres d'outils, ni colonne de commandes, ni barre de lecture.
-    if masque.is_none() && !reduite {
+    if masque.is_none()
+        && let Some(preparee) = barre_preparee.as_ref()
+    {
         let lecture = barre_lecture::Etat {
             lecteur: interrupteurs.lecteur,
             vitesse: interrupteurs.vitesse_lecture,
@@ -519,6 +527,7 @@ pub fn afficher(
         }
         let barre = BarreDuHaut {
             message: message.as_deref(),
+            preparee,
             nom_du_lieu: outils.nom_du_lieu,
             plein_ecran: navigation.plein_ecran,
             affichable: affichable(photo),
@@ -841,6 +850,7 @@ fn message_du_haut(photo: &PhotoOuverte, hauteur: &SessionHauteur) -> Option<Str
 /// Ce que la barre du haut affiche en dehors des mesures.
 struct BarreDuHaut<'a> {
     message: Option<&'a str>,
+    preparee: &'a barre_photo::BarrePreparee,
     /// Nom donné à la capture, s'il est connu.
     nom_du_lieu: Option<&'a str>,
     plein_ecran: bool,
@@ -899,10 +909,10 @@ fn barre_du_haut(
         capture_possible: barre.affichable,
         plein_ecran: barre.plein_ecran,
         sans_photo: false,
-        message: barre.message,
+        message: None,
         infobulle_message: infobulle_message.as_deref(),
     };
-    let reponse = barre_photo::afficher(ui, zone, &etat);
+    let reponse = barre.preparee.afficher(ui, zone, &etat);
     if reponse.survol_message && dossier_capture.is_some() {
         capture.maintenir_message();
     }
@@ -958,7 +968,7 @@ fn barre_du_haut(
     }
     // Colonne de la carte masquée : les commandes de la mesure sont dans un panneau sous le groupe de gauche.
     if barre.plein_ecran
-        && let Some(coin) = barre_photo::coin_sous_le_groupe_de_gauche(ui, zone, barre.message)
+        && let Some(coin) = barre.preparee.coin_sous_le_groupe_de_gauche()
     {
         if hauteur.mesures.active() {
             panneau_flottant_hauteur(ui, photo, coin, hauteur);

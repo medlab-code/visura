@@ -222,38 +222,104 @@ impl Textes {
     }
 }
 
+/// Encart préparé pour une image : textes déjà mis en page et largeur calculée.
+pub struct Encart {
+    depliable: bool,
+    textes: Textes,
+    largeur: f32,
+}
+
+/// Met en page les textes de l'encart une seule fois par image.
+pub fn preparer(ui: &Ui, zone: Rect, dates: &Dates, legende: Legende) -> Encart {
+    let depliable = dates.autres() > 0;
+    let textes = textes(ui, zone, dates, legende, couleur_du_texte(depliable));
+    let largeur = textes.largeur(depliable);
+    Encart {
+        depliable,
+        textes,
+        largeur,
+    }
+}
+
+impl Encart {
+    /// Largeur de l'encart (date et légende), pour que la barre de lecture le laisse libre.
+    pub fn largeur(&self) -> f32 {
+        self.largeur
+    }
+
+    /// Vrai si le pointeur est sur l'encart ou sur la rangée de vignettes.
+    pub fn pointeur_dessus(&self, ui: &Ui, zone: Rect, passages: usize) -> bool {
+        let disposition = disposition(
+            zone,
+            self.largeur,
+            self.textes.legende.len(),
+            passages,
+            self.depliable && depliee(ui),
+        );
+        let position = ui.input(|i| i.pointer.interact_pos());
+        disposition
+            .zip(position)
+            .is_some_and(|(disposition, position)| {
+                disposition.encart().contains(position)
+                    || disposition
+                        .rangee
+                        .is_some_and(|(rangee, _)| rangee.contains(position))
+            })
+    }
+
+    /// Dessine l'encart ; rend la photo à ouvrir si l'utilisateur vient de cliquer sur une vignette.
+    pub fn afficher(
+        self,
+        ui: &mut Ui,
+        zone: Rect,
+        dates: &Dates,
+        vignettes: &mut Vignettes,
+    ) -> Option<String> {
+        let depliee = self.depliable && depliee(ui);
+        let disposition = disposition(
+            zone,
+            self.largeur,
+            self.textes.legende.len(),
+            dates.passages.len(),
+            depliee,
+        )?;
+        let peintre = ui.painter_at(zone);
+        let a_ouvrir = disposition.rangee.and_then(|(rangee, visibles)| {
+            afficher_rangee(ui, &peintre, rangee, dates, visibles, vignettes)
+        });
+        barre_sombre::fond(&peintre, disposition.encart());
+        for (rang, (rect, (ligne, galley))) in disposition
+            .legende
+            .iter()
+            .zip(self.textes.legende)
+            .enumerate()
+        {
+            afficher_ligne(ui, &peintre, rang, *rect, &ligne, galley);
+        }
+        afficher_carte(
+            ui,
+            &peintre,
+            &disposition,
+            self.textes.date,
+            self.depliable,
+            depliee,
+        );
+        a_ouvrir
+    }
+}
+
 /// Largeur de l'encart (date et légende), pour que la barre de lecture le laisse libre.
+#[cfg(test)]
 pub fn largeur_encart(ui: &Ui, zone: Rect, dates: &Dates, legende: Legende) -> f32 {
-    textes(ui, zone, dates, legende, Color32::WHITE).largeur(dates.autres() > 0)
+    preparer(ui, zone, dates, legende).largeur()
 }
 
 fn couleur_du_texte(depliable: bool) -> Color32 {
     Color32::from_white_alpha(if depliable { 255 } else { 120 })
 }
 
-/// Vrai si le pointeur est sur l'encart ou sur la rangée de vignettes.
-pub fn pointeur_dessus(ui: &Ui, zone: Rect, dates: &Dates, legende: Legende) -> bool {
-    let depliable = dates.autres() > 0;
-    let textes = textes(ui, zone, dates, legende, Color32::WHITE);
-    let disposition = disposition(
-        zone,
-        textes.largeur(depliable),
-        textes.legende.len(),
-        dates.passages.len(),
-        depliable && depliee(ui),
-    );
-    let position = ui.input(|i| i.pointer.interact_pos());
-    disposition
-        .zip(position)
-        .is_some_and(|(disposition, position)| {
-            disposition.encart().contains(position)
-                || disposition
-                    .rangee
-                    .is_some_and(|(rangee, _)| rangee.contains(position))
-        })
-}
-
 /// Dessine l'encart ; rend la photo à ouvrir si l'utilisateur vient de cliquer sur une vignette.
+#[cfg(test)]
 pub fn afficher(
     ui: &mut Ui,
     zone: Rect,
@@ -261,28 +327,7 @@ pub fn afficher(
     legende: Legende,
     vignettes: &mut Vignettes,
 ) -> Option<String> {
-    let depliable = dates.autres() > 0;
-    let textes = textes(ui, zone, dates, legende, couleur_du_texte(depliable));
-    let depliee = depliable && depliee(ui);
-    let disposition = disposition(
-        zone,
-        textes.largeur(depliable),
-        textes.legende.len(),
-        dates.passages.len(),
-        depliee,
-    )?;
-    let peintre = ui.painter_at(zone);
-    let a_ouvrir = disposition.rangee.and_then(|(rangee, visibles)| {
-        afficher_rangee(ui, &peintre, rangee, dates, visibles, vignettes)
-    });
-    barre_sombre::fond(&peintre, disposition.encart());
-    for (rang, (rect, (ligne, galley))) in
-        disposition.legende.iter().zip(textes.legende).enumerate()
-    {
-        afficher_ligne(ui, &peintre, rang, *rect, &ligne, galley);
-    }
-    afficher_carte(ui, &peintre, &disposition, textes.date, depliable, depliee);
-    a_ouvrir
+    preparer(ui, zone, dates, legende).afficher(ui, zone, dates, vignettes)
 }
 
 /// Dessine une ligne de la légende ; clic et glisser ne doivent pas atteindre la photo dessous.

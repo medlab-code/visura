@@ -391,16 +391,121 @@ pub fn coin_bas_droit_du_groupe(zone: Rect, demande: Demande) -> Option<Pos2> {
     rectangle_du_groupe(zone, demande).map(|groupe| groupe.right_bottom())
 }
 
-/// Coin sous le groupe de gauche et sous le message : les panneaux flottants des mesures s'y posent, sans cacher le message.
-pub fn coin_sous_le_groupe_de_gauche(ui: &Ui, zone: Rect, texte: Option<&str>) -> Option<Pos2> {
-    let disposition = disposition(zone)?;
-    let groupe = *disposition.groupes.first()?;
-    let bas = texte
-        .and_then(|texte| message(ui, zone, &disposition, texte))
-        .map_or(groupe.bottom(), |(fond, _)| {
+/// Barre préparée pour une image : disposition et message central déjà mis en page.
+pub struct BarrePreparee {
+    disposition: Option<Disposition>,
+    message: Option<(Rect, Arc<Galley>)>,
+}
+
+/// Prépare la disposition et met en page le message central une seule fois par image.
+pub fn preparer(ui: &Ui, zone: Rect, texte: Option<&str>) -> BarrePreparee {
+    let disposition = disposition(zone);
+    let message = disposition
+        .as_ref()
+        .and_then(|disposition| texte.and_then(|t| message(ui, zone, disposition, t)));
+    BarrePreparee {
+        disposition,
+        message,
+    }
+}
+
+impl BarrePreparee {
+    /// Coin sous le groupe de gauche et sous le message : les panneaux flottants des mesures s'y posent, sans cacher le message.
+    pub fn coin_sous_le_groupe_de_gauche(&self) -> Option<Pos2> {
+        let groupe = *self.disposition.as_ref()?.groupes.first()?;
+        let bas = self.message.as_ref().map_or(groupe.bottom(), |(fond, _)| {
             fond.bottom().max(groupe.bottom())
         });
-    Some(pos2(groupe.left(), bas))
+        Some(pos2(groupe.left(), bas))
+    }
+
+    /// Vrai si le pointeur est sur un groupe de boutons ou sur le message.
+    pub fn pointeur_dessus(&self, ui: &Ui) -> bool {
+        let Some(position) = ui.input(|i| i.pointer.interact_pos()) else {
+            return false;
+        };
+        let Some(disposition) = self.disposition.as_ref() else {
+            return false;
+        };
+        let sur_message = self
+            .message
+            .as_ref()
+            .is_some_and(|(fond, _)| fond.contains(position));
+        sur_message || disposition.groupes.iter().any(|g| g.contains(position))
+    }
+
+    /// Dessine la barre ; retourne ce sur quoi l'utilisateur vient de cliquer.
+    pub fn afficher(&self, ui: &Ui, zone: Rect, etat: &Etat) -> ReponseBarre {
+        let Some(disposition) = self.disposition.as_ref() else {
+            return ReponseBarre::default();
+        };
+        let peintre = ui.painter_at(zone);
+        for (indice, fond) in disposition.groupes.iter().enumerate() {
+            barre_sombre::fond(&peintre, *fond);
+            // Sous les boutons : le fond garde clics et glissés, qui ne doivent jamais atteindre la photo dessous.
+            ui.interact(
+                *fond,
+                Id::unique(("fond_barre_photo", indice)),
+                Sense::click_and_drag(),
+            );
+        }
+        let mut clic_message = false;
+        let mut survol_message = false;
+        if let Some((fond, galerie)) = self.message.as_ref() {
+            let fond = *fond;
+            let reponse = ui.interact(fond, Id::unique("message_photo"), Sense::click_and_drag());
+            barre_sombre::fond(&peintre, fond);
+            if let Some(infobulle) = etat.infobulle_message {
+                let reponse = reponse.on_hover_text(infobulle);
+                let survole = reponse.hovered();
+                if survole {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                barre_sombre::fond_du_bouton(&peintre, fond, false, survole);
+                peintre.rect_stroke(
+                    fond,
+                    8.0,
+                    Stroke::new(
+                        1.0,
+                        Color32::from_white_alpha(if survole { 170 } else { 90 }),
+                    ),
+                    StrokeKind::Inside,
+                );
+                clic_message = reponse.clicked();
+                survol_message = survole;
+            }
+            peintre.galley(
+                fond.min + vec2(2.0 * REMBOURRAGE, REMBOURRAGE),
+                Arc::clone(galerie),
+                Color32::WHITE,
+            );
+        }
+        separateurs(&peintre, disposition);
+        let mut demande = None;
+        for &(quoi, rect) in &disposition.boutons {
+            if bouton(
+                ui,
+                &peintre,
+                Id::unique(("barre_photo", quoi)),
+                quoi,
+                rect,
+                etat,
+            ) {
+                demande = Some(quoi);
+            }
+        }
+        ReponseBarre {
+            demande,
+            clic_message,
+            survol_message,
+        }
+    }
+}
+
+/// Coin sous le groupe de gauche et sous le message : les panneaux flottants des mesures s'y posent, sans cacher le message.
+#[cfg(test)]
+pub fn coin_sous_le_groupe_de_gauche(ui: &Ui, zone: Rect, texte: Option<&str>) -> Option<Pos2> {
+    preparer(ui, zone, texte).coin_sous_le_groupe_de_gauche()
 }
 
 /// Centre du bouton d'une demande, pour les essais.
@@ -435,87 +540,9 @@ pub fn place_du_centre(zone: Rect) -> Option<Rect> {
     place.is_positive().then_some(place)
 }
 
-/// Vrai si le pointeur est sur un groupe de boutons ou sur le message.
-pub fn pointeur_dessus(ui: &Ui, zone: Rect, texte: Option<&str>) -> bool {
-    let Some(position) = ui.input(|i| i.pointer.interact_pos()) else {
-        return false;
-    };
-    let Some(disposition) = disposition(zone) else {
-        return false;
-    };
-    let sur_message = texte
-        .and_then(|t| message(ui, zone, &disposition, t))
-        .is_some_and(|(fond, _)| fond.contains(position));
-    sur_message || disposition.groupes.iter().any(|g| g.contains(position))
-}
-
 /// Dessine la barre ; retourne ce sur quoi l'utilisateur vient de cliquer.
 pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> ReponseBarre {
-    let Some(disposition) = disposition(zone) else {
-        return ReponseBarre::default();
-    };
-    let peintre = ui.painter_at(zone);
-    for (indice, fond) in disposition.groupes.iter().enumerate() {
-        barre_sombre::fond(&peintre, *fond);
-        // Sous les boutons : le fond garde clics et glissés, qui ne doivent jamais atteindre la photo dessous.
-        ui.interact(
-            *fond,
-            Id::unique(("fond_barre_photo", indice)),
-            Sense::click_and_drag(),
-        );
-    }
-    let mut clic_message = false;
-    let mut survol_message = false;
-    if let Some((fond, galerie)) = etat
-        .message
-        .and_then(|texte| message(ui, zone, &disposition, texte))
-    {
-        let reponse = ui.interact(fond, Id::unique("message_photo"), Sense::click_and_drag());
-        barre_sombre::fond(&peintre, fond);
-        if let Some(infobulle) = etat.infobulle_message {
-            let reponse = reponse.on_hover_text(infobulle);
-            let survole = reponse.hovered();
-            if survole {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            barre_sombre::fond_du_bouton(&peintre, fond, false, survole);
-            peintre.rect_stroke(
-                fond,
-                8.0,
-                Stroke::new(
-                    1.0,
-                    Color32::from_white_alpha(if survole { 170 } else { 90 }),
-                ),
-                StrokeKind::Inside,
-            );
-            clic_message = reponse.clicked();
-            survol_message = survole;
-        }
-        peintre.galley(
-            fond.min + vec2(2.0 * REMBOURRAGE, REMBOURRAGE),
-            galerie,
-            Color32::WHITE,
-        );
-    }
-    separateurs(&peintre, &disposition);
-    let mut demande = None;
-    for (quoi, rect) in disposition.boutons {
-        if bouton(
-            ui,
-            &peintre,
-            Id::unique(("barre_photo", quoi)),
-            quoi,
-            rect,
-            etat,
-        ) {
-            demande = Some(quoi);
-        }
-    }
-    ReponseBarre {
-        demande,
-        clic_message,
-        survol_message,
-    }
+    preparer(ui, zone, etat.message).afficher(ui, zone, etat)
 }
 
 /// Un bouton de la barre, dessiné et sensible dans `rect` ; vrai s'il peut agir et vient d'être cliqué.
