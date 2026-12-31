@@ -349,6 +349,8 @@ struct Etat {
     echecs: HashMap<Demande, Instant>,
     /// Augmente à chaque arrivée.
     version: u64,
+    /// Vrai une fois les fils de chargement lancés à la première demande.
+    fils_lances: bool,
     arret: bool,
 }
 
@@ -449,6 +451,7 @@ impl Drop for Chargeur {
 }
 
 impl Chargeur {
+    /// Les fils de chargement démarrent à la première demande.
     pub fn new(
         client: Arc<ClientWeb>,
         contexte: Context,
@@ -463,10 +466,6 @@ impl Chargeur {
             filtre,
             code_departement,
         });
-        for _ in 0..FILS {
-            let partage = Arc::clone(&partage);
-            std::thread::spawn(move || partage.boucle());
-        }
         Self { partage }
     }
 
@@ -478,9 +477,20 @@ impl Chargeur {
     pub fn demander(&self, visibles: Vec<Demande>) {
         let mut etat = verrouiller(&self.partage.etat);
         etat.demander(visibles, Instant::now());
-        let reveiller = !etat.attente.is_empty();
+        if etat.attente.is_empty() {
+            return;
+        }
+        let lancer = !etat.fils_lances && !etat.arret;
+        if lancer {
+            etat.fils_lances = true;
+        }
         drop(etat);
-        if reveiller {
+        if lancer {
+            for _ in 0..FILS {
+                let partage = Arc::clone(&self.partage);
+                std::thread::spawn(move || partage.boucle());
+            }
+        } else {
             self.partage.reveil.notify_all();
         }
     }
@@ -711,5 +721,23 @@ mod tests {
         let position = p(5.04, 47.32);
         let (lat, lon) = maille(position);
         assert!(emprise_maille(lat, lon).contient(position));
+    }
+
+    #[test]
+    fn les_fils_ne_demarrent_qu_a_la_premiere_demande() {
+        let application = services::Application {
+            dossier_cache: "essai",
+            agent: "essai",
+        };
+        let client = Arc::new(ClientWeb::new(application, None));
+        let chargeur = Chargeur::new(client, Context::default(), Arc::new(filtre()), "21");
+        assert!(!verrouiller(&chargeur.partage.etat).fils_lances);
+
+        chargeur.demander(Vec::new());
+        assert!(!verrouiller(&chargeur.partage.etat).fils_lances);
+
+        chargeur.poser(Demande::Communes, Donnees::default());
+        chargeur.demander(vec![Demande::Communes]);
+        assert!(!verrouiller(&chargeur.partage.etat).fils_lances);
     }
 }
