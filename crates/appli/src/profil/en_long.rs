@@ -1137,3 +1137,153 @@ pub(super) fn titre(long: &EnLong, sujet: &Sujet) -> String {
         format!("Profil en long : {pentes}")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Mesure déterministe : 8 points par caractère, indépendante de la police.
+    fn mesure_fixe(texte: &str, _police: Police) -> f32 {
+        texte.chars().count() as f32 * 8.0
+    }
+
+    fn nom_test(d: f64, de: f32, a: f32, a_droite: bool, rangee: usize) -> Nom {
+        Nom {
+            d,
+            lignes: vec!["repère".to_owned()],
+            lignes_de_tete: 1,
+            a_droite,
+            eau: false,
+            x_texte: if a_droite { de } else { a },
+            de,
+            a,
+            rangee,
+        }
+    }
+
+    #[test]
+    fn abscisse_respecte_les_bornes_et_le_milieu() {
+        let pw = 400.0;
+        assert_eq!(abscisse(-PORTEE_DESSIN, pw), MARGE_GAUCHE);
+        assert_eq!(abscisse(0.0, pw), MARGE_GAUCHE + pw / 2.0);
+        assert_eq!(abscisse(PORTEE_DESSIN, pw), MARGE_GAUCHE + pw);
+    }
+
+    #[test]
+    fn signe_affiche_plus_moins_typographique_ou_vide() {
+        assert_eq!(signe(2.5), "+");
+        assert_eq!(signe(-2.5), "−");
+        assert_eq!(signe(0.0), "");
+        assert_eq!(signe(-0.0), "");
+    }
+
+    #[test]
+    fn altitude_a_interpole_et_borne_aux_extremites() {
+        assert_eq!(altitude_a(&[], 10.0), 0.0);
+
+        let points = [(-10.0, 200.0), (0.0, 210.0), (20.0, 220.0)];
+        assert_eq!(altitude_a(&points, -50.0), 200.0);
+        assert_eq!(altitude_a(&points, 50.0), 220.0);
+        assert_eq!(altitude_a(&points, 0.0), 210.0);
+        assert!((altitude_a(&points, -5.0) - 205.0).abs() < 1e-9);
+        assert!((altitude_a(&points, 5.0) - 212.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn couper_decoupe_mot_a_mot_sans_casser_un_mot_trop_long() {
+        assert_eq!(couper("un deux", 80.0, MOYENNE, &mesure_fixe), ["un deux"]);
+        assert_eq!(
+            couper("un deux trois", 60.0, MOYENNE, &mesure_fixe),
+            ["un deux", "trois"]
+        );
+        assert_eq!(
+            couper(
+                "anticonstitutionnellement suite",
+                60.0,
+                MOYENNE,
+                &mesure_fixe
+            ),
+            ["anticonstitutionnellement", "suite"]
+        );
+    }
+
+    #[test]
+    fn etager_laisse_au_sol_les_noms_eloignes() {
+        let x = |d: f64| abscisse(d, 400.0);
+        let noms = vec![
+            nom_test(-30.0, x(-30.0) + 4.0, x(-30.0) + 40.0, true, 0),
+            nom_test(10.0, x(10.0) + 4.0, x(10.0) + 40.0, true, 0),
+        ];
+        let etages = etager(noms, &x);
+        assert!(etages.iter().all(|n| n.rangee == 0));
+    }
+
+    #[test]
+    fn etager_separe_les_noms_qui_se_recouvrent() {
+        let x = |d: f64| abscisse(d, 400.0);
+        let noms = vec![
+            nom_test(0.0, x(0.0) + 4.0, x(0.0) + 60.0, true, 0),
+            nom_test(2.0, x(2.0) + 4.0, x(2.0) + 60.0, true, 0),
+        ];
+        let etages = etager(noms, &x);
+        assert_eq!(etages[0].rangee, 0);
+        assert_eq!(etages[1].rangee, 1);
+    }
+
+    #[test]
+    fn se_couvrent_detecte_le_pointille_traversant_un_nom() {
+        let x = |d: f64| abscisse(d, 400.0);
+        // Rangées distinctes : seul le pointillé de `bas` traversant `haut` provoque le conflit.
+        let bas = nom_test(10.0, x(10.0) + 4.0, x(10.0) + 40.0, true, 0);
+        let haut = nom_test(0.0, x(0.0) + 4.0, x(10.0) + 20.0, true, 1);
+        assert!(se_couvrent(&haut, &bas, &x));
+        assert!(se_couvrent(&bas, &haut, &x));
+
+        let etages = etager(
+            vec![
+                nom_test(0.0, x(0.0) + 4.0, x(10.0) + 20.0, true, 0),
+                nom_test(10.0, x(10.0) + 4.0, x(10.0) + 40.0, true, 0),
+            ],
+            &x,
+        );
+        let rangee_0 = etages
+            .iter()
+            .find(|n| n.d == 0.0)
+            .expect("repère à 0")
+            .rangee;
+        let rangee_10 = etages
+            .iter()
+            .find(|n| n.d == 10.0)
+            .expect("repère à 10")
+            .rangee;
+        assert_eq!((rangee_0, rangee_10), (0, 1));
+    }
+
+    #[test]
+    fn etager_plafonne_les_rangees_au_maximum() {
+        let x = |d: f64| abscisse(d, 400.0);
+        let noms = (0..RANGEES_MAX + 5)
+            .map(|_| nom_test(0.0, x(0.0) + 4.0, x(0.0) + 60.0, true, 0))
+            .collect();
+        let etages = etager(noms, &x);
+        assert!(etages.iter().all(|n| n.rangee <= RANGEES_MAX));
+        assert_eq!(etages.last().expect("au moins un nom").rangee, RANGEES_MAX);
+    }
+
+    #[test]
+    fn creux_en_eau_couvre_la_cuvette_principale_seulement() {
+        assert_eq!(creux_en_eau(&[]), 0..0);
+        assert_eq!(creux_en_eau(&[(0.0, 100.0)]), 0..1);
+
+        let fond = [
+            (-6.0, 99.0),
+            (-4.0, 97.3),
+            (-2.0, 97.1),
+            (0.0, 97.0),
+            (2.0, 97.2),
+            (4.0, 98.0),
+            (6.0, 97.05),
+        ];
+        assert_eq!(creux_en_eau(&fond), 1..5);
+    }
+}
