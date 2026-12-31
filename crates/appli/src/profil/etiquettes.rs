@@ -120,6 +120,9 @@ pub struct Semis(Vec<Point>);
 impl Semis {
     pub fn ajouter(&mut self, ligne: &[Point]) {
         self.0.extend(echantillons(ligne));
+    }
+
+    fn trier(&mut self) {
         self.0.sort_by(|a, b| a.0.total_cmp(&b.0));
     }
 
@@ -204,6 +207,8 @@ pub fn placer(
     mut obstacles: Obstacles,
     largeur: impl Fn(&[Ligne]) -> f32,
 ) -> Vec<Posee> {
+    obstacles.traces.trier();
+    obstacles.courbes.trier();
     etiquettes.sort_by_key(|e| e.priorite);
     let ancres: Vec<Point> = etiquettes
         .iter()
@@ -508,6 +513,8 @@ mod tests {
         };
         sortie.traces.ajouter(courbe);
         sortie.courbes.ajouter(courbe);
+        sortie.traces.trier();
+        sortie.courbes.trier();
         sortie
     }
 

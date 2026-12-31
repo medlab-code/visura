@@ -26,7 +26,7 @@ use crate::photo::capture::Capture;
 use crate::photo::mouvement::{Dosage, Mouvement};
 use crate::photo::reglage_image::ReglageImage;
 use crate::photo::rendu_photo::{Parametres, RenduPhoto, SecondRendu};
-use crate::photo::telechargement::Telechargeur;
+use crate::photo::telechargement::{REGROUPEMENT, Telechargeur};
 use crate::photo::visionneuse::{self, ActionVisionneuse, Interrupteurs};
 use crate::photo::voisines::{self, ChargementPhoto, PhotoPrete, Sens, voisine_dans_le_sens};
 
@@ -344,8 +344,10 @@ impl SecondePhoto {
                 Etiquettes::default(),
             );
         }
-        if self.mouvement.en_cours() || (affichable && photo.envois_en_attente()) {
+        if self.mouvement.en_cours() {
             ui.ctx().request_repaint();
+        } else if affichable && photo.envois_en_attente() {
+            ui.ctx().request_repaint_after(REGROUPEMENT);
         }
     }
 

@@ -84,21 +84,17 @@ fn afficher_mentions(ui: &mut Ui) {
 }
 
 fn afficher_bibliotheques(ui: &mut Ui) {
-    let lignes: Vec<Vec<&str>> = POLICES
-        .lines()
-        .chain(BIBLIOTHEQUES.lines())
-        .map(|ligne| ligne.split('\t').collect())
-        .collect();
+    let nombre = POLICES.lines().chain(BIBLIOTHEQUES.lines()).count();
     theme::ligne_repliable(
         ui,
         "repli_bibliotheques",
         "Bibliothèques et polices",
-        &lignes.len().to_string(),
-        |ui| afficher_liste(ui, &lignes),
+        &nombre.to_string(),
+        afficher_liste,
     );
 }
 
-fn afficher_liste(ui: &mut Ui, lignes: &[Vec<&str>]) {
+fn afficher_liste(ui: &mut Ui) {
     let place = ui.ctx().content_rect().height() - HAUTEUR_HORS_LISTE;
     ScrollArea::vertical()
         .max_height(place.clamp(*HAUTEUR_BIBLIOTHEQUES.start(), *HAUTEUR_BIBLIOTHEQUES.end()))
@@ -114,9 +110,9 @@ fn afficher_liste(ui: &mut Ui, lignes: &[Vec<&str>]) {
                         ui.label(RichText::new(titre).small().weak());
                     }
                     ui.end_row();
-                    for champs in lignes {
-                        for champ in champs {
-                            ui.add(Label::new(RichText::new(*champ).small()).wrap());
+                    for ligne in POLICES.lines().chain(BIBLIOTHEQUES.lines()) {
+                        for champ in ligne.split('\t') {
+                            ui.add(Label::new(RichText::new(champ).small()).wrap());
                         }
                         ui.end_row();
                     }
