@@ -1213,8 +1213,10 @@ impl Carte {
                         decoupe,
                         formes: couches.formes_voies_et_communes(&vue_ortho_plus),
                     });
-                let mut groupes = cadastre
-                    .map(|c| c.formes_parcelles(projector, zone, decoupe, zoom, parcelles))
+                let tuiles_cadastre = cadastre.map(|c| c.tuiles_visibles(projector, zone, zoom));
+                let mut groupes = tuiles_cadastre
+                    .as_ref()
+                    .map(|t| t.formes_parcelles(projector, decoupe, zoom, parcelles))
                     .unwrap_or_default();
                 groupes.extend(voies);
                 // Sous le filaire, le cadastre et toutes les étiquettes (et en surligneur translucide sur Plan IGN).
@@ -1239,8 +1241,8 @@ impl Carte {
                     decoupe,
                     zoom,
                 ));
-                if let Some(cadastre) = cadastre {
-                    let formes = cadastre.formes_bornes_et_numeros(ui.ctx(), projector, zone, zoom);
+                if let Some(tuiles) = &tuiles_cadastre {
+                    let formes = tuiles.formes_bornes_et_numeros(ui.ctx(), zone, zoom);
                     groupes.push(FormesDecoupees { decoupe, formes });
                 }
                 trianguler(ui.ctx(), groupes)

@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use coeur::sig::remplissage::trapezes;
+use eframe::egui::epaint::text::FontsView;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     Align, Color32, Context, FontFamily, FontId, Galley, Pos2, Rect, Shape, Stroke, Vec2, pos2,
@@ -22,7 +23,7 @@ use services::mvt::{CoucheMvt, GeometrieMvt};
 use walkers::{Projector, TileId};
 
 use crate::carte::couches_fixes::{FormesDecoupees, contour_ferme};
-use crate::carte::remplissage::{maillage_des_trapezes, maillage_du_polygone};
+use crate::carte::remplissage::{maillage_des_trapezes_dans, maillage_du_polygone};
 use crate::carte::tuiles_vectorielles::{
     Cadrage, CleTuile, ReserveTuiles, TuilePrete, en_mercator,
 };
@@ -83,8 +84,14 @@ impl Polygones {
         }
     }
 
-    fn fond(&self, placement: &Placement, couleur: Color32) -> Shape {
-        maillage_des_trapezes(&self.trapezes, couleur, |p| placement.point(p.into())).into()
+    fn fond(&self, placement: &Placement, decoupe: Rect, couleur: Color32) -> Shape {
+        maillage_des_trapezes_dans(
+            &self.trapezes,
+            placement.vers_local(decoupe),
+            couleur,
+            |p| placement.point(p.into()),
+        )
+        .into()
     }
 
     fn traits<'a>(
@@ -93,16 +100,22 @@ impl Polygones {
         zone: Rect,
         trait_: Stroke,
     ) -> impl Iterator<Item = Shape> + 'a {
-        let zone = zone.expand(trait_.width);
+        let zone_locale = placement.vers_local(zone.expand(trait_.width));
+        let seuil_x = 1.0 / placement.echelle.x;
+        let seuil_y = 1.0 / placement.echelle.y;
         self.contours
             .iter()
             .filter(move |(emprise, _)| {
-                Rect::from_min_max(placement.point(emprise.min), placement.point(emprise.max))
-                    .intersects(zone)
+                emprise.intersects(zone_locale)
+                    && (emprise.width() >= seuil_x || emprise.height() >= seuil_y)
             })
             .map(move |(_, sommets)| {
-                let points = sommets.iter().map(|&p| placement.point(p)).collect();
-                contour_ferme(points, trait_)
+                let points = sommets
+                    .iter()
+                    .chain(sommets.first())
+                    .map(|&p| placement.point(p))
+                    .collect();
+                Shape::line(points, trait_)
             })
     }
 }
@@ -123,6 +136,12 @@ impl Placement {
 
     fn point(&self, p: Pos2) -> Pos2 {
         self.origine + p.to_vec2() * self.echelle
+    }
+
+    fn vers_local(&self, rect: Rect) -> Rect {
+        let min = ((rect.min - self.origine) / self.echelle).to_pos2();
+        let max = ((rect.max - self.origine) / self.echelle).to_pos2();
+        Rect::from_min_max(min, max)
     }
 }
 
@@ -281,6 +300,10 @@ pub struct Etiquette {
 
 impl Etiquette {
     pub fn nouvelle(contexte: &Context, texte: &str, centre: Pos2) -> Self {
+        contexte.fonts_mut(|polices| Self::avec_polices(polices, texte, centre))
+    }
+
+    fn avec_polices(polices: &mut FontsView<'_>, texte: &str, centre: Pos2) -> Self {
         let mut mise_en_page = LayoutJob::single_section(
             texte.to_owned(),
             TextFormat {
@@ -292,7 +315,7 @@ impl Etiquette {
         );
         mise_en_page.halign = Align::Center;
         Self {
-            texte: contexte.fonts_mut(|polices| polices.layout_job(mise_en_page)),
+            texte: polices.layout_job(mise_en_page),
             centre,
         }
     }
@@ -310,25 +333,16 @@ impl Etiquette {
         let haut = self.centre - vec2(0.0, self.texte.size().y / 2.0);
         let haut = pos2(pixels(haut.x), pixels(haut.y));
         let d = epaisseur_du_lisere(pixels_par_point);
-        let mut formes: Vec<Shape> = [
-            (-d, 0.0),
-            (d, 0.0),
-            (0.0, -d),
-            (0.0, d),
-            (-d, -d),
-            (d, -d),
-            (-d, d),
-            (d, d),
-        ]
-        .into_iter()
-        .map(|(x, y)| {
-            Shape::galley_with_override_text_color(
-                haut + vec2(x, y),
-                Arc::clone(&self.texte),
-                Color32::WHITE,
-            )
-        })
-        .collect();
+        let mut formes: Vec<Shape> = [(-d, -d), (d, -d), (-d, d), (d, d)]
+            .into_iter()
+            .map(|(x, y)| {
+                Shape::galley_with_override_text_color(
+                    haut + vec2(x, y),
+                    Arc::clone(&self.texte),
+                    Color32::WHITE,
+                )
+            })
+            .collect();
         formes.push(Shape::galley(haut, Arc::clone(&self.texte), VIOLET_NUMERO));
         formes
     }
@@ -471,18 +485,39 @@ impl CadastreCarte {
             .unwrap_or_default()
     }
 
+    /// Récupère une seule fois les tuiles de parcelles et de sections visibles pour ce cadrage.
+    pub fn tuiles_visibles(
+        &self,
+        projector: &Projector,
+        zone: Rect,
+        zoom: f64,
+    ) -> TuilesCadastreVisibles {
+        TuilesCadastreVisibles {
+            tuiles: self.visibles(projector, zone, zoom),
+            sections: self.sections_visibles(projector, zone, zoom),
+        }
+    }
+}
+
+/// Tuiles cadastrales (parcelles et sections) visibles pour un cadrage donné, réutilisées entre le dessin des
+/// parcelles et celui des bornes et numéros.
+pub struct TuilesCadastreVisibles {
+    tuiles: Vec<TuilePrete<TraceCadastre>>,
+    sections: Vec<TuilePrete<TraceSections>>,
+}
+
+impl TuilesCadastreVisibles {
     /// Parcelles et bâtiments, puis parcelles mises en évidence, ou contours des sections : sous les voies et le
     /// filaire.
     pub fn formes_parcelles(
         &self,
         projector: &Projector,
-        zone: Rect,
         decoupe: Rect,
         zoom: f64,
         en_evidence: ParcellesEnEvidence,
     ) -> Vec<FormesDecoupees> {
         let mut groupes: Vec<FormesDecoupees> = self
-            .visibles(projector, zone, zoom)
+            .tuiles
             .iter()
             .map(|tuile| {
                 // Toujours découpé à la tuile : les polygones débordent dans sa marge.
@@ -495,7 +530,7 @@ impl CadastreCarte {
             })
             .collect();
         let trait_ = Stroke::new(largeur_section(zoom), ORANGE);
-        for tuile in self.sections_visibles(projector, zone, zoom) {
+        for tuile in &self.sections {
             // Une section à cheval sur deux mailles est rendue par les deux.
             let decoupe = tuile.emprise.intersect(decoupe);
             let placement = Placement::new(tuile.emprise_du_contenu);
@@ -519,71 +554,77 @@ impl CadastreCarte {
     pub fn formes_bornes_et_numeros(
         &self,
         contexte: &Context,
-        projector: &Projector,
         zone: Rect,
         zoom: f64,
     ) -> Vec<Shape> {
         if zoom_des_sections(zoom).is_some() {
-            return self.formes_noms_des_sections(contexte, projector, zone, zoom);
+            return self.formes_noms_des_sections(contexte, zone);
         }
         if zoom < ZOOM_DETAILS {
             return Vec::new();
         }
         let (mut formes, mut numeros) = (Vec::new(), Vec::new());
         let mut occupes: Vec<Rect> = Vec::new();
-        for tuile in self.visibles(projector, zone, zoom) {
-            // Une remplaçante sert plusieurs tuiles : chacune ne montre que sa part.
-            let montre = tuile.emprise.intersect(zone.expand(INTERLIGNE_NUMERO));
-            let placement = Placement::new(tuile.emprise_du_contenu);
-            for &borne in &tuile.contenu.bornes {
-                let centre = placement.point(borne);
-                if montre.contains(centre) {
-                    formes.push(Shape::circle_filled(centre, RAYON_BORNE, Color32::WHITE));
-                    // Contour à l'extérieur du disque, comme dans MapLibre
-                    let trait_ = Stroke::new(1.5, CONTOUR_BORNE);
-                    formes.push(Shape::circle_stroke(centre, RAYON_BORNE + 0.75, trait_));
+        let ppp = contexte.pixels_per_point();
+        contexte.fonts_mut(|polices| {
+            for tuile in &self.tuiles {
+                // Une remplaçante sert plusieurs tuiles : chacune ne montre que sa part.
+                let montre = tuile.emprise.intersect(zone.expand(INTERLIGNE_NUMERO));
+                let placement = Placement::new(tuile.emprise_du_contenu);
+                for &borne in &tuile.contenu.bornes {
+                    let centre = placement.point(borne);
+                    if montre.contains(centre) {
+                        // Deux disques pleins : même contour extérieur sans l'anneau d'un trait circulaire.
+                        formes.push(Shape::circle_filled(
+                            centre,
+                            RAYON_BORNE + 1.5,
+                            CONTOUR_BORNE,
+                        ));
+                        formes.push(Shape::circle_filled(centre, RAYON_BORNE, Color32::WHITE));
+                    }
+                }
+                for (position, texte) in &tuile.contenu.numeros {
+                    let centre = placement.point(*position);
+                    if !montre.contains(centre)
+                        || occupes.iter().any(|occupe| occupe.contains(centre))
+                    {
+                        continue;
+                    }
+                    let etiquette = Etiquette::avec_polices(polices, texte, centre);
+                    if reserver(&mut occupes, etiquette.cadre()) {
+                        numeros.extend(etiquette.formes(ppp));
+                    }
                 }
             }
-            for (position, texte) in &tuile.contenu.numeros {
-                let centre = placement.point(*position);
-                if !montre.contains(centre) {
-                    continue;
-                }
-                let etiquette = Etiquette::nouvelle(contexte, texte, centre);
-                if reserver(&mut occupes, etiquette.cadre()) {
-                    numeros.extend(etiquette.formes(contexte.pixels_per_point()));
-                }
-            }
-        }
+        });
         formes.extend(numeros);
         formes
     }
 
-    fn formes_noms_des_sections(
-        &self,
-        contexte: &Context,
-        projector: &Projector,
-        zone: Rect,
-        zoom: f64,
-    ) -> Vec<Shape> {
+    fn formes_noms_des_sections(&self, contexte: &Context, zone: Rect) -> Vec<Shape> {
         let mut formes = Vec::new();
         let mut occupes: Vec<Rect> = Vec::new();
-        for tuile in self.sections_visibles(projector, zone, zoom) {
-            let placement = Placement::new(tuile.emprise_du_contenu);
-            for nom in &tuile.contenu.noms {
-                let centre = placement.point(nom.position);
-                if !zone.expand(INTERLIGNE_NUMERO).contains(centre) {
-                    continue;
-                }
-                let etiquette = Etiquette::nouvelle(contexte, &nom.nom, centre);
-                let cadre = etiquette.cadre();
-                if cadre.width() <= nom.largeur * placement.echelle.x
-                    && reserver(&mut occupes, cadre)
-                {
-                    formes.extend(etiquette.formes(contexte.pixels_per_point()));
+        let ppp = contexte.pixels_per_point();
+        contexte.fonts_mut(|polices| {
+            for tuile in &self.sections {
+                let placement = Placement::new(tuile.emprise_du_contenu);
+                for nom in &tuile.contenu.noms {
+                    let centre = placement.point(nom.position);
+                    if !zone.expand(INTERLIGNE_NUMERO).contains(centre)
+                        || occupes.iter().any(|occupe| occupe.contains(centre))
+                    {
+                        continue;
+                    }
+                    let etiquette = Etiquette::avec_polices(polices, &nom.nom, centre);
+                    let cadre = etiquette.cadre();
+                    if cadre.width() <= nom.largeur * placement.echelle.x
+                        && reserver(&mut occupes, cadre)
+                    {
+                        formes.extend(etiquette.formes(ppp));
+                    }
                 }
             }
-        }
+        });
         formes
     }
 }
@@ -605,10 +646,10 @@ fn formes_de_la_tuile(
     zoom: f64,
 ) -> Vec<Shape> {
     let limite = Stroke::new(largeur_limite(zoom), ORANGE);
-    let mut formes = vec![trace.parcelles.fond(placement, TEINTE_PARCELLE)];
+    let mut formes = vec![trace.parcelles.fond(placement, decoupe, TEINTE_PARCELLE)];
     if zoom >= ZOOM_DETAILS {
         let contour = Stroke::new(1.0, CONTOUR_BATIMENT);
-        formes.push(trace.batiments.fond(placement, FOND_BATIMENT));
+        formes.push(trace.batiments.fond(placement, decoupe, FOND_BATIMENT));
         formes.extend(trace.batiments.traits(placement, decoupe, contour));
     }
     formes.extend(trace.parcelles.traits(placement, decoupe, limite));
@@ -828,9 +869,10 @@ mod tests {
         );
         cadastre.demander_visibles(&projector, zone, 12.99);
         let parcelles = ParcellesEnEvidence::default();
-        let formes = cadastre.formes_parcelles(&projector, zone, zone, 12.99, parcelles);
+        let tuiles = cadastre.tuiles_visibles(&projector, zone, 12.99);
+        let formes = tuiles.formes_parcelles(&projector, zone, 12.99, parcelles);
         assert!(formes.is_empty());
-        let etiquettes = cadastre.formes_bornes_et_numeros(&contexte, &projector, zone, 12.99);
+        let etiquettes = tuiles.formes_bornes_et_numeros(&contexte, zone, 12.99);
         assert!(etiquettes.is_empty());
         assert!(!cadastre.en_cours());
     }
@@ -844,5 +886,41 @@ mod tests {
         for (zoom, attendue) in [(16.0, 0.6), (19.0, 1.6), (20.5, 2.05), (26.0, 2.5)] {
             assert!((largeur_limite(zoom) - attendue).abs() < 1e-5, "{zoom}");
         }
+    }
+
+    #[test]
+    fn polygones_ignorent_les_parcelles_hors_decoupe() {
+        let mut polygones = Polygones::default();
+        let carre = vec![
+            [100.0, 100.0],
+            [500.0, 100.0],
+            [500.0, 500.0],
+            [100.0, 500.0],
+            [100.0, 100.0],
+        ];
+        polygones.ajouter(vec![carre]);
+        let placement = Placement::new(Rect::from_min_size(Pos2::ZERO, vec2(512.0, 512.0)));
+        let trait_ = Stroke::new(1.0, ORANGE);
+
+        let dehors = Rect::from_min_size(pos2(300.0, 300.0), vec2(100.0, 100.0));
+        assert!(matches!(
+            polygones.fond(&placement, dehors, TEINTE_PARCELLE),
+            Shape::Mesh(m) if m.vertices.is_empty()
+        ));
+        assert_eq!(polygones.traits(&placement, dehors, trait_).count(), 0);
+
+        let dedans = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0));
+        assert!(matches!(
+            polygones.fond(&placement, dedans, TEINTE_PARCELLE),
+            Shape::Mesh(m) if !m.vertices.is_empty()
+        ));
+        assert_eq!(polygones.traits(&placement, dedans, trait_).count(), 1);
+    }
+
+    #[test]
+    fn etiquette_dessine_quatre_liseres_et_le_texte() {
+        let contexte = Context::default();
+        let etiquette = Etiquette::nouvelle(&contexte, "AB\n0042", pos2(100.0, 100.0));
+        assert_eq!(etiquette.formes(contexte.pixels_per_point()).len(), 5);
     }
 }
