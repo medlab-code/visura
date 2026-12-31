@@ -534,12 +534,14 @@ impl SessionFichesSig {
         let propre_photo = ids.len() > 1 || matches!(mode, ModeCadrage::Type(_));
         let resolution = self.lancer_resolution_objet(
             app,
-            ids[0],
-            propre_photo,
-            None,
-            None,
-            &mode,
-            HashMap::new(),
+            DemandeResolution {
+                index_objet: ids[0],
+                propre_photo,
+                sequence_commune: None,
+                decalage_rang: None,
+                mode: &mode,
+                lieux_connus: HashMap::new(),
+            },
         );
         LotExport {
             ids,
@@ -563,17 +565,19 @@ impl SessionFichesSig {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn lancer_resolution_objet(
         &self,
         app: &ContexteFiches<'_>,
-        index_objet: usize,
-        propre_photo: bool,
-        sequence_commune: Option<String>,
-        decalage_rang: Option<i32>,
-        mode: &ModeCadrage,
-        lieux_connus: HashMap<String, Option<Lieu>>,
+        demande: DemandeResolution<'_>,
     ) -> Tache<Result<ResolutionObjet, String>> {
+        let DemandeResolution {
+            index_objet,
+            propre_photo,
+            sequence_commune,
+            decalage_rang,
+            mode,
+            lieux_connus,
+        } = demande;
         let obj = app
             .sig
             .couche()
@@ -715,12 +719,14 @@ impl SessionFichesSig {
                     let suivant = lot.ids[lot.index_courant + 1];
                     let tache = self.lancer_resolution_objet(
                         &app,
-                        suivant,
-                        lot.propre_photo,
-                        lot.sequence_commune.clone(),
-                        lot.decalage_rang,
-                        &lot.mode,
-                        lot.lieux_connus.clone(),
+                        DemandeResolution {
+                            index_objet: suivant,
+                            propre_photo: lot.propre_photo,
+                            sequence_commune: lot.sequence_commune.clone(),
+                            decalage_rang: lot.decalage_rang,
+                            mode: &lot.mode,
+                            lieux_connus: lot.lieux_connus.clone(),
+                        },
                     );
                     lot.prochain = Some((suivant, tache));
                 }
@@ -778,12 +784,14 @@ impl SessionFichesSig {
                 Some((id, t)) if id == suivant => t,
                 _ => self.lancer_resolution_objet(
                     app,
-                    suivant,
-                    lot.propre_photo,
-                    lot.sequence_commune.clone(),
-                    lot.decalage_rang,
-                    &lot.mode,
-                    lot.lieux_connus.clone(),
+                    DemandeResolution {
+                        index_objet: suivant,
+                        propre_photo: lot.propre_photo,
+                        sequence_commune: lot.sequence_commune.clone(),
+                        decalage_rang: lot.decalage_rang,
+                        mode: &lot.mode,
+                        lieux_connus: lot.lieux_connus.clone(),
+                    },
                 ),
             };
             lot.etape = EtapeObjet::ResoudrePhoto(tache);
@@ -1061,17 +1069,16 @@ fn relever_la_capture(
         }
         Err(_) => return objet.manque("capture expirée"),
     };
-    let fiche = construire_fiche_depuis_capture(
-        &image,
-        &lot.champs,
-        &lot.titre,
-        &lot.nom_couche,
-        &lot.mode,
-        lot.ids.len(),
-        objet.index,
+    let capture = ContexteCapture {
+        champs: &lot.champs,
+        titre: &lot.titre,
+        nom_couche: &lot.nom_couche,
+        mode: &lot.mode,
+        nb_ids: lot.ids.len(),
+        index_objet: objet.index,
         lieu,
-        app,
-    );
+    };
+    let fiche = construire_fiche_depuis_capture(&image, &capture, app);
     match fiche {
         Ok(fiche) => Suite::Fiche(Box::new(fiche)),
         Err(e) => objet.manque(e),
@@ -1128,18 +1135,39 @@ fn dessiner_bandeau_attente(
     modal.inner || (annulable && ctx.input(|i| i.key_pressed(Key::Escape)))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn construire_fiche_depuis_capture(
-    img: &ColorImage,
-    champs: &[String],
-    titre: &str,
-    nom_couche: &str,
-    mode: &ModeCadrage,
+struct DemandeResolution<'a> {
+    index_objet: usize,
+    propre_photo: bool,
+    sequence_commune: Option<String>,
+    decalage_rang: Option<i32>,
+    mode: &'a ModeCadrage,
+    lieux_connus: HashMap<String, Option<Lieu>>,
+}
+
+struct ContexteCapture<'a> {
+    champs: &'a [String],
+    titre: &'a str,
+    nom_couche: &'a str,
+    mode: &'a ModeCadrage,
     nb_ids: usize,
     index_objet: usize,
-    lieu: Option<&Lieu>,
+    lieu: Option<&'a Lieu>,
+}
+
+fn construire_fiche_depuis_capture(
+    img: &ColorImage,
+    capture: &ContexteCapture<'_>,
     app: &ContexteFiches<'_>,
 ) -> Result<FicheObjetPdf, String> {
+    let ContexteCapture {
+        champs,
+        titre,
+        nom_couche,
+        mode,
+        nb_ids,
+        index_objet,
+        lieu,
+    } = *capture;
     let c = app
         .sig
         .couche()

@@ -223,10 +223,12 @@ fn commandes_export(
                 &ctx,
                 fenetre_parente,
                 client,
-                &sujet,
-                photo,
-                lieu.as_deref(),
-                copie_vignette,
+                super::export::DemandePdf {
+                    sujet: &sujet,
+                    photo,
+                    lieu: lieu.as_deref(),
+                    copie_vignette,
+                },
             );
         }
     }

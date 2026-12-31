@@ -210,6 +210,30 @@ pub struct Boite {
     onglet_de_l_outil: Option<Onglet>,
 }
 
+/// État emprunté par [`Boite::afficher`] : regroupe les données des différents onglets sans tuples anonymes.
+pub struct ContexteBoite<'a> {
+    pub hauteur: &'a mut SessionHauteur,
+    pub export_mesures: &'a ExportMesures,
+    pub photo: Option<&'a PhotoOuverte>,
+    pub legende: Legende<'a>,
+    pub dessus: &'a mut VueDuDessus,
+    pub limite_texture: u32,
+    pub export_dessus: &'a mut ExportDessus,
+    /// Liste des favoris, que l'onglet « Favoris » modifie (renommage, suppression, réorganisation).
+    pub favoris: &'a mut Favoris,
+    pub ajout_en_cours: bool,
+    pub fichier_en_cours: bool,
+    pub services: &'a VerificationServices,
+    pub vidage_cache_en_cours: bool,
+    pub carte_graphique: &'a CarteGraphique,
+    pub cadence_limitee: bool,
+    pub dossier: EtatDuDossier<'a>,
+    pub filtres: &'a mut Filtres,
+    pub sig: &'a mut SessionSig,
+    pub fiche_en_cours: bool,
+    pub fiche_info: Option<(&'a str, Option<&'a Path>)>,
+}
+
 impl Boite {
     pub fn new(onglet: Onglet, repliee: bool) -> Self {
         Self {
@@ -277,30 +301,29 @@ impl Boite {
         self.repliee = false;
     }
 
-    /// Barre du haut, contenu de l'onglet, barre du bas (les deux barres seules si la boîte est repliée). `favoris` : la liste, que l'onglet
-    /// « Favoris » modifie (renommage, suppression, réorganisation). `(ajout_en_cours, fichier_en_cours)` : l'état
-    /// des opérations de favoris lancées par l'application. `(services, vidage_cache_en_cours, carte_graphique,
-    /// cadence_limitee, dossier)` : ce que montre l'onglet « Application ».
-    #[allow(clippy::too_many_arguments)]
-    pub fn afficher(
-        &mut self,
-        ui: &mut Ui,
-        (hauteur, export_mesures): (&mut SessionHauteur, &ExportMesures),
-        photo: Option<&PhotoOuverte>,
-        legende: Legende,
-        (dessus, limite_texture, export): (&mut VueDuDessus, u32, &mut ExportDessus),
-        favoris: &mut Favoris,
-        (ajout_en_cours, fichier_en_cours): (bool, bool),
-        (services, vidage_cache_en_cours, carte_graphique, cadence_limitee, dossier): (
-            &VerificationServices,
-            bool,
-            &CarteGraphique,
-            bool,
-            EtatDuDossier<'_>,
-        ),
-        filtres: &mut Filtres,
-        (sig, fiche_en_cours, fiche_info): (&mut SessionSig, bool, Option<(&str, Option<&Path>)>),
-    ) -> ReponseBoite {
+    /// Barre du haut, contenu de l'onglet, barre du bas (les deux barres seules si la boîte est repliée).
+    pub fn afficher(&mut self, ui: &mut Ui, ctx: ContexteBoite<'_>) -> ReponseBoite {
+        let ContexteBoite {
+            hauteur,
+            export_mesures,
+            photo,
+            legende,
+            dessus,
+            limite_texture,
+            export_dessus: export,
+            favoris,
+            ajout_en_cours,
+            fichier_en_cours,
+            services,
+            vidage_cache_en_cours,
+            carte_graphique,
+            cadence_limitee,
+            dossier,
+            filtres,
+            sig,
+            fiche_en_cours,
+            fiche_info,
+        } = ctx;
         let resume_filtres = filtres
             .criteres
             .est_actif()

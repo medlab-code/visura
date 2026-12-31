@@ -349,28 +349,34 @@ fn afficher(contexte: &Context, decor: &mut Decor, boite: &mut Boite, taille: Ve
         CentralPanel::default().frame(cadre).show(ui, |ui| {
             boite.afficher(
                 ui,
-                (&mut decor.hauteur, &ExportMesures::default()),
-                Some(&decor.photo),
-                Legende {
-                    lieu: Some("D981 – PR 28 +1619 – Pouilly-en-Auxois"),
-                    pont: Some(&pont_joly()),
-                },
-                (&mut decor.dessus, 8192, &mut decor.export),
-                &mut decor.favoris,
-                (false, false),
-                (
-                    &decor.services,
-                    false,
-                    &crate::boite::onglet_application::decrire_la_carte(
+                crate::boite::boite_infos::ContexteBoite {
+                    hauteur: &mut decor.hauteur,
+                    export_mesures: &ExportMesures::default(),
+                    photo: Some(&decor.photo),
+                    legende: Legende {
+                        lieu: Some("D981 – PR 28 +1619 – Pouilly-en-Auxois"),
+                        pont: Some(&pont_joly()),
+                    },
+                    dessus: &mut decor.dessus,
+                    limite_texture: 8192,
+                    export_dessus: &mut decor.export,
+                    favoris: &mut decor.favoris,
+                    ajout_en_cours: false,
+                    fichier_en_cours: false,
+                    services: &decor.services,
+                    vidage_cache_en_cours: false,
+                    carte_graphique: &crate::boite::onglet_application::decrire_la_carte(
                         "Intel UHD Graphics",
                         eframe::egui_wgpu::wgpu::Backend::Dx12,
                         eframe::egui_wgpu::wgpu::DeviceType::IntegratedGpu,
                     ),
-                    false,
-                    EtatDuDossier::default(),
-                ),
-                &mut decor.filtres,
-                (&mut decor.sig, false, None),
+                    cadence_limitee: false,
+                    dossier: EtatDuDossier::default(),
+                    filtres: &mut decor.filtres,
+                    sig: &mut decor.sig,
+                    fiche_en_cours: false,
+                    fiche_info: None,
+                },
             );
         });
     })

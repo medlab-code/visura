@@ -1214,31 +1214,30 @@ impl Visura {
             .etat(self.rien_a_enregistrer(), self.fiches_sig.est_occupee());
         self.boite.afficher(
             ui,
-            (&mut self.hauteur, &self.export_mesures),
-            self.photo.as_ref(),
-            Legende { lieu, pont },
-            (
-                &mut self.vue_dessus,
-                self.limite_texture,
-                &mut self.export_dessus,
-            ),
-            &mut self.favoris.liste,
-            etat_favoris,
-            (
-                &self.services,
-                self.vidage_cache.is_some(),
-                &self.carte_graphique,
-                self.cadence.limitee,
-                etat_du_dossier,
-            ),
-            &mut self.filtres,
-            (
-                &mut self.sig,
-                self.fiches_sig.est_occupee(),
-                self.fiches_sig
+            crate::boite::boite_infos::ContexteBoite {
+                hauteur: &mut self.hauteur,
+                export_mesures: &self.export_mesures,
+                photo: self.photo.as_ref(),
+                legende: Legende { lieu, pont },
+                dessus: &mut self.vue_dessus,
+                limite_texture: self.limite_texture,
+                export_dessus: &mut self.export_dessus,
+                favoris: &mut self.favoris.liste,
+                ajout_en_cours: etat_favoris.0,
+                fichier_en_cours: etat_favoris.1,
+                services: &self.services,
+                vidage_cache_en_cours: self.vidage_cache.is_some(),
+                carte_graphique: &self.carte_graphique,
+                cadence_limitee: self.cadence.limitee,
+                dossier: etat_du_dossier,
+                filtres: &mut self.filtres,
+                sig: &mut self.sig,
+                fiche_en_cours: self.fiches_sig.est_occupee(),
+                fiche_info: self
+                    .fiches_sig
                     .message()
                     .map(|message| (message, self.fiches_sig.dossier())),
-            ),
+            },
         )
     }
 

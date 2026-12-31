@@ -142,17 +142,19 @@ impl ExportProfil {
         }));
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn lancer_pdf(
         &mut self,
         contexte: &Context,
         fenetre: Option<&eframe::Frame>,
         client: &Arc<ClientWeb>,
-        sujet: &Sujet,
-        photo: &PhotoDuProfil,
-        lieu: Option<&str>,
-        copie_vignette: Option<CopieVignette>,
+        demande: DemandePdf<'_>,
     ) {
+        let DemandePdf {
+            sujet,
+            photo,
+            lieu,
+            copie_vignette,
+        } = demande;
         if self.tache.is_some() {
             return;
         }
@@ -250,6 +252,14 @@ impl ExportProfil {
             })
         }));
     }
+}
+
+/// Données nécessaires au lancement d'un export PDF du profil.
+pub struct DemandePdf<'a> {
+    pub sujet: &'a Sujet<'a>,
+    pub photo: &'a PhotoDuProfil<'a>,
+    pub lieu: Option<&'a str>,
+    pub copie_vignette: Option<CopieVignette>,
 }
 
 /// Transforme une date ISO `AAAA-MM-JJ…` en `JJ/MM/AAAA`.

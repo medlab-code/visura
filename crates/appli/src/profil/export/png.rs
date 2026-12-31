@@ -139,11 +139,12 @@ pub fn encoder_png(donnees: &DonneesPng) -> Result<Vec<u8>, String> {
         &mut pixmap,
         polices,
         &donnees.titre,
-        MARGE * ECHELLE,
-        base_titre * ECHELLE,
-        taille_titre * ECHELLE,
-        true,
-        palette.texte,
+        (MARGE * ECHELLE, base_titre * ECHELLE),
+        StyleTexte {
+            taille_px: taille_titre * ECHELLE,
+            gras: true,
+            couleur: palette.texte,
+        },
     );
 
     // Scène (décalée sous le titre)
@@ -211,11 +212,12 @@ fn peindre_bloc_legende(pixmap: &mut Pixmap, polices: &Polices, bloc: &BlocLegen
                 pixmap,
                 polices,
                 "•",
-                (gauche + 3.0) * ECHELLE,
-                y_base,
-                bloc.taille * ECHELLE,
-                false,
-                bloc.couleur_puce,
+                ((gauche + 3.0) * ECHELLE, y_base),
+                StyleTexte {
+                    taille_px: bloc.taille * ECHELLE,
+                    gras: false,
+                    couleur: bloc.couleur_puce,
+                },
             );
         }
         for morceau in ligne {
@@ -223,11 +225,12 @@ fn peindre_bloc_legende(pixmap: &mut Pixmap, polices: &Polices, bloc: &BlocLegen
                 pixmap,
                 polices,
                 &morceau.texte,
-                (gauche + bloc.indent + morceau.x) * ECHELLE,
-                y_base,
-                bloc.taille * ECHELLE,
-                morceau.gras,
-                morceau.couleur,
+                ((gauche + bloc.indent + morceau.x) * ECHELLE, y_base),
+                StyleTexte {
+                    taille_px: bloc.taille * ECHELLE,
+                    gras: morceau.gras,
+                    couleur: morceau.couleur,
+                },
             );
         }
     }
@@ -424,25 +427,34 @@ fn peindre_texte_scene(
         pixmap,
         polices,
         contenu,
-        x_logique * ECHELLE,
-        y_base,
-        taille_px,
-        gras,
-        palette.couleur(texte.ligne.encre),
+        (x_logique * ECHELLE, y_base),
+        StyleTexte {
+            taille_px,
+            gras,
+            couleur: palette.couleur(texte.ligne.encre),
+        },
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct StyleTexte {
+    taille_px: f32,
+    gras: bool,
+    couleur: Color32,
+}
+
 fn dessiner_texte(
     pixmap: &mut Pixmap,
     polices: &Polices,
     texte: &str,
-    x_depart: f32,
-    y_base: f32,
-    taille_px: f32,
-    gras: bool,
-    couleur: Color32,
+    (x_depart, y_base): (f32, f32),
+    style: StyleTexte,
 ) {
+    let StyleTexte {
+        taille_px,
+        gras,
+        couleur,
+    } = style;
     let font = polices.font(gras);
     let echelle = polices.echelle(taille_px, gras);
     let scaled = font.as_scaled(echelle);
