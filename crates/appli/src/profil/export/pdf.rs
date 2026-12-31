@@ -134,6 +134,20 @@ struct Ctx<'a> {
 }
 
 #[derive(Clone, Copy)]
+struct Zone {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl Zone {
+    const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct StyleTexte {
     taille: f32,
     gras: bool,
@@ -197,10 +211,7 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
             &mut surface,
             &ctx,
             &palette,
-            x0,
-            y_haut_titres,
-            w_gauche,
-            h_haut_corps,
+            Zone::new(x0, y_haut_titres, w_gauche, h_haut_corps),
             donnees,
         );
         dessiner_contexte_visuel(
@@ -226,10 +237,7 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
                 &mut surface,
                 &ctx,
                 &palette,
-                x0,
-                y_bas_bloc,
-                w_long,
-                h_bas_corps,
+                Zone::new(x0, y_bas_bloc, w_long, h_bas_corps),
                 long,
                 donnees.largeur_long,
             );
@@ -359,17 +367,15 @@ fn dessiner_entete(
         let cw = (ctx.polices.largeur(&libelle, style_t.taille, true) + 14.0).max(38.0);
         let ch = 22.0;
         let cy = centre_y - 1.0 - ch * 0.5;
+        let zone_cartouche = Zone::new(x0, cy, cw, ch);
         rect_arrondi(
             surface,
-            x0,
-            cy,
-            cw,
-            ch,
+            zone_cartouche,
             3.5,
             Some(style.fond),
             Some((style.bord, 1.3)),
         );
-        texte_centre_boite(surface, ctx, &libelle, x0, cy, cw, ch, style_t);
+        texte_centre_boite(surface, ctx, &libelle, zone_cartouche, style_t);
         tx = x0 + cw + 9.0;
     }
 
@@ -381,10 +387,7 @@ fn dessiner_entete(
     let rect_qr = if let Some(code) = qr {
         rect_arrondi(
             surface,
-            qr_box_x,
-            qr_box_y,
-            qr_box_w,
-            qr_box_h,
+            Zone::new(qr_box_x, qr_box_y, qr_box_w, qr_box_h),
             2.5,
             Some(Color32::WHITE),
             Some((BORD, 0.7)),
@@ -396,10 +399,7 @@ fn dessiner_entete(
             surface,
             ctx,
             "Photo Panoramax",
-            qr_box_x,
-            qy + COTE_QR + 0.3,
-            qr_box_w,
-            7.0,
+            Zone::new(qr_box_x, qy + COTE_QR + 0.3, qr_box_w, 7.0),
             StyleTexte::new(4.2, true, TEXTE_2),
         );
         Some((qr_box_x, qr_box_y, qr_box_w, qr_box_h))
@@ -443,12 +443,10 @@ fn dessiner_entete(
     let pw = ctx.polices.largeur(lib_source, 5.8, true) + 9.0;
     let ph = 11.0;
     largeur_meta = largeur_meta.max(pw);
+    let zone_pill = Zone::new(bx_droite - pw, y_pill, pw, ph);
     rect_arrondi(
         surface,
-        bx_droite - pw,
-        y_pill,
-        pw,
-        ph,
+        zone_pill,
         2.5,
         Some(BLEU_FOND),
         Some((BLEU_BORD, 0.7)),
@@ -457,10 +455,7 @@ fn dessiner_entete(
         surface,
         ctx,
         lib_source,
-        bx_droite - pw,
-        y_pill,
-        pw,
-        ph,
+        zone_pill,
         StyleTexte::new(5.8, true, BLEU),
     );
 
@@ -601,26 +596,25 @@ fn dessiner_titre_bloc(
 // Zone haute gauche : Coupe en travers + bandeau légende en dessous
 // =========================================================================
 
-#[allow(clippy::too_many_arguments)]
 fn dessiner_bloc_travers(
     surface: &mut Surface,
     ctx: &Ctx,
     palette: &Palette,
-    x: f32,
-    y_titres: f32,
-    w: f32,
-    h_corps: f32,
+    zone: Zone,
     donnees: &DonneesPdf,
 ) {
+    let Zone {
+        x,
+        y: y_titres,
+        w,
+        h: h_corps,
+    } = zone;
     let note = texte_note_zone(donnees.zone_m, &donnees.coupes_voisines);
     let y = dessiner_titre_bloc(surface, ctx, x, y_titres, w, "COUPE EN TRAVERS", &note);
 
     rect_arrondi(
         surface,
-        x,
-        y,
-        w,
-        h_corps,
+        Zone::new(x, y, w, h_corps),
         RAYON_CARTE,
         Some(Color32::WHITE),
         Some((BORD, 0.7)),
@@ -643,17 +637,7 @@ fn dessiner_bloc_travers(
     let sx = x + pad + (w_graph - sw) * 0.5;
     let sy = y + pad + (h_graph - sh) * 0.5;
 
-    dessiner_scene(
-        surface,
-        palette,
-        ctx.polices,
-        ctx.k_normal,
-        ctx.k_gras,
-        &donnees.scene_travers,
-        sx,
-        sy,
-        k,
-    );
+    dessiner_scene(surface, ctx, palette, &donnees.scene_travers, (sx, sy), k);
 
     // Bandeau de légende dynamique sous le graphique, aux coins bas arrondis.
     let y_leg = y + h_corps - h_bandeau;
@@ -673,10 +657,7 @@ fn dessiner_bloc_travers(
         surface,
         ctx,
         palette,
-        x + 8.0,
-        y_leg,
-        w - 16.0,
-        h_bandeau,
+        Zone::new(x + 8.0, y_leg, w - 16.0, h_bandeau),
         &rangees,
     );
 }
@@ -720,17 +701,14 @@ fn repartir_cle_en_rangees<'a>(
     rangees
 }
 
-#[allow(clippy::too_many_arguments)]
 fn dessiner_bandeau_legende(
     surface: &mut Surface,
     ctx: &Ctx,
     palette: &Palette,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+    zone: Zone,
     rangees: &[Vec<&Mot>],
 ) {
+    let Zone { x, y, w, h } = zone;
     let titre = "LÉGENDE :";
     let x_depart = x + ctx.polices.largeur(titre, TAILLE_LEGENDE, true) + 9.0;
     let y_base_lbl = y_base_centree(ctx.polices, y, h, TAILLE_LEGENDE, true);
@@ -817,10 +795,7 @@ fn dessiner_contexte_visuel(
     dessiner_vignette_photo(
         surface,
         ctx,
-        x,
-        y,
-        w,
-        h_vignette,
+        Zone::new(x, y, w, h_vignette),
         donnees.vignette_photo.as_deref(),
         &gauche_photo,
         &droite_photo,
@@ -839,28 +814,22 @@ fn dessiner_contexte_visuel(
     dessiner_vignette_carte(
         surface,
         ctx,
-        x,
-        y_carte,
-        w,
-        h_vignette,
+        Zone::new(x, y_carte, w, h_vignette),
         donnees.carte_situation.as_ref(),
         "Situation IGN",
         &droite_carte,
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn dessiner_vignette_photo(
     surface: &mut Surface,
     ctx: &Ctx,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+    zone: Zone,
     jpeg: Option<&[u8]>,
     legende_g: &str,
     legende_d: &str,
 ) {
+    let Zone { x, y, w, h } = zone;
     let h_img = (h - HAUTEUR_BANDEAU_MEDIA).max(10.0);
     if let Some(clip) = chemin_rect_arrondi(x, y, w, h, RAYON_CARTE) {
         surface.push_clip_path(&clip, &FillRule::NonZero);
@@ -874,40 +843,31 @@ fn dessiner_vignette_photo(
                 surface,
                 ctx,
                 "Photo non disponible",
-                x,
-                y,
-                w,
-                h_img,
+                Zone::new(x, y, w, h_img),
                 StyleTexte::new(6.8, false, TEXTE_3),
             );
         }
         dessiner_bandeau_media(
             surface,
             ctx,
-            x,
-            y + h_img,
-            w,
-            HAUTEUR_BANDEAU_MEDIA,
+            Zone::new(x, y + h_img, w, HAUTEUR_BANDEAU_MEDIA),
             legende_g,
             legende_d,
         );
         surface.pop();
     }
-    rect_arrondi(surface, x, y, w, h, RAYON_CARTE, None, Some((BORD, 0.7)));
+    rect_arrondi(surface, zone, RAYON_CARTE, None, Some((BORD, 0.7)));
 }
 
-#[allow(clippy::too_many_arguments)]
 fn dessiner_vignette_carte(
     surface: &mut Surface,
     ctx: &Ctx,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+    zone: Zone,
     fond: Option<&FondSituationPdf>,
     legende_g: &str,
     legende_d: &str,
 ) {
+    let Zone { x, y, w, h } = zone;
     let h_img = (h - HAUTEUR_BANDEAU_MEDIA).max(10.0);
     if let Some(clip) = chemin_rect_arrondi(x, y, w, h, RAYON_CARTE) {
         surface.push_clip_path(&clip, &FillRule::NonZero);
@@ -921,10 +881,7 @@ fn dessiner_vignette_carte(
                     surface,
                     ctx,
                     "Plan IGN non disponible",
-                    x,
-                    y,
-                    w,
-                    h_img,
+                    Zone::new(x, y, w, h_img),
                     StyleTexte::new(6.8, false, TEXTE_3),
                 );
             }
@@ -959,16 +916,13 @@ fn dessiner_vignette_carte(
         dessiner_bandeau_media(
             surface,
             ctx,
-            x,
-            y + h_img,
-            w,
-            HAUTEUR_BANDEAU_MEDIA,
+            Zone::new(x, y + h_img, w, HAUTEUR_BANDEAU_MEDIA),
             legende_g,
             legende_d,
         );
         surface.pop();
     }
-    rect_arrondi(surface, x, y, w, h, RAYON_CARTE, None, Some((BORD, 0.7)));
+    rect_arrondi(surface, zone, RAYON_CARTE, None, Some((BORD, 0.7)));
 }
 
 fn dessiner_cone_visee(surface: &mut Surface, cx: f32, cy: f32, cap_deg: f64) {
@@ -1041,10 +995,7 @@ fn dessiner_echelle_carte(
     let by = y_bas - 3.2;
     rect_arrondi(
         surface,
-        bx - 4.0,
-        by - 9.0,
-        bw + 8.0,
-        14.0,
+        Zone::new(bx - 4.0, by - 9.0, bw + 8.0, 14.0),
         2.0,
         Some(Color32::from_rgba_unmultiplied(255, 255, 255, 224)),
         None,
@@ -1122,15 +1073,18 @@ fn dessiner_communes_bords(
         };
         rect_arrondi(
             surface,
-            px,
-            py,
-            pw,
-            ph,
+            Zone::new(px, py, pw, ph),
             2.5,
             Some(Color32::from_rgba_unmultiplied(255, 255, 255, 240)),
             Some((BORD_FORT, 0.7)),
         );
-        texte_centre_boite_tronque(surface, ctx, &texte_brut, px + 3.0, py, pw - 6.0, ph, style);
+        texte_centre_boite_tronque(
+            surface,
+            ctx,
+            &texte_brut,
+            Zone::new(px + 3.0, py, pw - 6.0, ph),
+            style,
+        );
     }
 }
 
@@ -1155,17 +1109,14 @@ fn fleche_direction(dx: f32, dy: f32) -> &'static str {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn dessiner_bandeau_media(
     surface: &mut Surface,
     ctx: &Ctx,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+    zone: Zone,
     gauche: &str,
     droite: &str,
 ) {
+    let Zone { x, y, w, h } = zone;
     remplir_rect(surface, x, y, w, h, FOND_ENTETE_TAB);
     ligne(surface, x, y, x + w, y, BORD, 0.6);
     let y_base = y_base_centree(ctx.polices, y, h, 5.5, true);
@@ -1199,18 +1150,20 @@ fn dessiner_bandeau_media(
 // Zone basse : Profil en long + Tableau synthétique des mesures
 // =========================================================================
 
-#[allow(clippy::too_many_arguments)]
 fn dessiner_bloc_long(
     surface: &mut Surface,
     ctx: &Ctx,
     palette: &Palette,
-    x: f32,
-    y_titres: f32,
-    w: f32,
-    h_corps: f32,
+    zone: Zone,
     long: &Graphique,
     largeur_long: f32,
 ) {
+    let Zone {
+        x,
+        y: y_titres,
+        w,
+        h: h_corps,
+    } = zone;
     let y = dessiner_titre_bloc(
         surface,
         ctx,
@@ -1222,10 +1175,7 @@ fn dessiner_bloc_long(
     );
     rect_arrondi(
         surface,
-        x,
-        y,
-        w,
-        h_corps,
+        Zone::new(x, y, w, h_corps),
         RAYON_CARTE,
         Some(Color32::WHITE),
         Some((BORD, 0.7)),
@@ -1238,18 +1188,7 @@ fn dessiner_bloc_long(
     let sh = long.hauteur * k;
     let sx = x + pad + (w_avail - sw) * 0.5;
     let sy = y + pad + (h_avail - sh) * 0.5;
-    dessiner_graphique_long(
-        surface,
-        palette,
-        ctx.polices,
-        ctx.k_normal,
-        ctx.k_gras,
-        long,
-        largeur_long,
-        sx,
-        sy,
-        k,
-    );
+    dessiner_graphique_long(surface, ctx, palette, long, largeur_long, (sx, sy), k);
 }
 
 fn dessiner_tableau_mesures(
@@ -1365,10 +1304,7 @@ fn dessiner_tableau_mesures(
     }
     rect_arrondi(
         surface,
-        x,
-        y,
-        w,
-        h_corps,
+        Zone::new(x, y, w, h_corps),
         RAYON_CARTE,
         None,
         Some((BORD, 0.7)),
@@ -1402,16 +1338,12 @@ fn construire_lignes_tableau(donnees: &DonneesPdf) -> Vec<(String, String)> {
 // Rendu vectoriel des scènes (profil en travers et profil en long)
 // =========================================================================
 
-#[allow(clippy::too_many_arguments)]
 fn dessiner_scene(
     surface: &mut Surface,
+    ctx: &Ctx,
     palette: &Palette,
-    polices: &Polices,
-    k_normal: &KFont,
-    k_gras: &KFont,
     scene: &Scene,
-    x: f32,
-    y: f32,
+    (x, y): (f32, f32),
     echelle: f32,
 ) {
     surface.push_transform(&Transform::from_row(echelle, 0.0, 0.0, echelle, x, y));
@@ -1426,22 +1358,25 @@ fn dessiner_scene(
         dessiner_forme_pdf(surface, palette, forme);
     }
     for texte in &scene.textes {
-        dessiner_texte_scene_pdf(surface, palette, polices, k_normal, k_gras, texte);
+        dessiner_texte_scene_pdf(
+            surface,
+            palette,
+            ctx.polices,
+            ctx.k_normal,
+            ctx.k_gras,
+            texte,
+        );
     }
     surface.pop();
 }
 
-#[allow(clippy::too_many_arguments)]
 fn dessiner_graphique_long(
     surface: &mut Surface,
+    ctx: &Ctx,
     palette: &Palette,
-    polices: &Polices,
-    k_normal: &KFont,
-    k_gras: &KFont,
     long: &Graphique,
     largeur_long: f32,
-    x: f32,
-    y: f32,
+    (x, y): (f32, f32),
     echelle: f32,
 ) {
     surface.push_transform(&Transform::from_row(echelle, 0.0, 0.0, echelle, x, y));
@@ -1459,7 +1394,14 @@ fn dessiner_graphique_long(
         surface.pop();
     }
     for texte in &long.textes {
-        dessiner_texte_scene_pdf(surface, palette, polices, k_normal, k_gras, texte);
+        dessiner_texte_scene_pdf(
+            surface,
+            palette,
+            ctx.polices,
+            ctx.k_normal,
+            ctx.k_gras,
+            texte,
+        );
     }
     surface.pop();
 }
@@ -1659,35 +1601,21 @@ fn texte_droite(
     texte(surface, ctx, s, x_fin - w, y_base, style);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn texte_centre_boite(
-    surface: &mut Surface,
-    ctx: &Ctx,
-    s: &str,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    style: StyleTexte,
-) {
+fn texte_centre_boite(surface: &mut Surface, ctx: &Ctx, s: &str, zone: Zone, style: StyleTexte) {
     let lw = ctx.polices.largeur(s, style.taille, style.gras);
-    let y_base = y_base_centree(ctx.polices, y, h, style.taille, style.gras);
-    texte(surface, ctx, s, x + (w - lw) * 0.5, y_base, style);
+    let y_base = y_base_centree(ctx.polices, zone.y, zone.h, style.taille, style.gras);
+    texte(surface, ctx, s, zone.x + (zone.w - lw) * 0.5, y_base, style);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn texte_centre_boite_tronque(
     surface: &mut Surface,
     ctx: &Ctx,
     s: &str,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+    zone: Zone,
     style: StyleTexte,
 ) {
-    let t = tronquer_texte(ctx.polices, s, w, style.taille, style.gras);
-    texte_centre_boite(surface, ctx, &t, x, y, w, h, style);
+    let t = tronquer_texte(ctx.polices, s, zone.w, style.taille, style.gras);
+    texte_centre_boite(surface, ctx, &t, zone, style);
 }
 
 fn texte_tronque(
@@ -1798,18 +1726,14 @@ fn remplir_rect(surface: &mut Surface, x: f32, y: f32, w: f32, h: f32, couleur: 
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn rect_arrondi(
     surface: &mut Surface,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+    zone: Zone,
     r: f32,
     fond: Option<Color32>,
     bord: Option<(Color32, f32)>,
 ) {
-    if let Some(path) = chemin_rect_arrondi(x, y, w, h, r) {
+    if let Some(path) = chemin_rect_arrondi(zone.x, zone.y, zone.w, zone.h, r) {
         surface.set_fill(fond.and_then(remplissage));
         surface.set_stroke(bord.and_then(|(c, ep)| trait_simple(c, ep, None)));
         surface.draw_path(&path);
