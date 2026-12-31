@@ -280,8 +280,19 @@ pub fn retirer(
             ..Params::default()
         };
         let (l, h) = (cadre.x1 - cadre.x0, cadre.y1 - cadre.y0);
-        let rempli = remove::remove_with(l, h, 3, &image, &sous_trou, &bloques, &params, ctl)
-            .map_err(|_| Erreur::Annule)?;
+        let rempli = remove::remove_with(
+            nonlocal::Input {
+                w: l,
+                h,
+                ch: 3,
+                img: &image,
+                hole: &sous_trou,
+                blocked: &bloques,
+            },
+            &params,
+            ctl,
+        )
+        .map_err(|_| Erreur::Annule)?;
         for ((i, pixel), dedans) in cadre
             .indices(largeur)
             .zip(rempli.as_chunks::<3>().0)

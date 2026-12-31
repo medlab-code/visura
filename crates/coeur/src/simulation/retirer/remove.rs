@@ -12,7 +12,7 @@
 //! `blocked` marks the pixels that are never copied from (they stay as they are).
 
 use super::interrupt::{Cancelled, Interrupt};
-use super::nonlocal::{Params, complete_with};
+use super::nonlocal::{Input, Params, complete_with};
 use super::poisson::membrane_fill_with;
 
 /// The largest chessboard distance from a hole cell to the nearest cell outside the hole (cells
@@ -85,17 +85,19 @@ const MIN_TILE: usize = 256;
 /// A sparse hole is filled in tiles eight times its thickness (at least [`MIN_TILE`] pixels), row
 /// by row, each with a margin of six times its thickness (at least 48 pixels): each tile sees the
 /// ones before it as filled, so the fill runs on across tile edges.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn remove_with(
-    w: usize,
-    h: usize,
-    ch: usize,
-    img: &[f32],
-    hole: &[bool],
-    blocked: &[bool],
+    input: Input<'_>,
     params: &Params,
     ctl: Interrupt,
 ) -> Result<Vec<f32>, Cancelled> {
+    let Input {
+        w,
+        h,
+        ch,
+        img,
+        hole,
+        blocked,
+    } = input;
     let n = w.saturating_mul(h);
     if ch == 0 || hole.len() != n || blocked.len() != n || img.len() != n.saturating_mul(ch) {
         return Ok(img.to_vec());
@@ -118,7 +120,7 @@ pub(super) fn remove_with(
     let tile = (8 * thickness).max(MIN_TILE);
     let area = (bx1 - bx0) * (by1 - by0);
     if count as f64 >= SPARSE * area as f64 || (bx1 - bx0).max(by1 - by0) <= 2 * tile {
-        return Ok(fill(w, h, ch, img, hole, blocked, params, ctl)?.unwrap_or_else(|| img.to_vec()));
+        return Ok(fill(input, params, ctl)?.unwrap_or_else(|| img.to_vec()));
     }
     let margin = (6 * thickness).max(48);
     let mut out = img.to_vec();
@@ -148,18 +150,22 @@ pub(super) fn remove_with(
                 .flat_map(|y| mask[y * w + x0..y * w + x1].iter().copied())
                 .collect()
         };
+        let sub_hole = crop(&left);
+        let sub_blocked = crop(blocked);
         let tile_params = Params {
             seed: params.seed.wrapping_add(k as u64),
             ..params.clone()
         };
         // A tile with nothing known at all is left for the pass over the whole grid, below.
         let Some(filled) = fill(
-            ww,
-            y1 - y0,
-            ch,
-            &sub_img,
-            &crop(&left),
-            &crop(blocked),
+            Input {
+                w: ww,
+                h: y1 - y0,
+                ch,
+                img: &sub_img,
+                hole: &sub_hole,
+                blocked: &sub_blocked,
+            },
             &tile_params,
             ctl,
         )?
@@ -178,7 +184,18 @@ pub(super) fn remove_with(
         }
     }
     if left.contains(&true)
-        && let Some(rest) = fill(w, h, ch, &out, &left, blocked, params, ctl)?
+        && let Some(rest) = fill(
+            Input {
+                w,
+                h,
+                ch,
+                img: &out,
+                hole: &left,
+                blocked,
+            },
+            params,
+            ctl,
+        )?
     {
         out = rest;
     }
@@ -187,20 +204,18 @@ pub(super) fn remove_with(
 
 /// Complete one hole, or diffuse it when there is no fully-known patch to copy from; `None` when no
 /// pixel is known.
-#[allow(clippy::too_many_arguments)]
-fn fill(
-    w: usize,
-    h: usize,
-    ch: usize,
-    img: &[f32],
-    hole: &[bool],
-    blocked: &[bool],
-    params: &Params,
-    ctl: Interrupt,
-) -> Result<Option<Vec<f32>>, Cancelled> {
-    if let Some(out) = complete_with(w, h, ch, img, hole, blocked, params, ctl)? {
+fn fill(input: Input<'_>, params: &Params, ctl: Interrupt) -> Result<Option<Vec<f32>>, Cancelled> {
+    if let Some(out) = complete_with(input, params, ctl)? {
         return Ok(Some(out));
     }
+    let Input {
+        w,
+        h,
+        ch,
+        img,
+        hole,
+        blocked,
+    } = input;
     let unknown: Vec<bool> = hole.iter().zip(blocked).map(|(h, b)| *h || *b).collect();
     if !unknown.contains(&false) {
         return Ok(None);
@@ -242,12 +257,14 @@ mod tests {
     ) -> Result<Vec<f32>, Cancelled> {
         let blocked = vec![false; hole.len()];
         remove_with(
-            w,
-            h,
-            ch,
-            img,
-            hole,
-            &blocked,
+            Input {
+                w,
+                h,
+                ch,
+                img,
+                hole,
+                blocked: &blocked,
+            },
             &Params {
                 seed,
                 ..Params::default()

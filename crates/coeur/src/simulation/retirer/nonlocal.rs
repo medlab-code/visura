@@ -1068,20 +1068,33 @@ impl Solver<'_> {
     }
 }
 
+/// Image and masks passed to completion helpers.
+#[derive(Clone, Copy)]
+pub(super) struct Input<'a> {
+    pub w: usize,
+    pub h: usize,
+    pub ch: usize,
+    pub img: &'a [f32],
+    pub hole: &'a [bool],
+    pub blocked: &'a [bool],
+}
+
 /// Complete `hole` in `img` (see the module docs). `Ok(None)` when no fully-known patch exists to
 /// copy from; `Err(Cancelled)` when `ctl` was cancelled. A buffer or mask of the wrong size, or no
 /// hole, comes back unchanged.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn complete_with(
-    w: usize,
-    h: usize,
-    ch: usize,
-    img: &[f32],
-    hole: &[bool],
-    blocked: &[bool],
+    input: Input<'_>,
     p: &Params,
     ctl: Interrupt,
 ) -> Result<Option<Vec<f32>>, Cancelled> {
+    let Input {
+        w,
+        h,
+        ch,
+        img,
+        hole,
+        blocked,
+    } = input;
     let n = w.saturating_mul(h);
     if ch == 0
         || hole.len() != n
@@ -1269,12 +1282,14 @@ mod tests {
         hole: &[bool],
     ) -> Result<Option<Vec<f32>>, Cancelled> {
         complete_with(
-            w,
-            h,
-            ch,
-            img,
-            hole,
-            &vec![false; hole.len()],
+            Input {
+                w,
+                h,
+                ch,
+                img,
+                hole,
+                blocked: &vec![false; hole.len()],
+            },
             &Params::default(),
             Interrupt::NONE,
         )
@@ -1429,12 +1444,14 @@ mod tests {
         let flag = AtomicBool::new(true);
         assert_eq!(
             complete_with(
-                w,
-                h,
-                1,
-                &img,
-                &hole,
-                &vec![false; w * h],
+                Input {
+                    w,
+                    h,
+                    ch: 1,
+                    img: &img,
+                    hole: &hole,
+                    blocked: &vec![false; w * h],
+                },
                 &Params::default(),
                 Interrupt::new(&flag)
             ),
