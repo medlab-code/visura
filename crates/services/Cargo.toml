@@ -14,6 +14,11 @@ geo = { path = "../geo" }
 dirs = "=7.0.0"
 fs4 = "=1.1.1"
 laz = "=0.14.0"
-reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "rustls", "system-proxy"] }
+# gzip et deflate : les requêtes portent alors « Accept-Encoding » et les réponses compressées sont décompressées.
+reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "rustls", "system-proxy", "gzip", "deflate"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
+
+[dev-dependencies]
+# Compression du corps d'essai du test de compression ; même version et même backend que `coeur`.
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }

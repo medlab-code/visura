@@ -47,10 +47,7 @@ pub struct ClientWeb {
 impl ClientWeb {
     /// Construit un client avec un dossier de cache disque optionnel.
     pub fn new(application: Application, cache: Option<PathBuf>) -> Self {
-        let http = reqwest::blocking::Client::builder()
-            .user_agent(application.agent)
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(15))
+        let http = reglages_http(application.agent)
             // Une adresse d'image ou une redirection ne doit mener ni en clair, ni au réseau local en `http`.
             .https_only(true)
             .build()
@@ -125,6 +122,15 @@ impl ClientWeb {
     pub(crate) fn repousser_nuage(&self, delai: Duration) {
         repousser(&self.prochaine_nuage, delai);
     }
+}
+
+/// Réglages du client HTTP : identité de l'application et délais. Séparés de [`ClientWeb::new`] pour que le test de
+/// compression puisse les reprendre sans imposer `https_only`.
+fn reglages_http(agent: &str) -> reqwest::blocking::ClientBuilder {
+    reqwest::blocking::Client::builder()
+        .user_agent(agent)
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
 }
 
 /// Attente par défaut après un « 429 » sans `Retry-After` (valeur de départ, à ajuster à l'essai).
@@ -225,5 +231,81 @@ mod tests {
         let debut = Instant::now();
         cadencer(&echeance, Duration::ZERO);
         assert!(debut.elapsed() >= Duration::from_millis(50));
+    }
+
+    /// Corps de la réponse gzip du serveur d'essai.
+    const TEXTE_DE_LA_REPONSE: &str = "{\"fait\": \"la compression fonctionne\"}";
+
+    /// En-têtes bruts d'une requête, lus jusqu'à la ligne vide qui les termine.
+    fn lire_entetes(flux: &mut std::net::TcpStream) -> String {
+        use std::io::Read;
+        let mut brut = Vec::new();
+        let mut octet = [0u8; 1];
+        while !brut.ends_with(b"\r\n\r\n") {
+            match flux.read(&mut octet) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => brut.push(octet[0]),
+            }
+        }
+        String::from_utf8_lossy(&brut).into_owned()
+    }
+
+    #[test]
+    fn le_client_annonce_la_compression_et_lect_les_reponses_gzip() {
+        // Un serveur local qui note les en-têtes de la requête et répond en gzip.
+        let serveur = std::net::TcpListener::bind("127.0.0.1:0").expect("un port local est libre");
+        let adresse = serveur.local_addr().expect("adresse du serveur");
+        let (envoi, reception) = std::sync::mpsc::channel();
+        let fil = std::thread::spawn(move || {
+            use std::io::Write;
+            let (mut flux, _) = serveur.accept().expect("une connexion arrive");
+            envoi
+                .send(lire_entetes(&mut flux))
+                .expect("les en-têtes sont renvoyés");
+            let mut compresse = Vec::new();
+            {
+                let mut encodeur =
+                    flate2::write::GzEncoder::new(&mut compresse, flate2::Compression::default());
+                encodeur
+                    .write_all(TEXTE_DE_LA_REPONSE.as_bytes())
+                    .expect("le corps se compresse");
+                encodeur.finish().expect("le gzip est achevé");
+            }
+            write!(
+                flux,
+                "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                compresse.len()
+            )
+            .expect("la réponse part");
+            flux.write_all(&compresse).expect("le corps gzip part");
+        });
+
+        let client = reglages_http("essai")
+            .build()
+            .expect("le client se construit");
+        let reponse = client
+            .get(format!("http://{adresse}/"))
+            .send()
+            .expect("le serveur local répond");
+        let corps = crate::reponse::octets(reponse).expect("le corps se lit");
+        assert_eq!(
+            corps,
+            TEXTE_DE_LA_REPONSE.as_bytes(),
+            "la réponse gzip est décompressée"
+        );
+
+        let entetes = reception.recv().expect("les en-têtes du serveur");
+        let entetes = entetes.to_lowercase();
+        assert!(
+            entetes.contains("accept-encoding"),
+            "la requête n'annonce pas la compression : {entetes}"
+        );
+        for annonce in ["gzip", "deflate"] {
+            assert!(
+                entetes.contains(annonce),
+                "« {annonce} » n'est pas annoncé : {entetes}"
+            );
+        }
+        fil.join().expect("le serveur se termine");
     }
 }
