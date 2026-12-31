@@ -205,35 +205,25 @@ enum DemandeDroite {
     PlacerDepuisUnePhoto,
 }
 
-/// La photo de droite et ce qu'il faut pour la charger ; libérés à la fermeture du panneau.
+/// La photo de droite et son état d'affichage ; son téléchargeur vit dans [`VuePartagee`].
 struct SecondePhoto {
     /// Identifiant de la photo de départ, celle de gauche.
     depart: String,
     /// Photo proposée à l'ouverture pour sa précision, et la première visée pour laquelle elle l'a été.
     proposee: Option<(String, PremiereVisee)>,
-    /// Propre à ce panneau : celui de la photo de gauche ne sert qu'une ouverture à la fois.
-    telechargeur: Telechargeur,
     photo: Option<PhotoOuverte>,
     mouvement: Mouvement,
-    /// Numéro de la dernière photo montrée à droite.
-    generation: u64,
     chargement: Option<ChargementPhoto>,
     erreur: Option<String>,
 }
 
 impl SecondePhoto {
-    fn nouvelle(
-        depart: String,
-        proposee: Option<(String, PremiereVisee)>,
-        telechargeur: Telechargeur,
-    ) -> Self {
+    fn nouvelle(depart: String, proposee: Option<(String, PremiereVisee)>) -> Self {
         Self {
             depart,
             proposee,
-            telechargeur,
             photo: None,
             mouvement: Mouvement::default(),
-            generation: 0,
             chargement: None,
             erreur: None,
         }
@@ -243,13 +233,13 @@ impl SecondePhoto {
     fn montrer(
         &mut self,
         PhotoPrete { fiche, sd }: PhotoPrete,
+        generation: u64,
         hauteur: &SessionHauteur,
         champ_vertical: f64,
         limite_texture: u32,
     ) {
-        self.generation += 1;
         let mut photo =
-            PhotoOuverte::ouvrir_dans_le_second_panneau(fiche, self.generation, limite_texture)
+            PhotoOuverte::ouvrir_dans_le_second_panneau(fiche, generation, limite_texture)
                 .avec_sd(sd);
         photo.vue.champ_vertical = champ_vertical;
         if let (Some(direction), Some(cap)) = (
@@ -275,13 +265,21 @@ impl SecondePhoto {
         &mut self,
         ui: &mut Ui,
         depart: &Photo,
+        telechargeur: &Telechargeur,
         hauteur: &mut SessionHauteur,
         reglage: [f32; 2],
         interrupteurs: Interrupteurs,
     ) -> Option<DemandeDroite> {
         let (zone, reponse) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         if self.photo.is_some() {
-            self.afficher_la_photo(ui, zone, &reponse, hauteur, reglage, interrupteurs);
+            self.afficher_la_photo(
+                ui,
+                (zone, &reponse),
+                telechargeur,
+                hauteur,
+                reglage,
+                interrupteurs,
+            );
         } else {
             self.afficher_l_attente(ui, zone);
         }
@@ -291,8 +289,8 @@ impl SecondePhoto {
     fn afficher_la_photo(
         &mut self,
         ui: &mut Ui,
-        zone: Rect,
-        reponse: &eframe::egui::Response,
+        (zone, reponse): (Rect, &eframe::egui::Response),
+        telechargeur: &Telechargeur,
         hauteur: &mut SessionHauteur,
         reglage: [f32; 2],
         interrupteurs: Interrupteurs,
@@ -305,8 +303,8 @@ impl SecondePhoto {
             return;
         }
         let rapport = f64::from(zone.width() / zone.height());
-        photo.relever_les_images(&self.telechargeur);
-        photo.demander_les_images(&self.telechargeur, rapport);
+        photo.relever_les_images(telechargeur);
+        photo.demander_les_images(telechargeur, rapport);
         let affichable = visionneuse::affichable(photo);
         if affichable && visionneuse::peut_mesurer(photo) && reponse.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
@@ -452,16 +450,38 @@ impl SecondePhoto {
     }
 }
 
-/// La vue partagée : la photo de droite quand elle est ouverte, et la fermeture demandée par l'utilisateur.
+/// La vue partagée : la photo de droite quand elle est ouverte, la fermeture demandée par l'utilisateur et le
+/// téléchargeur conservé entre deux ouvertures (avec ses fils et son cache).
 #[derive(Default)]
 pub struct VuePartagee {
     ecartee: Option<PremiereVisee>,
     seconde: Option<SecondePhoto>,
+    telechargeur: Option<Telechargeur>,
+    /// Numéro monotone des photos montrées à droite, pour ignorer tout résultat en vol d'une ouverture précédente.
+    generation: u64,
 }
 
 impl VuePartagee {
     pub fn ouverte(&self) -> bool {
         self.seconde.is_some()
+    }
+
+    fn assurer_telechargeur(&mut self, client: &Arc<services::ClientWeb>, contexte: &Context) {
+        self.telechargeur
+            .get_or_insert_with(|| Telechargeur::new(Arc::clone(client), contexte.clone()));
+    }
+
+    /// Ferme le panneau en abandonnant les téléchargements en cours, mais conserve le téléchargeur et son cache.
+    fn fermer(&mut self) -> bool {
+        let etait_ouverte = self.seconde.take().is_some();
+        if etait_ouverte {
+            self.generation += 1;
+            if let Some(telechargeur) = &self.telechargeur {
+                telechargeur.demander(self.generation, Vec::new());
+                let _ = telechargeur.relever();
+            }
+        }
+        etait_ouverte
     }
 
     /// Ne plus montrer le panneau tant que la première visée ne change pas, et ne pas garder de visée refusée.
@@ -535,7 +555,7 @@ impl Visura {
                 .as_ref()
                 .is_some_and(|seconde| Some(seconde.depart.as_str()) == affichee);
         if !a_garder {
-            if self.vue_partagee.seconde.take().is_some() {
+            if self.vue_partagee.fermer() {
                 liberer_le_rendu(cadre);
             }
             if voulue {
@@ -554,11 +574,12 @@ impl Visura {
         };
         self.lecture.arreter();
         self.garder_le_pied_a_l_ecran();
-        let telechargeur = Telechargeur::new(Arc::clone(&self.client), contexte.clone());
+        self.vue_partagee
+            .assurer_telechargeur(&self.client, contexte);
         let proposee = self.seconde_photo_proposee(&depart);
         let premiere = photo_a_l_ouverture(&depart, &self.hauteur, proposee.as_deref());
         let proposee = proposee.zip(premiere_visee(self.hauteur.pointage()));
-        self.vue_partagee.seconde = Some(SecondePhoto::nouvelle(depart.id, proposee, telechargeur));
+        self.vue_partagee.seconde = Some(SecondePhoto::nouvelle(depart.id, proposee));
         if let Some(id) = premiere {
             self.demander_la_seconde_photo(contexte, &id);
         }
@@ -614,7 +635,14 @@ impl Visura {
             return;
         }
         let champ_vertical = photo.vue.champ_vertical;
-        seconde.montrer(prete, &self.hauteur, champ_vertical, self.limite_texture);
+        self.vue_partagee.generation += 1;
+        seconde.montrer(
+            prete,
+            self.vue_partagee.generation,
+            &self.hauteur,
+            champ_vertical,
+            self.limite_texture,
+        );
     }
 
     fn relever_la_seconde_photo(&mut self) {
@@ -661,13 +689,18 @@ impl Visura {
         let action = self.photo_ou_consigne(&mut gauche, interrupteurs);
         let depart = self.photo.as_ref().map(|photo| photo.fiche.clone());
         let mut droite = moitie(ui, "photo_de_droite", moities.droite);
-        let (Some(depart), Some(seconde)) = (depart, &mut self.vue_partagee.seconde) else {
+        let (Some(depart), Some(seconde), Some(telechargeur)) = (
+            depart,
+            &mut self.vue_partagee.seconde,
+            self.vue_partagee.telechargeur.as_ref(),
+        ) else {
             return action;
         };
         let reglage = self.reglage.facteurs();
         let demande = seconde.afficher(
             &mut droite,
             &depart,
+            telechargeur,
             &mut self.hauteur,
             reglage,
             interrupteurs,
@@ -1002,6 +1035,7 @@ mod tests {
         contexte: Context,
         gauche: PhotoOuverte,
         droite: SecondePhoto,
+        telechargeur: Telechargeur,
         hauteur: SessionHauteur,
         mouvement: Mouvement,
         vignettes: Vignettes,
@@ -1018,16 +1052,17 @@ mod tests {
             let mut gauche = photo_prete_pour_essai(Some(0.0));
             gauche.fiche = depart();
             let telechargeur = Telechargeur::new(client(), contexte.clone());
-            let mut droite = SecondePhoto::nouvelle("depart".to_owned(), None, telechargeur);
+            let mut droite = SecondePhoto::nouvelle("depart".to_owned(), None);
             let prete = PhotoPrete {
                 fiche: apres(),
                 sd: Some(image(64, 32, |_, _| [0, 0, 0])),
             };
-            droite.montrer(prete, &hauteur, 1.2, 2048);
+            droite.montrer(prete, 1, &hauteur, 1.2, 2048);
             let mut banc = Self {
                 contexte,
                 gauche,
                 droite,
+                telechargeur,
                 hauteur,
                 mouvement: Mouvement::default(),
                 vignettes: Vignettes::new(client()),
@@ -1049,7 +1084,7 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 600.0))),
                 ..RawInput::default()
             };
-            let telechargeur = Telechargeur::new(client(), self.contexte.clone());
+            let telechargeur = &self.telechargeur;
             let (gauche, droite, hauteur) = (&mut self.gauche, &mut self.droite, &mut self.hauteur);
             let (mouvement, vignettes, zones) =
                 (&mut self.mouvement, &mut self.vignettes, &mut self.zones);
@@ -1069,7 +1104,7 @@ mod tests {
                         &mut moitie(ui, "photo_de_gauche", moities.gauche),
                         gauche,
                         Outils {
-                            telechargeur: &telechargeur,
+                            telechargeur,
                             vignettes,
                             legende: Legende::default(),
                             instance: None,
@@ -1093,6 +1128,7 @@ mod tests {
                     demande = droite.afficher(
                         &mut moitie(ui, "photo_de_droite", moities.droite),
                         &depart(),
+                        telechargeur,
                         hauteur,
                         [1.0, 1.0],
                         interrupteurs,
@@ -1237,11 +1273,9 @@ mod tests {
         let telechargeur = Telechargeur::new(client(), contexte.clone());
         let mut vue = VuePartagee {
             ecartee: None,
-            seconde: Some(SecondePhoto::nouvelle(
-                "depart".to_owned(),
-                None,
-                telechargeur,
-            )),
+            seconde: Some(SecondePhoto::nouvelle("depart".to_owned(), None)),
+            telechargeur: Some(telechargeur),
+            generation: 0,
         };
         let mut hauteur = hauteur_avec_une_visee();
         let entree = RawInput {
@@ -1386,7 +1420,7 @@ mod tests {
         // Une autre photo n'a pas été visée : le refus ne la concerne pas.
         let mut montrer = |fiche: Photo| {
             let prete = PhotoPrete { fiche, sd: None };
-            banc.droite.montrer(prete, &banc.hauteur, 1.2, 2048);
+            banc.droite.montrer(prete, 2, &banc.hauteur, 1.2, 2048);
             banc.droite.message(&banc.hauteur)
         };
         assert_eq!(montrer(fiche("plus_loin", "apres", "", 0.0004)), consigne);
@@ -1444,5 +1478,20 @@ mod tests {
             });
             assert_eq!(pixels[32 * 64 + 32][..3], couleur);
         }
+    }
+
+    #[test]
+    fn fermer_conserve_le_telechargeur_et_avance_la_generation() {
+        let mut vue = VuePartagee::default();
+        assert!(!vue.fermer());
+        assert_eq!(vue.generation, 0);
+        assert!(vue.telechargeur.is_none());
+
+        vue.assurer_telechargeur(&client(), &Context::default());
+        vue.seconde = Some(SecondePhoto::nouvelle("depart".to_owned(), None));
+        assert!(vue.fermer());
+        assert!(vue.seconde.is_none());
+        assert_eq!(vue.generation, 1);
+        assert!(vue.telechargeur.is_some());
     }
 }
