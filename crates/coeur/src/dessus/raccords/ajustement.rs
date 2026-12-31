@@ -12,6 +12,8 @@
 //!
 //! Méthode : cas « incl » de l'étude D4 du 18/12/2026 (`ajuster`, `moindres`, `lignes_de` du banc).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::dessus::raccords::blocs::{self, POUR_L_AJUSTEMENT};
 use crate::dessus::raccords::camera::{Camera, Correction, INCONNUES};
 use crate::dessus::raccords::dessin::{Dessin, PORTEE_SURE, Repere, dessiner};
@@ -222,11 +224,25 @@ pub fn ajuster(
     libres: &[Libre],
     repere: &Repere,
 ) -> Result<Ajuste, PeuDeMesures> {
+    ajuster_avec_arret(entrees, libres, repere, &AtomicBool::new(false))
+        .expect("sans demande d'arrêt")
+}
+
+/// Comme [`ajuster`], mais s'interrompt et renvoie `None` dès que `arret` passe à `true` entre deux tours.
+pub(crate) fn ajuster_avec_arret(
+    entrees: &[Entree],
+    libres: &[Libre],
+    repere: &Repere,
+    arret: &AtomicBool,
+) -> Option<Result<Ajuste, PeuDeMesures>> {
     let paires = paires(entrees);
     let mut corrections = vec![[0.0; INCONNUES]; entrees.len()];
     let a_priori: Vec<f64> = libres.iter().map(|l| l.a_priori).collect();
     let mut dernier = None;
     for _ in 0..TOURS {
+        if arret.load(Ordering::Relaxed) {
+            return None;
+        }
         let dessins = en_parallele(&(0..entrees.len()).collect::<Vec<_>>(), |&k| {
             dessiner(
                 &entrees[k].camera,
@@ -243,24 +259,28 @@ pub fn ajuster(
         .flatten()
         .collect();
         let (lignes, y) = systeme(&equations, libres, &corrections);
-        let solution =
-            moindres_carres(&lignes, &y, &a_priori).map_err(|retenues| PeuDeMesures {
-                faites: equations.len(),
-                retenues,
-            })?;
+        let solution = match moindres_carres(&lignes, &y, &a_priori) {
+            Ok(solution) => solution,
+            Err(retenues) => {
+                return Some(Err(PeuDeMesures {
+                    faites: equations.len(),
+                    retenues,
+                }));
+            }
+        };
         for (libre, valeur) in libres.iter().zip(&solution.inconnues) {
             corrections[libre.photo][libre.inconnue] = *valeur;
         }
         dernier = Some((equations, lignes, y, solution));
     }
     let (equations, lignes, y, solution) = dernier.expect("au moins un tour");
-    Ok(Ajuste {
+    Some(Ok(Ajuste {
         corrections,
         retenues: solution.retenues.iter().filter(|&&r| r).count(),
         faites: equations.len(),
         dispersion: solution.ecart_type,
         restes: ecarts_restants(&equations, &lignes, &y, &solution),
-    })
+    }))
 }
 
 /// Lignes (une par équation, une colonne par inconnue libre) et second membre du système, ramené à la correction totale :

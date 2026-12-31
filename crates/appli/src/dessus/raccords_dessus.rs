@@ -11,12 +11,13 @@
 //! (relief ou plat) est dans la clé par `PoseDessus::sol_plat`, le terrain d'une photo étant toujours le même.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use coeur::dessus::contour::Contour;
 use coeur::dessus::pose::PoseDessus;
 use coeur::dessus::raccords::gris::Panorama;
-use coeur::dessus::raccords::{Recalage, Refus, recaler};
+use coeur::dessus::raccords::{Recalage, Refus, recaler_avec_arret};
 use coeur::dessus::source::{PhotoDessus, Photos};
 use coeur::dessus::terrain::Grille;
 use coeur::repere::PointLocal;
@@ -177,7 +178,10 @@ fn en_photo_dessus(photo: &PhotoARecaler) -> PhotoDessus<'_> {
 }
 
 /// Calcul du recalage, dans la tâche : la conversion en gris se fait ici.
-fn calculer(probleme: Probleme) -> Result<Recalage, Refus> {
+fn calculer(probleme: Probleme, arret: Arc<AtomicBool>) -> Option<Result<Recalage, Refus>> {
+    if arret.load(Ordering::Relaxed) {
+        return None;
+    }
     let panoramas: Option<Vec<Panorama>> = probleme
         .photos
         .iter()
@@ -186,11 +190,12 @@ fn calculer(probleme: Probleme) -> Result<Recalage, Refus> {
             Panorama::depuis_rgba(largeur, hauteur, &photo.sd.rgba)
         })
         .collect();
-    let panoramas = panoramas.ok_or(Refus::DonneesIncompletes)?;
-    let (affichee, voisines) = probleme
-        .photos
-        .split_first()
-        .ok_or(Refus::DonneesIncompletes)?;
+    let Some(panoramas) = panoramas else {
+        return Some(Err(Refus::DonneesIncompletes));
+    };
+    let Some((affichee, voisines)) = probleme.photos.split_first() else {
+        return Some(Err(Refus::DonneesIncompletes));
+    };
     let voisines: Vec<PhotoDessus> = voisines.iter().map(en_photo_dessus).collect();
     let photos = Photos {
         affichee: en_photo_dessus(affichee),
@@ -198,18 +203,28 @@ fn calculer(probleme: Probleme) -> Result<Recalage, Refus> {
         sol: probleme.maillage.as_deref(),
     };
     let references: Vec<&Panorama> = panoramas.iter().collect();
-    recaler(&photos, &references)
+    recaler_avec_arret(&photos, &references, &arret)
 }
+
+type IssueRecalage = Option<Result<Recalage, Refus>>;
 
 /// État du recalage : résultats gardés, tâche en cours, et problème posé depuis quand.
 #[derive(Default)]
 pub struct RaccordsDessus {
     /// Du plus ancien au plus récent.
     reserve: Vec<(CleRecalage, Issue)>,
-    /// Une tâche à la fois, pour la clé dont elle porte le problème.
-    tache: Option<(CleRecalage, Tache<Result<Recalage, Refus>>)>,
+    /// Une tâche à la fois, pour la clé dont elle porte le problème, avec son drapeau d'arrêt coopératif.
+    tache: Option<(CleRecalage, Arc<AtomicBool>, Tache<IssueRecalage>)>,
     /// Clé du problème posé et instant où elle est apparue.
     posee: Option<(CleRecalage, Instant)>,
+}
+
+impl Drop for RaccordsDessus {
+    fn drop(&mut self) {
+        if let Some((_, arret, _)) = self.tache.take() {
+            arret.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 impl RaccordsDessus {
@@ -245,15 +260,30 @@ impl RaccordsDessus {
                 maintenant
             }
         };
-        if self.tache.is_some() {
-            return Avancement::Calcul;
-        }
         let ecoule = maintenant.saturating_duration_since(depuis);
-        if let Some(reste) = DELAI.checked_sub(ecoule).filter(|reste| !reste.is_zero()) {
+        if let Some((cle_en_cours, _, _)) = &self.tache {
+            if cle_en_cours == &cle {
+                return Avancement::Calcul;
+            }
+            if let Some(reste) = DELAI.checked_sub(ecoule).filter(|reste| !reste.is_zero()) {
+                contexte.request_repaint_after(reste);
+                return Avancement::Calcul;
+            }
+            // La nouvelle clé est stable depuis DELAI : arrêter la tâche périmée avant de lancer la nouvelle.
+            if let Some((_, ancien_arret, _)) = self.tache.take() {
+                ancien_arret.store(true, Ordering::Relaxed);
+            }
+        } else if let Some(reste) = DELAI.checked_sub(ecoule).filter(|reste| !reste.is_zero()) {
             contexte.request_repaint_after(reste);
             return Avancement::EnAttente;
         }
-        self.tache = Some((cle, Tache::lancer(contexte, move || calculer(probleme))));
+        let arret = Arc::new(AtomicBool::new(false));
+        let arret_tache = Arc::clone(&arret);
+        self.tache = Some((
+            cle,
+            arret,
+            Tache::lancer(contexte, move || calculer(probleme, arret_tache)),
+        ));
         Avancement::Calcul
     }
 
@@ -269,9 +299,11 @@ impl RaccordsDessus {
         }
     }
 
-    /// Vue éteinte ou sans photo : plus de calcul, la tâche en cours est abandonnée (son résultat serait ignoré).
+    /// Vue éteinte ou sans photo : plus de calcul, la tâche en cours est arrêtée et abandonnée.
     pub fn abandonner(&mut self) {
-        self.tache = None;
+        if let Some((_, arret, _)) = self.tache.take() {
+            arret.store(true, Ordering::Relaxed);
+        }
         self.posee = None;
     }
 
@@ -292,18 +324,22 @@ impl RaccordsDessus {
     }
 
     /// Prend le résultat de la tâche finie. Une tâche morte sans résultat (calcul paniqué) est gardée comme interrompue :
-    /// la même clé ne relance pas le calcul.
+    /// la même clé ne relance pas le calcul. Une tâche annulée (`Some(None)`) est simplement oubliée.
     fn relever(&mut self) {
-        let Some((_, tache)) = &mut self.tache else {
+        let Some((_, _, tache)) = &mut self.tache else {
             return;
         };
         let issue = match tache.relever() {
-            Some(Ok(recalage)) => Issue::Retenu(Arc::new(recalage)),
-            Some(Err(refus)) => Issue::Refuse(refus),
+            Some(Some(Ok(recalage))) => Issue::Retenu(Arc::new(recalage)),
+            Some(Some(Err(refus))) => Issue::Refuse(refus),
+            Some(None) => {
+                self.tache = None;
+                return;
+            }
             None if !tache.en_cours() => Issue::Interrompu,
             None => return,
         };
-        if let Some((cle, _)) = self.tache.take() {
+        if let Some((cle, _, _)) = self.tache.take() {
             self.garder(cle, issue);
         }
     }
@@ -523,7 +559,8 @@ pub(crate) mod tests {
         let (ancienne, courante) = (cle_de(pret(2.0)), cle_de(pret(2.5)));
         etat.tache = Some((
             ancienne.clone(),
-            Tache::lancer(&Context::default(), || Err(Refus::BordSansMesures)),
+            Arc::new(AtomicBool::new(false)),
+            Tache::lancer(&Context::default(), || Some(Err(Refus::BordSansMesures))),
         ));
         // La vue est déjà à une autre clé, dont le délai n'est pas passé : on attend la fin de l'ancienne tâche
         let avancement = attendre_la_fin(&mut etat, t0, || pret(2.5));
@@ -543,6 +580,7 @@ pub(crate) mod tests {
         let (mut etat, t0) = (RaccordsDessus::default(), Instant::now());
         etat.tache = Some((
             cle_de(pret(2.0)),
+            Arc::new(AtomicBool::new(false)),
             Tache::lancer(&Context::default(), || panic!("essai")),
         ));
         let avancement = attendre_la_fin(&mut etat, t0, || pret(2.0));
@@ -578,8 +616,10 @@ pub(crate) mod tests {
         let contexte = Context::default();
         etat.avancer(&contexte, t0, pret(2.0));
         etat.avancer(&contexte, t0 + DELAI, pret(2.0));
-        assert!(etat.tache.is_some());
+        let arret = Arc::clone(&etat.tache.as_ref().expect("tâche lancée").1);
+        assert!(!arret.load(Ordering::Relaxed));
         etat.abandonner();
+        assert!(arret.load(Ordering::Relaxed));
         assert!(etat.tache.is_none() && etat.posee.is_none());
         // Rallumée : le délai repart, rien ne se lance tout de suite
         let apres = t0 + Duration::from_secs(5);
@@ -616,7 +656,10 @@ pub(crate) mod tests {
             hauteur: 4,
             rgba: vec![0; 3],
         });
-        assert_eq!(calculer(probleme).err(), Some(Refus::DonneesIncompletes));
+        assert_eq!(
+            calculer(probleme, Arc::new(AtomicBool::new(false))).and_then(Result::err),
+            Some(Refus::DonneesIncompletes)
+        );
     }
 
     pub(crate) fn retenu(avant: f64, apres: f64) -> Avancement {
