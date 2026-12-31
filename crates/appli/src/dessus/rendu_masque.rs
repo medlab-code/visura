@@ -64,7 +64,7 @@ pub struct EntreesDuMasque<'a> {
     pub affichee: PhotoDessus<'a>,
     /// Les voisines dont la base est dans la carte graphique, l'accord de leur couleur, leur côté et leurs tuiles HD présentes.
     pub voisines: Vec<PhotoDessus<'a>>,
-    pub accords: Vec<Accord>,
+    pub accords: &'a [Accord],
     pub tables: Vec<(Cote, [i32; ENTREES_MAX])>,
     /// Maillage du terrain, `None` en sol plat.
     pub sol: Option<&'a Grille>,
@@ -716,10 +716,11 @@ mod tests {
         dessus.appliquer_aux_voisines(device, queue, Cote::Precedente, envois_de_la_voisine);
         let mut table = SANS_TABLE;
         table[0] = 0;
+        let accords = sans_accord(&photos);
         let entrees = EntreesDuMasque {
             affichee: photos.affichee,
             voisines: photos.voisines.to_vec(),
-            accords: sans_accord(&photos),
+            accords: &accords,
             tables: vec![(Cote::Precedente, table)],
             sol: photos.sol,
             limite: None,

@@ -14,7 +14,7 @@ use coeur::dessus::contour::Contour;
 use coeur::dessus::incertitude::{
     erreur_affichee, erreur_affichee_composee, erreur_affichee_recalee,
 };
-use coeur::dessus::masque::{Accord, Limite};
+use coeur::dessus::masque::{Accord, Limite, SousLeVehicule};
 use coeur::dessus::pose::{
     Connu, OrigineHauteur, OrigineInclinaison, PoseDessus, RaisonSolPlat, Reglage,
     camera_au_dessus_d_un_pont, devers_invraisemblable, part_du_devers, poser,
@@ -941,97 +941,83 @@ impl VueDuDessus {
         droite: Option<&Droite>,
         forcer: bool,
     ) -> Option<EntreesDuMasque<'_>> {
-        let a_jour = {
-            let scene = self.scene.as_ref()?;
-            let dessinables = self.voisines.dessinables();
-            if (!forcer && !self.masque_la_photo())
-                || dessinables.is_empty()
-                || self.voisines.nappe().is_none()
-            {
-                None
-            } else {
-                let terrain = self
-                    .terrain_de(&scene.photo)
-                    .filter(|_| scene.pose.sol_plat.is_none())
-                    .map(|t| t.version);
-                let deja_valide = self.accords.as_ref().is_some_and(|(ancienne, _)| {
-                    ancienne.photo == scene.photo
-                        && ancienne.pose == scene.pose
-                        && ancienne.sd == scene.sd.is_some()
-                        && ancienne.terrain == terrain
-                        && ancienne.voisines.len() == dessinables.len()
-                        && ancienne.voisines.iter().zip(&dessinables).all(|(a, d)| {
-                            a.0 == d.cote && a.1 == *d.photo.pose && a.2 == d.photo.position
-                        })
-                });
-                if deja_valide {
-                    Some(None)
-                } else {
-                    let cle = CleAccords {
-                        photo: scene.photo.clone(),
-                        pose: scene.pose,
-                        sd: scene.sd.is_some(),
-                        terrain,
-                        voisines: dessinables
-                            .iter()
-                            .map(|d| (d.cote, *d.photo.pose, d.photo.position))
-                            .collect(),
-                    };
-                    let nappe = Arc::clone(self.voisines.nappe()?);
-                    let entrees = EntreesDuMasque {
-                        nappe,
-                        affichee: PhotoDessus::nouvelle(ORIGINE, &scene.pose, &scene.contour),
-                        sol: self.maillage_de(scene),
-                        limite: None,
-                        accords: Vec::new(),
-                        tables: Vec::new(),
-                        voisines: dessinables.iter().map(|d| d.photo).collect(),
-                    };
-                    let accords = match &scene.sd {
-                        Some(affichee) => entrees.sous_le_vehicule().accords(|source, place| {
-                            match source {
-                                Source::Affichee => affichee.as_ref(),
-                                Source::Voisine(rang) => dessinables[rang].sd,
-                            }
-                            .couleur_autour(place)
-                        }),
-                        None => vec![Accord::default(); dessinables.len()],
-                    };
-                    Some(Some((cle, accords)))
-                }
-            }
-        };
-        match a_jour {
-            None => {
-                self.accords = None;
-                return None;
-            }
-            Some(Some(nouveaux)) => self.accords = Some(nouveaux),
-            Some(None) => {}
-        }
-        let camera = self.scene.as_ref()?.pose.position;
-        let (_, accords) = self.accords.as_ref()?;
-        let mut entrees = self.entrees_du_masque_sans_accord()?;
-        entrees.accords = accords.clone();
-        entrees.limite = droite.map(|droite| Limite::avant_la_droite(droite, camera));
-        Some(entrees)
-    }
-
-    fn entrees_du_masque_sans_accord(&self) -> Option<EntreesDuMasque<'_>> {
-        let dessinables = self.voisines.dessinables();
-        if !self.masque_la_photo() || dessinables.is_empty() {
+        if !forcer && !self.masque_la_photo() {
+            self.accords = None;
             return None;
         }
-        let scene = self.scene.as_ref()?;
-        let nappe = Arc::clone(self.voisines.nappe()?);
+        let Some(scene) = self.scene.as_ref() else {
+            self.accords = None;
+            return None;
+        };
+        let dessinables = self.voisines.dessinables();
+        let Some(nappe) = self.voisines.nappe() else {
+            self.accords = None;
+            return None;
+        };
+        if dessinables.is_empty() {
+            self.accords = None;
+            return None;
+        }
+        let terrain = self
+            .terrain
+            .as_ref()
+            .filter(|t| t.photo == scene.photo && scene.pose.sol_plat.is_none());
+        let version_terrain = terrain.map(|t| t.version);
+        let sol = terrain.map(|t| &*t.maillage);
+        let affichee = PhotoDessus::nouvelle(ORIGINE, &scene.pose, &scene.contour);
+        let voisines: Vec<PhotoDessus<'_>> = dessinables.iter().map(|d| d.photo).collect();
+        let tables = dessinables.iter().map(|d| (d.cote, d.table)).collect();
+        let deja_valide =
+            self.accords.as_ref().is_some_and(|(ancienne, _)| {
+                ancienne.photo == scene.photo
+                    && ancienne.pose == scene.pose
+                    && ancienne.sd == scene.sd.is_some()
+                    && ancienne.terrain == version_terrain
+                    && ancienne.voisines.len() == dessinables.len()
+                    && ancienne.voisines.iter().zip(&dessinables).all(|(a, d)| {
+                        a.0 == d.cote && a.1 == *d.photo.pose && a.2 == d.photo.position
+                    })
+            });
+        if !deja_valide {
+            let cle = CleAccords {
+                photo: scene.photo.clone(),
+                pose: scene.pose,
+                sd: scene.sd.is_some(),
+                terrain: version_terrain,
+                voisines: dessinables
+                    .iter()
+                    .map(|d| (d.cote, *d.photo.pose, d.photo.position))
+                    .collect(),
+            };
+            let sous_le_vehicule = SousLeVehicule {
+                photos: Photos {
+                    affichee,
+                    voisines: &voisines,
+                    sol,
+                },
+                limite: None,
+            };
+            let accords = match &scene.sd {
+                Some(sd_affichee) => sous_le_vehicule.accords(|source, place| {
+                    match source {
+                        Source::Affichee => sd_affichee.as_ref(),
+                        Source::Voisine(rang) => dessinables[rang].sd,
+                    }
+                    .couleur_autour(place)
+                }),
+                None => vec![Accord::default(); dessinables.len()],
+            };
+            self.accords = Some((cle, accords));
+        }
+        let (_, accords) = self.accords.as_ref()?;
         Some(EntreesDuMasque {
-            nappe,
-            affichee: PhotoDessus::nouvelle(ORIGINE, &scene.pose, &scene.contour),
-            sol: self.maillage_de(scene),
-            limite: None,
-            accords: Vec::new(),
-            tables: dessinables.iter().map(|d| (d.cote, d.table)).collect(),
-            voisines: dessinables.into_iter().map(|d| d.photo).collect(),
+            nappe: Arc::clone(nappe),
+            affichee,
+            voisines,
+            accords,
+            tables,
+            sol,
+            limite: droite.map(|droite| Limite::avant_la_droite(droite, scene.pose.position)),
         })
     }
 
@@ -2126,6 +2112,14 @@ mod tests {
         (banc.vue.vehicule_masque, banc.vue.masque_dans_la_photo) = (true, false);
         assert_eq!(banc.vue.entrees(&table).unwrap().voisines.len(), 2);
         assert!(banc.vue.entrees_du_masque(None).is_none());
+        assert_eq!(
+            banc.vue
+                .entrees_du_masque_avec(None, true)
+                .unwrap()
+                .voisines
+                .len(),
+            2
+        );
     }
 
     /// Grille lue sur une route qui monte de 5 % vers le nord, à `niveau` m sous la photo.

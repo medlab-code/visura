@@ -703,7 +703,7 @@ impl RenduDessus {
         Masque::nouveau(
             &entrees.sous_le_vehicule(),
             Arc::clone(&entrees.nappe),
-            &entrees.accords,
+            entrees.accords,
             panoramas,
         )
     }
