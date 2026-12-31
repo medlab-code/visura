@@ -74,7 +74,7 @@ impl Ecran {
 
 /// Versions des données dessinées.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Donnees {
+pub struct Donnees<R = String> {
     /// Version de ce que le filaire dessine (tuiles arrivées ou échouées, remise à zéro), ou `None` quand le filaire est masqué.
     pub version_filaire: Option<u64>,
     /// Version des tuiles du cadastre, ou `None` quand il est masqué.
@@ -90,16 +90,67 @@ pub struct Donnees {
     pub version_ortho_plus: Option<u64>,
     /// Identité du contour de recherche : change quand il est remplacé ou effacé.
     pub version_contour_recherche: u64,
-    /// Route sélectionnée à faire ressortir (normalisée).
-    pub route_active: Option<String>,
+    /// Route sélectionnée à faire ressortir (normalisée quand `R = String`).
+    pub route_active: Option<R>,
+}
+
+impl Donnees<String> {
+    fn correspond_a(&self, autre: &Donnees<&str>) -> bool {
+        self.version_filaire == autre.version_filaire
+            && self.version_cadastre == autre.version_cadastre
+            && self.version_parcelles == autre.version_parcelles
+            && self.version_territoire == autre.version_territoire
+            && self.metropoles_masquees == autre.metropoles_masquees
+            && self.fond_ortho_plus == autre.fond_ortho_plus
+            && self.version_ortho_plus == autre.version_ortho_plus
+            && self.version_contour_recherche == autre.version_contour_recherche
+            && match (self.route_active.as_deref(), autre.route_active) {
+                (None, None) => true,
+                (Some(normalisee), Some(saisie)) => {
+                    services::requeteur::correspond_a_route_normalisee(saisie, normalisee)
+                }
+                _ => false,
+            }
+    }
 }
 
 /// Tout ce qui influence les couches fixes : si la clé ne change pas, les maillages restent valables.
 #[derive(Clone, Debug, PartialEq)]
-pub struct CleCouches {
+pub struct CleCouches<R = String> {
     pub vue: VueCarte,
     pub ecran: Ecran,
-    pub donnees: Donnees,
+    pub donnees: Donnees<R>,
+}
+
+impl CleCouches<String> {
+    fn correspond_a(&self, autre: &CleCouches<&str>) -> bool {
+        self.vue == autre.vue
+            && self.ecran == autre.ecran
+            && self.donnees.correspond_a(&autre.donnees)
+    }
+}
+
+impl CleCouches<&str> {
+    fn normaliser(self) -> CleCouches<String> {
+        CleCouches {
+            vue: self.vue,
+            ecran: self.ecran,
+            donnees: Donnees {
+                version_filaire: self.donnees.version_filaire,
+                version_cadastre: self.donnees.version_cadastre,
+                version_parcelles: self.donnees.version_parcelles,
+                version_territoire: self.donnees.version_territoire,
+                metropoles_masquees: self.donnees.metropoles_masquees,
+                fond_ortho_plus: self.donnees.fond_ortho_plus,
+                version_ortho_plus: self.donnees.version_ortho_plus,
+                version_contour_recherche: self.donnees.version_contour_recherche,
+                route_active: self
+                    .donnees
+                    .route_active
+                    .map(services::requeteur::normaliser_route),
+            },
+        }
+    }
 }
 
 /// Maillages gardés d'une image à l'autre, avec la clé pour laquelle ils ont été construits.
@@ -117,13 +168,16 @@ impl CacheCouches {
     /// Maillages pour `cle` : ceux en cache si la clé est la même, sinon ceux que rend `construire`, gardés.
     pub fn obtenir(
         &mut self,
-        cle: CleCouches,
+        cle: CleCouches<&str>,
         construire: impl FnOnce() -> Vec<MaillageDecoupe>,
     ) -> &[MaillageDecoupe] {
-        self.reutilises = self.cle.as_ref() == Some(&cle);
+        self.reutilises = self
+            .cle
+            .as_ref()
+            .is_some_and(|actuelle| actuelle.correspond_a(&cle));
         if !self.reutilises {
             self.maillages = construire();
-            self.cle = Some(cle);
+            self.cle = Some(cle.normaliser());
             self.reconstructions += 1;
         }
         &self.maillages
@@ -190,7 +244,7 @@ mod tests {
     use super::*;
     use eframe::egui::vec2;
 
-    fn cle() -> CleCouches {
+    fn cle() -> CleCouches<&'static str> {
         let zone = Rect::from_min_size(Pos2::new(10.0, 20.0), vec2(800.0, 600.0));
         CleCouches {
             vue: VueCarte {
@@ -273,7 +327,8 @@ mod tests {
         let base = cle();
         let mut variantes = Vec::new();
         for modifier in [
-            (|c: &mut CleCouches| c.ecran.pixels_par_point = 2.0) as fn(&mut CleCouches),
+            (|c: &mut CleCouches<&'static str>| c.ecran.pixels_par_point = 2.0)
+                as fn(&mut CleCouches<&'static str>),
             |c| c.ecran.taille_atlas = [512, 256],
             |c| c.ecran.remplissage_atlas = 0.5,
             |c| c.donnees.version_cadastre = Some(9),
@@ -328,6 +383,29 @@ mod tests {
 
         cache.obtenir(autre, || panic!("clé identique : pas de reconstruction"));
         assert!(cache.reutilises());
+    }
+
+    #[test]
+    fn route_active_equivalente_reutilise_le_cache() {
+        let mut cache = CacheCouches::default();
+        let mut c = cle();
+        c.donnees.route_active = Some("rd 905");
+        cache.obtenir(c.clone(), maillage_vide);
+        assert_eq!(cache.reconstructions, 1);
+
+        for equivalente in ["D905", "905", " rd 905 "] {
+            c.donnees.route_active = Some(equivalente);
+            cache.obtenir(c.clone(), || {
+                panic!("route équivalente {equivalente} : pas de reconstruction")
+            });
+            assert!(cache.reutilises());
+            assert_eq!(cache.reconstructions, 1);
+        }
+
+        c.donnees.route_active = Some("D906");
+        cache.obtenir(c, maillage_vide);
+        assert!(!cache.reutilises());
+        assert_eq!(cache.reconstructions, 2);
     }
 
     #[test]

@@ -78,8 +78,7 @@ impl Visura {
             .photo
             .as_ref()
             .and_then(|photo| self.lieux.voie(&photo.fiche.id))
-            .or_else(|| self.requeteur.route_choisie())
-            .map(str::to_owned);
+            .or_else(|| self.requeteur.route_choisie());
         let depart = Instant::now();
         let action = self.carte.afficher(
             ui,
@@ -98,7 +97,7 @@ impl Visura {
                     largeurs: self.hauteur.mesures.largeurs(),
                     droite: self.hauteur.mesures.droite_de_la_carte(),
                 },
-                route_active: route_active.as_deref(),
+                route_active,
                 sig: Some(&self.sig),
                 parcelles: self.parcelle_visee.en_evidence(),
                 masquer_metropoles: self.filtres.masquer_metropoles,

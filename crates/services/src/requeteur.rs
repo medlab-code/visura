@@ -311,6 +311,26 @@ pub fn normaliser_route(saisie: &str) -> String {
     }
 }
 
+/// Vrai si `normaliser_route(saisie) == normalisee`, sans allouer de `String`.
+pub fn correspond_a_route_normalisee(saisie: &str, normalisee: &str) -> bool {
+    let mut chars = saisie
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase());
+    let c0 = chars.next();
+    let c1 = chars.next();
+    let mut cible = normalisee.chars();
+    match (c0, c1) {
+        (Some('R'), Some('D')) => cible.next() == Some('D') && chars.eq(cible),
+        (Some(a), b) if a.is_ascii_digit() => {
+            cible.next() == Some('D')
+                && cible.next() == Some(a)
+                && b.into_iter().chain(chars).eq(cible)
+        }
+        (a, b) => a.into_iter().chain(b).chain(chars).eq(cible),
+    }
+}
+
 fn cle_tri_route(numero: &str) -> (&str, u64, &str) {
     let octets = numero.as_bytes();
     let i = octets
@@ -805,6 +825,23 @@ mod tests {
         ];
         routes.sort_by(|a, b| comparer_routes(a, b));
         assert_eq!(routes, vec!["A38", "D9", "D9A", "D90", "D111L", "D974"]);
+    }
+
+    #[test]
+    fn correspond_a_route_normalisee_sans_allocation() {
+        for saisie in [
+            "974", "rd 905", "r d 905", "a38", "D974", "   ", "R", "rd", "r12", "N 6",
+        ] {
+            let norm = normaliser_route(saisie);
+            assert!(
+                correspond_a_route_normalisee(saisie, &norm),
+                "{saisie:?} devrait correspondre à {norm:?}"
+            );
+            assert!(
+                !correspond_a_route_normalisee(saisie, "D999"),
+                "{saisie:?} ne devrait pas correspondre à D999"
+            );
+        }
     }
 
     #[test]

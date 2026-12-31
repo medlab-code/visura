@@ -299,11 +299,6 @@ impl<T: Send + Sync + 'static> ReserveTuiles<T> {
         self.partage.contexte.request_repaint();
     }
 
-    fn cles_visibles(&self, projector: &Projector, zone: Rect, z: u8) -> Vec<CleTuile> {
-        let limite = self.partage.verrouiller().limite.clone();
-        tuiles_visibles(projector, zone, z, limite.as_deref())
-    }
-
     /// Change la source des tuiles : écarte celles déjà chargées et ignore celles qui arriveraient de l'ancienne.
     pub fn changer_de_source(
         &self,
@@ -323,33 +318,23 @@ impl<T: Send + Sync + 'static> ReserveTuiles<T> {
         self.partage.contexte.request_repaint();
     }
 
-    fn consulter_toutes<R>(
-        &self,
-        cles: Vec<CleTuile>,
-        mut traiter: impl FnMut(&mut Etat<T>, CleTuile) -> Option<R>,
-    ) -> Vec<R> {
+    /// Demande les tuiles de zoom `z` visibles qui manquent (ou dont le dernier échec est assez ancien pour un nouvel
+    /// essai), et abandonne les autres ; `z` absent : rien n'est visible à ce zoom. À appeler à chaque image : le dessin,
+    /// lui, peut venir du cache des couches fixes et ne rien demander.
+    pub fn demander_visibles(&self, projector: &Projector, zone: Rect, z: Option<u8>) {
         let mut etat = self.partage.verrouiller();
-        let resultats = cles
-            .into_iter()
-            .filter_map(|cle| traiter(&mut etat, cle))
-            .collect();
+        let cles = z
+            .map(|z| tuiles_visibles(projector, zone, z, etat.limite.as_deref()))
+            .unwrap_or_default();
+        etat.oublier_l_invisible(&cles);
+        for cle in cles {
+            let _ = etat.consulter(cle);
+        }
         let reveiller = etat.prendre_travail_nouveau();
         drop(etat);
         if reveiller {
             self.partage.reveil.notify_all();
         }
-        resultats
-    }
-
-    /// Demande les tuiles de zoom `z` visibles qui manquent (ou dont le dernier échec est assez ancien pour un nouvel
-    /// essai), et abandonne les autres ; `z` absent : rien n'est visible à ce zoom. À appeler à chaque image : le dessin,
-    /// lui, peut venir du cache des couches fixes et ne rien demander.
-    pub fn demander_visibles(&self, projector: &Projector, zone: Rect, z: Option<u8>) {
-        let cles = z
-            .map(|z| self.cles_visibles(projector, zone, z))
-            .unwrap_or_default();
-        self.partage.verrouiller().oublier_l_invisible(&cles);
-        self.consulter_toutes(cles, |etat, cle| etat.consulter(cle).map(|_| ()));
     }
 
     /// Tuiles de zoom `z` visibles ; une tuile qui manque est remplacée par une tuile moins détaillée déjà chargée.
@@ -360,17 +345,28 @@ impl<T: Send + Sync + 'static> ReserveTuiles<T> {
         zone: Rect,
         z: u8,
     ) -> Vec<TuilePrete<T>> {
-        self.consulter_toutes(self.cles_visibles(projector, zone, z), |etat, demandee| {
-            let (cle, contenu) = match etat.consulter(demandee) {
-                Some(contenu) => (demandee, contenu),
-                None => etat.remplacante(demandee)?,
-            };
-            Some(TuilePrete {
-                emprise: cadrage.emprise(demandee),
-                emprise_du_contenu: cadrage.emprise(cle),
-                contenu,
+        let mut etat = self.partage.verrouiller();
+        let cles = tuiles_visibles(projector, zone, z, etat.limite.as_deref());
+        let resultats = cles
+            .into_iter()
+            .filter_map(|demandee| {
+                let (cle, contenu) = match etat.consulter(demandee) {
+                    Some(contenu) => (demandee, contenu),
+                    None => etat.remplacante(demandee)?,
+                };
+                Some(TuilePrete {
+                    emprise: cadrage.emprise(demandee),
+                    emprise_du_contenu: cadrage.emprise(cle),
+                    contenu,
+                })
             })
-        })
+            .collect();
+        let reveiller = etat.prendre_travail_nouveau();
+        drop(etat);
+        if reveiller {
+            self.partage.reveil.notify_all();
+        }
+        resultats
     }
 }
 
