@@ -12,6 +12,7 @@ use std::time::Duration;
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use serde_json::Value;
 
+use crate::cache;
 use crate::mvt::{CoucheMvt, decoder_tuile_mvt};
 use crate::reponse;
 use crate::{ClientWeb, attente_apres_429, encoder_pour_adresse};
@@ -31,6 +32,11 @@ const ECART_API: Duration = Duration::from_millis(150);
 /// Nombre d'essais d'une requête refusée par « 429 », comptés à part des reprises sur erreur 5xx.
 const TENTATIVES_429: usize = 4;
 const METRES_PAR_DEGRE: f64 = 111_320.0;
+/// Côté (en degrés) de la maille sur laquelle la bbox de recherche est quantifiée : deux recherches proches
+/// partagent la même adresse.
+const MAILLE_BBOX: f64 = 0.001;
+/// Fraîcheur d'une réponse de recherche sur le disque : 5 minutes.
+const FRAICHEUR_RECHERCHE: Duration = Duration::from_secs(5 * 60);
 /// Champ de vision à partir duquel une photo est équirectangulaire (360°).
 const CHAMP_PANORAMIQUE_DEG: f64 = 359.0;
 
@@ -593,7 +599,11 @@ impl ApiPanoramax {
             return Err(format!("identifiant de séquence invalide : {sequence}"));
         }
         let url = url_recherche_sur(&self.base, centre, rayon_m, sequence, limite);
-        parser_recherche(&json(client, &url)?)
+        let mut photos = parser_recherche(&json_recherche(client, &url)?)?;
+        // Une réponse plus grande en cache peut servir une demande plus petite : la liste étant ordonnée, la
+        // tronquer redonne exactement ce que le serveur aurait répondu avec ce limit.
+        photos.truncate(limite);
+        Ok(photos)
     }
 
     /// Photo d'identifiant `id` (UUID entier) ; erreur si elle n'existe pas.
@@ -602,7 +612,7 @@ impl ApiPanoramax {
             return Err(format!("identifiant de photo invalide : {id}"));
         }
         let url = format!("{}/search?ids={id}", self.base);
-        parser_recherche(&json(client, &url)?)?
+        parser_recherche(&json_recherche(client, &url)?)?
             .into_iter()
             .next()
             .ok_or_else(|| format!("photo {id} introuvable"))
@@ -882,6 +892,75 @@ fn json(client: &ClientWeb, url: &str) -> Result<String, String> {
     String::from_utf8(octets).map_err(|_| "réponse Panoramax illisible".to_owned())
 }
 
+/// Réponse JSON d'une recherche `/search` : lue sur le disque si une entrée fraîche s'y trouve et qu'elle a été
+/// demandée avec au moins ce `limit`, sinon demandée et écrite en cache. La clé ignore le `limit` : deux recherches
+/// de la même zone partagent la même entrée ; une demande plus petite se sert de la plus grande réponse en cache
+/// (la réponse de l'API est ordonnée, `limit` n'étant qu'un préfixe, donc la tronquer suffit).
+fn json_recherche(client: &ClientWeb, url: &str) -> Result<String, String> {
+    let (url_cle, limite) = separer_limite(url);
+    let cle = cle_de_cache_recherche(&url_cle);
+    if let Some(racine) = client.cache()
+        && let Some(contenu) = cache::lire_si_frais(racine, "recherches", &cle, FRAICHEUR_RECHERCHE)
+        && let Some((stockees, reponse)) = separer_reponse_cache(&contenu)
+        && limite.is_none_or(|demandees| stockees >= demandees)
+    {
+        return Ok(reponse);
+    }
+    let reponse = json(client, url)?;
+    if let Some(racine) = client.cache() {
+        cache::ecrire_si_place(
+            racine,
+            "recherches",
+            &cle,
+            &entree_de_cache(limite, &reponse),
+        );
+    }
+    Ok(reponse)
+}
+
+/// Entrée de cache d'une recherche : le limit demandé en première ligne, puis la réponse JSON. Une recherche sans
+/// limit (par identifiants) se range sous [`usize::MAX`] : elle sert toute demande.
+fn entree_de_cache(limite: Option<usize>, reponse: &str) -> String {
+    format!("{}\n{}", limite.unwrap_or(usize::MAX), reponse)
+}
+
+/// Détache le `limit` d'une adresse de recherche : `(adresse sans ce limit, limit demandé)`. Les recherches par `ids`
+/// ne portent pas de limit : `(adresse intacte, None)`.
+fn separer_limite(url: &str) -> (String, Option<usize>) {
+    let Some((avant, apres)) = url.split_once("&limit=") else {
+        return (url.to_owned(), None);
+    };
+    let (valeur, reste) = match apres.find('&') {
+        Some(position) => apres.split_at(position),
+        None => (apres, ""),
+    };
+    let Ok(demandees) = valeur.parse::<usize>() else {
+        return (url.to_owned(), None);
+    };
+    (format!("{avant}{reste}"), Some(demandees))
+}
+
+/// Sépare `(limit, réponse)` d'une entrée de cache au format `{limit}\n{réponse}` ; `None` si l'entrée est d'un ancien
+/// format, sans limit en première ligne.
+fn separer_reponse_cache(contenu: &str) -> Option<(usize, String)> {
+    let (limite, reponse) = contenu.split_once('\n')?;
+    Some((limite.parse().ok()?, reponse.to_owned()))
+}
+
+/// Clé de cache d'une adresse de recherche : l'adresse assainie, sûre comme nom de fichier (précédent :
+/// `nuage::cle_de_cache`).
+fn cle_de_cache_recherche(url: &str) -> String {
+    url.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 /// Adresse de recherche des photos d'un carré de `rayon_m` mètres de demi-côté autour de `centre`, éventuellement d'une
 /// seule séquence (mêmes paramètres que `metadata.search_url` du Python : `bbox`, `limit`, `collections`).
 fn url_recherche_sur(
@@ -893,12 +972,14 @@ fn url_recherche_sur(
 ) -> String {
     let dlat = rayon_m / METRES_PAR_DEGRE;
     let dlon = dlat / centre.lat.to_radians().cos().max(0.01);
+    // La bbox est étendue aux bords de la maille de 0,001° qui contient le carré d'origine : deux recherches
+    // proches partagent la même adresse, et le cache disque peut faire effet.
+    let lon_min = ((centre.lon - dlon) / MAILLE_BBOX).floor() * MAILLE_BBOX;
+    let lat_min = ((centre.lat - dlat) / MAILLE_BBOX).floor() * MAILLE_BBOX;
+    let lon_max = ((centre.lon + dlon) / MAILLE_BBOX).ceil() * MAILLE_BBOX;
+    let lat_max = ((centre.lat + dlat) / MAILLE_BBOX).ceil() * MAILLE_BBOX;
     let mut url = format!(
-        "{base}/search?bbox={:.7},{:.7},{:.7},{:.7}&limit={limite}",
-        centre.lon - dlon,
-        centre.lat - dlat,
-        centre.lon + dlon,
-        centre.lat + dlat,
+        "{base}/search?bbox={lon_min:.3},{lat_min:.3},{lon_max:.3},{lat_max:.3}&limit={limite}",
     );
     if let Some(sequence) = sequence {
         url.push_str(&format!("&collections={sequence}"));
@@ -922,7 +1003,7 @@ pub(crate) fn recherche_sequence_brute(
     if !identifiant_valide(sequence) {
         return Err(format!("identifiant de séquence invalide : {sequence}"));
     }
-    json(
+    json_recherche(
         client,
         &url_recherche(centre, rayon_m, Some(sequence), limite),
     )
@@ -984,7 +1065,7 @@ pub fn photos_autour_du_compte(
         return Err(format!("identifiant de séquence invalide : {sequence}"));
     }
     let url = url_recherche(centre, rayon_m, sequence, demandees);
-    let mut photos = photos_du_compte(parser_recherche(&json(client, &url)?)?, compte);
+    let mut photos = photos_du_compte(parser_recherche(&json_recherche(client, &url)?)?, compte);
     photos.truncate(limite);
     Ok(photos)
 }
@@ -1573,16 +1654,23 @@ mod tests {
             lon: 5.0,
             lat: 47.0,
         };
+        // Carré de 25 m de demi-côté autour de (5.0, 47.0) : étendu aux bords de la maille de 0,001°.
         let url = url_recherche(centre, 25.0, None, 20);
-        assert!(url.starts_with("https://api.panoramax.xyz/api/search?bbox=4.99"));
-        assert!(url.ends_with("&limit=20"), "{url}");
+        assert_eq!(
+            url,
+            "https://api.panoramax.xyz/api/search?bbox=4.999,46.999,5.001,47.001&limit=20"
+        );
         let sequence = "3b1c8eb3-bc89-41c2-a83a-a0f21adb7641";
         let url = url_recherche(centre, 25.0, Some(sequence), 100);
-        assert!(
-            url.ends_with(&format!("&limit=100&collections={sequence}")),
-            "{url}"
+        assert_eq!(
+            url,
+            format!(
+                "https://api.panoramax.xyz/api/search?bbox=4.999,46.999,5.001,47.001&limit=100&collections={sequence}"
+            )
         );
-        // Carré de 25 m de demi-côté : 0,000224° de latitude
+        // Le carré étendu contient le carré d'origine : aucune photo de bordure n'est perdue.
+        let dlat = 25.0 / METRES_PAR_DEGRE;
+        let dlon = dlat / centre.lat.to_radians().cos();
         let bbox: Vec<f64> = url["https://api.panoramax.xyz/api/search?bbox=".len()..]
             .split('&')
             .next()
@@ -1590,8 +1678,152 @@ mod tests {
             .split(',')
             .map(|n| n.parse().unwrap())
             .collect();
-        assert!((bbox[3] - bbox[1] - 2.0 * 25.0 / METRES_PAR_DEGRE).abs() < 1e-7);
-        assert!(bbox[2] - bbox[0] > bbox[3] - bbox[1]); // une longitude vaut moins de mètres qu'une latitude
+        assert!(
+            bbox[0] <= centre.lon - dlon && bbox[2] >= centre.lon + dlon,
+            "{bbox:?}"
+        );
+        assert!(
+            bbox[1] <= centre.lat - dlat && bbox[3] >= centre.lat + dlat,
+            "{bbox:?}"
+        );
+        // Bords alignés sur la maille : deux recherches proches partagent la même adresse.
+        for bord in bbox {
+            let milliemes = bord * 1000.0;
+            assert!(
+                (milliemes - milliemes.round()).abs() < 1e-6,
+                "hors maille : {bord}"
+            );
+        }
+        // Suivi à 80 m de demi-côté : le carré s'étale sur deux cases en longitude.
+        assert_eq!(
+            url_recherche(centre, 80.0, None, 20),
+            "https://api.panoramax.xyz/api/search?bbox=4.998,46.999,5.002,47.001&limit=20"
+        );
+        // Centre en retrait de la maille : les bords s'étendent jusqu'aux cases voisines.
+        let centre = LonLat {
+            lon: 5.0005,
+            lat: 47.0005,
+        };
+        assert_eq!(
+            url_recherche(centre, 25.0, None, 20),
+            "https://api.panoramax.xyz/api/search?bbox=5.000,47.000,5.001,47.001&limit=20"
+        );
+    }
+
+    #[test]
+    fn une_reponse_de_recherche_en_cache_evite_le_reseau() {
+        let dossier = std::env::temp_dir().join(format!(
+            "visura-test-recherche-cache-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dossier);
+        let client = ClientWeb::new(
+            crate::Application {
+                dossier_cache: "test",
+                agent: "test",
+            },
+            Some(dossier.clone()),
+        );
+        // Adresse injoignable : seule la cache peut répondre, sinon la requête échouerait.
+        let url = "https://127.0.0.1:1/search?bbox=4.999,46.999,5.001,47.001&limit=20";
+        let reponse = r#"{"type":"FeatureCollection","features":[]}"#;
+        // Entrée au format `{limit}\n{réponse}`, rangée sous la clé sans le limit.
+        let cle = cle_de_cache_recherche(&separer_limite(url).0);
+        assert!(cache::ecrire_si_place(
+            &dossier,
+            "recherches",
+            &cle,
+            &format!("20\n{reponse}")
+        ));
+        assert_eq!(json_recherche(&client, url).unwrap(), reponse);
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    #[test]
+    fn une_reponse_de_recherche_trop_ancienne_est_refaite() {
+        let dossier =
+            std::env::temp_dir().join(format!("visura-test-recherche-agee-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dossier);
+        let client = ClientWeb::new(
+            crate::Application {
+                dossier_cache: "test",
+                agent: "test",
+            },
+            Some(dossier.clone()),
+        );
+        let url = "https://127.0.0.1:1/search?bbox=4.999,46.999,5.001,47.001&limit=20";
+        let reponse = r#"{"type":"FeatureCollection","features":[]}"#;
+        let cle = cle_de_cache_recherche(&separer_limite(url).0);
+        assert!(cache::ecrire_si_place(
+            &dossier,
+            "recherches",
+            &cle,
+            &format!("20\n{reponse}")
+        ));
+        // Vieillir l'entrée de 6 minutes : au-delà de la fraîcheur de 5 minutes, la requête doit être refaite.
+        let chemin = dossier.join("recherches").join(format!("{cle}.json"));
+        let fichier = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&chemin)
+            .unwrap();
+        fichier
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(6 * 60))
+            .unwrap();
+        // Adresse injoignable : l'entrée périmée ne doit pas servir, la requête échoue.
+        assert!(json_recherche(&client, url).is_err());
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    #[test]
+    fn une_recherche_plus_petite_se_sert_de_la_grande_reponse_en_cache() {
+        let dossier = std::env::temp_dir().join(format!(
+            "visura-test-recherche-agregee-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dossier);
+        let client = ClientWeb::new(
+            crate::Application {
+                dossier_cache: "test",
+                agent: "test",
+            },
+            Some(dossier.clone()),
+        );
+        // Une réponse de 50 photos en cache, rangée sous la clé sans le limit.
+        let base = "https://127.0.0.1:1/search?bbox=4.999,46.999,5.001,47.001";
+        let reponse = r#"{"type":"FeatureCollection","features":[]}"#;
+        let cle = cle_de_cache_recherche(base);
+        assert!(cache::ecrire_si_place(
+            &dossier,
+            "recherches",
+            &cle,
+            &entree_de_cache(Some(50), reponse)
+        ));
+        // Une demande de 50 ou de 10 photos se sert de la réponse en cache : aucune requête réseau.
+        for limite in [50, 10] {
+            assert_eq!(
+                json_recherche(&client, &format!("{base}&limit={limite}")).unwrap(),
+                reponse
+            );
+        }
+        // Une demande de 200 photos dépasse la réponse en cache : elle est redemandée ; l'adresse
+        // injoignable échoue, la plus petite réponse ne sert pas la plus grande demande.
+        assert!(json_recherche(&client, &format!("{base}&limit=200")).is_err());
+        let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    #[test]
+    fn une_entree_de_cache_se_relis_son_limit() {
+        let reponse = r#"{"type":"FeatureCollection","features":[]}"#;
+        // Le limit demandé se range en première ligne, la réponse JSON ensuite.
+        assert_eq!(
+            separer_reponse_cache(&entree_de_cache(Some(200), reponse)),
+            Some((200, reponse.to_owned()))
+        );
+        // Une recherche par identifiants, sans limit, se range sous la plus grande valeur : elle sert toujours.
+        assert_eq!(
+            separer_reponse_cache(&entree_de_cache(None, reponse)),
+            Some((usize::MAX, reponse.to_owned()))
+        );
     }
 
     #[test]
