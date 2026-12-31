@@ -3,7 +3,7 @@
 
 # Feuille de route
 
-Date : 27/12/2026. Statut de chaque étape : fait, en cours ou à faire.
+Date : 31/12/2026. Statut de chaque étape : fait, en cours ou à faire.
 
 ## Objet
 
@@ -435,6 +435,10 @@ Versions portables Windows, fabriquées à la main par `windows-portable.yml` :
   LiDAR HD (profils et analyse fine), seconde photo proposée d'après la précision attendue, sol du véhicule masqué
   accordé au relief, route mieux choisie aux croisements, photos noires en OpenGL corrigées, revue de code.
   Première AppImage Linux (`linux-appimage.yml`).
+- 0.1.2 (31/12/2026) : simulation d'aménagements (marquage, bande cyclable, effacement, panneaux et mâts, export
+  avant/après), export PDF des profils et des fiches SIG refait, avance rapide fluide jusqu'à 16×, recherche par
+  coordonnées ou identifiant de photo, clic droit et échelle sur la carte, raccourcis clavier, mesures renommables,
+  dessin allégé, README illustré.
 
 Guide, version portable Windows et installation Linux. À étudier avant une large diffusion : installateur, signature
 du programme Windows, message « nouvelle version disponible ».

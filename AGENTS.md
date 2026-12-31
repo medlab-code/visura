@@ -69,7 +69,8 @@ contient que des corrections.
 1. Sur la branche préparée : `tools/avis-securite.py` (avis de sécurité sur les dépendances) et empreintes des actions
    GitHub à jour dans `.github/workflows`.
 2. Sur la même branche : numéro de version dans `Cargo.toml`, puis `assets/composer-accueil.py` (voir
-   `assets/LISEZMOI.md`), sinon la compilation échoue. Ajouter la version à la liste de `docs/FEUILLE-DE-ROUTE.md`.
+   `assets/LISEZMOI.md`), sinon la compilation échoue. Ajouter la version à la liste de `docs/FEUILLE-DE-ROUTE.md` et mettre
+   à jour les liens de téléchargement du `README.md` (ils contiennent le numéro de version).
 3. Contrôles de fin de lot, puis `controles.yml` lancé sur cette branche.
 4. Avancer `main` jusqu'à cette branche, puis poser l'étiquette `vX.Y.Z` sur `main`. L'étiquette lance
    `windows-portable.yml` (archive Windows) et `linux-appimage.yml` (AppImage), chacune avec son empreinte SHA-256.

@@ -11,8 +11,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/medlab-code/visura/releases/latest"><b>Télécharger pour Windows ou Linux</b></a>
-  &nbsp;·&nbsp; <a href="#installer">Installer</a>
+  <b>Télécharger la version 0.1.2 :</b>
+  <a href="https://github.com/medlab-code/visura/releases/download/v0.1.2/visura-0.1.2-windows-x64-portable.zip"><b>Windows (portable)</b></a>
+  &nbsp;·&nbsp; <a href="https://github.com/medlab-code/visura/releases/download/v0.1.2/visura-0.1.2-linux-x86_64.AppImage"><b>Linux (AppImage)</b></a>
+</p>
+
+<p align="center">
+  <a href="#installer">Installer</a>
   &nbsp;·&nbsp; <a href="#raccourcis-clavier">Raccourcis clavier</a>
 </p>
 
@@ -107,15 +112,16 @@ flèche de direction, une entrée d'agglomération ou un lieu-dit, on saisit le 
 
 ## Installer
 
-**Windows 10 et 11** : télécharger l'archive de la [dernière version](https://github.com/medlab-code/visura/releases/latest),
+**Windows 10 et 11** : télécharger [visura-0.1.2-windows-x64-portable.zip](https://github.com/medlab-code/visura/releases/download/v0.1.2/visura-0.1.2-windows-x64-portable.zip),
 l'extraire et lancer `visura.exe`. Ni installation, ni droits d'administrateur.
 
-**Linux 64 bits** : télécharger l'AppImage de la [dernière version](https://github.com/medlab-code/visura/releases/latest), la
-rendre exécutable (`chmod +x visura-*.AppImage`) et la lancer. Il faut glibc 2.35 ou plus : Ubuntu 22.04, Debian 12,
-Fedora 36 et suivantes.
+**Linux 64 bits** : télécharger [visura-0.1.2-linux-x86_64.AppImage](https://github.com/medlab-code/visura/releases/download/v0.1.2/visura-0.1.2-linux-x86_64.AppImage),
+le rendre exécutable (`chmod +x visura-0.1.2-linux-x86_64.AppImage`) et le lancer. Il faut glibc 2.35 ou plus : Ubuntu
+22.04, Debian 12, Fedora 36 et suivantes.
 
 Une carte graphique et un accès à Internet sont nécessaires. Le programme Windows n'est pas signé : un avertissement peut
-s'afficher au premier lancement. L'empreinte SHA-256 de chaque fichier est jointe.
+s'afficher au premier lancement. L'empreinte SHA-256 de chaque fichier est jointe à la
+[page de la version](https://github.com/medlab-code/visura/releases/latest), avec les nouveautés.
 
 <details>
 <summary><b>Compiler depuis les sources (Linux)</b></summary>
