@@ -114,14 +114,14 @@ impl Integrale {
 /// Centres (ligne, colonne) des blocs retenus : assez dans la zone sûre des deux dessins, `garder` (s'il est donné) vrai
 /// au centre.
 fn blocs_retenus(
-    a: &Dessin,
-    b: &Dessin,
+    a: crate::dessus::raccords::dessin::VueDessin<'_>,
+    b: crate::dessus::raccords::dessin::VueDessin<'_>,
     repere: &Repere,
     p: &Parametres,
     garder: Option<&[bool]>,
 ) -> Vec<(usize, usize)> {
     let (lignes, colonnes) = (repere.lignes, repere.colonnes);
-    let sures = |d: &Dessin| {
+    let sures = |d: crate::dessus::raccords::dessin::VueDessin<'_>| {
         Integrale::de(
             d.sur.iter().map(|&s| f64::from(u8::from(s))),
             lignes,
@@ -367,6 +367,17 @@ pub fn mesurer(
     p: &Parametres,
     garder: Option<&[bool]>,
 ) -> Vec<Mesure> {
+    mesurer_vues(a.vue(), b.vue(), repere, p, garder)
+}
+
+/// Comme [`mesurer`], sur des vues empruntées.
+pub(crate) fn mesurer_vues(
+    a: crate::dessus::raccords::dessin::VueDessin<'_>,
+    b: crate::dessus::raccords::dessin::VueDessin<'_>,
+    repere: &Repere,
+    p: &Parametres,
+    garder: Option<&[bool]>,
+) -> Vec<Mesure> {
     let centres = blocs_retenus(a, b, repere, p, garder);
     if centres.is_empty() {
         return Vec::new();
@@ -375,7 +386,7 @@ pub fn mesurer(
     let utile: Vec<f64> = b
         .passe_haut
         .iter()
-        .zip(&b.sur)
+        .zip(b.sur)
         .map(|(&v, &sur)| if sur { f64::from(v) } else { 0.0 })
         .collect();
     let somme = Integrale::de(utile.iter().copied(), lignes, colonnes);

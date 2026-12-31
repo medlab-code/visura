@@ -197,7 +197,7 @@ fn paires(entrees: &[Entree]) -> Vec<(usize, usize)> {
 fn equations_de_la_paire(
     (i, j): (usize, usize),
     entrees: &[Entree],
-    dessins: &[Dessin],
+    dessins: &[crate::dessus::raccords::dessin::VueDessin<'_>],
     corrections: &[Correction],
     repere: &Repere,
 ) -> Vec<Equation> {
@@ -207,7 +207,7 @@ fn equations_de_la_paire(
             jacobienne[q][0] * mesure.direction[0] + jacobienne[q][1] * mesure.direction[1]
         })
     };
-    blocs::mesurer(&dessins[i], &dessins[j], repere, &POUR_L_AJUSTEMENT, None)
+    blocs::mesurer_vues(dessins[i], dessins[j], repere, &POUR_L_AJUSTEMENT, None)
         .into_iter()
         .map(|mesure| Equation {
             paire: (i, j),
@@ -235,29 +235,53 @@ pub(crate) fn ajuster_avec_arret(
     repere: &Repere,
     arret: &AtomicBool,
 ) -> Option<Result<Ajuste, PeuDeMesures>> {
+    ajuster_avec_initiaux(entrees, libres, repere, None, arret)
+}
+
+/// Comme [`ajuster_avec_arret`], en réutilisant les dessins initiaux `initiaux` au premier tour lorsqu'ils sont fournis.
+pub(crate) fn ajuster_avec_initiaux(
+    entrees: &[Entree],
+    libres: &[Libre],
+    repere: &Repere,
+    initiaux: Option<&[crate::dessus::raccords::dessin::VueDessin<'_>]>,
+    arret: &AtomicBool,
+) -> Option<Result<Ajuste, PeuDeMesures>> {
     let paires = paires(entrees);
     let mut corrections = vec![[0.0; INCONNUES]; entrees.len()];
     let a_priori: Vec<f64> = libres.iter().map(|l| l.a_priori).collect();
     let mut dernier = None;
-    for _ in 0..TOURS {
+    for tour in 0..TOURS {
         if arret.load(Ordering::Relaxed) {
             return None;
         }
-        let dessins = en_parallele(&(0..entrees.len()).collect::<Vec<_>>(), |&k| {
-            dessiner(
-                &entrees[k].camera,
-                &corrections[k],
-                entrees[k].panorama,
-                repere,
-                PORTEE_SURE,
-            )
-        });
-        let equations: Vec<Equation> = en_parallele(&paires, |&paire| {
-            equations_de_la_paire(paire, entrees, &dessins, &corrections, repere)
-        })
-        .into_iter()
-        .flatten()
-        .collect();
+        let equations: Vec<Equation> = if tour == 0
+            && let Some(vues) = initiaux
+        {
+            en_parallele(&paires, |&paire| {
+                equations_de_la_paire(paire, entrees, vues, &corrections, repere)
+            })
+            .into_iter()
+            .flatten()
+            .collect()
+        } else {
+            let dessins = en_parallele(&(0..entrees.len()).collect::<Vec<_>>(), |&k| {
+                dessiner(
+                    &entrees[k].camera,
+                    &corrections[k],
+                    entrees[k].panorama,
+                    repere,
+                    PORTEE_SURE,
+                )
+            });
+            let vues: Vec<crate::dessus::raccords::dessin::VueDessin<'_>> =
+                dessins.iter().map(Dessin::vue).collect();
+            en_parallele(&paires, |&paire| {
+                equations_de_la_paire(paire, entrees, &vues, &corrections, repere)
+            })
+            .into_iter()
+            .flatten()
+            .collect()
+        };
         let (lignes, y) = systeme(&equations, libres, &corrections);
         let solution = match moindres_carres(&lignes, &y, &a_priori) {
             Ok(solution) => solution,

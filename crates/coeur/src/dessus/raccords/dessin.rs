@@ -78,6 +78,51 @@ pub struct Dessin {
     pub sur: Vec<bool>,
 }
 
+/// Vue empruntée d'un dessin (évite de cloner `passe_haut` et `vu` entre les deux portées).
+#[derive(Clone, Copy)]
+pub(crate) struct VueDessin<'a> {
+    pub passe_haut: &'a [f32],
+    pub vu: &'a [bool],
+    pub sur: &'a [bool],
+}
+
+impl Dessin {
+    pub(crate) fn vue(&self) -> VueDessin<'_> {
+        VueDessin {
+            passe_haut: &self.passe_haut,
+            vu: &self.vu,
+            sur: &self.sur,
+        }
+    }
+}
+
+/// Dessin d'une photo à sa pose d'origine, partagé entre le tour 1 d'ajustement ([`PORTEE_SURE`]) et le contrôle de
+/// départ ([`PORTEE_DU_CONTROLE`]).
+pub(crate) struct DessinInitial {
+    pub passe_haut: Vec<f32>,
+    pub vu: Vec<bool>,
+    pub sur_ajustement: Vec<bool>,
+    pub sur_controle: Vec<bool>,
+}
+
+impl DessinInitial {
+    pub(crate) fn vue_ajustement(&self) -> VueDessin<'_> {
+        VueDessin {
+            passe_haut: &self.passe_haut,
+            vu: &self.vu,
+            sur: &self.sur_ajustement,
+        }
+    }
+
+    pub(crate) fn vue_controle(&self) -> VueDessin<'_> {
+        VueDessin {
+            passe_haut: &self.passe_haut,
+            vu: &self.vu,
+            sur: &self.sur_controle,
+        }
+    }
+}
+
 /// Dessine la photo de `camera`, corrigée de `d`, lue dans `panorama`. `portee` : distance (m) de la caméra jusqu'où un
 /// pixel est « sûr ».
 pub fn dessiner(
@@ -120,6 +165,53 @@ pub fn dessiner(
         passe_haut: passe_haut(&gris, &vu, repere.lignes, repere.colonnes),
         vu,
         sur,
+    }
+}
+
+/// Dessine la photo à sa pose d'origine en une seule projection et un seul passe-haut pour les deux portées
+/// ([`PORTEE_SURE`] et [`PORTEE_DU_CONTROLE`]).
+pub(crate) fn dessiner_initial(
+    camera: &Camera,
+    panorama: &Panorama,
+    repere: &Repere,
+) -> DessinInitial {
+    let vue = camera.vue(&[0.0; crate::dessus::raccords::camera::INCONNUES]);
+    let n = repere.points.len();
+    let (mut gris, mut vu) = (vec![0.0_f32; n], vec![false; n]);
+    let (mut sur_ajustement, mut sur_controle) = (vec![false; n], vec![false; n]);
+    for (k, point) in repere.points.iter().enumerate() {
+        let depuis_la_camera = [
+            point[0] - vue.position[0],
+            point[1] - vue.position[1],
+            point[2] - vue.position[2],
+        ];
+        let (x, y) = vue.projection.pixel(depuis_la_camera);
+        let Some(valeur) = panorama.lire(x, y) else {
+            continue;
+        };
+        let au_sol = PointLocal {
+            est: depuis_la_camera[0],
+            nord: depuis_la_camera[1],
+        };
+        let denivele = point[2] - camera.niveau;
+        if camera
+            .photo
+            .contour
+            .cache_avec(au_sol, denivele, &vue.pose, &vue.projection)
+        {
+            continue;
+        }
+        gris[k] = valeur;
+        vu[k] = true;
+        let distance = depuis_la_camera[0].hypot(depuis_la_camera[1]);
+        sur_ajustement[k] = distance <= PORTEE_SURE;
+        sur_controle[k] = distance <= PORTEE_DU_CONTROLE;
+    }
+    DessinInitial {
+        passe_haut: passe_haut(&gris, &vu, repere.lignes, repere.colonnes),
+        vu,
+        sur_ajustement,
+        sur_controle,
     }
 }
 
@@ -244,6 +336,40 @@ mod tests {
         assert!(large.sur[pixel_a(12.0, 0.0)]);
         // Un panorama uni n'a aucun détail
         assert!(dessin.passe_haut.iter().all(|h| h.abs() < 1e-3));
+    }
+
+    #[test]
+    fn dessiner_initial_correspond_aux_deux_portees() {
+        use crate::dessus::contour::Contour;
+        use crate::dessus::raccords::camera::Sol;
+        use crate::dessus::scenes::une_pose;
+        use crate::dessus::source::PhotoDessus;
+        let pose = PoseDessus {
+            niveau_sol: None,
+            ..une_pose(2.0, 0.0, 0.0, 0.0)
+        };
+        let contour = Contour::Ellipse;
+        let photo = PhotoDessus::nouvelle(
+            PointLocal {
+                est: 0.0,
+                nord: 0.0,
+            },
+            &pose,
+            &contour,
+        );
+        let camera = Camera::nouvelle(photo, Sol::nouveau(None));
+        let panorama =
+            Panorama::depuis_rgba(64, 32, &[100, 100, 100, 255].repeat(64 * 32)).unwrap();
+        let repere = Repere::autour(&camera);
+        let ajust = dessiner(&camera, &[0.0; 6], &panorama, &repere, PORTEE_SURE);
+        let ctrl = dessiner(&camera, &[0.0; 6], &panorama, &repere, PORTEE_DU_CONTROLE);
+        let initial = dessiner_initial(&camera, &panorama, &repere);
+        assert_eq!(initial.vu, ajust.vu);
+        assert_eq!(initial.vu, ctrl.vu);
+        assert_eq!(initial.sur_ajustement, ajust.sur);
+        assert_eq!(initial.sur_controle, ctrl.sur);
+        assert_eq!(initial.passe_haut, ajust.passe_haut);
+        assert_eq!(initial.passe_haut, ctrl.passe_haut);
     }
 
     #[test]

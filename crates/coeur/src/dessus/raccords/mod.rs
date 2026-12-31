@@ -35,16 +35,16 @@ use geo::geodesie::LonLat;
 
 use crate::dessus::pose::{OrigineInclinaison, PoseDessus, SIGMA_ROUTE, SIGMA_TANGAGE_RACCORDS};
 use crate::dessus::raccords::ajustement::{
-    Ajuste, EcartRestant, Entree, Libre, PeuDeMesures, ajuster_avec_arret,
+    Ajuste, EcartRestant, Entree, Libre, PeuDeMesures, ajuster_avec_initiaux,
 };
 use crate::dessus::raccords::camera::{
     A_GAUCHE, Camera, Correction, HAUTEUR, INCONNUES, LACET, LE_LONG, ROULIS, Sol, TANGAGE,
 };
-use crate::dessus::raccords::controle::{controler_au_bord, ecart_au_bord};
+use crate::dessus::raccords::controle::{controler_au_bord, ecart_au_bord_depuis_vues};
 use crate::dessus::raccords::deformation::ChampDeformation;
-use crate::dessus::raccords::dessin::Repere;
+use crate::dessus::raccords::dessin::{DessinInitial, Repere, VueDessin, dessiner_initial};
 use crate::dessus::raccords::gris::Panorama;
-use crate::dessus::raccords::outils::en_meme_temps;
+use crate::dessus::raccords::outils::{en_meme_temps, en_parallele};
 use crate::dessus::source::Photos;
 use crate::repere::{PointLocal, vers_geographique};
 
@@ -290,6 +290,28 @@ pub(crate) struct Calcul {
     ecarts_bord: Vec<EcartRestant>,
 }
 
+/// Données communes aux essais d'un recalage : caméras, repère commun et dessins initiaux à pose d'origine.
+struct Base<'a> {
+    entrees: Vec<Entree<'a>>,
+    repere: Repere,
+    initiaux: Vec<DessinInitial>,
+}
+
+impl<'a> Base<'a> {
+    fn preparer(photos: &Photos<'a>, panoramas: &[&'a Panorama]) -> Self {
+        let entrees = entrees_de(photos, panoramas);
+        let repere = Repere::autour(&entrees[0].camera);
+        let initiaux = en_parallele(&(0..entrees.len()).collect::<Vec<_>>(), |&k| {
+            dessiner_initial(&entrees[k].camera, entrees[k].panorama, &repere)
+        });
+        Self {
+            entrees,
+            repere,
+            initiaux,
+        }
+    }
+}
+
 /// Ajuste les poses et mesure l'écart au bord avant et après.
 #[cfg(test)]
 pub(crate) fn calculer(photos: &Photos, panoramas: &[&Panorama]) -> Result<Calcul, Refus> {
@@ -297,6 +319,7 @@ pub(crate) fn calculer(photos: &Photos, panoramas: &[&Panorama]) -> Result<Calcu
 }
 
 /// Comme [`calculer`], mais s'interrompt et renvoie `None` dès que `arret` passe à `true`.
+#[cfg(test)]
 fn calculer_avec_arret(
     photos: &Photos,
     panoramas: &[&Panorama],
@@ -308,19 +331,29 @@ fn calculer_avec_arret(
     if photos.voisines.is_empty() || panoramas.len() != 1 + photos.voisines.len() {
         return Some(Err(Refus::DonneesIncompletes));
     }
-    let entrees = entrees_de(photos, panoramas);
-    let repere = Repere::autour(&entrees[0].camera);
-    let libres = inconnues_libres(photos.affichee.pose, photos.voisines.len());
+    let base = Base::preparer(photos, panoramas);
+    let initiaux: Vec<&DessinInitial> = base.initiaux.iter().collect();
+    calculer_sur_base(&base.entrees, &base.repere, &initiaux, arret)
+}
+
+fn calculer_sur_base(
+    entrees: &[Entree],
+    repere: &Repere,
+    initiaux: &[&DessinInitial],
+    arret: &AtomicBool,
+) -> Option<Result<Calcul, Refus>> {
+    let libres = inconnues_libres(entrees[0].camera.photo.pose, entrees.len() - 1);
     let voisines: Vec<usize> = (1..entrees.len()).collect();
-    let nulles = vec![[0.0; INCONNUES]; entrees.len()];
+    let vues_ajustement: Vec<VueDessin<'_>> = initiaux.iter().map(|d| d.vue_ajustement()).collect();
+    let vues_controle: Vec<VueDessin<'_>> = initiaux.iter().map(|d| d.vue_controle()).collect();
     // L'écart de départ ne dépend pas de l'ajustement : calculé en même temps
     let (ajuste, avant) = en_meme_temps(
-        || ajuster_avec_arret(&entrees, &libres, &repere, arret),
+        || ajuster_avec_initiaux(entrees, &libres, repere, Some(&vues_ajustement), arret),
         || {
             if arret.load(Ordering::Relaxed) {
                 None
             } else {
-                Some(ecart_au_bord(&entrees, &voisines, &nulles, &repere))
+                Some(ecart_au_bord_depuis_vues(&vues_controle, &voisines, repere))
             }
         },
     );
@@ -331,7 +364,7 @@ fn calculer_avec_arret(
     if arret.load(Ordering::Relaxed) {
         return None;
     }
-    let apres = match controler_au_bord(&entrees, &voisines, &ajuste.corrections, &repere) {
+    let apres = match controler_au_bord(entrees, &voisines, &ajuste.corrections, repere) {
         Some(apres) => apres,
         None => return Some(Err(Refus::BordSansMesures)),
     };
@@ -382,7 +415,12 @@ pub fn recaler_avec_arret(
     if arret.load(Ordering::Relaxed) {
         return None;
     }
-    let refus = match recaler_ensemble(photos, panoramas, arret)? {
+    if photos.voisines.is_empty() || panoramas.len() != 1 + photos.voisines.len() {
+        return Some(Err(Refus::DonneesIncompletes));
+    }
+    let base = Base::preparer(photos, panoramas);
+    let initiaux: Vec<&DessinInitial> = base.initiaux.iter().collect();
+    let refus = match recaler_ensemble_sur_base(&base.entrees, &base.repere, &initiaux, arret)? {
         Ok(recalage) => return Some(Ok(recalage)),
         Err(refus @ (Refus::DonneesIncompletes | Refus::DejaBienCalees { .. })) => {
             return Some(Err(refus));
@@ -397,7 +435,7 @@ pub fn recaler_avec_arret(
         if arret.load(Ordering::Relaxed) {
             return None;
         }
-        if let Some(recalage) = recaler_sur_une_seule(photos, panoramas, voisine, arret)?
+        if let Some(recalage) = recaler_sur_une_seule(photos, &base, voisine, arret)?
             && recalage.ecart_apres <= ECART_BIEN_CALE
             && meilleur
                 .as_ref()
@@ -413,16 +451,22 @@ pub fn recaler_avec_arret(
 /// correction ni déformation. Renvoie `None` si `arret` est demandé, `Some(None)` si cet essai est refusé.
 fn recaler_sur_une_seule(
     photos: &Photos,
-    panoramas: &[&Panorama],
+    base: &Base,
     voisine: usize,
     arret: &AtomicBool,
 ) -> Option<Option<Recalage>> {
-    let une_seule = Photos {
-        voisines: std::slice::from_ref(&photos.voisines[voisine]),
-        ..*photos
-    };
-    let Ok(mut recalage) =
-        recaler_ensemble(&une_seule, &[panoramas[0], panoramas[voisine + 1]], arret)?
+    let entrees = [
+        Entree {
+            camera: base.entrees[0].camera,
+            panorama: base.entrees[0].panorama,
+        },
+        Entree {
+            camera: base.entrees[voisine + 1].camera,
+            panorama: base.entrees[voisine + 1].panorama,
+        },
+    ];
+    let initiaux = [&base.initiaux[0], &base.initiaux[voisine + 1]];
+    let Ok(mut recalage) = recaler_ensemble_sur_base(&entrees, &base.repere, &initiaux, arret)?
     else {
         return Some(None);
     };
@@ -462,10 +506,11 @@ pub(crate) fn refus_ou_deja_bien_calees(refus: Refus, ecart: f64) -> Refus {
     }
 }
 
-/// Recalage de la photo affichée et de toutes les voisines ensemble.
-fn recaler_ensemble(
-    photos: &Photos,
-    panoramas: &[&Panorama],
+/// Recalage de la photo affichée et de toutes les voisines présentes dans `entrees`.
+fn recaler_ensemble_sur_base(
+    entrees: &[Entree],
+    repere: &Repere,
+    initiaux: &[&DessinInitial],
     arret: &AtomicBool,
 ) -> Option<Result<Recalage, Refus>> {
     let Calcul {
@@ -473,7 +518,7 @@ fn recaler_ensemble(
         ecart_avant,
         ecart_apres,
         ecarts_bord,
-    } = match calculer_avec_arret(photos, panoramas, arret)? {
+    } = match calculer_sur_base(entrees, repere, initiaux, arret)? {
         Ok(calcul) => calcul,
         Err(refus) => return Some(Err(refus)),
     };
@@ -487,8 +532,7 @@ fn recaler_ensemble(
         };
         return Some(Err(refus_ou_deja_bien_calees(refus, ecart_avant)));
     }
-    let entrees = entrees_de(photos, panoramas);
-    let origine = photos.affichee.pose.position;
+    let origine = entrees[0].camera.photo.pose.position;
     let affichee = PoseDessus {
         position: origine,
         ..pose_recalee(&entrees[0].camera, &ajuste.corrections[0], origine)

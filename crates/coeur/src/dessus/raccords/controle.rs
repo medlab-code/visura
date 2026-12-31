@@ -11,7 +11,9 @@
 use crate::dessus::raccords::ajustement::{EcartRestant, Entree};
 use crate::dessus::raccords::blocs::{self, POUR_LE_CONTROLE};
 use crate::dessus::raccords::camera::Correction;
-use crate::dessus::raccords::dessin::{Dessin, PIXEL, PORTEE_DU_CONTROLE, Repere, dessiner};
+use crate::dessus::raccords::dessin::{
+    Dessin, PIXEL, PORTEE_DU_CONTROLE, Repere, VueDessin, dessiner,
+};
 use crate::dessus::raccords::outils::en_parallele;
 use crate::mediane::mediane;
 use crate::repere::PointLocal;
@@ -53,6 +55,38 @@ pub struct ControleBord {
     pub ecarts: Vec<EcartRestant>,
 }
 
+/// Contrôle au bord sur des vues déjà dessinées (`vues[0]` : la photo affichée, `vues[1..]` : les `voisines`).
+pub(crate) fn controler_depuis_vues(
+    vues: &[VueDessin<'_>],
+    voisines: &[usize],
+    repere: &Repere,
+) -> Option<ControleBord> {
+    let bande = bande(vues[0].vu, repere.lignes, repere.colonnes);
+    let mesures: Vec<Vec<EcartRestant>> = en_parallele(
+        &voisines.iter().copied().zip(&vues[1..]).collect::<Vec<_>>(),
+        |&(v, voisine)| {
+            blocs::mesurer_vues(vues[0], *voisine, repere, &POUR_LE_CONTROLE, Some(&bande))
+                .into_iter()
+                .map(|m| EcartRestant {
+                    paire: (0, v),
+                    point: PointLocal {
+                        est: m.point[0],
+                        nord: m.point[1],
+                    },
+                    direction: m.direction,
+                    valeur: m.ecart,
+                })
+                .collect()
+        },
+    );
+    let ecarts: Vec<EcartRestant> = mesures.into_iter().flatten().collect();
+    if ecarts.len() < MESURES_AU_BORD_MIN {
+        return None;
+    }
+    let mediane = mediane(ecarts.iter().map(|e| e.valeur.abs()))?;
+    Some(ControleBord { mediane, ecarts })
+}
+
 /// Écart médian (m, valeur absolue) et écarts au bord du véhicule masqué de `entrees[0]`, les photos corrigées de
 /// `corrections`. `None` s'il y a moins de [`MESURES_AU_BORD_MIN`] mesures. Seules comptent les paires de la photo
 /// affichée avec chacune des voisines `voisines` (rangs dans `entrees`).
@@ -72,40 +106,17 @@ pub fn controler_au_bord(
             PORTEE_DU_CONTROLE,
         )
     });
-    let bande = bande(&dessins[0].vu, repere.lignes, repere.colonnes);
-    let mesures: Vec<Vec<EcartRestant>> = en_parallele(
-        &voisines
-            .iter()
-            .copied()
-            .zip(&dessins[1..])
-            .collect::<Vec<_>>(),
-        |&(v, voisine)| {
-            blocs::mesurer(
-                &dessins[0],
-                voisine,
-                repere,
-                &POUR_LE_CONTROLE,
-                Some(&bande),
-            )
-            .into_iter()
-            .map(|m| EcartRestant {
-                paire: (0, v),
-                point: PointLocal {
-                    est: m.point[0],
-                    nord: m.point[1],
-                },
-                direction: m.direction,
-                valeur: m.ecart,
-            })
-            .collect()
-        },
-    );
-    let ecarts: Vec<EcartRestant> = mesures.into_iter().flatten().collect();
-    if ecarts.len() < MESURES_AU_BORD_MIN {
-        return None;
-    }
-    let mediane = mediane(ecarts.iter().map(|e| e.valeur.abs()))?;
-    Some(ControleBord { mediane, ecarts })
+    let vues: Vec<VueDessin<'_>> = dessins.iter().map(Dessin::vue).collect();
+    controler_depuis_vues(&vues, voisines, repere)
+}
+
+/// Écart médian (m, valeur absolue) au bord du véhicule masqué sur des vues déjà dessinées.
+pub(crate) fn ecart_au_bord_depuis_vues(
+    vues: &[VueDessin<'_>],
+    voisines: &[usize],
+    repere: &Repere,
+) -> Option<f64> {
+    controler_depuis_vues(vues, voisines, repere).map(|c| c.mediane)
 }
 
 /// Écart médian (m, valeur absolue) au bord du véhicule masqué de `entrees[0]`, les photos corrigées de `corrections`.
