@@ -1009,8 +1009,8 @@ fn noms_des_reperes(
     etager(noms, x)
 }
 
-/// Étage les noms sans qu'un pointillé en traverse un autre : un nom écrit à droite passe au-dessus de ceux des repères
-/// plus à droite, qu'il recouvrirait ; de même à gauche.
+/// Étage les noms sans chevauchement de texte ni croisement avec un pointillé : les noms écrits à droite sont traités
+/// par `d` croissant (et ceux à gauche par `d` décroissant), chaque nom montant d'une rangée tant qu'il en gêne un déjà posé.
 fn etager(mut noms: Vec<Nom>, x: &impl Fn(f64) -> f32) -> Vec<Nom> {
     noms.sort_by(|a, b| {
         let vers_le_texte = if a.a_droite {

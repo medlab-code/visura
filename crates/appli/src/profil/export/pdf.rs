@@ -192,8 +192,13 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
     {
         let mut surface = page.surface();
 
-        let (bas_entete, qr_rect) =
-            dessiner_entete(&mut surface, &ctx, x0, y0, w, donnees, qr.as_ref());
+        let (bas_entete, qr_rect) = dessiner_entete(
+            &mut surface,
+            &ctx,
+            Zone::new(x0, y0, w, HAUTEUR_ENTETE),
+            donnees,
+            qr.as_ref(),
+        );
         rect_qr = qr_rect;
 
         let y_pied = HAUTEUR_A4 - MARGE_Y - HAUTEUR_PIED;
@@ -260,7 +265,12 @@ pub fn encoder_pdf(donnees: &DonneesPdf) -> Result<Vec<u8>, String> {
     }
 
     // Lien cliquable sur l'encadré QR vers la photo Panoramax.
-    if let Some((qx, qy, qw, qh)) = rect_qr
+    if let Some(Zone {
+        x: qx,
+        y: qy,
+        w: qw,
+        h: qh,
+    }) = rect_qr
         && let Some(rect) = Rect::from_xywh(qx, qy, qw, qh)
     {
         let annot = LinkAnnotation::new(
@@ -347,16 +357,16 @@ fn parser_cartouche(voie: &str) -> (String, CartoucheStyle) {
     )
 }
 
-#[allow(clippy::type_complexity)]
 fn dessiner_entete(
     surface: &mut Surface,
     ctx: &Ctx,
-    x0: f32,
-    y0: f32,
-    w: f32,
+    zone: Zone,
     donnees: &DonneesPdf,
     qr: Option<&QrCode>,
-) -> (f32, Option<(f32, f32, f32, f32)>) {
+) -> (f32, Option<Zone>) {
+    let Zone {
+        x: x0, y: y0, w, ..
+    } = zone;
     let centre_y = y0 + HAUTEUR_ENTETE * 0.5 - 1.5;
 
     // 1. Cartouche routier à gauche (centré verticalement sur le couple titre + sous-titre).
@@ -385,9 +395,10 @@ fn dessiner_entete(
     let qr_box_x = x0 + w - qr_box_w;
     let qr_box_y = y0 + (HAUTEUR_ENTETE - qr_box_h - 3.0) * 0.5;
     let rect_qr = if let Some(code) = qr {
+        let zone_qr = Zone::new(qr_box_x, qr_box_y, qr_box_w, qr_box_h);
         rect_arrondi(
             surface,
-            Zone::new(qr_box_x, qr_box_y, qr_box_w, qr_box_h),
+            zone_qr,
             2.5,
             Some(Color32::WHITE),
             Some((BORD, 0.7)),
@@ -402,7 +413,7 @@ fn dessiner_entete(
             Zone::new(qr_box_x, qy + COTE_QR + 0.3, qr_box_w, 7.0),
             StyleTexte::new(4.2, true, TEXTE_2),
         );
-        Some((qr_box_x, qr_box_y, qr_box_w, qr_box_h))
+        Some(zone_qr)
     } else {
         None
     };
