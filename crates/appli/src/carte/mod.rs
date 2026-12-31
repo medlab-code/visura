@@ -277,6 +277,8 @@ pub struct Carte {
     version_contour_recherche: u64,
     /// Filaire, masque et contours, déjà triangulés.
     couches_fixes: CacheCouches,
+    /// Anneaux du territoire projetés à l'écran pour couper la ligne de cap.
+    limites_territoire: CacheLimitesTerritoire,
     /// Place de la carte la dernière fois qu'elle a été dessinée, gardée quand elle est cachée : les cadrages s'en servent.
     derniere_zone: Option<Rect>,
     /// La carte est cachée (photo en plein écran).
@@ -536,23 +538,52 @@ fn dessiner_trait_cerne(peintre: &Painter, points: Vec<Pos2>, epaisseur: f32) {
     peintre.add(Shape::line(points, Stroke::new(epaisseur, Color32::WHITE)));
 }
 
+/// Anneaux du territoire projetés et décimés à l'écran, gardés tant que le contour et la vue ne bougent pas.
+#[derive(Default)]
+struct CacheLimitesTerritoire {
+    cle: Option<(u64, VueCarte)>,
+    limites: Vec<Vec<Pos2>>,
+}
+
+impl CacheLimitesTerritoire {
+    fn obtenir(
+        &mut self,
+        territoire: &Territoire,
+        vue: &VueCarte,
+        projector: &Projector,
+    ) -> &[Vec<Pos2>] {
+        let version = territoire.version();
+        let meme_cle = self
+            .cle
+            .as_ref()
+            .is_some_and(|(v, ancienne)| *v == version && ancienne == vue);
+        if !meme_cle {
+            self.limites = territoire
+                .contour()
+                .iter()
+                .flat_map(|contour| contour.anneaux.iter().chain(&contour.enclaves))
+                .map(|anneau| anneau_a_l_ecran(projector, anneau))
+                .collect();
+            self.cle = Some((version, vue.clone()));
+        }
+        &self.limites
+    }
+}
+
 /// Cône de vue de la photo, et ligne de cap depuis l'arc du cône. La ligne ne sort pas du département.
 fn dessiner_visee(
     peintre: &Painter,
     projector: &Projector,
     marqueur: Marqueur,
     territoire: &Territoire,
+    vue: &VueCarte,
+    cache_limites: &mut CacheLimitesTerritoire,
 ) {
     let centre = projeter(projector, marqueur.position);
     if territoire.contient(marqueur.position) {
-        let limites: Vec<Vec<Pos2>> = territoire
-            .contour()
-            .iter()
-            .flat_map(|contour| contour.anneaux.iter().chain(&contour.enclaves))
-            .map(|anneau| anneau_a_l_ecran(projector, anneau))
-            .collect();
+        let limites = cache_limites.obtenir(territoire, vue, projector);
         let bord = bout_de_la_ligne_de_cap(centre, marqueur.cap, peintre.clip_rect());
-        let bout = arreter_aux_limites(centre, bord, &limites);
+        let bout = arreter_aux_limites(centre, bord, limites);
         if let Some(depart) = depart_de_la_ligne_de_cap(centre, bout) {
             dessiner_trait_cerne(peintre, vec![depart, bout], 1.8);
         }
@@ -756,6 +787,7 @@ impl Carte {
             contour_recherche: None,
             version_contour_recherche: 0,
             couches_fixes: CacheCouches::default(),
+            limites_territoire: CacheLimitesTerritoire::default(),
             derniere_zone: None,
             cachee: false,
             suivi: None,
@@ -772,6 +804,7 @@ impl Carte {
         self.departement = departement;
         self.recreer_les_fonds(contexte);
         self.definir_repere_recherche(None, None);
+        self.limites_territoire = CacheLimitesTerritoire::default();
         self.memoire = MapMemory::default();
         self.vue_ouverture = true;
         self.zoom_ouverture = None;
@@ -1156,12 +1189,21 @@ impl Carte {
         };
         let carte = avec_gestes(carte, curseur_actif.is_none()).with_layer(fond_net, 1.0);
         let cadastre = self.afficher_cadastre.then_some(&self.cadastre);
-        let (filaire, afficher_filaire, repere, contour_recherche, couches_fixes, version_contour) = (
+        let (
+            filaire,
+            afficher_filaire,
+            repere,
+            contour_recherche,
+            couches_fixes,
+            limites_territoire,
+            version_contour,
+        ) = (
             &self.filaire,
             self.afficher_filaire,
             self.repere_recherche,
             &self.contour_recherche,
             &mut self.couches_fixes,
+            &mut self.limites_territoire,
             self.version_contour_recherche,
         );
         ui.painter()
@@ -1191,8 +1233,9 @@ impl Carte {
                     couches.demander_routes(&vue_ortho_plus);
                 }
             }
+            let vue = VueCarte::new(projector, zone, decoupe, zoom);
             let cle = CleCouches {
-                vue: VueCarte::new(projector, zone, decoupe, zoom),
+                vue: vue.clone(),
                 ecran: Ecran::du_contexte(ui.ctx()),
                 donnees: Donnees {
                     version_filaire: afficher_filaire.then(|| filaire.version()),
@@ -1287,7 +1330,14 @@ impl Carte {
             }
             // Au-dessus de toutes les couches (choix de l'auteur).
             if let Some(marqueur) = marqueur {
-                dessiner_visee(peintre, projector, marqueur, territoire);
+                dessiner_visee(
+                    peintre,
+                    projector,
+                    marqueur,
+                    territoire,
+                    &vue,
+                    limites_territoire,
+                );
                 dessiner_appareil_photo(peintre, projector, marqueur.position);
             }
             let ajout_sig = sig.is_some_and(SessionSig::ajout_sur_carte_actif);
@@ -2026,5 +2076,42 @@ mod tests {
         assert!(!apres_pause.2);
         assert_eq!(apres_pause, au_plafond);
         assert!(apres_pause.0.lon < cible.lon);
+    }
+
+    #[test]
+    fn cache_limites_territoire_reutilise_la_projection_pour_une_meme_vue() {
+        let client = ClientWeb::new(
+            services::Application {
+                dossier_cache: "essai",
+                agent: "essai",
+            },
+            None,
+        );
+        let territoire = Territoire::new(Arc::new(client), Departement::cote_dor());
+        let zone = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let mut memoire = MapMemory::default();
+        memoire.set_zoom(12.0).expect("zoom valide");
+        let projector = Projector::new(
+            zone,
+            &walkers::MercatorProjection,
+            &memoire,
+            walkers::lon_lat(5.04, 47.32),
+        );
+        let vue = VueCarte::new(&projector, zone, zone, 12.0);
+        let mut cache = CacheLimitesTerritoire::default();
+
+        assert!(cache.cle.is_none());
+        let premier = cache.obtenir(&territoire, &vue, &projector).as_ptr();
+        assert_eq!(cache.cle.as_ref().map(|(_, v)| v), Some(&vue));
+        let second = cache.obtenir(&territoire, &vue, &projector).as_ptr();
+        assert_eq!(premier, second);
+
+        let vue_zoomee = VueCarte::new(&projector, zone, zone, 13.0);
+        let _ = cache.obtenir(&territoire, &vue_zoomee, &projector);
+        assert_eq!(
+            cache.cle.as_ref().map(|(_, v)| v),
+            Some(&vue_zoomee),
+            "la clé est mise à jour quand la vue change"
+        );
     }
 }
