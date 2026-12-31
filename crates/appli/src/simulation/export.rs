@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 use coeur::dessus::contour::COLONNES;
@@ -152,10 +152,13 @@ fn issue_de_la_file(
 
 /// « Images / Visura » : les deux derniers noms du chemin.
 pub fn chemin_court(chemin: &Path) -> String {
+    // Ni la racine, ni la lettre du disque sous Windows.
     let noms: Vec<_> = chemin
-        .iter()
-        .filter(|nom| *nom != "/")
-        .map(|nom| nom.to_string_lossy())
+        .components()
+        .filter_map(|partie| match partie {
+            Component::Normal(nom) => Some(nom.to_string_lossy()),
+            _ => None,
+        })
         .collect();
     noms[noms.len().saturating_sub(2)..].join(" / ")
 }
