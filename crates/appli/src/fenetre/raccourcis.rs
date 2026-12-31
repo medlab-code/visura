@@ -13,8 +13,8 @@ const LARGEUR: f32 = 460.0;
 const MARGE: i8 = 24;
 const HAUTEUR_MAX: f32 = 520.0;
 const HAUTEUR_MIN: f32 = 160.0;
-/// Hauteur approximative du titre, des marges et du bouton de fermeture.
-const HAUTEUR_HORS_LISTE: f32 = 148.0;
+/// Hauteur approximative du titre, des marges, de la bordure et du bouton de fermeture (avec marge de sécurité).
+const HAUTEUR_HORS_LISTE: f32 = 168.0;
 const ESPACE: f32 = 12.0;
 
 struct Groupe {
