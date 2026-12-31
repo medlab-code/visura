@@ -106,6 +106,34 @@ struct Ctx<'a> {
 }
 
 #[derive(Clone, Copy)]
+struct Zone {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl Zone {
+    const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+}
+
+struct PiedDePage<'a> {
+    photo_id: &'a str,
+    rang_objet: usize,
+    total_objets: usize,
+    num_page: usize,
+    nb_pages: usize,
+}
+
+struct TableauAttributs<'a> {
+    lignes: &'a [LigneMesuree],
+    total: usize,
+    part_cle: f32,
+}
+
+#[derive(Clone, Copy)]
 struct StyleTexte {
     taille: f32,
     gras: bool,
@@ -329,18 +357,18 @@ fn dessiner_fiche(
                 dessiner_bloc_photo(&mut surface, ctx, x0, y_medias_titre, w_photo, fiche)?;
                 dessiner_bloc_carte(&mut surface, ctx, x_carte, y_medias_titre, w_carte, fiche)?;
 
+                let tableau = TableauAttributs {
+                    lignes: &lignes_mesurees,
+                    total: fiche.attributs.len(),
+                    part_cle,
+                };
                 let h_cadre = hauteur_cadre_page(&lignes_mesurees, plan, h_attr_cadre_p1);
                 dessiner_bloc_attributs(
                     &mut surface,
                     ctx,
-                    x0,
-                    y_attr_titre_p1,
-                    w,
-                    h_cadre,
-                    &lignes_mesurees,
+                    Zone::new(x0, y_attr_titre_p1, w, h_cadre),
+                    &tableau,
                     plan,
-                    fiche.attributs.len(),
-                    part_cle,
                     false,
                 );
 
@@ -348,34 +376,30 @@ fn dessiner_fiche(
                     dessiner_bandeau_methode(&mut surface, ctx, x0, y_methode, w, &lignes_methode);
                 }
             } else {
+                let tableau = TableauAttributs {
+                    lignes: &lignes_mesurees,
+                    total: fiche.attributs.len(),
+                    part_cle,
+                };
                 let h_cadre = hauteur_cadre_page(&lignes_mesurees, plan, h_attr_cadre_suite);
                 dessiner_bloc_attributs(
                     &mut surface,
                     ctx,
-                    x0,
-                    y_attr_titre_suite,
-                    w,
-                    h_cadre,
-                    &lignes_mesurees,
+                    Zone::new(x0, y_attr_titre_suite, w, h_cadre),
+                    &tableau,
                     plan,
-                    fiche.attributs.len(),
-                    part_cle,
                     true,
                 );
             }
 
-            dessiner_pied(
-                &mut surface,
-                ctx,
-                x0,
-                y_pied,
-                w,
-                &fiche.photo_id,
+            let pied = PiedDePage {
+                photo_id: &fiche.photo_id,
                 rang_objet,
                 total_objets,
-                num_page + 1,
+                num_page: num_page + 1,
                 nb_pages,
-            );
+            };
+            dessiner_pied(&mut surface, ctx, x0, y_pied, w, &pied);
             surface.finish();
         }
 
@@ -477,17 +501,15 @@ fn dessiner_entete(
         let cw = (ctx.polices.largeur(&libelle, style_t.taille, true) + 14.0).max(38.0);
         let ch = 22.0;
         let cy = centre_y - 1.0 - ch * 0.5;
+        let zone_cartouche = Zone::new(x0, cy, cw, ch);
         rect_arrondi(
             surface,
-            x0,
-            cy,
-            cw,
-            ch,
+            zone_cartouche,
             3.5,
             Some(style.fond),
             Some((style.bord, 1.3)),
         );
-        texte_centre_boite(surface, ctx, &libelle, x0, cy, cw, ch, style_t);
+        texte_centre_boite(surface, ctx, &libelle, zone_cartouche, style_t);
         tx = x0 + cw + 9.0;
     }
 
@@ -499,10 +521,7 @@ fn dessiner_entete(
     let rect_qr = if let Some(code) = qr {
         rect_arrondi(
             surface,
-            qr_box_x,
-            qr_box_y,
-            qr_box_w,
-            qr_box_h,
+            Zone::new(qr_box_x, qr_box_y, qr_box_w, qr_box_h),
             2.5,
             Some(Color32::WHITE),
             Some((BORD, 0.7)),
@@ -514,10 +533,7 @@ fn dessiner_entete(
             surface,
             ctx,
             "Photo Panoramax",
-            qr_box_x,
-            qy + COTE_QR + 0.3,
-            qr_box_w,
-            7.0,
+            Zone::new(qr_box_x, qy + COTE_QR + 0.3, qr_box_w, 7.0),
             StyleTexte::new(4.2, true, TEXTE_2),
         );
         Some((qr_box_x, qr_box_y, qr_box_w, qr_box_h))
@@ -602,12 +618,10 @@ fn dessiner_entete(
     );
     let px = tx + ctx.polices.largeur(&titre, 11.5, true) + 6.5;
     let py = y_titre - 9.2;
+    let zone_pastille = Zone::new(px, py, pastille_w, pastille_h);
     rect_arrondi(
         surface,
-        px,
-        py,
-        pastille_w,
-        pastille_h,
+        zone_pastille,
         2.5,
         Some(BLEU_FOND),
         Some((BLEU_BORD, 0.7)),
@@ -616,10 +630,7 @@ fn dessiner_entete(
         surface,
         ctx,
         &pastille_texte,
-        px,
-        py,
-        pastille_w,
-        pastille_h,
+        zone_pastille,
         StyleTexte::new(6.6, true, BLEU),
     );
 
@@ -693,21 +704,19 @@ fn nettoyer_nom_fond(nom_fond: &str) -> String {
     s.to_owned()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn dessiner_pied(
     surface: &mut Surface,
     ctx: &Ctx,
     x0: f32,
     y_pied: f32,
     w: f32,
-    photo_id: &str,
-    rang_objet: usize,
-    total_objets: usize,
-    num_page: usize,
-    nb_pages: usize,
+    pied: &PiedDePage<'_>,
 ) {
     ligne(surface, x0, y_pied, x0 + w, y_pied, BORD, 0.5);
-    let gauche = format!("Visura · Fiche d’objet SIG · Photo Panoramax {photo_id}");
+    let gauche = format!(
+        "Visura · Fiche d’objet SIG · Photo Panoramax {}",
+        pied.photo_id
+    );
     texte_gauche(
         surface,
         ctx,
@@ -716,10 +725,13 @@ fn dessiner_pied(
         y_pied + 8.5,
         StyleTexte::new(5.8, false, TEXTE_3),
     );
-    let droite = if total_objets > 1 {
-        format!("Objet {rang_objet} / {total_objets} · Page {num_page} / {nb_pages}")
+    let droite = if pied.total_objets > 1 {
+        format!(
+            "Objet {} / {} · Page {} / {}",
+            pied.rang_objet, pied.total_objets, pied.num_page, pied.nb_pages
+        )
     } else {
-        format!("Page {num_page} / {nb_pages}")
+        format!("Page {} / {}", pied.num_page, pied.nb_pages)
     };
     texte_droite(
         surface,
@@ -805,10 +817,7 @@ fn dessiner_bloc_photo(
     }
     rect_arrondi(
         surface,
-        x,
-        y_cadre,
-        w,
-        h_cadre,
+        Zone::new(x, y_cadre, w, h_cadre),
         RAYON_CARTE,
         None,
         Some((BORD, 0.7)),
@@ -838,10 +847,7 @@ fn dessiner_bloc_carte(
                 surface,
                 ctx,
                 "Carte non capturée (fenêtre détachée)",
-                x + 8.0,
-                y_cadre,
-                w - 16.0,
-                HAUTEUR_IMAGE_MEDIA,
+                Zone::new(x + 8.0, y_cadre, w - 16.0, HAUTEUR_IMAGE_MEDIA),
                 StyleTexte::new(6.8, false, TEXTE_3),
             );
         }
@@ -879,10 +885,7 @@ fn dessiner_bloc_carte(
     }
     rect_arrondi(
         surface,
-        x,
-        y_cadre,
-        w,
-        h_cadre,
+        Zone::new(x, y_cadre, w, h_cadre),
         RAYON_CARTE,
         None,
         Some((BORD, 0.7)),
@@ -1006,20 +1009,21 @@ fn hauteur_cadre_page(lignes: &[LigneMesuree], plan: &PageAttributs, h_max: f32)
     (TAB_ENTETE_H + hg.max(hd)).min(h_max)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn dessiner_bloc_attributs(
     surface: &mut Surface,
     ctx: &Ctx,
-    x: f32,
-    y_titre: f32,
-    w: f32,
-    h_cadre: f32,
-    lignes: &[LigneMesuree],
+    zone: Zone,
+    tableau: &TableauAttributs<'_>,
     plan: &PageAttributs,
-    total_attributs: usize,
-    part_cle: f32,
     suite: bool,
 ) {
+    let Zone {
+        x,
+        y: y_titre,
+        w,
+        h: h_cadre,
+    } = zone;
+    let total_attributs = tableau.total;
     let titre = if suite {
         "ATTRIBUTS (SUITE)"
     } else {
@@ -1041,33 +1045,19 @@ fn dessiner_bloc_attributs(
                 surface,
                 ctx,
                 "Aucun champ attributaire sélectionné",
-                x,
-                y_cadre,
-                w,
-                h_cadre,
+                Zone::new(x, y_cadre, w, h_cadre),
                 StyleTexte::new(7.0, false, TEXTE_3),
             );
         } else {
             let w_demi = w * 0.5;
+            dessiner_demi_tableau(surface, ctx, (x, y_cadre), w_demi, tableau, &plan.gauche);
             dessiner_demi_tableau(
                 surface,
                 ctx,
-                x,
-                y_cadre,
+                (x + w_demi, y_cadre),
                 w_demi,
-                lignes,
-                &plan.gauche,
-                part_cle,
-            );
-            dessiner_demi_tableau(
-                surface,
-                ctx,
-                x + w_demi,
-                y_cadre,
-                w_demi,
-                lignes,
+                tableau,
                 &plan.droite,
-                part_cle,
             );
             ligne(
                 surface,
@@ -1083,28 +1073,22 @@ fn dessiner_bloc_attributs(
     }
     rect_arrondi(
         surface,
-        x,
-        y_cadre,
-        w,
-        h_cadre,
+        Zone::new(x, y_cadre, w, h_cadre),
         RAYON_CARTE,
         None,
         Some((BORD, 0.7)),
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn dessiner_demi_tableau(
     surface: &mut Surface,
     ctx: &Ctx,
-    x: f32,
-    y: f32,
+    (x, y): (f32, f32),
     w: f32,
-    lignes: &[LigneMesuree],
+    tableau: &TableauAttributs<'_>,
     indices: &[usize],
-    part_cle: f32,
 ) {
-    let w_cle = w * part_cle;
+    let w_cle = w * tableau.part_cle;
     rect(surface, x, y, w, TAB_ENTETE_H, FOND_ENTETE_TAB);
     ligne(
         surface,
@@ -1139,7 +1123,7 @@ fn dessiner_demi_tableau(
         .font(false)
         .as_scaled(ctx.polices.echelle(TAB_TAILLE, false));
     for (rang, &idx) in indices.iter().enumerate() {
-        let l = &lignes[idx];
+        let l = &tableau.lignes[idx];
         if rang % 2 == 1 {
             rect(surface, x, cy, w, l.hauteur, FOND_PAIR);
         }
@@ -1232,10 +1216,7 @@ fn dessiner_bandeau_methode(
     let h = hauteur_bandeau_methode(lignes);
     rect_arrondi(
         surface,
-        x,
-        y,
-        w,
-        h,
+        Zone::new(x, y, w, h),
         RAYON_CARTE,
         Some(FOND_BLOC),
         Some((BORD, 0.7)),
@@ -1413,15 +1394,11 @@ fn texte_droite(
     texte_gauche(surface, ctx, texte, x_droite - w, y_base, style);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn texte_centre_boite(
     surface: &mut Surface,
     ctx: &Ctx,
     texte: &str,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+    zone: Zone,
     style: StyleTexte,
 ) {
     let tw = ctx.polices.largeur(texte, style.taille, style.gras);
@@ -1429,8 +1406,15 @@ fn texte_centre_boite(
         .polices
         .font(style.gras)
         .as_scaled(ctx.polices.echelle(style.taille, style.gras));
-    let y_base = y + h * 0.5 + (scaled.ascent() + scaled.descent()) * 0.5;
-    texte_gauche(surface, ctx, texte, x + (w - tw) * 0.5, y_base, style);
+    let y_base = zone.y + zone.h * 0.5 + (scaled.ascent() + scaled.descent()) * 0.5;
+    texte_gauche(
+        surface,
+        ctx,
+        texte,
+        zone.x + (zone.w - tw) * 0.5,
+        y_base,
+        style,
+    );
 }
 
 fn ligne(
@@ -1465,18 +1449,14 @@ fn rect(surface: &mut Surface, x: f32, y: f32, w: f32, h: f32, couleur: Color32)
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn rect_arrondi(
     surface: &mut Surface,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+    zone: Zone,
     rayon: f32,
     fond: Option<Color32>,
     bord: Option<(Color32, f32)>,
 ) {
-    let Some(path) = chemin_rect_arrondi(x, y, w, h, rayon) else {
+    let Some(path) = chemin_rect_arrondi(zone.x, zone.y, zone.w, zone.h, rayon) else {
         return;
     };
     surface.set_fill(fond.and_then(remplissage));
