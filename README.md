@@ -7,13 +7,13 @@
 
 <p align="center">
   <b>Visionneuse 360° native pour <a href="https://panoramax.fr">Panoramax</a>, sous Windows et Linux.</b><br>
-  Avec des outils pour mesurer la route, tracer des profils et simuler un aménagement.
+  Mesures à l'écran, profils de chaussée et simulation de panneaux et de peinture routière.
 </p>
 
 <p align="center">
   <a href="https://github.com/medlab-code/visura/releases/latest"><b>Télécharger pour Windows ou Linux</b></a>
-  &nbsp;·&nbsp; <a href="#premiers-pas">Premiers pas</a>
   &nbsp;·&nbsp; <a href="#installer">Installer</a>
+  &nbsp;·&nbsp; <a href="#raccourcis-clavier">Raccourcis clavier</a>
 </p>
 
 <p align="center">
@@ -28,45 +28,48 @@
 
 ## Visionneuse
 
-Visura affiche les photos à 360° de Panoramax à côté de la carte de l'IGN. C'est un programme de bureau, écrit en
-[Rust](https://www.rust-lang.org/fr), qui dessine avec la carte graphique grâce à [wgpu](https://wgpu.rs) et
-[egui](https://www.egui.rs).
+Visura affiche les photos 360° de Panoramax. Écrit en [Rust](https://www.rust-lang.org/fr), avec accélération matérielle
+de l'affichage grâce à [wgpu](https://wgpu.rs) et [egui](https://www.egui.rs).
 
-On avance en cliquant sur la route ou avec les flèches du clavier. La lecture fait défiler la séquence, de 1 à 16 photos
-par seconde. Quand un endroit a été photographié à plusieurs dates, on passe de l'une à l'autre.
+Affichage rapide, tourne sur les configurations modestes. Avance rapide jusqu'à 16×, réactive.
 
-Pour les gestionnaires de routes, la recherche accepte un numéro de route, un PR et une abscisse : D31, PR 5, 602 m, et la
-photo prise à cet endroit s'ouvre. Sur les routes qui ont des PR, chaque photo affiche aussi le sien, avec
-l'abscisse. Les PR viennent de la BD TOPO de l'IGN.
+Pour les gestionnaires de routes, le requêteur géographique accepte les numéros de route et les PR / abscisse :
+D31 - PR 5 + 650 m, requêtés sur la BD TOPO de l'IGN. Les informations de localisation sont affichées en permanence dans
+une étiquette de la visionneuse.
 
-La touche <kbd>V</kbd> masque le véhicule de prise de vue : le sol qu'il cache est repris des photos précédente et
-suivante. Cela ne marche que sur les photos du conseil départemental de la Côte-d'Or.
+Une carte, avec un fond de plan IGN ou l'orthophoto agrémentée de repères routiers, s'affiche pour un meilleur repérage.
+La carte peut être détachée en fenêtre autonome et passée sur un second écran.
 
-Les ponts sont détectés automatiquement. Quand la photo est prise sur un pont, Visura affiche son nom, la rivière, la
-route ou la voie ferrée qu'il franchit, et la hauteur de chute maximale, calculée d'après les relevés d'altitude de l'IGN.
+Il est possible de masquer le véhicule support de la caméra : le sol qu'il cache est repris des photos précédente et
+suivante. Le masque et les ajustements sont calés sur la campagne de prise de vue du Département de la Côte-d'Or et
+peuvent ne pas fonctionner sur d'autres images.
 
-Visura s'ouvre sur la Côte-d'Or. Les autres départements de France continentale se choisissent dans les filtres, un à la
-fois.
+Les ponts sont détectés automatiquement quand la caméra passe dessus : Visura affiche leur nom, la rivière, la route ou
+la voie ferrée qu'ils franchissent, et la hauteur de chute maximale, calculée d'après les relevés d'altitude de l'IGN
+(LiDAR HD ou RGE ALTI).
+
+Les filtres permettent de choisir sa zone géographique par département.
 
 > [!WARNING]
-> Démonstrateur en pré-version : ne pas l'utiliser pour des cas réels.
+> Les fonctionnalités avancées nécessitent des photos avec une géolocalisation RTK et un cap calé précisément. La
+> disponibilité du LiDAR HD sur la zone géographique est nécessaire à la précision des mesures.
 
 ## Hauteurs et largeurs
 
 ![À Châtillon-sur-Seine : panneau directionnel de 3,80 m, bloc de 0,50 m et chaussée de 10,60 m, mesurés sur la même photo](docs/captures/mesures.webp)
 
-Pour une hauteur, on vise le pied de l'objet sur deux photos, puis on règle le sommet. Pour une largeur, une seule photo
-suffit. Chaque valeur est donnée avec son incertitude.
+Mesure de la hauteur d'un objet : on vise le pied de l'objet sur deux photos, puis on règle le sommet. Pour une largeur,
+une seule photo suffit. Chaque valeur est donnée avec son incertitude.
 
 ## Profils en travers
 
 ![Profil en travers de la D31 dans la combe Lavaux, à Gevrey-Chambertin](docs/captures/profil-en-travers.jpg)
 
 Le profil est calculé à l'endroit de la photo, d'après le LiDAR HD de l'IGN. On y lit la largeur de la plateforme, le
-dévers, les accotements, la pente du talus et la hauteur de chute. Le profil en long est tracé dessous.
+dévers, les accotements, la pente du talus et la hauteur de chute. Le profil en long est tracé dessous. Les
+largeurs sont réglables à la main avant l'export.
 
-L'export PDF tient sur une page A4 : profils, photo, plan de situation, tableau des mesures et QR code vers la photo. Un
-export PNG existe aussi. Cliquer sur l'image ouvre le PDF.
+L'export PDF tient sur une page A4 : profils, photo, plan de situation, tableau des mesures et QR code vers la photo.
 
 [![Fiche PDF du profil en travers de l'A38 à Remilly-en-Montagne](docs/captures/profil-en-travers-pdf.webp)](docs/captures/profil-en-travers.pdf)
 
@@ -74,8 +77,8 @@ export PNG existe aussi. Cliquer sur l'image ouvre le PDF.
 
 ![À Commarin : arbres, panneaux, avaloir et passage piéton d'une couche SIG, avec le cadastre, dans la photo et sur la carte](docs/captures/sig-cadastre.webp)
 
-Une couche GeoJSON, Shapefile ou CSV s'affiche sur la carte et dans la photo, jusqu'à 100 m. Un objet mal placé se recale
-à la souris, dans la photo.
+Une couche GeoJSON, Shapefile ou CSV s'affiche sur la carte et dans la visionneuse, jusqu'à 100 m. Un objet mal placé se
+recale à la souris, dans la photo.
 
 Avec le cadastre, la section et le numéro de la parcelle regardée s'affichent au centre de la vue.
 
@@ -89,11 +92,8 @@ Après :
 
 ![La même route sans axe, avec une bande cyclable et un panneau de passage d'animaux sauvages](docs/captures/simulation-apres.webp)
 
-On efface une ligne existante, on en peint une autre, on ajoute une bande cyclable ou des panneaux. Les dimensions sont en
-mètres et suivent la perspective de la route. Le résultat s'exporte en images : avant, après, ou côte à côte.
-
-Les panneaux se choisissent dans un catalogue et se posent d'un clic, le long de la route ou au carrefour. Pour une flèche
-de direction, une entrée d'agglomération ou un lieu-dit, on saisit le texte et Visura dessine le panneau.
+Les panneaux se choisissent dans un catalogue et se posent d'un clic, le long de la route ou dans un carrefour. Pour une
+flèche de direction, une entrée d'agglomération ou un lieu-dit, on saisit le texte et Visura dessine le panneau.
 
 ![À Painblanc, une flèche de direction posée au carrefour de la D970, et la saisie de son texte à droite](docs/captures/panneaux.webp)
 
@@ -132,14 +132,7 @@ target/release/visura
 
 </details>
 
-## Premiers pas
-
-1. Sur la carte, zoomer et cliquer sur une route photographiée (filaire orange) : la photo la plus proche s'ouvre.
-2. Glisser pour tourner la vue, molette pour zoomer.
-3. Choisir un outil en haut à gauche de la photo et suivre la consigne affichée.
-
-<details>
-<summary><b>Raccourcis clavier</b></summary>
+## Raccourcis clavier
 
 | Touche | Effet |
 |---|---|
@@ -151,17 +144,10 @@ target/release/visura
 | <kbd>F11</kbd> | plein écran |
 | <kbd>Ctrl</kbd> + <kbd>Z</kbd>, <kbd>Ctrl</kbd> + <kbd>Y</kbd> | annuler, refaire |
 
-</details>
-
 ## Vie privée
 
 Pas de compte ni de mesure d'audience. Visura n'interroge que les services de l'IGN et de Panoramax, en HTTPS. Les données
 importées restent sur l'ordinateur, sauf la position des objets, envoyée à l'IGN pour lire l'altitude du sol.
-
-## Développement
-
-Organisation du code et contrôles : [docs/DEVELOPPEMENT.md](docs/DEVELOPPEMENT.md). Étapes et décisions :
-[docs/FEUILLE-DE-ROUTE.md](docs/FEUILLE-DE-ROUTE.md).
 
 ## Licence et données
 
