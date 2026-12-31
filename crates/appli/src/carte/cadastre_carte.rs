@@ -420,7 +420,7 @@ impl CadastreCarte {
         };
         Self {
             tuiles: ReserveTuiles::new(contexte.clone(), charger),
-            sections: ReserveTuiles::new(contexte, charger_sections),
+            sections: ReserveTuiles::avec_fils(contexte, 2, charger_sections),
         }
     }
 

@@ -61,6 +61,8 @@ struct Etat<T> {
     en_panne: bool,
     /// Vrai si une tuile a été ajoutée à `attente` depuis le dernier réveil des fils.
     travail_nouveau: bool,
+    /// Vrai une fois les fils de chargement lancés à la première demande.
+    fils_lances: bool,
     arret: bool,
     /// Augmente à chaque changement de ce qui est dessiné : le cache de la carte s'en sert pour savoir s'il est périmé.
     version: u64,
@@ -80,6 +82,7 @@ impl<T> Etat<T> {
             echecs: HashMap::new(),
             en_panne: false,
             travail_nouveau: false,
+            fils_lances: false,
             arret: false,
             version: 0,
             generation: 0,
@@ -238,6 +241,7 @@ pub struct TuilePrete<T> {
 
 pub struct ReserveTuiles<T> {
     partage: Arc<Partage<T>>,
+    nb_fils: usize,
 }
 
 impl<T> Drop for ReserveTuiles<T> {
@@ -248,9 +252,18 @@ impl<T> Drop for ReserveTuiles<T> {
 }
 
 impl<T: Send + Sync + 'static> ReserveTuiles<T> {
-    /// `charger` est appelé hors du fil de l'interface.
+    /// `charger` est appelé hors du fil de l'interface. Les fils démarrent à la première demande.
     pub fn new(
         contexte: Context,
+        charger: impl Fn(CleTuile) -> Result<T, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self::avec_fils(contexte, FILS, charger)
+    }
+
+    /// Comme [`Self::new`], en fixant le nombre de fils de chargement (au moins 1).
+    pub fn avec_fils(
+        contexte: Context,
+        nb_fils: usize,
         charger: impl Fn(CleTuile) -> Result<T, String> + Send + Sync + 'static,
     ) -> Self {
         let partage = Arc::new(Partage {
@@ -258,11 +271,30 @@ impl<T: Send + Sync + 'static> ReserveTuiles<T> {
             reveil: Condvar::new(),
             contexte,
         });
-        for _ in 0..FILS {
-            let partage = Arc::clone(&partage);
+        Self {
+            partage,
+            nb_fils: nb_fils.max(1),
+        }
+    }
+
+    fn notifier_si_travail(&self, mut etat: MutexGuard<'_, Etat<T>>) {
+        if !etat.prendre_travail_nouveau() {
+            return;
+        }
+        let a_lancer = if !etat.fils_lances && !etat.arret {
+            etat.fils_lances = true;
+            self.nb_fils
+        } else {
+            0
+        };
+        drop(etat);
+        for _ in 0..a_lancer {
+            let partage = Arc::clone(&self.partage);
             std::thread::spawn(move || partage.boucle());
         }
-        Self { partage }
+        if a_lancer == 0 {
+            self.partage.reveil.notify_all();
+        }
     }
 
     /// Vrai tant que des tuiles sont attendues.
@@ -330,11 +362,7 @@ impl<T: Send + Sync + 'static> ReserveTuiles<T> {
         for cle in cles {
             let _ = etat.consulter(cle);
         }
-        let reveiller = etat.prendre_travail_nouveau();
-        drop(etat);
-        if reveiller {
-            self.partage.reveil.notify_all();
-        }
+        self.notifier_si_travail(etat);
     }
 
     /// Tuiles de zoom `z` visibles ; une tuile qui manque est remplacée par une tuile moins détaillée déjà chargée.
@@ -361,11 +389,7 @@ impl<T: Send + Sync + 'static> ReserveTuiles<T> {
                 })
             })
             .collect();
-        let reveiller = etat.prendre_travail_nouveau();
-        drop(etat);
-        if reveiller {
-            self.partage.reveil.notify_all();
-        }
+        self.notifier_si_travail(etat);
         resultats
     }
 }
@@ -735,8 +759,11 @@ mod tests {
             }
             Ok(c.x)
         });
-        assert!(reserve.partage.verrouiller().consulter(cle(0)).is_none());
-        reserve.partage.reveil.notify_all();
+        {
+            let mut etat = reserve.partage.verrouiller();
+            assert!(etat.consulter(cle(0)).is_none());
+            reserve.notifier_si_travail(etat);
+        }
         let limite = Instant::now() + Duration::from_secs(5);
         while reserve.en_cours() && Instant::now() < limite {
             std::thread::sleep(Duration::from_millis(2));
@@ -745,11 +772,30 @@ mod tests {
         assert!(reserve.en_panne());
         let mut trouve = None;
         while trouve.is_none() && Instant::now() < limite {
-            trouve = reserve.partage.verrouiller().consulter(cle(1));
-            reserve.partage.reveil.notify_all();
+            let mut etat = reserve.partage.verrouiller();
+            trouve = etat.consulter(cle(1));
+            reserve.notifier_si_travail(etat);
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(trouve.as_deref(), Some(&1));
         assert!(!reserve.en_panne());
+    }
+
+    #[test]
+    fn les_fils_ne_demarrent_qu_a_la_premiere_demande() {
+        let reserve = ReserveTuiles::avec_fils(Context::default(), 2, |c| Ok(c.x));
+        assert!(!reserve.partage.verrouiller().fils_lances);
+        let mut etat = reserve.partage.verrouiller();
+        assert!(etat.consulter(cle(7)).is_none());
+        reserve.notifier_si_travail(etat);
+        assert!(reserve.partage.verrouiller().fils_lances);
+        let limite = Instant::now() + Duration::from_secs(5);
+        while reserve.en_cours() && Instant::now() < limite {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            reserve.partage.verrouiller().consulter(cle(7)).as_deref(),
+            Some(&7)
+        );
     }
 }
