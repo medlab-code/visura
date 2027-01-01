@@ -22,7 +22,7 @@ use crate::boite::fiche::{
 use crate::icones::Icone;
 use crate::mesures::ligne_de_mesure::{
     ActionDeMesure, GenreMesure, LigneDeMesure, RenommageMesure, afficher_renommage,
-    copier_avec_retour, effacer_retour_copie, est_copiee,
+    copier_avec_retour, effacer_retour_copie, est_copiee, terminer_le_renommage,
 };
 use crate::mesures::mesure_carte::{INFOBULLE_INCERTITUDE, MesureCarte, Resultat};
 use crate::mesures::mesure_hauteur::{Detail, Mesure, Mesures, est_inclinee};
@@ -330,6 +330,8 @@ pub fn liste(
     let mut a_supprimer = None;
     let mut sommet_a_supprimer = None;
     let mut a_renommer = None;
+    // Crayon cliqué : son champ s'ouvre après la lecture de celui en cours, parfois plus bas dans la liste
+    let mut suivant = None;
     let mut a_copier = None;
     let courante = mesures.indice_courante();
     for (indice, mesure) in mesures.liste().iter().enumerate() {
@@ -392,12 +394,11 @@ pub fn liste(
                 ))
             }
             Some(ActionDeMesure::Renommer) => {
-                *renommage = Some(RenommageMesure {
-                    genre: GenreMesure::Hauteur,
+                suivant = Some(RenommageMesure::nouveau(
+                    GenreMesure::Hauteur,
                     indice,
-                    saisie: mesure.saisie.nom.clone(),
-                    focus_demande: true,
-                });
+                    &mesure.saisie.nom,
+                ));
             }
             Some(ActionDeMesure::Supprimer) => a_supprimer = Some(indice),
             None => {}
@@ -409,16 +410,19 @@ pub fn liste(
     if let Some((indice, nouveau)) = a_renommer {
         mesures.renommer(indice, &nouveau);
     }
-    let largeur_a_ouvrir = panneau_largeur::liste(ui, mesures, renommage);
+    let largeur_a_ouvrir = panneau_largeur::liste(ui, mesures, renommage, &mut suivant);
     let (carte_a_supprimer, carte_a_renommer, survol) =
-        lignes_des_mesures_de_la_carte(ui, mesures.cartes(), renommage);
+        lignes_des_mesures_de_la_carte(ui, mesures.cartes(), renommage, &mut suivant);
     mesures.survoler_carte(survol);
     if let Some((indice, nouveau)) = carte_a_renommer {
         mesures.renommer_carte(indice, &nouveau);
-        return None;
+    }
+    if suivant.is_some() {
+        terminer_le_renommage(renommage, mesures);
+        *renommage = suivant;
     }
     if let Some(indice) = carte_a_supprimer {
-        *renommage = None;
+        terminer_le_renommage(renommage, mesures);
         effacer_retour_copie(ui);
         mesures.supprimer_carte(indice);
         return None;
@@ -428,7 +432,7 @@ pub fn liste(
         return None;
     }
     if let Some(indice) = a_supprimer {
-        *renommage = None;
+        terminer_le_renommage(renommage, mesures);
         effacer_retour_copie(ui);
         mesures.supprimer(indice);
         return None;
@@ -442,11 +446,12 @@ pub fn liste(
 }
 
 /// Une fiche par mesure de la carte (l'infobulle dit d'où vient l'incertitude). Retourne la mesure à supprimer,
-/// un renommage validé éventuel et celle que le pointeur survole.
+/// un renommage validé éventuel et celle que le pointeur survole. `suivant` : renommage demandé par un crayon.
 fn lignes_des_mesures_de_la_carte(
     ui: &mut Ui,
     cartes: &[MesureCarte],
     renommage: &mut Option<RenommageMesure>,
+    suivant: &mut Option<RenommageMesure>,
 ) -> (Option<usize>, Option<(usize, String)>, Option<usize>) {
     let (mut a_supprimer, mut a_renommer, mut survolee) = (None, None, None);
     let mut a_copier = None;
@@ -483,12 +488,11 @@ fn lignes_des_mesures_de_la_carte(
                 a_copier = Some((indice, mesure.nom.clone(), texte_carte_a_copier(mesure)))
             }
             Some(ActionDeMesure::Renommer) => {
-                *renommage = Some(RenommageMesure {
-                    genre: GenreMesure::Carte,
+                *suivant = Some(RenommageMesure::nouveau(
+                    GenreMesure::Carte,
                     indice,
-                    saisie: mesure.nom.clone(),
-                    focus_demande: true,
-                });
+                    &mesure.nom,
+                ));
             }
             Some(ActionDeMesure::Supprimer) => a_supprimer = Some(indice),
             Some(ActionDeMesure::Ouvrir) | None => {}
@@ -599,7 +603,9 @@ mod tests {
     use super::essais::mesures_a_deux_visees;
     use super::*;
     use coeur::hauteur::Direction;
+    use eframe::egui::{CentralPanel, Context, Event, Pos2, RawInput, Rect, Shape, pos2};
 
+    use crate::boite::boite_infos::essais::{centre_du_texte, clic};
     use crate::photo::essais::fiche_a_360;
 
     #[test]
@@ -651,8 +657,6 @@ mod tests {
 
     /// Textes de la liste des mesures, mesure arrêtée ou en cours.
     fn textes_de_la_liste(active: bool, cible: &str) -> bool {
-        use eframe::egui::{CentralPanel, Context, RawInput, Shape};
-
         fn contient(forme: &Shape, cible: &str) -> bool {
             match forme {
                 Shape::Text(texte) => texte.galley.text() == cible,
@@ -691,6 +695,71 @@ mod tests {
         assert!(texte.starts_with("Hauteur 1 : "));
         assert!(texte.contains(" m"));
         assert!(texte.contains(" · 47."));
+    }
+
+    /// Une largeur de la liste, et le bouton d'une ligne à `rang` depuis la droite : 0, supprimer ; 1, renommer.
+    const LARGEUR: f32 = 320.0;
+
+    fn bouton(nom: Pos2, rang: f32) -> Pos2 {
+        // Marges du panneau et de la fiche, puis boutons et écarts par défaut d'egui
+        pos2(LARGEUR - 18.0 - 9.0 - rang * 26.0, nom.y)
+    }
+
+    /// Deux longueurs de la carte, la seconde en cours de renommage en « Trottoir » ; clic sur le bouton de la première.
+    fn cliquer_pendant_un_renommage(rang: f32) -> (Vec<String>, Option<RenommageMesure>) {
+        let mut mesures = Mesures::default();
+        for _ in 0..2 {
+            mesures.ajouter_carte(MesureCarte {
+                nom: String::new(),
+                points: Vec::new(),
+                resultat: Resultat::Longueur {
+                    metres: 3.0,
+                    incertitude: None,
+                },
+                photo: None,
+            });
+        }
+        let mut renommage = Some(RenommageMesure {
+            genre: GenreMesure::Carte,
+            indice: 1,
+            saisie: "Trottoir".to_owned(),
+            focus_demande: true,
+        });
+        let contexte = Context::default();
+        let mut image = |evenements: Vec<Event>| {
+            let entree = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(LARGEUR, 400.0))),
+                events: evenements,
+                ..RawInput::default()
+            };
+            let mut sortie = contexte.run_ui(entree, |ui| {
+                CentralPanel::default().show(ui, |ui| liste(ui, &mut mesures, &mut renommage));
+            });
+            sortie.textures_delta.clear();
+            sortie.shapes
+        };
+        image(Vec::new());
+        let p = bouton(centre_du_texte(&image(Vec::new()), "Longueur 1"), rang);
+        image(vec![Event::PointerMoved(p)]);
+        image(vec![clic(p, true)]);
+        image(vec![clic(p, false)]);
+        image(Vec::new());
+        let noms = mesures.cartes().iter().map(|m| m.nom.clone()).collect();
+        (noms, renommage)
+    }
+
+    #[test]
+    fn renommer_une_autre_mesure_garde_le_nom_en_cours_de_saisie() {
+        let (noms, renommage) = cliquer_pendant_un_renommage(1.0);
+        assert_eq!(noms, ["Longueur 1", "Trottoir"]);
+        assert_eq!(renommage.map(|r| r.indice), Some(0));
+    }
+
+    #[test]
+    fn supprimer_une_mesure_pendant_un_renommage_fait_les_deux() {
+        let (noms, renommage) = cliquer_pendant_un_renommage(0.0);
+        assert_eq!(noms, ["Trottoir"]);
+        assert!(renommage.is_none());
     }
 
     #[test]

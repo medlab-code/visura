@@ -13,6 +13,7 @@ use interface::theme;
 
 use crate::boite::fiche::{bouton_icone, bouton_icone_ou_raison, fiche_selon, gras};
 use crate::icones::Icone;
+use crate::mesures::mesure_hauteur::Mesures;
 use crate::mesures::valeur_mesuree::ValeurMesuree;
 
 /// Largeur sous laquelle la précision passe sous la valeur.
@@ -34,6 +35,27 @@ pub struct RenommageMesure {
     pub indice: usize,
     pub saisie: String,
     pub focus_demande: bool,
+}
+
+impl RenommageMesure {
+    /// Renommage de la mesure, champ prérempli de son nom actuel.
+    pub fn nouveau(genre: GenreMesure, indice: usize, nom: &str) -> Self {
+        Self {
+            genre,
+            indice,
+            saisie: nom.to_owned(),
+            focus_demande: true,
+        }
+    }
+
+    /// Donne à la mesure le nom saisi.
+    pub fn valider(self, mesures: &mut Mesures) {
+        match self.genre {
+            GenreMesure::Hauteur => mesures.renommer(self.indice, &self.saisie),
+            GenreMesure::Largeur => mesures.renommer_largeur(self.indice, &self.saisie),
+            GenreMesure::Carte => mesures.renommer_carte(self.indice, &self.saisie),
+        }
+    }
 }
 
 pub struct LigneDeMesure<'a> {
@@ -94,6 +116,13 @@ pub fn copier_avec_retour(ui: &Ui, genre: GenreMesure, indice: usize, nom: &str,
 /// Oublie la confirmation de copie (après suppression d'une mesure, pour ne pas décaler la coche).
 pub fn effacer_retour_copie(ui: &Ui) {
     ui.data_mut(|d| d.remove::<(GenreMesure, usize, String, f64)>(Id::unique("mesures : copie")));
+}
+
+/// Valide le renommage en cours, s'il y en a un, avant une action qui change la liste ou ouvre un autre champ.
+pub fn terminer_le_renommage(renommage: &mut Option<RenommageMesure>, mesures: &mut Mesures) {
+    if let Some(en_cours) = renommage.take() {
+        en_cours.valider(mesures);
+    }
 }
 
 /// Affiche le champ de saisie en place de la ligne principale ; rend le nouveau nom validé.

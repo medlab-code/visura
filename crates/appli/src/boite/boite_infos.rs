@@ -27,7 +27,7 @@ use crate::favoris::Favoris;
 use crate::filtres::{Filtres, formater_date_fr};
 use crate::icones::Icone;
 use crate::mesures::export::{ExportMesures, Format};
-use crate::mesures::ligne_de_mesure::{GenreMesure, RenommageMesure};
+use crate::mesures::ligne_de_mesure::{RenommageMesure, terminer_le_renommage};
 use crate::mesures::mesure_hauteur::{Mesures, SessionHauteur};
 use crate::mesures::panneau_hauteur;
 use crate::mesures::panneau_largeur;
@@ -285,14 +285,7 @@ impl Boite {
 
     /// Valide et termine un éventuel renommage de mesure en cours (avant un enregistrement par `Ctrl+S`).
     pub fn appliquer_renommage_mesure(&mut self, mesures: &mut Mesures) {
-        let Some(en_cours) = self.renommage_mesure.take() else {
-            return;
-        };
-        match en_cours.genre {
-            GenreMesure::Hauteur => mesures.renommer(en_cours.indice, &en_cours.saisie),
-            GenreMesure::Largeur => mesures.renommer_largeur(en_cours.indice, &en_cours.saisie),
-            GenreMesure::Carte => mesures.renommer_carte(en_cours.indice, &en_cours.saisie),
-        }
+        terminer_le_renommage(&mut self.renommage_mesure, mesures);
     }
 
     /// Ouvre l'onglet, boîte dépliée.
@@ -695,6 +688,7 @@ mod tests {
 
     #[test]
     fn appliquer_renommage_mesure_valide_la_saisie_en_cours() {
+        use crate::mesures::ligne_de_mesure::GenreMesure;
         use crate::photo::essais::fiche_a_360;
         use coeur::hauteur::Direction;
 

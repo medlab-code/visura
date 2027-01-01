@@ -87,7 +87,7 @@ pub fn onglet_favoris(
         );
         return reponse;
     }
-    if let Some(action) = fiche(ui, |ui| liste(ui, favoris, id_photo, renommage)) {
+    for action in fiche(ui, |ui| liste(ui, favoris, id_photo, renommage)) {
         match action {
             ActionFavori::Ouvrir(choix) => reponse.a_ouvrir = Some(choix),
             ActionFavori::Retirer(id) => favoris.retirer(&id),
@@ -113,8 +113,9 @@ fn liste(
     favoris: &Favoris,
     id_photo: Option<&str>,
     renommage: &mut Option<Renommage>,
-) -> Option<ActionFavori> {
-    let mut action = None;
+) -> Vec<ActionFavori> {
+    let mut actions = Vec::new();
+    let mut suivant = None;
     let mut lignes: Vec<Rect> = Vec::new();
     for favori in favoris.liste() {
         if let Some(precedente) = lignes.last() {
@@ -125,28 +126,35 @@ fn liste(
         let ligne = if renommage.as_ref().is_some_and(|etat| etat.id == favori.id) {
             ui.horizontal(|ui| {
                 if let Some(titre) = saisie_du_titre(ui, &favori.nom, renommage) {
-                    action = Some(ActionFavori::Renommer(favori.id.clone(), titre));
+                    actions.push(ActionFavori::Renommer(favori.id.clone(), titre));
                 }
             })
             .response
         } else {
             let actuelle = id_photo == Some(favori.id.as_str());
-            let (ligne, demande) = ligne_du_favori(ui, favori, actuelle, renommage);
-            action = action.or(demande);
+            let (ligne, demande) = ligne_du_favori(ui, favori, actuelle, &mut suivant);
+            actions.extend(demande);
             ligne
         };
         lignes.push(ligne.rect);
     }
     let depot = depot_du_glisser(ui, favoris, &lignes);
-    action.or(depot.map(|(id, index)| ActionFavori::Deplacer(id, index)))
+    actions.extend(depot.map(|(id, index)| ActionFavori::Deplacer(id, index)));
+    if suivant.is_some()
+        && let Some(en_cours) = std::mem::replace(renommage, suivant)
+    {
+        actions.push(ActionFavori::Renommer(en_cours.id, en_cours.saisie));
+    }
+    actions
 }
 
-/// Poignée, titre, crayon et croix d'un favori ; un clic ailleurs que sur les boutons ouvre sa photo.
+/// Poignée, titre, crayon et croix d'un favori ; un clic ailleurs que sur les boutons ouvre sa photo. `suivant` :
+/// renommage demandé par le crayon.
 fn ligne_du_favori(
     ui: &mut Ui,
     favori: &Favori,
     actuelle: bool,
-    renommage: &mut Option<Renommage>,
+    suivant: &mut Option<Renommage>,
 ) -> (Response, Option<ActionFavori>) {
     let mut action = None;
     let fond = ui.painter().add(Shape::Noop);
@@ -162,7 +170,7 @@ fn ligne_du_favori(
                     action = Some(ActionFavori::Retirer(favori.id.clone()));
                 }
                 if bouton_icone(ui, Icone::Crayon, "Renommer ce favori").clicked() {
-                    *renommage = Some(Renommage {
+                    *suivant = Some(Renommage {
                         id: favori.id.clone(),
                         saisie: favori.titre.clone().unwrap_or_default(),
                         focus_demande: true,
@@ -543,6 +551,49 @@ mod tests {
 
         assert!(renommage.is_none());
         assert_eq!(favoris.liste()[0].titre.as_deref(), Some("Initial"));
+    }
+
+    /// Le second favori en cours de renommage en « Mon virage », et un clic en `cible` de la ligne du premier.
+    fn cliquer_pendant_un_renommage(
+        cible: impl Fn(&[ClippedShape]) -> Pos2,
+    ) -> (Favoris, Option<Renommage>) {
+        let contexte = Context::default();
+        let mut favoris = deux_favoris();
+        let mut renommage = Some(Renommage {
+            id: "00000000-0000-0000-0000-000000000002".to_owned(),
+            saisie: "Mon virage".to_owned(),
+            focus_demande: true,
+        });
+        let mut image =
+            |evenements| image_favoris(&contexte, &mut favoris, &mut renommage, evenements).1;
+        image(Vec::new());
+        let p = cible(&image(Vec::new()));
+        image(vec![Event::PointerMoved(p)]);
+        image(vec![clic(p, true)]);
+        image(vec![clic(p, false)]);
+        image(Vec::new());
+        (favoris, renommage)
+    }
+
+    #[test]
+    fn renommer_un_autre_favori_garde_le_titre_en_cours_de_saisie() {
+        let (favoris, renommage) = cliquer_pendant_un_renommage(crayon_du_premier);
+        assert_eq!(favoris.liste()[1].titre.as_deref(), Some("Mon virage"));
+        assert_eq!(
+            renommage.map(|r| r.id).as_deref(),
+            Some("00000000-0000-0000-0000-000000000001")
+        );
+    }
+
+    #[test]
+    fn retirer_un_favori_pendant_un_renommage_fait_les_deux() {
+        let croix = |shapes: &[ClippedShape]| {
+            let titre = centre_du_texte(shapes, "Photo du 01/01/2026");
+            pos2(LARGEUR - BORD - 9.0, titre.y)
+        };
+        let (favoris, _) = cliquer_pendant_un_renommage(croix);
+        assert_eq!(favoris.liste().len(), 1);
+        assert_eq!(favoris.liste()[0].titre.as_deref(), Some("Mon virage"));
     }
 
     #[test]

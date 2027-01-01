@@ -14,7 +14,7 @@ use crate::dessus::vue_dessus::{texte_hauteur_de_la_photo, texte_inclinaison};
 use crate::icones::Icone;
 use crate::mesures::ligne_de_mesure::{
     ActionDeMesure, GenreMesure, LigneDeMesure, RenommageMesure, afficher_renommage,
-    copier_avec_retour, effacer_retour_copie, est_copiee,
+    copier_avec_retour, effacer_retour_copie, est_copiee, terminer_le_renommage,
 };
 use crate::mesures::mesure_carte::INFOBULLE_INCERTITUDE;
 use crate::mesures::mesure_hauteur::Mesures;
@@ -185,10 +185,12 @@ fn commandes(ui: &mut Ui, mesures: &mut Mesures) {
 }
 
 /// Une fiche par largeur (l'infobulle dit d'où vient l'incertitude). Retourne la photo à ouvrir après un clic.
+/// `suivant` : renommage demandé par un crayon.
 pub fn liste(
     ui: &mut Ui,
     mesures: &mut Mesures,
     renommage: &mut Option<RenommageMesure>,
+    suivant: &mut Option<RenommageMesure>,
 ) -> Option<String> {
     let (mut a_ouvrir, mut a_supprimer) = (None, None);
     let mut a_renommer = None;
@@ -233,12 +235,11 @@ pub fn liste(
                 a_copier = Some((indice, largeur.nom.clone(), texte_largeur_a_copier(largeur)))
             }
             Some(ActionDeMesure::Renommer) => {
-                *renommage = Some(RenommageMesure {
-                    genre: GenreMesure::Largeur,
+                *suivant = Some(RenommageMesure::nouveau(
+                    GenreMesure::Largeur,
                     indice,
-                    saisie: largeur.nom.clone(),
-                    focus_demande: true,
-                });
+                    &largeur.nom,
+                ));
             }
             Some(ActionDeMesure::Supprimer) => a_supprimer = Some(indice),
             None => {}
@@ -251,7 +252,7 @@ pub fn liste(
         mesures.renommer_largeur(indice, &nouveau);
     }
     if let Some(indice) = a_supprimer {
-        *renommage = None;
+        terminer_le_renommage(renommage, mesures);
         effacer_retour_copie(ui);
         mesures.supprimer_largeur(indice);
         return None;
