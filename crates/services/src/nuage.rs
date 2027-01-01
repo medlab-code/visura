@@ -13,6 +13,7 @@
 
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use geo::geodesie::LonLat;
@@ -205,7 +206,21 @@ impl Dalle {
 
 /// Ouvre une dalle : lit son en-tête et ses VLRs, vérifie le format COPC.
 pub fn ouvrir(client: &ClientWeb, url: &str, suivi: Suivi) -> Result<Dalle, String> {
-    let (mut entete, _) = plage(client, url, 0, TAILLE_EN_TETE, suivi)?;
+    let (entete, _) = plage(client, url, 0, TAILLE_EN_TETE, suivi)?;
+    let debut_donnees = u64::from(u32_le(&entete, DEBUT_DONNEES));
+    completer_entete(client, url, entete, suivi).inspect_err(|_| {
+        retirer_du_cache(client, url, 0, TAILLE_EN_TETE);
+        retirer_du_cache(client, url, 0, debut_donnees);
+    })
+}
+
+/// Analyse l'en-tête, relu plus long si les VLRs l'exigent.
+fn completer_entete(
+    client: &ClientWeb,
+    url: &str,
+    mut entete: Vec<u8>,
+    suivi: Suivi,
+) -> Result<Dalle, String> {
     // Les VLRs tiennent jusqu'au début des données de points : relecture au besoin.
     let debut_donnees = u32_le(&entete, DEBUT_DONNEES) as usize;
     if debut_donnees > entete.len() {
@@ -297,7 +312,13 @@ pub fn noeuds_dans(
         suivi,
     };
     let mut noeuds = Vec::new();
-    pages(client, dalle, &recherche, &mut noeuds)?;
+    let mut lues = Vec::new();
+    pages(client, dalle, &recherche, &mut noeuds, &mut lues).inspect_err(|_| {
+        // La page fautive n'est pas connue : toutes celles lues seront retéléchargées.
+        for &(at, taille) in &lues {
+            retirer_du_cache(client, &dalle.url, at, taille);
+        }
+    })?;
     Ok(noeuds)
 }
 
@@ -314,12 +335,14 @@ fn pages(
     dalle: &Dalle,
     recherche: &Recherche,
     noeuds: &mut Vec<Noeud>,
+    lues: &mut Vec<(u64, u64)>,
 ) -> Result<(), String> {
     let mut a_lire = vec![dalle.racine];
     // Une dalle abîmée peut faire renvoyer une page à elle-même.
     let mut vues = HashSet::from([dalle.racine.0]);
     while let Some((at, taille)) = a_lire.pop() {
         let (entrees, _) = plage(client, &dalle.url, at, taille, recherche.suivi)?;
+        lues.push((at, taille));
         for entree in entrees.as_chunks::<TAILLE_ENTREE>().0 {
             let (profondeur, x, y) = (i32_le(entree, 0), i32_le(entree, 4), i32_le(entree, 8));
             if !(0..=PROFONDEUR_MAX).contains(&profondeur) {
@@ -403,21 +426,10 @@ pub fn lire_points(
         return Ok(Vec::new());
     }
     let vlr = construire_vlr_laz(dalle)?;
-    let (morceau, _) = plage(client, &dalle.url, noeud.at, noeud.taille as u64, suivi)?;
-    let taille_decomprimee = (noeud.points as usize)
-        .checked_mul(usize::from(dalle.longueur_point))
-        .filter(|&taille| taille <= NOEUD_MAX_OCTETS)
-        .ok_or("nuage LiDAR : nœud COPC invalide")?;
-    let mut decomprime = vec![0u8; taille_decomprimee];
-    let source = CurseurSansFin {
-        morceau,
-        position: 0,
-    };
-    let mut decompresseur = laz::laszip::LasZipDecompressor::new(source, vlr)
-        .map_err(|erreur| format!("nuage LiDAR : décompression impossible : {erreur}"))?;
-    decompresseur
-        .decompress_many(&mut decomprime)
-        .map_err(|erreur| format!("nuage LiDAR : décompression impossible : {erreur}"))?;
+    let taille = noeud.taille as u64;
+    let (morceau, _) = plage(client, &dalle.url, noeud.at, taille, suivi)?;
+    let decomprime = decompresser(dalle, noeud, vlr, morceau)
+        .inspect_err(|_| retirer_du_cache(client, &dalle.url, noeud.at, taille))?;
     let ext = dalle.format >= 6;
     let pas = dalle.longueur_point as usize;
     let mut points = Vec::new();
@@ -441,6 +453,30 @@ pub fn lire_points(
         ]);
     }
     Ok(points)
+}
+
+/// Octets des points d'un nœud, décompressés.
+fn decompresser(
+    dalle: &Dalle,
+    noeud: &Noeud,
+    vlr: laz::LazVlr,
+    morceau: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    let taille_decomprimee = (noeud.points as usize)
+        .checked_mul(usize::from(dalle.longueur_point))
+        .filter(|&taille| taille <= NOEUD_MAX_OCTETS)
+        .ok_or("nuage LiDAR : nœud COPC invalide")?;
+    let mut decomprime = vec![0u8; taille_decomprimee];
+    let source = CurseurSansFin {
+        morceau,
+        position: 0,
+    };
+    let mut decompresseur = laz::laszip::LasZipDecompressor::new(source, vlr)
+        .map_err(|erreur| format!("nuage LiDAR : décompression impossible : {erreur}"))?;
+    decompresseur
+        .decompress_many(&mut decomprime)
+        .map_err(|erreur| format!("nuage LiDAR : décompression impossible : {erreur}"))?;
+    Ok(decomprime)
 }
 
 /// Préfixe nul virtuel attendu par `laszip` au début d'un chunk sans table.
@@ -506,22 +542,36 @@ fn plage(
         return Err("nuage LiDAR : plage COPC invalide".to_owned());
     }
     let taille = taille as usize;
-    if let Some(racine) = client.cache() {
-        let cle = cle_de_cache(url, debut, taille);
-        if let Some(octets) =
-            cache::lire_fichier_si_frais(&racine.join("nuage").join(&cle), AGE_ILLIMITE)
-                .filter(|octets| octets.len() == taille)
-        {
-            return Ok((octets, false));
-        }
+    if let Some(racine) = client.cache()
+        && let Some(octets) = cache::lire_fichier_si_frais(
+            &fichier_de_plage(racine, url, debut, taille),
+            AGE_ILLIMITE,
+        )
+        .filter(|octets| octets.len() == taille)
+    {
+        return Ok((octets, false));
     }
     let (octets, requetes) = telecharger(client, url, debut, taille)?;
     suivi(requetes, octets.len());
     if let Some(racine) = client.cache() {
-        let cle = cle_de_cache(url, debut, taille);
-        cache::ecrire_fichier_si_place(&racine.join("nuage").join(&cle), &octets);
+        cache::ecrire_fichier_si_place(&fichier_de_plage(racine, url, debut, taille), &octets);
     }
     Ok((octets, true))
+}
+
+/// Retire du cache une plage illisible, pour que l'essai suivant la retélécharge.
+fn retirer_du_cache(client: &ClientWeb, url: &str, debut: u64, taille: u64) {
+    if taille == 0 || taille > PLAGE_MAX_OCTETS {
+        return;
+    }
+    if let Some(racine) = client.cache() {
+        // Le fichier n'y est peut-être pas : rien à signaler.
+        let _ = std::fs::remove_file(fichier_de_plage(racine, url, debut, taille as usize));
+    }
+}
+
+fn fichier_de_plage(racine: &Path, url: &str, debut: u64, taille: usize) -> PathBuf {
+    racine.join("nuage").join(cle_de_cache(url, debut, taille))
 }
 
 /// Nom de fichier d'une plage : l'adresse assainie, puis l'intervalle.
@@ -694,6 +744,52 @@ mod tests {
             let erreur = noeuds_dans(&client, &abimee, boite, None, &|_, _| ()).unwrap_err();
             assert!(erreur.contains("plage COPC invalide"), "{erreur}");
         }
+        let _ = std::fs::remove_dir_all(&racine);
+    }
+
+    #[test]
+    fn une_plage_abimee_quitte_le_cache() {
+        let racine = std::env::temp_dir().join(format!("visura-test-abime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&racine);
+        let application = crate::Application {
+            dossier_cache: "essai",
+            agent: "essai",
+        };
+        let client = ClientWeb::new(application, Some(racine.clone()));
+        std::fs::create_dir_all(racine.join("nuage")).unwrap();
+        let dalle = dalle_d_essai((1000, 32));
+        let garder = |debut, octets: &[u8]| {
+            let cle = cle_de_cache(&dalle.url, debut, octets.len());
+            let chemin = racine.join("nuage").join(cle);
+            std::fs::write(&chemin, octets).unwrap();
+            chemin
+        };
+
+        let entete = garder(0, &vec![0; TAILLE_EN_TETE as usize]);
+        assert!(ouvrir(&client, &dalle.url, &|_, _| ()).is_err());
+        assert!(!entete.exists(), "en-tête");
+
+        // Une page qui en annonce une autre, trop grande pour être lue.
+        let mut entrees = vec![0; 16];
+        entrees.extend_from_slice(&2000u64.to_le_bytes());
+        entrees.extend_from_slice(&i32::MAX.to_le_bytes());
+        entrees.extend_from_slice(&(-1i32).to_le_bytes());
+        let page = garder(1000, &entrees);
+        let boite = [-10.0, -10.0, 10.0, 10.0];
+        assert!(noeuds_dans(&client, &dalle, boite, None, &|_, _| ()).is_err());
+        assert!(!page.exists(), "hiérarchie");
+
+        let morceau = garder(3000, &[0xFF; 40]);
+        let noeud = Noeud {
+            profondeur: 0,
+            coin: [0.0; 2],
+            cote: 1.0,
+            at: 3000,
+            taille: 40,
+            points: 100,
+        };
+        assert!(lire_points(&client, &dalle, &noeud, &[2], &|_, _| ()).is_err());
+        assert!(!morceau.exists(), "nœud");
         let _ = std::fs::remove_dir_all(&racine);
     }
 
