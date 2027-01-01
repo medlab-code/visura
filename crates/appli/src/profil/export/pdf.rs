@@ -23,7 +23,9 @@ use krilla::text::{Font as KFont, TextDirection};
 use krilla::{Data, Document};
 use qrcode::{Color as QrColor, EcLevel, QrCode};
 
-use super::medias::{CommuneBord, FondSituationPdf};
+use super::medias::{
+    CommuneBord, FondSituationPdf, HAUTEUR_VIGNETTE_PX, LARGEUR_VIGNETTE_PX, ProjectionCarte,
+};
 use super::polices::{Morceau, Polices, couper_en_lignes};
 use crate::profil::dessin::Palette;
 use crate::profil::en_long::Graphique;
@@ -817,7 +819,8 @@ fn dessiner_contexte_visuel(
         .carte_situation
         .as_ref()
         .map(|c| {
-            let brute = c.projection.metres_par_pt(w) * (72.0 / 0.0254);
+            let h_img = h_vignette - HAUTEUR_BANDEAU_MEDIA;
+            let brute = metres_par_pt_carte(&c.projection, w, h_img) * (72.0 / 0.0254);
             let arrondie = ((brute / 1_000.0).round() as i64).max(1) * 1_000;
             format!("~1/{}", formater_milliers(arrondie))
         })
@@ -830,6 +833,24 @@ fn dessiner_contexte_visuel(
         "Situation IGN",
         &droite_carte,
     );
+}
+
+/// Taille à laquelle une image `iw × ih` couvre la zone `w × h`, sans déformation : ce qui dépasse
+/// est rogné.
+fn taille_couvrante(iw: f32, ih: f32, w: f32, h: f32) -> (f32, f32) {
+    let k = (w / iw).max(h / ih);
+    (iw * k, ih * k)
+}
+
+/// Résolution de la carte de situation telle qu'elle est dessinée dans la zone `w × h_img`.
+fn metres_par_pt_carte(projection: &ProjectionCarte, w: f32, h_img: f32) -> f64 {
+    let (largeur_dessinee, _) = taille_couvrante(
+        LARGEUR_VIGNETTE_PX as f32,
+        HAUTEUR_VIGNETTE_PX as f32,
+        w,
+        h_img,
+    );
+    projection.metres_par_pt(largeur_dessinee)
 }
 
 fn dessiner_vignette_photo(
@@ -919,7 +940,7 @@ fn dessiner_vignette_carte(
                 ctx,
                 x + w - 7.0,
                 y + h_img - 6.0,
-                f.projection.metres_par_pt(w),
+                metres_par_pt_carte(&f.projection, w, h_img),
             );
             dessiner_communes_bords(surface, ctx, x, y, w, h_img, &f.communes_bords);
         }
@@ -1699,9 +1720,7 @@ fn dessiner_image_jpeg_couvre(
     if iw == 0 || ih == 0 {
         return Err("image JPEG vide".to_owned());
     }
-    let k = (w / iw as f32).max(h / ih as f32);
-    let dw = iw as f32 * k;
-    let dh = ih as f32 * k;
+    let (dw, dh) = taille_couvrante(iw as f32, ih as f32, w, h);
     let ox = x + (w - dw) * 0.5;
     let oy = y + (h - dh) * 0.5;
     let Some(taille) = Size::from_wh(dw, dh) else {
@@ -1932,6 +1951,21 @@ mod tests {
         let (m, w) = choisir_echelle_m(30.0, 54.0);
         assert_eq!(m, 1_000.0);
         assert!((w - 33.33).abs() < 0.5, "w={w}");
+    }
+
+    #[test]
+    fn l_echelle_du_plan_suit_la_largeur_reellement_dessinee() {
+        let projection = ProjectionCarte::situation(
+            LonLat {
+                lon: 4.81873,
+                lat: 47.06241,
+            },
+            640.0 / 340.0,
+        );
+        // Zone moins haute que l'image : l'image est dessinée plus large, puis rognée.
+        let dessinee = 151.0 * 640.0 / 340.0;
+        let obtenu = metres_par_pt_carte(&projection, 262.0, 151.0);
+        assert!((obtenu - projection.metres_par_pt(dessinee)).abs() < 1e-3);
     }
 
     #[test]
