@@ -11,6 +11,7 @@ use coeur::simulation::objets::{Appui, Objet, ObjetPose};
 use crate::photo::rendu_photo::Image;
 use crate::simulation::calcul::Calcul;
 use crate::simulation::etape::Etape;
+use crate::simulation::gestes::Prise;
 use crate::simulation::panneau_objet::correction_possible;
 use crate::simulation::rendu::SimulationAPoser;
 use crate::simulation::vues::Teintes;
@@ -298,7 +299,10 @@ impl Simulation {
     }
 
     pub fn supprimer(&mut self, rang: usize) {
-        // Les rangs des objets suivants changent
+        // Les rangs des objets suivants changent : le geste en cours tiendrait un autre objet
+        if matches!(self.prise, Prise::Tenue { .. }) {
+            self.prise = Prise::Abandonnee;
+        }
         self.brouillons.clear();
         self.pied_attendu = None;
         self.modifier(|etat| {

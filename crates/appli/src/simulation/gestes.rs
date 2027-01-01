@@ -621,4 +621,28 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn supprimer_l_objet_tenu_ne_deplace_pas_celui_qui_prend_son_rang() {
+        let (mut simulation, _) = scene();
+        simulation.ajouter(Objet::Marque(Marque::default()));
+        simulation.ajouter(Objet::Panneau(Panneau::default()));
+        let suivant = objet(&simulation, 1).expect("objet");
+        let [cap, elevation] = valeur(&simulation, Saisi::Objet(0)).expect("visible");
+        let cadre = cadre_sur(Direction { cap, elevation });
+        let prise = cadre.zone.center();
+        let contexte = Context::default();
+        let enfonce = Some((PointerButton::Primary, true));
+        image(&contexte, &mut simulation, &cadre, prise, None);
+        image(&contexte, &mut simulation, &cadre, prise, enfonce);
+        assert!(matches!(simulation.prise, Prise::Tenue { .. }));
+        simulation.supprimer(0);
+        let plus_loin = prise - vec2(0.0, 15.0);
+        image(&contexte, &mut simulation, &cadre, plus_loin, None);
+        assert_eq!(objet(&simulation, 0), Some(suivant));
+        // Le bouton lâché, les gestes reprennent
+        let lache = Some((PointerButton::Primary, false));
+        image(&contexte, &mut simulation, &cadre, plus_loin, lache);
+        assert_ne!(simulation.prise, Prise::Abandonnee);
+    }
 }
