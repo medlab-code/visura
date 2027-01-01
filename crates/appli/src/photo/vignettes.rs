@@ -5,12 +5,14 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use interface::tache::Tache;
 use services::ClientWeb;
 use services::panoramax::octets;
 
+use crate::photo::echecs::{DELAI_DU_NOUVEL_ESSAI, Echecs};
 use crate::photo::rendu_photo::Image;
 use crate::photo::telechargement::{Contenu, decoder};
 
@@ -21,14 +23,13 @@ const VIGNETTES_MAX: usize = 64;
 enum Entree {
     EnCours(Tache<Result<Image, String>>),
     Prete(TextureHandle),
-    /// Chargement échoué : mémorisé pour ne pas le relancer à chaque image.
-    Echec,
 }
 
 /// Vignettes par identifiant de photo (UUID entier).
 pub struct Vignettes {
     client: Arc<ClientWeb>,
     entrees: HashMap<String, Entree>,
+    echecs: Echecs<String>,
 }
 
 impl Vignettes {
@@ -36,6 +37,7 @@ impl Vignettes {
         Self {
             client,
             entrees: HashMap::new(),
+            echecs: Echecs::default(),
         }
     }
 
@@ -49,6 +51,10 @@ impl Vignettes {
     ) -> Option<TextureHandle> {
         if !self.entrees.contains_key(id) {
             let url = url?;
+            self.echecs.relacher(Instant::now());
+            if self.echecs.ecarte(id) {
+                return None;
+            }
             if self.entrees.len() >= VIGNETTES_MAX {
                 self.entrees.clear();
             }
@@ -57,13 +63,15 @@ impl Vignettes {
         }
         let entree = self.entrees.get_mut(id)?;
         if let Entree::EnCours(tache) = entree {
-            let fini = match tache.relever() {
-                Some(Ok(image)) => Some(Entree::Prete(texture(contexte, id, &image))),
-                Some(Err(_)) => Some(Entree::Echec),
-                None => (!tache.en_cours()).then_some(Entree::Echec),
-            };
-            if let Some(fini) = fini {
-                *entree = fini;
+            match tache.relever() {
+                Some(Ok(image)) => *entree = Entree::Prete(texture(contexte, id, &image)),
+                None if tache.en_cours() => {}
+                Some(Err(_)) | None => {
+                    self.entrees.remove(id);
+                    self.echecs.noter(id.to_owned(), Instant::now());
+                    contexte.request_repaint_after(DELAI_DU_NOUVEL_ESSAI);
+                    return None;
+                }
             }
         }
         match entree {

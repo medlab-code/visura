@@ -9,6 +9,7 @@ pub mod capture;
 pub mod carte_dates;
 pub mod commandes_photo;
 pub mod dates;
+pub mod echecs;
 pub mod etiquette_instance;
 pub mod fichier_image;
 pub mod lecteur;
@@ -37,6 +38,7 @@ use coeur::vue::{Vue, normaliser_angle};
 use geo::geodesie::LonLat;
 use services::panoramax::{Photo, Projection, Voisine};
 
+use crate::photo::echecs::Echecs;
 use crate::photo::rendu_photo::{
     COUCHES_MAX, COUCHES_SECOND, Envoi, FileEnvois, Grille, Image, Panneau, Parametres,
     ProjectionImage, base_en_attente, table_sans_envois_en_attente,
@@ -203,7 +205,8 @@ pub struct PhotoOuverte {
     rapport: f64,
     /// Rapport largeur/hauteur de l'image SD (photos classiques), connu à son arrivée.
     rapport_image: Option<f64>,
-    echecs: HashSet<Contenu>,
+    /// Images HD qui n'ont pas pu se charger : la SD reste à leur place.
+    echecs: Echecs<Contenu>,
     /// La vue du dessus est allumée : les tuiles HD du sol (moitié basse du panorama) sont demandées en plus de celles
     /// que la vue regarde.
     sol_demande: bool,
@@ -244,6 +247,18 @@ impl PhotoOuverte {
     pub fn reste_avant_hd(&self, maintenant: Instant) -> Option<Duration> {
         let reste = self.hd_pas_avant?.checked_duration_since(maintenant)?;
         (!reste.is_zero()).then_some(reste)
+    }
+
+    /// Temps qui reste avant que les demandes d'images changent d'elles-mêmes : haute définition permise, ou nouvel
+    /// essai d'une image en échec.
+    pub fn reste_avant_une_demande(&self, maintenant: Instant) -> Option<Duration> {
+        [
+            self.reste_avant_hd(maintenant),
+            self.echecs.reste(maintenant),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Ouvre une photo. `generation` est propre à cette ouverture ; `regard` est celui de la photo précédente.
@@ -319,7 +334,7 @@ impl PhotoOuverte {
             hd_suspendue: false,
             rapport: RAPPORT_PAR_DEFAUT,
             rapport_image: None,
-            echecs: HashSet::new(),
+            echecs: Echecs::default(),
             sol_demande: false,
             places_en_plus: Vec::new(),
             sol_tronque: false,
@@ -565,6 +580,7 @@ impl PhotoOuverte {
     /// Les demandes à faire à l'instant `maintenant` : la SD tout de suite, le reste après l'attente de la HD,
     /// et rien d'autre si elle est suspendue. `hd_manquante` reste vrai pendant cette attente : la photo n'est pas complète.
     fn demandes_du_moment(&mut self, rapport: f64, maintenant: Instant) -> Vec<Demande> {
+        self.echecs.relacher(maintenant);
         let demandes = self.demandes_avec_les_voisines(rapport);
         if self.sd_recue && (self.hd_suspendue || self.reste_avant_hd(maintenant).is_some()) {
             return Vec::new();
@@ -638,7 +654,7 @@ impl PhotoOuverte {
                     return;
                 };
                 if image.largeur > grille.largeur_tuile || image.hauteur > grille.hauteur_tuile {
-                    self.echecs.insert(contenu);
+                    self.echecs.abandonner(contenu);
                     return;
                 }
                 let couche = table.attribuer((colonne, ligne));
@@ -651,8 +667,7 @@ impl PhotoOuverte {
         if contenu == Contenu::Sd {
             self.erreur = Some(format!("Cette photo ne peut pas être chargée : {raison}."));
         } else {
-            // La haute définition manque : la SD reste affichée.
-            self.echecs.insert(contenu);
+            self.echecs.noter(contenu, Instant::now());
         }
     }
 
@@ -700,7 +715,7 @@ impl PhotoOuverte {
             table.marquer_visibles(&visibles);
             for (rang, (c, l)) in visibles.into_iter().enumerate() {
                 let contenu = Contenu::Tuile(c, l);
-                if table.contient((c, l)) || self.echecs.contains(&contenu) {
+                if table.contient((c, l)) || self.echecs.ecarte(&contenu) {
                     continue;
                 }
                 let liste = if rang < nombre_visibles {
@@ -715,7 +730,7 @@ impl PhotoOuverte {
             }
         } else if self.hd_entiere_possible()
             && !self.hd_entiere_recue
-            && !self.echecs.contains(&Contenu::HdEntiere)
+            && !self.echecs.ecarte(&Contenu::HdEntiere)
             && let Some(url) = &self.fiche.url_hd
         {
             demandes.push(Demande {
@@ -1358,6 +1373,29 @@ mod tests {
     }
 
     #[test]
+    fn une_tuile_en_echec_est_redemandee_une_fois() {
+        let mut photo = essais::photo_prete_pour_essai(Some(0.0));
+        let maintenant = Instant::now();
+        let avant = photo.demandes_du_moment(1.5, maintenant);
+        let tuile = avant.first().expect("une tuile visible").contenu;
+        let demandee = |photo: &mut PhotoOuverte, a: Instant| {
+            let demandes = photo.demandes_du_moment(1.5, a);
+            demandes.iter().any(|d| d.contenu == tuile)
+        };
+        photo.recevoir(
+            Resultat {
+                generation: 1,
+                contenu: tuile,
+                image: Err("délai dépassé".to_owned()),
+            },
+            1.5,
+        );
+        assert!(!demandee(&mut photo, maintenant), "pas aussitôt");
+        let plus_tard = Instant::now() + Duration::from_secs(10);
+        assert!(demandee(&mut photo, plus_tard));
+    }
+
+    #[test]
     fn le_resultat_d_une_tuile_de_voisine_est_remis_a_la_vue_du_dessus() {
         let mut photo = essais::photo_prete_pour_essai(Some(0.0));
         let tuile = Contenu::TuileVoisine(Cote::Suivante, 2, 3);
@@ -1370,7 +1408,7 @@ mod tests {
             },
             1.5,
         );
-        assert!(photo.echecs.is_empty(), "ce n'est pas un échec de la photo");
+        assert!(photo.echecs.vide(), "ce n'est pas un échec de la photo");
         assert_eq!(
             envois_en_attente(&photo).len(),
             1,

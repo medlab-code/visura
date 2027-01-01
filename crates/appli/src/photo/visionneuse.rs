@@ -243,7 +243,7 @@ pub fn afficher(
     tests::noter_la_zone(ui, zone);
     let rapport = f64::from(zone.width() / zone.height());
     photo.demander_les_images(outils.telechargeur, rapport);
-    if let Some(reste) = photo.reste_avant_hd(Instant::now()) {
+    if let Some(reste) = photo.reste_avant_une_demande(Instant::now()) {
         ui.ctx().request_repaint_after(reste);
     }
     let (cadre, trace, trace_largeur) = cadre_et_traces(photo, zone, rapport, hauteur, !reduite);
