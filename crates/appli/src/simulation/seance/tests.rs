@@ -126,3 +126,26 @@ fn un_enregistrement_impossible_est_signale_puis_oublie_quand_il_reussit() {
     assert!(chemin.is_file());
     nettoyer(&chemin);
 }
+
+#[test]
+fn un_geste_annule_ou_refait_est_enregistre() {
+    let chemin = chemin("annulation");
+    let (mut simulation, _) = scene_de(PHOTO);
+    simulation.reprendre_la_seance(Some(chemin.clone()));
+    simulation.noter_le_geste(false, true, std::time::Instant::now());
+    simulation.enregistrer_la_seance();
+    let sans_panneau = texte(&simulation);
+    simulation.ajouter(Objet::Panneau(Panneau::default()));
+    simulation.noter_le_geste(false, true, std::time::Instant::now());
+    simulation.enregistrer_la_seance();
+    let avec_panneau = texte(&simulation);
+    assert_ne!(avec_panneau, sans_panneau);
+
+    simulation.annuler();
+    simulation.enregistrer_la_seance();
+    assert_eq!(fs::read_to_string(&chemin).unwrap(), sans_panneau);
+    simulation.refaire();
+    simulation.enregistrer_la_seance();
+    assert_eq!(fs::read_to_string(&chemin).unwrap(), avec_panneau);
+    nettoyer(&chemin);
+}

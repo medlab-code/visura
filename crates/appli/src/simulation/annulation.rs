@@ -163,6 +163,8 @@ impl Simulation {
         }
         self.annulation.historique = historique;
         self.annulation.retenu = self.instantane();
+        // La séance s'enregistre d'après la révision
+        self.annulation.noter_un_changement();
         self.annulation.comparee = self.annulation.revision;
         self.annulation.dernier = None;
     }
