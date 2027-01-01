@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::hauteur::Direction;
 use crate::points::{Vecteur, direction};
 use crate::simulation::masque::{
-    Plan, aire, contour_oriente, dans_le_triangle, trianguler, vers_le_dehors,
+    Plan, aire, contour_oriente, dans_la_photo, dans_le_triangle, trianguler, vers_le_dehors,
 };
 
 /// Décalages imposés les plus grands (degrés), en cap et en élévation : choix de Visura.
@@ -222,10 +222,9 @@ impl Trace {
         })
     }
 
-    fn contient(&self, d: Direction) -> bool {
-        self.plan
-            .place_de(d, self.cap)
-            .is_some_and(|p| self.couvre(p))
+    /// `v` : vecteur unitaire du repère de la photo.
+    fn contient(&self, v: Vecteur) -> bool {
+        self.plan.place(v).is_some_and(|p| self.couvre(p))
     }
 
     fn couvre(&self, p: [f64; 2]) -> bool {
@@ -310,12 +309,14 @@ impl Trace {
                 for h in 0..=hauteurs {
                     let elevation = -haut + h as f64 * pas_haut;
                     let decalage = [cote * fois * largeur, elevation];
-                    let Some(cout) = cout(releves, &temoins, &photo, decalage, lire) else {
-                        continue;
+                    let total = |ressemblance: f64| {
+                        ressemblance + COUT_PAR_LARGEUR * fois + COUT_PAR_DEGRE * elevation.abs()
                     };
-                    let cout = cout + COUT_PAR_LARGEUR * fois + COUT_PAR_DEGRE * elevation.abs();
-                    if meilleur.is_none_or(|(moindre, _)| cout < moindre) {
-                        meilleur = Some((cout, decalage));
+                    let battu = |ressemblance: f64| {
+                        meilleur.is_some_and(|(moindre, _)| total(ressemblance) >= moindre)
+                    };
+                    if let Some(cout) = cout(releves, &temoins, &photo, decalage, lire, battu) {
+                        meilleur = Some((total(cout), decalage));
                     }
                 }
             }
@@ -441,13 +442,15 @@ impl Trace {
     }
 }
 
-/// Ressemblance d'un décalage, à minimiser ; `None` : une partie de sa source est inutilisable.
+/// Ressemblance d'un décalage, à minimiser ; `None` : une partie de sa source est inutilisable, ou `battu` le dit déjà
+/// moins bon qu'un autre. Elle ne fait que croître au fil du calcul, qui s'arrête donc dès qu'elle est battue.
 fn cout(
     releves: &[Releve],
     temoins: &[Temoin],
     photo: &[Option<[f32; 3]>],
     decalage: [f64; 2],
     lire: &Lecture<'_>,
+    battu: impl Fn(f64) -> bool,
 ) -> Option<f64> {
     let source: Vec<Option<[f32; 3]>> = releves
         .iter()
@@ -469,28 +472,40 @@ fn cout(
         .collect();
     let du_pourtour = paires.iter().sum::<f64>() / paires.len().max(1) as f64;
     let mut dedans = 0.0;
+    let ressemblance = |dedans: f64| du_pourtour + dedans / temoins.len().max(1) as f64;
+    if battu(ressemblance(dedans)) {
+        return None;
+    }
     for temoin in temoins {
         let couleur = lire(decaler(temoin.lu, decalage))?;
         dedans += ecart_carre(couleur, ponderee(&source, &temoin.poids));
+        if battu(ressemblance(dedans)) {
+            return None;
+        }
     }
-    Some(du_pourtour + dedans / temoins.len().max(1) as f64)
+    Some(ressemblance(dedans))
 }
 
 /// Les contours d'autres objets à ôter : un tampon ne doit ni les copier ni s'y raccorder.
-pub struct Contours(Vec<Trace>);
+pub struct Contours {
+    traces: Vec<Trace>,
+    cap: f64,
+}
 
 impl Contours {
     /// Sur la photo de cap `cap` (degrés) ; un contour incomplet ne compte pas.
     pub fn nouveaux<'a>(tampons: impl Iterator<Item = &'a Tampon>, cap: f64) -> Self {
-        Self(
-            tampons
+        Self {
+            traces: tampons
                 .filter_map(|t| Trace::nouveau(&t.points, cap))
                 .collect(),
-        )
+            cap,
+        }
     }
 
     pub fn contiennent(&self, d: Direction) -> bool {
-        self.0.iter().any(|trace| trace.contient(d))
+        let v = dans_la_photo(d, self.cap);
+        self.traces.iter().any(|trace| trace.contient(v))
     }
 }
 

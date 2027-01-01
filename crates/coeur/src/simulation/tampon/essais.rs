@@ -226,3 +226,48 @@ fn deux_objets_accoles_s_otent_chacun_sans_copier_l_autre() {
         );
     }
 }
+
+#[test]
+fn la_recherche_abandonne_un_decalage_battu_sans_changer_son_choix() {
+    let lectures = std::cell::Cell::new(0);
+    // Un fond ondulé et deux taches : les décalages se valent rarement
+    let lire = |d: Direction| {
+        lectures.set(lectures.get() + 1);
+        if dans(d, (26.0, 0.0), 1.0) || dans(d, (14.0, 0.5), 1.0) {
+            return Some(TACHE);
+        }
+        let onde = (0.05 * ((d.cap * 1.3).sin() + (d.elevation * 2.1).cos())) as f32;
+        Some(GRIS.map(|c| c + onde))
+    };
+    let trace = Trace::nouveau(&carre(20.0).points, 0.0).expect("contour");
+    let releves = trace.pourtour();
+    let choisi = trace.chercher(&releves, &lire).expect("décalage");
+    let employees = lectures.take();
+
+    let temoins = trace.temoins(&releves);
+    let photo: Vec<_> = releves.iter().map(|r| lire(r.lu)).collect();
+    let largeur = trace.largeur_en_cap();
+    let mut essais = Vec::new();
+    for rang in 0..=11 {
+        for cote in [-1.0, 1.0] {
+            for h in 0..=8 {
+                let (fois, elevation) = (1.1 + f64::from(rang) * 0.25, -1.0 + f64::from(h) * 0.25);
+                let decalage = [cote * fois * largeur, elevation];
+                let cout = cout(&releves, &temoins, &photo, decalage, &lire, |_| false)
+                    .expect("source lisible");
+                let total = cout + COUT_PAR_LARGEUR * fois + COUT_PAR_DEGRE * elevation.abs();
+                essais.push((total, decalage));
+            }
+        }
+    }
+    let meilleur = essais
+        .iter()
+        .copied()
+        .reduce(|a, b| if b.0 < a.0 { b } else { a });
+    assert_eq!(meilleur.map(|(_, decalage)| decalage), Some(choisi));
+    let toutes = lectures.get();
+    assert!(
+        employees * 4 < toutes * 3,
+        "{employees} lectures sur {toutes}"
+    );
+}

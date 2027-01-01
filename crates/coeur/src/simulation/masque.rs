@@ -121,7 +121,7 @@ fn unitaire(v: Vecteur) -> Option<Vecteur> {
 }
 
 /// Vecteur unitaire d'une direction dans le repère de la photo (x à droite, y en haut, z devant).
-fn dans_la_photo(d: Direction, cap: f64) -> Vecteur {
+pub(super) fn dans_la_photo(d: Direction, cap: f64) -> Vecteur {
     let [est, nord, haut] = direction(d.cap - cap, d.elevation);
     [est, haut, nord]
 }
@@ -153,16 +153,11 @@ impl Plan {
         Some(plan)
     }
 
-    /// `None` trop loin du centre.
-    fn place(&self, v: Vecteur) -> Option<[f64; 2]> {
+    /// Place d'un vecteur unitaire du repère de la photo ; `None` trop loin du centre.
+    pub(super) fn place(&self, v: Vecteur) -> Option<[f64; 2]> {
         let devant = scalaire(v, self.centre);
         (devant > COSINUS_MIN)
             .then(|| [self.droite, self.haut].map(|axe| scalaire(v, axe) / devant))
-    }
-
-    /// Place d'une direction de la photo de cap `cap` ; `None` trop loin du centre.
-    pub(super) fn place_de(&self, d: Direction, cap: f64) -> Option<[f64; 2]> {
-        self.place(dans_la_photo(d, cap))
     }
 
     pub(super) fn direction(&self, [x, y]: [f64; 2]) -> Vecteur {
