@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Cédric COCHART
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Export PNG et PDF du profil en travers (et en long en 2e page du PDF).
+//! Export PNG et PDF des profils en travers et en long.
 //!
 //! La composition des graphiques et des légendes est figée au clic, puis la fenêtre « Enregistrer sous »,
 //! l'encodage et l'écriture atomique du fichier se font sur un fil de fond (`Tache`).

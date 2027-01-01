@@ -366,19 +366,16 @@ pub(super) fn titre_du_lieu(lieu: Option<&str>) -> String {
 
 /// Menu des coupes et des éléments ; un élément que ce profil ne contient pas est grisé.
 fn options(ui: &mut Ui, profil: &mut ProfilEnTravers, photo: Option<&PhotoDuProfil>) {
-    let (presents, a_long) = match photo.map(|p| profil.etape(p.id)) {
-        Some(Etape::Pret(sujet)) => (
-            Element::TOUS.map(|element| sujet.contient(element)),
-            sujet.profil.en_long.is_some(),
-        ),
-        _ => ([false; Element::TOUS.len()], false),
+    let presents = match photo.map(|p| profil.etape(p.id)) {
+        Some(Etape::Pret(sujet)) => Element::TOUS.map(|element| sujet.contient(element)),
+        _ => [false; Element::TOUS.len()],
     };
     let bouton = bouton_de_barre(
         ui,
         Icone::Filtres,
         Some("Options"),
         false,
-        "Coupes voisines, éléments du graphique, ponts et contenu du PDF",
+        "Coupes voisines, éléments du graphique et ponts",
     );
     Popup::menu(&bouton)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
@@ -389,7 +386,7 @@ fn options(ui: &mut Ui, profil: &mut ProfilEnTravers, photo: Option<&PhotoDuProf
             ui.spacing_mut().item_spacing.y = 1.0;
             ScrollArea::vertical()
                 .max_height(ui.ctx().content_rect().height() * PART_OPTIONS)
-                .show(ui, |ui| contenu_des_options(ui, profil, presents, a_long));
+                .show(ui, |ui| contenu_des_options(ui, profil, presents));
         });
 }
 
@@ -398,7 +395,6 @@ fn contenu_des_options(
     ui: &mut Ui,
     profil: &mut ProfilEnTravers,
     presents: [bool; Element::TOUS.len()],
-    a_long: bool,
 ) {
     intertitre(ui, "Coupes voisines, devant et derrière");
     for (distance, retenue) in COUPES_VOISINES
@@ -428,17 +424,6 @@ fn contenu_des_options(
     {
         profil.poser_ponts_autorises(ponts);
     }
-    intertitre(ui, "Export en PDF");
-    ui.add_enabled(
-        a_long,
-        interrupteur(
-            LARGEUR_OPTIONS,
-            &mut profil.preferences.pdf_en_long,
-            "Profil en long (2e page)",
-        ),
-    )
-    .on_hover_text("Ajouter au PDF une 2e page avec le profil en long (choix retenu)")
-    .on_disabled_hover_text("Ce profil n'a pas de profil en long");
     intertitre(ui, "Éléments du graphique");
     for (element, present) in Element::TOUS.into_iter().zip(presents) {
         let mut montre = profil.preferences.montre(element);

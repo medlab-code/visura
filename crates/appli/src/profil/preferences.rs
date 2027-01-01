@@ -116,8 +116,6 @@ pub struct Preferences {
     /// « Autoriser le profil sur les ponts » : la photo posée sur un tablier donne un profil, dont le terrain lu est
     /// le fond franchi. Relit le terrain quand elle change.
     pub ponts_autorises: bool,
-    /// Ajouter le profil en long en 2e page de l'export PDF.
-    pub pdf_en_long: bool,
 }
 
 /// Distances des coupes voisines (m), dans l'ordre de [`Preferences::coupes_voisines`].
@@ -130,7 +128,6 @@ impl Default for Preferences {
             coupes_voisines: [true; 2],
             masques: Vec::new(),
             ponts_autorises: false,
-            pdf_en_long: false,
         }
     }
 }
@@ -160,7 +157,7 @@ impl Preferences {
         }
     }
 
-    /// « distance, coupes à 5 et 10 m, éléments masqués, options » (« 10 11 chute,talus ponts pdf_en_long »).
+    /// « distance, coupes à 5 et 10 m, éléments masqués, options » (« 10 11 chute,talus ponts »).
     pub fn texte(&self) -> String {
         let coupes: String = self
             .coupes_voisines
@@ -171,9 +168,6 @@ impl Preferences {
         let mut ligne = format!("{} {coupes} {}", self.zone, masques.join(","));
         if self.ponts_autorises {
             ligne.push_str(" ponts");
-        }
-        if self.pdf_en_long {
-            ligne.push_str(" pdf_en_long");
         }
         ligne
     }
@@ -201,7 +195,6 @@ impl Preferences {
                 .filter(|e| codes.contains(&e.code()))
                 .collect(),
             ponts_autorises: options.contains(&"ponts"),
-            pdf_en_long: options.contains(&"pdf_en_long"),
         }
     }
 }
@@ -217,9 +210,11 @@ mod tests {
             coupes_voisines: [true, false],
             masques: vec![Element::Chute, Element::Bords],
             ponts_autorises: true,
-            pdf_en_long: true,
         };
         assert_eq!(Preferences::lire(&preferences.texte()), preferences);
+        // Option des versions 0.1, retirée depuis
+        let ancienne = format!("{} pdf_en_long", preferences.texte());
+        assert_eq!(Preferences::lire(&ancienne), preferences);
         for texte in ["", "abc", "90 1 rien", "NaN"] {
             assert_eq!(
                 Preferences::lire(texte),
