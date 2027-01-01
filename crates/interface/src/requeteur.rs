@@ -148,7 +148,10 @@ impl RequeteurGeo {
 
     /// Repart d'un requêteur neuf : saisies, listes et réponses attendues ne valaient que pour l'ancien département.
     pub fn changer_departement(&mut self, departement: &'static Departement) {
-        *self = Self::new(Arc::clone(&self.client), departement);
+        *self = Self {
+            accepter_id_photo: self.accepter_id_photo,
+            ..Self::new(Arc::clone(&self.client), departement)
+        };
     }
 
     pub fn route_choisie(&self) -> Option<&str> {
@@ -832,6 +835,13 @@ mod tests {
         assert!(requeteur.champ_lieu.is_empty());
         assert!(requeteur.routes.is_none());
         assert_eq!(requeteur.route_choisie(), None);
+    }
+
+    #[test]
+    fn changer_de_departement_garde_la_reconnaissance_des_identifiants_de_photos() {
+        let mut requeteur = requeteur().avec_id_photo();
+        requeteur.changer_departement(Departement::trouver("39").expect("Jura"));
+        assert!(requeteur.accepter_id_photo);
     }
 
     #[test]
