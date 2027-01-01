@@ -101,6 +101,9 @@ impl Simulation {
     /// Reprend les réglages de la photo qu'on affiche : ses teintes, u et le lieu de son aménagement.
     pub(super) fn charger_la_vue(&mut self) {
         let en_file = self.export.en_file();
+        if !en_file {
+            self.montrer_le_projet_pour(self.etape());
+        }
         let Some(etat) = self
             .affichee
             .as_ref()

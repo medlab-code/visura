@@ -5,11 +5,12 @@ use eframe::egui::{Context, Event, RawInput};
 
 use coeur::hauteur::Direction;
 use coeur::simulation::alertes::Regle;
-use coeur::simulation::objets::{BandeCyclable, Panneau};
+use coeur::simulation::objets::{BandeCyclable, Ligne, Panneau};
 
 use super::*;
 use crate::mesures::mesure_largeur::essais::fiche;
-use crate::simulation::essais::{montrer, scene};
+use crate::simulation::Affichage;
+use crate::simulation::essais::{deux_vues, montrer, scene};
 
 fn direction(cap: f64) -> Direction {
     Direction {
@@ -245,4 +246,30 @@ fn en_travail_les_reperes_sont_caches_jusqu_a_la_bascule() {
     assert!(!simulation.affichage().reperes);
     simulation.aller_a(Etape::Amenager);
     assert!(simulation.reperes_de_la_route());
+}
+
+#[test]
+fn choisir_un_objet_ou_changer_de_vue_rend_le_projet_cache() {
+    let (mut simulation, une, autre) = deux_vues();
+    montrer(&mut simulation, &autre);
+    simulation.aller_a(Etape::Amenager);
+    montrer(&mut simulation, &une);
+    simulation.ajouter(Objet::Ligne(Ligne::default()));
+    let cacher = |simulation: &mut Simulation| {
+        simulation.aller_a(Etape::Presenter);
+        simulation.regler_l_affichage(Affichage {
+            projet_visible: false,
+            ..simulation.affichage()
+        });
+    };
+    cacher(&mut simulation);
+    simulation.choisir(0);
+    assert!(
+        simulation.affichage().projet_visible,
+        "« Voir » d'une alerte"
+    );
+    cacher(&mut simulation);
+    montrer(&mut simulation, &autre);
+    assert_eq!(simulation.etape(), Etape::Amenager);
+    assert!(simulation.affichage().projet_visible, "l'autre vue");
 }

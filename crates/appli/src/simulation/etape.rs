@@ -110,12 +110,7 @@ impl Simulation {
 
     /// Change d'étape et choisit l'outil qui va avec ; rien n'est choisi en arrivant.
     pub fn aller_a(&mut self, etape: Etape) {
-        // Hors de « Présenter », plus rien ne permettrait de revoir le projet caché
-        if etape != Etape::Presenter && !self.affichage.projet_visible {
-            let mut affichage = self.affichage;
-            affichage.projet_visible = true;
-            self.regler_l_affichage(affichage);
-        }
+        self.montrer_le_projet_pour(etape);
         self.modifier(|etat| {
             etat.etape = etape;
             etat.choisi = None;
@@ -124,6 +119,11 @@ impl Simulation {
                 Etape::Retoucher | Etape::Amenager | Etape::Presenter => Pointage::Objets,
             });
         });
+    }
+
+    /// Hors de « Présenter », plus rien ne permettrait de revoir le projet caché.
+    pub(super) fn montrer_le_projet_pour(&mut self, etape: Etape) {
+        self.affichage.projet_visible |= etape != Etape::Presenter;
     }
 
     /// Une tâche de tracé est en cours : Entrée la termine, Échap l'abandonne.

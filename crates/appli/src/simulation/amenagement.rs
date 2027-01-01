@@ -226,6 +226,7 @@ impl Simulation {
 
     pub fn choisir(&mut self, rang: usize) {
         self.pied_attendu = None;
+        self.montrer_le_projet_pour(Etape::Amenager);
         self.modifier(|etat| {
             etat.choisi = Some(rang);
             etat.etape = Etape::Amenager;
