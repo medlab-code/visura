@@ -75,7 +75,7 @@ pub fn lire_geojson(texte: &str) -> Result<CoucheSig, String> {
 }
 
 /// Premier sommet d'un Feature affichable ; `None` pour une géométrie nulle, vide ou `GeometryCollection`.
-fn premier_sommet_entite(entite: &Value) -> Option<(f64, f64)> {
+pub fn premier_sommet_entite(entite: &Value) -> Option<(f64, f64)> {
     let geom = entite.get("geometry")?;
     if geom.get("type")?.as_str()? == "GeometryCollection" {
         return None;

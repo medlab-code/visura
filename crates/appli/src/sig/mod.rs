@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use coeur::calage::Calage;
 use coeur::sig::csv::{ecrire_csv, lire_csv};
-use coeur::sig::geojson::{ecrire_geojson, lire_geojson};
+use coeur::sig::geojson::{ecrire_geojson, lire_geojson, premier_sommet_entite};
 use coeur::sig::projection::{
     MAX_POINTS_SOL_PAR_PHOTO, MarquePhoto, PhotoDeProjection, TypeMarque, altitudes_lues, cle_sol,
     directions_objet, parties_geometrie, points_proches_sans_z, premiere_direction_sans_recalage,
@@ -1877,10 +1877,9 @@ fn lire_couche_gardee(geojson: &str, colonnes: &[String]) -> Result<CoucheSig, S
 fn couche_sans_objet(contenu: &str, colonnes: &[String]) -> Option<CoucheSig> {
     let racine: serde_json::Value = serde_json::from_str(contenu).ok()?;
     let entites = racine.get("features")?.as_array()?;
-    let aucun_affichable = entites.iter().all(|entite| {
-        let geometrie = &entite["geometry"];
-        geometrie.is_null() || geometrie["type"] == "GeometryCollection"
-    });
+    let aucun_affichable = entites
+        .iter()
+        .all(|entite| premier_sommet_entite(entite).is_none());
     aucun_affichable.then(|| CoucheSig {
         objets: Vec::new(),
         colonnes: colonnes.to_vec(),
@@ -2691,6 +2690,22 @@ mod tests {
         let relue = lire_couche_gardee(&ecrite, &[]).expect("relecture");
         assert!(relue.objets.is_empty());
         assert_eq!(relue.entites_gardees, [serde_json::Value::Null]);
+    }
+
+    #[test]
+    fn une_couche_videe_se_relit_avec_une_geometrie_sans_sommet() {
+        let mut couche = lire_geojson(
+            r#"{"type":"FeatureCollection","features":[
+                {"type":"Feature","properties":{},"geometry":{"type":"LineString","coordinates":[]}},
+                {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[4.8,47.0]}}]}"#,
+        )
+        .expect("un point valide");
+        couche.objets.clear();
+        let ecrite = ecrire_geojson(&couche).expect("écriture");
+        let relue = lire_couche_gardee(&ecrite, &[]).expect("relecture");
+        assert!(relue.objets.is_empty());
+        assert_eq!(relue.nb_ignores, 1);
+        assert!(lire_couche_gardee(r#"{"type":"FeatureCollection"}"#, &[]).is_err());
     }
 }
 
