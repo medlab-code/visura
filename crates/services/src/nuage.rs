@@ -341,7 +341,13 @@ fn pages(
     // Une dalle abîmée peut faire renvoyer une page à elle-même.
     let mut vues = HashSet::from([dalle.racine.0]);
     while let Some((at, taille)) = a_lire.pop() {
-        let (entrees, _) = plage(client, &dalle.url, at, taille, recherche.suivi)?;
+        let (entrees, _) =
+            plage(client, &dalle.url, at, taille, recherche.suivi).inspect_err(|_| {
+                // Un téléchargement manqué n'accuse pas les pages déjà lues.
+                if plage_valide(at, taille) {
+                    lues.clear();
+                }
+            })?;
         lues.push((at, taille));
         for entree in entrees.as_chunks::<TAILLE_ENTREE>().0 {
             let (profondeur, x, y) = (i32_le(entree, 0), i32_le(entree, 4), i32_le(entree, 8));
@@ -538,7 +544,7 @@ fn plage(
     taille: u64,
     suivi: Suivi,
 ) -> Result<(Vec<u8>, bool), String> {
-    if taille == 0 || taille > PLAGE_MAX_OCTETS || debut.checked_add(taille).is_none() {
+    if !plage_valide(debut, taille) {
         return Err("nuage LiDAR : plage COPC invalide".to_owned());
     }
     let taille = taille as usize;
@@ -559,9 +565,13 @@ fn plage(
     Ok((octets, true))
 }
 
+fn plage_valide(debut: u64, taille: u64) -> bool {
+    (1..=PLAGE_MAX_OCTETS).contains(&taille) && debut.checked_add(taille).is_some()
+}
+
 /// Retire du cache une plage illisible, pour que l'essai suivant la retélécharge.
 fn retirer_du_cache(client: &ClientWeb, url: &str, debut: u64, taille: u64) {
-    if taille == 0 || taille > PLAGE_MAX_OCTETS {
+    if !plage_valide(debut, taille) {
         return;
     }
     if let Some(racine) = client.cache() {
@@ -778,6 +788,12 @@ mod tests {
         let boite = [-10.0, -10.0, 10.0, 10.0];
         assert!(noeuds_dans(&client, &dalle, boite, None, &|_, _| ()).is_err());
         assert!(!page.exists(), "hiérarchie");
+
+        // Une page qui en annonce une autre, absente du cache : hors ligne, la première reste.
+        entrees[24..28].copy_from_slice(&32i32.to_le_bytes());
+        let page = garder(1000, &entrees);
+        assert!(noeuds_dans(&client, &dalle, boite, None, &|_, _| ()).is_err());
+        assert!(page.exists(), "hiérarchie hors ligne");
 
         let morceau = garder(3000, &[0xFF; 40]);
         let noeud = Noeud {
