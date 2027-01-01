@@ -828,6 +828,11 @@ impl File {
     }
 }
 
+/// Une lecture interrompue se relance, sauf quand c'est sa durée qui l'a arrêtée.
+fn lecture_a_relancer(erreur: &str) -> bool {
+    erreur != reponse::TROP_LENTE
+}
+
 /// Réponse d'une adresse : `None` pour « pas de contenu » ou « introuvable » (tuile vide). Un serveur trop lent n'est pas
 /// relancé : l'attente serait doublée pour rien.
 fn obtenir(client: &ClientWeb, url: &str, file: File) -> Result<Option<Vec<u8>>, String> {
@@ -855,7 +860,12 @@ fn obtenir(client: &ClientWeb, url: &str, file: File) -> Result<Option<Vec<u8>>,
             Ok(reponse) if reponse.status().is_success() && reponse.status().as_u16() != 204 => {
                 match reponse::octets(reponse) {
                     Ok(octets) => return Ok(Some(octets)),
-                    Err(erreur) => derniere_erreur = format!("lecture interrompue : {erreur}"),
+                    Err(erreur) => {
+                        derniere_erreur = format!("lecture interrompue : {erreur}");
+                        if !lecture_a_relancer(&erreur) {
+                            return Err(derniere_erreur);
+                        }
+                    }
                 }
             }
             Ok(reponse) if matches!(reponse.status().as_u16(), 204 | 404) => return Ok(None),
@@ -1037,6 +1047,12 @@ pub fn octets(client: &ClientWeb, url: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn une_lecture_trop_lente_n_est_pas_relancee() {
+        assert!(!lecture_a_relancer(reponse::TROP_LENTE));
+        assert!(lecture_a_relancer("connection reset by peer"));
+    }
 
     /// Photo à 360° avec tuiles, réduite à ce que lit l'analyse (champs réels, nombres flottants des tuiles).
     const PHOTO_360: &str = r#"{

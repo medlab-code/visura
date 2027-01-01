@@ -13,6 +13,9 @@ const TAILLE_MAX: usize = 256 * 1024 * 1024;
 const DUREE_MAX: Duration = Duration::from_secs(15);
 const TAILLE_MORCEAU: usize = 64 * 1024;
 
+/// Erreur d'une lecture abandonnée à cause de sa durée.
+pub const TROP_LENTE: &str = "réponse trop lente";
+
 /// Corps de la réponse `corps`.
 pub fn octets(corps: impl Read) -> Result<Vec<u8>, String> {
     lire(corps, TAILLE_MAX, DUREE_MAX)
@@ -32,16 +35,25 @@ fn lire(mut corps: impl Read, taille_max: usize, duree_max: Duration) -> Result<
             Ok(0) => return Ok(lus),
             Ok(nombre) => nombre,
             Err(erreur) if erreur.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(erreur) if delai_depasse(&erreur) => return Err(TROP_LENTE.to_owned()),
             Err(erreur) => return Err(erreur.to_string()),
         };
         if lus.len() + nombre > taille_max {
             return Err("réponse trop volumineuse".to_owned());
         }
         if debut.elapsed() > duree_max {
-            return Err("réponse trop lente".to_owned());
+            return Err(TROP_LENTE.to_owned());
         }
         lus.extend_from_slice(&morceau[..nombre]);
     }
+}
+
+/// Le délai du client a passé sans rien recevoir.
+fn delai_depasse(erreur: &std::io::Error) -> bool {
+    erreur
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<reqwest::Error>())
+        .is_some_and(reqwest::Error::is_timeout)
 }
 
 #[cfg(test)]
@@ -58,6 +70,30 @@ mod tests {
             lire(std::io::repeat(0), 1_000_000, DUREE_MAX).is_err(),
             "sans fin"
         );
+    }
+
+    #[test]
+    fn un_serveur_qui_s_arrete_en_cours_de_reponse_est_trop_lent() {
+        let ecoute = std::net::TcpListener::bind("127.0.0.1:0").expect("port libre");
+        let adresse = format!("http://{}", ecoute.local_addr().expect("adresse"));
+        let serveur = std::thread::spawn(move || {
+            let (mut flux, _) = ecoute.accept().expect("connexion");
+            let _ = flux.read(&mut [0; 1024]);
+            std::io::Write::write_all(
+                &mut flux,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc",
+            )
+            .expect("début de réponse");
+            std::thread::sleep(Duration::from_millis(500));
+        });
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(100))
+            .build()
+            .expect("client");
+        let reponse = client.get(adresse).send().expect("en-têtes");
+        assert_eq!(octets(reponse), Err(TROP_LENTE.to_owned()));
+        serveur.join().expect("serveur");
     }
 
     #[test]
