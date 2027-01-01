@@ -1558,6 +1558,7 @@ impl Visura {
         self.export_dessus.relever();
         self.export_mesures.relever();
         self.relever_le_dossier(contexte);
+        self.montrer_l_echec_du_dossier(contexte);
         self.sig.relever();
         if let Some(emprise) = self.sig.prendre_emprise_a_cadrer() {
             self.carte.cadrer_emprise(emprise);

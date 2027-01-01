@@ -59,6 +59,8 @@ pub struct DossierDeTravail {
     tache: Option<Tache<Result<Option<Fin>, String>>>,
     choix: Option<Choix>,
     message: Option<String>,
+    /// Le message dit un échec que l'utilisateur n'a pas encore sous les yeux.
+    echec_a_montrer: bool,
     /// Dernier dossier enregistré, ou repris en entier : le prochain enregistrement propose de le remplacer.
     dernier: Option<PathBuf>,
     /// Dossiers passés par d'autres lancements.
@@ -219,9 +221,14 @@ impl DossierDeTravail {
                 self.dernier = Some(chemin);
             }
             Ok(None) => {}
-            Err(erreur) => self.message = Some(erreur),
+            Err(erreur) => self.echouer(erreur),
         }
         None
+    }
+
+    fn echouer(&mut self, erreur: String) {
+        self.message = Some(erreur);
+        self.echec_a_montrer = true;
     }
 }
 
@@ -266,14 +273,16 @@ impl Visura {
         let mesures = match self.hauteur.a_garder() {
             Ok(mesures) => mesures,
             Err(erreur) => {
-                self.dossier.message = Some(format!("Enregistrement impossible : {erreur}"));
+                self.dossier
+                    .echouer(format!("Enregistrement impossible : {erreur}"));
                 return None;
             }
         };
         let simulation = match self.hauteur.simulation.a_garder() {
             Ok(simulation) => simulation,
             Err(erreur) => {
-                self.dossier.message = Some(format!("Enregistrement impossible : {erreur}"));
+                self.dossier
+                    .echouer(format!("Enregistrement impossible : {erreur}"));
                 return None;
             }
         };
@@ -352,8 +361,19 @@ impl Visura {
         };
         match Choix::new(chemin, dossier, &en_cours) {
             Ok(choix) => self.dossier.choix = Some(choix),
-            Err(message) => self.dossier.message = Some(message),
+            Err(message) => self.dossier.echouer(message),
         }
+    }
+
+    /// Un raccourci clavier agit sans l'onglet « Application » : son échec l'ouvre, hors du plein écran qui le cache.
+    pub(crate) fn montrer_l_echec_du_dossier(&mut self, contexte: &Context) {
+        if !std::mem::take(&mut self.dossier.echec_a_montrer) {
+            return;
+        }
+        if self.affichage.plein_ecran() {
+            self.affichage.basculer_le_plein_ecran(contexte);
+        }
+        self.boite.ouvrir(Onglet::Application);
     }
 
     /// Affiche la fenêtre de choix et reprend les parties cochées.
@@ -505,6 +525,7 @@ mod tests {
             assert!(dossier.relever().is_none());
             std::thread::yield_now();
         }
+        assert!(dossier.echec_a_montrer);
         let message = dossier.message.unwrap();
         assert!(message.starts_with("« visura-essai-dossier-absent.visura » ne s'ouvre pas : "));
     }
@@ -523,20 +544,23 @@ mod tests {
         assert!(dossier.occupe(false));
     }
 
+    fn contenu_vide() -> AEnregistrer {
+        AEnregistrer {
+            vue: None,
+            favoris: crate::favoris::Favoris::default(),
+            mesures: Default::default(),
+            couche: None,
+            simulation: Default::default(),
+        }
+    }
+
     #[test]
     fn enregistrement_direct_ecrit_le_fichier_et_le_retient() {
         let chemin =
             std::env::temp_dir().join(format!("visura-essai-direct-{}.visura", std::process::id()));
         let _ = fs::remove_file(&chemin);
         let mut dossier = DossierDeTravail::default();
-        let contenu = AEnregistrer {
-            vue: None,
-            favoris: crate::favoris::Favoris::default(),
-            mesures: Default::default(),
-            couche: None,
-            simulation: Default::default(),
-        };
-        dossier.enregistrer_direct(&Context::default(), chemin.clone(), contenu);
+        dossier.enregistrer_direct(&Context::default(), chemin.clone(), contenu_vide());
         while dossier.tache.is_some() {
             assert!(dossier.relever().is_none());
             std::thread::yield_now();
@@ -554,5 +578,22 @@ mod tests {
                 .is_some_and(|m| m.starts_with("Dossier enregistré : "))
         );
         let _ = fs::remove_file(&chemin);
+    }
+
+    #[test]
+    fn un_enregistrement_direct_qui_echoue_est_a_montrer() {
+        let absent = std::env::temp_dir().join("visura-essai-absent/ponts.visura");
+        let mut dossier = DossierDeTravail::default();
+        dossier.enregistrer_direct(&Context::default(), absent, contenu_vide());
+        while dossier.tache.is_some() {
+            assert!(dossier.relever().is_none());
+            std::thread::yield_now();
+        }
+        assert!(dossier.echec_a_montrer);
+        assert!(
+            dossier
+                .message
+                .is_some_and(|m| m.starts_with("Enregistrement impossible : "))
+        );
     }
 }
