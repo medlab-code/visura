@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use coeur::simulation::direction::{PanneauCompose, Zone};
 use eframe::egui::Context;
-use image::ImageFormat;
 use image::imageops::FilterType;
+use image::{DynamicImage, ImageDecoder, ImageFormat};
 use interface::tache::Tache;
 use resvg::tiny_skia;
 use rfd::FileDialog;
@@ -154,6 +154,22 @@ pub fn composer(saisie: &PanneauCompose) -> Result<DessinImporte, String> {
     })
 }
 
+/// L'image décodée, redressée selon l'orientation que dit son EXIF (photo prise en portrait).
+fn decoder_redressee(format: ImageFormat, octets: &[u8]) -> Result<image::RgbaImage, String> {
+    let illisible = |e: image::ImageError| format!("image illisible : {e}");
+    let mut decodeur = image::ImageReader::with_format(std::io::Cursor::new(octets), format)
+        .into_decoder()
+        .map_err(illisible)?;
+    let (largeur_px, hauteur_px) = decodeur.dimensions();
+    if u64::from(largeur_px) * u64::from(hauteur_px) > PIXELS_MAX {
+        return Err(format!("image trop grande ({largeur_px} × {hauteur_px})"));
+    }
+    let orientation = decodeur.orientation().map_err(illisible)?;
+    let mut image = DynamicImage::from_decoder(decodeur).map_err(illisible)?;
+    image.apply_orientation(orientation);
+    Ok(image.into_rgba8())
+}
+
 /// Une image matricielle étirée sur la texture, dans sa marge, et prémultipliée.
 fn depuis_image(nom: String, sorte: Sorte, octets: &[u8]) -> Result<Lu, String> {
     let format = if sorte == Sorte::Png {
@@ -161,17 +177,7 @@ fn depuis_image(nom: String, sorte: Sorte, octets: &[u8]) -> Result<Lu, String> 
     } else {
         ImageFormat::Jpeg
     };
-    let (largeur_px, hauteur_px) =
-        image::ImageReader::with_format(std::io::Cursor::new(octets), format)
-            .into_dimensions()
-            .map_err(|e| format!("image illisible : {e}"))?;
-    if u64::from(largeur_px) * u64::from(hauteur_px) > PIXELS_MAX {
-        return Err(format!("image trop grande ({largeur_px} × {hauteur_px})"));
-    }
-    let image = image::ImageReader::with_format(std::io::Cursor::new(octets), format)
-        .decode()
-        .map_err(|e| format!("image illisible : {e}"))?
-        .into_rgba8();
+    let image = decoder_redressee(format, octets)?;
     let proportion = f64::from(image.height()) / f64::from(image.width().max(1));
     let interieur = COTE - 2 * marge();
     let reduite = image::imageops::resize(&image, interieur, interieur, FilterType::Triangle);
@@ -364,6 +370,34 @@ mod tests {
         let milieu = 4 * (COTE * COTE / 2 + COTE / 2) as usize;
         assert_eq!(dessin.image.data()[milieu..milieu + 4], [100, 50, 0, 128]);
         assert_eq!(dessin.image.data()[3], 0);
+    }
+
+    /// JPEG couché, rouge à gauche et bleu à droite, que son EXIF (orientation 6) redresse d'un quart de tour à droite.
+    fn jpeg_couche() -> Vec<u8> {
+        let mut octets = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_fn(32, 16, |x, _| {
+            image::Rgb(if x < 16 { [255, 0, 0] } else { [0, 0, 255] })
+        })
+        .write_to(&mut octets, image::ImageFormat::Jpeg)
+        .expect("JPEG");
+        const EXIF: &[u8] = b"\xff\xe1\x00\x22Exif\0\0II*\0\x08\0\0\0\x01\0\
+            \x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        let mut octets = octets.into_inner();
+        octets.splice(2..2, EXIF.iter().copied());
+        octets
+    }
+
+    #[test]
+    fn une_photo_couchee_est_redressee_selon_son_exif() {
+        let dessin = lu("portrait.jpg", &jpeg_couche()).expect("JPEG").dessin;
+        assert_eq!(dessin.proportion, 2.0);
+        let pixel = |y: u32| {
+            let debut = 4 * (COTE * y + COTE / 2) as usize;
+            dessin.image.data()[debut..debut + 4].to_vec()
+        };
+        let (haut, bas) = (pixel(COTE / 4), pixel(3 * COTE / 4));
+        assert!(haut[0] > 200 && haut[2] < 50, "haut {haut:?}");
+        assert!(bas[2] > 200 && bas[0] < 50, "bas {bas:?}");
     }
 
     #[test]
