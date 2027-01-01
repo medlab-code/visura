@@ -16,6 +16,7 @@ use eframe::egui::{
 };
 
 use crate::barre_sombre::{self, COTE, ESPACE, MARGE, REMBOURRAGE};
+use crate::photo::voisines::Sens;
 
 /// Hauteur de zone sous laquelle les commandes sont masquées.
 pub const HAUTEUR_MIN_ZONE: f32 = 240.0;
@@ -77,11 +78,11 @@ impl Etat {
             } else {
                 "Suivre le cap : chaque nouvelle photo s'ouvre face à sa direction de prise de vue (C)"
             }),
-            Ordre::Suivante if !self.a_suivante => Err("Dernière photo de la séquence"),
+            Ordre::Suivante if !self.a_suivante => Err(Sens::Avant.bout_de_sequence()),
             Ordre::Suivante => {
                 Ok("Photo suivante (flèche haut, ou espace sauf en lecture arrière)")
             }
-            Ordre::Precedente if !self.a_precedente => Err("Première photo de la séquence"),
+            Ordre::Precedente if !self.a_precedente => Err(Sens::Arriere.bout_de_sequence()),
             Ordre::Precedente => Ok("Photo précédente (flèche bas)"),
             Ordre::FaceAuCap if !self.affichable => Err("Aucune photo à afficher"),
             Ordre::FaceAuCap if !self.a_360 => Err("Cette photo n'est pas panoramique"),

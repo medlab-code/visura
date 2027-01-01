@@ -64,6 +64,8 @@ const VOILE_DU_DEPART: Color32 = Color32::from_rgba_premultiplied(25, 25, 25, 15
 pub enum ActionVisionneuse {
     /// Ouvrir la photo d'identifiant donné (UUID entier).
     Aller(String),
+    /// La touche ne peut plus rien ouvrir : la séquence s'arrête là dans ce sens.
+    BoutDeSequence(Sens),
     /// Passer en plein écran ou en sortir.
     PleinEcran,
     /// Basculer l'interrupteur « Suivre le cap ».
@@ -1486,7 +1488,10 @@ fn voisine_au_clavier(
             None
         }
     })?;
-    voisine_dans_le_sens(&photo.fiche, sens).map(|id| ActionVisionneuse::Aller(id.to_owned()))
+    Some(match voisine_dans_le_sens(&photo.fiche, sens) {
+        Some(id) => ActionVisionneuse::Aller(id.to_owned()),
+        None => ActionVisionneuse::BoutDeSequence(sens),
+    })
 }
 
 #[cfg(test)]
@@ -1689,9 +1694,12 @@ mod tests {
         assert_eq!(bas.as_deref(), Some("avant"), "↓ : la précédente");
         let espace = identifiant(une_image(&mut photo, touche(Key::Space)));
         assert_eq!(espace.as_deref(), Some("apres"));
-        // Fin de séquence : rien.
         photo.fiche.suivante = None;
-        assert!(une_image(&mut photo, touche(Key::ArrowUp)).is_none());
+        let fin = une_image(&mut photo, touche(Key::ArrowUp));
+        assert!(matches!(
+            fin,
+            Some(ActionVisionneuse::BoutDeSequence(Sens::Avant))
+        ));
     }
 
     #[test]
@@ -1703,9 +1711,13 @@ mod tests {
         assert_eq!(espace.as_deref(), Some("avant"));
         let haut = identifiant(banc.image(touche(Key::ArrowUp).events));
         assert_eq!(haut.as_deref(), Some("apres"), "↑ : toujours la suivante");
-        // Début de séquence : rien, surtout pas la suivante.
+        // Début de séquence : le dire, surtout ne pas aller à la suivante.
         banc.photo.fiche.precedente = None;
-        assert!(banc.image(touche(Key::Space).events).is_none());
+        let debut = banc.image(touche(Key::Space).events);
+        assert!(matches!(
+            debut,
+            Some(ActionVisionneuse::BoutDeSequence(Sens::Arriere))
+        ));
     }
 
     #[test]

@@ -488,6 +488,11 @@ impl Visura {
         }
     }
 
+    /// Dit que la séquence s'arrête là : sans message, une flèche sans effet passe pour un blocage.
+    fn annoncer_le_bout(&mut self, sens: Sens) {
+        self.message = Some(format!("{}.", sens.bout_de_sequence()));
+    }
+
     /// Ouverture demandée par l'utilisateur. `cap_demande` : cap de vision demandé par un favori (degrés) ; sa photo
     /// s'ouvrira tournée vers lui.
     fn aller_a(&mut self, contexte: &Context, id: &str, cap_demande: Option<f64>) {
@@ -500,7 +505,7 @@ impl Visura {
     /// Fait avancer la lecture : quand l'intervalle est écoulé, ouvre la plus lointaine des photos devant (trois au plus,
     /// autant que d'intervalles dus) qui est déjà prête, par le même chemin que la flèche (`ouvrir_par_id`) ; le sens
     /// est déjà celui du lecteur, donc rien à noter. Aucun pas pendant une ouverture ni tant que l'image SD manque.
-    /// Arrête la lecture en fin de séquence.
+    /// Arrête la lecture en fin de séquence, et le dit.
     fn avancer_lecteur(&mut self, contexte: &Context) {
         let Some(lecteur) = self.lecture.lecteur() else {
             return;
@@ -521,6 +526,7 @@ impl Visura {
         });
         if devant.is_empty() {
             self.lecture.finir();
+            self.annoncer_le_bout(lecteur.sens);
             // La lecture finie, la haute définition suspendue peut être demandée : à l'image suivante.
             contexte.request_repaint();
             return;
@@ -1833,6 +1839,7 @@ impl Visura {
     fn executer_action_photo(&mut self, contexte: &Context, action: ActionVisionneuse) {
         match action {
             ActionVisionneuse::Aller(id) => self.aller_a(contexte, &id, None),
+            ActionVisionneuse::BoutDeSequence(sens) => self.annoncer_le_bout(sens),
             ActionVisionneuse::Lecteur(commande) => {
                 let affichee = self.photo.as_ref().map(|photo| &photo.fiche);
                 self.lecture.commander(commande, affichee, Instant::now());

@@ -95,6 +95,14 @@ impl Sens {
             Self::Arriere => Self::Avant,
         }
     }
+
+    /// Ce qu'est la photo sans voisine dans ce sens.
+    pub fn bout_de_sequence(self) -> &'static str {
+        match self {
+            Self::Avant => "Dernière photo de la séquence",
+            Self::Arriere => "Première photo de la séquence",
+        }
+    }
 }
 
 /// Identifiant de la voisine de `photo` dans le sens `sens`.
