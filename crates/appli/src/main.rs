@@ -2011,6 +2011,7 @@ impl Visura {
             if !self.affichage.carte_masquee() {
                 self.requeteur.demander_le_focus();
                 if self.affichage.carte_detachee() {
+                    // Sans effet sous Wayland, où une application ne peut pas donner la main à une fenêtre.
                     contexte.send_viewport_cmd_to(fenetre_carte::id(), ViewportCommand::Focus);
                 }
                 contexte.request_repaint();
