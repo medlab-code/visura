@@ -311,7 +311,15 @@ pub fn afficher(
             .simulation
             .prendre_les_fleches(ui, navigation.saisie_texte);
     }
-    gerer_gestes(ui, photo, zone, &reponse, curseurs, &mut navigation);
+    // Sur un curseur de mesure, la molette le règle ; sur un objet de la simulation ou le volet, elle zoome, sauf tenus
+    let molette_prise = curseur_de_hauteur
+        || curseur_de_largeur
+        || (curseurs && ui.input(|i| i.pointer.any_down()));
+    let pris = GestesPris {
+        glisser: curseurs,
+        molette: molette_prise,
+    };
+    gerer_gestes(ui, photo, zone, &reponse, pris, &mut navigation);
     let dates = (affichable(photo) && !interrupteurs.vue_partagee)
         .then(|| dates::dates(photo))
         .flatten();
@@ -1107,7 +1115,14 @@ pub(crate) fn piloter_la_seconde_photo(
     navigation.clavier = interrupteurs.clavier_a_droite;
     // Les touches de la carte détachée tournent la photo de départ.
     navigation.rotation_de_la_carte = 0.0;
-    gerer_gestes(ui, photo, zone, reponse, false, &mut navigation);
+    gerer_gestes(
+        ui,
+        photo,
+        zone,
+        reponse,
+        GestesPris::default(),
+        &mut navigation,
+    );
     if !navigation.clavier || saisie_texte_active(ui, navigation.saisie_texte) {
         return;
     }
@@ -1130,6 +1145,13 @@ fn bouge_la_vue(ordre: Ordre) -> bool {
     )
 }
 
+/// Gestes de la souris qui servent à un curseur ou à un objet posé sur la photo : la vue ne les suit pas.
+#[derive(Clone, Copy, Default)]
+struct GestesPris {
+    glisser: bool,
+    molette: bool,
+}
+
 /// Glisser pour tourner (avec élan au lâcher), molette pour zoomer vers le curseur, puis avance le mouvement en cours
 /// (élan, rotation au clavier, rotation animée, zoom des boutons).
 fn gerer_gestes(
@@ -1137,7 +1159,7 @@ fn gerer_gestes(
     photo: &mut PhotoOuverte,
     zone: Rect,
     reponse: &eframe::egui::Response,
-    curseurs: bool,
+    pris: GestesPris,
     navigation: &mut Navigation,
 ) {
     if !affichable(photo) {
@@ -1146,8 +1168,11 @@ fn gerer_gestes(
         }
         return;
     }
-    if !curseurs {
-        glisser_et_molette(ui, photo, zone, reponse, navigation);
+    if !pris.glisser {
+        glisser(ui, photo, zone, reponse, navigation);
+    }
+    if !pris.molette && reponse.hovered() {
+        zoomer_a_la_molette(ui, photo, &navigation.dosage);
     }
     let rotation_clavier = rotation_demandee(ui, navigation) + navigation.rotation_de_la_carte;
     let dt = ui.input(|i| f64::from(i.stable_dt));
@@ -1176,7 +1201,7 @@ fn rotation_demandee(ui: &Ui, navigation: &Navigation) -> f64 {
     ui.input(|i| rotation_au_clavier(i, animee))
 }
 
-fn glisser_et_molette(
+fn glisser(
     ui: &Ui,
     photo: &mut PhotoOuverte,
     zone: Rect,
@@ -1215,14 +1240,14 @@ fn glisser_et_molette(
             navigation.mesure_active,
         );
     }
-    if reponse.hovered() {
-        let molette = ui.input(|i| i.smooth_scroll_delta.y);
-        // Zoom neutre, centré sur l'écran : la direction regardée ne bouge pas, où que soit le pointeur.
-        if molette != 0.0 {
-            let facteur =
-                (f64::from(molette * ZOOM_PAR_POINT) * navigation.dosage.zoom_molette).exp();
-            photo.vue = photo.vue.zoomer(facteur);
-        }
+}
+
+/// Zoom neutre, centré sur l'écran : la direction regardée ne bouge pas, où que soit le pointeur.
+fn zoomer_a_la_molette(ui: &Ui, photo: &mut PhotoOuverte, dosage: &Dosage) {
+    let molette = ui.input(|i| i.smooth_scroll_delta.y);
+    if molette != 0.0 {
+        let facteur = (f64::from(molette * ZOOM_PAR_POINT) * dosage.zoom_molette).exp();
+        photo.vue = photo.vue.zoomer(facteur);
     }
 }
 
@@ -1940,6 +1965,13 @@ mod tests {
         // Un clic sur le tracé, sans glisser, ne change rien non plus.
         cliquer(&mut banc, but);
         assert_eq!(saisie(&banc), fin);
+        // La molette y zoome comme ailleurs, sans le déplacer
+        banc.image(molette(but, 120.0));
+        for _ in 0..20 {
+            banc.image(pointeur_seul(but));
+        }
+        assert_ne!(banc.photo.vue.champ_vertical, vue.champ_vertical);
+        assert_eq!(saisie(&banc), fin);
     }
 
     #[test]
@@ -2333,15 +2365,7 @@ mod tests {
             banc.hauteur.mesures.definir_active(false);
             banc.image(Vec::new());
             let depart = banc.photo.vue;
-            let mut evenements = pointeur_seul(pointeur);
-            evenements.push(eframe::egui::Event::MouseWheel {
-                unit: eframe::egui::MouseWheelUnit::Point,
-                delta: vec2(0.0, avant_arriere),
-                phase: eframe::egui::TouchPhase::Move,
-                source: eframe::egui::MouseWheelSource::Wheel,
-                modifiers: Modifiers::NONE,
-            });
-            banc.image(evenements);
+            banc.image(molette(pointeur, avant_arriere));
             for _ in 0..20 {
                 banc.image(pointeur_seul(pointeur));
             }
@@ -2356,6 +2380,18 @@ mod tests {
 
     fn pointeur_seul(p: Pos2) -> Vec<eframe::egui::Event> {
         pointeur(p, None)
+    }
+
+    fn molette(p: Pos2, avant_arriere: f32) -> Vec<eframe::egui::Event> {
+        let mut evenements = pointeur_seul(p);
+        evenements.push(eframe::egui::Event::MouseWheel {
+            unit: eframe::egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, avant_arriere),
+            phase: eframe::egui::TouchPhase::Move,
+            source: eframe::egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        evenements
     }
 
     #[test]
