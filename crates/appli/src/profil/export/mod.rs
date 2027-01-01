@@ -31,7 +31,7 @@ use crate::photo::fichier_image;
 use crate::photo::rendu_photo::CopieVignette;
 use crate::profil::fenetre::{PhotoDuProfil, titre_du_lieu};
 use crate::profil::preferences::COUPES_VOISINES;
-use crate::profil::scene::Sujet;
+use crate::profil::scene::{Mesure, Sujet};
 use crate::profil::{en_long, legende, scene};
 
 type Fin = Result<Option<PathBuf>, String>;
@@ -176,8 +176,7 @@ impl ExportProfil {
             .into_iter()
             .filter(|m| m.montre)
             .collect();
-        // Composé au ratio de la boîte PDF basse gauche (~4,9:1).
-        let graphique_long = en_long::composer(sujet, largeur, 155.0, &mesurer);
+        let graphique_long = composer_long_du_pdf(sujet, largeur, &mesurer);
         let source_terrain = if sujet.nuage.is_some_and(|n| n.points_sol > 0) {
             SourceTerrainPdf::NuageLidarHd
         } else if sujet.profil.source.nom().contains("LiDAR") {
@@ -254,6 +253,17 @@ impl ExportProfil {
     }
 }
 
+/// Profil en long du PDF.
+fn composer_long_du_pdf(
+    sujet: &Sujet,
+    largeur: f32,
+    mesurer: Mesure<'_>,
+) -> Option<en_long::Graphique> {
+    // Composé au ratio de la boîte PDF basse gauche (~4,9:1).
+    let place = en_long::hauteur_minimale(sujet, largeur, mesurer)?.max(155.0);
+    en_long::composer(sujet, largeur, place, mesurer)
+}
+
 /// Données nécessaires au lancement d'un export PDF du profil.
 pub struct DemandePdf<'a> {
     pub sujet: &'a Sujet<'a>,
@@ -319,6 +329,7 @@ fn date_du_jour() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profil::essais::{Cas, largeur_approchee};
 
     const UUID: &str = "7af95369-e007-4f15-b189-a908a82a78c7";
 
@@ -342,6 +353,27 @@ mod tests {
         let dialogue = dialogue_enregistrer("a.png", "Image PNG", &["png"], Some(dossier), None);
         // `rfd` ne donne pas accès au dossier : on le lit dans sa forme de mise au point.
         assert!(format!("{dialogue:?}").contains(r#"starting_directory: Some("/images/Visura")"#));
+    }
+
+    #[test]
+    fn le_profil_en_long_du_pdf_reste_quand_les_noms_de_reperes_s_etagent() {
+        let cas = Cas::en_remblai();
+        let mut sujet = cas.sujet();
+        let mut profil = sujet.profil.clone();
+        let mut long = profil.en_long.clone().expect("profil en long");
+        long.reperes = vec![
+            coeur::profil::Repere {
+                distance: 0.0,
+                genre: coeur::profil::GenreRepere::Carrefour,
+                voie: None,
+                voies: vec!["Chemin rural du Moulin".to_owned()],
+            };
+            5
+        ];
+        profil.en_long = Some(long);
+        sujet.profil = &profil;
+        assert!(en_long::composer(&sujet, 760.0, 155.0, &largeur_approchee).is_none());
+        assert!(composer_long_du_pdf(&sujet, 760.0, &largeur_approchee).is_some());
     }
 
     #[test]
