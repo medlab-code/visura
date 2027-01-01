@@ -892,6 +892,18 @@ fn json(client: &ClientWeb, url: &str) -> Result<String, String> {
     String::from_utf8(octets).map_err(|_| "réponse Panoramax illisible".to_owned())
 }
 
+/// Carré de `rayon_m` mètres de demi-côté autour de `centre`.
+pub fn carre_autour(centre: LonLat, rayon_m: f64) -> EmpriseWgs84 {
+    let dlat = rayon_m / METRES_PAR_DEGRE;
+    let dlon = dlat / centre.lat.to_radians().cos().max(0.01);
+    EmpriseWgs84 {
+        lon_min: centre.lon - dlon,
+        lat_min: centre.lat - dlat,
+        lon_max: centre.lon + dlon,
+        lat_max: centre.lat + dlat,
+    }
+}
+
 /// Adresse de recherche des photos d'un carré de `rayon_m` mètres de demi-côté autour de `centre`, éventuellement d'une
 /// seule séquence (mêmes paramètres que `metadata.search_url` du Python : `bbox`, `limit`, `collections`).
 fn url_recherche_sur(
@@ -901,14 +913,10 @@ fn url_recherche_sur(
     sequence: Option<&str>,
     limite: usize,
 ) -> String {
-    let dlat = rayon_m / METRES_PAR_DEGRE;
-    let dlon = dlat / centre.lat.to_radians().cos().max(0.01);
+    let carre = carre_autour(centre, rayon_m);
     let mut url = format!(
         "{base}/search?bbox={:.7},{:.7},{:.7},{:.7}&limit={limite}",
-        centre.lon - dlon,
-        centre.lat - dlat,
-        centre.lon + dlon,
-        centre.lat + dlat,
+        carre.lon_min, carre.lat_min, carre.lon_max, carre.lat_max,
     );
     if let Some(sequence) = sequence {
         url.push_str(&format!("&collections={sequence}"));

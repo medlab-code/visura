@@ -10,12 +10,13 @@ use eframe::egui::Context;
 use geo::geodesie::LonLat;
 use interface::tache::Tache;
 use services::ClientWeb;
-use services::panoramax::{ApiPanoramax, Photo, distance_m};
+use services::panoramax::{ApiPanoramax, Photo, carre_autour, distance_m};
 use services::requeteur::PointPr;
 
 use crate::filtres::FiltrePhotos;
 use crate::photo::point_pr::{RAYON_POINT_PR_M, choisir_photo_au_point};
 use crate::photo::voisines::{ChargementPhoto, Sens};
+use crate::photo::zone_lue::{LIMITE_ZONE, RAYON_ZONE_M, ZoneLue};
 use crate::photo::{Alentours, PhotoOuverte};
 
 /// Demi-côté du carré où l'on cherche les photos alentour, en mètres (valeur de départ, à ajuster à l'essai).
@@ -53,6 +54,19 @@ impl Source {
         self.criteres
             .photos_autour(&self.api, &self.client, position, rayon_m, sequence, limite)
     }
+
+    fn lire_la_zone(&self, centre: LonLat) -> Result<ZoneLue, String> {
+        let sequence = self.criteres.sequence.as_deref();
+        let recues =
+            self.api
+                .photos_autour(&self.client, centre, RAYON_ZONE_M, sequence, LIMITE_ZONE)?;
+        Ok(ZoneLue::nouvelle(
+            centre,
+            recues,
+            &self.criteres,
+            Instant::now(),
+        ))
+    }
 }
 
 /// Photos trouvées autour d'une photo.
@@ -62,6 +76,45 @@ pub struct AlentoursTrouves {
     pub alentours: Alentours,
     /// Fiches complètes de sa séquence.
     pub fiches: Vec<Photo>,
+    /// Zone qui a servi, à garder pour la photo suivante.
+    zone: Option<Arc<ZoneLue>>,
+}
+
+/// Photos autour d'une photo : celles de sa séquence, puis toutes, plus près.
+struct PhotosAlentour {
+    de_la_sequence: Vec<Photo>,
+    toutes: Vec<Photo>,
+    zone: Option<Arc<ZoneLue>>,
+}
+
+/// Photos autour de `fiche`, tirées de la zone `connue` si elle suffit, sinon d'une nouvelle (`lire_la_zone`). Là où les
+/// photos sont trop nombreuses pour une zone, `demander(rayon, séquence, limite)` les demande au plus juste. Une lecture
+/// qui échoue ne donne rien : la photo suivante la retentera.
+fn photos_alentour(
+    fiche: &Photo,
+    filtre: Option<&str>,
+    connue: Option<Arc<ZoneLue>>,
+    lire_la_zone: impl FnOnce() -> Result<ZoneLue, String>,
+    demander: impl Fn(f64, Option<&str>, usize) -> Vec<Photo>,
+) -> PhotosAlentour {
+    let besoin = carre_autour(fiche.position, RAYON_SEQUENCE_M);
+    let zone = connue
+        .filter(|zone| zone.couvre(besoin, Instant::now()))
+        .or_else(|| lire_la_zone().ok().map(Arc::new));
+    let chercher = |rayon_m, sequence, limite| match &zone {
+        Some(zone) => zone
+            .photos_dans(carre_autour(fiche.position, rayon_m), sequence)
+            .unwrap_or_else(|| demander(rayon_m, sequence, limite)),
+        None => Vec::new(),
+    };
+    let sequence = fiche.sequence.as_deref();
+    PhotosAlentour {
+        de_la_sequence: sequence.map_or_else(Vec::new, |sequence| {
+            chercher(RAYON_SEQUENCE_M, Some(sequence), LIMITE_SEQUENCE)
+        }),
+        toutes: chercher(RAYON_ALENTOURS_M, filtre, LIMITE_ALENTOURS),
+        zone,
+    }
 }
 
 #[derive(Default)]
@@ -78,6 +131,8 @@ pub struct Recherches {
     pub cap_demande: Option<(String, f64)>,
     /// Photos alentour de la photo ouverte, pour la navigation au sol.
     alentours: Option<Tache<AlentoursTrouves>>,
+    /// Dernière zone lue, où les alentours des photos suivantes se cherchent sans rien demander.
+    zone: Option<Arc<ZoneLue>>,
     /// Numéro de la dernière ouverture dont les alentours ont été cherchés : une recherche par photo ouverte.
     alentours_cherches: u64,
     /// Numéro d'ouverture de la photo affichée et instant où elle l'est devenue, pour différer la recherche alentour.
@@ -199,24 +254,26 @@ impl Recherches {
     pub fn chercher_alentours(&mut self, contexte: &Context, source: Source, photo: &PhotoOuverte) {
         let (generation, fiche) = (photo.generation(), photo.fiche.clone());
         self.alentours_cherches = generation;
+        let connue = self.zone.clone();
         self.alentours = Some(Tache::lancer(contexte, move || {
-            // Chaque recherche peut échouer sans gêner l'autre : une erreur donne une liste vide.
-            let autour = |rayon_m, sequence, limite| {
-                source
-                    .photos_autour(fiche.position, rayon_m, sequence, limite)
-                    .unwrap_or_default()
-            };
-            let fiches = fiche
-                .sequence
-                .as_deref()
-                .map(|sequence| autour(RAYON_SEQUENCE_M, Some(sequence), LIMITE_SEQUENCE))
-                .unwrap_or_default();
-            let filtre = source.criteres.sequence.as_deref();
-            let toutes = autour(RAYON_ALENTOURS_M, filtre, LIMITE_ALENTOURS);
+            let trouvees = photos_alentour(
+                &fiche,
+                source.criteres.sequence.as_deref(),
+                connue,
+                || source.lire_la_zone(fiche.position),
+                // Chaque recherche peut échouer sans gêner l'autre : une erreur donne une liste vide.
+                |rayon_m, sequence, limite| {
+                    source
+                        .photos_autour(fiche.position, rayon_m, sequence, limite)
+                        .unwrap_or_default()
+                },
+            );
+            let fiches = trouvees.de_la_sequence;
             AlentoursTrouves {
                 generation,
-                alentours: Alentours::trier(&fiche, fiches.clone(), toutes),
+                alentours: Alentours::trier(&fiche, fiches.clone(), trouvees.toutes),
                 fiches,
+                zone: trouvees.zone,
             }
         }));
     }
@@ -224,6 +281,9 @@ impl Recherches {
     pub fn relever_alentours(&mut self) -> Option<AlentoursTrouves> {
         let trouves = self.alentours.as_mut()?.relever();
         self.alentours.take_if(|tache| !tache.en_cours());
+        if let Some(trouves) = &trouves {
+            self.zone.clone_from(&trouves.zone);
+        }
         trouves
     }
 }
@@ -271,6 +331,8 @@ fn reste_avant_recherche(depuis: Instant, maintenant: Instant) -> Option<Duratio
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
     use crate::photo::essais::{photo_pour_essai, photo_prete_pour_essai};
 
@@ -370,5 +432,138 @@ mod tests {
         assert!(!recherches.paquet_a_demander(&depart));
         recherches.abandonner();
         assert!(recherches.paquet_a_demander(&depart));
+    }
+
+    /// Serveur d'essai : une route de 90 photos tous les 5 m, et le compte de ses lectures.
+    struct Route {
+        photos: Vec<Photo>,
+        zones: Cell<usize>,
+        exactes: Cell<usize>,
+    }
+
+    impl Route {
+        fn nouvelle() -> Self {
+            let modele = photo_pour_essai(None).fiche;
+            let photos = (0..90)
+                .map(|rang| Photo {
+                    id: format!("photo {rang}"),
+                    position: LonLat {
+                        lon: 5.04,
+                        lat: 47.32 + f64::from(rang) * 5.0 / 111_320.0,
+                    },
+                    sequence: Some(if rang % 3 == 0 { "autre" } else { "route" }.to_owned()),
+                    ..modele.clone()
+                })
+                .collect();
+            Self {
+                photos,
+                zones: Cell::new(0),
+                exactes: Cell::new(0),
+            }
+        }
+
+        fn autour(&self, centre: LonLat, rayon_m: f64, sequence: Option<&str>) -> Vec<Photo> {
+            let carre = carre_autour(centre, rayon_m);
+            let voulue = |p: &&Photo| {
+                carre.contient(p.position)
+                    && sequence.is_none_or(|s| p.sequence.as_deref() == Some(s))
+            };
+            self.photos.iter().filter(voulue).cloned().collect()
+        }
+
+        /// Alentours de la photo `rang` ; `pleine` : le serveur a trop de photos pour une zone.
+        fn alentours(
+            &self,
+            rang: usize,
+            connue: Option<Arc<ZoneLue>>,
+            pleine: bool,
+        ) -> PhotosAlentour {
+            let fiche = &self.photos[rang];
+            photos_alentour(
+                fiche,
+                None,
+                connue,
+                || {
+                    self.zones.set(self.zones.get() + 1);
+                    let recues = if pleine {
+                        vec![fiche.clone(); LIMITE_ZONE]
+                    } else {
+                        self.autour(fiche.position, RAYON_ZONE_M, None)
+                    };
+                    let criteres = FiltrePhotos::default();
+                    Ok(ZoneLue::nouvelle(
+                        fiche.position,
+                        recues,
+                        &criteres,
+                        Instant::now(),
+                    ))
+                },
+                |rayon_m, sequence, _| {
+                    self.exactes.set(self.exactes.get() + 1);
+                    self.autour(fiche.position, rayon_m, sequence)
+                },
+            )
+        }
+
+        /// Avance de photo en photo, en vérifiant que chaque réponse est celle de la demande directe.
+        fn parcourir(&self, pleine: bool) {
+            let mut zone = None;
+            for (rang, fiche) in self.photos.iter().enumerate() {
+                let trouvees = self.alentours(rang, zone.take(), pleine);
+                let ids =
+                    |photos: &[Photo]| photos.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+                let attendues =
+                    |rayon_m, sequence| ids(&self.autour(fiche.position, rayon_m, sequence));
+                let sequence = fiche.sequence.as_deref();
+                assert_eq!(
+                    ids(&trouvees.de_la_sequence),
+                    attendues(RAYON_SEQUENCE_M, sequence)
+                );
+                assert_eq!(ids(&trouvees.toutes), attendues(RAYON_ALENTOURS_M, None));
+                zone = trouvees.zone;
+            }
+        }
+    }
+
+    #[test]
+    fn avancer_sur_une_route_trouve_les_memes_photos_en_quelques_lectures() {
+        let route = Route::nouvelle();
+        route.parcourir(false);
+        assert_eq!(route.exactes.get(), 0);
+        assert!(route.zones.get() <= 7, "{} lectures", route.zones.get());
+    }
+
+    #[test]
+    fn la_ou_les_photos_sont_trop_nombreuses_elles_se_demandent_au_plus_juste() {
+        let route = Route::nouvelle();
+        route.parcourir(true);
+        assert_eq!(route.exactes.get(), 2 * route.photos.len());
+        // La zone pleine est gardée : elle n'est pas redemandée à chaque photo
+        assert!(route.zones.get() <= 7, "{} lectures", route.zones.get());
+    }
+
+    #[test]
+    fn une_zone_illisible_ne_donne_rien_et_n_insiste_pas() {
+        let fiche = photo_pour_essai(None).fiche;
+        let trouvees = photos_alentour(
+            &fiche,
+            None,
+            None,
+            || Err("essai".to_owned()),
+            |_, _, _| panic!("aucune autre demande"),
+        );
+        assert!(trouvees.toutes.is_empty() && trouvees.zone.is_none());
+    }
+
+    #[test]
+    fn un_changement_de_filtre_oublie_la_zone() {
+        let route = Route::nouvelle();
+        let mut recherches = Recherches {
+            zone: route.alentours(0, None, false).zone,
+            ..Recherches::default()
+        };
+        assert!(recherches.zone.is_some());
+        recherches.abandonner();
+        assert!(recherches.zone.is_none());
     }
 }

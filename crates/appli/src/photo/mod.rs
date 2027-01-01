@@ -29,6 +29,7 @@ pub mod telechargement;
 pub mod vignettes;
 pub mod visionneuse;
 pub mod voisines;
+mod zone_lue;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
