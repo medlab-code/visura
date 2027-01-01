@@ -150,7 +150,7 @@ fn issue_de_la_file(
     }
 }
 
-/// « Images / Visura » : les deux derniers noms du chemin.
+/// « Images / Visura » : les deux derniers noms du chemin, ou le chemin entier d'une racine (« D:\ »).
 pub fn chemin_court(chemin: &Path) -> String {
     // Ni la racine, ni la lettre du disque sous Windows.
     let noms: Vec<_> = chemin
@@ -160,6 +160,9 @@ pub fn chemin_court(chemin: &Path) -> String {
             _ => None,
         })
         .collect();
+    if noms.is_empty() {
+        return chemin.display().to_string();
+    }
     noms[noms.len().saturating_sub(2)..].join(" / ")
 }
 

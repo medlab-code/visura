@@ -95,6 +95,10 @@ fn la_fin_dit_le_nombre_d_images_les_echecs_et_l_annulation() {
         "Images / Visura"
     );
     assert_eq!(chemin_court(Path::new("/Visura")), "Visura");
+    // Une racine n'a pas de nom : le chemin entier, plutôt que rien.
+    assert_eq!(chemin_court(Path::new("/")), "/");
+    #[cfg(windows)]
+    assert_eq!(chemin_court(Path::new(r"D:\")), r"D:\");
 }
 
 #[test]
