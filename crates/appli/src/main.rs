@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use coeur::dessus::cadre::DEMI_LONG;
 use eframe::egui::{
     Align2, Area, Color32, Context, Event, Frame, Id, Key, Margin, Modifiers, Order, Popup,
-    RawInput, Rect, RichText, Ui, Vec2, ViewportCommand,
+    RawInput, Rect, RichText, Ui, Vec2, ViewportCommand, ViewportId,
 };
 use geo::geodesie::LonLat;
 use interface::requeteur::RequeteurGeo;
@@ -53,6 +53,7 @@ use boite::boite_infos::{Boite, Onglet, ReponseBoite};
 use boite::onglet_application::CarteGraphique;
 use boite::{fiche, onglet_application};
 use carte::espace_carte::CarteAffichee;
+use carte::fenetre_carte;
 use carte::parcelle_visee::{ParcelleVisee, PhotoRegardee};
 use carte::territoire::Territoire;
 use carte::{ActionCarte, Carte, Fond};
@@ -180,8 +181,8 @@ struct Visura {
     voisines: Voisines,
     /// Marche dans la séquence : son sens, la lecture éventuelle et sa vitesse.
     lecture: Lecture,
-    /// Vrai sur l'image courante quand une saisie de texte, une modale ou un popup bloque les raccourcis photo dans toutes
-    /// les fenêtres (voir aussi [`Visura::clavier_bloque`]).
+    /// Vrai quand une saisie de texte, une modale ou un menu garde les touches de la fenêtre en cours de dessin, la
+    /// principale ou celle de la carte (voir [`Visura::clavier_pris`] et [`Visura::clavier_bloque`]).
     clavier_photo_bloque: bool,
     saisie_de_texte: SaisieDeTexte,
     /// Fiches rendues par les recherches de séquence, pour ne pas les redemander au serveur.
@@ -1724,7 +1725,7 @@ impl Visura {
             self.a_propos = true;
         }
         if reponse.ouvrir_raccourcis {
-            self.raccourcis = true;
+            self.ouvrir_les_raccourcis(contexte);
         }
         if reponse.departement_modifie {
             self.changer_de_departement(contexte);
@@ -1856,7 +1857,9 @@ impl Visura {
         self.demander_la_couche_du_releve(contexte, cadre);
         self.proposer_le_dossier(contexte);
         simulation::catalogue::fenetre(contexte, &mut self.hauteur.simulation);
-        raccourcis::fenetre(contexte, &mut self.raccourcis);
+        if !self.raccourcis_dans_la_carte() {
+            raccourcis::fenetre(contexte, &mut self.raccourcis);
+        }
         a_propos::fenetre(contexte, &mut self.a_propos);
     }
 
@@ -1924,14 +1927,39 @@ impl Visura {
         }
     }
 
-    fn modale_bloquante_ouverte(&self) -> bool {
+    /// Une fenêtre de la principale attend une réponse : la carte détachée l'attend aussi.
+    pub(crate) fn reponse_attendue(&self) -> bool {
         self.accueil_ouvert
             || self.a_propos
-            || self.fiches_sig.est_occupee()
             || self.sig.a_confirmer().is_some()
             || self.dossier.choix_ouvert()
             || self.hauteur.attend_le_choix_de_la_couche(&self.sig)
             || self.hauteur.simulation.catalogue_ouvert()
+    }
+
+    fn modale_bloquante_ouverte(&self) -> bool {
+        self.reponse_attendue() || self.fiches_sig.est_occupee()
+    }
+
+    /// Les touches de la fenêtre de `contexte` vont à un champ (`saisie_texte`), à une modale ou à un menu.
+    pub(crate) fn clavier_pris(&self, contexte: &Context, saisie_texte: bool) -> bool {
+        saisie_texte
+            || self.raccourcis
+            || self.modale_bloquante_ouverte()
+            || Popup::is_any_open(contexte)
+    }
+
+    /// Ouvre l'aide-mémoire dans la fenêtre de `contexte`.
+    fn ouvrir_les_raccourcis(&mut self, contexte: &Context) {
+        self.raccourcis = true;
+        self.affichage.fenetre_carte.raccourcis_ici = contexte.viewport_id() != ViewportId::ROOT;
+    }
+
+    /// L'aide-mémoire est ouvert dans la fenêtre de la carte ; il revient dans la principale si elle se ferme.
+    pub(crate) fn raccourcis_dans_la_carte(&self) -> bool {
+        self.raccourcis
+            && self.affichage.carte_detachee()
+            && self.affichage.fenetre_carte.raccourcis_ici
     }
 
     fn mettre_a_jour_le_titre(&mut self, contexte: &Context) {
@@ -1959,7 +1987,7 @@ impl Visura {
             return;
         }
         if touche_aide(contexte, saisie_bloquee) {
-            self.raccourcis = true;
+            self.ouvrir_les_raccourcis(contexte);
             return;
         }
         if contexte.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S)) {
@@ -1977,6 +2005,9 @@ impl Visura {
         if contexte.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
             if !self.affichage.carte_masquee() {
                 self.requeteur.demander_le_focus();
+                if self.affichage.carte_detachee() {
+                    contexte.send_viewport_cmd_to(fenetre_carte::id(), ViewportCommand::Focus);
+                }
                 contexte.request_repaint();
             }
             return;
@@ -2071,16 +2102,7 @@ impl eframe::App for Visura {
         let contexte = ui.ctx().clone();
         let saisie_texte = self.saisie_de_texte.active(&contexte);
         self.sig.bloquer_les_gestes(self.fiches_sig.est_occupee());
-        self.clavier_photo_bloque = saisie_texte
-            || self.accueil_ouvert
-            || self.a_propos
-            || self.raccourcis
-            || self.fiches_sig.est_occupee()
-            || self.sig.a_confirmer().is_some()
-            || self.dossier.choix_ouvert()
-            || self.hauteur.attend_le_choix_de_la_couche(&self.sig)
-            || self.hauteur.simulation.catalogue_ouvert()
-            || Popup::is_any_open(&contexte);
+        self.clavier_photo_bloque = self.clavier_pris(&contexte, saisie_texte);
         self.traiter_les_raccourcis_globaux(&contexte, cadre);
         self.fermer_la_vue_partagee_si_echap(&contexte);
         self.liberer_la_touche_entree(&contexte);
