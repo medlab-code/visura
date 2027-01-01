@@ -71,7 +71,7 @@ pub fn onglet_favoris(
     };
     fiche_titree(ui, Icone::Favoris, "Favoris", &nombre, |ui| {
         ui.spacing_mut().item_spacing.x = ECART_BOUTONS;
-        reponse.ajouter_favori = bouton_d_ajout(ui, favoris, id_photo, ajout_en_cours);
+        reponse.ajouter_favori = bouton_d_ajout(ui, favoris, photo, ajout_en_cours);
         (reponse.exporter_favoris, reponse.importer_favoris) =
             boutons_de_fichier(ui, favoris.vide(), fichier_en_cours);
     });
@@ -219,26 +219,22 @@ fn poignee(ui: &mut Ui, favori: &Favori) {
 fn bouton_d_ajout(
     ui: &mut Ui,
     favoris: &Favoris,
-    id_photo: Option<&str>,
+    photo: Option<&PhotoOuverte>,
     ajout_en_cours: bool,
 ) -> bool {
-    let deja_favorite = id_photo.is_some_and(|id| favoris.contient(id));
-    let (actif, raison) = match (id_photo, deja_favorite) {
-        (None, _) => (false, "Aucune photo affichée"),
-        (Some(_), true) => (
-            false,
-            "Photo déjà en favori (la croix de sa ligne, dans la liste, la retire)",
-        ),
-        (Some(_), false) if ajout_en_cours => (false, AJOUT_FAVORI_EN_COURS),
-        (Some(_), false) => (true, ""),
+    let refus = match photo {
+        None => Some("Aucune photo affichée"),
+        Some(photo) if favoris.contient(&photo.fiche.id) => {
+            Some("Photo déjà en favori (la croix de sa ligne, dans la liste, la retire)")
+        }
+        Some(_) if ajout_en_cours => Some(AJOUT_FAVORI_EN_COURS),
+        Some(photo) if photo.en_chargement() => Some("Photo en cours de chargement"),
+        Some(_) => None,
     };
-    let bouton = ui.add_enabled(actif, bouton_bleu("Ajouter"));
-    let bouton = if actif {
-        bouton.on_hover_text(AJOUTER_FAVORI)
-    } else {
-        bouton.on_disabled_hover_text(raison)
-    };
-    bouton.clicked()
+    ui.add_enabled(refus.is_none(), bouton_bleu("Ajouter"))
+        .on_hover_text(AJOUTER_FAVORI)
+        .on_disabled_hover_text(refus.unwrap_or_default())
+        .clicked()
 }
 
 /// Boutons d'export et d'import ; vrai pour celui qui est cliqué.
@@ -633,5 +629,37 @@ mod tests {
             favoris.liste()[1].id,
             "00000000-0000-0000-0000-000000000001"
         );
+    }
+
+    #[test]
+    fn le_bouton_ajouter_attend_que_la_photo_soit_chargee() {
+        use crate::photo::essais::{photo_pour_essai, photo_prete_pour_essai};
+
+        for (photo, attendu) in [
+            (photo_pour_essai(None), false),
+            (photo_prete_pour_essai(None), true),
+        ] {
+            let contexte = Context::default();
+            let mut favoris = Favoris::default();
+            let mut image = |events: Vec<Event>| {
+                let entree = RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(LARGEUR, 400.0))),
+                    ..RawInput::default()
+                };
+                let mut reponse = ReponseBoite::default();
+                let mut sortie = contexte.run_ui(entree, |ui| {
+                    let etat = (false, false);
+                    reponse =
+                        onglet_favoris(ui, &mut favoris, Some(&photo), &mut None, &mut None, etat);
+                });
+                sortie.textures_delta.clear();
+                (reponse.ajouter_favori, sortie.shapes)
+            };
+            let bouton = centre_du_texte(&image(Vec::new()).1, "Ajouter");
+            image(vec![Event::PointerMoved(bouton)]);
+            image(vec![clic(bouton, true)]);
+            assert_eq!(image(vec![clic(bouton, false)]).0, attendu);
+        }
     }
 }
