@@ -12,4 +12,5 @@ pub mod disposition;
 pub mod partage;
 pub mod presentation;
 pub mod raccourcis;
+pub mod saisie_de_texte;
 pub mod vues;

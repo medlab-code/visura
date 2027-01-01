@@ -67,6 +67,7 @@ use dossier::{DossierDeTravail, est_un_dossier};
 use favoris::SessionFavoris;
 use fenetre::affichage::Affichage;
 use fenetre::cadence::Cadence;
+use fenetre::saisie_de_texte::SaisieDeTexte;
 use fenetre::vues::Vues;
 use fenetre::{a_propos, accueil, partage, raccourcis};
 use filtres::Filtres;
@@ -182,6 +183,7 @@ struct Visura {
     /// Vrai sur l'image courante quand une saisie de texte, une modale ou un popup bloque les raccourcis photo dans toutes
     /// les fenêtres (voir aussi [`Visura::clavier_bloque`]).
     clavier_photo_bloque: bool,
+    saisie_de_texte: SaisieDeTexte,
     /// Fiches rendues par les recherches de séquence, pour ne pas les redemander au serveur.
     fiches_connues: FichesConnues,
     /// Dernier refus ou dernière erreur, affiché au-dessus de la photo.
@@ -390,6 +392,7 @@ impl Visura {
             voisines: Voisines::default(),
             lecture: Lecture::default(),
             clavier_photo_bloque: false,
+            saisie_de_texte: SaisieDeTexte::default(),
             fiches_connues: FichesConnues::default(),
             message: None,
             accueil_ouvert: true,
@@ -2066,7 +2069,7 @@ impl eframe::App for Visura {
 
     fn ui(&mut self, ui: &mut Ui, cadre: &mut eframe::Frame) {
         let contexte = ui.ctx().clone();
-        let saisie_texte = contexte.text_edit_focused();
+        let saisie_texte = self.saisie_de_texte.active(&contexte);
         self.sig.bloquer_les_gestes(self.fiches_sig.est_occupee());
         self.clavier_photo_bloque = saisie_texte
             || self.accueil_ouvert
@@ -2086,7 +2089,9 @@ impl eframe::App for Visura {
             chrono.ajouter(Instant::now(), cadre.info().cpu_usage);
         }
         self.affichage.suivre_la_fenetre(&contexte);
-        self.abandonner_la_mesure_de_la_carte_si_echap(&contexte);
+        if !saisie_texte {
+            self.abandonner_la_mesure_de_la_carte_si_echap(&contexte);
+        }
         if self.profil.ouvert() && !self.affichage.plein_ecran() {
             // Avant la photo, que ces touches tournent
             self.profil.saisie.prendre_les_fleches(&contexte);
@@ -2182,6 +2187,7 @@ impl eframe::App for Visura {
         self.suivre_l_export_de_la_simulation(&contexte, cadre);
         self.mettre_a_jour_le_titre(&contexte);
         self.terminer_le_chrono(&contexte, carte.as_ref());
+        self.saisie_de_texte.noter(&contexte);
     }
 }
 
