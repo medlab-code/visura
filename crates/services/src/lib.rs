@@ -31,6 +31,20 @@ pub struct Application {
     pub agent: &'static str,
 }
 
+/// Téléchargement Panoramax terminé, réussi ou non.
+pub struct Telechargement<'a> {
+    pub url: &'a str,
+    pub debut: Instant,
+    /// Temps passé avant les envois : écart entre deux requêtes, refus « 429 », pauses avant une reprise.
+    pub attente: Duration,
+    /// Du début à la fin, attente comprise.
+    pub duree: Duration,
+    /// Octets reçus (0 : pas de contenu), ou l'erreur.
+    pub resultat: Result<usize, &'a str>,
+}
+
+type Observateur = Box<dyn Fn(&Telechargement<'_>) + Send + Sync>;
+
 /// Client HTTP et cache disque pour les services web (Géoplateforme de l'IGN, Panoramax).
 pub struct ClientWeb {
     http: reqwest::blocking::Client,
@@ -42,6 +56,8 @@ pub struct ClientWeb {
     /// Tuiles du filaire : à part aussi, car la carte qui suit la photo en demande sans cesse.
     prochain_filaire: Mutex<Instant>,
     prochaine_nuage: Mutex<Instant>,
+    /// Prévenu de chaque téléchargement Panoramax, pour en mesurer les durées.
+    observateur: Option<Observateur>,
 }
 
 impl ClientWeb {
@@ -60,6 +76,22 @@ impl ClientWeb {
             prochaine_image: Mutex::new(Instant::now()),
             prochain_filaire: Mutex::new(Instant::now()),
             prochaine_nuage: Mutex::new(Instant::now()),
+            observateur: None,
+        }
+    }
+
+    /// Appelle `observateur` à la fin de chaque téléchargement Panoramax, depuis le fil qui l'a fait.
+    pub fn observe_par(
+        mut self,
+        observateur: impl Fn(&Telechargement<'_>) + Send + Sync + 'static,
+    ) -> Self {
+        self.observateur = Some(Box::new(observateur));
+        self
+    }
+
+    pub(crate) fn signaler(&self, telechargement: &Telechargement<'_>) {
+        if let Some(observateur) = &self.observateur {
+            observateur(telechargement);
         }
     }
 

@@ -3,7 +3,7 @@
 
 //! Chronomètre facultatif (variable d'environnement `VISURA_CHRONO`) : images par seconde, temps de calcul par image et
 //! durée de la carte sur les dernières secondes, et enregistrement d'une ligne par image dans un fichier CSV pour
-//! l'analyser après coup. Logique pure ; l'horloge, le dossier et l'affichage sont dans `main.rs`.
+//! l'analyser après coup ; à côté, un second fichier donne la durée de chaque téléchargement Panoramax. Logique pure ; l'horloge, le dossier et l'affichage sont dans `main.rs`.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -11,6 +11,8 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use services::Telechargement;
 
 use crate::horloge::date_heure_utc;
 
@@ -21,6 +23,8 @@ const DELAI_VIDAGE: Duration = Duration::from_secs(1);
 /// Longueur au plus du chemin affiché à l'écran (le début est abrégé en « … »).
 const LONGUEUR_CHEMIN_AFFICHE: usize = 48;
 const EN_TETE_CSV: &str = "t_s;intervalle_ms;calcul_ms;carte_ms;cache_carte;photo;animation;attente_sd_ms;attente_hd_ms;prechargee;dessus_premiere_ms;dessus_terrain_ms;dessus_hd_ms;dessus_rendu_ms;dessus_px";
+
+const EN_TETE_TELECHARGEMENTS: &str = "t_s;attente_ms;duree_ms;octets;erreur;url";
 
 /// Une image mesurée.
 struct Image {
@@ -228,6 +232,24 @@ impl Chrono {
             enregistrement: Enregistrement::creer(dossier),
             ..Self::default()
         }
+    }
+
+    /// Ce qui écrit une ligne par téléchargement Panoramax, avec la même origine des temps, dans un fichier voisin de
+    /// celui des images (`….telechargements.csv`) ; `None` sans enregistrement. Sans tampon : si l'application se ferme
+    /// pendant un blocage, les dernières lignes sont déjà écrites.
+    pub fn journal_des_telechargements(
+        &self,
+    ) -> Option<impl Fn(&Telechargement<'_>) + Send + Sync + 'static> {
+        let images = &self.enregistrement.as_ref()?.chemin;
+        let mut fichier = File::create(images.with_extension("telechargements.csv")).ok()?;
+        writeln!(fichier, "{EN_TETE_TELECHARGEMENTS}").ok()?;
+        let (debut, fichier) = (self.debut, Mutex::new(fichier));
+        Some(move |telechargement: &Telechargement<'_>| {
+            let ligne = ligne_de_telechargement(debut, telechargement);
+            let mut fichier = fichier.lock().unwrap_or_else(PoisonError::into_inner);
+            // Une mesure perdue ne doit pas gêner l'application.
+            let _ = fichier.write_all(ligne.as_bytes());
+        })
     }
 
     /// Note une image dessinée à l'instant `maintenant`, avec la durée de calcul de l'image précédente.
@@ -457,6 +479,24 @@ fn ligne_csv(
             .map_or(String::new(), |r| format!("{}x{}", r.px[0], r.px[1])),
     ]
     .join(";")
+}
+
+/// Ligne de [`EN_TETE_TELECHARGEMENTS`], fin de ligne comprise ; `debut` : début du chronomètre.
+fn ligne_de_telechargement(debut: Instant, telechargement: &Telechargement<'_>) -> String {
+    let (octets, erreur) = match telechargement.resultat {
+        Ok(octets) => (octets, String::new()),
+        Err(erreur) => (0, erreur.replace([';', '\n'], ",")),
+    };
+    format!(
+        "{:.3};{:.0};{:.0};{octets};{erreur};{}\n",
+        telechargement
+            .debut
+            .saturating_duration_since(debut)
+            .as_secs_f32(),
+        telechargement.attente.as_secs_f32() * 1000.0,
+        telechargement.duree.as_secs_f32() * 1000.0,
+        telechargement.url,
+    )
 }
 
 /// Nom du fichier, `chrono-AAAAMMJJ-HHMMSS.csv`, à l'heure UTC de `secondes_unix`.
@@ -766,6 +806,42 @@ mod tests {
         fini();
         let rendu = chrono.rendus_gpu.lock().expect("verrou").front().copied();
         assert_eq!(rendu.map(|r| r.px), Some([1092, 2048]));
+    }
+
+    #[test]
+    fn chaque_telechargement_donne_une_ligne_ecrite_aussitot() {
+        let dossier =
+            std::env::temp_dir().join(format!("visura-test-journal-{}", std::process::id()));
+        std::fs::create_dir_all(&dossier).expect("dossier");
+        let chrono = Chrono::enregistrant_dans(&dossier);
+        let journal = chrono.journal_des_telechargements().expect("journal");
+        let mut telechargement = Telechargement {
+            url: "https://exemple.fr/a.jpg",
+            debut: chrono.debut + Duration::from_millis(1500),
+            attente: Duration::from_millis(20),
+            duree: Duration::from_millis(2700),
+            resultat: Ok(1234),
+        };
+        journal(&telechargement);
+        telechargement.resultat = Err("refus ; réessayez");
+        journal(&telechargement);
+        let chemin = chrono
+            .enregistrement
+            .as_ref()
+            .expect("fichier")
+            .chemin
+            .clone();
+        let texte = std::fs::read_to_string(chemin.with_extension("telechargements.csv"));
+        assert_eq!(
+            texte.expect("journal").lines().collect::<Vec<_>>(),
+            [
+                EN_TETE_TELECHARGEMENTS,
+                "1.500;20;2700;1234;;https://exemple.fr/a.jpg",
+                "1.500;20;2700;0;refus , réessayez;https://exemple.fr/a.jpg",
+            ]
+        );
+        std::fs::remove_dir_all(&dossier).ok();
+        assert!(Chrono::default().journal_des_telechargements().is_none());
     }
 
     #[test]

@@ -32,6 +32,15 @@ Trajecta (logiciel de bureau d'analyse de virages routiers) utilise `geo`, `serv
 À la racine, ce qui sert à plusieurs dossiers : favoris, filtres, annulation, icônes, style des barres, chronomètre. Les
 `planche*.rs` dessinent l'interface en images, pour les essais.
 
+## Mesurer les temps
+
+`VISURA_CHRONO=1 cargo run --release -p appli` affiche les temps en bas à gauche et enregistre deux fichiers dans le dossier
+`chrono` du cache de l'application, avec la même origine des temps (`t_s`) :
+
+- `chrono-….csv` : une ligne par image affichée (intervalle, calcul, ouverture des photos, vue du dessus) ;
+- `chrono-….telechargements.csv` : une ligne par téléchargement Panoramax terminé (attente avant l'envoi, durée, octets,
+  erreur, adresse). Une longue attente signale un refus « 429 » du serveur.
+
 ## Contrôles
 
 ```

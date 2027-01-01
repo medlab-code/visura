@@ -8,7 +8,7 @@
 //! échouer sur un champ absent ou d'un type inattendu. Seuls l'identifiant, la position et l'image SD sont requis.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use serde_json::Value;
@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::cache::{ecrire_fichier_si_place, lire_fichier_si_frais};
 use crate::mvt::{CoucheMvt, decoder_tuile_mvt, est_tuile_mvt};
 use crate::reponse;
-use crate::{ClientWeb, attente_apres_429, encoder_pour_adresse};
+use crate::{ClientWeb, Telechargement, attente_apres_429, encoder_pour_adresse};
 
 pub const URL_API: &str = "https://api.panoramax.xyz/api";
 /// Site de l'instance Panoramax de l'IGN, utilisée par défaut dans Visura.
@@ -871,18 +871,43 @@ fn lecture_a_relancer(erreur: &str) -> bool {
     erreur != reponse::TROP_LENTE
 }
 
-/// Réponse d'une adresse : `None` pour « pas de contenu » ou « introuvable » (tuile vide). Un serveur trop lent n'est pas
-/// relancé : l'attente serait doublée pour rien.
+/// Réponse d'une adresse (voir [`obtenir_avec_reprises`]), signalée à l'observateur du client.
 fn obtenir(client: &ClientWeb, url: &str, file: File) -> Result<Option<Vec<u8>>, String> {
+    let debut = Instant::now();
+    let mut attente = Duration::ZERO;
+    let reponse = obtenir_avec_reprises(client, url, file, &mut attente);
+    client.signaler(&Telechargement {
+        url,
+        debut,
+        attente,
+        duree: debut.elapsed(),
+        resultat: reponse
+            .as_ref()
+            .map(|octets| octets.as_ref().map_or(0, Vec::len))
+            .map_err(String::as_str),
+    });
+    reponse
+}
+
+/// Réponse d'une adresse : `None` pour « pas de contenu » ou « introuvable » (tuile vide). Un serveur trop lent n'est pas
+/// relancé : l'attente serait doublée pour rien. Ajoute à `attente` le temps passé avant chaque envoi.
+fn obtenir_avec_reprises(
+    client: &ClientWeb,
+    url: &str,
+    file: File,
+    attente: &mut Duration,
+) -> Result<Option<Vec<u8>>, String> {
     let mut derniere_erreur = String::new();
     let mut essais_429 = 0;
     let mut essai = 0;
     while essai <= REPRISES {
+        let avant_l_envoi = Instant::now();
         if essai > 0 {
             std::thread::sleep(PAUSE_ENTRE_REPRISES);
         }
         essai += 1;
         file.attendre(client);
+        *attente += avant_l_envoi.elapsed();
         match client.http().get(url).send() {
             Ok(reponse) if reponse.status().as_u16() == 429 => {
                 essais_429 += 1;
@@ -1436,6 +1461,30 @@ mod tests {
         // Adresse refusée sans réseau : seule compte l'attente avant l'envoi.
         assert!(octets(&client, "http://127.0.0.1:9/image.jpg").is_err());
         assert!(debut.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn un_telechargement_est_signale_avec_son_attente_et_son_erreur() {
+        let (envoi, signales) = std::sync::mpsc::channel();
+        let client = ClientWeb::new(
+            crate::Application {
+                dossier_cache: "test",
+                agent: "test",
+            },
+            None,
+        )
+        .observe_par(move |t| {
+            let signale = (t.url.to_owned(), t.attente, t.duree, t.resultat.is_err());
+            envoi.send(signale).expect("signalé");
+        });
+        client.repousser_image(Duration::from_millis(200));
+        // Adresse refusée sans réseau.
+        assert!(octets(&client, "http://127.0.0.1:9/image.jpg").is_err());
+        let (url, attente, duree, en_echec) = signales.try_recv().expect("un téléchargement");
+        assert_eq!(url, "http://127.0.0.1:9/image.jpg");
+        assert!(attente >= Duration::from_millis(200) && attente <= duree);
+        assert!(en_echec);
+        assert!(signales.try_recv().is_err(), "une seule fois");
     }
 
     /// Une carte qui défile demande des dizaines de tuiles : la fiche de la photo à ouvrir ne doit pas passer après elles.

@@ -249,7 +249,16 @@ impl Visura {
             .write()
             .callback_resources
             .insert(rendu_photo);
-        let (client, _) = ClientWeb::avec_cache_defaut(APPLICATION);
+        let chrono = std::env::var_os("VISURA_CHRONO")
+            .is_some_and(|v| !v.is_empty())
+            .then(chrono_enregistre);
+        let (mut client, _) = ClientWeb::avec_cache_defaut(APPLICATION);
+        if let Some(journal) = chrono
+            .as_ref()
+            .and_then(Chrono::journal_des_telechargements)
+        {
+            client = client.observe_par(journal);
+        }
         let client = Arc::new(client);
         std::thread::spawn(|| {
             dossiers_du_cache().for_each(|dossier| limiter_taille(&dossier, TAILLE_MAX_CACHE));
@@ -413,9 +422,7 @@ impl Visura {
             export_mesures: ExportMesures::default(),
             dossier: DossierDeTravail::new(reception, premier_dossier, contexte),
             message_cache: None,
-            chrono: std::env::var_os("VISURA_CHRONO")
-                .is_some_and(|v| !v.is_empty())
-                .then(chrono_enregistre),
+            chrono,
             client,
         }
     }
