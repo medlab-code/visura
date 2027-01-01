@@ -502,6 +502,34 @@ impl Visura {
         self.ouvrir_par_id(contexte, id);
     }
 
+    /// Photos devant `courante` où un défilement peut sauter : au plus [`PHOTOS_DEVANT`].
+    fn photos_devant(&mut self, courante: &Photo, sens: Sens) -> Vec<String> {
+        let (devant, _) = chaine_devant(courante, sens, PHOTOS_DEVANT, &mut |id| {
+            self.voisines
+                .fiche(id)
+                .cloned()
+                .or_else(|| self.fiches_connues.trouver(id))
+        });
+        devant
+    }
+
+    /// Touche tenue : ouvre la première photo déjà prête devant. S'il n'y en a pas, la répétition suivante réessaie.
+    fn defiler(&mut self, contexte: &Context, sens: Sens) {
+        let Some(courante) = self.photo.as_ref().map(|photo| photo.fiche.clone()) else {
+            return;
+        };
+        let devant = self.photos_devant(&courante, sens);
+        let (Some(voisine), Some(rang)) = (devant.first(), self.voisines.rang_a_defiler(&devant))
+        else {
+            return;
+        };
+        self.recherches.cap_demande = None;
+        // Même sautée, c'est la voisine immédiate qui donne le sens : une photo plus lointaine arrêterait la lecture.
+        self.lecture
+            .suivre_la_demande(Some(&courante), voisine, Instant::now());
+        self.ouvrir_par_id(contexte, &devant[rang]);
+    }
+
     /// Fait avancer la lecture : quand l'intervalle est écoulé, ouvre la plus lointaine des photos devant (trois au plus,
     /// autant que d'intervalles dus) qui est déjà prête, par le même chemin que la flèche (`ouvrir_par_id`) ; le sens
     /// est déjà celui du lecteur, donc rien à noter. Aucun pas pendant une ouverture ni tant que l'image SD manque.
@@ -518,12 +546,7 @@ impl Visura {
             return;
         }
         let courante = photo.fiche.clone();
-        let (devant, _) = chaine_devant(&courante, lecteur.sens, PHOTOS_DEVANT, &mut |id| {
-            self.voisines
-                .fiche(id)
-                .cloned()
-                .or_else(|| self.fiches_connues.trouver(id))
-        });
+        let devant = self.photos_devant(&courante, lecteur.sens);
         if devant.is_empty() {
             self.lecture.finir();
             self.annoncer_le_bout(lecteur.sens);
@@ -1839,6 +1862,7 @@ impl Visura {
     fn executer_action_photo(&mut self, contexte: &Context, action: ActionVisionneuse) {
         match action {
             ActionVisionneuse::Aller(id) => self.aller_a(contexte, &id, None),
+            ActionVisionneuse::Defiler(sens) => self.defiler(contexte, sens),
             ActionVisionneuse::BoutDeSequence(sens) => self.annoncer_le_bout(sens),
             ActionVisionneuse::Lecteur(commande) => {
                 let affichee = self.photo.as_ref().map(|photo| &photo.fiche);

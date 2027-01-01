@@ -64,6 +64,8 @@ const VOILE_DU_DEPART: Color32 = Color32::from_rgba_premultiplied(25, 25, 25, 15
 pub enum ActionVisionneuse {
     /// Ouvrir la photo d'identifiant donné (UUID entier).
     Aller(String),
+    /// Touche tenue : défiler dans ce sens, sans attendre une photo qui tarde.
+    Defiler(Sens),
     /// La touche ne peut plus rien ouvrir : la séquence s'arrête là dans ce sens.
     BoutDeSequence(Sens),
     /// Passer en plein écran ou en sortir.
@@ -1469,26 +1471,28 @@ fn touches(
 }
 
 /// ↑ : photo suivante de la séquence ; ↓ : photo précédente, quelle que soit la direction regardée ; espace : l'une ou
-/// l'autre, selon `sens_espace`.
+/// l'autre, selon `sens_espace`. Un appui ouvre la voisine exacte ; une touche tenue défile.
 fn voisine_au_clavier(
     ui: &Ui,
     photo: &PhotoOuverte,
     sens_espace: Sens,
 ) -> Option<ActionVisionneuse> {
-    let sens = ui.input(|i| {
+    let (sens, tenue) = ui.input(|i| {
         let m = i.modifiers;
         let libre = !m.shift && !m.command && !m.alt;
-        if libre && i.key_pressed(Key::ArrowUp) {
-            Some(Sens::Avant)
+        let (touche, sens) = if libre && i.key_pressed(Key::ArrowUp) {
+            (Key::ArrowUp, Sens::Avant)
         } else if !m.command && !m.alt && i.key_pressed(Key::Space) {
-            Some(sens_espace)
+            (Key::Space, sens_espace)
         } else if libre && i.key_pressed(Key::ArrowDown) {
-            Some(Sens::Arriere)
+            (Key::ArrowDown, Sens::Arriere)
         } else {
-            None
-        }
+            return None;
+        };
+        Some((sens, !vient_d_etre_enfoncee(i, touche)))
     })?;
     Some(match voisine_dans_le_sens(&photo.fiche, sens) {
+        Some(_) if tenue => ActionVisionneuse::Defiler(sens),
         Some(id) => ActionVisionneuse::Aller(id.to_owned()),
         None => ActionVisionneuse::BoutDeSequence(sens),
     })
@@ -1597,6 +1601,16 @@ mod tests {
         }
     }
 
+    fn relachement(key: Key) -> eframe::egui::Event {
+        eframe::egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
     fn touche_avec_maj(key: Key) -> Vec<eframe::egui::Event> {
         vec![eframe::egui::Event::Key {
             key,
@@ -1700,6 +1714,23 @@ mod tests {
             fin,
             Some(ActionVisionneuse::BoutDeSequence(Sens::Avant))
         ));
+    }
+
+    #[test]
+    fn un_appui_ouvre_la_voisine_et_la_touche_tenue_defile() {
+        let mut banc = Banc::nouveau();
+        banc.photo = photo_avec_deux_voisines();
+        let appui = identifiant(banc.image(touche(Key::ArrowUp).events));
+        assert_eq!(appui.as_deref(), Some("apres"));
+        // Pas relâchée : egui marque l'événement suivant comme une répétition.
+        let tenue = banc.image(touche(Key::ArrowUp).events);
+        assert!(matches!(
+            tenue,
+            Some(ActionVisionneuse::Defiler(Sens::Avant))
+        ));
+        banc.image(vec![relachement(Key::ArrowUp)]);
+        let nouvel_appui = identifiant(banc.image(touche(Key::ArrowUp).events));
+        assert_eq!(nouvel_appui.as_deref(), Some("apres"));
     }
 
     #[test]
@@ -2214,6 +2245,7 @@ mod tests {
         banc.image(touche(Key::Escape).events);
         assert!(crate::sig::essais::decalage(&banc.sig, &id).is_none());
         assert!(banc.sig.dernier_geste().is_none());
+        banc.image(vec![relachement(Key::ArrowUp)]);
         let haut = banc.image(touche(Key::ArrowUp).events);
         assert_eq!(identifiant(haut).as_deref(), Some("apres"));
     }

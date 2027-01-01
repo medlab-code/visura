@@ -312,6 +312,15 @@ impl Voisines {
         !matches!(etat, Etat::Echec)
     }
 
+    /// Rang de la photo à ouvrir touche tenue, parmi les photos `devant` : la première déjà prête, pour ne pas attendre
+    /// une voisine qui tarde. Si aucune ne peut plus arriver, la voisine immédiate, à redemander ; sinon rien encore.
+    pub fn rang_a_defiler(&mut self, devant: &[String]) -> Option<usize> {
+        if let Some(rang) = devant.iter().position(|id| self.est_prete(id)) {
+            return Some(rang);
+        }
+        devant.iter().all(|id| !self.peut_arriver(id)).then_some(0)
+    }
+
     /// Retire la photo `id` ; `None` si elle n'a pas été préparée ou si son chargement a échoué.
     pub fn prendre(&mut self, id: &str) -> Option<Voisine> {
         let rang = self
@@ -339,6 +348,40 @@ mod tests {
         let tache = Tache::lancer(&Context::default(), move || resultat);
         std::thread::sleep(std::time::Duration::from_millis(50));
         tache
+    }
+
+    #[test]
+    fn touche_tenue_une_photo_qui_tarde_est_sautee() {
+        // Chaque nom dit l'état de la photo.
+        let (feu_vert, attente) = std::sync::mpsc::channel::<()>();
+        let attente = RefCell::new(Some(attente));
+        let lancer = |id: &str| match id {
+            "prête" => tache(Ok(PhotoPrete {
+                fiche: fiche_a_360(None),
+                sd: None,
+            })),
+            "en retard" => {
+                let attente = attente.take().expect("une seule photo en retard");
+                Tache::lancer(&Context::default(), move || {
+                    attente.recv().ok();
+                    Err("essai".to_owned())
+                })
+            }
+            _ => tache(Err("essai".to_owned())),
+        };
+        let mut voisines = Voisines::default();
+        voisines.preparer(&["en retard", "échec", "prête"], lancer);
+        let mut rang = |noms: &[&str]| {
+            let devant: Vec<String> = noms.iter().map(|nom| (*nom).to_owned()).collect();
+            voisines.rang_a_defiler(&devant)
+        };
+        assert_eq!(rang(&["en retard", "prête"]), Some(1));
+        assert_eq!(rang(&["échec", "prête"]), Some(1));
+        assert_eq!(rang(&["prête", "en retard"]), Some(0));
+        assert_eq!(rang(&["en retard", "échec"]), None, "elle peut arriver");
+        assert_eq!(rang(&["pas encore demandée"]), None);
+        assert_eq!(rang(&["échec"]), Some(0), "à redemander");
+        drop(feu_vert);
     }
 
     #[test]
