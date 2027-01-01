@@ -14,7 +14,7 @@ use eframe::egui::{Context, Vec2};
 use geo::geodesie::EmpriseWgs84;
 use reqwest::StatusCode;
 use services::cache::{AGE_MAXIMAL_CACHE, ESPACE_LIBRE_MINIMAL_OCTETS};
-use services::fichier::ecrire_atomique;
+use services::fichier::ecrire_atomique_sans_synchroniser;
 use walkers::sources::Attribution;
 use walkers::{SourceData, Stats, TileData, TileId, TiledSource};
 
@@ -500,7 +500,7 @@ impl Partage {
             .parent()
             .is_some_and(|dossier| std::fs::create_dir_all(dossier).is_ok())
         {
-            let _ = ecrire_atomique(&chemin, octets);
+            let _ = ecrire_atomique_sans_synchroniser(&chemin, octets);
         }
     }
 

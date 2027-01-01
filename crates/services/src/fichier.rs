@@ -3,19 +3,34 @@
 
 //! Écriture d'un fichier entier, sans jamais laisser de fichier tronqué.
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static COMPTEUR: AtomicU64 = AtomicU64::new(0);
 
-/// Écrit dans un fichier temporaire du même dossier puis le renomme : en cas d'échec, l'ancien fichier reste entier.
-/// Le renommage remplace un fichier existant, sous Linux comme sous Windows.
+/// Écrit un fichier de l'utilisateur : dans un fichier temporaire du même dossier, envoyé sur le disque puis renommé.
+/// En cas d'échec ou de coupure de courant, l'ancien fichier reste entier. Le renommage remplace un fichier existant, sous
+/// Linux comme sous Windows.
 pub fn ecrire_atomique(chemin: &Path, octets: &[u8]) -> Result<(), String> {
+    ecrire_puis_renommer(chemin, octets, File::sync_all)
+}
+
+/// Comme [`ecrire_atomique`], sans attendre le disque : pour le cache, qui se retélécharge.
+pub fn ecrire_atomique_sans_synchroniser(chemin: &Path, octets: &[u8]) -> Result<(), String> {
+    ecrire_puis_renommer(chemin, octets, |_| Ok(()))
+}
+
+fn ecrire_puis_renommer(
+    chemin: &Path,
+    octets: &[u8],
+    avant_de_renommer: fn(&File) -> std::io::Result<()>,
+) -> Result<(), String> {
     let numero = COMPTEUR.fetch_add(1, Ordering::Relaxed);
     let temporaire = chemin.with_file_name(format!(".{}.{numero}.tmp", std::process::id()));
     ecrire_nouveau(&temporaire, octets)
+        .and_then(|fichier| avant_de_renommer(&fichier))
         .and_then(|()| std::fs::rename(&temporaire, chemin))
         .map_err(|erreur| {
             // Le fichier temporaire n'existe peut-être pas : l'échec du retrait ne dit rien de plus.
@@ -26,13 +41,14 @@ pub fn ecrire_atomique(chemin: &Path, octets: &[u8]) -> Result<(), String> {
 
 /// Écrit un fichier qui n'existe pas encore : un reste d'une séance interrompue, ou un lien posé là pour détourner
 /// l'écriture, est retiré et non suivi.
-fn ecrire_nouveau(chemin: &Path, octets: &[u8]) -> std::io::Result<()> {
+fn ecrire_nouveau(chemin: &Path, octets: &[u8]) -> std::io::Result<File> {
     let _ = std::fs::remove_file(chemin);
-    OpenOptions::new()
+    let mut fichier = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(chemin)?
-        .write_all(octets)
+        .open(chemin)?;
+    fichier.write_all(octets)?;
+    Ok(fichier)
 }
 
 #[cfg(test)]
@@ -49,6 +65,8 @@ mod tests {
         ecrire_atomique(&chemin, b"ancien").unwrap();
         ecrire_atomique(&chemin, b"nouveau").unwrap();
         assert_eq!(std::fs::read(&chemin).unwrap(), b"nouveau");
+        ecrire_atomique_sans_synchroniser(&chemin, b"du cache").unwrap();
+        assert_eq!(std::fs::read(&chemin).unwrap(), b"du cache");
 
         // Un dossier occupe la place : échec, sans fichier temporaire oublié.
         let occupe = dossier.join("occupe");

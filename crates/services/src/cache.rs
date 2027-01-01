@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::Application;
-use crate::fichier::ecrire_atomique;
+use crate::fichier::ecrire_atomique_sans_synchroniser;
 
 /// Espace libre minimal sur le disque du cache (règle absolue du projet : 3 Go).
 pub const ESPACE_LIBRE_MINIMAL_OCTETS: u64 = 3 * 1024 * 1024 * 1024;
@@ -91,7 +91,7 @@ pub fn ecrire_fichier_si_place(chemin: &Path, contenu: &[u8]) -> bool {
     }
     let necessaire = ESPACE_LIBRE_MINIMAL_OCTETS + contenu.len() as u64;
     let suffisant = fs4::available_space(dossier).is_ok_and(|libre| libre >= necessaire);
-    suffisant && ecrire_atomique(chemin, contenu).is_ok()
+    suffisant && ecrire_atomique_sans_synchroniser(chemin, contenu).is_ok()
 }
 
 /// Supprime les fichiers les plus anciens de `dossier` jusqu'à ce qu'il pèse au plus `maximum` octets.
