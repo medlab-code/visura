@@ -17,6 +17,7 @@ use eframe::egui_wgpu::Callback;
 
 use crate::carte::parcelle_visee::{self, ParcelleVisee};
 use crate::dessus::vue_dessus;
+use crate::fenetre::appui_de_fermeture::{self, Surface};
 use crate::historique;
 use crate::mesures::dessin_hauteur::{self, Cadre, DroiteFixe};
 use crate::mesures::dessin_largeur::{self, LoupeLargeur, TraceLargeur};
@@ -228,6 +229,8 @@ pub fn afficher(
     dosage: Dosage,
     interrupteurs: Interrupteurs,
 ) -> Option<ActionVisionneuse> {
+    let panneau_ouvert = outils.reglage.ouvert || outils.capture.menu_ouvert;
+    appui_de_fermeture::suivre(ui.ctx(), Surface::Photo, panneau_ouvert);
     if orienter_a_l_arrivee(photo, hauteur) {
         mouvement.arreter();
     }
@@ -301,7 +304,7 @@ pub fn afficher(
         outils.sig.terminer_recalage();
     }
     navigation.recalage_sig = outils.sig.recalage_en_cours();
-    navigation.saisie_texte |= outils.reglage.ouvert || outils.capture.menu_ouvert;
+    navigation.saisie_texte |= panneau_ouvert;
     if outil_simulation && !reduite {
         // Avant la vue, que les mêmes flèches tournent
         hauteur
@@ -362,7 +365,9 @@ pub fn afficher(
             .as_ref()
             .is_some_and(|b| b.pointeur_dessus(ui))
         || sur_barre;
-    let sur_commandes = sur_carte || (sur_outils && !reduite);
+    let sur_commandes = sur_carte
+        || (sur_outils && !reduite)
+        || appui_de_fermeture::en_cours(ui.ctx(), Surface::Photo);
     let avait_triangulation = hauteur
         .mesures
         .courante()
@@ -2758,6 +2763,18 @@ mod tests {
         let sol = banc.ecran_du_sol(0.0, 5.0);
         let id = identifiant(banc.cliquer(sol));
         assert_eq!(id.as_deref(), Some("apres"));
+    }
+
+    #[test]
+    fn le_clic_qui_referme_un_panneau_n_ouvre_pas_de_photo() {
+        let mut banc = banc_au_sol();
+        let sol = banc.ecran_du_sol(0.0, 5.0);
+        banc.capture.menu_ouvert = true;
+        banc.image(Vec::new());
+        assert!(banc.cliquer(sol).is_none());
+        assert!(!banc.capture.menu_ouvert);
+        // Le panneau fermé, le même clic navigue
+        assert_eq!(identifiant(banc.cliquer(sol)).as_deref(), Some("apres"));
     }
 
     #[test]

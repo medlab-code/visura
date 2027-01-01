@@ -17,6 +17,7 @@ use services::panoramax::{Photo, Projection, distance_m};
 
 use crate::Visura;
 use crate::boite::fiche::filet;
+use crate::fenetre::appui_de_fermeture::{self, Surface};
 use crate::mesures::dessin_hauteur::Cadre;
 use crate::mesures::etiquettes::Etiquettes;
 use crate::mesures::mesure_hauteur::{Mesures, SessionHauteur};
@@ -319,6 +320,7 @@ impl SecondePhoto {
         );
         let cadre = Cadre::de_la_photo(photo, zone, rapport).filter(|_| affichable);
         if visionneuse::clic_de_visee(reponse)
+            && !appui_de_fermeture::en_cours(ui.ctx(), Surface::Photo)
             && let (Some(cadre), Some(point)) = (cadre, reponse.interact_pointer_pos())
         {
             self.erreur = None;

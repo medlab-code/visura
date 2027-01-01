@@ -54,6 +54,7 @@ use crate::carte::filaire::{Filaire, ZOOM_MIN_POINTS};
 use crate::carte::menu_contextuel::{PointMenu, ReponseMenu};
 use crate::carte::territoire::{Contour, Territoire};
 use crate::dessus::vue_dessus::VueSurCarte;
+use crate::fenetre::appui_de_fermeture::{self, Surface};
 use crate::filtres::FiltrePhotos;
 use crate::mesures::dessin_mesures_carte::{self, Mesurage, RAYON_FERMETURE_PX};
 use crate::mesures::mesure_carte::{Clic, Outil};
@@ -437,6 +438,9 @@ fn action_du_clic(
     mesurage: &Mesurage,
     sig: Option<&SessionSig>,
 ) -> Option<ActionCarte> {
+    if appui_de_fermeture::en_cours(&reponse.ctx, Surface::Carte) {
+        return None;
+    }
     if mesurage.outil.is_some() && reponse.clicked_by(PointerButton::Secondary) {
         return Some(ActionCarte::Abandonner);
     }
@@ -1153,6 +1157,7 @@ impl Carte {
             masquer_metropoles,
             photo_ouverte,
         } = surimpressions;
+        appui_de_fermeture::suivre(ui.ctx(), Surface::Carte, false);
         let route_active = route_active.map(str::trim).filter(|r| !r.is_empty());
         self.ajuster_vue_ouverture(ui.available_size());
         let depart = self.depart();
@@ -1542,6 +1547,62 @@ mod tests {
             sortie.textures_delta.clear();
         }
         (memoire.detached().expect("centre"), memoire.zoom())
+    }
+
+    #[test]
+    fn le_clic_qui_referme_un_menu_ne_vise_pas_la_carte() {
+        use crate::boite::boite_infos::essais::clic;
+        use eframe::egui::{Id, Popup, PopupCloseBehavior, Sense};
+
+        let contexte = Context::default();
+        let memoire = MapMemory::default();
+        let depart = lon_lat(DIJON.lon, DIJON.lat);
+        let zone = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+        let (bouton, sur_la_carte) = (Pos2::new(20.0, 20.0), Pos2::new(300.0, 200.0));
+        let action_du_clic_en = |p: Pos2| {
+            let mut action = None;
+            for evenements in [
+                vec![Event::PointerMoved(p)],
+                vec![clic(p, true)],
+                vec![clic(p, false)],
+            ] {
+                let entree = RawInput {
+                    screen_rect: Some(zone),
+                    events: evenements,
+                    ..RawInput::default()
+                };
+                let mut sortie = contexte.run_ui(entree, |ui| {
+                    appui_de_fermeture::suivre(ui.ctx(), Surface::Carte, false);
+                    let reponse = ui.interact(zone, Id::unique("carte"), Sense::click());
+                    let projector = Projector::new(zone, &MercatorProjection, &memoire, depart);
+                    let mesurage = Mesurage {
+                        outil: None,
+                        trace: &[],
+                        mesures: &[],
+                        en_evidence: None,
+                        largeurs: &[],
+                        droite: None,
+                    };
+                    action = action_du_clic(&reponse, &projector, 18.0, &mesurage, None);
+                    let menu = ui.put(
+                        Rect::from_center_size(bouton, Vec2::splat(20.0)),
+                        eframe::egui::Button::new("M"),
+                    );
+                    Popup::menu(&menu)
+                        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| ui.label("Filaire"));
+                });
+                sortie.textures_delta.clear();
+            }
+            (action.is_some(), Popup::is_any_open(&contexte))
+        };
+        assert_eq!(action_du_clic_en(bouton), (false, true), "le menu s'ouvre");
+        assert_eq!(
+            action_du_clic_en(sur_la_carte),
+            (false, false),
+            "il se ferme, sans rien d'autre"
+        );
+        assert_eq!(action_du_clic_en(sur_la_carte), (true, false));
     }
 
     #[test]

@@ -6,6 +6,7 @@
 pub mod a_propos;
 pub mod accueil;
 pub mod affichage;
+pub mod appui_de_fermeture;
 pub mod cadence;
 pub mod disposition;
 pub mod partage;
