@@ -395,18 +395,27 @@ impl MesuresGardees {
     }
 }
 
-/// `nom`, ou le premier numéro libre de la même suite : « Hauteur 3 » si « Hauteur 1 » et « Hauteur 2 » sont pris.
+/// `nom`, ou s'il est pris : le premier numéro libre de sa suite pour un nom automatique (« Hauteur 3 »), sinon le nom
+/// entier suivi de « (2) », « (3) »…
 fn nom_libre(nom: &str, pris: &BTreeSet<String>) -> String {
     if !pris.contains(nom) {
         return nom.to_owned();
     }
-    let genre = nom
-        .trim_end_matches(|c: char| c.is_ascii_digit())
-        .trim_end();
+    let genre = genre_du_nom_automatique(nom);
     (2..)
-        .map(|numero| format!("{genre} {numero}"))
+        .map(|numero| match genre {
+            Some(genre) => format!("{genre} {numero}"),
+            None => format!("{nom} ({numero})"),
+        })
         .find(|candidat| !pris.contains(candidat))
         .expect("les numéros sont sans fin")
+}
+
+/// « Hauteur » pour « Hauteur 12 » ; `None` pour un nom donné à la main.
+fn genre_du_nom_automatique(nom: &str) -> Option<&str> {
+    let (genre, numero) = nom.rsplit_once(' ')?;
+    let connu = ["Hauteur", "Largeur", "Longueur", "Surface"].contains(&genre);
+    (connu && numero.parse::<usize>().is_ok()).then_some(genre)
 }
 
 fn empreintes(etat: &Instantane) -> BTreeSet<String> {
@@ -859,10 +868,19 @@ mod tests {
         for (nom, attendu) in [
             ("Hauteur 1", "Hauteur 3"),
             ("Hauteur 7", "Hauteur 7"),
-            ("Pont", "Pont 2"),
+            ("Pont", "Pont (2)"),
         ] {
             assert_eq!(nom_libre(nom, &pris), attendu);
         }
+    }
+
+    #[test]
+    fn un_nom_donne_a_la_main_garde_ses_chiffres() {
+        let pris = ["RD 996", "RD 996 (2)", "Surface 4"]
+            .map(str::to_owned)
+            .into();
+        assert_eq!(nom_libre("RD 996", &pris), "RD 996 (3)");
+        assert_eq!(nom_libre("Surface 4", &pris), "Surface 2");
     }
 
     /// Le trait d'une largeur reprise rejoint les deux bords pointés, sans le relief qui n'est pas enregistré.
