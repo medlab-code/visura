@@ -1101,12 +1101,12 @@ impl Visura {
 
     /// Échap abandonne le tracé de la mesure de la carte, ou éteint l'outil s'il n'y a pas de tracé. La touche est
     /// consommée : elle ne quitte alors pas le plein écran ni ne ferme un panneau. Ni quand le plein écran masque la carte,
-    /// ni pendant une saisie de texte. `contexte` : celui de la fenêtre dont on lit les touches.
+    /// ni quand la touche revient à une saisie de texte, à un menu ou à une fenêtre ouverte. `contexte` : celui de la fenêtre dont on lit les touches.
     fn abandonner_la_mesure_de_la_carte_si_echap(&mut self, contexte: &Context) {
         if self.affichage.carte_masquee()
             || self.outils_carte.outil().is_none()
+            || self.clavier_photo_bloque
             || contexte.text_edit_focused()
-            || self.hauteur.simulation.catalogue_ouvert()
             || !contexte.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             return;
@@ -2089,9 +2089,7 @@ impl eframe::App for Visura {
             chrono.ajouter(Instant::now(), cadre.info().cpu_usage);
         }
         self.affichage.suivre_la_fenetre(&contexte);
-        if !saisie_texte {
-            self.abandonner_la_mesure_de_la_carte_si_echap(&contexte);
-        }
+        self.abandonner_la_mesure_de_la_carte_si_echap(&contexte);
         if self.profil.ouvert() && !self.affichage.plein_ecran() {
             // Avant la photo, que ces touches tournent
             self.profil.saisie.prendre_les_fleches(&contexte);
