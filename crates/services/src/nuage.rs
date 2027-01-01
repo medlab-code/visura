@@ -599,6 +599,18 @@ fn cle_de_cache(url: &str, debut: u64, taille: usize) -> String {
     format!("{assainie}_octets_{}-{}", debut, debut + taille as u64 - 1)
 }
 
+/// Demande des octets `debut` à `fin` compris. Jamais compressés : une plage d'un fichier compressé serait illisible.
+fn requete_de_plage(
+    http: &reqwest::blocking::Client,
+    url: &str,
+    debut: u64,
+    fin: u64,
+) -> reqwest::blocking::RequestBuilder {
+    http.get(url)
+        .header("Range", format!("bytes={debut}-{fin}"))
+        .header("Accept-Encoding", "identity")
+}
+
 /// Télécharge une plage d'octets, une requête par seconde au plus, en réessayant après un « 429 » :
 /// (octets, requêtes faites, les « 429 » compris).
 fn telecharger(
@@ -612,10 +624,7 @@ fn telecharger(
     for essai in 1..=NB_TENTATIVES_429 {
         client.cadencer_nuage(ECART_REQUETES);
         requetes += 1;
-        let reponse = client
-            .http()
-            .get(url)
-            .header("Range", format!("bytes={debut}-{fin}"))
+        let reponse = requete_de_plage(client.http(), url, debut, fin)
             .send()
             .map_err(|erreur| format!("nuage LiDAR : requête impossible : {erreur}"))?;
         if reponse.status() == reqwest::StatusCode::TOO_MANY_REQUESTS && essai < NB_TENTATIVES_429 {
@@ -705,6 +714,17 @@ mod tests {
             racine,
             vlr_laszip: Vec::new(),
         }
+    }
+
+    #[test]
+    fn une_plage_se_demande_sans_compression() {
+        let http = reqwest::blocking::Client::new();
+        let requete = requete_de_plage(&http, "https://exemple.fr/dalle.laz", 10, 19)
+            .build()
+            .expect("requête");
+        let entete = |nom: &str| requete.headers().get(nom).and_then(|v| v.to_str().ok());
+        assert_eq!(entete("Range"), Some("bytes=10-19"));
+        assert_eq!(entete("Accept-Encoding"), Some("identity"));
     }
 
     #[test]
