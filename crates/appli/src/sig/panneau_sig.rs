@@ -82,7 +82,8 @@ pub fn afficher(
         if let Some(dossier) = dossier {
             crate::enregistrer_sous::lien_ouvrir_dossier(ui, dossier);
         }
-    } else if let Some(message) = sig.message() {
+    }
+    if let Some(message) = sig.message() {
         let couleur = theme::bleu_texte(ui);
         ui.add(Label::new(RichText::new(message).color(couleur)).wrap());
     }
@@ -899,6 +900,23 @@ mod tests {
             let objet = &sig.couche().unwrap().couche.objets[0];
             assert_eq!(objet.attributs.get("verif_note"), Some(&attendu));
         }
+    }
+
+    #[test]
+    fn le_message_des_fiches_ne_cache_pas_celui_de_la_couche() {
+        use crate::boite::boite_infos::essais::centre_du_texte;
+
+        let mut sig = crate::sig::essais::session(&[(4.8, 47.0)]);
+        sig.signaler("Enregistrement impossible");
+        let mut sortie = Context::default().run_ui(RawInput::default(), |ui| {
+            CentralPanel::default().show(ui, |ui| {
+                afficher(ui, &mut sig, false, Some(("3 fiches enregistrées", None)));
+            });
+        });
+        sortie.textures_delta.clear();
+        let fiches = centre_du_texte(&sortie.shapes, "3 fiches enregistrées");
+        let couche = centre_du_texte(&sortie.shapes, "Enregistrement impossible");
+        assert!(couche.y > fiches.y);
     }
 
     fn tabulation() -> Vec<Event> {
