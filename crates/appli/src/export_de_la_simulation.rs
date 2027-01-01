@@ -124,6 +124,8 @@ impl Visura {
             }
             Ordre::Rendre(vue) => self.rendre_la_vue(contexte, cadre, vue),
             Ordre::Finir => {
+                // Annulée pendant un chargement, la file laisserait s'ouvrir la vue qu'elle attendait
+                self.recherches.abandonner_les_ouvertures_sauf(&cible);
                 self.hauteur.simulation.export.finir_la_file();
                 contexte.request_repaint();
             }

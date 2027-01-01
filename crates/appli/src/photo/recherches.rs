@@ -94,6 +94,11 @@ impl Recherches {
         *self = Self::default();
     }
 
+    /// Oublie la photo demandée par son identifiant, sauf si c'est `id`.
+    pub fn abandonner_les_ouvertures_sauf(&mut self, id: &str) {
+        self.ouverture.take_if(|(demandee, _)| demandee != id);
+    }
+
     /// Vrai tant qu'une photo à ouvrir est attendue.
     pub fn photo_attendue(&self) -> bool {
         self.photo.is_some() || self.ouverture.is_some()
@@ -289,6 +294,17 @@ mod tests {
         assert!(recherches.alentours_a_chercher(&contexte, &photo));
         recherches.alentours_cherches = photo.generation();
         assert!(!recherches.alentours_a_chercher(&contexte, &photo));
+    }
+
+    #[test]
+    fn l_ouverture_d_une_autre_photo_s_abandonne() {
+        let mut recherches = Recherches::default();
+        for (gardee, attendu) in [("a", true), ("b", false)] {
+            let chargement = Tache::lancer(&Context::default(), || Err("essai".to_owned()));
+            recherches.ouverture = Some(("a".to_owned(), chargement));
+            recherches.abandonner_les_ouvertures_sauf(gardee);
+            assert_eq!(recherches.ouverture.is_some(), attendu);
+        }
     }
 
     #[test]
