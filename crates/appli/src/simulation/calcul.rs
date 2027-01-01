@@ -136,9 +136,9 @@ struct Peinte {
     repere: RepereDeVue,
 }
 
-/// Les effacements calculés, et ce dont ils dépendent.
+/// Les effacements calculés, et ce dont ils dépendent : un effacement inchangé n'est pas recalculé.
 struct Efface {
-    effacements: Vec<Effacement>,
+    faits: Vec<Arc<LigneEffacee>>,
     bord_oppose: Vec<Direction>,
     image: Weak<Image>,
     /// Ceux qu'une pièce rebouchée efface.
@@ -147,10 +147,35 @@ struct Efface {
     gomme: Option<Arc<Gomme>>,
     /// Triangles des effacements qu'une pièce efface : peints sous le véhicule masqué.
     gomme_sous: Option<Arc<Gomme>>,
-    /// Un par effacement.
-    comptes: Vec<Compte>,
-    /// Les trous à reboucher de chaque effacement visible : lus à chaque image, trop longs à refaire.
-    trous: Vec<Vec<Trou>>,
+}
+
+/// Ce que donne un effacement.
+struct LigneEffacee {
+    effacement: Effacement,
+    gomme: Gomme,
+    compte: Compte,
+    /// Les trous à reboucher, s'il est visible : lus à chaque image, trop longs à refaire.
+    trous: Vec<Trou>,
+}
+
+impl LigneEffacee {
+    fn nouvelle(terrain: &Terrain<'_>, effacement: &Effacement) -> Self {
+        let mut gomme = Gomme::default();
+        let compte = effacer(terrain, effacement, &mut gomme);
+        // Une ligne copiée d'à côté est interdite entière au rebouchage des autres
+        let entiere = effacement.copie != Copie::Auto || effacement.toute_la_bande;
+        let trous = if effacement.visible {
+            trous_de_la_bande(terrain.sol, &compte.bords, &compte.lointains, entiere)
+        } else {
+            Vec::new()
+        };
+        Self {
+            effacement: effacement.clone(),
+            gomme,
+            compte,
+            trous,
+        }
+    }
 }
 
 /// Les tampons calculés, et ce dont ils dépendent : un tampon inchangé n'est pas recalculé.
@@ -369,7 +394,7 @@ impl Calcul {
         Some(Milieu::nouveau(reference, ecart, parallele, objets, u_cm))
     }
 
-    /// Refait les effacements seulement s'ils ont changé, eux, le bord opposé ou l'image.
+    /// Recalcule les seuls effacements qui ont changé, ou tous si le bord opposé ou l'image ont changé.
     pub fn effacer(
         &mut self,
         effacements: &[Effacement],
@@ -377,17 +402,18 @@ impl Calcul {
         remplaces: &[bool],
     ) {
         let lue_dans = image.map_or_else(Weak::new, Arc::downgrade);
-        let a_jour = self.efface.as_ref().is_some_and(|fait| {
-            fait.effacements == effacements
-                && fait.bord_oppose == self.clics_opposes
-                && fait.image.ptr_eq(&lue_dans)
-                && fait.remplaces == remplaces
+        let anciens = self
+            .efface
+            .take()
+            .filter(|fait| fait.bord_oppose == self.clics_opposes && fait.image.ptr_eq(&lue_dans));
+        let a_jour = anciens.as_ref().is_some_and(|fait| {
+            fait.remplaces == remplaces && fait.faits.iter().map(|f| &f.effacement).eq(effacements)
         });
         if a_jour {
+            self.efface = anciens;
             return;
         }
         let Some(reference) = self.reference.as_ref().filter(|_| !effacements.is_empty()) else {
-            self.efface = None;
             return;
         };
         let image = image.map(Arc::as_ref);
@@ -400,42 +426,32 @@ impl Calcul {
             texel: angle_d_un_texel(image),
             lire: &lire,
         };
-        let (mut gomme, mut gomme_sous) = (Gomme::default(), Gomme::default());
-        let comptes = effacements
+        let deja = |effacement: &Effacement| {
+            let mut anciens = anciens.iter().flat_map(|a| &a.faits);
+            anciens.find(|f| f.effacement == *effacement).cloned()
+        };
+        let faits: Vec<Arc<LigneEffacee>> = effacements
             .iter()
-            .enumerate()
-            .map(|(rang, effacement)| {
-                let remplace = remplaces.get(rang).is_some_and(|&r| r);
-                let cible = if remplace {
-                    &mut gomme_sous
-                } else {
-                    &mut gomme
-                };
-                effacer(&terrain, effacement, cible)
-            })
-            .collect::<Vec<Compte>>();
-        let trous = effacements
-            .iter()
-            .zip(&comptes)
-            .map(|(effacement, compte)| {
-                if !effacement.visible {
-                    return Vec::new();
-                }
-                // Une ligne copiée d'à côté est interdite entière au rebouchage des autres
-                let entiere = effacement.copie != Copie::Auto || effacement.toute_la_bande;
-                trous_de_la_bande(&self.sol, &compte.bords, &compte.lointains, entiere)
-            })
+            .map(|e| deja(e).unwrap_or_else(|| Arc::new(LigneEffacee::nouvelle(&terrain, e))))
             .collect();
+        let (mut gomme, mut gomme_sous) = (Gomme::default(), Gomme::default());
+        for (rang, ligne) in faits.iter().enumerate() {
+            let remplace = remplaces.get(rang).is_some_and(|&r| r);
+            let cible = if remplace {
+                &mut gomme_sous
+            } else {
+                &mut gomme
+            };
+            cible.ajouter(&ligne.gomme);
+        }
         let garder = |gomme: Gomme| (!gomme.indices.is_empty()).then(|| Arc::new(gomme));
         self.efface = Some(Efface {
-            effacements: effacements.to_vec(),
+            faits,
             bord_oppose: self.clics_opposes.clone(),
             image: lue_dans,
             remplaces: remplaces.to_vec(),
             gomme: garder(gomme),
             gomme_sous: garder(gomme_sous),
-            comptes,
-            trous,
         });
     }
 
@@ -453,13 +469,14 @@ impl Calcul {
     pub fn trous_de_l_effacement(&self, rang: usize) -> &[Trou] {
         self.efface
             .as_ref()
-            .and_then(|efface| efface.trous.get(rang))
-            .map_or(&[], Vec::as_slice)
+            .and_then(|efface| efface.faits.get(rang))
+            .map_or(&[], |ligne| ligne.trous.as_slice())
     }
 
     /// Ce que donne l'effacement de rang `rang`.
     pub fn compte(&self, rang: usize) -> Option<&Compte> {
-        self.efface.as_ref()?.comptes.get(rang)
+        let ligne = self.efface.as_ref()?.faits.get(rang)?;
+        Some(&ligne.compte)
     }
 
     /// Recalcule les seuls tampons qui ont changé, eux ou l'image.
@@ -829,5 +846,38 @@ mod tests {
         assert!(!fait.sans_source);
         assert!(!fait.source_genee);
         assert!(!fait.maillage.indices.is_empty());
+    }
+
+    #[test]
+    fn deplacer_une_ligne_effacee_ne_recalcule_pas_les_autres() {
+        let (simulation, _) = crate::simulation::essais::scene();
+        let entrees = simulation.calcul.expect("calcul").entrees;
+        let ligne = |cap: f64| Effacement {
+            points: [(cap, -14.0), (cap * 0.4, -5.0)]
+                .map(|(cap, elevation)| Direction { cap, elevation })
+                .to_vec(),
+            ..Effacement::default()
+        };
+        let mut calcul = Calcul::nouveau(entrees.clone(), 3.0, &[]);
+        calcul.effacer(&[ligne(8.0), ligne(3.0)], None, &[false; 2]);
+        let faits = |c: &Calcul| c.efface.as_ref().expect("effacements").faits.clone();
+        let avant = faits(&calcul);
+        let deplacees = [ligne(9.0), ligne(3.0)];
+        calcul.effacer(&deplacees, None, &[false; 2]);
+        let apres = faits(&calcul);
+        assert!(!Arc::ptr_eq(&avant[0], &apres[0]), "déplacée");
+        assert!(Arc::ptr_eq(&avant[1], &apres[1]), "inchangée");
+
+        let mut neuf = Calcul::nouveau(entrees, 3.0, &[]);
+        neuf.effacer(&deplacees, None, &[false; 2]);
+        assert!(neuf.gomme().is_some_and(|g| !g.indices.is_empty()));
+        assert_eq!(calcul.gomme(), neuf.gomme());
+
+        // Le bord opposé borne la bande : tout est refait
+        let bord = [(20.0, -14.0), (8.0, -5.0)];
+        let bord = bord.map(|(cap, elevation)| Direction { cap, elevation });
+        calcul.regler_le_controle(3.0, &bord);
+        calcul.effacer(&deplacees, None, &[false; 2]);
+        assert!(!Arc::ptr_eq(&apres[1], &faits(&calcul)[1]), "autre bord");
     }
 }

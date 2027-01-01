@@ -123,6 +123,15 @@ pub struct Gomme {
     pub indices: Vec<u32>,
 }
 
+impl Gomme {
+    pub fn ajouter(&mut self, autre: &Gomme) {
+        let premier = self.sommets.len() as u32;
+        self.sommets.extend_from_slice(&autre.sommets);
+        self.indices
+            .extend(autre.indices.iter().map(|i| premier + i));
+    }
+}
+
 /// Une station d'un tronçon.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StationEffacee {
@@ -843,6 +852,18 @@ mod tests {
                 .iter()
                 .all(|&i| (i as usize) < gomme.sommets.len())
         );
+    }
+
+    #[test]
+    fn les_gommes_s_ajoutent() {
+        let lire = avec_la_ligne(0.0, |_| ENROBE);
+        let (_, seule) = effacer_a(0.0, Copie::Auto, &lire);
+        let mut deux = seule.clone();
+        deux.ajouter(&seule);
+        let n = seule.sommets.len();
+        assert_eq!(deux.sommets[n..], seule.sommets);
+        let decales: Vec<u32> = seule.indices.iter().map(|i| i + n as u32).collect();
+        assert_eq!(deux.indices[seule.indices.len()..], decales);
     }
 
     #[test]
