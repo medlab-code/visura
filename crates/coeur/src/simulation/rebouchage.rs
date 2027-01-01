@@ -57,6 +57,24 @@ impl Trou {
             .flatten()
             .copied()
     }
+
+    /// Le milieu, en largeur, des places du trou.
+    fn milieu_en_travers(&self) -> f64 {
+        let (gauche, droite) = self
+            .places()
+            .fold((f64::MAX, f64::MIN), |(g, d), p| (g.min(p[0]), d.max(p[0])));
+        f64::midpoint(gauche, droite)
+    }
+}
+
+/// Les places des trous, chacun ramené d'un seul tenant au tour le plus proche du premier : des trous de part et
+/// d'autre de la couture restent voisins.
+fn au_meme_tour(trous: &[Trou]) -> impl Iterator<Item = Place> + '_ {
+    let repere = trous.first().map_or(0.0, Trou::milieu_en_travers);
+    trous.iter().flat_map(move |trou| {
+        let tours = (repere - trou.milieu_en_travers()).round();
+        trou.places().map(move |[x, y]| [x + tours, y])
+    })
 }
 
 /// Ce dont une pièce dépend, avec les pixels : deux demandes égales donnent la même.
@@ -74,8 +92,7 @@ pub struct Demande {
 impl Demande {
     /// La fenêtre de pixels à fournir à [`reboucher`] ; `None` sans trou.
     pub fn fenetre(&self) -> Option<Fenetre> {
-        let places = self.trous.iter().flat_map(Trou::places);
-        Fenetre::autour(places, self.image, MARGE)
+        Fenetre::autour(au_meme_tour(&self.trous), self.image, MARGE)
     }
 }
 

@@ -68,6 +68,52 @@ fn un_objet_a_cheval_sur_la_couture_est_rebouche() {
 }
 
 #[test]
+fn deux_trous_de_part_et_d_autre_de_la_couture_tiennent_dans_une_fenetre_etroite() {
+    let trous = [objet(178.0, -10.0, 1.0), objet(-179.5, -10.0, 1.0)];
+    for ordre in [[0, 1], [1, 0]] {
+        let demande = Demande {
+            image: IMAGE,
+            trous: ordre.map(|k| trous[k].clone()).to_vec(),
+            interdits: Vec::new(),
+            vehicule: None,
+        };
+        let (fenetre, mut rvb) = pixels(&demande, &trous[0]);
+        assert!(fenetre.largeur < 600, "{}", fenetre.largeur);
+        let (_, autre) = pixels(&demande, &trous[1]);
+        for (p, a) in rvb
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(autre.as_chunks::<3>().0)
+        {
+            if a[0] == 220 {
+                *p = *a;
+            }
+        }
+        let rouges = rvb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|p| p[0] == 220)
+            .count();
+        let piece = reboucher(&demande, fenetre, &rvb, &AtomicBool::new(false)).expect("pièce");
+        let opaques: Vec<_> = piece.niveaux[0]
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] == 255)
+            .collect();
+        assert!(piece.pixels.iter().all(|&n| n > 50), "{:?}", piece.pixels);
+        assert_eq!(opaques.len(), rouges);
+        assert!(
+            opaques.iter().all(|p| p[0].abs_diff(p[1]) < 8),
+            "plus de rouge"
+        );
+    }
+}
+
+#[test]
 fn le_vehicule_n_est_ni_copie_ni_rebouche() {
     let trou = objet(0.0, -38.0, 4.0);
     let demande = Demande {
