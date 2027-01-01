@@ -198,6 +198,22 @@ impl CoucheChargee {
         self.poser_attribut(index_objet, &colonne, valeur);
     }
 
+    /// La couche telle qu'elle serait si la frappe en cours se terminait là ; `None` si elle n'y change rien.
+    fn couche_avec_la_saisie(&self) -> Option<CoucheSig> {
+        let saisie = self.saisie.as_ref()?;
+        let valeur = Valeur::depuis_texte_saisi(&saisie.texte);
+        let actuels = &self.couche.objets.get(saisie.index_objet)?.attributs;
+        if *actuels.get(&saisie.colonne).unwrap_or(&Valeur::Nulle) == valeur {
+            return None;
+        }
+        let mut couche = self.couche.clone();
+        couche.objets[saisie.index_objet]
+            .attributs
+            .insert(saisie.colonne.clone(), valeur);
+        couche.assurer_colonne(&saisie.colonne);
+        Some(couche)
+    }
+
     /// Fin de la frappe : la valeur est écrite et le champ montre la valeur retenue.
     pub fn terminer_saisie(&mut self) {
         self.appliquer_saisie();
@@ -1902,9 +1918,10 @@ impl SessionSig {
     /// stockage d'eframe ; si aucune couche n'est chargée, supprime `chemin_couche` et retourne une chaîne vide, sauf si
     /// c'est la couche de la séance précédente qui n'a pas pu être relue.
     ///
+    /// La frappe en cours y est, sans être terminée : la sauvegarde peut passer à tout moment.
+    ///
     /// La couche est écrite en tâche de fond : [`Self::terminer_sauvegarde`] l'attend.
     pub fn sauvegarder_session(&mut self, chemin_couche: &Path) -> String {
-        self.appliquer_saisie();
         // Une seule écriture à la fois : la précédente ne doit finir ni après celle-ci, ni après une suppression.
         self.terminer_sauvegarde();
         let Some(c) = &mut self.couche else {
@@ -1918,9 +1935,12 @@ impl SessionSig {
         };
         // Le fichier de la séance est désormais celui de cette couche.
         self.reglages_non_restaures = None;
-        if c.donnees_a_sauver || !chemin_couche.exists() {
-            c.donnees_a_sauver = false;
-            let (couche, chemin) = (c.couche.clone(), chemin_couche.to_owned());
+        let en_frappe = c.couche_avec_la_saisie();
+        if c.donnees_a_sauver || en_frappe.is_some() || !chemin_couche.exists() {
+            // Une frappe peut encore être abandonnée : la sauvegarde suivante réécrira la couche
+            c.donnees_a_sauver = en_frappe.is_some();
+            let couche = en_frappe.unwrap_or_else(|| c.couche.clone());
+            let chemin = chemin_couche.to_owned();
             self.sauvegarde = Some(thread::spawn(move || {
                 ecrire_couche_de_seance(&couche, &chemin)
             }));
@@ -2222,6 +2242,36 @@ mod tests {
         session.terminer_sauvegarde();
         assert!(chemin.is_file());
         assert!(!session.couche().unwrap().donnees_a_sauver);
+        fs::remove_file(&chemin).unwrap();
+    }
+
+    #[test]
+    fn la_sauvegarde_garde_la_frappe_sans_en_faire_un_geste() {
+        let chemin = chemin_test("en_frappe");
+        let mut session = essais::session(&[(4.8, 47.0)]);
+        session.sauvegarder_session(&chemin);
+        session.terminer_sauvegarde();
+        let nom_ecrit = || {
+            let texte = fs::read_to_string(&chemin).expect("couche écrite");
+            let couche = lire_geojson(&texte).expect("couche lisible");
+            couche.objets[0].attributs["nom"].texte_saisie()
+        };
+        let c = session.couche.as_mut().expect("couche");
+        c.saisir_attribut(0, "nom", "po".to_owned());
+        session.sauvegarder_session(&chemin);
+        session.terminer_sauvegarde();
+        assert_eq!(nom_ecrit(), "po");
+        let c = session.couche.as_mut().expect("couche");
+        assert_eq!(
+            c.couche.objets[0].attributs["nom"].texte_saisie(),
+            "objet 0"
+        );
+        assert_eq!(c.revision, 0, "rien à annuler");
+        // La frappe abandonnée, le fichier reprend la valeur de la couche
+        c.saisie = None;
+        session.sauvegarder_session(&chemin);
+        session.terminer_sauvegarde();
+        assert_eq!(nom_ecrit(), "objet 0");
         fs::remove_file(&chemin).unwrap();
     }
 
