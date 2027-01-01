@@ -103,6 +103,14 @@ pub struct Disposition {
     boutons: [(Ordre, Rect); 4],
 }
 
+impl Disposition {
+    /// Les deux panneaux et l'écart entre eux.
+    fn colonne(&self) -> Rect {
+        let [haut, bas] = self.panneaux;
+        haut.union(bas)
+    }
+}
+
 /// La zone de la photo est assez grande pour des commandes posées dessus.
 pub fn zone_assez_grande(zone: Rect) -> bool {
     zone.height() >= HAUTEUR_MIN_ZONE && zone.width() >= LARGEUR_MIN_ZONE
@@ -155,15 +163,19 @@ pub fn centre_du_bouton(zone: Rect, ordre: Ordre) -> Option<Pos2> {
         .map(|(_, rect)| rect.center())
 }
 
+/// Point du premier panneau hors de ses boutons, pour les essais.
+#[cfg(test)]
+pub fn marge_d_un_panneau(zone: Rect) -> Pos2 {
+    let disposition = disposition(zone).expect("commandes visibles");
+    disposition.panneaux[0].min + Vec2::splat(REMBOURRAGE / 2.0)
+}
+
 /// Vrai si le pointeur est sur la colonne des commandes, écart entre les panneaux compris.
 pub fn pointeur_dessus(ui: &Ui, zone: Rect) -> bool {
     let position = ui.input(|i| i.pointer.interact_pos());
     disposition(zone)
         .zip(position)
-        .is_some_and(|(disposition, position)| {
-            let [haut, bas] = disposition.panneaux;
-            haut.union(bas).contains(position)
-        })
+        .is_some_and(|(disposition, position)| disposition.colonne().contains(position))
 }
 
 /// Dessine les commandes ; retourne celle sur laquelle l'utilisateur vient de cliquer.
@@ -173,6 +185,12 @@ pub fn afficher(ui: &Ui, zone: Rect, etat: &Etat) -> Option<Ordre> {
     for panneau in &disposition.panneaux {
         barre_sombre::fond(&peintre, *panneau);
     }
+    // Sous les boutons : la colonne garde clics et glissés.
+    ui.interact(
+        disposition.colonne(),
+        Id::unique("commandes_photo"),
+        Sense::click_and_drag(),
+    );
     let mut demande = None;
     for (ordre, rect) in disposition.boutons {
         let aide = etat.aide(ordre);

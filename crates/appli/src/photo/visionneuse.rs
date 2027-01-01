@@ -2851,6 +2851,25 @@ mod tests {
         assert!(banc.cliquer(bouton).is_none());
     }
 
+    #[test]
+    fn glisser_depuis_la_marge_des_commandes_ne_tourne_pas_la_photo() {
+        let mut banc = banc_au_sol();
+        let haut = banc.centre_commande(Ordre::FaceAuCap);
+        let bas = banc.centre_commande(Ordre::SuivreLeCap);
+        for depart in [
+            haut.lerp(bas, 0.5),
+            commandes_photo::marge_d_un_panneau(banc.zone),
+        ] {
+            let lacet = banc.photo.vue.lacet;
+            banc.image(pointeur(depart, None));
+            banc.image(pointeur(depart, Some(true)));
+            let arrivee = depart - vec2(80.0, 0.0);
+            banc.image(pointeur(arrivee, None));
+            banc.image(pointeur(arrivee, Some(false)));
+            assert_eq!(banc.photo.vue.lacet, lacet, "{depart:?}");
+        }
+    }
+
     /// Banc au sol dont la photo a une date et un autre passage à 4 m devant, sur la route.
     fn banc_avec_un_autre_passage() -> Banc {
         let mut banc = banc_au_sol();
