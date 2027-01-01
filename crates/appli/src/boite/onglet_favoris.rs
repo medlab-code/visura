@@ -29,6 +29,21 @@ pub struct Renommage {
     focus_demande: bool,
 }
 
+impl Renommage {
+    /// Le champ part de `titre` et prend la main.
+    pub fn nouveau(id: &str, titre: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            saisie: titre.to_owned(),
+            focus_demande: true,
+        }
+    }
+
+    pub fn appliquer(self, favoris: &mut Favoris) {
+        favoris.renommer(&self.id, &self.saisie);
+    }
+}
+
 /// Espace entre les boutons d'une ligne.
 const ECART_BOUTONS: f32 = 2.0;
 
@@ -170,11 +185,10 @@ fn ligne_du_favori(
                     action = Some(ActionFavori::Retirer(favori.id.clone()));
                 }
                 if bouton_icone(ui, Icone::Crayon, "Renommer ce favori").clicked() {
-                    *suivant = Some(Renommage {
-                        id: favori.id.clone(),
-                        saisie: favori.titre.clone().unwrap_or_default(),
-                        focus_demande: true,
-                    });
+                    *suivant = Some(Renommage::nouveau(
+                        &favori.id,
+                        favori.titre.as_deref().unwrap_or_default(),
+                    ));
                 }
                 ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                     titre_du_favori(ui, favori);
@@ -555,11 +569,10 @@ mod tests {
     ) -> (Favoris, Option<Renommage>) {
         let contexte = Context::default();
         let mut favoris = deux_favoris();
-        let mut renommage = Some(Renommage {
-            id: "00000000-0000-0000-0000-000000000002".to_owned(),
-            saisie: "Mon virage".to_owned(),
-            focus_demande: true,
-        });
+        let mut renommage = Some(Renommage::nouveau(
+            "00000000-0000-0000-0000-000000000002",
+            "Mon virage",
+        ));
         let mut image =
             |evenements| image_favoris(&contexte, &mut favoris, &mut renommage, evenements).1;
         image(Vec::new());

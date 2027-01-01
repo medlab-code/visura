@@ -269,7 +269,7 @@ impl Visura {
     fn preparer_le_dossier(&mut self) -> Option<AEnregistrer> {
         self.sig.appliquer_saisie();
         self.boite
-            .appliquer_renommage_mesure(&mut self.hauteur.mesures);
+            .terminer_les_renommages(&mut self.hauteur.mesures, &mut self.favoris.liste);
         let mesures = match self.hauteur.a_garder() {
             Ok(mesures) => mesures,
             Err(erreur) => {

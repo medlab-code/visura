@@ -283,9 +283,12 @@ impl Boite {
         self.onglet_de_l_outil = voulu;
     }
 
-    /// Valide et termine un éventuel renommage de mesure en cours (avant un enregistrement par `Ctrl+S`).
-    pub fn appliquer_renommage_mesure(&mut self, mesures: &mut Mesures) {
+    /// Valide et termine un éventuel renommage de mesure ou de favori (avant un enregistrement par `Ctrl+S`).
+    pub fn terminer_les_renommages(&mut self, mesures: &mut Mesures, favoris: &mut Favoris) {
         terminer_le_renommage(&mut self.renommage_mesure, mesures);
+        if let Some(renommage) = self.renommage.take() {
+            renommage.appliquer(favoris);
+        }
     }
 
     /// Ouvre l'onglet, boîte dépliée.
@@ -687,7 +690,8 @@ mod tests {
     }
 
     #[test]
-    fn appliquer_renommage_mesure_valide_la_saisie_en_cours() {
+    fn terminer_les_renommages_valide_les_saisies_en_cours() {
+        use crate::favoris::Favori;
         use crate::mesures::ligne_de_mesure::GenreMesure;
         use crate::photo::essais::fiche_a_360;
         use coeur::hauteur::Direction;
@@ -707,7 +711,13 @@ mod tests {
             saisie: "Portique nord".to_owned(),
             focus_demande: false,
         });
-        boite.appliquer_renommage_mesure(&mut mesures);
+        let mut favoris = Favoris::default();
+        let id = "00000000-0000-0000-0000-000000000001";
+        favoris.ajouter(Favori::de_la_photo(id.to_owned(), None, None, None));
+        boite.renommage = Some(Renommage::nouveau(id, "Virage"));
+        boite.terminer_les_renommages(&mut mesures, &mut favoris);
+        assert!(boite.renommage.is_none());
+        assert_eq!(favoris.liste()[0].titre.as_deref(), Some("Virage"));
         assert!(boite.renommage_mesure.is_none());
         assert_eq!(mesures.liste()[0].saisie.nom, "Portique nord");
     }
