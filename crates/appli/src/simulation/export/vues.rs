@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use coeur::simulation::objets::Objet;
 use eframe::egui::Context;
 use eframe::egui_wgpu::wgpu;
 use interface::tache::Tache;
@@ -32,13 +33,16 @@ fn raison_de_rien(saisie: &Saisie) -> Option<&'static str> {
         .tampons
         .iter()
         .any(|t| t.visible && t.points.len() >= 3);
-    // Les objets et les effacements se placent d'après le bord
+    let au_carrefour = saisie.objets.iter().any(|o| {
+        o.visible && matches!(o.objet, Objet::Panneau(panneau) if panneau.carrefour.is_some())
+    });
+    // Les autres objets et les effacements se placent d'après le bord
     let sur_le_bord = saisie.objets.iter().any(|o| o.visible)
         || saisie
             .effacements
             .iter()
             .any(|e| e.visible && e.points.len() >= 2);
-    if tampons || (sur_le_bord && saisie.bord.len() >= 2) {
+    if tampons || au_carrefour || (sur_le_bord && saisie.bord.len() >= 2) {
         None
     } else if sur_le_bord {
         Some("Bord de la route à cliquer")

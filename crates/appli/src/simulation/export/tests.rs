@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use coeur::simulation::objets::{BandeCyclable, Objet};
+use coeur::simulation::objets::{BandeCyclable, Objet, Panneau};
 
 use eframe::egui_wgpu::wgpu;
 
@@ -218,4 +218,21 @@ fn les_fichiers_d_une_vue_partagent_leur_numero_et_ne_remplacent_rien() {
     let erreur = ecrire(&absent, "D1", [Some(&image); 3]).unwrap_err();
     assert!(erreur.contains("impossible"), "{erreur}");
     fs::remove_dir_all(&dossier).expect("retrait");
+}
+
+#[test]
+fn un_panneau_au_carrefour_s_enregistre_sans_bord_de_route() {
+    let (mut simulation, photo) = crate::simulation::essais::sans_bord();
+    assert!(simulation.vues_cochees().is_empty());
+    simulation.ajouter(Objet::Panneau(Panneau::default()));
+    assert!(matches!(
+        simulation.objets()[0].objet,
+        Objet::Panneau(panneau) if panneau.carrefour.is_some()
+    ));
+    assert_eq!(simulation.vues_a_enregistrer()[0].raison, None);
+    assert_eq!(simulation.vues_cochees().len(), 1);
+    assert!(simulation.simulation_complete(&photo.id, None).is_some());
+    // Masqué, il n'y a plus rien à montrer
+    simulation.basculer_la_visibilite(0);
+    assert!(simulation.vues_cochees().is_empty());
 }
