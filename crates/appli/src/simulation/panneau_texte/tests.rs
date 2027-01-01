@@ -668,3 +668,52 @@ fn un_numero_de_route_se_met_en_forme() {
         assert_eq!(numero_de_route(saisi), attendu);
     }
 }
+
+/// Laisse passer la pause après laquelle la frappe se voit sur le dessin.
+fn faire_une_pause(contexte: &Context, simulation: &mut Simulation) {
+    std::thread::sleep(DELAI_VALIDATION);
+    image(contexte, simulation, Vec::new());
+}
+
+#[test]
+fn une_pause_montre_la_frappe_sans_ranger_les_villes_sous_les_doigts() {
+    use coeur::simulation::direction::Mention;
+
+    let ville = |nom: &str, distance: &str| Mention {
+        texte: nom.into(),
+        italique: false,
+        distance: Some(distance.into()),
+    };
+    let mut saisie = PanneauCompose::fleches();
+    if let PanneauCompose::Fleches { lames, .. } = &mut saisie {
+        lames[0].mentions = vec![ville("BEAUNE", "18"), ville("AUXANT", "5")];
+    }
+    let distances = |saisie: &PanneauCompose| -> Vec<String> {
+        let PanneauCompose::Fleches { lames, .. } = saisie else {
+            panic!("des flèches");
+        };
+        let mentions = lames[0].mentions.iter();
+        mentions.filter_map(|m| m.distance.clone()).collect()
+    };
+    let mut simulation = avec(&saisie);
+    let contexte = Context::default();
+    image(&contexte, &mut simulation, Vec::new());
+    let champ = Id::unique((
+        "panneau_texte",
+        (0_usize, 0_usize),
+        ("distance", 0_usize, 1_usize),
+    ));
+    let ici = contexte.read_response(champ).expect("champ").rect.center();
+    cliquer_en(&contexte, &mut simulation, ici);
+    let tout = touche(Key::A, Modifiers::COMMAND);
+    image(&contexte, &mut simulation, vec![tout]);
+    image(&contexte, &mut simulation, vec![Event::Text("25".into())]);
+    faire_une_pause(&contexte, &mut simulation);
+    let dessinee = dessin_de(&simulation, 0).compose.clone().expect("saisie");
+    assert_eq!(distances(&dessinee), ["25", "18"], "le dessin est à jour");
+    assert_eq!(distances(&simulation.brouillons[0].saisie), ["18", "25"]);
+    // La suite de la frappe va à la même ville, et se range en quittant le champ
+    image(&contexte, &mut simulation, vec![Event::Text("0".into())]);
+    entree(&contexte, &mut simulation);
+    assert_eq!(distances(&simulation.brouillons[0].saisie), ["250", "18"]);
+}

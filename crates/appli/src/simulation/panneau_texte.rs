@@ -5,7 +5,7 @@
 //! puis la carte de cette partie seule.
 //!
 //! La carte travaille sur un brouillon, pris en compte à la touche Entrée ou quand un champ perd la main, et tout de
-//! suite pour les cases et les boutons. Une saisie changée et acceptée donne un autre dessin, que le seul panneau
+//! suite pour les cases et les boutons ; une pause dans la frappe la montre sur le dessin sans toucher aux champs. Une saisie changée et acceptée donne un autre dessin, que le seul panneau
 //! choisi porte alors : « Annuler » n'a rien de propre à faire. Refusée, elle reste dans le brouillon. Une ville ou une
 //! partie ajoutée attend son nom : ce bouton-là ne valide rien.
 
@@ -19,7 +19,7 @@ mod presignalisation;
 
 use std::time::{Duration, Instant};
 
-/// Délai après la dernière frappe avant prise en compte automatique de la saisie.
+/// Délai après la dernière frappe avant de la montrer sur le dessin.
 const DELAI_VALIDATION: Duration = Duration::from_millis(500);
 
 use coeur::simulation::direction::{PanneauCompose, valeur_km};
@@ -47,7 +47,7 @@ pub(super) struct Brouillon {
     montrer_le_refus: bool,
     /// Champ modifié dont la saisie n'est pas encore prise en compte.
     en_frappe: Option<Id>,
-    /// Instant de la dernière frappe, pour valider automatiquement après une pause.
+    /// Instant de la dernière frappe que le dessin ne montre pas encore.
     derniere_frappe: Option<Instant>,
 }
 
@@ -326,8 +326,13 @@ pub fn edition(ui: &mut Ui, simulation: &mut Simulation, objet: usize) -> bool {
         None => false,
     };
     let frappe = formulaire.ajout.is_some() && brouillon.en_frappe.is_some();
-    if formulaire.a_valider || frappe || pause_ecoulee {
-        simulation.prendre_en_compte(&mut brouillon);
+    let a_valider = formulaire.a_valider || frappe;
+    if a_valider || pause_ecoulee {
+        if a_valider {
+            simulation.prendre_en_compte(&mut brouillon);
+        } else {
+            simulation.montrer_la_frappe(&mut brouillon);
+        }
         // Le dessin, peint plus haut, a pu changer
         ui.ctx().request_repaint();
     }
@@ -533,11 +538,25 @@ impl Simulation {
         })
     }
 
-    /// Donne au panneau du brouillon le dessin de sa saisie, si elle a changé et se compose. Un seul geste.
+    /// Fin de la frappe : la saisie est mise au propre, et le panneau prend son dessin.
     fn prendre_en_compte(&mut self, brouillon: &mut Brouillon) {
         brouillon.en_frappe = None;
-        brouillon.derniere_frappe = None;
         mettre_au_propre(&mut brouillon.saisie);
+        let saisie = brouillon.saisie.clone();
+        self.dessiner_la_saisie(brouillon, &saisie);
+    }
+
+    /// Pause dans la frappe : le panneau prend le dessin de la saisie mise au propre, mais les champs restent tels quels,
+    /// la suite de la frappe allant dans l'un d'eux.
+    fn montrer_la_frappe(&mut self, brouillon: &mut Brouillon) {
+        let mut saisie = brouillon.saisie.clone();
+        mettre_au_propre(&mut saisie);
+        self.dessiner_la_saisie(brouillon, &saisie);
+    }
+
+    /// Donne au panneau du brouillon le dessin de `saisie`, si elle a changé et se compose. Un seul geste.
+    fn dessiner_la_saisie(&mut self, brouillon: &mut Brouillon, saisie: &PanneauCompose) {
+        brouillon.derniere_frappe = None;
         let pose = self
             .photos
             .get(&brouillon.photo)
@@ -549,11 +568,11 @@ impl Simulation {
             return;
         }
         let actuel = self.importes.get(brouillon.dessin as usize);
-        if actuel.and_then(|d| d.compose.as_deref()) == Some(&brouillon.saisie) {
+        if actuel.and_then(|d| d.compose.as_deref()) == Some(saisie) {
             brouillon.refus = None;
             return;
         }
-        let dessin = match import::composer(&brouillon.saisie) {
+        let dessin = match import::composer(saisie) {
             Ok(dessin) => dessin,
             Err(refus) => {
                 brouillon.refus = Some(refus);
