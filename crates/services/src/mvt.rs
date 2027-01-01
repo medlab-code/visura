@@ -347,7 +347,7 @@ pub fn decoder_tuile_mvt(
 }
 
 /// Vrai si `octets` se lit de bout en bout comme une tuile MVT : ni page d'erreur, ni tuile tronquée.
-fn est_tuile_mvt(octets: &[u8]) -> bool {
+pub(crate) fn est_tuile_mvt(octets: &[u8]) -> bool {
     let mut c = 0;
     while c < octets.len() {
         let lu = lire_varint(octets, &mut c).and_then(|tag| sauter_champ(octets, tag & 7, &mut c));

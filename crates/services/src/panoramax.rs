@@ -7,12 +7,14 @@
 //! Beaucoup de champs peuvent manquer d'une photo à l'autre : l'analyse lit le JSON champ par champ, sans jamais
 //! échouer sur un champ absent ou d'un type inattendu. Seuls l'identifiant, la position et l'image SD sont requis.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use serde_json::Value;
 
-use crate::mvt::{CoucheMvt, decoder_tuile_mvt};
+use crate::cache::{ecrire_fichier_si_place, lire_fichier_si_frais};
+use crate::mvt::{CoucheMvt, decoder_tuile_mvt, est_tuile_mvt};
 use crate::reponse;
 use crate::{ClientWeb, attente_apres_429, encoder_pour_adresse};
 
@@ -31,6 +33,8 @@ const ECART_API: Duration = Duration::from_millis(150);
 /// Nombre d'essais d'une requête refusée par « 429 », comptés à part des reprises sur erreur 5xx.
 const TENTATIVES_429: usize = 4;
 const METRES_PAR_DEGRE: f64 = 111_320.0;
+/// Durée pendant laquelle une tuile du filaire sert sans être redemandée : celle que le serveur annonce.
+const AGE_MAXIMAL_FILAIRE: Duration = Duration::from_secs(24 * 3600);
 /// Champ de vision à partir duquel une photo est équirectangulaire (360°).
 const CHAMP_PANORAMIQUE_DEG: f64 = 359.0;
 
@@ -694,8 +698,8 @@ impl ApiPanoramax {
         ))
     }
 
-    /// Couches « sequences » (lignes) et « pictures » (points) de la tuile vectorielle du filaire ; vide si la tuile
-    /// n'a rien.
+    /// Couches « sequences » (lignes) et « pictures » (points) de la tuile vectorielle du filaire, gardée une journée en
+    /// cache disque ; vide si la tuile n'a rien.
     pub fn tuile_filaire(
         &self,
         client: &ClientWeb,
@@ -703,10 +707,44 @@ impl ApiPanoramax {
         x: u32,
         y: u32,
     ) -> Result<Vec<CoucheMvt>, String> {
-        let url = format!("{}/map/{z}/{x}/{y}.mvt", self.base);
-        Ok(obtenir(client, &url, File::Filaire)?
-            .map(|octets| decoder_tuile_mvt(&octets, z, x, y, &["sequences", "pictures"]))
-            .unwrap_or_default())
+        let chemin = client
+            .cache()
+            .map(|racine| self.fichier_du_filaire(racine, z, x, y));
+        let gardee = chemin
+            .as_deref()
+            .and_then(|chemin| lire_fichier_si_frais(chemin, AGE_MAXIMAL_FILAIRE))
+            .filter(|octets| est_tuile_mvt(octets));
+        let octets = match gardee {
+            Some(octets) => octets,
+            None => {
+                let url = format!("{}/map/{z}/{x}/{y}.mvt", self.base);
+                let Some(octets) = obtenir(client, &url, File::Filaire)? else {
+                    return Ok(Vec::new());
+                };
+                if let Some(chemin) = chemin.filter(|_| est_tuile_mvt(&octets)) {
+                    ecrire_fichier_si_place(&chemin, &octets);
+                }
+                octets
+            }
+        };
+        Ok(decoder_tuile_mvt(
+            &octets,
+            z,
+            x,
+            y,
+            &["sequences", "pictures"],
+        ))
+    }
+
+    /// Fichier du cache d'une tuile du filaire ; chaque instance a son dossier.
+    fn fichier_du_filaire(&self, racine: &Path, z: u8, x: u32, y: u32) -> PathBuf {
+        let instance = self
+            .base
+            .replace(|c: char| !c.is_ascii_alphanumeric() && c != '.', "_");
+        racine
+            .join("filaire")
+            .join(instance)
+            .join(format!("{z}_{x}_{y}.mvt"))
     }
 
     /// Résout un identifiant de séquence ou de photo (dans ce cas, lit sa séquence dans sa fiche STAC), et renvoie
@@ -1425,6 +1463,48 @@ mod tests {
             assert!(fiche.is_err());
             assert!(debut.elapsed() < Duration::from_secs(3));
         });
+    }
+
+    #[test]
+    fn une_tuile_du_filaire_sert_une_journee_sans_etre_redemandee() {
+        let racine =
+            std::env::temp_dir().join(format!("visura-test-filaire-{}", std::process::id()));
+        let client = ClientWeb::new(
+            crate::Application {
+                dossier_cache: "test",
+                agent: "test",
+            },
+            Some(racine.clone()),
+        );
+        // Adresses refusées sans réseau : seul le cache peut répondre.
+        let api = ApiPanoramax {
+            base: "http://127.0.0.1:9/api".to_owned(),
+        };
+        let autre = ApiPanoramax {
+            base: "http://127.0.0.1:10/api".to_owned(),
+        };
+        // Une couche « pictures » sans entité
+        let tuile = [&[0x1a, 12, 0x0a, 8][..], b"pictures", &[0x78, 2]].concat();
+        let chemin = api.fichier_du_filaire(&racine, 15, 1, 2);
+        std::fs::create_dir_all(chemin.parent().expect("dossier")).expect("dossier");
+        std::fs::write(&chemin, &tuile).expect("tuile");
+        let il_y_a = |heures: u64| {
+            let date = std::time::SystemTime::now() - Duration::from_secs(heures * 3600);
+            let fichier = std::fs::File::options().write(true).open(&chemin);
+            let fichier = fichier.expect("tuile");
+            fichier.set_modified(date).expect("date");
+        };
+        il_y_a(23);
+        assert!(api.tuile_filaire(&client, 15, 1, 2).is_ok());
+        assert!(autre.tuile_filaire(&client, 15, 1, 2).is_err(), "instance");
+        il_y_a(25);
+        assert!(
+            api.tuile_filaire(&client, 15, 1, 2).is_err(),
+            "trop vieille"
+        );
+        std::fs::write(&chemin, b"<html>").expect("page d'erreur");
+        assert!(api.tuile_filaire(&client, 15, 1, 2).is_err(), "illisible");
+        std::fs::remove_dir_all(&racine).expect("ménage");
     }
 
     #[test]
