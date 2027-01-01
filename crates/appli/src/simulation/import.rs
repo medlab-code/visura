@@ -85,6 +85,19 @@ impl DessinImporte {
         dessin
     }
 
+    /// Ne garde ni l'image ni le fichier : aucun autre dessin n'est alors égal à celui-ci.
+    pub fn oublier_l_image(&mut self) {
+        if let Some(vide) = tiny_skia::Pixmap::new(1, 1) {
+            self.image = Arc::new(vide);
+        }
+        self.octets = Arc::default();
+    }
+
+    /// L'image a été oubliée.
+    pub fn sans_image(&self) -> bool {
+        self.octets.is_empty()
+    }
+
     /// La hauteur suit la proportion.
     pub fn regler_la_largeur(&mut self, largeur: f64) {
         if self.compose.is_some() {

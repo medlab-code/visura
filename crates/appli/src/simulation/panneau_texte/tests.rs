@@ -717,3 +717,33 @@ fn une_pause_montre_la_frappe_sans_ranger_les_villes_sous_les_doigts() {
     entree(&contexte, &mut simulation);
     assert_eq!(distances(&simulation.brouillons[0].saisie), ["250", "18"]);
 }
+
+#[test]
+fn les_pauses_d_une_frappe_ne_gardent_que_son_dernier_dessin() {
+    let mut simulation = avec(&agglomeration("BOURG"));
+    let contexte = Context::default();
+    taper(&contexte, &mut simulation, "NO");
+    faire_une_pause(&contexte, &mut simulation);
+    assert_eq!(nom_de(&simulation, 0), "EB10 NO");
+    for suite in ["LA", "Y"] {
+        image(&contexte, &mut simulation, vec![Event::Text(suite.into())]);
+        faire_une_pause(&contexte, &mut simulation);
+    }
+    entree(&contexte, &mut simulation);
+    assert_eq!(nom_de(&simulation, 0), "EB10 NOLAY");
+    let gardees = simulation.importes().iter();
+    assert_eq!(gardees.filter(|d| d.image.width() == COTE).count(), 2);
+    // Une frappe, un geste
+    simulation.annuler();
+    assert_eq!(nom_de(&simulation, 0), "EB10 BOURG");
+    simulation.refaire();
+    assert_eq!(nom_de(&simulation, 0), "EB10 NOLAY");
+    // La frappe suivante fait un autre geste, et garde le dessin que le premier peut rendre
+    simulation.choisir(0);
+    taper(&contexte, &mut simulation, "BEAUNE");
+    faire_une_pause(&contexte, &mut simulation);
+    entree(&contexte, &mut simulation);
+    simulation.annuler();
+    assert_eq!(nom_de(&simulation, 0), "EB10 NOLAY");
+    assert_eq!(dessin_de(&simulation, 0).image.width(), COTE);
+}

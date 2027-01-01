@@ -167,6 +167,14 @@ pub fn peindre_sans_a_coup(ui: &Ui, simulation: &mut Simulation, cle: Cle, zone:
     }
 }
 
+impl Vignettes {
+    /// Libère les vignettes d'un dessin.
+    pub fn oublier(&mut self, dessin: Dessin) {
+        self.faites.remove(&Cle::Dessin(dessin));
+        self.faites.remove(&Cle::Grand(dessin));
+    }
+}
+
 #[cfg(test)]
 impl Vignettes {
     pub fn nombre(&self) -> usize {

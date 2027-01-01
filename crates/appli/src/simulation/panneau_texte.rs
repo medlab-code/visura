@@ -49,6 +49,17 @@ pub(super) struct Brouillon {
     en_frappe: Option<Id>,
     /// Instant de la dernière frappe que le dessin ne montre pas encore.
     derniere_frappe: Option<Instant>,
+    /// Le dessin de la dernière pause de la frappe en cours.
+    pause: Option<Pause>,
+}
+
+/// Ce qu'une pause a laissé : la suite de la même frappe le remplace.
+#[derive(Clone, Copy)]
+struct Pause {
+    /// Numéro du geste qu'elle a fait.
+    geste: Option<u64>,
+    /// Son dessin n'existait pas avant elle.
+    dessin_neuf: bool,
 }
 
 /// La partie que l'on modifie. Elle survit aux changements de dessin : chaque saisie acceptée en donne un nouveau.
@@ -535,6 +546,7 @@ impl Simulation {
             montrer_le_refus: false,
             en_frappe: None,
             derniere_frappe: None,
+            pause: None,
         })
     }
 
@@ -544,6 +556,7 @@ impl Simulation {
         mettre_au_propre(&mut brouillon.saisie);
         let saisie = brouillon.saisie.clone();
         self.dessiner_la_saisie(brouillon, &saisie);
+        brouillon.pause = None;
     }
 
     /// Pause dans la frappe : le panneau prend le dessin de la saisie mise au propre, mais les champs restent tels quels,
@@ -554,7 +567,8 @@ impl Simulation {
         self.dessiner_la_saisie(brouillon, &saisie);
     }
 
-    /// Donne au panneau du brouillon le dessin de `saisie`, si elle a changé et se compose. Un seul geste.
+    /// Donne au panneau du brouillon le dessin de `saisie`, si elle a changé et se compose. Un seul geste, pauses de la
+    /// frappe comprises.
     fn dessiner_la_saisie(&mut self, brouillon: &mut Brouillon, saisie: &PanneauCompose) {
         brouillon.derniere_frappe = None;
         let pose = self
@@ -582,6 +596,11 @@ impl Simulation {
         };
         // Ni le geste d'avant ni le suivant ne se confondent avec celui-ci
         self.noter_le_geste(false, true, Instant::now());
+        // Un autre geste a pu suivre la pause : elle reste alors dans l'historique
+        let pause = brouillon
+            .pause
+            .filter(|pause| pause.geste == self.dernier_geste());
+        let (ancien, nombre) = (brouillon.dessin, self.importes.len());
         brouillon.dessin = self.rang_du_dessin(dessin);
         brouillon.refus = None;
         panneau.dessins[brouillon.place] = Some(Dessin::Importe(brouillon.dessin));
@@ -591,7 +610,19 @@ impl Simulation {
         self.modifier_sur(&brouillon.photo, |etat| {
             etat.saisie.objets[objet].objet = Objet::Panneau(panneau);
         });
-        self.noter_le_geste(false, true, Instant::now());
+        match pause {
+            Some(pause) => {
+                self.partir_de_l_etat_present();
+                if pause.dessin_neuf {
+                    self.oublier_l_image(ancien);
+                }
+            }
+            None => self.noter_le_geste(false, true, Instant::now()),
+        }
+        brouillon.pause = Some(Pause {
+            geste: self.dernier_geste(),
+            dessin_neuf: self.importes.len() > nombre,
+        });
     }
 
     /// Après l'interface : prend en compte la frappe d'un champ qui n'a plus la main, même quand son formulaire a

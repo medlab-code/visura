@@ -13,6 +13,7 @@ use coeur::simulation::panneau::{ScenePanneaux, SommetPanneau};
 use eframe::egui_wgpu::wgpu;
 
 use crate::photo::rendu_photo::{creer_uniforme, entree_uniforme};
+use crate::simulation::import::DessinImporte;
 use crate::simulation::rendu::{Couche, SimulationAPoser, Triangles, creer_pipeline};
 use crate::simulation::textures_panneaux::{
     Texels, avec_les_niveaux, du_modele, texture_galvanisee,
@@ -122,6 +123,13 @@ impl RenduPanneaux {
         let Some(scene) = &self.scene else {
             return;
         };
+        self.groupes.retain(|dessin, _| match dessin {
+            Dessin::Importe(rang) => !pose
+                .importes
+                .get(*rang as usize)
+                .is_some_and(DessinImporte::sans_image),
+            Dessin::Modele(_) => true,
+        });
         for dessin in scene.elements.iter().filter_map(|e| e.dessin) {
             if self.groupes.contains_key(&dessin) {
                 continue;

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use coeur::simulation::objets::Objet;
+use coeur::simulation::objets::{Dessin, Objet};
 
 use crate::simulation::etape::{Etape, tache_de_calage};
 use crate::simulation::format::{Contenu, SimulationGardee, VueEcrite, rangs_des_dessins};
@@ -94,6 +94,14 @@ impl Simulation {
             self.importes.len() - 1
         });
         rang as u32
+    }
+
+    /// Libère l'image d'un dessin que plus rien ne porte ; son rang n'est pas repris.
+    pub(super) fn oublier_l_image(&mut self, rang: u32) {
+        if let Some(dessin) = Arc::make_mut(&mut self.importes).get_mut(rang as usize) {
+            dessin.oublier_l_image();
+            self.vignettes.oublier(Dessin::Importe(rang));
+        }
     }
 
     /// Ajoute `gardee` à l'état, sous de nouveaux identifiants et rangs.
