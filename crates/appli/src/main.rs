@@ -882,7 +882,12 @@ impl Visura {
         let mesures = &mut self.hauteur.mesures;
         let vue_dessus = &mut self.vue_dessus;
         let rendu_dessus = &mut self.rendu_dessus;
+        // Sinon la carte graphique montre encore la photo précédente : l'export prend alors l'image du serveur
+        let photo_a_l_ecran = self.photo.as_ref().is_some_and(visionneuse::affichable);
         let mut rendre_vignette = || {
+            if !photo_a_l_ecran {
+                return None;
+            }
             let wgpu = cadre.wgpu_render_state()?;
             let mut renderer = wgpu.renderer.write();
             let rendu_photo = renderer.callback_resources.get_mut::<RenduPhoto>()?;
