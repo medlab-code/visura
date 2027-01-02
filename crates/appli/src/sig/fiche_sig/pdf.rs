@@ -217,78 +217,41 @@ pub fn encoder_jpeg_plafonne(
     Ok(sortie)
 }
 
-/// Écrivain PDF incrémental : encode chaque fiche dès sa réception sans retenir toutes les images en mémoire.
-pub struct EcrivainPdf {
-    polices: &'static Polices,
-    k_normal: KFont,
-    k_gras: KFont,
-    document: Document,
-    nb_fiches: usize,
-    total_prevu: usize,
-}
-
-impl EcrivainPdf {
-    pub fn nouveau(titre_document: &str, total_prevu: usize) -> Result<Self, String> {
-        let polices = Polices::charger()?;
-        let k_normal = KFont::new(Data::from(INTER_NORMAL), 0)
-            .ok_or_else(|| "police PDF normale illisible".to_owned())?;
-        let k_gras = KFont::new(Data::from(INTER_GRAS), 0)
-            .ok_or_else(|| "police PDF grasse illisible".to_owned())?;
-        let mut document = Document::new();
-        document.set_metadata(
-            Metadata::new()
-                .title(nettoyer(titre_document))
-                .creator("Visura".to_owned()),
-        );
-        Ok(Self {
-            polices,
-            k_normal,
-            k_gras,
-            document,
-            nb_fiches: 0,
-            total_prevu: total_prevu.max(1),
-        })
-    }
-
-    pub fn ajouter_fiche(&mut self, fiche: &FicheObjetPdf) -> Result<(), String> {
-        let ctx = Ctx {
-            polices: self.polices,
-            k_normal: &self.k_normal,
-            k_gras: &self.k_gras,
-        };
-        let rang = self.nb_fiches + 1;
-        let total = self.total_prevu.max(rang);
-        dessiner_fiche(&mut self.document, &ctx, fiche, rang, total)?;
-        self.nb_fiches = rang;
-        Ok(())
-    }
-
-    pub fn terminer(self) -> Result<(Vec<u8>, usize), String> {
-        if self.nb_fiches == 0 {
-            return Err("aucune fiche à générer".to_owned());
-        }
-        let octets = self
-            .document
-            .finish()
-            .map_err(|e| format!("génération PDF impossible : {e:?}"))?;
-        Ok((octets, self.nb_fiches))
-    }
-}
-
 /// Génère un document PDF A4 paysage (modèle D1) contenant une fiche par objet et ses pages de suite.
-#[cfg(test)]
 pub fn encoder_fiches_pdf(
-    fiches: &[FicheObjetPdf],
+    fiches: Vec<FicheObjetPdf>,
     titre_document: &str,
 ) -> Result<Vec<u8>, String> {
     if fiches.is_empty() {
         return Err("aucune fiche à générer".to_owned());
     }
-    let mut ecrivain = EcrivainPdf::nouveau(titre_document, fiches.len())?;
-    for fiche in fiches {
-        ecrivain.ajouter_fiche(fiche)?;
+    let polices = Polices::charger()?;
+    let k_normal = KFont::new(Data::from(INTER_NORMAL), 0)
+        .ok_or_else(|| "police PDF normale illisible".to_owned())?;
+    let k_gras = KFont::new(Data::from(INTER_GRAS), 0)
+        .ok_or_else(|| "police PDF grasse illisible".to_owned())?;
+    let ctx = Ctx {
+        polices,
+        k_normal: &k_normal,
+        k_gras: &k_gras,
+    };
+
+    let mut document = Document::new();
+    document.set_metadata(
+        Metadata::new()
+            .title(nettoyer(titre_document))
+            .creator("Visura".to_owned()),
+    );
+
+    let total_fiches = fiches.len();
+    // Chaque fiche est libérée dès qu'elle est dans le document : ses images ne sont pas deux fois en mémoire
+    for (idx, fiche) in fiches.into_iter().enumerate() {
+        dessiner_fiche(&mut document, &ctx, &fiche, idx + 1, total_fiches)?;
     }
-    ecrivain.terminer().map(|(octets, _)| octets)
+
+    document
+        .finish()
+        .map_err(|e| format!("génération PDF impossible : {e:?}"))
 }
 
 fn nettoyer(s: &str) -> String {
@@ -1695,7 +1658,8 @@ mod tests {
 
     #[test]
     fn pdf_a4_paysage_avec_uuid_lien_et_deux_images() {
-        let pdf = encoder_fiches_pdf(&[fiche_exemple(8, true)], "Fiche GL-970-0412").expect("PDF");
+        let pdf =
+            encoder_fiches_pdf(vec![fiche_exemple(8, true)], "Fiche GL-970-0412").expect("PDF");
         let texte = String::from_utf8_lossy(&pdf);
         assert!(texte.starts_with("%PDF-"));
         assert!(texte.contains("/Count 1"));
@@ -1713,7 +1677,8 @@ mod tests {
 
     #[test]
     fn pdf_sans_mini_carte_contient_une_seule_image() {
-        let pdf = encoder_fiches_pdf(&[fiche_exemple(4, false)], "Fiche GL-970-0412").expect("PDF");
+        let pdf =
+            encoder_fiches_pdf(vec![fiche_exemple(4, false)], "Fiche GL-970-0412").expect("PDF");
         let texte = String::from_utf8_lossy(&pdf);
         assert!(texte.starts_with("%PDF-"));
         assert_eq!(texte.matches("/Subtype/Image").count(), 1);
@@ -1722,7 +1687,7 @@ mod tests {
 
     #[test]
     fn pdf_multi_pages_quand_beaucoup_d_attributs() {
-        let pdf = encoder_fiches_pdf(&[fiche_exemple(45, false)], "Fiche longue").expect("PDF");
+        let pdf = encoder_fiches_pdf(vec![fiche_exemple(45, false)], "Fiche longue").expect("PDF");
         let texte = String::from_utf8_lossy(&pdf);
         assert!(texte.starts_with("%PDF-"));
         assert!(!texte.contains("/Count 1\n"));
@@ -1732,7 +1697,7 @@ mod tests {
     #[test]
     fn pdf_plusieurs_objets_enchaine_les_fiches() {
         let pdf = encoder_fiches_pdf(
-            &[fiche_exemple(6, true), fiche_exemple(6, false)],
+            vec![fiche_exemple(6, true), fiche_exemple(6, false)],
             "Fiches de 2 objets",
         )
         .expect("PDF");
@@ -1749,12 +1714,12 @@ mod tests {
         fiche.date_photo = None;
         fiche.methode_precision.clear();
         fiche.legende_photo.clear();
-        let pdf = encoder_fiches_pdf(&[fiche], "Fiche minimale").expect("PDF minimal");
+        let pdf = encoder_fiches_pdf(vec![fiche], "Fiche minimale").expect("PDF minimal");
         assert!(pdf.starts_with(b"%PDF-"));
 
         let mut longue = fiche_exemple(2, true);
         longue.attributs[1].1 = "Mot ".repeat(120);
-        let pdf_long = encoder_fiches_pdf(&[longue], "Valeur très longue").expect("PDF long");
+        let pdf_long = encoder_fiches_pdf(vec![longue], "Valeur très longue").expect("PDF long");
         assert!(pdf_long.starts_with(b"%PDF-"));
     }
 
@@ -1826,19 +1791,5 @@ mod tests {
         let (pages, non_affiches) = paginer_attributs(&lignes, 100.0, 100.0);
         assert_eq!(pages.len(), MAX_PAGES_PAR_FICHE);
         assert_eq!(non_affiches, 5);
-    }
-
-    #[test]
-    fn ecrivain_pdf_incremental_produit_un_pdf_valide() {
-        let mut ecrivain = EcrivainPdf::nouveau("Lot test", 2).expect("écrivain");
-        ecrivain
-            .ajouter_fiche(&fiche_exemple(4, false))
-            .expect("fiche 1");
-        ecrivain
-            .ajouter_fiche(&fiche_exemple(6, true))
-            .expect("fiche 2");
-        let (octets, nb) = ecrivain.terminer().expect("fin PDF");
-        assert_eq!(nb, 2);
-        assert!(octets.starts_with(b"%PDF-"));
     }
 }

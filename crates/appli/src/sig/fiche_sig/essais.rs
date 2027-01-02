@@ -181,9 +181,7 @@ fn lot(etape: EtapeObjet) -> LotExport {
         lieux_connus: HashMap::new(),
         id_photo: ID_PHOTO.to_owned(),
         etape,
-        envoi_pdf: None,
-        tache_pdf: None,
-        nb_fiches: 0,
+        fiches_pretes: Vec::new(),
         manques: Vec::new(),
         ecriture: None,
     }
@@ -413,7 +411,7 @@ fn la_capture_suit_deux_images_propres_et_donne_une_fiche() {
         lieu: None,
     };
     assert!(!montage.avancer(&mut lot).0);
-    assert!(lot.nb_fiches == 0 && lot.manques.is_empty());
+    assert!(lot.fiches_pretes.is_empty() && lot.manques.is_empty());
 
     let image = ColorImage::filled([800, 600], Color32::GRAY);
     envoi.send(Arc::new(image)).expect("envoi de la capture");
@@ -423,6 +421,35 @@ fn la_capture_suit_deux_images_propres_et_donne_une_fiche() {
     assert!(lot.manques.is_empty(), "{:?}", lot.manques);
     assert!(lot.ecriture.is_some());
     assert_eq!(montage.carte.vue_actuelle(), (DEPART, ZOOM_DEPART));
+}
+
+#[test]
+fn un_objet_sans_fiche_ne_compte_pas_dans_le_pdf() {
+    let mut montage = Montage::nouveau(Some(photo_affichee_pour_essai(Some(0.0))));
+    let (envoi, reception) = channel();
+    let mut lot = lot(EtapeObjet::AttendreCapture {
+        debut: Instant::now(),
+        reception,
+        lieu: None,
+    });
+    // Le premier des deux objets n'a pas eu de fiche
+    lot.ids = vec![7, 0];
+    lot.index_courant = 1;
+    lot.manques = vec!["8".to_owned()];
+    lot.chemin = std::env::temp_dir().join(format!("visura-manque-{}.pdf", std::process::id()));
+    let image = ColorImage::filled([800, 600], Color32::GRAY);
+    envoi.send(Arc::new(image)).expect("envoi de la capture");
+    let limite = Instant::now() + Duration::from_secs(20);
+    while !montage.avancer(&mut lot).0 {
+        assert!(Instant::now() < limite, "écriture trop longue");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let pdf = std::fs::read(&lot.chemin).expect("PDF écrit");
+    std::fs::remove_file(&lot.chemin).expect("PDF retiré");
+    let texte = String::from_utf8_lossy(&pdf);
+    assert!(texte.contains("/Count 1"));
+    assert!(texte.contains("<dc:title>"), "titre lisible");
+    assert!(!texte.contains("fiches de 2 objets"), "titre du document");
 }
 
 #[test]

@@ -12,7 +12,7 @@ pub mod pdf;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use coeur::sig::projection::{
@@ -45,7 +45,7 @@ use crate::photo::capture::{decouper, rectangle_en_pixels};
 use crate::sig::{SessionSig, directions_dans_la_photo};
 
 use self::dialogue::{ActionDialogue, DialogueFiche, ReponseCadrage, dessiner_cadre_cadrage};
-use self::pdf::{EcrivainPdf, FicheObjetPdf, encoder_jpeg_plafonne};
+use self::pdf::{FicheObjetPdf, encoder_fiches_pdf, encoder_jpeg_plafonne};
 
 /// Consignes affichées pendant le recadrage à la main.
 const CONSIGNE_CADRAGE_TYPE: &str = "Réglez le zoom et la hauteur de vue (molette, glisser), changez de photo dans la \
@@ -190,11 +190,7 @@ struct LotExport {
     /// Photo attendue pour l'objet courant : la capture d'une autre serait fausse.
     id_photo: String,
     etape: EtapeObjet,
-    /// Envoi au fil d'écriture PDF incrémental (`Some(fiche)` pour une page, `None` pour finaliser).
-    envoi_pdf: Option<Sender<Option<Box<FicheObjetPdf>>>>,
-    /// Fil PDF en cours ; n'écrit sur disque qu'après réception de `None` (jamais sur annulation).
-    tache_pdf: Option<Tache<Result<usize, String>>>,
-    nb_fiches: usize,
+    fiches_pretes: Vec<FicheObjetPdf>,
     manques: Vec<String>,
     ecriture: Option<Tache<Result<usize, String>>>,
 }
@@ -563,9 +559,7 @@ impl SessionFichesSig {
             lieux_connus: HashMap::new(),
             id_photo: String::new(),
             etape: EtapeObjet::ResoudrePhoto(resolution),
-            envoi_pdf: None,
-            tache_pdf: None,
-            nb_fiches: 0,
+            fiches_pretes: Vec::new(),
             manques: Vec::new(),
             ecriture: None,
         }
@@ -740,50 +734,13 @@ impl SessionFichesSig {
                 return (false, a_ouvrir.map(|p| ActionFiches::OuvrirPhoto(*p)));
             }
             Suite::Annuler => {
-                // Fermer le canal sans envoyer `None` : le fil PDF s'arrête sans écrire de fichier.
-                lot.envoi_pdf = None;
-                lot.tache_pdf = None;
                 let (position, zoom) = lot.vue_carte_initiale;
                 app.carte.centrer_sur(position, zoom);
                 self.dossier = None;
                 self.message = Some("Export PDF annulé.".to_owned());
                 return (true, None);
             }
-            Suite::Fiche(fiche) => {
-                if lot.envoi_pdf.is_none() {
-                    let total_prevu = lot.ids.len();
-                    let titre_doc = if total_prevu == 1 {
-                        format!("Fiche {} — Visura", fiche.nom_objet)
-                    } else {
-                        format!("{} : fiches de {total_prevu} objets — Visura", lot.titre)
-                    };
-                    let chemin = lot.chemin.clone();
-                    let (tx, rx) = channel::<Option<Box<FicheObjetPdf>>>();
-                    let tache = Tache::lancer(app.ctx, move || {
-                        let mut ecrivain = EcrivainPdf::nouveau(&titre_doc, total_prevu)?;
-                        while let Ok(msg) = rx.recv() {
-                            match msg {
-                                Some(f) => ecrivain.ajouter_fiche(&f)?,
-                                None => {
-                                    let (octets, nb) = ecrivain.terminer()?;
-                                    ecrire_atomique(&chemin, &octets)?;
-                                    return Ok(nb);
-                                }
-                            }
-                        }
-                        Ok(0)
-                    });
-                    lot.envoi_pdf = Some(tx);
-                    lot.tache_pdf = Some(tache);
-                }
-                if let Some(tx) = &lot.envoi_pdf {
-                    if tx.send(Some(fiche)).is_ok() {
-                        lot.nb_fiches += 1;
-                    } else {
-                        lot.envoi_pdf = None;
-                    }
-                }
-            }
+            Suite::Fiche(fiche) => lot.fiches_pretes.push(*fiche),
             Suite::Manque(manque) => lot.manques.push(manque),
         }
         (self.passer_au_suivant_ou_ecrire(lot, &mut app), None)
@@ -845,7 +802,7 @@ impl SessionFichesSig {
         let (pos_init, zoom_init) = lot.vue_carte_initiale;
         app.carte.centrer_sur(pos_init, zoom_init);
 
-        if lot.nb_fiches == 0 && lot.tache_pdf.is_none() {
+        if lot.fiches_pretes.is_empty() {
             self.message = Some(format!(
                 "Aucune fiche n'a pu être générée ({}).",
                 if lot.manques.is_empty() {
@@ -857,12 +814,20 @@ impl SessionFichesSig {
             return true;
         }
 
-        // Déclenche la finalisation et l'écriture atomique sur le fil PDF déjà lancé.
-        if let Some(tx) = lot.envoi_pdf.take() {
-            let _ = tx.send(None);
-        }
-        lot.ecriture = lot.tache_pdf.take();
-        lot.ecriture.is_none()
+        let fiches = std::mem::take(&mut lot.fiches_pretes);
+        let nb = fiches.len();
+        let titre_doc = if nb == 1 {
+            format!("Fiche {} — Visura", fiches[0].nom_objet)
+        } else {
+            format!("{} : fiches de {nb} objets — Visura", lot.titre)
+        };
+        let chemin = lot.chemin.clone();
+        lot.ecriture = Some(Tache::lancer(app.ctx, move || {
+            let octets = encoder_fiches_pdf(fiches, &titre_doc)?;
+            ecrire_atomique(&chemin, &octets)?;
+            Ok(nb)
+        }));
+        false
     }
 }
 
