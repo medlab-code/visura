@@ -249,6 +249,12 @@ Les vrais points d'attention se concentrent sur **cinq axes** :
 - [x] Tampon (`coeur/src/simulation/tampon.rs`) : helper interne `etendue_en_cap` partagé par `Trace::largeur_en_cap` et `largeur_en_cap`, et déplacement de `places_copiees` depuis `appli/src/simulation/calcul.rs` (+ tests).
 - [x] Tracés & formes au sol (`coeur/src/simulation/traces.rs`) : extraction des types (`Sommet`, `Transversal`, `Largeur`, `Traces`, `FormeAuSol`), constantes (`DISTANCES_DES_LARGEURS`) et fonctions pures (`place_de_la_camera`, `etendue`, `ecart_au_bord_oppose`, `place_vue`, `stations`, `tracer`, `forme_au_sol`) depuis `appli/src/simulation/{calcul,formes}.rs`, avec réexports dans `calcul.rs` (+ tests).
 
+### Lot 9 — Chantier structurel (séparation des tests des 4 plus gros fichiers)
+- [x] `appli/src/photo/visionneuse.rs` (`3 318` → `1 505` L) : extraction de `mod tests` vers `appli/src/photo/visionneuse/tests.rs`.
+- [x] `appli/src/mesures/mesure_hauteur.rs` (`3 125` → `1 535` L) : extraction de `mod tests` vers `appli/src/mesures/mesure_hauteur/tests.rs`.
+- [x] `appli/src/profil/scene.rs` (`3 091` → `1 915` L) : extraction de `mod tests` vers `appli/src/profil/scene/tests.rs`.
+- [x] `appli/src/sig/mod.rs` (`2 985` → `2 116` L) : extraction de `mod tests` et `pub mod essais` vers `appli/src/sig/tests.rs` et `appli/src/sig/essais.rs`.
+
 ### Suivi / dette de fond (non bloquant)
 - `services/src/admin.rs::charger_noms_communes_cote_dor` est volontairement conservée telle quelle (utilisée sous ce nom par Trajecta).
-- Refactors structurels restants : découpage éventuel des quatre plus gros fichiers (`visionneuse.rs`, `mesure_hauteur.rs`, `profil/scene.rs`, `sig/mod.rs`).
+- Tous les lots de la revue (1 à 9) sont livrés ; `visionneuse.rs` et `mesure_hauteur.rs` sont désormais ~1 500 L, et `profil/scene.rs` et `sig/mod.rs` ~2 000 L (séparation éventuelle des responsabilités internes seulement si un nouveau chantier y touche).
