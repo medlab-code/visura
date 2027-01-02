@@ -422,6 +422,15 @@ impl Cadrage {
             )
     }
 
+    /// Coin haut gauche et coin bas droit en Mercator d'un rectangle à l'écran.
+    pub fn vers_mercator(&self, zone: Rect) -> (PointMercator, PointMercator) {
+        let inv = |p: Pos2| PointMercator {
+            x: self.centre.x + f64::from(p.x - self.centre_ecran.x) / self.echelle,
+            y: self.centre.y + f64::from(p.y - self.centre_ecran.y) / self.echelle,
+        };
+        (inv(zone.min), inv(zone.max))
+    }
+
     /// Emprise d'une tuile à l'écran.
     pub fn emprise(&self, cle: CleTuile) -> Rect {
         let n = f64::from(1u32 << cle.z);
@@ -629,6 +638,23 @@ mod tests {
             .insert(cle(2), Instant::now() - DELAI_NOUVEL_ESSAI);
         assert!(etat.consulter(cle(2)).is_none());
         assert_eq!(etat.attente, vec![cle(2)], "redemandée après le délai");
+    }
+
+    #[test]
+    fn cadrage_vers_mercator_est_l_inverse_de_placer() {
+        let cadrage = Cadrage {
+            centre_ecran: Pos2::new(400.0, 300.0),
+            centre: PointMercator { x: 0.51, y: 0.35 },
+            echelle: COTE_TUILE * 14.0_f64.exp2(),
+        };
+        let zone = Rect::from_min_max(Pos2::new(100.0, 50.0), Pos2::new(700.0, 550.0));
+        let (min_m, max_m) = cadrage.vers_mercator(zone);
+        let min_ecran = cadrage.placer(min_m);
+        let max_ecran = cadrage.placer(max_m);
+        assert!((min_ecran.x - zone.min.x).abs() < 1e-3);
+        assert!((min_ecran.y - zone.min.y).abs() < 1e-3);
+        assert!((max_ecran.x - zone.max.x).abs() < 1e-3);
+        assert!((max_ecran.y - zone.max.y).abs() < 1e-3);
     }
 
     #[test]

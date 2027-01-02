@@ -232,6 +232,10 @@ Les vrais points d'attention se concentrent sur **cinq axes** :
 - [x] Mémoire et caches UI : `avec_les_niveaux_jusqu_a` pour vignettes 256/512 px et borne `VIGNETTES_MAX` (`simulation/textures_panneaux.rs`, `simulation/vignettes.rs`), table d'échecs bornée (`photo/echecs.rs`), éviction LRU des vignettes photo (`photo/vignettes.rs`), éviction FIFO des fiches voisines (`photo/voisines.rs`), signalement de troncature d'attributs PDF (`sig/fiche_sig/pdf.rs`).
 - [x] GPU, numérique, profil et outil Windows : restauration des uniformes après `rendre_pour_export` et garde dimension sur `rendre_vignette_pdf` (`photo/rendu_photo.rs`), garde `!det.is_finite() || det <= 1e-18` + test (`coeur/src/verticales.rs`), `vegetation_lissee` robuste au vide/`NaN` (`profil/scene.rs`), taille dynamique dans `dessiner_tableau_mesures` (`profil/export/pdf.rs`), recadrage `crop_imm` sans double `.round()` (`profil/export/medias.rs`), contrôle des retours `DebugSetProcessKillOnExit` / `ContinueDebugEvent` (`tools/surveillance-windows/src/windows.rs`).
 
+### Lot 5 — Chantier structurel (SIG : cache des maillages & streaming PDF)
+- [x] Cache des trapèzes de polygones SIG en Mercator local (`CoucheChargee::maillages`, invalidé sur `revision`, `Cadrage::vers_mercator`) dans `appli/src/sig/mod.rs` et `appli/src/carte/tuiles_vectorielles.rs` + tests.
+- [x] Streaming incrémental du `LotExport` PDF via `EcrivainPdf` et un fil d'écriture dédié dans `appli/src/sig/fiche_sig/{mod,pdf}.rs` (libère les JPEG dès chaque page ajoutée ; annulation sans écriture disque) + test.
+
 ### Suivi / dette de fond (non bloquant)
 - `services/src/admin.rs::charger_noms_communes_cote_dor` est volontairement conservée telle quelle (utilisée sous ce nom par Trajecta).
-- Refactors structurels à planifier au fil de l'eau : extraction des calculs purs d'`appli` vers `coeur`/`geo`, streaming `LotExport` PDF dans `fiche_sig`, purge des dessins orphelins `Simulation::importes`, cache des maillages SIG, et découpage des gros fichiers (`visionneuse.rs`, `mesure_hauteur.rs`, `profil/scene.rs`, `sig/mod.rs`).
+- Refactors structurels restants : extraction des calculs purs d'`appli` vers `coeur`/`geo`, purge des dessins orphelins `Simulation::importes`, et découpage des gros fichiers (`visionneuse.rs`, `mesure_hauteur.rs`, `profil/scene.rs`, `sig/mod.rs`).

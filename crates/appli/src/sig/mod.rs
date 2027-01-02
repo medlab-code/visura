@@ -11,6 +11,7 @@ pub mod objets_du_releve;
 pub mod panneau_sig;
 pub mod sig_gestes;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::f64::consts::FRAC_PI_2;
 use std::fs;
@@ -50,7 +51,8 @@ use services::panoramax::Photo;
 use walkers::Projector;
 
 use crate::carte::projeter;
-use crate::carte::remplissage::maillage_du_polygone;
+use crate::carte::remplissage::{maillage_des_trapezes_dans, maillage_du_polygone};
+use crate::carte::tuiles_vectorielles::{Cadrage, PointMercator, en_mercator};
 use crate::enregistrer_sous::{dialogue_fichier, enregistrer_sous};
 use crate::historique::Historique;
 use crate::mesures::dessin_hauteur::{Cadre, projeter_sur_segment};
@@ -110,6 +112,62 @@ pub struct CoucheChargee {
     historique: Historique<GesteSig>,
     /// Nombre de modifications : dit si la couche a changé pendant un enregistrement.
     revision: u64,
+    /// Cache des trapèzes de polygones en Mercator local, invalidé quand `revision` change.
+    maillages: RefCell<CacheMaillages>,
+}
+
+type CacheMaillages = (u64, HashMap<(usize, usize), Option<MaillagePolygone>>);
+
+/// Facteur d'échelle entre Mercator normalisé `[0, 1]` et les coordonnées `f32` locales d'un polygone.
+const ECHELLE_MERCATOR_LOCALE: f64 = 1.0e6;
+
+/// Trapèzes d'un polygone précalculés une fois en coordonnées Mercator locales.
+struct MaillagePolygone {
+    origine: PointMercator,
+    trapezes: Vec<[[f32; 2]; 4]>,
+}
+
+impl MaillagePolygone {
+    fn calculer(anneaux: &[Vec<PointGeo>]) -> Option<Self> {
+        let mut mercator: Vec<Vec<PointMercator>> = Vec::new();
+        let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+        let mut max_y = f64::NEG_INFINITY;
+        for anneau in anneaux.iter().filter(|a| a.len() >= 3) {
+            let mut pts = Vec::with_capacity(anneau.len());
+            for p in anneau {
+                if !p.lon.is_finite() || !p.lat.is_finite() || p.lat.abs() > 85.0 {
+                    return None;
+                }
+                let m = en_mercator(p.lon_lat());
+                min_x = min_x.min(m.x);
+                min_y = min_y.min(m.y);
+                max_y = max_y.max(m.y);
+                pts.push(m);
+            }
+            mercator.push(pts);
+        }
+        if mercator.is_empty() || !min_x.is_finite() || !min_y.is_finite() {
+            return None;
+        }
+        let origine = PointMercator { x: min_x, y: min_y };
+        let locaux: Vec<Vec<[f32; 2]>> = mercator
+            .into_iter()
+            .map(|anneau| {
+                anneau
+                    .into_iter()
+                    .map(|m| {
+                        [
+                            ((m.x - origine.x) * ECHELLE_MERCATOR_LOCALE) as f32,
+                            ((m.y - origine.y) * ECHELLE_MERCATOR_LOCALE) as f32,
+                        ]
+                    })
+                    .collect()
+            })
+            .collect();
+        let hauteur = ((max_y - min_y) * ECHELLE_MERCATOR_LOCALE) as f32;
+        let trapezes = coeur::sig::remplissage::trapezes(&locaux, 0.0, hauteur);
+        Some(Self { origine, trapezes })
+    }
 }
 
 impl CoucheChargee {
@@ -149,6 +207,7 @@ impl CoucheChargee {
             saisie: None,
             historique: Historique::default(),
             revision: 0,
+            maillages: RefCell::new((0, HashMap::new())),
         }
     }
 
@@ -993,6 +1052,7 @@ impl SessionSig {
         }
         let afficher_etiquettes = zoom >= ZOOM_ETIQUETTES_CARTE;
         let zone_elargie = zone.expand(MARGE_DESSIN_PX);
+        let cadrage = Cadrage::new(projector, zone, zoom);
         for (i, objet, style) in c.objets_affiches() {
             if !c.touche(i, projector, zone_elargie) {
                 continue;
@@ -1046,11 +1106,21 @@ impl SessionSig {
                     }
                 }
                 Geometrie::Polygone(anneaux) => {
-                    dessiner_polygone_carte(peintre, anneaux, projector, remplissage, contour);
+                    c.dessiner_polygone(
+                        (i, 0),
+                        peintre,
+                        (projector, &cadrage),
+                        (anneaux, remplissage, contour),
+                    );
                 }
                 Geometrie::MultiPolygone(polys) => {
-                    for anneaux in polys {
-                        dessiner_polygone_carte(peintre, anneaux, projector, remplissage, contour);
+                    for (idx_poly, anneaux) in polys.iter().enumerate() {
+                        c.dessiner_polygone(
+                            (i, idx_poly),
+                            peintre,
+                            (projector, &cadrage),
+                            (anneaux, remplissage, contour),
+                        );
                     }
                 }
             }
@@ -1506,6 +1576,62 @@ fn dessiner_point_carte(
             },
         ),
     );
+}
+
+impl CoucheChargee {
+    fn dessiner_polygone(
+        &self,
+        cle: (usize, usize),
+        peintre: &Painter,
+        (projector, cadrage): (&Projector, &Cadrage),
+        (anneaux, remplissage, contour): (&[Vec<PointGeo>], Color32, Stroke),
+    ) {
+        let mut cache = self.maillages.borrow_mut();
+        if cache.0 != self.revision {
+            cache.0 = self.revision;
+            cache.1.clear();
+        }
+        let entree = cache
+            .1
+            .entry(cle)
+            .or_insert_with(|| MaillagePolygone::calculer(anneaux));
+        let Some(maillage) = entree.as_ref() else {
+            drop(cache);
+            dessiner_polygone_carte(peintre, anneaux, projector, remplissage, contour);
+            return;
+        };
+        let o = maillage.origine;
+        let (m_min, m_max) = cadrage.vers_mercator(peintre.clip_rect());
+        let zone_locale = Rect::from_min_max(
+            pos2(
+                ((m_min.x - o.x) * ECHELLE_MERCATOR_LOCALE) as f32,
+                ((m_min.y - o.y) * ECHELLE_MERCATOR_LOCALE) as f32,
+            ),
+            pos2(
+                ((m_max.x - o.x) * ECHELLE_MERCATOR_LOCALE) as f32,
+                ((m_max.y - o.y) * ECHELLE_MERCATOR_LOCALE) as f32,
+            ),
+        );
+        peintre.add(maillage_des_trapezes_dans(
+            &maillage.trapezes,
+            zone_locale,
+            remplissage,
+            |p| {
+                cadrage.placer(PointMercator {
+                    x: o.x + f64::from(p[0]) / ECHELLE_MERCATOR_LOCALE,
+                    y: o.y + f64::from(p[1]) / ECHELLE_MERCATOR_LOCALE,
+                })
+            },
+        ));
+        drop(cache);
+        for anneau in anneaux.iter().filter(|a| a.len() >= 3) {
+            let points = anneau
+                .iter()
+                .map(|p| cadrage.placer(en_mercator(p.lon_lat())))
+                .collect();
+            peintre.add(Shape::closed_line(points, contour));
+        }
+    }
 }
 
 fn dessiner_polygone_carte(
@@ -1998,6 +2124,35 @@ mod tests {
             "visura_test_sig_{prefixe}_{}_{n}.geojson",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn maillage_polygone_en_cache_calcule_une_fois_et_se_reinitialise() {
+        let carre = vec![vec![
+            PointGeo {
+                lon: 4.9,
+                lat: 47.3,
+                z: None,
+            },
+            PointGeo {
+                lon: 5.0,
+                lat: 47.3,
+                z: None,
+            },
+            PointGeo {
+                lon: 5.0,
+                lat: 47.4,
+                z: None,
+            },
+            PointGeo {
+                lon: 4.9,
+                lat: 47.4,
+                z: None,
+            },
+        ]];
+        let maillage = MaillagePolygone::calculer(&carre).expect("maillage");
+        assert!(!maillage.trapezes.is_empty());
+        assert!(MaillagePolygone::calculer(&[]).is_none());
     }
 
     #[test]

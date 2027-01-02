@@ -181,7 +181,9 @@ fn lot(etape: EtapeObjet) -> LotExport {
         lieux_connus: HashMap::new(),
         id_photo: ID_PHOTO.to_owned(),
         etape,
-        fiches_pretes: Vec::new(),
+        envoi_pdf: None,
+        tache_pdf: None,
+        nb_fiches: 0,
         manques: Vec::new(),
         ecriture: None,
     }
@@ -411,7 +413,7 @@ fn la_capture_suit_deux_images_propres_et_donne_une_fiche() {
         lieu: None,
     };
     assert!(!montage.avancer(&mut lot).0);
-    assert!(lot.fiches_pretes.is_empty() && lot.manques.is_empty());
+    assert!(lot.nb_fiches == 0 && lot.manques.is_empty());
 
     let image = ColorImage::filled([800, 600], Color32::GRAY);
     envoi.send(Arc::new(image)).expect("envoi de la capture");

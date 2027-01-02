@@ -217,7 +217,66 @@ pub fn encoder_jpeg_plafonne(
     Ok(sortie)
 }
 
+/// Écrivain PDF incrémental : encode chaque fiche dès sa réception sans retenir toutes les images en mémoire.
+pub struct EcrivainPdf {
+    polices: &'static Polices,
+    k_normal: KFont,
+    k_gras: KFont,
+    document: Document,
+    nb_fiches: usize,
+    total_prevu: usize,
+}
+
+impl EcrivainPdf {
+    pub fn nouveau(titre_document: &str, total_prevu: usize) -> Result<Self, String> {
+        let polices = Polices::charger()?;
+        let k_normal = KFont::new(Data::from(INTER_NORMAL), 0)
+            .ok_or_else(|| "police PDF normale illisible".to_owned())?;
+        let k_gras = KFont::new(Data::from(INTER_GRAS), 0)
+            .ok_or_else(|| "police PDF grasse illisible".to_owned())?;
+        let mut document = Document::new();
+        document.set_metadata(
+            Metadata::new()
+                .title(nettoyer(titre_document))
+                .creator("Visura".to_owned()),
+        );
+        Ok(Self {
+            polices,
+            k_normal,
+            k_gras,
+            document,
+            nb_fiches: 0,
+            total_prevu: total_prevu.max(1),
+        })
+    }
+
+    pub fn ajouter_fiche(&mut self, fiche: &FicheObjetPdf) -> Result<(), String> {
+        let ctx = Ctx {
+            polices: self.polices,
+            k_normal: &self.k_normal,
+            k_gras: &self.k_gras,
+        };
+        let rang = self.nb_fiches + 1;
+        let total = self.total_prevu.max(rang);
+        dessiner_fiche(&mut self.document, &ctx, fiche, rang, total)?;
+        self.nb_fiches = rang;
+        Ok(())
+    }
+
+    pub fn terminer(self) -> Result<(Vec<u8>, usize), String> {
+        if self.nb_fiches == 0 {
+            return Err("aucune fiche à générer".to_owned());
+        }
+        let octets = self
+            .document
+            .finish()
+            .map_err(|e| format!("génération PDF impossible : {e:?}"))?;
+        Ok((octets, self.nb_fiches))
+    }
+}
+
 /// Génère un document PDF A4 paysage (modèle D1) contenant une fiche par objet et ses pages de suite.
+#[cfg(test)]
 pub fn encoder_fiches_pdf(
     fiches: &[FicheObjetPdf],
     titre_document: &str,
@@ -225,32 +284,11 @@ pub fn encoder_fiches_pdf(
     if fiches.is_empty() {
         return Err("aucune fiche à générer".to_owned());
     }
-    let polices = Polices::charger()?;
-    let k_normal = KFont::new(Data::from(INTER_NORMAL), 0)
-        .ok_or_else(|| "police PDF normale illisible".to_owned())?;
-    let k_gras = KFont::new(Data::from(INTER_GRAS), 0)
-        .ok_or_else(|| "police PDF grasse illisible".to_owned())?;
-    let ctx = Ctx {
-        polices,
-        k_normal: &k_normal,
-        k_gras: &k_gras,
-    };
-
-    let mut document = Document::new();
-    document.set_metadata(
-        Metadata::new()
-            .title(nettoyer(titre_document))
-            .creator("Visura".to_owned()),
-    );
-
-    let total_fiches = fiches.len();
-    for (idx, fiche) in fiches.iter().enumerate() {
-        dessiner_fiche(&mut document, &ctx, fiche, idx + 1, total_fiches)?;
+    let mut ecrivain = EcrivainPdf::nouveau(titre_document, fiches.len())?;
+    for fiche in fiches {
+        ecrivain.ajouter_fiche(fiche)?;
     }
-
-    document
-        .finish()
-        .map_err(|e| format!("génération PDF impossible : {e:?}"))
+    ecrivain.terminer().map(|(octets, _)| octets)
 }
 
 fn nettoyer(s: &str) -> String {
@@ -1788,5 +1826,19 @@ mod tests {
         let (pages, non_affiches) = paginer_attributs(&lignes, 100.0, 100.0);
         assert_eq!(pages.len(), MAX_PAGES_PAR_FICHE);
         assert_eq!(non_affiches, 5);
+    }
+
+    #[test]
+    fn ecrivain_pdf_incremental_produit_un_pdf_valide() {
+        let mut ecrivain = EcrivainPdf::nouveau("Lot test", 2).expect("écrivain");
+        ecrivain
+            .ajouter_fiche(&fiche_exemple(4, false))
+            .expect("fiche 1");
+        ecrivain
+            .ajouter_fiche(&fiche_exemple(6, true))
+            .expect("fiche 2");
+        let (octets, nb) = ecrivain.terminer().expect("fin PDF");
+        assert_eq!(nb, 2);
+        assert!(octets.starts_with(b"%PDF-"));
     }
 }
