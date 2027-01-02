@@ -19,6 +19,7 @@ use walkers::TileId;
 
 use super::noms_voies::{Rue, nom_de_voie, souder};
 use crate::masque::FiltreTerritoire;
+use crate::tache::sans_panique;
 
 const FILS: usize = 4;
 /// Demandes satisfaites gardées en mémoire.
@@ -414,28 +415,6 @@ fn verrouiller(etat: &Mutex<Etat>) -> MutexGuard<'_, Etat> {
     etat.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Garde de sécurité : si le fil panique pendant un chargement, la demande est retirée d'`en_charge` et marquée en échec.
-struct GardePanique<'a> {
-    partage: &'a Partage,
-    demande: Option<Demande>,
-}
-
-impl Drop for GardePanique<'_> {
-    fn drop(&mut self) {
-        if let Some(demande) = self.demande.take() {
-            verrouiller(&self.partage.etat).ranger(
-                demande,
-                Err("chargement interrompu".to_owned()),
-                Instant::now(),
-            );
-            self.partage
-                .contexte
-                .request_repaint_after(DELAI_NOUVEL_ESSAI);
-            self.partage.contexte.request_repaint();
-        }
-    }
-}
-
 impl Partage {
     fn boucle(&self) {
         loop {
@@ -454,15 +433,13 @@ impl Partage {
                         .unwrap_or_else(PoisonError::into_inner);
                 }
             };
-            let mut garde = GardePanique {
-                partage: self,
-                demande: Some(demande),
-            };
-            let resultat = charger(&self.client, &self.filtre, self.code_departement, demande);
+            let resultat = sans_panique(|| {
+                charger(&self.client, &self.filtre, self.code_departement, demande)
+            })
+            .unwrap_or_else(|| Err("chargement interrompu".to_owned()));
             if resultat.is_err() {
                 self.contexte.request_repaint_after(DELAI_NOUVEL_ESSAI);
             }
-            garde.demande = None;
             verrouiller(&self.etat).ranger(demande, resultat, Instant::now());
             self.contexte.request_repaint();
         }
@@ -770,31 +747,5 @@ mod tests {
         chargeur.poser(Demande::Communes, Donnees::default());
         chargeur.demander(vec![Demande::Communes]);
         assert!(!verrouiller(&chargeur.partage.etat).fils_lances);
-    }
-
-    #[test]
-    fn une_panique_retire_la_demande_en_charge() {
-        let application = services::Application {
-            dossier_cache: "essai",
-            agent: "essai",
-        };
-        let client = Arc::new(ClientWeb::new(application, None));
-        let chargeur = Chargeur::new(client, Context::default(), Arc::new(filtre()), "21");
-        let demande = Demande::Reperes(1, 2);
-        verrouiller(&chargeur.partage.etat)
-            .en_charge
-            .insert(demande);
-
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _garde = GardePanique {
-                partage: &chargeur.partage,
-                demande: Some(demande),
-            };
-            panic!("panique simulée");
-        }));
-
-        let etat = verrouiller(&chargeur.partage.etat);
-        assert!(!etat.en_charge.contains(&demande));
-        assert!(etat.echecs.contains_key(&demande));
     }
 }

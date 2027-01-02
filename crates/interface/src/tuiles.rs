@@ -18,6 +18,8 @@ use services::fichier::ecrire_atomique_sans_synchroniser;
 use walkers::sources::Attribution;
 use walkers::{SourceData, Stats, TileData, TileId, TiledSource};
 
+use crate::tache::sans_panique;
+
 /// Fils dédiés au cache disque (ne bloquent jamais sur le réseau) et au réseau HTTP.
 const FILS_CACHE: usize = 2;
 const FILS_RESEAU: usize = 8;
@@ -335,28 +337,6 @@ fn verrouiller<T>(verrou: &Mutex<T>) -> MutexGuard<'_, T> {
 const MARGE_SURVEILLANCE_ESPACE: u64 = 256 * 1024 * 1024;
 const INTERVALLE_ESPACE_CRITIQUE: Duration = Duration::from_secs(2);
 
-/// Garde de sécurité : si un fil panique pendant le traitement d'une tuile, l'entrée ne reste pas bloquée en `EnCours`.
-struct GardeTuile<'a> {
-    partage: &'a Partage,
-    tuile: Option<TileId>,
-}
-
-impl Drop for GardeTuile<'_> {
-    fn drop(&mut self) {
-        if let Some(tuile) = self.tuile.take() {
-            let mut etat = verrouiller(&self.partage.etat);
-            if matches!(etat.tuiles.get(&tuile), Some(Entree::EnCours)) {
-                etat.echouer(tuile, Instant::now() + DELAI_NOUVEL_ESSAI);
-                drop(etat);
-                self.partage.contexte.request_repaint();
-                self.partage
-                    .contexte
-                    .request_repaint_after(DELAI_NOUVEL_ESSAI);
-            }
-        }
-    }
-}
-
 /// Ce que partagent l'interface, les fils disque et les fils réseau.
 struct Partage {
     etat: Mutex<Etat>,
@@ -371,6 +351,20 @@ struct Partage {
 }
 
 impl Partage {
+    /// Lance `traiter` ; s'il panique, la tuile est en échec, redemandée plus tard, et le fil continue.
+    fn proteger(&self, tuile: TileId, traiter: impl FnOnce()) {
+        if sans_panique(traiter).is_some() {
+            return;
+        }
+        let mut etat = verrouiller(&self.etat);
+        if matches!(etat.tuiles.get(&tuile), Some(Entree::EnCours)) {
+            etat.echouer(tuile, Instant::now() + DELAI_NOUVEL_ESSAI);
+        }
+        drop(etat);
+        self.contexte.request_repaint();
+        self.contexte.request_repaint_after(DELAI_NOUVEL_ESSAI);
+    }
+
     fn boucle_cache(&self) {
         loop {
             let tuile = {
@@ -388,12 +382,7 @@ impl Partage {
                         .unwrap_or_else(PoisonError::into_inner);
                 }
             };
-            let mut garde = GardeTuile {
-                partage: self,
-                tuile: Some(tuile),
-            };
-            self.traiter_cache(tuile);
-            garde.tuile = None;
+            self.proteger(tuile, || self.traiter_cache(tuile));
         }
     }
 
@@ -420,12 +409,7 @@ impl Partage {
             if let Some(duree) = attente {
                 std::thread::sleep(duree);
             }
-            let mut garde = GardeTuile {
-                partage: self,
-                tuile: Some(tuile),
-            };
-            self.traiter_reseau(tuile);
-            garde.tuile = None;
+            self.proteger(tuile, || self.traiter_reseau(tuile));
         }
     }
 
@@ -687,20 +671,34 @@ mod tests {
         TileId { x, y: 7, zoom: 12 }
     }
 
+    const COUCHE: Couche = Couche {
+        nom: "COUCHE",
+        mime: "image/png",
+        extension: "png",
+        zoom_min: 0,
+        zoom_max: 19,
+        surimpression: false,
+        emprise: None,
+    };
+
+    #[test]
+    fn une_panique_met_la_tuile_en_echec_et_le_fil_continue() {
+        let source = SourceIgn::new(COUCHE, None, "essai", Context::default());
+        let partage = &source.partage;
+        verrouiller(&partage.etat)
+            .tuiles
+            .insert(tuile(1), Entree::EnCours);
+        partage.proteger(tuile(1), || panic!("essai"));
+        // Atteint seulement si la panique n'a pas remonté jusqu'à la boucle du fil
+        let etat = verrouiller(&partage.etat);
+        assert!(matches!(etat.tuiles.get(&tuile(1)), Some(Entree::Echec(_))));
+    }
+
     #[test]
     fn chemin_du_fichier_de_cache() {
-        let couche = Couche {
-            nom: "COUCHE",
-            mime: "image/png",
-            extension: "png",
-            zoom_min: 0,
-            zoom_max: 19,
-            surimpression: false,
-            emprise: None,
-        };
         let chemin = chemin_cache(
             Path::new("/c"),
-            &couche,
+            &COUCHE,
             TileId {
                 x: 3,
                 y: 4,

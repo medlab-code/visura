@@ -3,6 +3,7 @@
 
 //! Tâche de fond : un fil, un canal et un rafraîchissement de l'interface à la fin du calcul.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use eframe::egui::Context;
@@ -75,6 +76,11 @@ impl<T: Send + 'static> Tache<Result<T, String>> {
         }
         resultat
     }
+}
+
+/// Résultat de `calcul`, ou `None` s'il a paniqué : un fil qui sert plusieurs demandes continue avec la suivante.
+pub(crate) fn sans_panique<T>(calcul: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(calcul)).ok()
 }
 
 #[cfg(test)]
