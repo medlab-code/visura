@@ -769,9 +769,13 @@ impl ApiPanoramax {
             });
         }
         // Peut-être l'identifiant d'une photo : sa fiche donne la séquence (`collection`).
-        let photo = self
-            .photo_par_id(client, id)
-            .map_err(|_| "Séquence introuvable sur l'instance choisie.".to_owned())?;
+        let photo = match self.photo_par_id(client, id) {
+            Ok(photo) => photo,
+            Err(err) if err.contains("introuvable") => {
+                return Err("Séquence introuvable sur l'instance choisie.".to_owned());
+            }
+            Err(err) => return Err(err),
+        };
         let Some(sequence) = photo.sequence else {
             return Err("Séquence introuvable sur l'instance choisie.".to_owned());
         };

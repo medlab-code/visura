@@ -416,6 +416,15 @@ fn moitie(texels: &[u8], [largeur, hauteur]: [u32; 2], en_large: bool) -> (Vec<u
 /// petit côté est réduit d'autant, sinon la carte graphique, qui choisit un seul niveau pour les deux sens, rendrait
 /// floue la longueur d'un panonceau.
 pub fn avec_les_niveaux(image: &tiny_skia::Pixmap, proportion: f64) -> Texels {
+    avec_les_niveaux_jusqu_a(image, proportion, 1)
+}
+
+/// Comme [`avec_les_niveaux`], mais s'arrête dès que les deux côtés sont au plus égaux à `cote_min`.
+pub fn avec_les_niveaux_jusqu_a(
+    image: &tiny_skia::Pixmap,
+    proportion: f64,
+    cote_min: u32,
+) -> Texels {
     let mut texels = image.data().to_vec();
     let mut taille = [COTE; 2];
     let moities = proportion.log2().abs().round() as u32;
@@ -424,7 +433,8 @@ pub fn avec_les_niveaux(image: &tiny_skia::Pixmap, proportion: f64) -> Texels {
     }
     let premiere = taille;
     let mut niveaux = vec![texels];
-    while taille != [1, 1] {
+    let seuil = cote_min.max(1);
+    while taille != [1, 1] && (taille[0] > seuil || taille[1] > seuil) {
         let (etroits, etroite) = moitie(&niveaux[niveaux.len() - 1], taille, true);
         let (reduits, reduite) = moitie(&etroits, etroite, false);
         niveaux.push(reduits);
@@ -533,5 +543,15 @@ mod tests {
         assert_eq!(texels.taille, [128, 128]);
         assert_eq!(texels.niveaux.len(), 8);
         assert_eq!(texels.niveaux[7].len(), 4);
+    }
+
+    #[test]
+    fn avec_les_niveaux_jusqu_a_s_arrete_au_seuil() {
+        let image = du_modele(Modele::default()).expect("C113");
+        let complets = avec_les_niveaux(&image, 1.0);
+        let reduits = avec_les_niveaux_jusqu_a(&image, 1.0, 256);
+        assert_eq!(reduits.taille, [1024, 1024]);
+        assert_eq!(reduits.niveaux.len(), 3);
+        assert_eq!(reduits.niveaux[2], complets.niveaux[2]);
     }
 }

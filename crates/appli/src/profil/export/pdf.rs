@@ -1245,8 +1245,9 @@ fn dessiner_tableau_mesures(
     let h_entete = 14.0;
     let col_cle = (w * 0.25).clamp(52.0, 88.0);
     let col_val = (w - col_cle - 16.0).max(40.0);
-    let taille = if lignes.len() > 6 { 5.8 } else { 6.3 };
     let h_ligne = ((h_corps - h_entete) / lignes.len().max(1) as f32).min(20.0);
+    let taille_base: f32 = if lignes.len() > 6 { 5.8 } else { 6.3 };
+    let taille = taille_base.min((h_ligne / 1.35).max(4.0));
 
     if let Some(clip) = chemin_rect_arrondi(x, y, w, h_corps, RAYON_CARTE) {
         surface.push_clip_path(&clip, &FillRule::NonZero);

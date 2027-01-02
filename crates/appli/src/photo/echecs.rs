@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 /// Temps entre un échec et le nouvel essai (valeur de départ, à ajuster à l'essai).
 pub const DELAI_DU_NOUVEL_ESSAI: Duration = Duration::from_secs(10);
+/// Nombre maximal de clés retenues pour borner la mémoire sur de longues séances.
+const ECHECS_MAX: usize = 512;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Etat {
@@ -35,12 +37,28 @@ impl<C: Eq + Hash> Echecs<C> {
             Some(Etat::Redemande | Etat::Abandonne) => Etat::Abandonne,
             _ => Etat::Echoue(maintenant),
         };
+        if !self.0.contains_key(&cle) {
+            self.faire_de_la_place();
+        }
         self.0.insert(cle, etat);
     }
 
     /// Ne redemande jamais `cle` : sa réponse ne convient pas.
     pub fn abandonner(&mut self, cle: C) {
+        if !self.0.contains_key(&cle) {
+            self.faire_de_la_place();
+        }
         self.0.insert(cle, Etat::Abandonne);
+    }
+
+    fn faire_de_la_place(&mut self) {
+        if self.0.len() < ECHECS_MAX {
+            return;
+        }
+        self.0.retain(|_, etat| !matches!(etat, Etat::Redemande));
+        if self.0.len() >= ECHECS_MAX {
+            self.0.clear();
+        }
     }
 
     /// Laisse redemander ce dont le délai est passé.
@@ -97,5 +115,15 @@ mod tests {
         echecs.noter("tuile", plus_tard);
         echecs.relacher(plus_tard + DELAI_DU_NOUVEL_ESSAI);
         assert!(echecs.ecarte(&"tuile"), "abandonnée au second échec");
+    }
+
+    #[test]
+    fn la_table_d_echecs_reste_bornee() {
+        let debut = Instant::now();
+        let mut echecs = Echecs::default();
+        for i in 0..(ECHECS_MAX + 10) {
+            echecs.noter(i, debut);
+        }
+        assert!(echecs.0.len() <= ECHECS_MAX);
     }
 }

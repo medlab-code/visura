@@ -252,14 +252,14 @@ fn assembler_plan_ign(
     let ph = ((projection.my_max - projection.my_min) * n * f64::from(COTE_TUILE_PX))
         .clamp(1.0, mosaique.height() as f64 - py0);
 
-    let recadree = imageops::crop_imm(
-        &mosaique,
-        px0.round() as u32,
-        py0.round() as u32,
-        pw.round() as u32,
-        ph.round() as u32,
-    )
-    .to_image();
+    if mosaique.width() == 0 || mosaique.height() == 0 {
+        return None;
+    }
+    let x0 = (px0.floor() as u32).min(mosaique.width().saturating_sub(1));
+    let y0 = (py0.floor() as u32).min(mosaique.height().saturating_sub(1));
+    let w = (pw.round() as u32).clamp(1, mosaique.width().saturating_sub(x0).max(1));
+    let h = (ph.round() as u32).clamp(1, mosaique.height().saturating_sub(y0).max(1));
+    let recadree = imageops::crop_imm(&mosaique, x0, y0, w, h).to_image();
     let finale = imageops::resize(
         &recadree,
         LARGEUR_VIGNETTE_PX,

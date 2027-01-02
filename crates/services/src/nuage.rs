@@ -653,6 +653,9 @@ fn telecharger(
     debut: u64,
     taille: usize,
 ) -> Result<(Vec<u8>, usize), String> {
+    if taille == 0 {
+        return Ok((Vec::new(), 0));
+    }
     let fin = debut + taille as u64 - 1;
     let mut requetes = 0;
     for essai in 1..=NB_TENTATIVES_429 {
@@ -663,6 +666,10 @@ fn telecharger(
             .map_err(|erreur| format!("nuage LiDAR : requête impossible : {erreur}"))?;
         if reponse.status() == reqwest::StatusCode::TOO_MANY_REQUESTS && essai < NB_TENTATIVES_429 {
             client.repousser_nuage(attente_apres_429(&reponse));
+            continue;
+        }
+        if reponse.status().is_server_error() && essai < NB_TENTATIVES_429 {
+            client.repousser_nuage(Duration::from_secs(essai as u64));
             continue;
         }
         if reponse.status() != reqwest::StatusCode::PARTIAL_CONTENT {

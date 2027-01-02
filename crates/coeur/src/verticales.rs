@@ -606,7 +606,7 @@ fn ajuster(segments: &[Segment], cap: f64) -> Option<Verticales> {
             r2 -= ny * nz;
         }
         let det = a11 * a22 - a12 * a12;
-        if det <= 0.0 {
+        if !det.is_finite() || det <= 1e-18 {
             return None;
         }
         let (a, b) = ((a22 * r1 - a12 * r2) / det, (a11 * r2 - a12 * r1) / det);
@@ -645,6 +645,9 @@ fn ajuster(segments: &[Segment], cap: f64) -> Option<Verticales> {
     let sigma_deg = sigma_de_base * (gardes.len() as f64 / classes.len().max(1) as f64).sqrt();
     let echelle = sigma_deg / sigma_de_base.max(1e-12); // √(segments/arêtes)
     let det = a11 * a22 - a12 * a12;
+    if !det.is_finite() || det.abs() <= 1e-18 {
+        return None;
+    }
     let inverse = (a22 / det, -a12 / det, a11 / det); // A⁻¹ : (xx, xy, yy)
     let h = cap.to_radians();
     let axe = |ux: f64, uy: f64| {
@@ -917,5 +920,24 @@ mod tests {
             v0.sigma,
             v10.sigma
         );
+    }
+
+    #[test]
+    fn ajuster_refuse_les_segments_avec_nan() {
+        let segments = [
+            Segment {
+                bas: (f64::NAN, -10.0),
+                haut: (0.0, 10.0),
+            },
+            Segment {
+                bas: (90.0, -10.0),
+                haut: (90.2, 10.0),
+            },
+            Segment {
+                bas: (180.0, -10.0),
+                haut: (180.2, 10.0),
+            },
+        ];
+        assert!(ajuster(&segments, 0.0).is_none());
     }
 }

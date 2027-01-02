@@ -110,7 +110,10 @@ fn surveiller(essai: Essai) -> io::Result<Bilan> {
     // Gardé jusqu'à la fin : il possède la poignée de Visura.
     let _visura = lancer(ici, essai, &surveillance.dossier)?;
     // Si la surveillance s'arrête, Visura continue.
-    unsafe { DebugSetProcessKillOnExit(0) };
+    if unsafe { DebugSetProcessKillOnExit(0) } == 0 {
+        let erreur = io::Error::last_os_error();
+        let _ = surveillance.noter(&format!("DebugSetProcessKillOnExit a échoué : {erreur}"));
+    }
     surveillance.suivre()
 }
 
@@ -188,7 +191,15 @@ impl Surveillance {
             }
             // Une erreur d'écriture du journal ne doit pas figer Visura : la suite de l'évènement d'abord.
             let (suite, fin) = self.traiter(&evenement);
-            unsafe { ContinueDebugEvent(evenement.dwProcessId, evenement.dwThreadId, suite) };
+            if unsafe { ContinueDebugEvent(evenement.dwProcessId, evenement.dwThreadId, suite) }
+                == 0
+            {
+                let erreur = io::Error::last_os_error();
+                if fin.is_none() {
+                    return Err(erreur);
+                }
+                let _ = self.noter(&format!("ContinueDebugEvent final a échoué : {erreur}"));
+            }
             if let Some(code) = fin {
                 self.noter(&format!("Fin de Visura, code 0x{code:08X}"))?;
                 return Ok(Bilan {

@@ -7,8 +7,10 @@
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-/// Taille au plus d'une réponse : bien plus que la plus grande photo HD ou qu'une dalle de contours.
+/// Taille au plus d'une réponse binaire : bien plus que la plus grande photo HD ou qu'une dalle de contours.
 const TAILLE_MAX: usize = 256 * 1024 * 1024;
+/// Taille au plus d'une réponse textuelle (JSON / GeoJSON / XML).
+const TAILLE_MAX_TEXTE: usize = 32 * 1024 * 1024;
 /// Durée au plus de la lecture ; le délai du client, lui, repart à chaque morceau reçu.
 const DUREE_MAX: Duration = Duration::from_secs(15);
 const TAILLE_MORCEAU: usize = 64 * 1024;
@@ -23,7 +25,8 @@ pub fn octets(corps: impl Read) -> Result<Vec<u8>, String> {
 
 /// Corps de la réponse `corps`, en UTF-8 ; les octets invalides sont remplacés.
 pub fn texte(corps: impl Read) -> Result<String, String> {
-    octets(corps).map(|octets| String::from_utf8_lossy(&octets).into_owned())
+    lire(corps, TAILLE_MAX_TEXTE, DUREE_MAX)
+        .map(|octets| String::from_utf8_lossy(&octets).into_owned())
 }
 
 fn lire(mut corps: impl Read, taille_max: usize, duree_max: Duration) -> Result<Vec<u8>, String> {
@@ -70,6 +73,8 @@ mod tests {
             lire(std::io::repeat(0), 1_000_000, DUREE_MAX).is_err(),
             "sans fin"
         );
+        assert_eq!(texte(&b"bonjour"[..]).as_deref(), Ok("bonjour"));
+        const { assert!(TAILLE_MAX_TEXTE < TAILLE_MAX) };
     }
 
     #[test]

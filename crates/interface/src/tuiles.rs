@@ -116,7 +116,7 @@ fn tuiles_visibles(zoom: f64, cote: u32, taille: Vec2) -> f64 {
 }
 
 pub fn emprise_tuile(tuile: TileId) -> EmpriseWgs84 {
-    let n = f64::from(1u32 << tuile.zoom);
+    let n = 2.0_f64.powi(i32::from(tuile.zoom));
     let lon_min = f64::from(tuile.x) / n * 360.0 - 180.0;
     let lon_max = f64::from(tuile.x + 1) / n * 360.0 - 180.0;
     let lat_max = (std::f64::consts::PI * (1.0 - 2.0 * f64::from(tuile.y) / n))
@@ -237,6 +237,8 @@ struct Etat {
     pile_cache: Vec<TileId>,
     /// Demandes réseau en attente : la plus récente est à la fin et passe en premier.
     pile_reseau: Vec<TileId>,
+    /// Pause commune après une réponse HTTP 429 pour éviter de saturer le serveur.
+    pause_jusqu_a: Option<Instant>,
     arret: bool,
 }
 
@@ -397,14 +399,17 @@ impl Partage {
 
     fn boucle_reseau(&self) {
         loop {
-            let tuile = {
+            let (tuile, attente) = {
                 let mut etat = verrouiller(&self.etat);
                 loop {
                     if etat.arret {
                         return;
                     }
                     if let Some(tuile) = etat.prendre_reseau() {
-                        break tuile;
+                        let attente = etat
+                            .pause_jusqu_a
+                            .and_then(|fin| fin.checked_duration_since(Instant::now()));
+                        break (tuile, attente);
                     }
                     etat = self
                         .reveil_reseau
@@ -412,6 +417,9 @@ impl Partage {
                         .unwrap_or_else(PoisonError::into_inner);
                 }
             };
+            if let Some(duree) = attente {
+                std::thread::sleep(duree);
+            }
             let mut garde = GardeTuile {
                 partage: self,
                 tuile: Some(tuile),
@@ -451,7 +459,14 @@ impl Partage {
             }
             Err(erreur) if !deja_prete => {
                 let delai = erreur.delai();
-                verrouiller(&self.etat).echouer(tuile, Instant::now() + delai);
+                let reprise = Instant::now() + delai;
+                let mut etat = verrouiller(&self.etat);
+                if matches!(erreur, ErreurTelechargement::Saturee) {
+                    let fin = Instant::now() + Duration::from_secs(2);
+                    etat.pause_jusqu_a = Some(etat.pause_jusqu_a.map_or(fin, |p| p.max(fin)));
+                }
+                etat.echouer(tuile, reprise);
+                drop(etat);
                 self.contexte.request_repaint();
                 self.contexte.request_repaint_after(delai);
             }

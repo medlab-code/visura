@@ -621,7 +621,8 @@ impl RenduPhoto {
         if taille[0] == 0 || taille[1] == 0 || taille[0].max(taille[1]) > limite {
             return None;
         }
-        let (mut parametres, table) = self.affiche?;
+        let (orig_parametres, table) = self.affiche?;
+        let mut parametres = orig_parametres;
         if parametres.projection != ProjectionImage::Equirectangulaire {
             return None;
         }
@@ -638,6 +639,7 @@ impl RenduPhoto {
         self.dessiner_la_photo(&mut passe_de_couche(&mut encodeur, &vue, true), &parametres);
         queue.submit([encodeur.finish()]);
         self.rendre_la_simulation(device, queue, apres, &parametres, simulation);
+        self.ecrire_parametres(queue, Cible::Principale, &orig_parametres, &table);
         Some(images)
     }
 
@@ -660,7 +662,8 @@ impl RenduPhoto {
     ) -> Option<CopieVignette> {
         let (mut parametres, table) = self.affiche?;
         let [largeur, hauteur] = taille;
-        if largeur == 0 || hauteur == 0 {
+        let limite = device.limits().max_texture_dimension_2d;
+        if largeur == 0 || hauteur == 0 || largeur.max(hauteur) > limite {
             return None;
         }
         let rapport = f64::from(largeur) / f64::from(hauteur);

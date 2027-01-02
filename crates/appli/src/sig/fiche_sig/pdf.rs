@@ -131,6 +131,7 @@ struct TableauAttributs<'a> {
     lignes: &'a [LigneMesuree],
     total: usize,
     part_cle: f32,
+    non_affiches: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -316,7 +317,7 @@ fn dessiner_fiche(
     let part_cle = calculer_part_cle(ctx.polices, &fiche.attributs, w_demi);
     let mut lignes_mesurees =
         mesurer_attributs(ctx.polices, &fiche.attributs, w_demi, part_cle, TAB_PAD_Y);
-    let pages = paginer_attributs(&lignes_mesurees, h_corps_p1, h_corps_suite);
+    let (pages, non_affiches) = paginer_attributs(&lignes_mesurees, h_corps_p1, h_corps_suite);
     if pages.len() == 1 && !lignes_mesurees.is_empty() {
         let plan = &pages[0];
         let hg: f32 = plan
@@ -367,6 +368,11 @@ fn dessiner_fiche(
                     lignes: &lignes_mesurees,
                     total: fiche.attributs.len(),
                     part_cle,
+                    non_affiches: if num_page + 1 == nb_pages {
+                        non_affiches
+                    } else {
+                        0
+                    },
                 };
                 let h_cadre = hauteur_cadre_page(&lignes_mesurees, plan, h_attr_cadre_p1);
                 dessiner_bloc_attributs(
@@ -386,6 +392,11 @@ fn dessiner_fiche(
                     lignes: &lignes_mesurees,
                     total: fiche.attributs.len(),
                     part_cle,
+                    non_affiches: if num_page + 1 == nb_pages {
+                        non_affiches
+                    } else {
+                        0
+                    },
                 };
                 let h_cadre = hauteur_cadre_page(&lignes_mesurees, plan, h_attr_cadre_suite);
                 dessiner_bloc_attributs(
@@ -957,12 +968,15 @@ fn paginer_attributs(
     lignes: &[LigneMesuree],
     h_corps_p1: f32,
     h_corps_suite: f32,
-) -> Vec<PageAttributs> {
+) -> (Vec<PageAttributs>, usize) {
     if lignes.is_empty() {
-        return vec![PageAttributs {
-            gauche: Vec::new(),
-            droite: Vec::new(),
-        }];
+        return (
+            vec![PageAttributs {
+                gauche: Vec::new(),
+                droite: Vec::new(),
+            }],
+            0,
+        );
     }
 
     // Cas courant : tout tient sur la page 1 en partage équilibré gauche / droite.
@@ -970,10 +984,13 @@ fn paginer_attributs(
     let h_g: f32 = lignes[..mid].iter().map(|l| l.hauteur).sum();
     let h_d: f32 = lignes[mid..].iter().map(|l| l.hauteur).sum();
     if h_g <= h_corps_p1 && h_d <= h_corps_p1 {
-        return vec![PageAttributs {
-            gauche: (0..mid).collect(),
-            droite: (mid..lignes.len()).collect(),
-        }];
+        return (
+            vec![PageAttributs {
+                gauche: (0..mid).collect(),
+                droite: (mid..lignes.len()).collect(),
+            }],
+            0,
+        );
     }
 
     // Sinon : remplissage colonne gauche puis droite sans jamais couper une ligne.
@@ -1009,7 +1026,7 @@ fn paginer_attributs(
         }
         pages.push(PageAttributs { gauche, droite });
     }
-    pages
+    (pages, lignes.len().saturating_sub(idx))
 }
 
 fn hauteur_cadre_page(lignes: &[LigneMesuree], plan: &PageAttributs, h_max: f32) -> f32 {
@@ -1041,10 +1058,17 @@ fn dessiner_bloc_attributs(
     } else {
         "ATTRIBUTS"
     };
-    let meta = format!(
-        "{total_attributs} champ{}",
-        if total_attributs > 1 { "s" } else { "" }
-    );
+    let meta = if tableau.non_affiches > 0 {
+        format!(
+            "{total_attributs} champs · … et {} autres attributs non affichés (limite de {MAX_PAGES_PAR_FICHE} pages)",
+            tableau.non_affiches
+        )
+    } else {
+        format!(
+            "{total_attributs} champ{}",
+            if total_attributs > 1 { "s" } else { "" }
+        )
+    };
     dessiner_titre_section(surface, ctx, titre, Some(&meta), x, y_titre, w);
 
     let y_cadre = y_titre + HAUTEUR_TITRE_BLOC;
@@ -1749,5 +1773,20 @@ mod tests {
             nettoyer_nom_fond("Photographies aériennes (IGN)"),
             "Photographies aériennes (IGN)"
         );
+    }
+
+    #[test]
+    fn paginer_attributs_signale_les_lignes_tronquees() {
+        let lignes: Vec<LigneMesuree> = (0..(2 * MAX_PAGES_PAR_FICHE + 5))
+            .map(|_| LigneMesuree {
+                cle: vec!["k".to_owned()],
+                valeur: vec!["v".to_owned()],
+                vide: false,
+                hauteur: 100.0,
+            })
+            .collect();
+        let (pages, non_affiches) = paginer_attributs(&lignes, 100.0, 100.0);
+        assert_eq!(pages.len(), MAX_PAGES_PAR_FICHE);
+        assert_eq!(non_affiches, 5);
     }
 }

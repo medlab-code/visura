@@ -151,6 +151,16 @@ pub(crate) fn telecharger_wfs_avec_cache(
                 }
                 Err(err) => derniere_erreur = format!("lecture de la réponse WFS : {err}"),
             },
+            Ok(reponse)
+                if reponse.status().is_client_error()
+                    && !matches!(
+                        reponse.status(),
+                        reqwest::StatusCode::TOO_MANY_REQUESTS
+                            | reqwest::StatusCode::REQUEST_TIMEOUT
+                    ) =>
+            {
+                return Err(format!("statut HTTP {}", reponse.status()));
+            }
             Ok(reponse) => derniere_erreur = format!("statut HTTP {}", reponse.status()),
             Err(err) => derniere_erreur = format!("requête WFS impossible : {err}"),
         }
@@ -465,6 +475,12 @@ pub fn charger_pr_emprise(
     lat_max: f64,
     lon_max: f64,
 ) -> Result<Vec<PointRepere>, String> {
+    if ![lat_min, lon_min, lat_max, lon_max]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return Err("emprise invalide".to_owned());
+    }
     let cle = format!("pr_{lat_min:.2}_{lon_min:.2}_{lat_max:.2}_{lon_max:.2}");
     let url = format!(
         "{URL_WFS}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature\
@@ -492,6 +508,19 @@ mod tests {
         ] {
             assert!(!est_collection_geojson(autre), "{autre}");
         }
+    }
+
+    #[test]
+    fn charger_pr_emprise_refuse_les_coordonnees_non_finies() {
+        let client = ClientWeb::new(
+            crate::Application {
+                dossier_cache: "visura-essais",
+                agent: "visura-essais",
+            },
+            None,
+        );
+        assert!(charger_pr_emprise(&client, f64::NAN, 4.0, 47.0, 5.0).is_err());
+        assert!(charger_pr_emprise(&client, 47.0, f64::INFINITY, 47.5, 5.0).is_err());
     }
 
     #[test]

@@ -307,3 +307,35 @@ fn un_aplat_de_largeur_invalide_ou_demesuree_est_refuse() {
         assert!(err.contains("dimension"), "{mauvaise} : {err}");
     }
 }
+
+#[test]
+fn les_largeurs_de_dessin_et_d_effacement_invalides_sont_refusees() {
+    let simulation = complete();
+    let ecrit = texte(&simulation);
+    let valeur: Value = serde_json::from_str(&ecrit).expect("JSON");
+
+    let mut dessin_invalide = valeur.clone();
+    dessin_invalide["dessins"][0]["largeur"] = serde_json::json!(100.0);
+    let err = SimulationGardee::lire(&dessin_invalide.to_string())
+        .err()
+        .expect("refus attendu");
+    assert!(err.contains("largeur du dessin"), "{err}");
+
+    let mut effacement_invalide = valeur.clone();
+    let idx_eff = effacement_invalide["vues"]
+        .as_array()
+        .expect("vues")
+        .iter()
+        .position(|v| {
+            !v["saisie"]["effacements"]
+                .as_array()
+                .is_none_or(Vec::is_empty)
+        })
+        .expect("une vue avec effacement");
+    effacement_invalide["vues"][idx_eff]["saisie"]["effacements"][0]["largeur"] =
+        serde_json::json!(0.0);
+    let err = SimulationGardee::lire(&effacement_invalide.to_string())
+        .err()
+        .expect("refus attendu");
+    assert!(err.contains("largeur d'effacement"), "{err}");
+}

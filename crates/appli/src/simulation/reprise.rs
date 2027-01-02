@@ -17,7 +17,7 @@ use crate::simulation::import::DessinImporte;
 use crate::simulation::{EtatDeLaPhoto, Pointage, Simulation};
 
 /// Ce qui distingue la simulation d'une photo d'une autre : ni son cadrage, ni ce qui se recalcule de ses clics.
-fn empreinte(contenu: &Contenu, vue: &VueEcrite) -> String {
+fn empreinte(contenu: &Contenu, vue: &VueEcrite) -> Option<String> {
     let amenagement = vue
         .amenagement
         .and_then(|rang| contenu.amenagements.get(rang))
@@ -44,10 +44,10 @@ fn empreinte(contenu: &Contenu, vue: &VueEcrite) -> String {
         vue.origine_calculee,
         vue.teintes,
     ))
-    .unwrap_or_default()
+    .ok()
 }
 
-fn empreintes(contenu: &Contenu) -> BTreeMap<&str, String> {
+fn empreintes(contenu: &Contenu) -> BTreeMap<&str, Option<String>> {
     contenu
         .vues
         .iter()
@@ -64,10 +64,10 @@ impl Simulation {
         let ici = empreintes(&ici);
         let mut nombres = (0, 0);
         for (photo, autre) in empreintes(&gardee.contenu) {
-            match ici.get(photo) {
-                Some(mienne) if *mienne == autre => nombres.0 += 1,
-                Some(_) => nombres.1 += 1,
-                None => {}
+            match (ici.get(photo), autre) {
+                (Some(Some(mienne)), Some(autre)) if *mienne == autre => nombres.0 += 1,
+                (Some(_), _) => nombres.1 += 1,
+                (None, _) => {}
             }
         }
         nombres

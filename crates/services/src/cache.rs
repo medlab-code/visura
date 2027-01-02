@@ -42,8 +42,30 @@ pub fn dossier_cache(application: Application, sous_dossier: &str) -> Result<Pat
     Ok(dossier)
 }
 
+/// Assainit un segment de chemin de cache afin qu'il ne puisse pas sortir de son dossier parent.
+pub(crate) fn assainir_segment(segment: &str) -> String {
+    let nettoye: String = segment
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let nettoye = nettoye.replace("..", "_");
+    if nettoye.is_empty() || nettoye == "." {
+        "_".to_owned()
+    } else {
+        nettoye
+    }
+}
+
 fn chemin_entree(racine: &Path, sous_dossier: &str, cle: &str) -> PathBuf {
-    racine.join(sous_dossier).join(format!("{cle}.json"))
+    racine
+        .join(assainir_segment(sous_dossier))
+        .join(format!("{}.json", assainir_segment(cle)))
 }
 
 /// Lit une entrée du cache si elle existe, n'est pas vide et date de moins de `age_max`.
@@ -289,5 +311,17 @@ mod tests {
         assert!(restants.is_empty(), "restants={restants:?}");
 
         let _ = std::fs::remove_dir_all(&racine);
+    }
+
+    #[test]
+    fn chemin_entree_est_confine_dans_la_racine() {
+        let racine = Path::new("/tmp/cache-test");
+        assert_eq!(
+            chemin_entree(racine, "pr", "pr_47.32_5.04"),
+            racine.join("pr").join("pr_47.32_5.04.json")
+        );
+        let echappe = chemin_entree(racine, "..", "../secret/cle");
+        assert!(echappe.starts_with(racine));
+        assert!(!echappe.to_string_lossy().contains(".."));
     }
 }

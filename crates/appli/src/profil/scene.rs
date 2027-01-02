@@ -1813,6 +1813,9 @@ fn parties_de(cases: &[(f64, f64)], gauche: f64, droite: f64) -> Vec<Vec<(f64, f
 /// à ±0,25 m — une case où le laser n'a touché que des branches basses ne creuse pas — puis la moyenne
 /// sur ±1 m — le feuillage des arbres sans dents de scie. Fenêtres glissantes en O(N).
 fn vegetation_lissee(veg: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    if veg.is_empty() {
+        return Vec::new();
+    }
     let n = veg.len();
     // Maximum glissant sur ±0,25 m, par deque monotone.
     let mut haut = vec![0.0_f64; n];
@@ -1821,7 +1824,10 @@ fn vegetation_lissee(veg: &[(f64, f64)]) -> Vec<(f64, f64)> {
     for (i, &(xi, _)) in veg.iter().enumerate() {
         while push < n && veg[push].0 <= xi + 0.25 + 1e-6 {
             let zv = veg[push].1;
-            while fenetre.len() > vieille && veg[*fenetre.last().expect("non vide")].1 <= zv {
+            while fenetre.len() > vieille
+                && let Some(&dernier) = fenetre.last()
+                && veg[dernier].1 <= zv
+            {
                 fenetre.pop();
             }
             fenetre.push(push);
@@ -1830,7 +1836,7 @@ fn vegetation_lissee(veg: &[(f64, f64)]) -> Vec<(f64, f64)> {
         while vieille < fenetre.len() && veg[fenetre[vieille]].0 < xi - 0.25 - 1e-6 {
             vieille += 1;
         }
-        haut[i] = veg[fenetre[vieille]].1;
+        haut[i] = fenetre.get(vieille).map_or(veg[i].1, |&k| veg[k].1);
     }
     // Moyenne glissante sur ±1 m.
     let mut lissee = Vec::with_capacity(n);
@@ -1844,7 +1850,7 @@ fn vegetation_lissee(veg: &[(f64, f64)]) -> Vec<(f64, f64)> {
             somme -= haut[premier];
             premier += 1;
         }
-        lissee.push((x, somme / (dernier - premier) as f64));
+        lissee.push((x, somme / (dernier - premier).max(1) as f64));
     }
     lissee
 }
@@ -3074,5 +3080,12 @@ mod tests {
                 t.place.1
             );
         }
+    }
+
+    #[test]
+    fn vegetation_lissee_supporte_vide_et_nan() {
+        assert!(vegetation_lissee(&[]).is_empty());
+        let brute = [(0.0, f64::NAN), (1.0, 2.0), (0.5, 3.0)];
+        assert_eq!(vegetation_lissee(&brute).len(), 3);
     }
 }

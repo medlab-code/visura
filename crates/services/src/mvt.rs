@@ -133,7 +133,7 @@ fn decoder_valeur(donnees: &[u8]) -> Option<String> {
 }
 
 fn projeter_tuile(tx: i32, ty: i32, z: u8, x: u32, y: u32, extent: f64) -> LonLat {
-    let n = f64::from(1u32 << z);
+    let n = 2.0_f64.powi(i32::from(z));
     let px = f64::from(x) + f64::from(tx) / extent;
     let py = f64::from(y) + f64::from(ty) / extent;
     let lon = px / n * 360.0 - 180.0;
@@ -366,10 +366,11 @@ pub fn tuile_geoplateforme(
     (z, x, y): (u8, u32, u32),
     couches_voulues: &[&str],
 ) -> Result<Vec<CoucheMvt>, String> {
+    let jeu_cache = crate::cache::assainir_segment(jeu);
     let chemin = client.cache().map(|racine| {
         racine
             .join("mvt")
-            .join(jeu)
+            .join(jeu_cache)
             .join(format!("{z}_{x}_{y}.pbf"))
     });
     if let Some(octets) = chemin
@@ -533,5 +534,12 @@ mod tests {
     fn est_tuile_mvt_refuse_une_page_html() {
         assert!(!est_tuile_mvt(b"<html>erreur</html>"));
         assert!(est_tuile_mvt(&[]));
+    }
+
+    #[test]
+    fn projeter_tuile_ne_deborde_pas_a_zoom_eleve() {
+        let point = projeter_tuile(0, 0, 32, 0, 0, 4096.0);
+        assert!(point.lon.is_finite());
+        assert!(point.lat.is_finite());
     }
 }

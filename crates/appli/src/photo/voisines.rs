@@ -3,7 +3,7 @@
 
 //! Photos voisines préparées à l'avance (fiche et image SD), pour passer à la photo suivante ou précédente sans attendre.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use eframe::egui::Context;
@@ -29,16 +29,24 @@ const FICHES_MAX: usize = 300;
 #[derive(Default)]
 pub struct FichesConnues {
     fiches: HashMap<String, Photo>,
+    ordre: VecDeque<String>,
 }
 
 impl FichesConnues {
-    /// Garde `nouvelles` ; si la mémoire déborde, elle est vidée entièrement d'abord.
+    /// Garde `nouvelles` ; évince les plus anciennes lorsque la capacité maximale est atteinte.
     pub fn retenir(&mut self, nouvelles: Vec<Photo>) {
-        if self.fiches.len() + nouvelles.len() > FICHES_MAX {
-            self.fiches.clear();
-        }
-        for fiche in nouvelles.into_iter().take(FICHES_MAX) {
-            self.fiches.insert(fiche.id.clone(), fiche);
+        for fiche in nouvelles {
+            let id = fiche.id.clone();
+            if self.fiches.insert(id.clone(), fiche).is_none() {
+                self.ordre.push_back(id);
+                while self.fiches.len() > FICHES_MAX {
+                    if let Some(ancien) = self.ordre.pop_front() {
+                        self.fiches.remove(&ancien);
+                    } else {
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -424,7 +432,8 @@ mod tests {
         connues.retenir((0..FICHES_MAX).map(fiche).collect());
         assert!(connues.trouver("0").is_some());
         connues.retenir(vec![fiche(FICHES_MAX)]);
-        assert!(connues.trouver("0").is_none(), "vidée");
+        assert!(connues.trouver("0").is_none(), "la plus ancienne évincée");
+        assert!(connues.trouver("1").is_some(), "les autres conservées");
         assert!(connues.trouver(&FICHES_MAX.to_string()).is_some());
     }
 

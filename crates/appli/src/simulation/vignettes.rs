@@ -11,13 +11,17 @@ use coeur::simulation::modeles::Gamme;
 use coeur::simulation::objets::Dessin;
 use eframe::egui::{Color32, ColorImage, Rect, TextureHandle, TextureOptions, Ui, pos2, vec2};
 
-use crate::simulation::textures_panneaux::{COTE, Texels, avec_les_niveaux, du_modele, marge};
+use crate::simulation::textures_panneaux::{
+    COTE, Texels, avec_les_niveaux_jusqu_a, du_modele, marge,
+};
 use crate::simulation::{Simulation, import, panneau_texte};
 
 /// Côté (texels) au plus d'une vignette : la texture entière, réduite à l'écran, crénellerait.
 const COTE_DE_VIGNETTE: u32 = 256;
 /// Côté (texels) au plus du dessin montré en grand sur la page d'un panneau à texte.
 const COTE_EN_GRAND: u32 = 512;
+/// Nombre maximal de vignettes gardées en mémoire.
+const VIGNETTES_MAX: usize = 256;
 
 /// Temps donné à chaque image à la fabrique des vignettes du catalogue : au moins une est faite.
 const BUDGET: Duration = Duration::from_millis(8);
@@ -64,10 +68,12 @@ fn image(
     cote: u32,
 ) -> Option<ColorImage> {
     let texels = match dessin {
-        Dessin::Modele(modele) => avec_les_niveaux(&du_modele(modele)?, proportion),
-        Dessin::Importe(rang) => {
-            avec_les_niveaux(&simulation.importes().get(rang as usize)?.image, proportion)
-        }
+        Dessin::Modele(modele) => avec_les_niveaux_jusqu_a(&du_modele(modele)?, proportion, cote),
+        Dessin::Importe(rang) => avec_les_niveaux_jusqu_a(
+            &simulation.importes().get(rang as usize)?.image,
+            proportion,
+            cote,
+        ),
     };
     Some(reduite(&texels, cote))
 }
@@ -95,7 +101,8 @@ fn faire(ui: &Ui, simulation: &Simulation, cle: Cle) -> Option<Vignette> {
         Cle::Depart(rang) => {
             let (.., saisie) = panneau_texte::modeles_a_texte().into_iter().nth(rang)?;
             let dessin = import::composer(&saisie).ok()?;
-            let texels = avec_les_niveaux(&dessin.image, dessin.proportion);
+            let texels =
+                avec_les_niveaux_jusqu_a(&dessin.image, dessin.proportion, COTE_DE_VIGNETTE);
             (reduite(&texels, COTE_DE_VIGNETTE), dessin.proportion)
         }
     };
@@ -136,7 +143,8 @@ fn peindre_la_cle(ui: &Ui, simulation: &mut Simulation, cle: Cle, zone: Rect) ->
         let Some(vignette) = faire(ui, simulation, cle) else {
             return false;
         };
-        simulation.vignettes.faites.insert(cle, vignette);
+        let nb_importes = simulation.importes().len();
+        simulation.vignettes.inserer(cle, vignette, nb_importes);
     }
     dessiner(ui, &simulation.vignettes.faites[&cle], zone);
     true
@@ -159,7 +167,8 @@ pub fn peindre_sans_a_coup(ui: &Ui, simulation: &mut Simulation, cle: Cle, zone:
         let vignette = faire(ui, simulation, cle);
         simulation.vignettes.pris += debut.elapsed();
         if let Some(vignette) = vignette {
-            simulation.vignettes.faites.insert(cle, vignette);
+            let nb_importes = simulation.importes().len();
+            simulation.vignettes.inserer(cle, vignette, nb_importes);
         }
     }
     if let Some(vignette) = simulation.vignettes.faites.get(&cle) {
@@ -168,6 +177,21 @@ pub fn peindre_sans_a_coup(ui: &Ui, simulation: &mut Simulation, cle: Cle, zone:
 }
 
 impl Vignettes {
+    fn inserer(&mut self, cle: Cle, vignette: Vignette, nb_importes: usize) {
+        if self.faites.len() >= VIGNETTES_MAX && !self.faites.contains_key(&cle) {
+            self.faites.retain(|k, _| match k {
+                Cle::Dessin(Dessin::Importe(r)) | Cle::Grand(Dessin::Importe(r)) => {
+                    (*r as usize) < nb_importes
+                }
+                _ => true,
+            });
+            if self.faites.len() >= VIGNETTES_MAX {
+                self.faites.clear();
+            }
+        }
+        self.faites.insert(cle, vignette);
+    }
+
     /// Libère les vignettes d'un dessin.
     pub fn oublier(&mut self, dessin: Dessin) {
         self.faites.remove(&Cle::Dessin(dessin));
