@@ -5,12 +5,13 @@
 //! éléments du plus loin au plus proche. Affichage seulement : aucune mesure ne s'appuie dessus.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use bytemuck::{Pod, Zeroable};
 use coeur::simulation::objets::Dessin;
 use coeur::simulation::panneau::{ScenePanneaux, SommetPanneau};
 use eframe::egui_wgpu::wgpu;
+use resvg::tiny_skia::Pixmap;
 
 use crate::photo::rendu_photo::{creer_uniforme, entree_uniforme};
 use crate::simulation::rendu::{Couche, SimulationAPoser, Triangles, creer_pipeline};
@@ -39,11 +40,16 @@ fn a_plat(s: &SommetPanneau) -> [f32; FLOTTANTS_PAR_SOMMET] {
     [x, y, z, u, v, s.nature, s.lumiere, sx, sz, biais, bas, haut]
 }
 
-/// Entrée de texture en VRAM : son groupe de liaison et, pour un dessin importé, l'adresse de l'image source afin de
-/// détecter le remplacement d'un rang.
+/// Texture à la carte graphique : son groupe de liaison et, pour un dessin importé, l'image dont elle vient, pour voir
+/// qu'un rang en a changé.
 struct EntreeGroupe {
     groupe: wgpu::BindGroup,
-    image: Option<usize>,
+    image: Option<Weak<Pixmap>>,
+}
+
+/// Vrai si `gardee` désigne `image`. La référence faible empêche une autre image de prendre l'adresse de celle-ci.
+fn meme_image(gardee: &Weak<Pixmap>, image: &Arc<Pixmap>) -> bool {
+    std::ptr::eq(gardee.as_ptr(), Arc::as_ptr(image))
 }
 
 /// Nombre maximal de textures de modèles du catalogue conservées hors scène courante.
@@ -135,7 +141,8 @@ impl RenduPanneaux {
         let utilises: HashSet<Dessin> = scene.elements.iter().filter_map(|e| e.dessin).collect();
         self.groupes.retain(|dessin, entree| match dessin {
             Dessin::Importe(rang) => pose.importes.get(*rang as usize).is_some_and(|importe| {
-                !importe.sans_image() && entree.image == Some(Arc::as_ptr(&importe.image) as usize)
+                let gardee = entree.image.as_ref();
+                !importe.sans_image() && gardee.is_some_and(|g| meme_image(g, &importe.image))
             }),
             Dessin::Modele(_) => true,
         });
@@ -166,7 +173,7 @@ impl RenduPanneaux {
                         (
                             Arc::clone(&importe.image),
                             importe.proportion,
-                            Some(Arc::as_ptr(&importe.image) as usize),
+                            Some(Arc::downgrade(&importe.image)),
                         )
                     }),
             };
@@ -308,4 +315,19 @@ fn creer_groupe(
             },
         ],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn une_image_neuve_n_est_jamais_prise_pour_une_image_liberee() {
+        let image = || Arc::new(Pixmap::new(4, 4).expect("image"));
+        let ancienne = image();
+        let gardee = Arc::downgrade(&ancienne);
+        assert!(meme_image(&gardee, &Arc::clone(&ancienne)));
+        drop(ancienne);
+        assert!(!meme_image(&gardee, &image()));
+    }
 }
