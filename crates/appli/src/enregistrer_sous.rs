@@ -12,20 +12,10 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use rfd::FileDialog;
 use services::fichier::ecrire_atomique;
 
-/// Fenêtre de choix de fichier destinée à s'exécuter sur un fil de fond.
-/// Sous Linux et macOS, elle est rattachée à `fenetre` (portail XDG / Wayland). Sous Windows, `IFileDialog::Show`
-/// appelé depuis un autre fil que celui propriétaire du `HWND` expose à des blocages COM inter-threads : on
-/// n'attache donc pas de parent.
+/// Fenêtre de choix de fichier, à ouvrir sur un fil de fond. Rattachée à `fenetre`, elle reste devant elle et, sous
+/// Windows, la bloque ; `rfd` ouvre de même ses propres fenêtres asynchrones, sur un autre fil et avec ce parent.
 pub fn dialogue_fichier(fenetre: &(impl HasWindowHandle + HasDisplayHandle)) -> FileDialog {
-    #[cfg(not(target_os = "windows"))]
-    {
-        FileDialog::new().set_parent(fenetre)
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = fenetre;
-        FileDialog::new()
-    }
+    FileDialog::new().set_parent(fenetre)
 }
 
 /// Dossier proposé : Téléchargements, à défaut le dossier personnel.
