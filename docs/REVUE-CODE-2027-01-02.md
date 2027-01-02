@@ -260,6 +260,14 @@ Les vrais points d'attention se concentrent sur **cinq axes** :
 - [x] `appli/src/photo/lieu_photo.rs` : éviction FIFO (`VecDeque`) au plafond `LIEUX_GARDES_MAX` au lieu d'un `.clear()` complet (en préservant la photo courante) + test mis à jour.
 - [x] `appli/src/dessus/{teinte,rendu_dessus}.rs` : mise en cache du `BindGroup` final de chaque voisine (clé par générations de textures de teinte et de déformation), et mise en cache de `TextureView` dans `DeformationGpu`.
 
+### Relecture des lots 1 à 10 — corrections
+- [x] **M1** (constat infondé) : `dialogue_fichier` rattache de nouveau la fenêtre à Visura sous Windows ; `rfd` ouvre lui-même ses fenêtres asynchrones sur un autre fil avec ce parent.
+- [x] **M3** : une panique n'arrête plus le fil ouvrier (`interface/src/tache.rs::sans_panique`, à la place des gardes `Drop`).
+- [x] **M5** : sans simulation, seules les copies et les pièces sont libérées, les pipelines restent ; l'image d'un dessin importé est suivie par référence faible, et non par adresse.
+- [x] Lot 3 : `--` retiré devant le dossier à ouvrir, `xdg-open` le refuse.
+- [x] Lot 4 : vignettes de panneaux de nouveau réduites (`simulation/vignettes.rs::reduite`) ; plafonds de taille et de nombre du format `.visura` retirés, ils empêchaient d'enregistrer un grand travail.
+- [x] Lot 5 : PDF des fiches de nouveau écrit en une fois, pour un nombre d'objets juste ; chaque fiche est libérée dès qu'elle est dans le document.
+
 ### Suivi / dette de fond (non bloquant)
 - `services/src/admin.rs::charger_noms_communes_cote_dor` généralisée en `charger_noms_communes(client, code_departement)` (Trajecta mis à jour en `45a21ee`).
 - `interface/src/theme.rs` : `style_valeur_moyenne` et `style_route` conservés volontairement (utilisés aussi par Trajecta).
