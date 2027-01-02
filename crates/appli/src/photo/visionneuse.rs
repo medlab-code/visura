@@ -64,6 +64,8 @@ const VOILE_DU_DEPART: Color32 = Color32::from_rgba_premultiplied(25, 25, 25, 15
 pub enum ActionVisionneuse {
     /// Ouvrir la photo d'identifiant donné (UUID entier).
     Aller(String),
+    /// Au bout de la séquence, continuer sur cette photo d'une autre séquence (UUID entier).
+    ChangerDeSequence(String),
     /// Touche tenue : défiler dans ce sens, sans attendre une photo qui tarde.
     Defiler(Sens),
     /// La touche ne peut plus rien ouvrir : la séquence s'arrête là dans ce sens.
@@ -1370,6 +1372,15 @@ fn ordres_du_clavier(entree: &eframe::egui::InputState, plein_ecran: bool) -> Ve
     ordres
 }
 
+/// Ouverture de la voisine dans le sens `sens` ; au bout de la séquence, de la photo d'une autre qui prolonge la marche.
+fn photo_dans_le_sens(photo: &PhotoOuverte, sens: Sens) -> Option<ActionVisionneuse> {
+    if let Some(id) = voisine_dans_le_sens(&photo.fiche, sens) {
+        return Some(ActionVisionneuse::Aller(id.to_owned()));
+    }
+    navigation_sol::relais(photo, sens)
+        .map(|id| ActionVisionneuse::ChangerDeSequence(id.to_owned()))
+}
+
 /// Exécute un ordre venu du clavier ou des commandes ; le plein écran, « Suivre le cap » et le changement de photo sont des actions pour l'application.
 fn executer(
     ordre: Ordre,
@@ -1389,20 +1400,8 @@ fn executer(
             }
             return Some(ActionVisionneuse::SuivreLeCap);
         }
-        Ordre::Suivante => {
-            return photo
-                .fiche
-                .suivante
-                .as_ref()
-                .map(|voisine| ActionVisionneuse::Aller(voisine.id.clone()));
-        }
-        Ordre::Precedente => {
-            return photo
-                .fiche
-                .precedente
-                .as_ref()
-                .map(|voisine| ActionVisionneuse::Aller(voisine.id.clone()));
-        }
+        Ordre::Suivante => return photo_dans_le_sens(photo, Sens::Avant),
+        Ordre::Precedente => return photo_dans_le_sens(photo, Sens::Arriere),
         _ if !affichable(photo) => {}
         Ordre::ZoomPlus => mouvement.zoomer_de(FACTEUR_ZOOM_APPUI),
         Ordre::ZoomMoins => mouvement.zoomer_de(1.0 / FACTEUR_ZOOM_APPUI),
@@ -1433,8 +1432,8 @@ fn commandes(
         a_cap: photo.fiche.cap.is_some(),
         cap_regarde: photo.cap_regarde(),
         suivre_le_cap: navigation.suivre_le_cap,
-        a_suivante: photo.fiche.suivante.is_some(),
-        a_precedente: photo.fiche.precedente.is_some(),
+        a_suivante: photo_dans_le_sens(photo, Sens::Avant).is_some(),
+        a_precedente: photo_dans_le_sens(photo, Sens::Arriere).is_some(),
         vue_partagee: navigation.vue_partagee,
     };
     commandes_photo::afficher(ui, zone, &etat).and_then(|ordre| executer(ordre, photo, navigation))
@@ -1471,7 +1470,8 @@ fn touches(
 }
 
 /// ↑ : photo suivante de la séquence ; ↓ : photo précédente, quelle que soit la direction regardée ; espace : l'une ou
-/// l'autre, selon `sens_espace`. Un appui ouvre la voisine exacte ; une touche tenue défile.
+/// l'autre, selon `sens_espace`. Un appui ouvre la voisine exacte, ou continue sur une autre séquence au bout de celle-ci ;
+/// une touche tenue défile et s'arrête au bout.
 fn voisine_au_clavier(
     ui: &Ui,
     photo: &PhotoOuverte,
@@ -1491,11 +1491,12 @@ fn voisine_au_clavier(
         };
         Some((sens, !vient_d_etre_enfoncee(i, touche)))
     })?;
-    Some(match voisine_dans_le_sens(&photo.fiche, sens) {
-        Some(_) if tenue => ActionVisionneuse::Defiler(sens),
-        Some(id) => ActionVisionneuse::Aller(id.to_owned()),
-        None => ActionVisionneuse::BoutDeSequence(sens),
-    })
+    let action = if tenue {
+        voisine_dans_le_sens(&photo.fiche, sens).map(|_| ActionVisionneuse::Defiler(sens))
+    } else {
+        photo_dans_le_sens(photo, sens)
+    };
+    Some(action.unwrap_or(ActionVisionneuse::BoutDeSequence(sens)))
 }
 
 #[cfg(test)]
@@ -2845,6 +2846,73 @@ mod tests {
         assert_eq!(id.as_deref(), Some("apres"));
     }
 
+    /// Dernière photo de sa séquence (la précédente est 1,5 m derrière) ; une autre séquence reprend 3 m devant.
+    fn banc_au_bout_de_la_sequence() -> Banc {
+        let mut banc = banc_au_sol();
+        let photo = &mut banc.photo;
+        photo.fiche.suivante = None;
+        photo.fiche.precedente = Some(voisine_au_sol(photo, "avant", PI, 1.5));
+        photo.alentours.autres_sequences = vec![PhotoProche {
+            id: "relais".to_owned(),
+            position: lieu(photo, 0.0, 3.0),
+            date: None,
+            sequence: Some("autre".to_owned()),
+            url_vignette: None,
+            precedente: None,
+            suivante: Some(voisine_au_sol(photo, "apres le relais", 0.0, 8.0)),
+        }];
+        banc.image(Vec::new());
+        banc
+    }
+
+    #[test]
+    fn au_bout_de_la_sequence_un_appui_continue_sur_une_autre() {
+        for key in [Key::ArrowUp, Key::Space] {
+            let mut banc = banc_au_bout_de_la_sequence();
+            let appui = banc.image(touche(key).events);
+            assert!(
+                matches!(appui, Some(ActionVisionneuse::ChangerDeSequence(id)) if id == "relais"),
+                "{key:?}"
+            );
+            // Touche tenue : le défilement s'arrête au bout.
+            let tenue = banc.image(touche(key).events);
+            assert!(matches!(
+                tenue,
+                Some(ActionVisionneuse::BoutDeSequence(Sens::Avant))
+            ));
+        }
+    }
+
+    #[test]
+    fn un_passage_en_sens_inverse_ne_prolonge_pas_la_sequence() {
+        let mut banc = banc_au_bout_de_la_sequence();
+        let retour = voisine_au_sol(&banc.photo, "retour", PI, 2.0);
+        banc.photo.alentours.autres_sequences[0].suivante = Some(retour);
+        assert!(matches!(
+            banc.image(touche(Key::ArrowUp).events),
+            Some(ActionVisionneuse::BoutDeSequence(Sens::Avant))
+        ));
+    }
+
+    #[test]
+    fn au_bout_de_la_sequence_un_clic_devant_ouvre_une_autre_sequence() {
+        // À 4 m devant, la précédente est à moins de 6 m du point visé : elle ne doit pas être ouverte.
+        let mut banc = banc_au_bout_de_la_sequence();
+        let sol = banc.ecran_du_sol(0.0, 4.0);
+        let id = identifiant(banc.cliquer(sol));
+        assert_eq!(id.as_deref(), Some("relais"));
+    }
+
+    #[test]
+    fn dans_la_sequence_un_clic_reste_dans_la_sequence() {
+        let mut banc = banc_au_bout_de_la_sequence();
+        banc.photo.fiche.suivante = Some(voisine_au_sol(&banc.photo, "apres", 0.0, 5.0));
+        banc.image(Vec::new());
+        let sol = banc.ecran_du_sol(0.0, 4.0);
+        let id = identifiant(banc.cliquer(sol));
+        assert_eq!(id.as_deref(), Some("apres"));
+    }
+
     #[test]
     fn le_clic_qui_referme_un_panneau_n_ouvre_pas_de_photo() {
         let mut banc = banc_au_sol();
@@ -2924,6 +2992,8 @@ mod tests {
             date: Some("2023-03-01T10:00:00Z".to_owned()),
             sequence: Some("autre".to_owned()),
             url_vignette: None,
+            precedente: None,
+            suivante: None,
         }];
         banc.image(Vec::new());
         banc

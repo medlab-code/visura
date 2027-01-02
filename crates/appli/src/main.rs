@@ -1869,6 +1869,11 @@ impl Visura {
     fn executer_action_photo(&mut self, contexte: &Context, action: ActionVisionneuse) {
         match action {
             ActionVisionneuse::Aller(id) => self.aller_a(contexte, &id, None),
+            ActionVisionneuse::ChangerDeSequence(id) => {
+                // La marche continue : contrairement à une photo choisie ailleurs, le sens de la barre d'espace est gardé.
+                self.recherches.cap_demande = None;
+                self.ouvrir_par_id(contexte, &id);
+            }
             ActionVisionneuse::Defiler(sens) => self.defiler(contexte, sens),
             ActionVisionneuse::BoutDeSequence(sens) => self.annoncer_le_bout(sens),
             ActionVisionneuse::Lecteur(commande) => {

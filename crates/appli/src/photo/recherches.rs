@@ -229,7 +229,8 @@ impl Recherches {
         fiches
     }
 
-    /// Vrai une fois par photo ouverte, quand elle est affichée depuis [`DELAI_ALENTOURS`].
+    /// Vrai une fois par photo ouverte, quand elle est affichée depuis [`DELAI_ALENTOURS`] ; sans attendre au bout d'une
+    /// séquence, où les alentours disent par où continuer.
     pub fn alentours_a_chercher(&mut self, contexte: &Context, photo: &PhotoOuverte) -> bool {
         let generation = photo.generation();
         if photo.en_chargement() || generation == self.alentours_cherches {
@@ -243,7 +244,9 @@ impl Recherches {
                 maintenant
             }
         };
-        if let Some(reste) = reste_avant_recherche(depuis, Instant::now()) {
+        if !photo.au_bout_de_la_sequence()
+            && let Some(reste) = reste_avant_recherche(depuis, Instant::now())
+        {
             contexte.request_repaint_after(reste);
             return false;
         }
@@ -333,6 +336,8 @@ fn reste_avant_recherche(depuis: Instant, maintenant: Instant) -> Option<Duratio
 mod tests {
     use std::cell::Cell;
 
+    use services::panoramax::Voisine;
+
     use super::*;
     use crate::photo::essais::{photo_pour_essai, photo_prete_pour_essai};
 
@@ -347,7 +352,13 @@ mod tests {
     #[test]
     fn les_alentours_sont_cherches_une_fois_par_photo_affichee() {
         let contexte = Context::default();
-        let photo = photo_prete_pour_essai(None);
+        let mut photo = photo_prete_pour_essai(None);
+        let voisine = Some(Voisine {
+            id: "voisine".to_owned(),
+            position: photo.fiche.position,
+        });
+        photo.fiche.precedente = voisine.clone();
+        photo.fiche.suivante = voisine;
         let depuis_longtemps = Instant::now().checked_sub(DELAI_ALENTOURS * 2);
         let mut recherches = Recherches::default();
         assert!(!recherches.alentours_a_chercher(&contexte, &photo));
@@ -356,6 +367,12 @@ mod tests {
         assert!(recherches.alentours_a_chercher(&contexte, &photo));
         recherches.alentours_cherches = photo.generation();
         assert!(!recherches.alentours_a_chercher(&contexte, &photo));
+    }
+
+    #[test]
+    fn au_bout_d_une_sequence_les_alentours_se_cherchent_sans_attendre() {
+        let photo = photo_prete_pour_essai(None);
+        assert!(Recherches::default().alentours_a_chercher(&Context::default(), &photo));
     }
 
     #[test]

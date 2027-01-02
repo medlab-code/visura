@@ -146,6 +146,8 @@ mod tests {
             date: date.map(str::to_owned),
             sequence: Some(sequence.to_owned()),
             url_vignette: None,
+            precedente: None,
+            suivante: None,
         }
     }
 

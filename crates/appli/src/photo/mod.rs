@@ -132,6 +132,9 @@ pub struct PhotoProche {
     pub date: Option<String>,
     pub sequence: Option<String>,
     pub url_vignette: Option<String>,
+    /// Ses voisines dans sa propre séquence.
+    pub precedente: Option<Voisine>,
+    pub suivante: Option<Voisine>,
 }
 
 /// Photos proches de la photo ouverte, rangées selon leur séquence ; vides tant que la recherche n'a pas répondu.
@@ -172,6 +175,8 @@ impl Alentours {
                 date: photo.date,
                 sequence: photo.sequence,
                 url_vignette: photo.url_vignette,
+                precedente: photo.precedente,
+                suivante: photo.suivante,
             });
         }
         alentours
@@ -467,6 +472,11 @@ impl PhotoOuverte {
     /// Cap du centre de la photo, en radians (0 si la fiche n'en donne pas).
     pub fn cap_photo(&self) -> f64 {
         self.fiche.cap.unwrap_or(0.0).to_radians()
+    }
+
+    /// Vrai si la séquence s'arrête à cette photo, dans un sens au moins.
+    pub fn au_bout_de_la_sequence(&self) -> bool {
+        self.fiche.precedente.is_none() || self.fiche.suivante.is_none()
     }
 
     /// Largeur / hauteur de la zone où la photo a été affichée.

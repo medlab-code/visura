@@ -3,7 +3,7 @@
 
 //! Repères posés au sol autour de la caméra (disque de visée, photos voisines), le sol étant supposé plat et horizontal. Les positions sont dans le repère de la photo : lacet relatif au cap, distance horizontale en mètres.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_3, TAU};
 
 use geo::geodesie::LonLat;
 
@@ -25,6 +25,10 @@ pub const ECART_LATERAL_ROUTE: f64 = 5.0;
 /// Écart le long de la route, au-delà duquel une photo d'une autre séquence n'est plus un autre passage au même endroit,
 /// en mètres (valeur de départ, à ajuster à l'essai).
 pub const ECART_LONGITUDINAL_PASSAGE: f64 = 10.0;
+
+/// Écart entre la direction de la marche et celle d'une photo d'une autre séquence, au-delà duquel elle ne prolonge plus la
+/// marche, en radians (valeur de départ, à ajuster à l'essai).
+const ECART_DE_MARCHE_MAX: f64 = FRAC_PI_3;
 
 /// Tangage au-dessus duquel le regard n'atteint pas le sol, en radians.
 const TANGAGE_MAX_SOL: f64 = -0.01;
@@ -138,6 +142,20 @@ pub fn sur_la_route(axe: f64, point: PointSol) -> bool {
     lateral.abs() <= ECART_LATERAL_ROUTE && le_long.abs() <= ECART_LONGITUDINAL_PASSAGE
 }
 
+/// Une photo en `point`, suivie d'une autre en `prochain`, prolonge la marche de direction `marche` (lacet) : elle est
+/// devant, et continuer après elle ne ramène pas en arrière.
+pub fn prolonge_la_marche(marche: f64, point: PointSol, prochain: PointSol) -> bool {
+    let avancee = |p| le_long_et_lateral(marche, p).0;
+    point.distance >= DISTANCE_PHOTO_COURANTE
+        && normaliser_angle(point.lacet - marche).abs() <= ECART_DE_MARCHE_MAX
+        && avancee(prochain) > avancee(point)
+}
+
+/// Vu de la caméra, `point` est du même côté que le point visé, pas derrière.
+pub fn du_cote_vise(vise: PointSol, point: PointSol) -> bool {
+    normaliser_angle(point.lacet - vise.lacet).abs() <= FRAC_PI_2
+}
+
 #[cfg(test)]
 mod tests {
     use std::f64::consts::PI;
@@ -228,6 +246,27 @@ mod tests {
         assert!(!sur_la_route(0.0, point(8.0, 0.0)));
         assert!(!sur_la_route(0.0, point(0.0, 15.0)));
         assert!(!sur_la_route(0.0, point(0.0, -15.0)));
+    }
+
+    #[test]
+    fn une_photo_devant_dont_la_suite_s_eloigne_prolonge_la_marche() {
+        assert!(prolonge_la_marche(0.0, point(-1.0, 3.0), point(-4.0, 5.0)));
+        // En marche arrière, tout est retourné.
+        assert!(prolonge_la_marche(PI, point(1.0, -3.0), point(1.0, -8.0)));
+        assert!(!prolonge_la_marche(0.0, point(1.0, -3.0), point(1.0, -8.0)));
+    }
+
+    #[test]
+    fn une_photo_de_cote_confondue_ou_qui_ramene_en_arriere_ne_prolonge_pas_la_marche() {
+        assert!(!prolonge_la_marche(0.0, point(5.0, 1.0), point(5.0, 6.0)));
+        assert!(!prolonge_la_marche(0.0, point(0.0, 0.2), point(0.0, 5.0)));
+        assert!(!prolonge_la_marche(0.0, point(-3.0, 8.0), point(-3.0, 3.0)));
+    }
+
+    #[test]
+    fn une_photo_derriere_n_est_pas_du_cote_vise() {
+        assert!(du_cote_vise(point(0.0, 3.0), point(2.0, 5.0)));
+        assert!(!du_cote_vise(point(0.0, 3.0), point(0.0, -3.0)));
     }
 
     #[test]

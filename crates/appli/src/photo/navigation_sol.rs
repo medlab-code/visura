@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Navigation au sol dans la photo : disque sous le pointeur pour aller à la photo de la séquence la plus proche du
-//! point visé. Les calculs de géométrie sont dans `coeur::au_sol` ; ici, seulement la projection à l'écran, le dessin
+//! point visé, ou d'une autre là où la séquence s'arrête. Les calculs de géométrie sont dans `coeur::au_sol` ; ici, seulement la projection à l'écran, le dessin
 //! et les clics.
 
 use coeur::au_sol::{self, PointSol};
@@ -11,6 +11,7 @@ use eframe::egui::{Color32, CursorIcon, Painter, Pos2, Rect, Response, Shape, St
 use geo::geodesie::LonLat;
 
 use crate::photo::PhotoOuverte;
+use crate::photo::voisines::Sens;
 
 /// Distance, en mètres, à laquelle le disque sous le pointeur est dessiné en vraie perspective : plus loin, il garde
 /// cette forme et ne fait que rétrécir (valeur de départ, à ajuster à l'essai).
@@ -125,14 +126,50 @@ fn photos_de_la_sequence(photo: &PhotoOuverte) -> impl Iterator<Item = (&str, Po
         .map(|voisine| (voisine.id.as_str(), point_sol_de(photo, voisine.position)))
 }
 
-/// Photo de la séquence la plus proche du sol visé en `ecran`, avec le point visé.
+/// Photo d'une autre séquence qui prolonge la marche dans le sens `sens` : la plus proche, pour continuer au-delà du bout de
+/// la séquence.
+pub fn relais(photo: &PhotoOuverte, sens: Sens) -> Option<&str> {
+    let axe = axe_de_la_route(photo)?;
+    let marche = match sens {
+        Sens::Avant => axe,
+        Sens::Arriere => normaliser_angle(axe + std::f64::consts::PI),
+    };
+    let autres = photo.alentours.autres_sequences.iter();
+    autres
+        .filter_map(|autre| {
+            let prochaine = match sens {
+                Sens::Avant => autre.suivante.as_ref(),
+                Sens::Arriere => autre.precedente.as_ref(),
+            }?;
+            let point = point_sol_de(photo, autre.position);
+            au_sol::prolonge_la_marche(marche, point, point_sol_de(photo, prochaine.position))
+                .then_some((autre.id.as_str(), point.distance))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(id, _)| id)
+}
+
+/// Photo à ouvrir pour le point visé : dans la séquence ; là où elle s'arrête, du côté visé seulement, et à défaut dans
+/// une autre séquence.
+fn photo_visee(photo: &PhotoOuverte, vise: PointSol) -> Option<&str> {
+    if !photo.au_bout_de_la_sequence() {
+        return au_sol::photo_visee_parmi(vise, photos_de_la_sequence(photo));
+    }
+    let du_cote_vise = |(_, point): &(&str, PointSol)| au_sol::du_cote_vise(vise, *point);
+    let autres = photo.alentours.autres_sequences.iter();
+    let autres = autres.map(|autre| (autre.id.as_str(), point_sol_de(photo, autre.position)));
+    au_sol::photo_visee_parmi(vise, photos_de_la_sequence(photo).filter(du_cote_vise))
+        .or_else(|| au_sol::photo_visee_parmi(vise, autres.filter(du_cote_vise)))
+}
+
+/// Photo à ouvrir pour le sol visé en `ecran`, avec le point visé.
 fn photo_sous_le_pointeur<'a>(
     photo: &'a PhotoOuverte,
     projection: &Projection,
     ecran: Pos2,
 ) -> Option<(&'a str, PointSol)> {
     let vise = projection.sol_sous(ecran)?;
-    let id = au_sol::photo_visee_parmi(vise, photos_de_la_sequence(photo))?;
+    let id = photo_visee(photo, vise)?;
     Some((id, vise))
 }
 
