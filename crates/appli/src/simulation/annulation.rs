@@ -4,10 +4,11 @@
 //! « Annuler » et « Refaire » de la simulation : l'état saisi entier est retenu quand il a changé et que la souris est
 //! relâchée.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use coeur::simulation::objets::{Dessin, Objet, ObjetPose};
 use coeur::simulation::repere_de_vue::RepereDeVue;
 
 use crate::historique::Historique;
@@ -125,9 +126,75 @@ impl Simulation {
         let avant = std::mem::replace(&mut annulation.retenu, courant);
         if !meme_geste {
             annulation.historique.retenir(avant);
+            // Un nouveau geste vide la pile « Refaire » : des dessins composés peuvent devenir orphelins.
+            self.purger_dessins_composes_orphelins();
         }
+        let annulation = &mut self.annulation;
         annulation.dernier = Some(maintenant);
         annulation.clic = false;
+    }
+
+    /// Libère la mémoire CPU et les vignettes des dessins composés (panneaux à texte) qu'aucun objet,
+    /// brouillon ni instantané d'historique ne désigne plus. Les rangs restent stables ; les imports
+    /// libres de l'utilisateur restent disponibles dans « Mes dessins ».
+    pub(super) fn purger_dessins_composes_orphelins(&mut self) {
+        if !self
+            .importes
+            .iter()
+            .any(|d| d.compose.is_some() && !d.sans_image())
+        {
+            return;
+        }
+        let mut utilises = HashSet::new();
+        let collecter = |objets: &[ObjetPose], out: &mut HashSet<u32>| {
+            for pose in objets {
+                if let Objet::Panneau(panneau) = &pose.objet {
+                    for dessin in panneau.dessins.into_iter().flatten() {
+                        if let Dessin::Importe(rang) = dessin {
+                            out.insert(rang);
+                        }
+                    }
+                }
+            }
+        };
+        for amenagement in self.amenagements.values() {
+            collecter(&amenagement.objets, &mut utilises);
+        }
+        for etat in self.photos.values() {
+            collecter(&etat.saisie.objets, &mut utilises);
+        }
+        for brouillon in &self.brouillons {
+            utilises.insert(brouillon.dessin);
+        }
+        let collecter_instantane = |inst: &Instantane, out: &mut HashSet<u32>| {
+            for amenagement in inst.amenagements.values() {
+                collecter(&amenagement.objets, out);
+            }
+            for vue in inst.vues.values() {
+                collecter(&vue.saisie.objets, out);
+            }
+        };
+        collecter_instantane(&self.annulation.retenu, &mut utilises);
+        for inst in self.annulation.historique.tous() {
+            collecter_instantane(inst, &mut utilises);
+        }
+        let a_oublier: Vec<usize> = self
+            .importes
+            .iter()
+            .enumerate()
+            .filter(|(rang, d)| {
+                d.compose.is_some() && !d.sans_image() && !utilises.contains(&(*rang as u32))
+            })
+            .map(|(rang, _)| rang)
+            .collect();
+        if a_oublier.is_empty() {
+            return;
+        }
+        let importes = Arc::make_mut(&mut self.importes);
+        for rang in a_oublier {
+            importes[rang].oublier_l_image();
+            self.vignettes.oublier(Dessin::Importe(rang as u32));
+        }
     }
 
     /// Numéro du dernier geste, `None` s'il n'y a rien à annuler.
@@ -206,5 +273,25 @@ impl Simulation {
         self.prise = Prise::default();
         self.charger_la_vue();
         self.actualiser();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simulation::import;
+    use coeur::simulation::direction::PanneauCompose;
+
+    #[test]
+    fn les_dessins_composes_orphelins_sont_liberes_sans_decaler_les_rangs() {
+        let mut simulation = Simulation::default();
+        let saisie = PanneauCompose::default();
+        let dessin = import::composer(&saisie).expect("panneau composé");
+        Arc::make_mut(&mut simulation.importes).push(dessin);
+        assert!(!simulation.importes[0].sans_image());
+
+        simulation.purger_dessins_composes_orphelins();
+        assert_eq!(simulation.importes.len(), 1, "rang conservé");
+        assert!(simulation.importes[0].sans_image(), "image libérée");
     }
 }

@@ -236,6 +236,9 @@ Les vrais points d'attention se concentrent sur **cinq axes** :
 - [x] Cache des trapèzes de polygones SIG en Mercator local (`CoucheChargee::maillages`, invalidé sur `revision`, `Cadrage::vers_mercator`) dans `appli/src/sig/mod.rs` et `appli/src/carte/tuiles_vectorielles.rs` + tests.
 - [x] Streaming incrémental du `LotExport` PDF via `EcrivainPdf` et un fil d'écriture dédié dans `appli/src/sig/fiche_sig/{mod,pdf}.rs` (libère les JPEG dès chaque page ajoutée ; annulation sans écriture disque) + test.
 
+### Lot 6 — Chantier structurel (simulation : libération des dessins composés orphelins)
+- [x] Purge des dessins composés (`compose.is_some()`) non référencés par les aménagements, vues, brouillons ou l'historique Annuler/Refaire (`Simulation::purger_dessins_composes_orphelins`, `Historique::tous`) dans `appli/src/simulation/annulation.rs` et `appli/src/historique.rs`, sans décaler les rangs ni retirer les imports libres de « Mes dessins » + test.
+
 ### Suivi / dette de fond (non bloquant)
 - `services/src/admin.rs::charger_noms_communes_cote_dor` est volontairement conservée telle quelle (utilisée sous ce nom par Trajecta).
-- Refactors structurels restants : extraction des calculs purs d'`appli` vers `coeur`/`geo`, purge des dessins orphelins `Simulation::importes`, et découpage des gros fichiers (`visionneuse.rs`, `mesure_hauteur.rs`, `profil/scene.rs`, `sig/mod.rs`).
+- Refactors structurels restants : extraction des calculs purs d'`appli` vers `coeur`/`geo` et découpage des gros fichiers (`visionneuse.rs`, `mesure_hauteur.rs`, `profil/scene.rs`, `sig/mod.rs`).

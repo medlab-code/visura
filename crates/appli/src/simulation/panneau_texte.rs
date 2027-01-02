@@ -40,7 +40,7 @@ pub(super) struct Brouillon {
     objet: usize,
     place: usize,
     /// Rang du dessin dont le brouillon est parti.
-    dessin: u32,
+    pub(super) dessin: u32,
     saisie: PanneauCompose,
     refus: Option<String>,
     /// Le refus vient d'arriver : le panneau défile jusqu'à lui.

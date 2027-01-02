@@ -64,6 +64,14 @@ impl<T> Historique<T> {
         self.faits.pop().map(|(_, avant)| avant)
     }
 
+    /// Gestes faits et annulés, en lecture seule.
+    pub fn tous(&self) -> impl Iterator<Item = &T> {
+        self.faits
+            .iter()
+            .chain(&self.defaits)
+            .map(|(_, geste)| geste)
+    }
+
     /// Gestes faits et annulés, pour reporter dans l'état qu'ils gardent un changement qui ne s'annule pas.
     pub fn tous_mut(&mut self) -> impl Iterator<Item = &mut T> {
         let tous = self.faits.iter_mut().chain(&mut self.defaits);
