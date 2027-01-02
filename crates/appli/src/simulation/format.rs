@@ -26,10 +26,6 @@ const VERSION: u32 = 1;
 /// Plus grande valeur absolue d'un nombre du fichier : bien au-delà de toute saisie, et sans débordement dans les
 /// calculs.
 const NOMBRE_MAX: f64 = 1e7;
-const TAILLE_TEXTE_MAX: usize = 64 * 1024 * 1024;
-const DESSINS_MAX: usize = 256;
-const AMENAGEMENTS_MAX: usize = 512;
-const VUES_MAX: usize = 2_000;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Contenu {
@@ -183,11 +179,9 @@ fn nombres_raisonnables(valeur: &Value) -> bool {
 }
 
 impl Contenu {
-    /// Le contenu d'un texte, sans dessiner ses dessins, ou pourquoi il n'est pas lisible.
+    /// Le contenu d'un texte, sans dessiner ses dessins, ou pourquoi il n'est pas lisible. Pas de plafond de taille ni
+    /// de nombre : ce texte est aussi relu avant d'être enregistré, et un grand travail ne pourrait plus l'être.
     fn lire(texte: &str) -> Result<Self, String> {
-        if texte.len() > TAILLE_TEXTE_MAX {
-            return Err("le fichier de simulation est trop volumineux".to_owned());
-        }
         let valeur: Value = serde_json::from_str(texte).map_err(|erreur| erreur.to_string())?;
         if valeur["format"] != FORMAT {
             return Err("ce n'est pas un fichier de simulation".to_owned());
@@ -212,12 +206,6 @@ impl Contenu {
 
     /// Les rangs désignent ce qui existe, et chaque vue est celle d'une photo.
     fn verifier(&mut self) -> Result<(), String> {
-        if self.dessins.len() > DESSINS_MAX
-            || self.amenagements.len() > AMENAGEMENTS_MAX
-            || self.vues.len() > VUES_MAX
-        {
-            return Err("le fichier de simulation contient trop d'éléments".to_owned());
-        }
         let dessins = self.dessins.len();
         for amenagement in &mut self.amenagements {
             if rangs_des_dessins(&mut amenagement.objets).any(|&mut r| r as usize >= dessins) {

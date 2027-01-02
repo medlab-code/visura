@@ -339,3 +339,18 @@ fn les_largeurs_de_dessin_et_d_effacement_invalides_sont_refusees() {
         .expect("refus attendu");
     assert!(err.contains("largeur d'effacement"), "{err}");
 }
+
+#[test]
+fn un_grand_travail_reste_enregistrable() {
+    let mut valeur: Value = serde_json::from_str(&texte(&complete())).expect("JSON");
+    let vue = valeur["vues"][0].clone();
+    let vues = (0..2_500).map(|k| {
+        let mut vue = vue.clone();
+        vue["photo"] = format!("00000000-0000-4000-8000-{k:012}").into();
+        vue
+    });
+    valeur["vues"] = vues.collect();
+    // Plus de 64 Mo : cinq dessins importés de 10 Mo, en base64
+    let grand = format!("{valeur}{}", " ".repeat(65 * 1024 * 1024));
+    assert_eq!(verifier(&grand), Ok(()));
+}
