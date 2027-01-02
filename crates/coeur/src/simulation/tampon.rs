@@ -5,6 +5,8 @@
 //! degrés. C'est le choix imposé par l'usager, et le repli de `rebouchage` sans image ou après un échec. L'écart de couleur entre les deux, lu le long du pourtour, se répartit à l'intérieur : le raccord ne se voit
 //! pas au bord. La photo n'est pas modifiée. Les directions sont celles du repère de la photo, comme les masques.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::hauteur::Direction;
@@ -12,6 +14,44 @@ use crate::points::{Vecteur, direction};
 use crate::simulation::masque::{
     Plan, aire, contour_oriente, dans_la_photo, dans_le_triangle, trianguler, vers_le_dehors,
 };
+use crate::simulation::trous::place;
+
+/// Mailles par côté du panorama où se regroupent les places copiées : bien plus fines que les tuiles.
+const PLACES_COPIEES: f64 = 256.0;
+
+/// Étendue angulaire (degrés) d'un ensemble de caps, franchissement du nord compris.
+fn etendue_en_cap(mut caps: impl Iterator<Item = f64>) -> Option<f64> {
+    let depart = caps.next()?;
+    let (mut min, mut max) = (0.0_f64, 0.0_f64);
+    for cap in caps {
+        let ecart = (cap - depart + 180.0).rem_euclid(360.0) - 180.0;
+        min = min.min(ecart);
+        max = max.max(ecart);
+    }
+    Some(max - min)
+}
+
+/// Largeur en cap (degrés) d'un tampon, avec une petite marge pour ne pas recopier l'objet lui-même.
+pub fn largeur_en_cap(points: &[Direction]) -> f64 {
+    etendue_en_cap(points.iter().map(|p| p.cap)).map_or(4.0, |etendue| (etendue * 1.2).max(4.0))
+}
+
+/// Les places du panorama que copie `tamponnage`, sans répéter les voisines.
+pub fn places_copiees(tamponnage: &Tamponnage) -> Vec<(f64, f64)> {
+    let mailles: BTreeSet<[i64; 2]> = tamponnage
+        .sommets
+        .iter()
+        .map(|sommet| {
+            let (x, y) = place(sommet.source.map(f64::from));
+            [x, y].map(|v| (v * PLACES_COPIEES).floor() as i64)
+        })
+        .collect();
+    let centre = |rang: i64| (rang as f64 + 0.5) / PLACES_COPIEES;
+    mailles
+        .into_iter()
+        .map(|[x, y]| (centre(x), centre(y)))
+        .collect()
+}
 
 /// Décalages imposés les plus grands (degrés), en cap et en élévation : choix de Visura.
 pub const DECALAGE_CAP_MAX: f64 = 45.0;
@@ -239,12 +279,7 @@ impl Trace {
 
     /// Largeur (degrés de cap) du contour.
     fn largeur_en_cap(&self) -> f64 {
-        let depart = self.direction(self.contour[0]).cap;
-        let ecarts = self
-            .contour
-            .iter()
-            .map(|&p| (self.direction(p).cap - depart + 180.0).rem_euclid(360.0) - 180.0);
-        ecarts.clone().fold(f64::MIN, f64::max) - ecarts.fold(f64::MAX, f64::min)
+        etendue_en_cap(self.contour.iter().map(|&p| self.direction(p).cap)).unwrap_or(0.0)
     }
 
     /// Points régulièrement espacés le long du contour.

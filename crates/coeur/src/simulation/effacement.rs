@@ -190,10 +190,6 @@ struct Chantier<'a> {
     cote: f64,
 }
 
-fn luminance([r, v, b]: [f32; 3]) -> f32 {
-    0.2126 * r + 0.7152 * v + 0.0722 * b
-}
-
 fn moyenne(couleurs: &[[f32; 3]]) -> Option<[f32; 3]> {
     let n = couleurs.len() as f32;
     (!couleurs.is_empty())
@@ -201,13 +197,7 @@ fn moyenne(couleurs: &[[f32; 3]]) -> Option<[f32; 3]> {
 }
 
 fn mediane(mut valeurs: Vec<f32>) -> f32 {
-    valeurs.sort_by(f32::total_cmp);
-    let milieu = valeurs.len() / 2;
-    if valeurs.len().is_multiple_of(2) {
-        (valeurs[milieu - 1] + valeurs[milieu]) / 2.0
-    } else {
-        valeurs[milieu]
-    }
+    crate::mediane::mediane_f32(&mut valeurs).unwrap_or(0.0)
 }
 
 /// Signe et rang d'éloignement du candidat `j`.
@@ -321,7 +311,10 @@ impl<'a> Chantier<'a> {
         else {
             return Some(NOTE_SOUS_LE_VEHICULE + eloignement);
         };
-        let luminances: Vec<f32> = source.iter().map(|&x| luminance(x)).collect();
+        let luminances: Vec<f32> = source
+            .iter()
+            .map(|&x| crate::simulation::luminance(x))
+            .collect();
         let centre = mediane(luminances.clone());
         let heurts: f32 = luminances
             .iter()

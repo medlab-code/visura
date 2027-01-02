@@ -29,6 +29,7 @@
 //! - [`enrobe`] : couleur ordinaire de l'enrobé relevée à côté de la ligne de référence ;
 //! - [`panneau`] : géométrie et maillage des panneaux, des mâts et de leurs ombres ;
 //! - [`soleil`] : position du soleil à l'instant de la photo ;
+//! - [`traces`] : tracés de contrôle, stations, largeurs et formes au sol ;
 //! - [`alertes`] : règles d'implantation qu'un panneau ne suit pas.
 
 pub mod alertes;
@@ -56,8 +57,17 @@ pub mod retirer;
 pub mod sol;
 pub mod soleil;
 pub mod tampon;
+pub mod traces;
 pub mod traits;
 pub mod trous;
+
+/// Poids du rouge, du vert et du bleu dans la luminance (UIT-R BT.709).
+const LUMINANCE: [f32; 3] = [0.2126, 0.7152, 0.0722];
+
+/// Luminance relative (UIT-R BT.709) d'une couleur RVB linéaire ou sRVB normalisée.
+pub(crate) fn luminance(couleur: [f32; 3]) -> f32 {
+    couleur[0] * LUMINANCE[0] + couleur[1] * LUMINANCE[1] + couleur[2] * LUMINANCE[2]
+}
 
 #[cfg(test)]
 mod essais;

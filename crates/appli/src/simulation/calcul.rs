@@ -5,13 +5,11 @@
 //! Les tracés sont gardés en directions de la photo : tourner la vue ne les recalcule pas.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 
 use coeur::dessus::contour::{COLONNES, Contour};
 use coeur::dessus::pose::PoseDessus;
 use coeur::hauteur::Direction;
-use coeur::repere::PointLocal;
 use coeur::simulation::couloir::Couloir;
 use coeur::simulation::courbe::Courbe;
 use coeur::simulation::effacement::{Compte, Copie, Effacement, Gomme, Terrain, effacer};
@@ -25,39 +23,22 @@ use coeur::simulation::reference::{EcartAuBord, Reference, points_au_sol};
 use coeur::simulation::repere_de_vue::RepereDeVue;
 use coeur::simulation::sol::SolSimulation;
 use coeur::simulation::tampon::{
-    Contours, SourceDuTampon, Tampon, Tamponnage, Tamponne, tamponner,
+    Contours, SourceDuTampon, Tampon, Tamponnage, Tamponne, largeur_en_cap, places_copiees,
+    tamponner,
+};
+use coeur::simulation::traces;
+pub use coeur::simulation::traces::{
+    DISTANCES_DES_LARGEURS, Largeur, Sommet, Traces, place_de_la_camera,
 };
 use coeur::simulation::traits::{Allure, CalageTraits, RefusCalage, caler_sur_les_traits};
 
 use crate::photo::rendu_photo::Image;
-use coeur::simulation::trous::place;
-
 use crate::simulation::enrobe::couleur_de_l_enrobe;
 use crate::simulation::formes::FormesAuSol;
 use crate::simulation::signaux::Dresses;
 use crate::simulation::source::{
     angle_d_un_texel, direction_sous_le_vehicule, lecteur, lecteur_des_directions,
 };
-
-/// Pas (m) des points de la ligne tracée, et pas plus fin près de la caméra, sous [`PROCHE`].
-const PAS: f64 = 0.5;
-const PAS_PROCHE: f64 = 0.25;
-const PROCHE: f64 = 15.0;
-/// Écart (m) entre les traits transversaux près de la caméra, jusqu'à [`TRANSVERSAUX_PROCHES`].
-const ECART_DES_TRANSVERSAUX_PROCHES: f64 = 5.0;
-const TRANSVERSAUX_PROCHES: f64 = 30.0;
-/// Écart (m) entre les traits transversaux au-delà de [`TRANSVERSAUX_PROCHES`].
-const ECART_DES_TRANSVERSAUX: f64 = 10.0;
-/// Distance (m) au-delà de laquelle ils s'espacent, et leur écart alors : choix de Visura, ils se toucheraient.
-const TRANSVERSAUX_SERRES: f64 = 100.0;
-const ECART_AU_LOIN: f64 = 50.0;
-/// Distances (m) auxquelles la largeur est donnée avec son incertitude.
-pub const DISTANCES_DES_LARGEURS: [f64; 4] = [10.0, 30.0, 60.0, 100.0];
-
-/// Mailles par côté du panorama où se regroupent les places copiées : bien plus fines que les tuiles.
-const PLACES_COPIEES: f64 = 256.0;
-/// Distance (m) devant la caméra où se mesure la largeur qu'une autre vue reprend.
-const LARGEUR_REPRISE_A: f64 = 10.0;
 
 /// Ce dont un calcul dépend : il n'est refait que si cela change.
 #[derive(Clone, Debug)]
@@ -87,43 +68,6 @@ impl PartialEq for Entrees {
             && self.bord == autre.bord
             && self.trace == autre.trace
     }
-}
-
-/// Un point d'un tracé.
-#[derive(Clone, Copy, Debug)]
-pub struct Sommet {
-    /// `None` : sous le véhicule.
-    pub direction: Option<Direction>,
-    /// Plus près que la distance fiable du sol.
-    pub fiable: bool,
-}
-
-/// Trait en travers, entre la ligne de référence et le tracé de contrôle.
-#[derive(Clone, Debug)]
-pub struct Transversal {
-    /// Distance (m) le long de la ligne depuis le droit de la caméra.
-    pub distance: f64,
-    /// De la ligne de référence au tracé de contrôle.
-    pub sommets: Vec<Sommet>,
-}
-
-/// Largeur de chaussée (m) à une distance donnée, et son incertitude (m).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Largeur {
-    pub metres: f64,
-    pub incertitude: f64,
-}
-
-/// Ce qui dépend du tracé de contrôle : son décalage, ou le bord opposé cliqué.
-#[derive(Clone, Debug, Default)]
-pub struct Traces {
-    pub decalage: f64,
-    pub ligne: Vec<Sommet>,
-    pub controle: Vec<Sommet>,
-    pub transversaux: Vec<Transversal>,
-    /// Largeur à chacune des [`DISTANCES_DES_LARGEURS`] ; `None` au-delà de la distance fiable, hors des bords
-    /// cliqués, ou sans ligne de référence.
-    pub largeurs: [Option<Largeur>; 4],
 }
 
 /// De quoi une peinture dépend, outre le calcul entier.
@@ -186,25 +130,8 @@ struct Tamponnes {
     faits: Vec<(Tampon, Arc<Tamponne>)>,
     /// Les maillages des tampons visibles, ensemble ; `None` s'il n'y en a pas.
     tamponnage: Option<Arc<Tamponnage>>,
-    /// Places du panorama que copient ces maillages, au pas de [`PLACES_COPIEES`].
+    /// Places du panorama que copient ces maillages, au pas de `PLACES_COPIEES`.
     copiees: Vec<(f64, f64)>,
-}
-
-/// Les places du panorama que copie `tamponnage`, sans répéter les voisines.
-fn places_copiees(tamponnage: &Tamponnage) -> Vec<(f64, f64)> {
-    let mailles: BTreeSet<[i64; 2]> = tamponnage
-        .sommets
-        .iter()
-        .map(|sommet| {
-            let (x, y) = place(sommet.source.map(f64::from));
-            [x, y].map(|v| (v * PLACES_COPIEES).floor() as i64)
-        })
-        .collect();
-    let centre = |rang: i64| (rang as f64 + 0.5) / PLACES_COPIEES;
-    mailles
-        .into_iter()
-        .map(|[x, y]| (centre(x), centre(y)))
-        .collect()
 }
 
 /// Résultat d'une saisie.
@@ -244,31 +171,6 @@ pub struct Calcul {
     masque: Option<(Vec<Masque>, Arc<Masquage>)>,
     /// Couleur de l'enrobé, et l'image où elle a été lue.
     enrobe: Option<(Weak<Image>, [f32; 3])>,
-}
-
-/// Abscisse de la courbe au droit de la caméra, et côté de la chaussée (−1 à gauche de la ligne, +1 à droite).
-pub fn place_de_la_camera(reference: &Reference) -> (f64, f64) {
-    let (droit, ecart) = reference.courbe().projeter(PointLocal {
-        est: 0.0,
-        nord: 0.0,
-    });
-    (droit, if ecart < 0.0 { -1.0 } else { 1.0 })
-}
-
-/// Abscisses des points de la ligne tracée, bouts compris ; `droit` : celle du droit de la caméra.
-fn abscisses(longueur: f64, droit: f64) -> Vec<f64> {
-    let mut s = 0.0;
-    let mut toutes = Vec::new();
-    while s < longueur {
-        toutes.push(s);
-        s += if (s - droit).abs() < PROCHE {
-            PAS_PROCHE
-        } else {
-            PAS
-        };
-    }
-    toutes.push(longueur);
-    toutes
 }
 
 impl Calcul {
@@ -343,15 +245,11 @@ impl Calcul {
         self.hors_du_sol_oppose = au_sol.ignores;
     }
 
-    /// Décalage (m) du bord opposé cliqué, positif à droite, au plus près de [`LARGEUR_REPRISE_A`] devant la caméra ;
+    /// Décalage (m) du bord opposé cliqué, positif à droite, au plus près de 10 m devant la caméra ;
     /// `None` sans bord opposé.
     pub fn ecart_au_bord_oppose(&self) -> Option<f64> {
         let (reference, ecart) = self.reference.as_ref().zip(self.ecart.as_ref())?;
-        let (droit, _) = place_de_la_camera(reference);
-        (0..=100)
-            .map(f64::from)
-            .flat_map(|k| [LARGEUR_REPRISE_A + k, LARGEUR_REPRISE_A - k])
-            .find_map(|distance| ecart.a(droit + distance))
+        traces::ecart_au_bord_oppose(reference, ecart)
     }
 
     /// Refait le maillage du marquage seulement si les objets, u ou les bords ont changé ; le sol et la ligne de
@@ -663,17 +561,13 @@ impl Calcul {
 
     /// Abscisses des bouts de la ligne de référence, depuis le droit de la caméra.
     pub fn etendue(&self) -> Option<(f64, f64)> {
-        let reference = self.reference.as_ref()?;
-        let (droit, _) = place_de_la_camera(reference);
-        Some((-droit, reference.courbe().longueur() - droit))
+        self.reference.as_ref().map(traces::etendue)
     }
 
     /// Abscisse (depuis le droit de la caméra) et décalage du point du sol vu dans cette direction.
     pub fn place_vue(&self, direction: Direction) -> Option<(f64, f64)> {
-        let point = self.sol.point_de_la_direction(direction)?;
         let reference = self.reference.as_ref()?;
-        let (s, decalage) = reference.courbe().projeter(point);
-        Some((s - place_de_la_camera(reference).0, decalage))
+        traces::place_vue(&self.sol, reference, direction)
     }
 
     /// Stations de `debut` à `fin` (depuis le droit de la caméra), aux décalages demandés à chaque abscisse.
@@ -683,122 +577,28 @@ impl Calcul {
         fin: f64,
         decalages: impl Fn(f64) -> [f64; N],
     ) -> Vec<[Sommet; N]> {
-        let Some(reference) = &self.reference else {
-            return Vec::new();
-        };
-        let courbe = reference.courbe();
-        let (droit, _) = place_de_la_camera(reference);
-        let (de, a) = (droit + debut, droit + fin);
-        let entre = abscisses(courbe.longueur(), droit)
-            .into_iter()
-            .filter(|&s| s > de && s < a);
-        std::iter::once(de)
-            .chain(entre)
-            .chain([a])
-            .map(|s| decalages(s - droit).map(|d| self.sommet(courbe.point(s, d))))
-            .collect()
-    }
-
-    fn tracer(&mut self, decalage: f64) {
-        let mut traces = Traces {
-            decalage,
-            ..Traces::default()
-        };
-        if let Some(reference) = &self.reference {
-            let courbe = reference.courbe();
-            let (droit, _) = place_de_la_camera(reference);
-            let ecart = self.ecart.as_deref();
-            // Décalage du tracé de contrôle à une abscisse de la ligne ; `None` : bord opposé inconnu ici.
-            let ecart_a = |s: f64| ecart.map_or(Some(decalage), |e| e.a(s));
-            let abscisses = abscisses(courbe.longueur(), droit);
-            traces.ligne = self.le_long(courbe, 0.0, &abscisses);
-            traces.controle = match &self.bord_oppose {
-                Some(bord) => self.sommets(&bord.decalee(0.0, PAS_PROCHE)),
-                None => self.le_long(courbe, decalage, &abscisses),
-            };
-            traces.transversaux = self.transversaux(courbe, droit, ecart_a);
-            traces.largeurs = self.largeurs(droit, ecart_a);
-        }
-        self.traces = traces;
-    }
-
-    /// Sommets de la courbe aux abscisses données, à `decalage` m d'elle.
-    fn le_long(&self, courbe: &Courbe, decalage: f64, abscisses: &[f64]) -> Vec<Sommet> {
-        abscisses
-            .iter()
-            .map(|&s| self.sommet(courbe.point(s, decalage)))
-            .collect()
-    }
-
-    fn sommets(&self, points: &[PointLocal]) -> Vec<Sommet> {
-        points.iter().map(|&p| self.sommet(p)).collect()
-    }
-
-    /// Traits en travers, de la ligne de référence au tracé de contrôle, là où il est connu.
-    fn transversaux(
-        &self,
-        courbe: &Courbe,
-        droit: f64,
-        ecart_a: impl Fn(f64) -> Option<f64>,
-    ) -> Vec<Transversal> {
-        (1..)
-            .map(|k| f64::from(k) * ECART_DES_TRANSVERSAUX_PROCHES)
-            .take_while(|distance| droit + distance <= courbe.longueur())
-            .filter(|distance| droit + distance >= 0.0)
-            .filter(|distance| {
-                *distance <= TRANSVERSAUX_PROCHES
-                    || (*distance <= TRANSVERSAUX_SERRES
-                        && distance % ECART_DES_TRANSVERSAUX == 0.0)
-                    || distance % ECART_AU_LOIN == 0.0
-            })
-            .filter_map(|distance| {
-                let ecart = ecart_a(droit + distance)?;
-                let pas = (ecart.abs() / PAS).ceil().max(1.0) as u32;
-                let sommets = (0..=pas)
-                    .map(|i| {
-                        let part = ecart * f64::from(i) / f64::from(pas);
-                        self.sommet(courbe.point(droit + distance, part))
-                    })
-                    .collect();
-                Some(Transversal { distance, sommets })
-            })
-            .collect()
-    }
-
-    fn largeurs(&self, droit: f64, ecart_a: impl Fn(f64) -> Option<f64>) -> [Option<Largeur>; 4] {
-        DISTANCES_DES_LARGEURS.map(|distance| {
-            let metres = ecart_a(droit + distance)?.abs();
-            if distance > self.distance_fiable {
-                return None;
-            }
-            let incertitude = self.sol.incertitude_largeur(metres, distance)?;
-            Some(Largeur {
-                metres,
-                incertitude,
-            })
+        self.reference.as_ref().map_or_else(Vec::new, |reference| {
+            traces::stations(
+                &self.sol,
+                reference,
+                self.distance_fiable,
+                debut,
+                fin,
+                decalages,
+            )
         })
     }
 
-    fn sommet(&self, p: PointLocal) -> Sommet {
-        Sommet {
-            direction: self.sol.direction_du_point(p),
-            fiable: p.est.hypot(p.nord) <= self.distance_fiable,
-        }
+    fn tracer(&mut self, decalage: f64) {
+        self.traces = traces::tracer(
+            &self.sol,
+            self.reference.as_ref(),
+            self.bord_oppose.as_ref(),
+            self.ecart.as_deref(),
+            self.distance_fiable,
+            decalage,
+        );
     }
-}
-
-/// Largeur en cap (degrés) d'un tampon, avec une petite marge pour ne pas recopier l'objet lui-même.
-fn largeur_en_cap(points: &[Direction]) -> f64 {
-    let Some(origine) = points.first().map(|p| p.cap) else {
-        return 4.0;
-    };
-    let (mut min, mut max) = (0.0_f64, 0.0_f64);
-    for p in &points[1..] {
-        let ecart = (p.cap - origine + 180.0).rem_euclid(360.0) - 180.0;
-        min = min.min(ecart);
-        max = max.max(ecart);
-    }
-    ((max - min) * 1.2).max(4.0)
 }
 
 #[cfg(test)]

@@ -4,6 +4,8 @@
 //! Couleur ordinaire de l'enrobé au soleil, relevée à côté de la ligne de référence : la peinture part d'elle
 //! (`peinture.wgsl`). Affichage seulement.
 
+use crate::mediane::mediane_f32;
+use crate::simulation::luminance;
 use crate::simulation::reference::Reference;
 use crate::simulation::sol::SolSimulation;
 use crate::simulation::trous::place;
@@ -18,12 +20,6 @@ const PAS: f64 = 0.5;
 const BORNES: [f32; 2] = [0.15, 0.85];
 /// Sans image : gris moyen.
 pub const SANS_IMAGE: [f32; 3] = [0.5; 3];
-/// Poids du rouge, du vert et du bleu dans la luminance (UIT-R BT.709).
-const LUMINANCE: [f32; 3] = [0.2126, 0.7152, 0.0722];
-
-fn luminance(couleur: [f32; 3]) -> f32 {
-    couleur.iter().zip(LUMINANCE).map(|(c, p)| c * p).sum()
-}
 
 /// Médiane, canal par canal, de la moitié la plus claire : l'enrobé au soleil reste la référence si une ombre traverse.
 fn mediane_claire(mut couleurs: Vec<[f32; 3]>) -> [f32; 3] {
@@ -34,14 +30,9 @@ fn mediane_claire(mut couleurs: Vec<[f32; 3]>) -> [f32; 3] {
     couleurs.truncate(couleurs.len().div_ceil(2));
     std::array::from_fn(|canal| {
         let mut valeurs: Vec<f32> = couleurs.iter().map(|c| c[canal]).collect();
-        valeurs.sort_by(f32::total_cmp);
-        let milieu = valeurs.len() / 2;
-        let mediane = if valeurs.len().is_multiple_of(2) {
-            (valeurs[milieu - 1] + valeurs[milieu]) / 2.0
-        } else {
-            valeurs[milieu]
-        };
-        mediane.clamp(BORNES[0], BORNES[1])
+        mediane_f32(&mut valeurs)
+            .unwrap_or(SANS_IMAGE[canal])
+            .clamp(BORNES[0], BORNES[1])
     })
 }
 

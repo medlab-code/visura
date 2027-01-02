@@ -244,6 +244,11 @@ Les vrais points d'attention se concentrent sur **cinq axes** :
 - [x] Mesures : déplacement des bornes et contraintes pures de hauteur (`SOMMET_MIN`, `SOMMET_MAX`, `PIED_MAX`, `ECART_CURSEURS`, `hauteur_permise`, `hauteur_du_pied_permise`) vers `coeur/src/hauteur.rs` (réexportées par `pub use` dans `mesure_hauteur.rs`), et de `avance_permise` vers `coeur/src/largeur.rs` (+ tests).
 - [x] Géodésie : ajout de `deplacer_approx` et `demi_angle_lon` dans `geo/src/geodesie.rs` (+ test), réutilisés dans `appli/src/profil/export/medias.rs`.
 
+### Lot 8 — Chantier structurel (tracés & formes au sol dans `coeur`, factorisation de helpers)
+- [x] Factorisation dans `coeur` : ajout de `mediane_f32` (`coeur/src/mediane.rs`) et `luminance` (`coeur/src/simulation/mod.rs`), réutilisés par `enrobe.rs` et `effacement.rs` (+ test).
+- [x] Tampon (`coeur/src/simulation/tampon.rs`) : helper interne `etendue_en_cap` partagé par `Trace::largeur_en_cap` et `largeur_en_cap`, et déplacement de `places_copiees` depuis `appli/src/simulation/calcul.rs` (+ tests).
+- [x] Tracés & formes au sol (`coeur/src/simulation/traces.rs`) : extraction des types (`Sommet`, `Transversal`, `Largeur`, `Traces`, `FormeAuSol`), constantes (`DISTANCES_DES_LARGEURS`) et fonctions pures (`place_de_la_camera`, `etendue`, `ecart_au_bord_oppose`, `place_vue`, `stations`, `tracer`, `forme_au_sol`) depuis `appli/src/simulation/{calcul,formes}.rs`, avec réexports dans `calcul.rs` (+ tests).
+
 ### Suivi / dette de fond (non bloquant)
 - `services/src/admin.rs::charger_noms_communes_cote_dor` est volontairement conservée telle quelle (utilisée sous ce nom par Trajecta).
-- Refactors structurels restants : découpage des gros fichiers (`visionneuse.rs`, `mesure_hauteur.rs`, `profil/scene.rs`, `sig/mod.rs`) et extractions plus lourdes de `simulation/calcul.rs` / `simulation/formes.rs`.
+- Refactors structurels restants : découpage éventuel des quatre plus gros fichiers (`visionneuse.rs`, `mesure_hauteur.rs`, `profil/scene.rs`, `sig/mod.rs`).

@@ -271,3 +271,38 @@ fn la_recherche_abandonne_un_decalage_battu_sans_changer_son_choix() {
         "{employees} lectures sur {toutes}"
     );
 }
+
+#[test]
+fn largeur_en_cap_franchit_le_nord_et_respecte_le_plancher() {
+    assert_eq!(largeur_en_cap(&[]), 4.0);
+    let petit = [0.0, 1.0].map(|cap| Direction {
+        cap,
+        elevation: 0.0,
+    });
+    assert_eq!(largeur_en_cap(&petit), 4.0);
+    let autour_nord = [355.0, 5.0].map(|cap| Direction {
+        cap,
+        elevation: 0.0,
+    });
+    assert!((largeur_en_cap(&autour_nord) - 12.0).abs() < 1e-9);
+}
+
+#[test]
+fn places_copiees_regroupe_les_sommets_voisins() {
+    let sommet = |source| SommetTampon {
+        direction: [0.0, 1.0, 0.0],
+        source,
+        correction: [0.0; 3],
+        opacite: 1.0,
+    };
+    let tamponnage = Tamponnage {
+        sommets: vec![
+            sommet([0.001, 0.001, 1.0]),
+            sommet([0.002, 0.001, 1.0]),
+            sommet([1.0, 0.0, 0.0]),
+        ],
+        indices: vec![0, 1, 2],
+    };
+    let places = places_copiees(&tamponnage);
+    assert_eq!(places.len(), 2);
+}
