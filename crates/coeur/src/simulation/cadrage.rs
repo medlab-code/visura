@@ -33,7 +33,7 @@ pub fn cadrer(champ_vertical: f64, rapport: f64) -> Cadrage {
 
 #[cfg(test)]
 mod tests {
-    use coeur::vue::Vue;
+    use crate::vue::Vue;
 
     use super::*;
 

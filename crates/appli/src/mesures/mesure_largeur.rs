@@ -521,17 +521,13 @@ impl EtatLargeur {
 
 /// `avance` (m) le long du cap de `droite`, ramenée pour que sa distance à la caméra reste dans les butées.
 fn avance_permise(affichee: &Affichee, droite: &Droite, avance: f64) -> Option<f64> {
-    let distance = affichee.distance(droite)?;
-    let (sin, cos) = affichee.axe()?.to_radians().sin_cos();
-    // Le long du cap, la distance à la caméra (le long de l'axe) varie de `avance` × cos(cap − axe).
-    let (cap_sin, cap_cos) = droite.cap.to_radians().sin_cos();
-    let projection = cap_sin * sin + cap_cos * cos;
-    if projection.abs() < 1e-6 {
-        return Some(0.0);
-    }
-    let bornes = affichee.bornes();
-    let cible = (distance + avance * projection).clamp(*bornes.start(), *bornes.end());
-    Some((cible - distance) / projection)
+    Some(coeur::largeur::avance_permise(
+        affichee.distance(droite)?,
+        droite.cap,
+        affichee.axe()?,
+        affichee.bornes(),
+        avance,
+    ))
 }
 
 /// Ce que l'outil montre de la droite en cours dans la photo affichée.

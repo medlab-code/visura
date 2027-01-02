@@ -82,6 +82,25 @@ pub fn bornes_de_la_distance(ecart_a_la_suivante: Option<f64>) -> RangeInclusive
     BUTEE_PROCHE..=BUTEE_LOINTAINE_MIN.max(BUTEE_PROCHE + portee)
 }
 
+/// `avance` (m) le long de `cap_droite` (degrés), ramenée pour que la distance à la caméra le long de `axe`
+/// (degrés) reste dans `bornes`.
+pub fn avance_permise(
+    distance: f64,
+    cap_droite: f64,
+    axe: f64,
+    bornes: RangeInclusive<f64>,
+    avance: f64,
+) -> f64 {
+    let (sin, cos) = axe.to_radians().sin_cos();
+    let (cap_sin, cap_cos) = cap_droite.to_radians().sin_cos();
+    let projection = cap_sin * sin + cap_cos * cos;
+    if projection.abs() < 1e-6 {
+        return 0.0;
+    }
+    let cible = (distance + avance * projection).clamp(*bornes.start(), *bornes.end());
+    (cible - distance) / projection
+}
+
 /// Écart d'angle (degrés) ramené à ]−180, 180].
 fn ecart_d_angle(degres: f64) -> f64 {
     180.0 - (180.0 - degres).rem_euclid(360.0)
@@ -1002,5 +1021,28 @@ mod tests {
         assert!(photo.metres_par_pixel_hd(&droite, DEMI_LONGUEUR, 5760.0) > 0.0);
         // Largeur HD nulle ou négative : pas de division par zéro ni de valeur infinie.
         assert_eq!(photo.metres_par_pixel_hd(&droite, 0.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn avance_permise_reste_dans_les_bornes_et_ignore_le_cap_perpendiculaire() {
+        assert_eq!(avance_permise(5.0, 90.0, 0.0, 4.5..=11.0, 3.0), 0.0);
+        proche(
+            avance_permise(5.0, 0.0, 0.0, 4.5..=11.0, 10.0),
+            6.0,
+            1e-12,
+            "butée haute",
+        );
+        proche(
+            avance_permise(5.0, 0.0, 0.0, 4.5..=11.0, -3.0),
+            -0.5,
+            1e-12,
+            "butée basse",
+        );
+        proche(
+            avance_permise(5.0, 60.0, 0.0, 4.5..=11.0, 20.0),
+            12.0,
+            1e-9,
+            "projection oblique",
+        );
     }
 }

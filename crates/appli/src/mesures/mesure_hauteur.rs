@@ -59,13 +59,7 @@ pub const DROITE_HAUT: f64 = 12.0;
 pub const DROITE_PAS: f64 = 0.1;
 /// Hauteur où le premier curseur de sommet attend tant qu'il n'est pas posé (m).
 pub const SOMMET_ATTENTE: f64 = 2.0;
-/// Bornes de la hauteur d'un sommet (m).
-pub const SOMMET_MIN: f64 = 0.05;
-pub const SOMMET_MAX: f64 = 12.0;
-/// Le pied se règle de −2 à +2 m.
-pub const PIED_MAX: f64 = 2.0;
-/// Écart minimal (m) entre deux curseurs voisins : le pied et le plus bas sommet, ou deux sommets.
-pub const ECART_CURSEURS: f64 = 0.05;
+pub use coeur::hauteur::{hauteur_du_pied_permise, hauteur_permise};
 /// Inclinaison maximale de la droite de mesure, à droite comme à gauche (degrés).
 pub const AXE_MAX: f64 = 45.0;
 /// En deçà, la droite est tenue pour verticale (degrés) : l'affichage ne distingue plus 0,0° de cette inclinaison.
@@ -225,68 +219,6 @@ fn texte_du_resultat(resultat: &Result<Hauteur, ErreurHauteur>) -> String {
         Ok(hauteur) => valeur_de(hauteur).texte(),
         Err(erreur) => erreur.to_string(),
     }
-}
-
-/// Hauteur (m) permise à un curseur de sommet visé à `h`, parmi les sommets posés de hauteurs `poses` (dans l'ordre de
-/// la saisie). `indice < poses.len()` : un sommet posé, qui reste entre ses voisins, à [`ECART_CURSEURS`] d'eux ;
-/// `indice == poses.len()` : le curseur en attente, qui peut passer par-dessus les autres mais pas se poser à moins de
-/// [`ECART_CURSEURS`] d'un sommet posé. Toujours entre [`SOMMET_MIN`] et [`SOMMET_MAX`].
-pub fn hauteur_permise(h: f64, indice: usize, poses: &[f64]) -> f64 {
-    let h = h.clamp(SOMMET_MIN, SOMMET_MAX);
-    match poses.get(indice) {
-        Some(&actuelle) => entre_les_voisins(h, actuelle, indice, poses),
-        None => loin_des_poses(h, poses),
-    }
-}
-
-/// `h` ramenée entre le voisin du dessous et celui du dessus du sommet posé d'indice `indice` (à la hauteur
-/// `actuelle`), chacun à [`ECART_CURSEURS`] ; l'intervalle vide laisse le sommet où il est.
-fn entre_les_voisins(h: f64, actuelle: f64, indice: usize, poses: &[f64]) -> f64 {
-    let autres = || {
-        poses
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != indice)
-            .map(|(_, p)| *p)
-    };
-    let bas = autres()
-        .filter(|p| *p <= actuelle)
-        .max_by(f64::total_cmp)
-        .map_or(SOMMET_MIN, |p| (p + ECART_CURSEURS).max(SOMMET_MIN));
-    let haut = autres()
-        .filter(|p| *p > actuelle)
-        .min_by(f64::total_cmp)
-        .map_or(SOMMET_MAX, |p| (p - ECART_CURSEURS).min(SOMMET_MAX));
-    if bas > haut {
-        return actuelle;
-    }
-    h.clamp(bas, haut)
-}
-
-/// `h` si elle est à [`ECART_CURSEURS`] de tous les sommets posés, sinon la place permise la plus proche : chaque sommet
-/// posé à ± [`ECART_CURSEURS`], dans les bornes, et libre de tous les autres.
-fn loin_des_poses(h: f64, poses: &[f64]) -> f64 {
-    // La tolérance évite de refuser une place à exactement 5 cm à cause de l'arrondi.
-    let est_libre = |c: f64| {
-        (SOMMET_MIN..=SOMMET_MAX).contains(&c)
-            && poses.iter().all(|p| (c - p).abs() >= ECART_CURSEURS - 1e-9)
-    };
-    if est_libre(h) {
-        return h;
-    }
-    poses
-        .iter()
-        .flat_map(|p| [p - ECART_CURSEURS, p + ECART_CURSEURS])
-        .filter(|c| est_libre(*c))
-        .min_by(|a, b| (a - h).abs().total_cmp(&(b - h).abs()))
-        .unwrap_or(h)
-}
-
-/// `h` bornée de −[`PIED_MAX`] à +[`PIED_MAX`] et au moins [`ECART_CURSEURS`] sous le plus bas des `sommets` (m).
-pub fn hauteur_du_pied_permise(h: f64, sommets: &[f64]) -> f64 {
-    let plus_bas = sommets.iter().copied().min_by(f64::total_cmp);
-    let haut = plus_bas.map_or(PIED_MAX, |s| PIED_MAX.min(s - ECART_CURSEURS));
-    h.clamp(-PIED_MAX, haut.max(-PIED_MAX))
 }
 
 /// Une mesure : sa saisie, ses résultats et la lecture du sol au point.
@@ -1602,6 +1534,7 @@ pub(crate) fn prochain_nom<'a>(genre: &str, existants: impl Iterator<Item = &'a 
 #[cfg(test)]
 mod tests {
     use coeur::calage::PhotoCalage;
+    use coeur::hauteur::{ECART_CURSEURS, SOMMET_MAX, SOMMET_MIN};
     use coeur::inclinaison::verticale_depuis_composantes;
     use coeur::precision::{Resultat, Terrain};
     use coeur::sol_vehicule::{SolVehicule, SourceSol};
@@ -2673,49 +2606,6 @@ mod tests {
         let indices: Vec<_> = calcules.iter().map(|s| s.indice).collect();
         assert_eq!(indices, [0, 1]);
         assert!(hauteur_acceptee(&calcules[0]).valeur < hauteur_acceptee(&calcules[1]).valeur);
-    }
-
-    #[test]
-    fn la_hauteur_permise_garde_les_sommets_poses_entre_leurs_voisins() {
-        let poses = [1.0, 3.0, 2.0];
-        // Sommet du milieu (2 m, indice 2) : entre 1,05 et 2,95.
-        assert!((hauteur_permise(9.0, 2, &poses) - 2.95).abs() < 1e-12);
-        assert!((hauteur_permise(0.0, 2, &poses) - 1.05).abs() < 1e-12);
-        assert_eq!(hauteur_permise(2.4, 2, &poses), 2.4);
-        // Le plus bas : entre le minimum et le voisin du dessus ; le plus haut : jusqu'au maximum.
-        assert_eq!(hauteur_permise(-5.0, 0, &poses), SOMMET_MIN);
-        assert!((hauteur_permise(9.0, 0, &poses) - 1.95).abs() < 1e-12);
-        assert_eq!(hauteur_permise(99.0, 1, &poses), SOMMET_MAX);
-        // Un seul sommet : seules les bornes comptent.
-        assert_eq!(hauteur_permise(50.0, 0, &[4.0]), SOMMET_MAX);
-        assert_eq!(hauteur_permise(-3.0, 0, &[4.0]), SOMMET_MIN);
-    }
-
-    #[test]
-    fn un_intervalle_vide_laisse_le_sommet_en_place_sans_panique() {
-        // Ses voisins sont à 9 cm l'un de l'autre : il n'y a plus de place entre eux pour lui.
-        let poses = [1.0, 1.06, 1.09];
-        assert_eq!(hauteur_permise(1.5, 1, &poses), 1.06);
-        assert_eq!(hauteur_permise(0.2, 1, &poses), 1.06);
-    }
-
-    #[test]
-    fn le_curseur_en_attente_passe_par_dessus_mais_pas_a_moins_de_5_cm_d_un_sommet_pose() {
-        let poses = [1.0, 3.0];
-        // Libre : où l'on veut, au-dessus comme au-dessous.
-        assert_eq!(hauteur_permise(5.0, 2, &poses), 5.0);
-        assert_eq!(hauteur_permise(0.5, 2, &poses), 0.5);
-        // Trop près d'un sommet : la place permise la plus proche, de son côté.
-        assert!((hauteur_permise(1.02, 2, &poses) - 1.05).abs() < 1e-12);
-        assert!((hauteur_permise(0.98, 2, &poses) - 0.95).abs() < 1e-12);
-        assert!((hauteur_permise(3.01, 2, &poses) - 3.05).abs() < 1e-12);
-        // Entre deux sommets serrés : la place libre la plus proche, hors de l'intervalle.
-        let serres = [1.0, 1.08];
-        assert!((hauteur_permise(1.05, 2, &serres) - 1.13).abs() < 1e-12);
-        assert!((hauteur_permise(1.03, 2, &serres) - 0.95).abs() < 1e-12);
-        // Bornes : en bas, la seule place libre est au-dessus du sommet.
-        assert!((hauteur_permise(0.0, 2, &[0.05]) - 0.1).abs() < 1e-12);
-        assert_eq!(hauteur_permise(99.0, 2, &poses), SOMMET_MAX);
     }
 
     #[test]

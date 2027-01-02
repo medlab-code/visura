@@ -24,17 +24,21 @@
 //! - [`tampon`] : objets ôtés de la photo, recouverts par la photo prise à côté ;
 //! - [`trous`], [`rebouchage`] et [`retirer`] : objets ôtés et lignes effacées, rebouchés d'après les alentours ;
 //! - [`modeles`] : catalogue des panneaux ;
+//! - [`cadrage`] : cadre 16:9 de l'export dans la vue affichée ;
 //! - [`catalogue`] : recherche d'un panneau et panneaux proposés ;
+//! - [`enrobe`] : couleur ordinaire de l'enrobé relevée à côté de la ligne de référence ;
 //! - [`panneau`] : géométrie et maillage des panneaux, des mâts et de leurs ombres ;
 //! - [`soleil`] : position du soleil à l'instant de la photo ;
 //! - [`alertes`] : règles d'implantation qu'un panneau ne suit pas.
 
 pub mod alertes;
+pub mod cadrage;
 pub mod catalogue;
 pub mod couloir;
 pub mod courbe;
 pub mod direction;
 pub mod effacement;
+pub mod enrobe;
 pub mod ligne_peinte;
 pub mod lignes;
 pub mod manipulation;

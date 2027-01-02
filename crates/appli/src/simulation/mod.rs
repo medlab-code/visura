@@ -47,7 +47,6 @@
 pub mod amenagement;
 mod annulation;
 pub mod barre_affichage;
-pub mod cadrage;
 mod calcul;
 mod carrefour;
 pub mod catalogue;

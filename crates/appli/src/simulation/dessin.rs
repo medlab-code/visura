@@ -16,7 +16,6 @@ use eframe::egui::{
 use interface::theme::{COULEUR_ACCENT, COULEUR_VIGILANCE, nombre};
 
 use crate::mesures::dessin_hauteur::{Cadre, VERT};
-use crate::simulation::cadrage::cadrer;
 use crate::simulation::calcul::{Calcul, Sommet, Traces};
 use crate::simulation::carrefour::pied_vise;
 use crate::simulation::formes::{Forme, forme};
@@ -24,6 +23,7 @@ use crate::simulation::gestes::{Prise, Saisi};
 use crate::simulation::retrait::{Avancement, Genre};
 use crate::simulation::signaux::Importes;
 use crate::simulation::{Pointage, Simulation};
+use coeur::simulation::cadrage::cadrer;
 
 /// Liseré sombre sous les traits clairs, lisibles sur l'enrobé comme sur la peinture.
 const LISERE: Color32 = Color32::from_black_alpha(170);

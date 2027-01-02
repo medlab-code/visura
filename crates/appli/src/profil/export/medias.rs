@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use geo::geodesie::{EmpriseWgs84, LonLat};
+use geo::geodesie::{EmpriseWgs84, LonLat, demi_angle_lon, deplacer_approx};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ExtendedColorType, GenericImageView, Rgb, RgbImage};
@@ -317,12 +317,12 @@ fn chercher_communes_bords(
     let dy_base = -angle.cos() as f32;
     let cibles = [
         (
-            deplacer(position, angle + std::f64::consts::PI, DISTANCE_COMMUNE_M),
+            deplacer_approx(position, angle + std::f64::consts::PI, DISTANCE_COMMUNE_M),
             -dx_base,
             -dy_base,
         ),
         (
-            deplacer(position, angle, DISTANCE_COMMUNE_M),
+            deplacer_approx(position, angle, DISTANCE_COMMUNE_M),
             dx_base,
             dy_base,
         ),
@@ -390,21 +390,6 @@ fn geocode_commune(client: &ClientWeb, p: LonLat) -> Option<String> {
         .or(props.name)
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
-}
-
-fn deplacer(origine: LonLat, cap_rad: f64, distance_m: f64) -> LonLat {
-    let d_lat = (distance_m * cap_rad.cos()) / 111_320.0;
-    let cos_lat = origine.lat.to_radians().cos().max(0.2);
-    let d_lon = (distance_m * cap_rad.sin()) / (111_320.0 * cos_lat);
-    LonLat {
-        lon: origine.lon + d_lon,
-        lat: origine.lat + d_lat,
-    }
-}
-
-fn demi_angle_lon(lat_deg: f64, metres: f64) -> f64 {
-    let cos_lat = lat_deg.to_radians().cos().max(0.2);
-    metres / (111_320.0 * cos_lat)
 }
 
 fn normaliser_nom(nom: &str) -> String {
@@ -539,7 +524,7 @@ mod tests {
             lon: 4.8,
             lat: 47.0,
         };
-        let nord = deplacer(p, 0.0, 1_000.0);
+        let nord = deplacer_approx(p, 0.0, 1_000.0);
         assert!((nord.lon - p.lon).abs() < 1e-6);
         assert!((nord.lat - p.lat - 1_000.0 / 111_320.0).abs() < 1e-6);
     }

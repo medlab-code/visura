@@ -19,8 +19,8 @@ use crate::dessus::rendu_masque::{Masque, RenduMasque};
 use crate::photo::panorama::{Panorama, creer_disposition};
 use crate::photo::photo_gardee::{Cle, PhotoGardee};
 use crate::photo::table_couches::ENTREES_MAX;
-use crate::simulation::cadrage::cadrer;
 use crate::simulation::rendu::{Cible as CibleDeSimulation, RenduSimulation, SimulationAPoser};
+use coeur::simulation::cadrage::cadrer;
 
 /// Couches du tableau de tuiles HD au plus.
 /// 64 couches pour les tuiles du sol de la vue du dessus (moitié basse d'une grille de 16 × 8), plus celles que regarde

@@ -239,6 +239,11 @@ Les vrais points d'attention se concentrent sur **cinq axes** :
 ### Lot 6 — Chantier structurel (simulation : libération des dessins composés orphelins)
 - [x] Purge des dessins composés (`compose.is_some()`) non référencés par les aménagements, vues, brouillons ou l'historique Annuler/Refaire (`Simulation::purger_dessins_composes_orphelins`, `Historique::tous`) dans `appli/src/simulation/annulation.rs` et `appli/src/historique.rs`, sans décaler les rangs ni retirer les imports libres de « Mes dessins » + test.
 
+### Lot 7 — Chantier structurel (extraction de calculs purs vers `coeur` / `geo`)
+- [x] Simulation : déplacement de `cadrage.rs` (`cadrer`, `RAPPORT_EXPORTE`, `Cadrage`) et du cœur pur de `enrobe.rs` (`couleur_de_l_enrobe`, `SANS_IMAGE`) dans `coeur/src/simulation/` ; `appli/src/simulation/enrobe.rs` réduit à un adaptateur minimal.
+- [x] Mesures : déplacement des bornes et contraintes pures de hauteur (`SOMMET_MIN`, `SOMMET_MAX`, `PIED_MAX`, `ECART_CURSEURS`, `hauteur_permise`, `hauteur_du_pied_permise`) vers `coeur/src/hauteur.rs` (réexportées par `pub use` dans `mesure_hauteur.rs`), et de `avance_permise` vers `coeur/src/largeur.rs` (+ tests).
+- [x] Géodésie : ajout de `deplacer_approx` et `demi_angle_lon` dans `geo/src/geodesie.rs` (+ test), réutilisés dans `appli/src/profil/export/medias.rs`.
+
 ### Suivi / dette de fond (non bloquant)
 - `services/src/admin.rs::charger_noms_communes_cote_dor` est volontairement conservée telle quelle (utilisée sous ce nom par Trajecta).
-- Refactors structurels restants : extraction des calculs purs d'`appli` vers `coeur`/`geo` et découpage des gros fichiers (`visionneuse.rs`, `mesure_hauteur.rs`, `profil/scene.rs`, `sig/mod.rs`).
+- Refactors structurels restants : découpage des gros fichiers (`visionneuse.rs`, `mesure_hauteur.rs`, `profil/scene.rs`, `sig/mod.rs`) et extractions plus lourdes de `simulation/calcul.rs` / `simulation/formes.rs`.

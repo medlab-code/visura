@@ -72,6 +72,24 @@ impl EmpriseWgs84 {
     }
 }
 
+/// Déplacement approché (plate-forme locale, suffisant pour quelques kilomètres) depuis `origine` suivant
+/// le cap `cap_rad` (0 = nord, sens horaire) sur `distance_m` mètres.
+pub fn deplacer_approx(origine: LonLat, cap_rad: f64, distance_m: f64) -> LonLat {
+    let d_lat = (distance_m * cap_rad.cos()) / 111_320.0;
+    let cos_lat = origine.lat.to_radians().cos().max(0.2);
+    let d_lon = (distance_m * cap_rad.sin()) / (111_320.0 * cos_lat);
+    LonLat {
+        lon: origine.lon + d_lon,
+        lat: origine.lat + d_lat,
+    }
+}
+
+/// Écart de longitude approché (degrés) correspondant à `metres` à la latitude `lat_deg`.
+pub fn demi_angle_lon(lat_deg: f64, metres: f64) -> f64 {
+    let cos_lat = lat_deg.to_radians().cos().max(0.2);
+    metres / (111_320.0 * cos_lat)
+}
+
 /// Constantes officielles de la projection Lambert 93 (RGF93, EPSG:2154), IGN ALG0001–ALG0004.
 const LAMBERT93_N: f64 = 0.725_607_765_053_267;
 const LAMBERT93_C: f64 = 11_754_255.426_096;
@@ -189,5 +207,20 @@ mod tests {
             assert!((l93_2.x - l93.x).abs() < 1e-6);
             assert!((l93_2.y - l93.y).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn deplacer_approx_nord_et_est_est_symetrique() {
+        let orig = LonLat {
+            lon: 5.0,
+            lat: 47.0,
+        };
+        let nord = deplacer_approx(orig, 0.0, 1_000.0);
+        let sud = deplacer_approx(orig, std::f64::consts::PI, 1_000.0);
+        assert!((nord.lat - orig.lat - (orig.lat - sud.lat)).abs() < 1e-12);
+        assert!((nord.lon - orig.lon).abs() < 1e-12);
+        let est = deplacer_approx(orig, std::f64::consts::FRAC_PI_2, 1_000.0);
+        assert!((est.lon - orig.lon - demi_angle_lon(orig.lat, 1_000.0)).abs() < 1e-12);
+        assert!((est.lat - orig.lat).abs() < 1e-12);
     }
 }
