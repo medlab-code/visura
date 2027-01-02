@@ -32,7 +32,7 @@ mod services_reseau;
 mod sig;
 mod simulation;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use coeur::dessus::cadre::DEMI_LONG;
@@ -208,6 +208,8 @@ struct Visura {
     message_cache: Option<(String, Instant)>,
     /// Chronomètre, présent seulement si `VISURA_CHRONO` est défini et non vide.
     chrono: Option<Chrono>,
+    /// Dernière erreur asynchrone signalée par la carte graphique (validation, mémoire ou perte du périphérique).
+    erreur_gpu: Arc<Mutex<Option<String>>>,
 }
 
 /// Dossiers du cache disque : données des services et tuiles de la carte.
@@ -230,6 +232,38 @@ impl Visura {
             .wgpu_render_state
             .as_ref()
             .expect("eframe est compilé avec le rendu wgpu");
+        let erreur_gpu: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        {
+            let erreur_gpu = Arc::clone(&erreur_gpu);
+            let ctx = contexte.clone();
+            rendu.device.on_uncaptured_error(Arc::new(move |erreur| {
+                eprintln!("Erreur carte graphique : {erreur}");
+                if let Ok(mut message) = erreur_gpu.lock()
+                    && message.is_none()
+                {
+                    *message = Some(format!(
+                        "La carte graphique a signalé une erreur : {erreur}"
+                    ));
+                    ctx.request_repaint();
+                }
+            }));
+        }
+        {
+            let erreur_gpu = Arc::clone(&erreur_gpu);
+            let ctx = contexte.clone();
+            rendu
+                .device
+                .set_device_lost_callback(move |raison, detail| {
+                    eprintln!("Périphérique graphique perdu ({raison:?}) : {detail}");
+                    if let Ok(mut message) = erreur_gpu.lock() {
+                        *message = Some(
+                            "La carte graphique a cessé de répondre. Enregistrez votre travail puis relancez Visura."
+                                .to_owned(),
+                        );
+                        ctx.request_repaint();
+                    }
+                });
+        }
         let limite_texture = rendu.device.limits().max_texture_dimension_2d;
         let adaptateur = rendu.adapter.get_info();
         let carte_graphique = onglet_application::decrire_la_carte(
@@ -424,6 +458,7 @@ impl Visura {
             message_cache: None,
             chrono,
             client,
+            erreur_gpu,
         }
     }
 
@@ -1909,6 +1944,34 @@ impl Visura {
             raccourcis::fenetre(contexte, &mut self.raccourcis);
         }
         a_propos::fenetre(contexte, &mut self.a_propos);
+        self.afficher_l_erreur_gpu(contexte);
+    }
+
+    /// Affiche l'erreur asynchrone signalée par la carte graphique (validation, mémoire ou perte du périphérique).
+    fn afficher_l_erreur_gpu(&mut self, contexte: &Context) {
+        let message_gpu = self
+            .erreur_gpu
+            .lock()
+            .ok()
+            .and_then(|message| message.clone());
+        let Some(message) = message_gpu else {
+            return;
+        };
+        let mut fermer = false;
+        eframe::egui::Window::new("Erreur de la carte graphique")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(contexte, |ui| {
+                ui.label(message);
+                ui.add_space(6.0);
+                if ui.button("Fermer").clicked() {
+                    fermer = true;
+                }
+            });
+        if fermer && let Ok(mut garde) = self.erreur_gpu.lock() {
+            *garde = None;
+        }
     }
 
     /// Au premier objet relevé : va-t-il dans la couche chargée ou dans une nouvelle ?

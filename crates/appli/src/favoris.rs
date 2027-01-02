@@ -13,14 +13,13 @@ use std::sync::Arc;
 
 use eframe::egui::Context;
 use interface::tache::Tache;
-use rfd::FileDialog;
 use serde::Serialize;
 use serde_json::Value;
 use services::ClientWeb;
 use services::lieu::{Lieu, decrire_lieu, texte_pr};
 use services::panoramax::Photo;
 
-use crate::enregistrer_sous::enregistrer_sous;
+use crate::enregistrer_sous::{dialogue_fichier, enregistrer_sous};
 use crate::photo::PhotoOuverte;
 
 /// Taille maximale du nom automatique et du titre choisi à la main.
@@ -425,11 +424,10 @@ impl SessionFavoris {
             return;
         }
         let texte = self.liste.en_fichier();
-        let dialogue = FileDialog::new()
+        let dialogue = dialogue_fichier(cadre)
             .set_title("Exporter les favoris")
             .set_file_name("favoris.json")
-            .add_filter("Favoris JSON", &["json"])
-            .set_parent(cadre);
+            .add_filter("Favoris JSON", &["json"]);
         self.fichier = Some(Tache::lancer(contexte, move || {
             let ecrit = enregistrer_sous(dialogue, "json", || Ok(texte.into_bytes()))?;
             Ok(ecrit.map_or(FichierFavoris::Annule, |chemin| {
@@ -444,10 +442,9 @@ impl SessionFavoris {
         if self.fichier.is_some() {
             return;
         }
-        let dialogue = FileDialog::new()
+        let dialogue = dialogue_fichier(cadre)
             .set_title("Importer des favoris")
-            .add_filter("Favoris JSON", &["json"])
-            .set_parent(cadre);
+            .add_filter("Favoris JSON", &["json"]);
         self.fichier = Some(Tache::lancer(contexte, move || {
             let Some(chemin) = dialogue.pick_file() else {
                 return Ok(FichierFavoris::Annule);

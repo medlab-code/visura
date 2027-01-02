@@ -241,7 +241,11 @@ fn anneaux(valeur: &serde_json::Value) -> Vec<Vec<LonLat>> {
 pub(crate) fn features(json: &str) -> Result<Vec<serde_json::Value>, String> {
     let valeur: serde_json::Value =
         serde_json::from_str(json).map_err(|e| format!("réponse WFS illisible : {e}"))?;
-    Ok(valeur["features"].as_array().cloned().unwrap_or_default())
+    valeur
+        .get("features")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .ok_or_else(|| "réponse WFS sans champ « features »".to_owned())
 }
 
 /// Numéro de route sans doublon, ordre gardé : « D905/D905 » donne « D905 ».
@@ -2013,6 +2017,13 @@ mod tests {
         assert_eq!(cache.lire("b"), None);
         assert_eq!(cache.lire("a"), Some(lieu("A")));
         assert_eq!(cache.lire("c"), Some(lieu("C")));
+    }
+
+    #[test]
+    fn features_refuse_un_json_sans_tableau_features() {
+        assert!(features(r#"{"error":"quota"}"#).is_err());
+        assert!(features(r#"{"features":"pas un tableau"}"#).is_err());
+        assert_eq!(features(r#"{"features":[]}"#).expect("vide").len(), 0);
     }
 
     /// Essai contre les vrais services, sur trois points : `cargo test -p services lieu_reel -- --ignored --nocapture`.

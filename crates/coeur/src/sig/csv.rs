@@ -397,13 +397,16 @@ fn analyser_type_wkt(entete: &str) -> (String, bool) {
 }
 
 fn parser_sommet_wkt(texte: &str, avec_z: bool) -> Option<SommetBrut> {
-    let mut vals = texte
-        .split_whitespace()
-        .filter_map(|v| v.parse::<f64>().ok().filter(|n| n.is_finite()));
-    let x = vals.next()?;
-    let y = vals.next()?;
-    let z = vals.next().filter(|_| avec_z);
-    Some((x, y, z))
+    let mut vals = Vec::new();
+    for jeton in texte.split_whitespace() {
+        let n = jeton.parse::<f64>().ok().filter(|n| n.is_finite())?;
+        vals.push(n);
+    }
+    if !(2..=4).contains(&vals.len()) {
+        return None;
+    }
+    let z = vals.get(2).copied().filter(|_| avec_z);
+    Some((vals[0], vals[1], z))
 }
 
 fn parser_liste_sommets_wkt(texte: &str, avec_z: bool) -> Option<Vec<SommetBrut>> {
@@ -571,6 +574,17 @@ mod tests {
         assert_eq!(
             altitudes("LINESTRINGZ (5 47 1, 5.1 47 2)"),
             [Some(1.0), Some(2.0)]
+        );
+    }
+
+    #[test]
+    fn parser_sommet_wkt_refuse_les_jetons_invalides() {
+        assert_eq!(parser_sommet_wkt("1 abc 2", true), None);
+        assert_eq!(parser_sommet_wkt("1 NaN", false), None);
+        assert_eq!(parser_sommet_wkt("1 2 3 4 5", true), None);
+        assert_eq!(
+            parser_sommet_wkt("1 2 3", true),
+            Some((1.0, 2.0, Some(3.0)))
         );
     }
 }

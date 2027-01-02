@@ -28,7 +28,7 @@ pub struct Description {
 }
 
 /// Une image copiée de la carte graphique, et l'ordre de ses canaux.
-pub(super) struct Copie {
+pub struct Copie {
     copie: CopieImage,
     /// Rouge et bleu échangés (format de certains écrans).
     bleu_en_tete: bool,

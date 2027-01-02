@@ -42,7 +42,6 @@ use eframe::egui::{
 use geo::geodesie::{EmpriseWgs84, LonLat};
 use interface::tache::Tache;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use rfd::FileDialog;
 use serde::{Deserialize, Serialize};
 use services::ClientWeb;
 use services::altimetrie::altitudes_sol;
@@ -52,7 +51,7 @@ use walkers::Projector;
 
 use crate::carte::projeter;
 use crate::carte::remplissage::maillage_du_polygone;
-use crate::enregistrer_sous::enregistrer_sous;
+use crate::enregistrer_sous::{dialogue_fichier, enregistrer_sous};
 use crate::historique::Historique;
 use crate::mesures::dessin_hauteur::{Cadre, projeter_sur_segment};
 use crate::mesures::mesure_hauteur::hauteur_camera;
@@ -624,6 +623,13 @@ impl SessionSig {
                     }
                     match res {
                         Ok(points) => {
+                            const ALTITUDES_SOL_MAX: usize = 4_000;
+                            if c.altitudes_sol.len().saturating_add(points.len())
+                                > ALTITUDES_SOL_MAX
+                            {
+                                c.altitudes_sol.clear();
+                                c.altitudes_demandees.clear();
+                            }
                             for (pos, z) in points {
                                 c.altitudes_sol.insert(cle_sol(pos.lon, pos.lat), z);
                             }
@@ -691,15 +697,14 @@ impl SessionSig {
         if self.tache_fichier.is_some() {
             return;
         }
-        let mut dialogue = FileDialog::new()
+        let mut dialogue = dialogue_fichier(fenetre)
             .set_title("Importer une couche SIG")
             .add_filter(
                 "Couches SIG (GeoJSON, Shapefile, CSV)",
                 &[
                     "geojson", "json", "zip", "shp", "dbf", "prj", "cpg", "csv", "txt",
                 ],
-            )
-            .set_parent(fenetre);
+            );
         if let Some(dossier) = dossier_defaut() {
             dialogue = dialogue.set_directory(dossier);
         }
@@ -748,11 +753,10 @@ impl SessionSig {
         let chemin_existant = c.chemin_geojson.clone();
         let nom_propose = format!("{}.geojson", base_nom(&c.nom));
         let dialogue = if chemin_existant.is_none() {
-            let mut d = FileDialog::new()
+            let mut d = dialogue_fichier(fenetre)
                 .set_title("Enregistrer la couche en GeoJSON")
                 .set_file_name(&nom_propose)
-                .add_filter("GeoJSON", &["geojson"])
-                .set_parent(fenetre);
+                .add_filter("GeoJSON", &["geojson"]);
             if let Some(dossier) = dossier_defaut() {
                 d = d.set_directory(dossier);
             }
@@ -809,11 +813,10 @@ impl SessionSig {
             }
         };
         let nom_propose = format!("{}-recale.geojson", base_nom(&c.nom));
-        let mut dialogue = FileDialog::new()
+        let mut dialogue = dialogue_fichier(fenetre)
             .set_title("Exporter la couche en GeoJSON")
             .set_file_name(&nom_propose)
-            .add_filter("GeoJSON", &["geojson"])
-            .set_parent(fenetre);
+            .add_filter("GeoJSON", &["geojson"]);
         if let Some(dossier) = dossier_defaut() {
             dialogue = dialogue.set_directory(dossier);
         }
@@ -844,11 +847,10 @@ impl SessionSig {
         };
         let contenu = ecrire_csv(&c.couche);
         let nom_propose = format!("{}.csv", base_nom(&c.nom));
-        let mut dialogue = FileDialog::new()
+        let mut dialogue = dialogue_fichier(fenetre)
             .set_title("Exporter la couche en CSV")
             .set_file_name(&nom_propose)
-            .add_filter("CSV", &["csv"])
-            .set_parent(fenetre);
+            .add_filter("CSV", &["csv"]);
         if let Some(dossier) = dossier_defaut() {
             dialogue = dialogue.set_directory(dossier);
         }

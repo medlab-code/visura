@@ -13,7 +13,8 @@ use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageFormat};
 use interface::tache::Tache;
 use resvg::tiny_skia;
-use rfd::FileDialog;
+
+use crate::enregistrer_sous::dialogue_fichier;
 
 use crate::simulation::textures_panneaux::{COTE, marge, rasteriser};
 
@@ -269,10 +270,9 @@ impl Import {
         if !std::mem::take(&mut self.demande) || self.tache.is_some() {
             return;
         }
-        let dialogue = FileDialog::new()
+        let dialogue = dialogue_fichier(cadre)
             .set_title("Importer un dessin de panneau")
-            .add_filter("Dessins (SVG, PNG, JPEG)", &["svg", "png", "jpg", "jpeg"])
-            .set_parent(cadre);
+            .add_filter("Dessins (SVG, PNG, JPEG)", &["svg", "png", "jpg", "jpeg"]);
         self.tache = Some(Tache::lancer(contexte, move || {
             dialogue.pick_file().map(|c| lire(&c)).transpose()
         }));

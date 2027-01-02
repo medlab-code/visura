@@ -22,7 +22,8 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     EXIT_PROCESS_DEBUG_EVENT, GetThreadContext, LOAD_DLL_DEBUG_EVENT,
     MINIDUMP_EXCEPTION_INFORMATION, MiniDumpIgnoreInaccessibleMemory, MiniDumpWithDataSegs,
     MiniDumpWithHandleData, MiniDumpWithIndirectlyReferencedMemory, MiniDumpWithThreadInfo,
-    MiniDumpWithUnloadedModules, MiniDumpWriteDump, WaitForDebugEventEx,
+    MiniDumpWithUnloadedModules, MiniDumpWriteDump, RaiseException, UNLOAD_DLL_DEBUG_EVENT,
+    WaitForDebugEventEx,
 };
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::{
@@ -89,10 +90,10 @@ pub fn main() {
     avertir(&texte);
 }
 
-/// Lit une adresse interdite.
+/// Déclenche une exception d'accès mémoire volontaire sans comportement indéfini Rust.
 fn planter() -> ! {
-    unsafe { std::ptr::read_volatile(std::ptr::without_provenance::<u32>(8)) };
-    unreachable!("Windows arrête le programme à la lecture interdite")
+    unsafe { RaiseException(0xC000_0005, 0, 0, null()) };
+    unreachable!("Windows arrête le programme sur l'exception")
 }
 
 struct Bilan {
@@ -213,6 +214,10 @@ impl Surveillance {
                     let info = evenement.u.LoadDll;
                     self.retenir_le_module(info.hFile, info.lpBaseOfDll);
                 }
+                UNLOAD_DLL_DEBUG_EVENT => {
+                    let debut = evenement.u.UnloadDll.lpBaseOfDll as usize;
+                    self.modules.remove(&debut);
+                }
                 EXCEPTION_DEBUG_EVENT => {
                     let info = evenement.u.Exception;
                     return (self.erreur(evenement, &info), None);
@@ -305,6 +310,8 @@ fn ecrire_l_analyse(
     let fichier = File::create(chemin)?;
     let mut registres = registres_du_fil(evenement.dwThreadId)?;
     let mut description = info.ExceptionRecord;
+    // Avec `ClientPointers: 0`, le pointeur chaîné désignerait l'espace mémoire du processus surveillé.
+    description.ExceptionRecord = std::ptr::null_mut();
     let mut pointeurs = EXCEPTION_POINTERS {
         ExceptionRecord: &mut description,
         ContextRecord: &mut registres.0,
@@ -332,7 +339,10 @@ fn ecrire_l_analyse(
         )
     };
     if ecrit == 0 {
-        return Err(io::Error::last_os_error());
+        let erreur = io::Error::last_os_error();
+        drop(fichier);
+        let _ = std::fs::remove_file(chemin);
+        return Err(erreur);
     }
     Ok(())
 }

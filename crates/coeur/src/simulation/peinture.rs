@@ -297,6 +297,11 @@ impl Chantier<'_> {
 
     /// Un aplat : le ruban d'une ligne continue, avec assez de colonnes pour suivre le sol sur sa largeur.
     fn aplat(&mut self, aplat: Aplat) {
+        /// Plafond de colonnes transversales pour qu'un fichier corrompu ne sature pas la mémoire.
+        const COLONNES_MAX: usize = 200;
+        if !aplat.largeur.is_finite() || aplat.largeur <= 0.0 {
+            return;
+        }
         let (debut, fin) = self.bornes(aplat.debut, aplat.fin);
         if fin <= debut {
             return;
@@ -318,7 +323,7 @@ impl Chantier<'_> {
             debut_prolonge: aplat.debut.is_none() && debut < -self.droit,
             fin_donnee: aplat.fin.is_some(),
             // Une colonne de plus pour la marge : le pas en travers reste sous celui des stations
-            colonnes: (aplat.largeur / PAS_DES_STATIONS).ceil() as usize + 2,
+            colonnes: ((aplat.largeur / PAS_DES_STATIONS).ceil() as usize + 2).min(COLONNES_MAX),
         };
         self.ruban(&ruban, habit, |_| aplat.decalage);
     }
@@ -796,5 +801,30 @@ mod tests {
             let (_, decalage) = reference.courbe().projeter(sol);
             assert!((decalage - (-2.0 + f64::from(s.e))).abs() < 1e-3, "{s:?}");
         }
+    }
+
+    #[test]
+    fn un_aplat_demesure_est_borne_et_une_largeur_invalide_est_ignoree() {
+        for largeur in [0.0, -2.0, f64::NAN, f64::INFINITY] {
+            let p = peindre(
+                &bord(3.0),
+                Objet::Aplat(Aplat {
+                    largeur,
+                    ..Aplat::default()
+                }),
+                50.0,
+            );
+            assert!(p.vide() && p.indices.is_empty(), "largeur={largeur}");
+        }
+        let p = peindre(
+            &bord(3.0),
+            Objet::Aplat(Aplat {
+                largeur: 1e7,
+                ..Aplat::default()
+            }),
+            50.0,
+        );
+        assert!(!p.vide());
+        assert!(p.sommets.len() < 100_000, "sommets={}", p.sommets.len());
     }
 }

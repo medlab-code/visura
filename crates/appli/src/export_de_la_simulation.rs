@@ -141,17 +141,29 @@ impl Visura {
             || fichier_image::nom_sans_lieu(horloge::maintenant(), id),
             str::to_owned,
         );
-        let mut renderer = wgpu.renderer.write();
-        let rendue = match renderer.callback_resources.get_mut::<RenduPhoto>() {
-            Some(rendu) => self.hauteur.simulation.mettre_en_ecriture(
-                contexte,
-                (&wgpu.device, &wgpu.queue),
-                rendu,
-                (&photo.fiche, photo.sd_gardee().as_ref()),
-                (vue.numero, nom),
-            ),
-            None => Err("la photo n'est pas affichée".to_owned()),
+        let complete = self
+            .hauteur
+            .simulation
+            .simulation_complete(id, photo.sd_gardee().as_ref());
+        let copies = {
+            let mut renderer = wgpu.renderer.write();
+            match renderer.callback_resources.get_mut::<RenduPhoto>() {
+                Some(rendu) => self.hauteur.simulation.rendre_la_vue_pour_export(
+                    (&wgpu.device, &wgpu.queue),
+                    rendu,
+                    complete.as_ref(),
+                ),
+                None => Err("la photo n'est pas affichée".to_owned()),
+            }
         };
+        let rendue = copies.and_then(|copies| {
+            self.hauteur.simulation.enregistrer_les_copies(
+                contexte,
+                copies,
+                &photo.fiche,
+                (vue.numero, nom),
+            )
+        });
         if let Some(file) = self.hauteur.simulation.export.file() {
             match rendue {
                 Ok(()) => file.rendue(Instant::now()),

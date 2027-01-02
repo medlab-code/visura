@@ -1145,7 +1145,8 @@ pub(super) fn complete_with(
     }
     let mut prev: Option<(usize, Vec<(i32, i32)>)> = None;
     let mut result = None;
-    for (li, level) in pyramid.iter().enumerate().rev() {
+    let nb_niveaux = pyramid.len();
+    for (li, level) in pyramid.into_iter().enumerate().rev() {
         ctl.check()?;
         let (lw, lh) = (level.w, level.h);
         let (valid, valid_list) =
@@ -1165,7 +1166,7 @@ pub(super) fn complete_with(
             cha,
             ch,
             r: ri,
-            img: level.img.clone(),
+            img: level.img,
             hole: &level.hole,
             blocked: &level.blocked,
             valid,
@@ -1218,7 +1219,7 @@ pub(super) fn complete_with(
         }
         // Wide random search at the coarsest level, where the structure is decided; finer levels
         // refine the upsampled field locally.
-        let coarsest = li + 1 == pyramid.len();
+        let coarsest = li + 1 == nb_niveaux;
         let full = lw.max(lh) as i32;
         for it in 0..p.max_iters.max(1) {
             ctl.check()?;

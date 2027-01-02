@@ -17,10 +17,11 @@ use eframe::egui::Context;
 use geo::geodesie::LonLat;
 use interface::tache::Tache;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use rfd::FileDialog;
 use services::panoramax::{Photo, lien_photo};
 
-use crate::enregistrer_sous::{dossier_propose, enregistrer_sous, nom_du_fichier};
+use crate::enregistrer_sous::{
+    dialogue_fichier, dossier_propose, enregistrer_sous, nom_du_fichier,
+};
 use crate::horloge;
 use crate::mesures::mesure_carte::{MesureCarte, Resultat};
 use crate::mesures::mesure_hauteur::{Mesure, Mesures, est_inclinee};
@@ -384,11 +385,10 @@ impl ExportMesures {
             sans_valeur,
         } = contenu(mesures);
         let extension = format.extension();
-        let mut dialogue = FileDialog::new()
+        let mut dialogue = dialogue_fichier(fenetre)
             .set_title(format!("Exporter les mesures en {}", format.nom()))
             .set_file_name(nom_propose(format))
-            .add_filter(format.nom(), &[extension])
-            .set_parent(fenetre);
+            .add_filter(format.nom(), &[extension]);
         if let Some(dossier) = dossier_propose() {
             dialogue = dialogue.set_directory(dossier);
         }

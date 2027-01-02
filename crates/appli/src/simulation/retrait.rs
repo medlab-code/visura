@@ -142,6 +142,8 @@ impl Retraits {
             && !voulus.iter().any(|(cle, _)| *cle == travail.cle)
         {
             travail.annuler.store(true, Ordering::Relaxed);
+            // Détache l'ancien fil annulé pour ne pas bloquer le lancement immédiat de la demande courante.
+            self.travail = None;
         }
         if let Some(sources) = sources
             && libre

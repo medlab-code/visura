@@ -285,3 +285,25 @@ fn les_options_de_mat_et_la_proportion_s_enregistrent_et_se_relisent() {
         assert!(err.contains("échelle"), "{err}");
     }
 }
+
+#[test]
+fn un_aplat_de_largeur_invalide_ou_demesuree_est_refuse() {
+    let mut simulation = complete();
+    simulation.ajouter(Objet::Aplat(Aplat::default()));
+    let ecrit = texte(&simulation);
+    let valeur: Value = serde_json::from_str(&ecrit).expect("JSON");
+    let rang = valeur["amenagements"][0]["objets"]
+        .as_array()
+        .expect("objets")
+        .len()
+        - 1;
+    for mauvaise in [1e7, -1.0, 0.0] {
+        let mut abime = valeur.clone();
+        abime["amenagements"][0]["objets"][rang]["objet"]["Aplat"]["largeur"] =
+            serde_json::json!(mauvaise);
+        let err = SimulationGardee::lire(&abime.to_string())
+            .err()
+            .expect("refus attendu");
+        assert!(err.contains("dimension"), "{mauvaise} : {err}");
+    }
+}

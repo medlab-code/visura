@@ -6,6 +6,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use geo::Point2;
 use geo::geodesie::{LonLat, lambert93_vers_wgs84, wgs84_vers_lambert93};
@@ -249,15 +250,41 @@ pub(crate) fn requete_wfs_geojson(
     }
     let paires: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let url = construire_url_requete(URL_WFS, &paires);
-    let rep = client
-        .http()
-        .get(&url)
-        .send()
-        .map_err(|e| format!("requête WFS impossible : {e}"))?;
-    if !rep.status().is_success() {
-        return Err(format!("service WFS : HTTP {}", rep.status()));
+    const ESSAIS_MAX: usize = 3;
+    const ECART_WFS: Duration = Duration::from_millis(120);
+    let mut derniere_erreur = String::new();
+    for essai in 1..=ESSAIS_MAX {
+        client.cadencer_wfs(ECART_WFS);
+        match client.http().get(&url).send() {
+            Ok(rep) if rep.status().is_success() => {
+                return reponse::texte(rep).map_err(|e| format!("réponse WFS illisible : {e}"));
+            }
+            Ok(rep) if rep.status().as_u16() == 429 => {
+                let delai = crate::attente_apres_429(&rep);
+                client.repousser_wfs(delai);
+                derniere_erreur = "service WFS saturé (HTTP 429)".to_owned();
+                if essai < ESSAIS_MAX {
+                    std::thread::sleep(delai);
+                }
+            }
+            Ok(rep) if rep.status().is_server_error() => {
+                derniere_erreur = format!("service WFS : HTTP {}", rep.status());
+                if essai < ESSAIS_MAX {
+                    std::thread::sleep(Duration::from_millis(300 * essai as u64));
+                }
+            }
+            Ok(rep) => {
+                return Err(format!("service WFS : HTTP {}", rep.status()));
+            }
+            Err(e) => {
+                derniere_erreur = format!("requête WFS impossible : {e}");
+                if essai < ESSAIS_MAX {
+                    std::thread::sleep(Duration::from_millis(300 * essai as u64));
+                }
+            }
+        }
     }
-    reponse::texte(rep).map_err(|e| format!("réponse WFS illisible : {e}"))
+    Err(derniere_erreur)
 }
 
 /// Récupère le contour simplifié de la commune contenant `position`.

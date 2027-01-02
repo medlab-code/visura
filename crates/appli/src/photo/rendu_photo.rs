@@ -499,18 +499,24 @@ impl RenduPhoto {
         if self.simulation == simulation {
             return false;
         }
-        if let Some(simulation) = &simulation {
-            self.rendu_simulation
-                .get_or_insert_with(|| {
-                    RenduSimulation::new(
-                        device,
-                        queue,
-                        &self.disposition_panorama,
-                        &self.disposition,
-                        self.format,
-                    )
-                })
-                .ecrire(device, queue, simulation);
+        match &simulation {
+            Some(simulation) => {
+                self.rendu_simulation
+                    .get_or_insert_with(|| {
+                        RenduSimulation::new(
+                            device,
+                            queue,
+                            &self.disposition_panorama,
+                            &self.disposition,
+                            self.format,
+                        )
+                    })
+                    .ecrire(device, queue, simulation);
+            }
+            None => {
+                // Libère les textures plein écran, les pièces et les tampons VRAM hors mode simulation.
+                self.rendu_simulation = None;
+            }
         }
         self.simulation = simulation;
         self.version_de_la_simulation += 1;
@@ -611,6 +617,10 @@ impl RenduPhoto {
         taille: [u32; 2],
         simulation: &SimulationAPoser,
     ) -> Option<[wgpu::Texture; 2]> {
+        let limite = device.limits().max_texture_dimension_2d;
+        if taille[0] == 0 || taille[1] == 0 || taille[0].max(taille[1]) > limite {
+            return None;
+        }
         let (mut parametres, table) = self.affiche?;
         if parametres.projection != ProjectionImage::Equirectangulaire {
             return None;

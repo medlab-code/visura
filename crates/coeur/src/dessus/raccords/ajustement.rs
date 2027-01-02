@@ -99,6 +99,9 @@ struct Solution {
 /// [`MESURES_MIN`].
 fn moindres_carres(lignes: &[f64], y: &[f64], a_priori: &[f64]) -> Result<Solution, usize> {
     let k = a_priori.len();
+    if k == 0 {
+        return Err(0);
+    }
     let mut retenues = vec![true; y.len()];
     let mut solution = Vec::new();
     let mut ecart_type = 0.0;
@@ -447,5 +450,10 @@ mod tests {
     fn trop_peu_de_mesures_est_refuse() {
         let (lignes, y) = droite(15, 0.0);
         assert_eq!(moindres_carres(&lignes, &y, &[1.0, 1.0]).err(), Some(15));
+    }
+
+    #[test]
+    fn aucune_inconnue_libre_est_refuse_sans_panique() {
+        assert_eq!(moindres_carres(&[], &[], &[]).err(), Some(0));
     }
 }

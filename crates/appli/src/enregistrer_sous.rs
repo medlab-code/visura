@@ -8,8 +8,25 @@ use std::process::{Command, Stdio};
 
 use eframe::egui::{Id, Label, RichText, Ui};
 use interface::theme::COULEUR_DANGER;
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use rfd::FileDialog;
 use services::fichier::ecrire_atomique;
+
+/// Fenêtre de choix de fichier destinée à s'exécuter sur un fil de fond.
+/// Sous Linux et macOS, elle est rattachée à `fenetre` (portail XDG / Wayland). Sous Windows, `IFileDialog::Show`
+/// appelé depuis un autre fil que celui propriétaire du `HWND` expose à des blocages COM inter-threads : on
+/// n'attache donc pas de parent.
+pub fn dialogue_fichier(fenetre: &(impl HasWindowHandle + HasDisplayHandle)) -> FileDialog {
+    #[cfg(not(target_os = "windows"))]
+    {
+        FileDialog::new().set_parent(fenetre)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = fenetre;
+        FileDialog::new()
+    }
+}
 
 /// Dossier proposé : Téléchargements, à défaut le dossier personnel.
 pub fn dossier_propose() -> Option<PathBuf> {

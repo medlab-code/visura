@@ -25,7 +25,7 @@ use self::medias::{encoder_rgb_jpeg, preparer_carte_pdf, preparer_photo_pdf};
 use self::pdf::{DonneesPdf, SourceTerrainPdf, encoder_pdf};
 use self::png::{DonneesPng, encoder_png, largeur_logique};
 use self::polices::Polices;
-use crate::enregistrer_sous::{enregistrer_sous, nom_du_fichier};
+use crate::enregistrer_sous::{dialogue_fichier, enregistrer_sous, nom_du_fichier};
 use crate::horloge;
 use crate::photo::fichier_image;
 use crate::photo::rendu_photo::CopieVignette;
@@ -307,17 +307,17 @@ fn dialogue_enregistrer(
     dossier: Option<PathBuf>,
     fenetre: Option<&eframe::Frame>,
 ) -> FileDialog {
-    let mut dialogue = FileDialog::new()
-        .set_title("Enregistrer le profil")
-        .set_file_name(nom)
-        .add_filter(libelle_filtre, extensions);
+    let mut dialogue = match fenetre {
+        Some(f) => dialogue_fichier(f),
+        None => FileDialog::new(),
+    }
+    .set_title("Enregistrer le profil")
+    .set_file_name(nom)
+    .add_filter(libelle_filtre, extensions);
     if let Some(dossier) = dossier {
         dialogue = dialogue.set_directory(dossier);
     }
-    match fenetre {
-        Some(f) => dialogue.set_parent(f),
-        None => dialogue,
-    }
+    dialogue
 }
 
 /// Date du jour en `JJ/MM/AAAA`.

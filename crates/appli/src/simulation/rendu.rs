@@ -456,6 +456,9 @@ impl RenduSimulation {
         cible: &Cible<'_>,
         photo: impl FnOnce(&mut wgpu::RenderPass<'_>),
     ) {
+        if cible.taille[0] == 0 || cible.taille[1] == 0 {
+            return;
+        }
         self.ecrire_la_coupe(queue, cible.vehicule_a_l_ecran);
         // La photo est posée partout, les couches à droite du volet seulement
         let volet = self.volet;
@@ -534,8 +537,11 @@ fn passe_liee<'a>(
     let mut passe = passe_de_couche(encodeur, cible.vue, false);
     if let Some(part) = volet {
         let [largeur, hauteur] = cible.taille;
-        let gauche = ((part * largeur as f32).round().max(0.0) as u32).min(largeur - 1);
-        passe.set_scissor_rect(gauche, 0, largeur - gauche, hauteur);
+        if largeur > 0 && hauteur > 0 {
+            let gauche =
+                ((part * largeur as f32).round().max(0.0) as u32).min(largeur.saturating_sub(1));
+            passe.set_scissor_rect(gauche, 0, largeur - gauche, hauteur);
+        }
     }
     passe.set_bind_group(0, cible.panorama, &[]);
     passe.set_bind_group(1, cible.uniforme, &[]);

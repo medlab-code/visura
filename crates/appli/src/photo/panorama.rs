@@ -160,6 +160,32 @@ fn ecrire_texture(queue: &wgpu::Queue, texture: &wgpu::Texture, couche: u32, ima
     );
 }
 
+/// Complète une tuile de bord plus petite que la grille en répétant son dernier pixel valide à droite et en bas, pour
+/// éviter les texels résiduels d'une photo précédente et un liseré noir au filtrage bilinéaire.
+fn completer_tuile(image: &Image, largeur: u32, hauteur: u32) -> Image {
+    let mut rgba = vec![0u8; 4 * largeur as usize * hauteur as usize];
+    for y in 0..hauteur {
+        let sy = y.min(image.hauteur - 1) as usize;
+        let dest_ligne = 4 * y as usize * largeur as usize;
+        let src_ligne = 4 * sy * image.largeur as usize;
+        let copie = 4 * image.largeur as usize;
+        rgba[dest_ligne..dest_ligne + copie]
+            .copy_from_slice(&image.rgba[src_ligne..src_ligne + copie]);
+        if image.largeur < largeur {
+            let dernier = &image.rgba[src_ligne + copie - 4..src_ligne + copie];
+            for x in image.largeur..largeur {
+                let d = dest_ligne + 4 * x as usize;
+                rgba[d..d + 4].copy_from_slice(dernier);
+            }
+        }
+    }
+    Image {
+        largeur,
+        hauteur,
+        rgba,
+    }
+}
+
 /// Image non vide, dont les pixels correspondent aux dimensions, et que la carte graphique accepte.
 fn dimensions_valides(image: &Image, limite: u32) -> bool {
     image.largeur > 0
@@ -347,7 +373,13 @@ impl Panorama {
                 {
                     return;
                 }
-                ecrire_texture(queue, &self.tuiles, couche as u32, &image);
+                if image.largeur < grille.largeur_tuile || image.hauteur < grille.hauteur_tuile {
+                    let complete =
+                        completer_tuile(&image, grille.largeur_tuile, grille.hauteur_tuile);
+                    ecrire_texture(queue, &self.tuiles, couche as u32, &complete);
+                } else {
+                    ecrire_texture(queue, &self.tuiles, couche as u32, &image);
+                }
                 return;
             }
         }
@@ -382,5 +414,30 @@ mod tests {
             dimensions_tuiles(Some(grille_16()), 3)
         );
         assert_eq!(dimensions_tuiles(None, 0), [1, 1, 2]);
+    }
+
+    #[test]
+    fn une_tuile_de_bord_est_completee_avec_ses_bords() {
+        let petite = Image {
+            largeur: 2,
+            hauteur: 2,
+            rgba: vec![
+                1, 2, 3, 255, 10, 20, 30, 255, // ligne 0
+                4, 5, 6, 255, 40, 50, 60, 255, // ligne 1
+            ],
+        };
+        let complete = completer_tuile(&petite, 4, 3);
+        assert_eq!((complete.largeur, complete.hauteur), (4, 3));
+        assert_eq!(complete.rgba.len(), 4 * 4 * 3);
+        let pixel = |x: usize, y: usize| {
+            let i = 4 * (y * 4 + x);
+            &complete.rgba[i..i + 4]
+        };
+        assert_eq!(pixel(0, 0), &[1, 2, 3, 255]);
+        assert_eq!(pixel(1, 0), &[10, 20, 30, 255]);
+        assert_eq!(pixel(2, 0), &[10, 20, 30, 255]);
+        assert_eq!(pixel(3, 0), &[10, 20, 30, 255]);
+        assert_eq!(pixel(0, 2), &[4, 5, 6, 255]);
+        assert_eq!(pixel(3, 2), &[40, 50, 60, 255]);
     }
 }

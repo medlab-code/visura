@@ -163,7 +163,11 @@ struct LigneDuPont<'a> {
 
 impl<'a> LigneDuPont<'a> {
     fn nouvelle(lignes: Vec<&'a [PointLocal]>) -> Self {
-        let tous: Vec<PointLocal> = lignes.iter().flat_map(|ligne| bouts(ligne)).collect();
+        let tous: Vec<PointLocal> = lignes
+            .iter()
+            .filter(|ligne| ligne.len() >= 2)
+            .flat_map(|ligne| bouts(ligne))
+            .collect();
         // Un bout partagé par deux tronçons est au milieu du pont.
         let seul =
             |p: &PointLocal| tous.iter().filter(|q| distance(*p, **q) < CONTACT).count() == 1;

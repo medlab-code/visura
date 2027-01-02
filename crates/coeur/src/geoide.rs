@@ -82,25 +82,30 @@ fn lire_entrees(octets: &[u8]) -> Result<Entrees<'_>, ErreurGeoide> {
     let nombre = lire_u16(octets, repertoire)? as usize;
     let mut entrees = HashMap::new();
     for i in 0..nombre {
-        let entree = repertoire + 2 + 12 * i;
+        let entree = 12usize
+            .checked_mul(i)
+            .and_then(|d| d.checked_add(2))
+            .and_then(|d| repertoire.checked_add(d))
+            .ok_or(ErreurGeoide::Illisible)?;
         let etiquette = lire_u16(octets, entree)?;
         let genre = lire_u16(octets, entree + 2)?;
         let compte = lire_u32(octets, entree + 4)? as usize;
-        let taille_valeur = match genre {
+        let taille_valeur: usize = match genre {
             3 => 2,
             4 | 11 => 4,
             12 => 8,
             _ => 1,
         };
-        let taille = taille_valeur * compte;
+        let taille = taille_valeur
+            .checked_mul(compte)
+            .ok_or(ErreurGeoide::Illisible)?;
         let debut = if taille <= 4 {
             entree + 8
         } else {
             lire_u32(octets, entree + 8)? as usize
         };
-        let brut = octets
-            .get(debut..debut.saturating_add(taille))
-            .ok_or(ErreurGeoide::Illisible)?;
+        let fin = debut.checked_add(taille).ok_or(ErreurGeoide::Illisible)?;
+        let brut = octets.get(debut..fin).ok_or(ErreurGeoide::Illisible)?;
         entrees.insert(
             etiquette,
             Entree {
@@ -214,6 +219,12 @@ impl Grille {
         };
         let (adresses, tailles) = (entiers(&t, 324), entiers(&t, 325));
         let tuiles_par_ligne = colonnes.div_ceil(largeur_tuile);
+        let tuiles_attendues = tuiles_par_ligne
+            .checked_mul(lignes.div_ceil(hauteur_tuile))
+            .ok_or(ErreurGeoide::FormatInattendu)?;
+        if adresses.len() != tailles.len() || adresses.len() > tuiles_attendues {
+            return Err(ErreurGeoide::FormatInattendu);
+        }
         for (k, (&debut, &taille)) in adresses.iter().zip(&tailles).enumerate() {
             let compresse = octets
                 .get(debut..debut.saturating_add(taille))
@@ -396,5 +407,10 @@ mod tests {
             Grille::decoder(&FICHIER_RAF20[..8]).err(),
             Some(ErreurGeoide::Illisible)
         );
+        // Compte démesuré sur une étiquette : refusé sans débordement.
+        let mut forge = FICHIER_RAF20.to_vec();
+        let rep = lire_u32(&forge, 4).unwrap() as usize;
+        forge[rep + 2 + 4..rep + 2 + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(Grille::decoder(&forge).err(), Some(ErreurGeoide::Illisible));
     }
 }

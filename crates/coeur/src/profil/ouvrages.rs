@@ -157,6 +157,9 @@ impl Tablier {
                 continue;
             };
             if d <= *d1 {
+                if (d1 - d0).abs() <= 1e-12 {
+                    return *z0;
+                }
                 return z0 + (z1 - z0) * (d - d0) / (d1 - d0);
             }
         }
@@ -311,17 +314,21 @@ fn culee_au_bout(
 
 /// Droite des moindres carrés des points : son altitude à la distance `d` et sa pente (m par m).
 fn ajustes(points: &[(f64, f64)], d: f64) -> (f64, f64) {
+    if points.is_empty() {
+        return (0.0, 0.0);
+    }
     let n = points.len() as f64;
     let md = points.iter().map(|&(x, _)| x).sum::<f64>() / n;
     let mz = points.iter().map(|&(_, z)| z).sum::<f64>() / n;
+    let sxx: f64 = points.iter().map(|&(x, _)| (x - md) * (x - md)).sum();
+    if sxx <= 1e-12 {
+        return (mz, 0.0);
+    }
     let pente = points
         .iter()
         .map(|&(x, z)| (x - md) * (z - mz))
         .sum::<f64>()
-        / points
-            .iter()
-            .map(|&(x, _)| (x - md) * (x - md))
-            .sum::<f64>();
+        / sxx;
     (mz + pente * (d - md), pente)
 }
 
@@ -526,6 +533,9 @@ fn creux_combles(
             if db - da > DIP_PORTEE {
                 break;
             }
+            if (db - da).abs() <= 1e-12 {
+                continue;
+            }
             let zb = points[j].1;
             for k in i + 1..j {
                 let z = za + (zb - za) * (points[k].0 - da) / (db - da);
@@ -536,9 +546,12 @@ fn creux_combles(
         }
     }
     fn sur_la_corde(points: &[(f64, f64)], m: usize, a: usize, b: usize) -> bool {
-        let interp = points[a].1
-            + (points[b].1 - points[a].1) * (points[m].0 - points[a].0)
-                / (points[b].0 - points[a].0);
+        let ecart = points[b].0 - points[a].0;
+        if ecart.abs() <= 1e-12 {
+            return true;
+        }
+        let interp =
+            points[a].1 + (points[b].1 - points[a].1) * (points[m].0 - points[a].0) / ecart;
         points[m].1 >= interp - DIP_TOL
     }
     fn plonge(points: &[(f64, f64)], a: usize, b: usize) -> bool {
@@ -1214,5 +1227,20 @@ mod tests {
         // La pente la plus forte est celle du tablier (à plat), pas celle du fond franchi
         assert!(a_plat(&en_long.points, 100.0));
         assert_eq!(en_long.la_plus_forte.map(|(p, _, _)| p), Some(0.0));
+    }
+
+    #[test]
+    fn abscisses_confondues_sans_nan() {
+        let tablier = Tablier {
+            de: 10.0,
+            a: 20.0,
+            ancres: vec![(10.0, 100.0), (10.0, 105.0), (20.0, 102.0)],
+            pente: None,
+            source: Source::Droite,
+        };
+        assert!(tablier.niveau(10.0).is_finite());
+        let (z, pente) = ajustes(&[(5.0, 100.0), (5.0, 102.0)], 5.0);
+        assert!(z.is_finite() && pente == 0.0);
+        assert_eq!(ajustes(&[], 0.0), (0.0, 0.0));
     }
 }

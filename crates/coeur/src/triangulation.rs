@@ -360,7 +360,7 @@ fn inverse_3x3(m: &[[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
         [d * h - e * g, b * g - a * h, a * e - b * d],
     ];
     let det = a * co[0][0] + b * co[1][0] + c * co[2][0];
-    if det.abs() < 1e-12 {
+    if !det.is_finite() || det.abs() < 1e-12 {
         return None;
     }
     Some(co.map(|ligne| ligne.map(|v| v / det)))
@@ -567,6 +567,10 @@ pub fn trianguler_3d(
                     sol_tire_des_photos(visees, x, y, origine)?
                 }
             };
+            if !sigma.is_finite() {
+                return None;
+            }
+            let sigma = sigma.max(1e-6);
             a[2][2] += 1.0 / (sigma * sigma);
             b[2] += z / (sigma * sigma);
         }
@@ -761,7 +765,7 @@ fn resultat_en_plan(
     for _ in 0..ITERATIONS {
         let (a11, a12, a22, b1, b2) = normales(&rayons, &poids);
         let det = a11 * a22 - a12 * a12;
-        if det.abs() < 1e-9 * plus_grand(a11 + a22, 1e-12).powi(2) {
+        if !det.is_finite() || det.abs() < 1e-9 * plus_grand(a11 + a22, 1e-12).powi(2) {
             return Err(ErreurTriangulation::Paralleles);
         }
         x = (a22 * b1 - a12 * b2) / det;
@@ -1554,6 +1558,23 @@ mod tests {
                 assert!(r.incertitude_relative <= r.incertitude);
             }
             assert!(depassements > 0, "l'essai doit couvrir le cas");
+        }
+    }
+
+    #[test]
+    fn inverse_3x3_et_altitude_nulle_sans_nan() {
+        let nan = [[f64::NAN, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert!(inverse_3x3(&nan).is_none());
+        let visees = [
+            visee_vers(point(-2.0, 0.0), point(0.0, 10.0)),
+            visee_vers(point(2.0, 0.0), point(0.0, 10.0)),
+        ];
+        let sol = AltitudeSol {
+            altitude: 300.0,
+            incertitude: 0.0,
+        };
+        if let Ok(r) = trianguler(&visees, true, Some(sol)) {
+            assert!(r.position.lon.is_finite() && r.position.lat.is_finite());
         }
     }
 }

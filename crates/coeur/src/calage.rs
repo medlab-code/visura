@@ -80,7 +80,7 @@ impl Inclinaison {
     fn depuis_verticale(verticale_vraie: Vecteur, sigma: f64, source: SourceInclinaison) -> Self {
         Self {
             verticale_vraie,
-            inclinaison: verticale_vraie[2].min(1.0).acos().to_degrees(),
+            inclinaison: verticale_vraie[2].clamp(-1.0, 1.0).acos().to_degrees(),
             vers_cap: cap_vers_lequel_elle_penche(verticale_vraie),
             sigma,
             source,
@@ -402,5 +402,11 @@ mod tests {
         // Photo inconnue : seul le cap est ramené dans [0, 360[
         assert_eq!(calage.redresser("x", 370.0, 4.0), (10.0, 4.0));
         assert_eq!(calage.incliner("x", -10.0, 4.0), (350.0, 4.0));
+    }
+
+    #[test]
+    fn depuis_verticale_borne_le_cosinus_a_moins_un() {
+        let i = Inclinaison::depuis_verticale([0.0, 0.0, -1.0001], 0.1, SourceInclinaison::LidarHd);
+        assert_eq!(i.inclinaison, 180.0);
     }
 }

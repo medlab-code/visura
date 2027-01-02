@@ -316,17 +316,27 @@ fn parser_enregistrement_shp(code: u32, bloc: &[u8]) -> Result<Option<GeometrieS
                 return Ok(None);
             }
             let nb = lire_u32_le(bloc, 36)? as usize;
-            let base_xy = 40;
-            let base_z = base_xy + nb * 16 + 16;
+            let base_xy = 40usize;
+            let Some(base_z) = nb
+                .checked_mul(16)
+                .and_then(|d| base_xy.checked_add(d))
+                .and_then(|d| d.checked_add(16))
+            else {
+                return Ok(None);
+            };
             // Le nombre annoncé n'est pas fiable : la réservation est bornée par les octets présents.
             let mut pts = Vec::with_capacity(nb.min(bloc.len() / 16));
             for i in 0..nb {
                 let x = lire_f64_le(bloc, base_xy + i * 16)?;
                 let y = lire_f64_le(bloc, base_xy + i * 16 + 8)?;
-                let z = (code == 18 && bloc.len() >= base_z + (i + 1) * 8)
-                    .then(|| lire_f64_le(bloc, base_z + i * 8))
-                    .transpose()?
-                    .filter(|v| v.is_finite() && *v > -1e38);
+                let z = (code == 18
+                    && i.checked_add(1)
+                        .and_then(|k| k.checked_mul(8))
+                        .and_then(|d| base_z.checked_add(d))
+                        .is_some_and(|fin| bloc.len() >= fin))
+                .then(|| lire_f64_le(bloc, base_z + i * 8))
+                .transpose()?
+                .filter(|v| v.is_finite() && *v > -1e38);
                 if x.is_finite() && y.is_finite() {
                     pts.push((x, y, z));
                 }
@@ -342,9 +352,20 @@ fn parser_enregistrement_shp(code: u32, bloc: &[u8]) -> Result<Option<GeometrieS
             if nb_parties == 0 || nb_points == 0 {
                 return Ok(None);
             }
-            let debut_parties = 44;
-            let debut_xy = debut_parties + nb_parties * 4;
-            let debut_z = debut_xy + nb_points * 16 + 16;
+            let debut_parties = 44usize;
+            let Some(debut_xy) = nb_parties
+                .checked_mul(4)
+                .and_then(|d| debut_parties.checked_add(d))
+            else {
+                return Ok(None);
+            };
+            let Some(debut_z) = nb_points
+                .checked_mul(16)
+                .and_then(|d| debut_xy.checked_add(d))
+                .and_then(|d| d.checked_add(16))
+            else {
+                return Ok(None);
+            };
             let a_z = code == 13 || code == 15;
 
             let mut indices = Vec::with_capacity(nb_parties.min(bloc.len() / 4));
@@ -546,7 +567,10 @@ fn extraire_zip(octets: &[u8], maximum: usize) -> Result<Vec<(String, Vec<u8>)>,
     let mut place = maximum;
 
     for _ in 0..nb_entrees {
-        if pos + 46 > octets.len() || octets[pos..pos + 4] != [0x50, 0x4B, 0x01, 0x02] {
+        let Some(fin_entete) = pos.checked_add(46) else {
+            break;
+        };
+        if fin_entete > octets.len() || octets[pos..fin_entete - 42] != [0x50, 0x4B, 0x01, 0x02] {
             break;
         }
         let drapeaux = u16::from_le_bytes([octets[pos + 8], octets[pos + 9]]);
@@ -566,9 +590,18 @@ fn extraire_zip(octets: &[u8], maximum: usize) -> Result<Vec<(String, Vec<u8>)>,
             octets[pos + 44],
             octets[pos + 45],
         ]);
-        let nom = String::from_utf8_lossy(octets.get(pos + 46..pos + 46 + len_nom).unwrap_or(&[]))
-            .into_owned();
-        pos += 46 + len_nom + len_extra + len_comm;
+        let Some(fin_nom) = fin_entete.checked_add(len_nom) else {
+            break;
+        };
+        let nom =
+            String::from_utf8_lossy(octets.get(fin_entete..fin_nom).unwrap_or(&[])).into_owned();
+        let Some(suivant) = fin_nom
+            .checked_add(len_extra)
+            .and_then(|d| d.checked_add(len_comm))
+        else {
+            break;
+        };
+        pos = suivant;
 
         if !est_utile(&nom) {
             continue;
@@ -581,8 +614,10 @@ fn extraire_zip(octets: &[u8], maximum: usize) -> Result<Vec<(String, Vec<u8>)>,
         }
         let taille_comp = taille_comp_u32 as usize;
         let loc_offset = loc_offset_u32 as usize;
-        if loc_offset + 30 > octets.len()
-            || octets[loc_offset..loc_offset + 4] != [0x50, 0x4B, 0x03, 0x04]
+        let Some(loc_fin) = loc_offset.checked_add(30) else {
+            continue;
+        };
+        if loc_fin > octets.len() || octets[loc_offset..loc_offset + 4] != [0x50, 0x4B, 0x03, 0x04]
         {
             continue;
         }
@@ -590,8 +625,16 @@ fn extraire_zip(octets: &[u8], maximum: usize) -> Result<Vec<(String, Vec<u8>)>,
             u16::from_le_bytes([octets[loc_offset + 26], octets[loc_offset + 27]]) as usize;
         let loc_extra =
             u16::from_le_bytes([octets[loc_offset + 28], octets[loc_offset + 29]]) as usize;
-        let data_debut = loc_offset + 30 + loc_nom + loc_extra;
-        let Some(compresse) = octets.get(data_debut..data_debut + taille_comp) else {
+        let Some(data_debut) = loc_fin
+            .checked_add(loc_nom)
+            .and_then(|d| d.checked_add(loc_extra))
+        else {
+            continue;
+        };
+        let Some(data_fin) = data_debut.checked_add(taille_comp) else {
+            continue;
+        };
+        let Some(compresse) = octets.get(data_debut..data_fin) else {
             continue;
         };
 

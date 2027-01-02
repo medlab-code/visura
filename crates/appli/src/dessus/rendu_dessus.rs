@@ -149,20 +149,15 @@ fn indices_du_maillage(cote: usize) -> Vec<u16> {
     indices
 }
 
-/// Tampon d'indices rempli.
-fn tampon_d_indices(device: &wgpu::Device, indices: &[u16]) -> wgpu::Buffer {
+/// Tampon d'indices rempli sans `mapped_at_creation` (évite une panique si le pilote refuse de mapper le tampon).
+fn tampon_d_indices(device: &wgpu::Device, queue: &wgpu::Queue, indices: &[u16]) -> wgpu::Buffer {
     let tampon = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("dessus : indices"),
         size: size_of_val(indices) as u64,
-        usage: wgpu::BufferUsages::INDEX,
-        mapped_at_creation: true,
+        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
     });
-    tampon
-        .slice(..)
-        .get_mapped_range_mut()
-        .expect("tampon d'indices accessible à sa création")
-        .copy_from_slice(bytemuck::cast_slice(indices));
-    tampon.unmap();
+    queue.write_buffer(&tampon, 0, bytemuck::cast_slice(indices));
     tampon
 }
 
@@ -404,9 +399,9 @@ impl RenduDessus {
             dessins,
             sommets,
             nombre_indices_maillage: indices_maillage.len() as u32,
-            indices_maillage: tampon_d_indices(device, &indices_maillage),
+            indices_maillage: tampon_d_indices(device, queue, &indices_maillage),
             // Deux triangles sur les quatre coins du sol plat : (0, 1, 2) et (1, 3, 2)
-            indices_sol_plat: tampon_d_indices(device, &[0, 1, 2, 1, 3, 2]),
+            indices_sol_plat: tampon_d_indices(device, queue, &[0, 1, 2, 1, 3, 2]),
             cible: None,
         }
     }
@@ -447,6 +442,10 @@ impl RenduDessus {
     /// neuve : elle est alors à enregistrer de nouveau auprès d'egui.
     fn preparer_la_cible(&mut self, device: &wgpu::Device, cadre: &Cadre) -> bool {
         let (largeur, hauteur) = (cadre.largeur_px, cadre.hauteur_px);
+        let limite = device.limits().max_texture_dimension_2d;
+        if largeur == 0 || hauteur == 0 || largeur > limite || hauteur > limite {
+            return false;
+        }
         if let Some(cible) = &self.cible
             && cible.texture.width() == largeur
             && cible.texture.height() == hauteur
@@ -514,6 +513,11 @@ impl RenduDessus {
         entrees: &Entrees,
     ) -> bool {
         let neuve = self.preparer_la_cible(device, entrees.cadre);
+        let (largeur, hauteur) = (entrees.cadre.largeur_px, entrees.cadre.hauteur_px);
+        let limite = device.limits().max_texture_dimension_2d;
+        if largeur == 0 || hauteur == 0 || largeur > limite || hauteur > limite {
+            return neuve;
+        }
         let Some(cible) = &self.cible else {
             return neuve;
         };
@@ -534,6 +538,7 @@ impl RenduDessus {
             .voisines
             .iter()
             .zip(&entrees.tables_voisines)
+            .take(teinte::VOISINES_MAX)
             .enumerate()
         {
             let slot = rang(*cote);

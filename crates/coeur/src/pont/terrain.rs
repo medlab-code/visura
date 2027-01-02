@@ -60,6 +60,18 @@ impl Lecture {
     /// `lignes` : tronçons du pont, celui de la photo en premier ; `largeur` : celle de la chaussée (m).
     pub fn preparer(lignes: &[&[PointLocal]], largeur: f64) -> Self {
         let axe = mettre_bout_a_bout(lignes);
+        if axe.len() < 2 {
+            let zero = PointLocal {
+                est: 0.0,
+                nord: 0.0,
+            };
+            return Self {
+                longueur: 0.0,
+                demi_largeur: largeur / 2.0,
+                culees: [vec![zero], vec![zero]],
+                coupes: Vec::new(),
+            };
+        }
         let total = longueur(&axe);
         let demi_largeur = largeur / 2.0;
         let portee = demi_largeur + RECHERCHE_DU_BORD + PORTEE_DU_DESSOUS;
@@ -190,8 +202,12 @@ fn niveau_entre(debut: Culee, fin: Culee, longueur: f64, part: f64) -> f64 {
 
 /// Les tronçons raccordés en une seule ligne, à partir du premier.
 fn mettre_bout_a_bout(lignes: &[&[PointLocal]]) -> Vec<PointLocal> {
-    let mut axe = lignes[0].to_vec();
-    let mut restants: Vec<&[PointLocal]> = lignes[1..].to_vec();
+    let mut valides = lignes.iter().copied().filter(|l| l.len() >= 2);
+    let Some(premiere) = valides.next() else {
+        return Vec::new();
+    };
+    let mut axe = premiere.to_vec();
+    let mut restants: Vec<&[PointLocal]> = valides.collect();
     for _ in 0..2 {
         // Le second passage prolonge l'autre bout
         axe.reverse();
@@ -209,9 +225,12 @@ fn mettre_bout_a_bout(lignes: &[&[PointLocal]]) -> Vec<PointLocal> {
 /// Rang de la ligne qui touche `bout`, et vrai si c'est par sa fin.
 fn raccord(bout: PointLocal, lignes: &[&[PointLocal]]) -> Option<(usize, bool)> {
     lignes.iter().enumerate().find_map(|(rang, ligne)| {
-        if distance(ligne[0], bout) < CONTACT {
+        let (Some(&debut), Some(&fin)) = (ligne.first(), ligne.last()) else {
+            return None;
+        };
+        if distance(debut, bout) < CONTACT {
             Some((rang, false))
-        } else if distance(ligne[ligne.len() - 1], bout) < CONTACT {
+        } else if distance(fin, bout) < CONTACT {
             Some((rang, true))
         } else {
             None
@@ -351,5 +370,19 @@ mod tests {
         nords.sort_by(f64::total_cmp);
         assert_eq!(nords, [0.0, 10.0, 20.0, 30.0]);
         assert_eq!(longueur(&axe), 30.0);
+    }
+
+    #[test]
+    fn preparer_sans_axe_valide_ne_panique_pas() {
+        let vide = Lecture::preparer(&[], 6.0);
+        assert_eq!(vide.longueur, 0.0);
+        assert!(vide.coupes.is_empty());
+        let un_point = [PointLocal {
+            est: 1.0,
+            nord: 2.0,
+        }];
+        let degenere = Lecture::preparer(&[&un_point], 6.0);
+        assert_eq!(degenere.longueur, 0.0);
+        assert!(degenere.coupes.is_empty());
     }
 }

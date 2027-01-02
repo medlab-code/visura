@@ -607,7 +607,9 @@ pub fn afficher(
         ui.ctx().request_repaint_after(REGROUPEMENT);
     }
     let attendre = hauteur.simulation.calcul_en_attente();
-    outils.capture.avancer(ui.ctx(), zone, attendre);
+    outils
+        .capture
+        .avancer(ui.ctx(), zone, &photo.fiche.id, attendre);
     action
 }
 

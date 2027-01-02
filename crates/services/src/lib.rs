@@ -56,6 +56,7 @@ pub struct ClientWeb {
     /// Tuiles du filaire : à part aussi, car la carte qui suit la photo en demande sans cesse.
     prochain_filaire: Mutex<Instant>,
     prochaine_nuage: Mutex<Instant>,
+    prochaine_wfs: Mutex<Instant>,
     /// Prévenu de chaque téléchargement Panoramax, pour en mesurer les durées.
     observateur: Option<Observateur>,
 }
@@ -76,6 +77,7 @@ impl ClientWeb {
             prochaine_image: Mutex::new(Instant::now()),
             prochain_filaire: Mutex::new(Instant::now()),
             prochaine_nuage: Mutex::new(Instant::now()),
+            prochaine_wfs: Mutex::new(Instant::now()),
             observateur: None,
         }
     }
@@ -153,6 +155,14 @@ impl ClientWeb {
 
     pub(crate) fn repousser_nuage(&self, delai: Duration) {
         repousser(&self.prochaine_nuage, delai);
+    }
+
+    pub(crate) fn cadencer_wfs(&self, ecart: Duration) {
+        cadencer(&self.prochaine_wfs, ecart);
+    }
+
+    pub(crate) fn repousser_wfs(&self, delai: Duration) {
+        repousser(&self.prochaine_wfs, delai);
     }
 }
 

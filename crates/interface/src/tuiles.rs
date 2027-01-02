@@ -329,6 +329,32 @@ fn verrouiller<T>(verrou: &Mutex<T>) -> MutexGuard<'_, T> {
     verrou.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Marge au-dessus des 3 Go à partir de laquelle l'espace libre est revérifié plus souvent.
+const MARGE_SURVEILLANCE_ESPACE: u64 = 256 * 1024 * 1024;
+const INTERVALLE_ESPACE_CRITIQUE: Duration = Duration::from_secs(2);
+
+/// Garde de sécurité : si un fil panique pendant le traitement d'une tuile, l'entrée ne reste pas bloquée en `EnCours`.
+struct GardeTuile<'a> {
+    partage: &'a Partage,
+    tuile: Option<TileId>,
+}
+
+impl Drop for GardeTuile<'_> {
+    fn drop(&mut self) {
+        if let Some(tuile) = self.tuile.take() {
+            let mut etat = verrouiller(&self.partage.etat);
+            if matches!(etat.tuiles.get(&tuile), Some(Entree::EnCours)) {
+                etat.echouer(tuile, Instant::now() + DELAI_NOUVEL_ESSAI);
+                drop(etat);
+                self.partage.contexte.request_repaint();
+                self.partage
+                    .contexte
+                    .request_repaint_after(DELAI_NOUVEL_ESSAI);
+            }
+        }
+    }
+}
+
 /// Ce que partagent l'interface, les fils disque et les fils réseau.
 struct Partage {
     etat: Mutex<Etat>,
@@ -338,8 +364,8 @@ struct Partage {
     cache: Option<PathBuf>,
     client: reqwest::blocking::Client,
     contexte: Context,
-    /// Dernière mesure de l'espace libre : quand, et s'il suffit pour écrire.
-    espace: Mutex<Option<(Instant, bool)>>,
+    /// Dernière mesure de l'espace libre : quand, et octets disponibles.
+    espace: Mutex<Option<(Instant, u64)>>,
 }
 
 impl Partage {
@@ -360,7 +386,12 @@ impl Partage {
                         .unwrap_or_else(PoisonError::into_inner);
                 }
             };
+            let mut garde = GardeTuile {
+                partage: self,
+                tuile: Some(tuile),
+            };
             self.traiter_cache(tuile);
+            garde.tuile = None;
         }
     }
 
@@ -381,7 +412,12 @@ impl Partage {
                         .unwrap_or_else(PoisonError::into_inner);
                 }
             };
+            let mut garde = GardeTuile {
+                partage: self,
+                tuile: Some(tuile),
+            };
             self.traiter_reseau(tuile);
+            garde.tuile = None;
         }
     }
 
@@ -489,10 +525,10 @@ impl Partage {
         Ok(octets)
     }
 
-    /// Écrit dans le cache disque si il reste assez de place.
+    /// Écrit dans le cache disque s'il reste assez de place.
     fn ecrire_cache(&self, tuile: TileId, octets: &[u8]) {
         let Some(racine) = &self.cache else { return };
-        if octets.is_empty() || !self.espace_suffisant(racine) {
+        if octets.is_empty() || !self.espace_suffisant(racine, octets.len()) {
             return;
         }
         let chemin = chemin_cache(racine, &self.couche, tuile);
@@ -504,18 +540,23 @@ impl Partage {
         }
     }
 
-    /// Au moins 3 Go libres, mesuré au plus une fois par minute.
-    fn espace_suffisant(&self, racine: &Path) -> bool {
+    /// Au moins 3 Go libres, mesuré au plus une fois par minute (toutes les 2 s à l'approche du seuil).
+    fn espace_suffisant(&self, racine: &Path, a_ecrire: usize) -> bool {
+        let necessaire = ESPACE_LIBRE_MINIMAL_OCTETS.saturating_add(a_ecrire as u64);
         let mut derniere = verrouiller(&self.espace);
-        if let Some((quand, suffisant)) = *derniere
-            && quand.elapsed() < INTERVALLE_ESPACE
-        {
-            return suffisant;
+        if let Some((quand, libre)) = *derniere {
+            let intervalle = if libre < ESPACE_LIBRE_MINIMAL_OCTETS + MARGE_SURVEILLANCE_ESPACE {
+                INTERVALLE_ESPACE_CRITIQUE
+            } else {
+                INTERVALLE_ESPACE
+            };
+            if quand.elapsed() < intervalle {
+                return libre >= necessaire;
+            }
         }
-        let suffisant =
-            fs4::available_space(racine).is_ok_and(|libre| libre >= ESPACE_LIBRE_MINIMAL_OCTETS);
-        *derniere = Some((Instant::now(), suffisant));
-        suffisant
+        let libre = fs4::available_space(racine).unwrap_or(0);
+        *derniere = Some((Instant::now(), libre));
+        libre >= necessaire
     }
 }
 

@@ -3,7 +3,6 @@
 
 //! Les vues à enregistrer : celles qui ont de quoi montrer, la file qu'on lance et le rendu de chacune.
 
-use std::sync::Arc;
 use std::time::Instant;
 
 use coeur::simulation::objets::Objet;
@@ -12,8 +11,8 @@ use eframe::egui_wgpu::wgpu;
 use interface::tache::Tache;
 use services::panoramax::Photo;
 
-use super::ecriture::{Description, copier, exporter};
-use crate::photo::rendu_photo::{Image as ImageDeLaPhoto, RenduPhoto};
+use super::ecriture::{Copie, Description, copier, exporter};
+use crate::photo::rendu_photo::RenduPhoto;
 use crate::simulation::file_de_vues::{FileDeVues, Vue as VueDeFile};
 use crate::simulation::legende::Origine;
 use crate::simulation::{Saisie, Simulation};
@@ -100,33 +99,43 @@ impl Simulation {
         }
     }
 
-    /// Rend la photo de `fiche`, seule puis retouchée, et lance l'écriture des images de la vue `numero`.
-    pub fn mettre_en_ecriture(
-        &mut self,
-        contexte: &Context,
+    /// Rend la photo et sa retouche GPU avec `complete` déjà calculée (appelé sous verrou `wgpu.renderer.write()`).
+    pub fn rendre_la_vue_pour_export(
+        &self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         rendu: &mut RenduPhoto,
-        (fiche, sd): (&Photo, Option<&Arc<ImageDeLaPhoto>>),
-        (numero, nom): (usize, String),
-    ) -> Result<(), String> {
-        let Some((taille, images, dossier)) = self
-            .export
-            .lot
-            .as_ref()
-            .map(|lot| (lot.taille, lot.images, lot.dossier.clone()))
-        else {
-            return Ok(());
+        complete: Option<&crate::simulation::rendu::SimulationAPoser>,
+    ) -> Result<Option<[Copie; 2]>, String> {
+        let Some(taille) = self.export.lot.as_ref().map(|lot| lot.taille) else {
+            return Ok(None);
         };
-        let complete = self
-            .simulation_complete(&fiche.id, sd)
-            .ok_or("rien à montrer sur cette vue")?;
+        let complete = complete.ok_or("rien à montrer sur cette vue")?;
         let [avant, apres] = rendu
-            .rendre_pour_export(device, queue, taille.pixels(), &complete)
+            .rendre_pour_export(device, queue, taille.pixels(), complete)
             .ok_or("la photo n'est pas affichée")?;
-        let copies = [
+        Ok(Some([
             copier(device, queue, &avant)?,
             copier(device, queue, &apres)?,
-        ];
+        ]))
+    }
+
+    /// Lance l'écriture disque des deux images déjà copiées hors du verrou GPU.
+    pub fn enregistrer_les_copies(
+        &mut self,
+        contexte: &Context,
+        copies: Option<[Copie; 2]>,
+        fiche: &Photo,
+        (numero, nom): (usize, String),
+    ) -> Result<(), String> {
+        let (Some(copies), Some((images, dossier))) = (
+            copies,
+            self.export
+                .lot
+                .as_ref()
+                .map(|lot| (lot.images, lot.dossier.clone())),
+        ) else {
+            return Ok(());
+        };
         let description = Description {
             origine: Origine::de(fiche),
             nom,

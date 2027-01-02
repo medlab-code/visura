@@ -260,6 +260,13 @@ struct Prolongee {
 /// Ligne du tronçon prolongée à chaque bout par les tronçons de la même route qui s'y raccordent.
 fn prolonger(troncons: &[Troncon], choisi: usize) -> Prolongee {
     let depart = &troncons[choisi];
+    if depart.ligne.len() < 2 {
+        return Prolongee {
+            ligne: Vec::new(),
+            jonctions: Vec::new(),
+            ouvrages: Vec::new(),
+        };
+    }
     let mut ligne = depart.ligne.clone();
     let mut jonctions = vec![ligne[0], ligne[ligne.len() - 1]];
     let mut ouvrages = Vec::new();
@@ -304,10 +311,16 @@ fn suite_de_la_route(
     ligne: &[PointLocal],
     candidats: &[&Troncon],
 ) -> Option<(usize, Vec<PointLocal>)> {
+    if ligne.len() < 2 {
+        return None;
+    }
     let bout = ligne[ligne.len() - 1];
     let sens = vecteur(ligne[ligne.len() - 2], bout);
     let mut meilleur: Option<(f64, usize, Vec<PointLocal>)> = None;
     for (rang, candidat) in candidats.iter().enumerate() {
+        if candidat.ligne.len() < 2 {
+            continue;
+        }
         let mut suite = candidat.ligne.clone();
         if distance(suite[0], bout) > CONTACT {
             suite.reverse();
@@ -333,9 +346,14 @@ fn carrefours(
     ligne: &[PointLocal],
     abscisse: f64,
 ) -> Vec<Carrefour> {
+    if ligne.is_empty() {
+        return Vec::new();
+    }
     let bouts = [ligne[0], ligne[ligne.len() - 1]];
     let touche = |points: &[PointLocal], p: PointLocal| {
-        let (premier, dernier) = (points[0], points[points.len() - 1]);
+        let (Some(&premier), Some(&dernier)) = (points.first(), points.last()) else {
+            return false;
+        };
         distance(premier, p) <= CONTACT || distance(dernier, p) <= CONTACT
     };
     jonctions
@@ -365,7 +383,9 @@ fn fins(troncons: &[Troncon], route: &Troncon, ligne: &[PointLocal], abscisse: f
 /// Voies carrossables nommées qui touchent `p`, hors de la route.
 fn voies_au(troncons: &[Troncon], route: &Troncon, p: PointLocal) -> Vec<String> {
     let touche = |points: &[PointLocal]| {
-        let (premier, dernier) = (points[0], points[points.len() - 1]);
+        let (Some(&premier), Some(&dernier)) = (points.first(), points.last()) else {
+            return false;
+        };
         distance(premier, p) <= CONTACT || distance(dernier, p) <= CONTACT
     };
     let mut voies: Vec<String> = troncons
@@ -676,5 +696,17 @@ mod tests {
         assert_eq!(t.largeur_type(), 6.0);
         t.nature = "Type autoroutier".to_owned();
         assert_eq!(t.largeur_type(), 7.0);
+    }
+
+    #[test]
+    fn un_troncon_degenere_ne_fait_pas_paniquer() {
+        let troncons = [
+            troncon(Some("D16"), &[(0.0, 0.0), (0.0, 40.0)]),
+            troncon(Some("D16"), &[]),
+            troncon(Some("D18"), &[(0.0, 20.0)]),
+        ];
+        assert!(Route::de_la_photo(&troncons, Some(0.0)).is_ok());
+        assert!(prolonger(&troncons, 1).ligne.is_empty());
+        assert!(suite_de_la_route(&[], &[]).is_none());
     }
 }

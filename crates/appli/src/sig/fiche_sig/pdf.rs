@@ -65,7 +65,7 @@ const HAUTEUR_IMAGE_MEDIA: f32 = 248.0;
 const PART_PHOTO: f32 = 0.64;
 const COTE_QR: f32 = 31.0;
 const RAYON_CARTE: f32 = 3.0;
-const MAX_PAGES_PAR_FICHE: usize = 10;
+const MAX_PAGES_PAR_FICHE: usize = 100;
 
 // Typographie du tableau d'attributs (points PDF).
 const TAB_TAILLE: f32 = 6.9;

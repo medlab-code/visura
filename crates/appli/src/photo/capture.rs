@@ -47,7 +47,10 @@ pub enum Mode {
 }
 
 enum Etape {
-    /// Demande faite : la visionneuse dessine la version voulue à l'image suivante, puis on demande la capture.
+    /// Demande faite dans la frame courante : on attend l'image suivante pour que la visionneuse dessine d'abord la
+    /// version masquée.
+    Demandee,
+    /// Image masquée dessinée : prête à demander la capture à egui dès que les calculs sont finis.
     Preparation,
     /// Capture demandée à egui, avec le rectangle de la photo à ce moment-là.
     Attente {
@@ -113,7 +116,7 @@ impl Capture {
             id: id.to_owned(),
             nom_du_lieu: nom_du_lieu.map(str::to_owned),
             vehicule_masque,
-            etape: Etape::Preparation,
+            etape: Etape::Demandee,
         });
     }
 
@@ -160,9 +163,9 @@ impl Capture {
     }
 
     /// À appeler à la fin de chaque image de la visionneuse : fait avancer la demande ; `zone` est le rectangle de la
-    /// photo à l'écran.
+    /// photo à l'écran, `photo_id` son identifiant (annule la demande si l'utilisateur change de photo).
     /// `attendre` : ce que la photo doit montrer se calcule encore.
-    pub fn avancer(&mut self, ctx: &Context, zone: Rect, attendre: bool) {
+    pub fn avancer(&mut self, ctx: &Context, zone: Rect, photo_id: &str, attendre: bool) {
         if self.message().is_none() {
             // Un message périmé redemanderait un dessin à chaque image.
             self.message = None;
@@ -174,7 +177,15 @@ impl Capture {
         let Some(demande) = &mut self.demande else {
             return;
         };
+        if demande.id != photo_id {
+            self.demande = None;
+            return;
+        }
         match &demande.etape {
+            Etape::Demandee => {
+                demande.etape = Etape::Preparation;
+                ctx.request_repaint();
+            }
             // Le calcul redessine quand il a fini
             Etape::Preparation if attendre => {}
             Etape::Preparation => {
@@ -560,5 +571,28 @@ mod tests {
             ((2, 1), octets.to_vec())
         );
         assert_eq!(fichiers, 1);
+    }
+
+    #[test]
+    fn avancer_attend_une_image_avant_de_capturer_et_annule_sur_changement_de_photo() {
+        let mut capture = Capture::default();
+        let ctx = Context::default();
+        let zone = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 50.0));
+        capture.demander(Mode::ImageSeule, "photo-a", None, false);
+        assert!(matches!(
+            capture.demande.as_ref().map(|d| &d.etape),
+            Some(Etape::Demandee)
+        ));
+
+        // Première image : passe seulement en préparation (la photo n'était pas encore dessinée sans barres).
+        capture.avancer(&ctx, zone, "photo-a", false);
+        assert!(matches!(
+            capture.demande.as_ref().map(|d| &d.etape),
+            Some(Etape::Preparation)
+        ));
+
+        // Changement de photo avant la capture : annule la demande.
+        capture.avancer(&ctx, zone, "photo-b", false);
+        assert_eq!(capture.masque(), None);
     }
 }

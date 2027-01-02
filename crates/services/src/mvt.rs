@@ -528,4 +528,10 @@ mod tests {
         val_double.extend_from_slice(&1.25f64.to_le_bytes());
         assert_eq!(decoder_valeur(&val_double).as_deref(), Some("1.25"));
     }
+
+    #[test]
+    fn est_tuile_mvt_refuse_une_page_html() {
+        assert!(!est_tuile_mvt(b"<html>erreur</html>"));
+        assert!(est_tuile_mvt(&[]));
+    }
 }

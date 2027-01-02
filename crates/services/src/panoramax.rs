@@ -721,7 +721,10 @@ impl ApiPanoramax {
                 let Some(octets) = obtenir(client, &url, File::Filaire)? else {
                     return Ok(Vec::new());
                 };
-                if let Some(chemin) = chemin.filter(|_| est_tuile_mvt(&octets)) {
+                if !est_tuile_mvt(&octets) {
+                    return Err("tuile du filaire Panoramax illisible".to_owned());
+                }
+                if let Some(chemin) = chemin {
                     ecrire_fichier_si_place(&chemin, &octets);
                 }
                 octets

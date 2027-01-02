@@ -461,27 +461,41 @@ pub fn lire_points(
     Ok(points)
 }
 
-/// Octets des points d'un nœud, décompressés.
+/// Octets des points d'un nœud, décompressés par paquets pour ne pas allouer des centaines de Mo avant d'avoir lu un
+/// flux valide.
 fn decompresser(
     dalle: &Dalle,
     noeud: &Noeud,
     vlr: laz::LazVlr,
     morceau: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
+    const PAQUET_POINTS: usize = 65_536;
+    let pas = usize::from(dalle.longueur_point);
     let taille_decomprimee = (noeud.points as usize)
-        .checked_mul(usize::from(dalle.longueur_point))
+        .checked_mul(pas)
         .filter(|&taille| taille <= NOEUD_MAX_OCTETS)
         .ok_or("nuage LiDAR : nœud COPC invalide")?;
-    let mut decomprime = vec![0u8; taille_decomprimee];
+    if taille_decomprimee == 0 {
+        return Ok(Vec::new());
+    }
     let source = CurseurSansFin {
         morceau,
         position: 0,
     };
     let mut decompresseur = laz::laszip::LasZipDecompressor::new(source, vlr)
         .map_err(|erreur| format!("nuage LiDAR : décompression impossible : {erreur}"))?;
-    decompresseur
-        .decompress_many(&mut decomprime)
-        .map_err(|erreur| format!("nuage LiDAR : décompression impossible : {erreur}"))?;
+    let mut restants = noeud.points as usize;
+    let mut decomprime = Vec::with_capacity(taille_decomprimee.min(PAQUET_POINTS * pas));
+    let mut paquet = vec![0u8; restants.min(PAQUET_POINTS) * pas];
+    while restants > 0 {
+        let nb = restants.min(PAQUET_POINTS);
+        let tranche = &mut paquet[..nb * pas];
+        decompresseur
+            .decompress_many(tranche)
+            .map_err(|erreur| format!("nuage LiDAR : décompression impossible : {erreur}"))?;
+        decomprime.extend_from_slice(tranche);
+        restants -= nb;
+    }
     Ok(decomprime)
 }
 
@@ -584,9 +598,12 @@ fn fichier_de_plage(racine: &Path, url: &str, debut: u64, taille: usize) -> Path
     racine.join("nuage").join(cle_de_cache(url, debut, taille))
 }
 
-/// Nom de fichier d'une plage : l'adresse assainie, puis l'intervalle.
+/// Nom de fichier court d'une plage (compatible `MAX_PATH` sous Windows et `NAME_MAX` sous Linux) : fin du chemin
+/// assainie, empreinte FNV-1a 128 bits de l'adresse entière, puis intervalle d'octets.
 fn cle_de_cache(url: &str, debut: u64, taille: usize) -> String {
-    let assainie: String = url
+    const PREFIXE_MAX: usize = 32;
+    let dernier = url.rsplit('/').next().unwrap_or(url);
+    let prefixe: String = dernier
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
@@ -595,8 +612,25 @@ fn cle_de_cache(url: &str, debut: u64, taille: usize) -> String {
                 '_'
             }
         })
+        .take(PREFIXE_MAX)
         .collect();
-    format!("{assainie}_octets_{}-{}", debut, debut + taille as u64 - 1)
+    let empreinte = fnv1a_128(url.as_bytes());
+    let fin = if taille == 0 {
+        debut
+    } else {
+        debut.saturating_add(taille as u64 - 1)
+    };
+    format!("{prefixe}_{empreinte:032x}_octets_{debut}-{fin}")
+}
+
+/// Empreinte FNV-1a 128 bits déterministe (sans dépendance externe).
+fn fnv1a_128(octets: &[u8]) -> u128 {
+    let mut h: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    for &o in octets {
+        h ^= u128::from(o);
+        h = h.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+    }
+    h
 }
 
 /// Demande des octets `debut` à `fin` compris. Jamais compressés : une plage d'un fichier compressé serait illisible.
@@ -858,13 +892,26 @@ mod tests {
     fn les_cles_de_cache_distinguent_les_plages() {
         let url = "https://data.geopf.fr/a/b/LHD_FXX_0838_6660_PTS_LAMB93_IGN69.copc.laz";
         let cle = cle_de_cache(url, 1000, 500);
-        assert!(
-            cle.starts_with(
-                "https___data.geopf.fr_a_b_LHD_FXX_0838_6660_PTS_LAMB93_IGN69.copc.laz_"
+        assert!(cle.len() <= 100, "cle trop longue : {}", cle.len());
+        assert!(cle.ends_with("_octets_1000-1499"));
+        assert_eq!(cle, cle_de_cache(url, 1000, 500));
+        assert_ne!(cle, cle_de_cache(url, 2000, 500));
+        assert_ne!(
+            cle,
+            cle_de_cache(
+                "https://data.geopf.fr/autre/LHD_FXX_0838_6660_PTS_LAMB93_IGN69.copc.laz",
+                1000,
+                500
             )
         );
-        assert!(cle.ends_with("_octets_1000-1499"));
-        assert_ne!(cle, cle_de_cache(url, 2000, 500));
+        // URL très longue (220 caractères) : reste compatible MAX_PATH sous Windows.
+        let longue = format!(
+            "https://data.geopf.fr/{}/LHD_FXX_0838_6660_PTS_LAMB93_IGN69.copc.laz",
+            "dossier/".repeat(25)
+        );
+        let cle_longue = cle_de_cache(&longue, 10, 0);
+        assert!(cle_longue.len() <= 100, "cle={cle_longue}");
+        assert!(cle_longue.ends_with("_octets_10-10"));
     }
 
     #[test]
@@ -990,5 +1037,20 @@ mod tests {
         assert!(construire_vlr_laz(&dalle).is_err());
         dalle.longueur_point = 30;
         assert!(construire_vlr_laz(&dalle).is_ok());
+    }
+
+    #[test]
+    fn un_noeud_copc_corrompu_echoue_sans_allouer_toute_la_taille() {
+        let dalle = dalle_d_essai((0, 0));
+        let vlr = construire_vlr_laz(&dalle).expect("VLR valide");
+        let noeud = Noeud {
+            profondeur: 0,
+            coin: [0.0, 0.0],
+            cote: 100.0,
+            at: 0,
+            taille: 4,
+            points: 10_000_000, // 300 Mo annoncés pour 4 octets invalides
+        };
+        assert!(decompresser(&dalle, &noeud, vlr, vec![1, 2, 3, 4]).is_err());
     }
 }

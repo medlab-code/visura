@@ -22,7 +22,9 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use rfd::FileDialog;
 
 use crate::boite::boite_infos::Onglet;
-use crate::enregistrer_sous::{dossier_propose, enregistrer_sous, nom_du_fichier};
+use crate::enregistrer_sous::{
+    dialogue_fichier, dossier_propose, enregistrer_sous, nom_du_fichier,
+};
 use crate::favoris::cap_de_la_vision;
 use crate::horloge::DateHeure;
 use crate::mesures::releve::OutilPhoto;
@@ -233,9 +235,7 @@ impl DossierDeTravail {
 }
 
 fn dialogue(fenetre: &(impl HasWindowHandle + HasDisplayHandle)) -> FileDialog {
-    let dialogue = FileDialog::new()
-        .add_filter("Dossier de travail", &[EXTENSION])
-        .set_parent(fenetre);
+    let dialogue = dialogue_fichier(fenetre).add_filter("Dossier de travail", &[EXTENSION]);
     match dossier_propose() {
         Some(dossier) => dialogue.set_directory(dossier),
         None => dialogue,

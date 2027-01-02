@@ -223,6 +223,26 @@ impl Contenu {
             if echelle_invalide {
                 return Err("une échelle de panneau est invalide".to_owned());
             }
+            if !amenagement.u_cm.is_finite() || !(1.0..=50.0).contains(&amenagement.u_cm) {
+                return Err("l'unité u d'un aménagement est invalide".to_owned());
+            }
+            let dimension_invalide = amenagement.objets.iter().any(|pose| match pose.objet {
+                Objet::Aplat(a) => !a.largeur.is_finite() || a.largeur <= 0.0 || a.largeur > 50.0,
+                Objet::Bande(b) => {
+                    !b.largeur.is_finite()
+                        || b.largeur <= 0.0
+                        || b.largeur > 50.0
+                        || !b.intervalle.is_finite()
+                        || b.intervalle <= 0.0
+                }
+                Objet::Ligne(l) => {
+                    !l.largeur_u.is_finite() || l.largeur_u <= 0.0 || l.largeur_u > 100.0
+                }
+                _ => false,
+            });
+            if dimension_invalide {
+                return Err("une dimension de marquage est invalide".to_owned());
+            }
         }
         for dessin in &self.dessins {
             dessin.octets()?;
@@ -246,6 +266,9 @@ impl Contenu {
             }
             if !vue.saisie.objets.is_empty() {
                 return Err("des objets sont hors de tout aménagement".to_owned());
+            }
+            if vue.cap.is_some_and(|cap| !cap.is_finite()) {
+                return Err("un cap de vue est invalide".to_owned());
             }
             let mut points = vue.reference.iter().chain(&vue.position);
             if points.any(|&p| !sur_le_globe(p)) {

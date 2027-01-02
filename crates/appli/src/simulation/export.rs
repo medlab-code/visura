@@ -223,7 +223,7 @@ impl Export {
             Some("Cochez au moins une vue")
         } else if self.images.nombre() == 0 {
             Some("Cochez « Avant », « Après » ou les deux côte à côte")
-        } else if self.taille.pixels()[0] > situation.taille_max {
+        } else if self.taille.pixels()[0].max(self.taille.pixels()[1]) > situation.taille_max {
             Some("La carte graphique est limitée : choisissez une taille plus petite")
         } else {
             None

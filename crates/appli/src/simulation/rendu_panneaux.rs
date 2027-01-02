@@ -4,7 +4,7 @@
 //! Panneaux dessinés par la carte graphique (`panneaux.wgsl`) par-dessus la photo peinte : les ombres, puis les
 //! éléments du plus loin au plus proche. Affichage seulement : aucune mesure ne s'appuie dessus.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
@@ -13,7 +13,6 @@ use coeur::simulation::panneau::{ScenePanneaux, SommetPanneau};
 use eframe::egui_wgpu::wgpu;
 
 use crate::photo::rendu_photo::{creer_uniforme, entree_uniforme};
-use crate::simulation::import::DessinImporte;
 use crate::simulation::rendu::{Couche, SimulationAPoser, Triangles, creer_pipeline};
 use crate::simulation::textures_panneaux::{
     Texels, avec_les_niveaux, du_modele, texture_galvanisee,
@@ -40,6 +39,16 @@ fn a_plat(s: &SommetPanneau) -> [f32; FLOTTANTS_PAR_SOMMET] {
     [x, y, z, u, v, s.nature, s.lumiere, sx, sz, biais, bas, haut]
 }
 
+/// Entrée de texture en VRAM : son groupe de liaison et, pour un dessin importé, l'adresse de l'image source afin de
+/// détecter le remplacement d'un rang.
+struct EntreeGroupe {
+    groupe: wgpu::BindGroup,
+    image: Option<usize>,
+}
+
+/// Nombre maximal de textures de modèles du catalogue conservées hors scène courante.
+const MODELES_HORS_SCENE_MAX: usize = 16;
+
 /// Pipeline de `panneaux.wgsl`, une texture par dessin (créée au premier emploi puis gardée) et maillage en cours.
 pub struct RenduPanneaux {
     pipeline: wgpu::RenderPipeline,
@@ -47,7 +56,7 @@ pub struct RenduPanneaux {
     echantillonneur: wgpu::Sampler,
     uniforme: wgpu::Buffer,
     galvanise: wgpu::BindGroup,
-    groupes: HashMap<Dessin, wgpu::BindGroup>,
+    groupes: HashMap<Dessin, EntreeGroupe>,
     triangles: Triangles<ScenePanneaux>,
     scene: Option<Arc<ScenePanneaux>>,
 }
@@ -123,28 +132,45 @@ impl RenduPanneaux {
         let Some(scene) = &self.scene else {
             return;
         };
-        self.groupes.retain(|dessin, _| match dessin {
-            Dessin::Importe(rang) => !pose
-                .importes
-                .get(*rang as usize)
-                .is_some_and(DessinImporte::sans_image),
+        let utilises: HashSet<Dessin> = scene.elements.iter().filter_map(|e| e.dessin).collect();
+        self.groupes.retain(|dessin, entree| match dessin {
+            Dessin::Importe(rang) => pose.importes.get(*rang as usize).is_some_and(|importe| {
+                !importe.sans_image() && entree.image == Some(Arc::as_ptr(&importe.image) as usize)
+            }),
             Dessin::Modele(_) => true,
         });
-        for dessin in scene.elements.iter().filter_map(|e| e.dessin) {
+        let modeles_caches = self
+            .groupes
+            .keys()
+            .filter(|d| matches!(d, Dessin::Modele(_)) && !utilises.contains(d))
+            .count();
+        if modeles_caches > MODELES_HORS_SCENE_MAX {
+            self.groupes.retain(|dessin, _| {
+                !matches!(dessin, Dessin::Modele(_)) || utilises.contains(dessin)
+            });
+        }
+        for dessin in utilises {
             if self.groupes.contains_key(&dessin) {
                 continue;
             }
             let image = match dessin {
                 Dessin::Modele(modele) => du_modele(modele).map(|image| {
                     let (largeur, hauteur) = modele.fiche().taille;
-                    (Arc::new(image), hauteur / largeur)
+                    (Arc::new(image), hauteur / largeur, None)
                 }),
                 Dessin::Importe(rang) => pose
                     .importes
                     .get(rang as usize)
-                    .map(|importe| (Arc::clone(&importe.image), importe.proportion)),
+                    .filter(|importe| !importe.sans_image())
+                    .map(|importe| {
+                        (
+                            Arc::clone(&importe.image),
+                            importe.proportion,
+                            Some(Arc::as_ptr(&importe.image) as usize),
+                        )
+                    }),
             };
-            let Some((image, proportion)) = image else {
+            let Some((image, proportion, identite)) = image else {
                 continue;
             };
             let vue = creer_texture(device, queue, &avec_les_niveaux(&image, proportion));
@@ -155,7 +181,13 @@ impl RenduPanneaux {
                 &vue,
                 &self.echantillonneur,
             );
-            self.groupes.insert(dessin, groupe);
+            self.groupes.insert(
+                dessin,
+                EntreeGroupe {
+                    groupe,
+                    image: identite,
+                },
+            );
         }
     }
 
@@ -171,7 +203,7 @@ impl RenduPanneaux {
         passe.set_pipeline(&self.pipeline);
         for element in scene.ombres.iter().chain(&scene.elements) {
             let groupe = match element.dessin {
-                Some(dessin) => self.groupes.get(&dessin),
+                Some(dessin) => self.groupes.get(&dessin).map(|e| &e.groupe),
                 None => Some(&self.galvanise),
             };
             if let Some(groupe) = groupe {

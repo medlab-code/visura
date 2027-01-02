@@ -47,11 +47,15 @@ pub fn calculer(
     annuler: &AtomicBool,
 ) -> Result<Piece, String> {
     let fenetre = demande.fenetre().ok_or("aucun trou")?;
-    let rvb = sources
+    let rvb = match sources
         .grille
         .as_ref()
-        .and_then(|grille| des_tuiles(grille, &sources.lire, fenetre, annuler).ok())
-        .unwrap_or_else(|| de_l_image(&sources.sd, fenetre));
+        .map(|grille| des_tuiles(grille, &sources.lire, fenetre, annuler))
+    {
+        Some(Ok(rvb)) => rvb,
+        _ if annuler.load(Ordering::Relaxed) => return Err("annulé".to_owned()),
+        _ => de_l_image(&sources.sd, fenetre),
+    };
     reboucher(demande, fenetre, &rvb, annuler).map_err(|e| e.to_string())
 }
 

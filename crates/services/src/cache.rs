@@ -94,13 +94,61 @@ pub fn ecrire_fichier_si_place(chemin: &Path, contenu: &[u8]) -> bool {
     suffisant && ecrire_atomique_sans_synchroniser(chemin, contenu).is_ok()
 }
 
-/// Supprime les fichiers les plus anciens de `dossier` jusqu'à ce qu'il pèse au plus `maximum` octets.
+/// Nom du fichier de verrou inter-processus pour la maintenance du cache.
+const FICHIER_VERROU: &str = ".verrou";
+/// Âge minimal d'un fichier temporaire `.tmp` avant de le considérer orphelin (10 minutes).
+const AGE_TMP_ORPHELIN: Duration = Duration::from_secs(600);
+
+/// Ouvre le fichier de verrou du dossier (sans jamais bloquer l'appelant si `bloquant` est faux).
+fn ouvrir_verrou(dossier: &Path, bloquant: bool) -> Option<std::fs::File> {
+    if !dossier.exists() {
+        return None;
+    }
+    let fichier = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dossier.join(FICHIER_VERROU))
+        .ok()?;
+    if bloquant {
+        fichier.lock().ok()?;
+    } else {
+        fichier.try_lock().ok()?;
+    }
+    Some(fichier)
+}
+
+fn est_temporaire(chemin: &Path) -> bool {
+    chemin
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|nom| nom.starts_with('.') && nom.ends_with(".tmp"))
+}
+
+/// Supprime les temporaires orphelins (plus de 10 min) puis les fichiers les plus anciens de `dossier` jusqu'à ce qu'il
+/// pèse au plus `maximum` octets.
 pub fn limiter_taille(dossier: &Path, maximum: u64) {
+    let Some(_verrou) = ouvrir_verrou(dossier, false) else {
+        return;
+    };
     let mut fichiers = Vec::new();
     lister_fichiers(dossier, &mut fichiers);
-    let mut total: u64 = fichiers.iter().map(|(_, taille, _)| taille).sum();
-    fichiers.sort_by_key(|&(date, _, _)| date);
-    for (_, taille, chemin) in fichiers {
+    let maintenant = SystemTime::now();
+    let mut restants = Vec::with_capacity(fichiers.len());
+    for (date, taille, chemin) in fichiers {
+        let orphelin = est_temporaire(&chemin)
+            && maintenant
+                .duration_since(date)
+                .is_ok_and(|age| age >= AGE_TMP_ORPHELIN);
+        if orphelin {
+            let _ = std::fs::remove_file(&chemin);
+        } else {
+            restants.push((date, taille, chemin));
+        }
+    }
+    let mut total: u64 = restants.iter().map(|(_, taille, _)| taille).sum();
+    restants.sort_by_key(|&(date, _, _)| date);
+    for (_, taille, chemin) in restants {
         if total <= maximum {
             break;
         }
@@ -122,7 +170,9 @@ fn lister_fichiers(dossier: &Path, fichiers: &mut Vec<(SystemTime, u64, PathBuf)
         };
         if infos.is_dir() {
             lister_fichiers(&entree.path(), fichiers);
-        } else if let Ok(date) = infos.modified() {
+        } else if entree.file_name() != FICHIER_VERROU
+            && let Ok(date) = infos.modified()
+        {
             fichiers.push((date, infos.len(), entree.path()));
         }
     }
@@ -133,11 +183,15 @@ pub fn vider_dossier(dossier: &Path) -> Result<(), String> {
     if !dossier.exists() {
         return Ok(());
     }
+    let _verrou = ouvrir_verrou(dossier, true);
     let entrees = std::fs::read_dir(dossier)
         .map_err(|err| format!("lecture de {} impossible : {err}", dossier.display()))?;
     for entree in entrees {
         let entree = entree
             .map_err(|err| format!("parcours de {} impossible : {err}", dossier.display()))?;
+        if entree.file_name() == FICHIER_VERROU {
+            continue;
+        }
         let chemin = entree.path();
         let res = if chemin.is_dir() {
             std::fs::remove_dir_all(&chemin)
@@ -203,6 +257,16 @@ mod tests {
         assert!(!racine.join("a").exists());
         assert!(!racine.join("sous/b").exists());
         assert!(racine.join("c").exists());
+
+        // Temporaire ancien : purgé ; temporaire récent : conservé.
+        let vieux = std::fs::File::create(racine.join(".1234.0.tmp")).unwrap();
+        vieux
+            .set_modified(SystemTime::now() - Duration::from_secs(900))
+            .unwrap();
+        std::fs::File::create(racine.join(".1234.1.tmp")).unwrap();
+        limiter_taille(&racine, 10_000);
+        assert!(!racine.join(".1234.0.tmp").exists());
+        assert!(racine.join(".1234.1.tmp").exists());
         let _ = std::fs::remove_dir_all(&racine);
     }
 
@@ -217,10 +281,12 @@ mod tests {
 
         vider_dossier(&racine).expect("vidage réussi");
         assert!(racine.exists());
-        assert_eq!(
-            std::fs::read_dir(&racine).expect("lecture racine").count(),
-            0
-        );
+        let restants: Vec<_> = std::fs::read_dir(&racine)
+            .expect("lecture racine")
+            .flatten()
+            .filter(|e| e.file_name() != FICHIER_VERROU)
+            .collect();
+        assert!(restants.is_empty(), "restants={restants:?}");
 
         let _ = std::fs::remove_dir_all(&racine);
     }

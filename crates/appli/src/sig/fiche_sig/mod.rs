@@ -28,13 +28,13 @@ use eframe::egui::{
 use geo::geodesie::LonLat;
 use interface::tache::Tache;
 use interface::theme;
-use rfd::FileDialog;
 use services::ClientWeb;
 use services::fichier::ecrire_atomique;
 use services::lieu::{Lieu, decrire_lieu, texte_pr};
 use services::panoramax::{ApiPanoramax, Photo, distance_m};
 
 use crate::carte::{Carte, Fond};
+use crate::enregistrer_sous::dialogue_fichier;
 use crate::fenetre::disposition::Disposition;
 use crate::filtres::FiltrePhotos;
 use crate::horloge;
@@ -1425,11 +1425,10 @@ fn demarrer_choix_fichier(app: &ContexteFiches<'_>, demande: Demande, mode: Mode
             date
         )
     };
-    let mut dialogue = FileDialog::new()
+    let mut dialogue = dialogue_fichier(app.cadre)
         .set_title("Enregistrer la fiche PDF")
         .set_file_name(&nom_propose)
-        .add_filter("Document PDF", &["pdf"])
-        .set_parent(app.cadre);
+        .add_filter("Document PDF", &["pdf"]);
     if let Some(dossier) = dirs::document_dir().or_else(dirs::home_dir) {
         dialogue = dialogue.set_directory(dossier);
     }
