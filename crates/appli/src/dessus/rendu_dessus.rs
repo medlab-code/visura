@@ -110,10 +110,13 @@ pub struct RenduDessus {
     teinte: Option<Teinte>,
     /// Groupe 2 sans écart de teinte ni déformation : photo affichée, ou voisine nue.
     sans_teinte: wgpu::BindGroup,
+    /// Groupes 2 des voisines gardés tant que les textures de teinte et de déformation ne changent pas.
+    groupes_finaux: [Option<GroupeFinalCache>; teinte::VOISINES_MAX],
     /// Panorama de chaque voisine (précédente, suivante) : présent tant qu'elle sert.
     panoramas: [Option<Panorama>; 2],
     /// Texture et dernier contenu du champ de déformation de chaque voisine (`Rg8Snorm`).
     deformations: [Option<DeformationGpu>; 2],
+    prochaine_generation: u64,
     /// Un uniforme par photo dessinée : la photo affichée, puis ses voisines.
     dessins: [DessinGpu; DESSINS_MAX],
     sommets: wgpu::Buffer,
@@ -123,10 +126,19 @@ pub struct RenduDessus {
     cible: Option<Cible>,
 }
 
+/// Groupe 2 en cache pour une voisine, identifié par la génération des textures de teinte et de déformation.
+struct GroupeFinalCache {
+    teinte: Option<u64>,
+    deformation: Option<u64>,
+    groupe: wgpu::BindGroup,
+}
+
 /// Texture et contenu mémorisé d'un champ de déformation envoyé au GPU.
 struct DeformationGpu {
     texture: wgpu::Texture,
+    vue: wgpu::TextureView,
     donnees: Vec<[i8; 2]>,
+    generation: u64,
 }
 
 /// Indices des triangles du maillage de `cote` × `cote` sommets : deux triangles par case.
@@ -394,8 +406,10 @@ impl RenduDessus {
             deformation_nulle,
             teinte,
             sans_teinte,
+            groupes_finaux: [const { None }; teinte::VOISINES_MAX],
             panoramas: [None, None],
             deformations: [None, None],
+            prochaine_generation: 1,
             dessins,
             sommets,
             nombre_indices_maillage: indices_maillage.len() as u32,
@@ -547,7 +561,7 @@ impl RenduDessus {
             };
             panorama.ecrire_si_change(queue, table);
             ecrire_uniforme(1 + k, photo, true);
-            let vue_deformation = match entrees.deformations.get(k).copied().flatten() {
+            let deformation_gen = match entrees.deformations.get(k).copied().flatten() {
                 Some(champ) => {
                     let cote_tex = champ.cote as u32;
                     let donnees = champ.vers_snorm8();
@@ -570,23 +584,58 @@ impl RenduDessus {
                         _ => {
                             let texture = creer_texture_deformation(device, cote_tex);
                             ecrire_texture_deformation(queue, &texture, cote_tex, &donnees);
-                            DeformationGpu { texture, donnees }
+                            let vue = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                            let generation = self.prochaine_generation;
+                            self.prochaine_generation = self.prochaine_generation.wrapping_add(1);
+                            DeformationGpu {
+                                texture,
+                                vue,
+                                donnees,
+                                generation,
+                            }
                         }
                     };
-                    let vue = gpu
-                        .texture
-                        .create_view(&wgpu::TextureViewDescriptor::default());
+                    let generation = gpu.generation;
                     self.deformations[slot] = Some(gpu);
-                    Some(vue)
+                    Some(generation)
                 }
                 None => None,
             };
-            voisines.push((1 + k, slot, vue_deformation));
+            voisines.push((1 + k, slot, deformation_gen));
         }
         if !voisines.is_empty()
             && let Some(teinte) = &mut self.teinte
         {
             teinte.preparer(device, entrees.cadre);
+        }
+        let teinte_active = self.teinte.as_ref().filter(|_| !voisines.is_empty());
+        for &(rang, slot, deformation_gen) in &voisines {
+            let vue_teinte = teinte_active.and_then(|t| t.vue_ecart(rang - 1));
+            let teinte_gen = vue_teinte.and(teinte_active.map(Teinte::generation));
+            if teinte_gen.is_none() && deformation_gen.is_none() {
+                self.groupes_finaux[rang - 1] = None;
+                continue;
+            }
+            let deja = self.groupes_finaux[rang - 1]
+                .as_ref()
+                .is_some_and(|c| c.teinte == teinte_gen && c.deformation == deformation_gen);
+            if !deja {
+                let vue_deformation = deformation_gen
+                    .and_then(|_| self.deformations[slot].as_ref().map(|d| &d.vue))
+                    .unwrap_or(&self.deformation_nulle);
+                let groupe = teinte::groupe_final(
+                    device,
+                    &self.disposition_finale,
+                    vue_teinte.unwrap_or(&self.teinte_nulle),
+                    &self.echantillonneur_final,
+                    vue_deformation,
+                );
+                self.groupes_finaux[rang - 1] = Some(GroupeFinalCache {
+                    teinte: teinte_gen,
+                    deformation: deformation_gen,
+                    groupe,
+                });
+            }
         }
         let (indices, nombre) = self.ecrire_les_sommets(queue, photos);
         let vue = cible
@@ -623,22 +672,6 @@ impl RenduDessus {
                 &maillage,
             );
         }
-        let groupes_voisines: Vec<Option<wgpu::BindGroup>> = voisines
-            .iter()
-            .map(|(rang, _, vue_deformation)| {
-                let vue_teinte = teinte.and_then(|t| t.vue_ecart(rang - 1));
-                if vue_teinte.is_none() && vue_deformation.is_none() {
-                    return None;
-                }
-                Some(teinte::groupe_final(
-                    device,
-                    &self.disposition_finale,
-                    vue_teinte.unwrap_or(&self.teinte_nulle),
-                    &self.echantillonneur_final,
-                    vue_deformation.as_ref().unwrap_or(&self.deformation_nulle),
-                ))
-            })
-            .collect();
         {
             let mut passe = encodeur.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("dessus"),
@@ -671,13 +704,15 @@ impl RenduDessus {
             passe.set_bind_group(1, &self.dessins[0].groupe, &[]);
             passe.set_bind_group(2, &self.sans_teinte, &[]);
             passe.draw_indexed(0..nombre, 0, 0..1);
-            for ((rang, slot, _), groupe) in voisines.iter().zip(&groupes_voisines) {
-                let Some(panorama) = &self.panoramas[*slot] else {
+            for &(rang, slot, _) in &voisines {
+                let Some(panorama) = &self.panoramas[slot] else {
                     continue;
                 };
-                let groupe_final = groupe.as_ref().unwrap_or(&self.sans_teinte);
+                let groupe_final = self.groupes_finaux[rang - 1]
+                    .as_ref()
+                    .map_or(&self.sans_teinte, |c| &c.groupe);
                 passe.set_bind_group(0, panorama.groupe(), &[]);
-                passe.set_bind_group(1, &self.dessins[*rang].groupe, &[]);
+                passe.set_bind_group(1, &self.dessins[rang].groupe, &[]);
                 passe.set_bind_group(2, groupe_final, &[]);
                 passe.draw_indexed(0..nombre, 0, 0..1);
             }

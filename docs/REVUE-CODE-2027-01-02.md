@@ -255,6 +255,13 @@ Les vrais points d'attention se concentrent sur **cinq axes** :
 - [x] `appli/src/profil/scene.rs` (`3 091` → `1 915` L) : extraction de `mod tests` vers `appli/src/profil/scene/tests.rs`.
 - [x] `appli/src/sig/mod.rs` (`2 985` → `2 116` L) : extraction de `mod tests` et `pub mod essais` vers `appli/src/sig/tests.rs` et `appli/src/sig/essais.rs`.
 
+### Lot 10 — Finitions performance & caches (P2/P3 résiduels)
+- [x] `interface/src/ortho_plus/chargement.rs` : `Chargeur::demander` ne réveille les fils (`notify_all`) que lorsque la file d'attente change et contient une demande.
+- [x] `appli/src/photo/lieu_photo.rs` : éviction FIFO (`VecDeque`) au plafond `LIEUX_GARDES_MAX` au lieu d'un `.clear()` complet (en préservant la photo courante) + test mis à jour.
+- [x] `appli/src/dessus/{teinte,rendu_dessus}.rs` : mise en cache du `BindGroup` final de chaque voisine (clé par générations de textures de teinte et de déformation), et mise en cache de `TextureView` dans `DeformationGpu`.
+
 ### Suivi / dette de fond (non bloquant)
-- `services/src/admin.rs::charger_noms_communes_cote_dor` généralisée en `charger_noms_communes(client, code_departement)` (Trajecta mis à jour en parallèle).
-- Tous les lots de la revue (1 à 9) sont livrés ; `visionneuse.rs` et `mesure_hauteur.rs` sont désormais ~1 500 L, et `profil/scene.rs` et `sig/mod.rs` ~2 000 L (séparation éventuelle des responsabilités internes seulement si un nouveau chantier y touche).
+- `services/src/admin.rs::charger_noms_communes_cote_dor` généralisée en `charger_noms_communes(client, code_departement)` (Trajecta mis à jour en `45a21ee`).
+- `interface/src/theme.rs` : `style_valeur_moyenne` et `style_route` conservés volontairement (utilisés aussi par Trajecta).
+- `appli/src/fenetre/cadence.rs` : `thread::sleep` conservé volontairement pour la limite facultative 30 i/s.
+- Tous les lots de la revue (1 à 10) sont livrés ; `visionneuse.rs` et `mesure_hauteur.rs` sont désormais ~1 500 L, et `profil/scene.rs` et `sig/mod.rs` ~2 000 L.

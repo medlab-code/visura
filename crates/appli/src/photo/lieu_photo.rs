@@ -4,7 +4,7 @@
 //! Lieu de la photo ouverte (route, PR, commune…), cherché en tâche de fond quand la photo reste affichée assez
 //! longtemps : une navigation rapide ou la lecture d'une séquence ne lancent aucune requête.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ use crate::photo::fichier_image;
 /// Temps pendant lequel une photo doit rester affichée avant la recherche de son lieu (valeur de départ, à ajuster à
 /// l'essai).
 const ATTENTE_LIEU: Duration = Duration::from_secs(1);
-/// Nombre de photos dont le lieu est gardé en mémoire ; au-delà, la mémoire est vidée.
+/// Nombre de photos dont le lieu est gardé en mémoire ; au-delà, la plus ancienne entrée non courante est retirée.
 const LIEUX_GARDES_MAX: usize = 200;
 
 #[derive(Debug, PartialEq)]
@@ -78,6 +78,8 @@ pub struct LieuxPhoto {
     affichee: Option<(String, Instant)>,
     /// Photos dont le lieu est demandé ou connu.
     etiquettes: HashMap<String, LieuConnu>,
+    /// Ordre d'arrivée des clés dans `etiquettes`, pour l'éviction FIFO au plafond.
+    ordre: VecDeque<String>,
     /// Photo revenue à l'écran dont le lieu incomplet est à redemander.
     a_redemander: Option<String>,
     en_cours: Option<Tache<LieuTrouve>>,
@@ -89,6 +91,7 @@ impl LieuxPhoto {
             client,
             affichee: None,
             etiquettes: HashMap::new(),
+            ordre: VecDeque::new(),
             a_redemander: None,
             en_cours: None,
         }
@@ -182,12 +185,16 @@ impl LieuxPhoto {
     }
 
     fn demander(&mut self, contexte: &Context, fiche: &Photo) {
-        if self.etiquettes.len() >= LIEUX_GARDES_MAX {
-            let courante = self.etiquettes.remove(&fiche.id);
-            self.etiquettes.clear();
-            if let Some(entree) = courante {
-                self.etiquettes.insert(fiche.id.clone(), entree);
+        if !self.etiquettes.contains_key(&fiche.id) {
+            while self.etiquettes.len() >= LIEUX_GARDES_MAX {
+                let Some(ancienne) = self.ordre.pop_front() else {
+                    break;
+                };
+                if ancienne != fiche.id {
+                    self.etiquettes.remove(&ancienne);
+                }
             }
+            self.ordre.push_back(fiche.id.clone());
         }
         // Marquée tout de suite : un échec ne relance la demande qu'une fois, au retour sur la photo.
         let redemande = self.a_redemander.take().is_some();
@@ -307,8 +314,10 @@ mod tests {
         };
         let mut lieux = LieuxPhoto::new(Arc::new(ClientWeb::new(application, None)));
         for i in 0..LIEUX_GARDES_MAX {
+            let cle = format!("p{i}");
+            lieux.ordre.push_back(cle.clone());
             lieux.etiquettes.insert(
-                format!("p{i}"),
+                cle,
                 LieuConnu {
                     etiquette: Some(format!("L{i}")),
                     ..LieuConnu::default()
@@ -321,6 +330,16 @@ mod tests {
         };
         lieux.demander(&Context::default(), &fiche);
         assert_eq!(lieux.etiquette("p0"), Some("L0"));
-        assert!(lieux.etiquettes.len() == 1);
+        assert_eq!(lieux.etiquettes.len(), LIEUX_GARDES_MAX);
+
+        let nouvelle = Photo {
+            id: "p_nouvelle".into(),
+            ..crate::photo::essais::fiche(services::panoramax::Projection::Equirectangulaire, None)
+        };
+        lieux.demander(&Context::default(), &nouvelle);
+        assert_eq!(lieux.etiquettes.len(), LIEUX_GARDES_MAX);
+        assert!(lieux.etiquette("p0").is_none());
+        assert_eq!(lieux.etiquette("p1"), Some("L1"));
+        assert!(lieux.etiquettes.contains_key("p_nouvelle"));
     }
 }

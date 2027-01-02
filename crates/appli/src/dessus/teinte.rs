@@ -229,6 +229,7 @@ pub struct Teinte {
     disposition_ecart: wgpu::BindGroupLayout,
     disposition_combiner: wgpu::BindGroupLayout,
     ressources: Option<Ressources>,
+    generation: u64,
 }
 
 fn entree_de_groupe(binding: u32, vue: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
@@ -344,6 +345,7 @@ impl Teinte {
             disposition_ecart,
             disposition_combiner,
             ressources: None,
+            generation: 0,
         }
     }
 
@@ -354,11 +356,19 @@ impl Teinte {
             return;
         }
         self.ressources = Some(self.creer_les_ressources(device, cases));
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Libère les grilles : plus aucune voisine n'est tenue.
     pub fn liberer(&mut self) {
-        self.ressources = None;
+        if self.ressources.take().is_some() {
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
+    /// Identifiant des grilles courantes, incrémenté à chaque recréation ou libération.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     fn creer_les_ressources(&self, device: &wgpu::Device, cases: [u32; 2]) -> Ressources {

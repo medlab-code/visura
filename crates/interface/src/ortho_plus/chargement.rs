@@ -356,8 +356,9 @@ struct Etat {
 
 impl Etat {
     /// Remplace l'attente par ce qui manque à la vue affichée : ce qui n'est plus visible est abandonné.
-    fn demander(&mut self, visibles: Vec<Demande>, maintenant: Instant) {
-        self.attente = visibles
+    /// Retourne vrai si l'attente change et contient au moins une demande.
+    fn demander(&mut self, visibles: Vec<Demande>, maintenant: Instant) -> bool {
+        let nouvelle: Vec<Demande> = visibles
             .into_iter()
             .filter(|demande| {
                 let echec_recent = self.echecs.get(demande).is_some_and(|&quand| {
@@ -368,6 +369,9 @@ impl Etat {
                     && !self.en_charge.contains(demande)
             })
             .collect();
+        let change = nouvelle != self.attente;
+        self.attente = nouvelle;
+        change && !self.attente.is_empty()
     }
 
     fn prendre(&mut self) -> Option<Demande> {
@@ -503,7 +507,7 @@ impl Chargeur {
     /// Demande ce que montre la vue affichée, à chaque image ; la dernière demande de la liste est servie la première.
     pub fn demander(&self, visibles: Vec<Demande>) {
         let mut etat = verrouiller(&self.partage.etat);
-        etat.demander(visibles, Instant::now());
+        let reveiller = etat.demander(visibles, Instant::now());
         if etat.attente.is_empty() {
             return;
         }
@@ -517,7 +521,7 @@ impl Chargeur {
                 let partage = Arc::clone(&self.partage);
                 std::thread::spawn(move || partage.boucle());
             }
-        } else {
+        } else if reveiller {
             self.partage.reveil.notify_all();
         }
     }
