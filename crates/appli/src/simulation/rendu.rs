@@ -447,6 +447,17 @@ impl RenduSimulation {
         self.copies = None;
     }
 
+    /// Rend la mémoire des grandes images, copies et pièces, quand il n'y a plus rien à dessiner.
+    pub fn liberer_les_images(&mut self) {
+        self.liberer_les_copies();
+        self.pieces.liberer();
+    }
+
+    #[cfg(test)]
+    pub fn a_des_copies(&self) -> bool {
+        self.copies.is_some()
+    }
+
     /// Dessine sur `cible` la photo, que `photo` rend, puis les couches de la simulation.
     pub fn dessiner(
         &mut self,

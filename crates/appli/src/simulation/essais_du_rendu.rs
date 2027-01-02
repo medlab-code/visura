@@ -274,6 +274,21 @@ fn sans_objet_la_photo_est_intacte_et_une_ligne_est_a_sa_place() {
 }
 
 #[test]
+fn sans_simulation_les_pipelines_restent_et_les_copies_sont_rendues() {
+    let route = Route::nouvelle();
+    let Some(mut banc) = Banc::nouveau(route.panorama(|_, _, _, _| [ENROBE; 3]), PETITE) else {
+        return;
+    };
+    let ligne = route.poser(&[continue_devant(3.0)]);
+    let pose = || Some(peinture(&ligne, 0.0, 0.25));
+    let peinte = banc.dessiner(pose());
+    assert_eq!(banc.rendu.etat_de_la_simulation(), (true, true));
+    banc.dessiner(None);
+    assert_eq!(banc.rendu.etat_de_la_simulation(), (true, false));
+    assert!(banc.dessiner(pose()) == peinte, "même image au retour");
+}
+
+#[test]
 fn un_aplat_vert_colore_l_enrobe_et_la_ligne_posee_avant_lui_reste_blanche() {
     let route = Route::nouvelle();
     let Some(mut banc) = Banc::nouveau(route.panorama(|_, _, _, _| [ENROBE; 3]), PETITE) else {

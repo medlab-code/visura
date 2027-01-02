@@ -514,8 +514,10 @@ impl RenduPhoto {
                     .ecrire(device, queue, simulation);
             }
             None => {
-                // Libère les textures plein écran, les pièces et les tampons VRAM hors mode simulation.
-                self.rendu_simulation = None;
+                // Les pipelines restent : les refaire figerait l'affichage au retour de la simulation
+                if let Some(rendu) = &mut self.rendu_simulation {
+                    rendu.liberer_les_images();
+                }
             }
         }
         self.simulation = simulation;
@@ -781,6 +783,13 @@ impl RenduPhoto {
         }
         rendu.liberer_les_copies();
         self.rendu_simulation = Some(rendu);
+    }
+
+    /// Les pipelines de la simulation sont prêts, et ses copies de la photo en mémoire.
+    #[cfg(test)]
+    pub fn etat_de_la_simulation(&self) -> (bool, bool) {
+        let rendu = self.rendu_simulation.as_ref();
+        (rendu.is_some(), rendu.is_some_and(|r| r.a_des_copies()))
     }
 
     /// De quoi masquer le véhicule est à la carte graphique.

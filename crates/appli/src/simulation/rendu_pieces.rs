@@ -127,6 +127,11 @@ impl RenduPieces {
             .collect();
     }
 
+    /// Rend la mémoire de toutes les pièces.
+    pub fn liberer(&mut self) {
+        self.posees.clear();
+    }
+
     fn poser(
         &self,
         device: &wgpu::Device,
