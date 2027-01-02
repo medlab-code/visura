@@ -439,6 +439,9 @@ Versions portables Windows, fabriquées à la main par `windows-portable.yml` :
   avant/après), export PDF des profils et des fiches SIG refait, avance rapide fluide jusqu'à 16×, recherche par
   coordonnées ou identifiant de photo, clic droit et échelle sur la carte, raccourcis clavier, mesures renommables,
   dessin allégé, README illustré.
+- 0.1.3 (02/01/2027) : passage d'une séquence à l'autre au bout de la route, défilement qui ne s'arrête plus sur une photo
+  lente, photos alentour et filaire Panoramax gardés en mémoire ou sur le disque, erreurs de la carte graphique signalées
+  au lieu de fermer Visura, nombreuses corrections de la simulation, des PDF et de la saisie, revue de code (dix lots).
 
 Guide, version portable Windows et installation Linux. À étudier avant une large diffusion : installateur, signature
 du programme Windows, message « nouvelle version disponible ».

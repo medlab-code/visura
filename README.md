@@ -11,9 +11,9 @@
 </p>
 
 <p align="center">
-  <b>Télécharger la version 0.1.2 :</b>
-  <a href="https://github.com/medlab-code/visura/releases/download/v0.1.2/visura-0.1.2-windows-x64-portable.zip"><b>Windows (portable)</b></a>
-  &nbsp;·&nbsp; <a href="https://github.com/medlab-code/visura/releases/download/v0.1.2/visura-0.1.2-linux-x86_64.AppImage"><b>Linux (AppImage)</b></a>
+  <b>Télécharger la version 0.1.3 :</b>
+  <a href="https://github.com/medlab-code/visura/releases/download/v0.1.3/visura-0.1.3-windows-x64-portable.zip"><b>Windows (portable)</b></a>
+  &nbsp;·&nbsp; <a href="https://github.com/medlab-code/visura/releases/download/v0.1.3/visura-0.1.3-linux-x86_64.AppImage"><b>Linux (AppImage)</b></a>
 </p>
 
 <p align="center">
@@ -112,11 +112,11 @@ flèche de direction, une entrée d'agglomération ou un lieu-dit, on saisit le 
 
 ## Installer
 
-**Windows 10 et 11** : télécharger [visura-0.1.2-windows-x64-portable.zip](https://github.com/medlab-code/visura/releases/download/v0.1.2/visura-0.1.2-windows-x64-portable.zip),
+**Windows 10 et 11** : télécharger [visura-0.1.3-windows-x64-portable.zip](https://github.com/medlab-code/visura/releases/download/v0.1.3/visura-0.1.3-windows-x64-portable.zip),
 l'extraire et lancer `visura.exe`. Ni installation, ni droits d'administrateur.
 
-**Linux 64 bits** : télécharger [visura-0.1.2-linux-x86_64.AppImage](https://github.com/medlab-code/visura/releases/download/v0.1.2/visura-0.1.2-linux-x86_64.AppImage),
-le rendre exécutable (`chmod +x visura-0.1.2-linux-x86_64.AppImage`) et le lancer. Il faut glibc 2.35 ou plus : Ubuntu
+**Linux 64 bits** : télécharger [visura-0.1.3-linux-x86_64.AppImage](https://github.com/medlab-code/visura/releases/download/v0.1.3/visura-0.1.3-linux-x86_64.AppImage),
+le rendre exécutable (`chmod +x visura-0.1.3-linux-x86_64.AppImage`) et le lancer. Il faut glibc 2.35 ou plus : Ubuntu
 22.04, Debian 12, Fedora 36 et suivantes.
 
 Une carte graphique et un accès à Internet sont nécessaires. Le programme Windows n'est pas signé : un avertissement peut
