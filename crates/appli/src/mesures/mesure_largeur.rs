@@ -15,7 +15,7 @@
 
 use std::sync::Arc;
 
-use coeur::dessus::cadre::axe_de_la_route;
+use coeur::dessus::cadre::{axe_de_la_route, voisines_de_la_vue};
 use coeur::dessus::pose::PoseDessus;
 use coeur::dessus::terrain::Grille;
 use coeur::hauteur::Direction;
@@ -24,6 +24,7 @@ use coeur::largeur::{
     bornes_de_la_distance, cap_de_la_route, directions_du_segment, ecart_a_la_suivante,
 };
 use coeur::repere::{PointLocal, vers_local};
+use geo::geodesie::LonLat;
 use interface::theme::nombre;
 use services::panoramax::Photo;
 
@@ -123,7 +124,7 @@ impl Largeur {
     }
 
     /// Extrémités (m) de la droite aux deux bords, sur la carte.
-    pub fn bords_sur_la_carte(&self) -> [geo::geodesie::LonLat; 2] {
+    pub fn bords_sur_la_carte(&self) -> [LonLat; 2] {
         self.decalages.map(|decalage| self.droite.point(decalage))
     }
 }
@@ -180,22 +181,31 @@ impl Affichee {
     }
 }
 
-/// Axe de la route à la photo `fiche` (degrés) ; `None` si elle n'a pas de cap.
+/// Axe de la route à la photo `fiche` (degrés), dans le sens de la vue ; `None` si elle n'a pas de cap.
 fn axe_de_la_photo(fiche: &Photo) -> Option<f64> {
+    let [derriere, devant] = voisines_de(fiche);
     Some(axe_de_la_route(
         fiche.position,
-        fiche.precedente.as_ref().map(|v| v.position),
-        fiche.suivante.as_ref().map(|v| v.position),
+        derriere,
+        devant,
         fiche.cap_de_mesure()?,
     ))
 }
 
-/// Position de la photo suivante en mètres depuis la photo.
+/// Photos voisines [derrière, devant] la vue.
+fn voisines_de(fiche: &Photo) -> [Option<LonLat>; 2] {
+    let [precedente, suivante] =
+        [&fiche.precedente, &fiche.suivante].map(|v| v.as_ref().map(|v| v.position));
+    match fiche.cap_de_mesure() {
+        Some(cap) => voisines_de_la_vue(fiche.position, precedente, suivante, cap),
+        None => [precedente, suivante],
+    }
+}
+
+/// Position de la photo voisine devant la vue, en mètres depuis la photo.
 fn suivante_en_local(fiche: &Photo) -> Option<PointLocal> {
-    fiche
-        .suivante
-        .as_ref()
-        .map(|voisine| vers_local(voisine.position, fiche.position))
+    let [_, devant] = voisines_de(fiche);
+    devant.map(|voisine| vers_local(voisine, fiche.position))
 }
 
 /// Droite proposée devant la photo `fiche`, avec les bords de départ ; `None` sans cap.
@@ -1630,6 +1640,23 @@ mod tests {
         // 10 m à la suivante + 1 m de recouvrement + 4,5 m : 15,5 m au plus.
         let distance = mesures.bilan().expect("bilan").distance;
         assert!(distance > 11.0 && distance <= 15.5 + 1e-6, "{distance}");
+    }
+
+    /// Caméra tournée vers l'arrière du véhicule (Marseille, 2025) : la droite se propose devant la vue, pas dans son dos.
+    #[test]
+    fn la_droite_est_devant_la_vue_quand_la_camera_regarde_en_arriere() {
+        let mut a = fiche("a", 0.0);
+        let voisine = |nord| {
+            Some(Voisine {
+                id: "v".to_owned(),
+                position: vers_geographique_local(nord),
+            })
+        };
+        (a.precedente, a.suivante) = (voisine(5.0), voisine(-5.0));
+        let droite = mesures_sur(&a).droite_en_cours().expect("droite");
+        let centre = vers_local(droite.centre, a.position);
+        assert!(centre.nord > 4.0 && centre.est.abs() < 0.01, "{centre:?}");
+        assert!(vers_local(droite.point(-3.0), a.position).est < -2.9);
     }
 
     #[test]

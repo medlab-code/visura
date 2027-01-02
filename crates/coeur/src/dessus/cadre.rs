@@ -23,6 +23,8 @@ pub const PIXEL: f64 = 30.0 / 2048.0;
 pub const PIXEL_FIN: f64 = 30.0 / 4096.0;
 /// Distance minimale (m) entre la photo précédente et la suivante pour en tirer l'axe : `roadAxis`.
 const DISTANCE_MIN_AXE: f64 = 1.0;
+/// Écart (degrés) entre le déplacement et le cap à partir duquel la caméra regarde vers l'arrière du véhicule.
+const ECART_VERS_L_ARRIERE: f64 = 135.0;
 
 /// Emprise de l'image sur le sol.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,6 +57,25 @@ pub fn axe_de_la_route(
         }
     }
     cap.rem_euclid(360.0)
+}
+
+/// Photos voisines [derrière, devant] la vue, de cap `cap` (degrés) : la précédente et la suivante, échangées quand la
+/// caméra regarde vers l'arrière du véhicule (Marseille, 2025). Sans cela, gauche et droite seraient inversées.
+pub fn voisines_de_la_vue(
+    position: LonLat,
+    precedente: Option<LonLat>,
+    suivante: Option<LonLat>,
+    cap: f64,
+) -> [Option<LonLat>; 2] {
+    let debut = precedente.unwrap_or(position);
+    let fin = suivante.unwrap_or(position);
+    let deplacement = axe_de_la_route(position, Some(debut), Some(fin), cap);
+    let ecart = (deplacement - cap + 180.0).rem_euclid(360.0) - 180.0;
+    if ecart.abs() > ECART_VERS_L_ARRIERE {
+        [suivante, precedente]
+    } else {
+        [precedente, suivante]
+    }
 }
 
 /// Nombre de pixels couvrant `longueur` mètres, arrondi.
@@ -125,6 +146,23 @@ mod tests {
             axe_de_la_route(POSITION, Some(autre), Some(proche), 77.0),
             77.0
         );
+    }
+
+    #[test]
+    fn une_camera_tournee_vers_l_arriere_echange_les_voisines() {
+        // Marseille, photo 2c080593 : le véhicule va vers 262°, la photo regarde vers 80°
+        let avant = decaler(POSITION, 82.0, 5.1);
+        let apres = decaler(POSITION, 262.0, 5.1);
+        let voisines = |avant, apres, cap| voisines_de_la_vue(POSITION, avant, apres, cap);
+        let (a, b) = (Some(avant), Some(apres));
+        assert_eq!(voisines(a, b, 80.0), [b, a]);
+        assert_eq!(voisines(a, b, 262.0), [a, b]);
+        // Caméra de côté : le déplacement reste le repère
+        assert_eq!(voisines(a, b, 352.0), [a, b]);
+        // Au bout de la séquence, une seule voisine suffit
+        assert_eq!(voisines(a, None, 80.0), [None, a]);
+        assert_eq!(voisines(None, b, 80.0), [b, None]);
+        assert_eq!(voisines(None, None, 80.0), [None, None]);
     }
 
     #[test]

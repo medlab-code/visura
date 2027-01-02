@@ -7,7 +7,7 @@
 use std::thread::ScopedJoinHandle;
 
 use coeur::au_sol::HAUTEUR_CAMERA_SUPPOSEE;
-use coeur::dessus::cadre::axe_de_la_route;
+use coeur::dessus::cadre::{axe_de_la_route, voisines_de_la_vue};
 use coeur::dessus::profils::hauteur_camera;
 use coeur::geoide::altitude_ngf;
 use coeur::precision::Resultat;
@@ -230,12 +230,13 @@ fn altitude_sous_la_camera(photo: &Photo, sur_un_pont: bool, position: &Resultat
     Some(altitude - hauteur)
 }
 
-/// Direction du déplacement d'après les photos voisines, sinon cap de la photo (degrés).
+/// Direction de la route dans le sens de la photo, d'après les photos voisines, sinon cap de la photo (degrés).
 pub(crate) fn sens_de_la_photo(photo: &Photo) -> Option<f64> {
-    let voisines = [&photo.precedente, &photo.suivante].map(|v| v.as_ref().map(|v| v.position));
-    photo
-        .cap_de_mesure()
-        .map(|cap| axe_de_la_route(photo.position, voisines[0], voisines[1], cap))
+    let cap = photo.cap_de_mesure()?;
+    let [precedente, suivante] =
+        [&photo.precedente, &photo.suivante].map(|v| v.as_ref().map(|v| v.position));
+    let [derriere, devant] = voisines_de_la_vue(photo.position, precedente, suivante, cap);
+    Some(axe_de_la_route(photo.position, derriere, devant, cap))
 }
 
 /// Eau de la BD TOPO, en mètres locaux autour de la photo. Un échec du service n'empêche pas le profil :
@@ -458,6 +459,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// À Marseille, la caméra regarde vers l'arrière du véhicule : la gauche du profil doit rester celle de la photo.
+    #[test]
+    fn le_profil_suit_le_sens_de_la_photo_et_non_celui_du_vehicule() {
+        use crate::photo::essais::fiche_a_360;
+        use services::panoramax::Voisine;
+
+        let lieu = |lon, lat| LonLat { lon, lat };
+        let voisine = |position| {
+            Some(Voisine {
+                id: String::new(),
+                position,
+            })
+        };
+        let photo = Photo {
+            position: lieu(5.374893569, 43.290351568),
+            precedente: voisine(lieu(5.374956024, 43.290357792)),
+            suivante: voisine(lieu(5.374831476, 43.290345485)),
+            ..fiche_a_360(Some(79.53))
+        };
+        let sens = sens_de_la_photo(&photo).expect("cap");
+        assert!((sens - 82.3).abs() < 0.5, "{sens}");
     }
 
     #[test]
