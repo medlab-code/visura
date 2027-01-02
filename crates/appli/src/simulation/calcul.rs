@@ -495,12 +495,12 @@ impl Calcul {
         if a_jour {
             return;
         }
-        // Un contour changé peut gêner tous les autres tampons
+        // Un contour ou une visibilité changée peut gêner tous les autres tampons
         let anciens = self.tamponnes.take().filter(|t| {
-            let contours = t.faits.iter().map(|(t, _)| &t.points);
+            let etats = t.faits.iter().map(|(t, _)| (t.visible, &t.points));
             t.image.ptr_eq(&lue_dans)
                 && t.remplaces == remplaces
-                && contours.eq(tampons.iter().map(|t| &t.points))
+                && etats.eq(tampons.iter().map(|t| (t.visible, &t.points)))
         });
         let cap = self.entrees.pose.cap;
         let lire = lecteur_des_directions(image.map(Arc::as_ref), cap, self.entrees.contour);
@@ -545,7 +545,10 @@ impl Calcul {
                         {
                             tamponner(tampon, cap, &neutre)
                         } else {
-                            let autres = tampons.iter().enumerate().filter(|&(r, _)| r != rang);
+                            let autres = tampons
+                                .iter()
+                                .enumerate()
+                                .filter(|&(r, t)| r != rang && t.visible);
                             let autres = Contours::nouveaux(autres.map(|(_, t)| t), cap);
                             let lire = |d| lire(d).filter(|_| !autres.contiennent(d));
                             let mut fait = tamponner(tampon, cap, &lire);

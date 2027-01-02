@@ -262,6 +262,7 @@ impl Retraits {
         let mut recalcules: Vec<(Genre, &[Direction])> = Vec::new();
         for (cle, des_elements) in voulus {
             let mut rangs = des_elements.clone();
+            rangs.sort_unstable();
             rangs.dedup();
             let siens = rangs.into_iter().map(|e| &elements[e]);
             match self.fait(cle) {

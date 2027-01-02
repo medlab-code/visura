@@ -143,13 +143,9 @@ fn cases_du_cadre(cadre: &Cadre) -> [u32; 2] {
 
 /// Contenu de l'uniforme `Flou` de `teinte.wgsl` : sens, écart-type et rayon du noyau, en cases de l'axe.
 fn uniforme_de_flou(direction: [f32; 2], sigma_en_cases: f64) -> [f32; 4] {
-    let rayon = (RAYON_EN_SIGMAS * sigma_en_cases).ceil();
-    [
-        direction[0],
-        direction[1],
-        sigma_en_cases as f32,
-        rayon as f32,
-    ]
+    let sigma = sigma_en_cases.max(1e-3);
+    let rayon = (RAYON_EN_SIGMAS * sigma).ceil().clamp(0.0, 128.0);
+    [direction[0], direction[1], sigma as f32, rayon as f32]
 }
 
 /// Grille de `largeur` × `hauteur` cases ; la texture se retrouve par `TextureView::texture`.

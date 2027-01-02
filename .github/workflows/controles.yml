@@ -35,6 +35,11 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --no-fail-fast
       - run: cargo build --release --locked
+      - name: Outil de surveillance Windows (fmt et clippy)
+        if: runner.os == 'Windows'
+        run: |
+          cargo fmt --manifest-path tools/surveillance-windows/Cargo.toml --check
+          cargo clippy --manifest-path tools/surveillance-windows/Cargo.toml --locked --all-targets -- -D warnings
       - name: Liste des licences à jour (tools/licences.sh)
         if: runner.os == 'Linux'
         run: tools/licences.sh && git diff --exit-code crates/appli/licences.tsv

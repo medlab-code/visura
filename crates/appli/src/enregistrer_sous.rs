@@ -92,13 +92,20 @@ pub fn ouvrir_dossier(dossier: &Path) -> Result<(), String> {
     let mut commande = Command::new("open");
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     let mut commande = Command::new("xdg-open");
+    #[cfg(not(target_os = "windows"))]
+    commande.arg("--");
     commande
         .arg(dossier)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
+        .map(|mut enfant| {
+            // Récolte le processus enfant (évite les processus zombies sous Linux).
+            std::thread::spawn(move || {
+                let _ = enfant.wait();
+            });
+        })
         .map_err(|erreur| format!("Impossible d'ouvrir {} : {erreur}", dossier.display()))
 }
 

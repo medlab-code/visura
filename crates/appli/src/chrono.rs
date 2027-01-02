@@ -343,11 +343,17 @@ impl Chrono {
         let mut evenements = self.suivi.observer(image.instant, fin.photo, fin);
         evenements.prechargee = self.prechargee.take();
         evenements.dessus = std::mem::take(&mut self.mesures_dessus);
-        evenements.rendu_gpu = self
-            .rendus_gpu
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop_front();
+        evenements.rendu_gpu = {
+            let mut file = self
+                .rendus_gpu
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mut dernier = None;
+            while let Some(r) = file.pop_front() {
+                dernier = Some(r);
+            }
+            dernier
+        };
         if let Some(enregistrement) = &mut self.enregistrement {
             let ligne = ligne_csv(
                 image.instant.saturating_duration_since(self.debut),

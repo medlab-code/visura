@@ -64,12 +64,14 @@ impl Reception {
         let (demandes, fenetre) = (donnees.join(DEMANDES), Arc::downgrade(&contexte));
         thread::spawn(move || {
             while let Some(fenetre) = fenetre.upgrade() {
-                for dossier in prendre_les_demandes(&demandes) {
+                for (chemin_demande, dossier) in prendre_les_demandes(&demandes) {
                     if let Some(dossier) = dossier
                         && envoi.send(dossier).is_err()
                     {
+                        // Instance en cours de fermeture : le fichier reste en place pour ne pas perdre la demande.
                         return;
                     }
+                    let _ = fs::remove_file(&chemin_demande);
                     if let Some(contexte) = fenetre.get() {
                         ramener_devant(contexte);
                     }
@@ -137,8 +139,8 @@ fn transmettre(donnees: &Path, dossier: Option<&Path>) -> bool {
     fs::remove_file(&demande).is_err()
 }
 
-/// Demandes déposées, retirées pour n'être servies qu'une fois ; `None` pour une demande sans dossier.
-fn prendre_les_demandes(demandes: &Path) -> Vec<Option<PathBuf>> {
+/// Demandes déposées : `(chemin_du_fichier_demande, dossier_ou_none)`. Le fichier n'est retiré qu'après envoi réussi.
+fn prendre_les_demandes(demandes: &Path) -> Vec<(PathBuf, Option<PathBuf>)> {
     let Ok(fichiers) = fs::read_dir(demandes) else {
         return Vec::new();
     };
@@ -149,8 +151,8 @@ fn prendre_les_demandes(demandes: &Path) -> Vec<Option<PathBuf>> {
         .filter(|chemin| chemin.extension().is_some_and(|e| e == EXTENSION))
         .filter_map(|chemin| {
             let texte = fs::read_to_string(&chemin).ok()?;
-            fs::remove_file(&chemin).ok()?;
-            Some((!texte.is_empty()).then(|| PathBuf::from(texte)))
+            let dossier = (!texte.is_empty()).then(|| PathBuf::from(texte));
+            Some((chemin, dossier))
         })
         .collect()
 }
@@ -219,7 +221,13 @@ mod tests {
         ] {
             fs::write(demandes.join(nom), texte).unwrap();
         }
-        let mut prises = prendre_les_demandes(&demandes);
+        let mut prises: Vec<_> = prendre_les_demandes(&demandes)
+            .into_iter()
+            .map(|(chemin, dossier)| {
+                fs::remove_file(chemin).unwrap();
+                dossier
+            })
+            .collect();
         prises.sort();
         assert_eq!(prises, [Some("/a.visura".into()), Some("/b.visura".into())]);
         assert!(prendre_les_demandes(&demandes).is_empty());

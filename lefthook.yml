@@ -8,6 +8,9 @@ pre-commit:
     - name: cargo clippy
       glob: "*.rs"
       run: cargo clippy --all-targets -- -D warnings
+    - name: cargo fmt surveillance-windows
+      glob: "tools/surveillance-windows/**/*.rs"
+      run: cargo fmt --manifest-path tools/surveillance-windows/Cargo.toml --check
     # Liste des bibliothèques de la fenêtre « À propos » à jour avec Cargo.lock.
     - name: licences
       glob: "Cargo.lock"

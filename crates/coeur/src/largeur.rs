@@ -334,6 +334,9 @@ impl<'a> PhotoPosee<'a> {
         let angle = produit_scalaire(sinus, sinus)
             .sqrt()
             .atan2(produit_scalaire(u, v));
+        if !angle.is_finite() || angle <= 1e-12 || largeur_hd <= 0.0 {
+            return 0.0;
+        }
         (b - a) / angle * std::f64::consts::TAU / largeur_hd
     }
 
@@ -997,5 +1000,7 @@ mod tests {
         }
         // Au bout de la droite, la mesure reste dans la droite.
         assert!(photo.metres_par_pixel_hd(&droite, DEMI_LONGUEUR, 5760.0) > 0.0);
+        // Largeur HD nulle ou négative : pas de division par zéro ni de valeur infinie.
+        assert_eq!(photo.metres_par_pixel_hd(&droite, 0.0, 0.0), 0.0);
     }
 }

@@ -23,10 +23,18 @@ pub fn retrouver() -> bool {
         return false;
     };
     match programme_associe(&classes) {
-        Some(associe) if associe == programme => true,
+        Some(associe) if chemins_egaux(&associe, &programme) => true,
         Some(associe) if !associe.exists() => changer(true).is_ok(),
         _ => false,
     }
+}
+
+/// Compare deux chemins Windows sans sensibilité à la casse (et après canonisation si possible).
+fn chemins_egaux(a: &Path, b: &Path) -> bool {
+    let ca = std::fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    ca.to_string_lossy()
+        .eq_ignore_ascii_case(&cb.to_string_lossy())
 }
 
 /// Associe les dossiers à ce programme, ou retire l'association.

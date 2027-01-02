@@ -171,6 +171,7 @@ impl Simulation {
 
     fn retablir(&mut self, instantane: Instantane) {
         self.pied_attendu = None;
+        self.brouillons.clear();
         self.amenagements = instantane.amenagements;
         for (photo, etat) in &mut self.photos {
             let Some(vue) = instantane.vues.get(photo) else {

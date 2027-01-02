@@ -33,7 +33,7 @@ fn couleur_equirectangulaire(d: vec3<f32>) -> vec4<f32> {
 
 // Place normalisée (0 à 1) dans le panorama de la direction `d`.
 fn place_equirectangulaire(d: vec3<f32>) -> vec2<f32> {
-    let lacet = atan2(d.x, d.z);
+    let lacet = select(atan2(d.x, d.z), 0.0, dot(d.xz, d.xz) == 0.0);
     let tangage = atan2(d.y, length(d.xz));
     return vec2<f32>(lacet / TAU + 0.5, 0.5 - tangage / PI);
 }

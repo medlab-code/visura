@@ -139,7 +139,7 @@ impl Visura {
     fn attente_de_la_carte(&self) -> Option<&'static str> {
         if self.hauteur.simulation.export.en_file() {
             Some("Enregistrement des images en cours ; Échap l'annule.")
-        } else if self.reponse_attendue() {
+        } else if self.reponse_attendue() || (self.raccourcis && !self.raccourcis_dans_la_carte()) {
             Some("La fenêtre de la photo attend une réponse.")
         } else {
             None

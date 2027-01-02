@@ -38,11 +38,14 @@ def est_informatif(avis):
 
 
 def main():
-    paquets = [p for p in tomllib.loads(VERROU.read_text())["package"] if "source" in p]
+    paquets = [p for p in tomllib.loads(VERROU.read_text(encoding="utf-8"))["package"] if "source" in p]
     demandes = [
         {"package": {"name": p["name"], "ecosystem": "crates.io"}, "version": p["version"]} for p in paquets
     ]
-    resultats = lire(f"{OSV}/querybatch", {"queries": demandes})["results"]
+    resultats = []
+    for debut in range(0, len(demandes), 500):
+        lot = demandes[debut : debut + 500]
+        resultats.extend(lire(f"{OSV}/querybatch", {"queries": lot})["results"])
     failles = 0
     for paquet, demande, resultat in zip(paquets, demandes, resultats, strict=True):
         for reference in references(demande, resultat):

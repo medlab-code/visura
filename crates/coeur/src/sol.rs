@@ -85,13 +85,16 @@ pub fn intersecter(
     for &(s, z) in &profil[1..] {
         let f = z_camera + s * pente - z; // hauteur du rayon au-dessus du terrain
         if f <= 0.0 {
+            let z_prec = z_camera + s_prec * pente - f_prec;
+            if (f_prec - f).abs() <= 1e-12 {
+                return Ok((s_prec, z_prec));
+            }
             let s_touche = s_prec + (s - s_prec) * f_prec / (f_prec - f);
             let k = if s > s_prec {
                 (s_touche - s_prec) / (s - s_prec)
             } else {
                 0.0
             };
-            let z_prec = z_camera + s_prec * pente - f_prec;
             return Ok((s_touche, z_prec + k * (z - z_prec)));
         }
         (s_prec, f_prec) = (s, f);
@@ -164,6 +167,13 @@ mod tests {
         let trop_loin = elevation_vers(-2.0, DISTANCE_MAX + 10.0);
         assert_eq!(intersecter(&profil_plat(), 2.0, trop_loin), erreur);
         assert_eq!(intersecter(&[], 2.0, -10.0), erreur);
+    }
+
+    #[test]
+    fn camera_a_hauteur_nulle_sans_nan() {
+        let (s, z) = intersecter(&profil_plat(), 0.0, 0.0).expect("contact immédiat");
+        assert!(s.is_finite() && z.is_finite());
+        assert_eq!((s, z), (0.0, 0.0));
     }
 
     #[test]

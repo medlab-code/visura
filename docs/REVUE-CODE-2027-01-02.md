@@ -219,9 +219,13 @@ Les vrais points d'attention se concentrent sur **cinq axes** :
 - [x] **M12–M13** : Gardes d'indexation et `NaN`/div0 dans `coeur` (`route`, `pont/mod`, `pont/terrain`, `ajustement`, `ouvrages`, `triangulation`, `calage`), validation WKT stricte (`sig/csv`), bornes tuiles et arithmétique `checked_*` (`geoide`, `shapefile`) + tests.
 
 ### Lot 3 — Fluidité 60 FPS, conformité & dette
-- [ ] Courts-circuits `main.rs` 60 FPS et ordre de mise à jour des vues.
-- [ ] `atan2` WGSL et borne `flou.rayon` / `sigma`.
-- [ ] `ouvrir_dossier` (zombies Linux + `--`) et course `dossier/passage.rs`.
-- [ ] Gardes `accueil_ouvert` / `afficher_les_fenetres_de_message` et contrôles grisés.
-- [ ] Ajout de `tools/surveillance-windows` en CI / `lefthook.yml` et lots `querybatch` dans `avis-securite.py`.
-- [ ] Extraction progressive des calculs purs vers `coeur`/`geo` et nettoyage couplage Côte-d'Or/Trajecta.
+- [x] Courts-circuits `main.rs` 60 FPS (`lire_les_altitudes_du_sig`).
+- [x] `atan2` WGSL (`panorama.wgsl`, `photo_au_sol.wgsl`), borne `flou.rayon` / `sigma` (`teinte.rs`, `teinte.wgsl`), clamp U sur photos planes (`photo.wgsl`) et `deplacement_au_point` différé après `discard` (`dessus.wgsl`).
+- [x] `ouvrir_dossier` (récolte des enfants sous Unix + `--`), course `dossier/passage.rs` (suppression après `send`) et comparaison de chemins insensible à la casse (`dossier/association.rs`).
+- [x] Gardes `accueil_ouvert` sur `fenetre_du_profil` et `avancer_les_fiches`, et voilage de la carte détachée sous `raccourcis` (`fenetre_carte.rs`).
+- [x] Correctifs P2/P3 ciblés : tampons masqués (`calcul.rs`), `rangs.sort_unstable()` (`retrait.rs`), purge `brouillons` (`annulation.rs`), `avances.is_empty()` (`noms_voies.rs`), `hauteur_camera == 0` (`sol.rs`), `angle == 0` / `largeur_hd <= 0` (`largeur.rs`), file `rendus_gpu` (`chrono.rs`).
+- [x] Ajout de `tools/surveillance-windows` en CI (`controles.yml`) et `lefthook.yml`, et lots `querybatch` + `encoding="utf-8"` dans `tools/avis-securite.py`.
+
+### Suivi / dette de fond (non bloquant)
+- `services/src/admin.rs::charger_noms_communes_cote_dor` est volontairement conservée telle quelle (utilisée sous ce nom par Trajecta).
+- Refactors structurels à planifier au fil de l'eau : extraction des calculs purs d'`appli` vers `coeur`/`geo`, streaming `LotExport` PDF dans `fiche_sig`, purge des dessins orphelins `Simulation::importes`, cache des maillages SIG, et découpage des gros fichiers (`visionneuse.rs`, `mesure_hauteur.rs`, `profil/scene.rs`, `sig/mod.rs`).

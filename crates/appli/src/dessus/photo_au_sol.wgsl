@@ -80,7 +80,7 @@ fn dans_l_ellipse(k: i32, depuis_la_camera: vec2<f32>) -> bool {
 // Degrés entre le rayon et le bord du véhicule relevé : négatifs sur le véhicule.
 fn marge_du_releve(k: i32, rayon: vec3<f32>) -> f32 {
     let v = dans_la_photo(k, rayon);
-    let u = atan2(v.x, v.z) / TAU + 0.5;
+    let u = select(atan2(v.x, v.z), 0.0, dot(v.xz, v.xz) == 0.0) / TAU + 0.5;
     let elevation = degrees(atan2(v.y, length(v.xz)));
     return elevation - limite_du_releve(k, fract(u) * d.photos[k].photo.z);
 }

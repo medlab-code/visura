@@ -51,7 +51,9 @@ fn couleur_plane(d: vec3<f32>) -> vec4<f32> {
     if x < 0.0 || x > 1.0 || y < 0.0 || y > 1.0 {
         return u.fond;
     }
-    return textureSampleLevel(base, echantillonneur, vec2<f32>(x, y), 0.0);
+    let largeur = f32(textureDimensions(base).x);
+    let demi = 0.5 / max(largeur, 1.0);
+    return textureSampleLevel(base, echantillonneur, vec2<f32>(clamp(x, demi, 1.0 - demi), y), 0.0);
 }
 
 // Direction vue au point `normalisee` de l'écran, dans le repère de la photo.

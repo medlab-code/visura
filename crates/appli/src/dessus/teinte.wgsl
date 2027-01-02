@@ -39,13 +39,14 @@ fn fs_flou(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let taille = vec2<i32>(textureDimensions(entree));
     let centre = vec2<i32>(position.xy);
     let pas = vec2<i32>(flou.direction);
-    let rayon = i32(flou.rayon);
+    let rayon = clamp(i32(flou.rayon), 0, 128);
+    let sigma = max(flou.sigma, 1e-3);
     var somme = vec4<f32>(0.0);
     var poids_total = 0.0;
     for (var i = -rayon; i <= rayon; i++) {
         let place = centre + pas * i;
         if all(place >= vec2<i32>(0)) && all(place < taille) {
-            let x = f32(i) / flou.sigma;
+            let x = f32(i) / sigma;
             let poids = exp(-0.5 * x * x);
             poids_total += poids;
             somme += poids * textureLoad(entree, place, 0);

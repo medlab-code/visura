@@ -269,6 +269,9 @@ fn departs(premier: f32, dernier: f32) -> impl Iterator<Item = f32> {
 
 /// Le texte posé à partir de `depart`, lu de gauche à droite ; `None` si la ligne tourne trop sous lui.
 fn poser(ligne: &LigneEcran, avances: &[f32], depart: f32, largeur: f32) -> Option<TexteSurLigne> {
+    if avances.is_empty() {
+        return None;
+    }
     let demi_avance = |i: usize| avances.get(i).map_or(0.0, |avance| avance / 2.0);
     let a_l_envers = ligne
         .point(depart + largeur - demi_avance(avances.len() - 1))
@@ -433,5 +436,6 @@ mod tests {
     fn poser_refuse_un_demi_tour_a_corde_nulle() {
         let ligne = LigneEcran::new(vec![pos2(0.0, 0.0), pos2(100.0, 0.0), pos2(0.0, 0.0)]);
         assert!(poser(&ligne, &[10.0], 95.0, 10.0).is_none());
+        assert!(poser(&ligne, &[], 0.0, 0.0).is_none());
     }
 }

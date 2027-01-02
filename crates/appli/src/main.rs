@@ -1695,6 +1695,9 @@ impl Visura {
 
     /// Demande l'altitude du sol sous la photo, sous ses voisines connues et aux objets SIG proches de la photo.
     fn lire_les_altitudes_du_sig(&mut self, contexte: &Context) {
+        if self.sig.couche().is_none() {
+            return;
+        }
         if let Some(photo) = self.photo.as_ref() {
             let mut cameras = vec![photo.fiche.position];
             cameras.extend(self.hauteur.releve.positions_des_photos());
@@ -1992,6 +1995,9 @@ impl Visura {
 
     /// Fait avancer les fiches PDF des objets SIG.
     fn avancer_les_fiches(&mut self, contexte: &Context, cadre: &eframe::Frame) {
+        if self.accueil_ouvert {
+            return;
+        }
         if self.fiches_sig.est_occupee() {
             // La lecture changerait la photo pendant la capture des fiches.
             self.lecture.arreter();
@@ -2306,7 +2312,7 @@ impl eframe::App for Visura {
             .map(|photo| &photo.fiche);
         let lecture_en_cours = self.lecture.en_cours();
         self.lieux.avancer(&contexte, fiche, lecture_en_cours);
-        if self.profil.ouvert() && !self.affichage.plein_ecran() {
+        if self.profil.ouvert() && !self.affichage.plein_ecran() && !self.accueil_ouvert {
             self.fenetre_du_profil(&contexte, cadre);
         }
         self.afficher_les_fenetres_de_message(&contexte, cadre);

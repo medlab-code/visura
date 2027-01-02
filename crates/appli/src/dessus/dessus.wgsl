@@ -154,7 +154,7 @@ fn fs_main(entree: Sortie) -> SortieFragment {
         discard;
     }
     let depuis_la_camera = entree.monde - d.photos[0].camera.xyz;
-    let decale = entree.monde + vec3<f32>(deplacement_au_point(entree.monde), 0.0);
+    var decale = entree.monde;
     var profondeur = 0.0;
     if d.photos[0].photo.y != AUCUN {
         if d.photos[0].photo.x < 0.5 {
@@ -167,6 +167,7 @@ fn fs_main(entree: Sortie) -> SortieFragment {
             if !cache_par_le_vehicule(1, entree.monde - d.photos[1].camera.xyz) || trop_loin(0, depuis_la_camera) {
                 discard;
             }
+            decale = entree.monde + vec3<f32>(deplacement_au_point(entree.monde), 0.0);
             let mord = max(debord(0, depuis_la_camera), debord(0, decale - d.photos[0].camera.xyz));
             if mord > DEBORD_PERMIS {
                 discard;
