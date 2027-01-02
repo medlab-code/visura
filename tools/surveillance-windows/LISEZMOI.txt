@@ -1,0 +1,24 @@
+Visura, version d'essai du 02/01/2027 pour Windows 10 et 11 (64 bits)
+=====================================================================
+
+But : obtenir un fichier d'analyse si Visura se ferme brutalement (plantage dans dxgi.dll).
+
+1. Fermer tout Visura déjà ouvert.
+2. Extraire toute l'archive dans un dossier où vous pouvez écrire (par exemple Documents).
+3. Double-cliquer sur « 0-verifier.cmd » : le message « La surveillance fonctionne » doit s'afficher.
+4. Double-cliquer sur « 1-essai-normal.cmd », puis travailler comme le jour du plantage : station d'accueil, deux
+   écrans, carte détachée sur le second écran, redimensionnements, captures.
+5. Si Visura plante, un message indique le dossier à envoyer : « analyses\<date et heure> », entier et compressé. Si
+   Windows refuse l'écriture à côté du programme, ce dossier est dans %LOCALAPPDATA%\visura-essai.
+6. Ensuite seulement : mêmes gestes avec « 2-essai-visual.cmd ». Ce réglage évitera peut-être le plantage.
+
+À savoir
+- Lancer Visura par ces fichiers, et non par visura.exe : sans la surveillance, aucune analyse n'est écrite.
+- Windows peut afficher « Windows a protégé votre ordinateur » : « Informations complémentaires », puis
+  « Exécuter quand même ».
+- Visura peut se figer quelques secondes pendant l'écriture de l'analyse.
+- Un fichier d'analyse contient une partie de la mémoire de Visura : chemins de fichiers, nom d'utilisateur, lieux
+  consultés. À n'envoyer qu'à l'auteur, pas sur une page publique.
+- Les préférences et les favoris sont ceux du Visura habituel.
+
+Licence : GNU GPL v2 ou ultérieure (fichier LICENSE).
