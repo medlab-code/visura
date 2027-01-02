@@ -81,21 +81,25 @@ pub fn dossier_parent(chemin: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// Ouvre `dossier` dans l'explorateur de fichiers du système sans bloquer l'interface.
-pub fn ouvrir_dossier(dossier: &Path) -> Result<(), String> {
-    if !dossier.is_dir() {
-        return Err(format!("Dossier introuvable : {}", dossier.display()));
-    }
+/// Commande qui ouvre `dossier` dans l'explorateur de fichiers du système. Pas de `--` devant le chemin : `xdg-open` le
+/// refuse.
+fn commande_d_ouverture(dossier: &Path) -> Command {
     #[cfg(target_os = "windows")]
     let mut commande = Command::new("explorer");
     #[cfg(target_os = "macos")]
     let mut commande = Command::new("open");
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     let mut commande = Command::new("xdg-open");
-    #[cfg(not(target_os = "windows"))]
-    commande.arg("--");
+    commande.arg(dossier);
     commande
-        .arg(dossier)
+}
+
+/// Ouvre `dossier` dans l'explorateur de fichiers du système sans bloquer l'interface.
+pub fn ouvrir_dossier(dossier: &Path) -> Result<(), String> {
+    if !dossier.is_dir() {
+        return Err(format!("Dossier introuvable : {}", dossier.display()));
+    }
+    commande_d_ouverture(dossier)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -179,5 +183,12 @@ mod tests {
         );
         let absent = std::env::temp_dir().join("visura-dossier-introuvable-test");
         assert!(ouvrir_dossier(&absent).is_err());
+    }
+
+    #[test]
+    fn le_dossier_a_ouvrir_est_le_seul_argument() {
+        let dossier = Path::new("/a/b");
+        let commande = commande_d_ouverture(dossier);
+        assert!(commande.get_args().eq([dossier.as_os_str()]));
     }
 }
