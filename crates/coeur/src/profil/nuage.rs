@@ -71,6 +71,9 @@ const SEPARATEUR_ECART: f64 = 2.0;
 /// photo n'y étant pas vérifiée.
 const REFERENCE_CAMERA: f64 = 1.5;
 const REFERENCE_AXE: f64 = 3.0;
+/// Points du sol à lire au moins devant et derrière le travers pour y prendre la référence, quand un feuillage dense le
+/// couvre.
+const POINTS_DE_REFERENCE: usize = 5;
 
 /// Point du nuage : x, y (Lambert 93), z (IGN69), intensité du retour, classe LAS, nombre de retours.
 pub type PointNuage = [f64; 6];
@@ -317,7 +320,7 @@ impl Classement {
     }
 }
 
-/// Analyse fine du travers : voir [`AnalyseFine`]. `Err` sans points du sol sous l'origine.
+/// Analyse fine du travers : voir [`AnalyseFine`]. `Err` sans sol sous la photo ni à quelques mètres devant ou derrière.
 pub fn analyser(demande: &Demande) -> Result<AnalyseFine, String> {
     let rayon_reference = match demande.origine_photo {
         Origine::Camera => REFERENCE_CAMERA,
@@ -325,8 +328,10 @@ pub fn analyser(demande: &Demande) -> Result<AnalyseFine, String> {
     };
     let lu = Classement::lire(demande);
     let mut cases = lu.cases();
-    let Some(reference) = reference_d_enrobe(&cases, rayon_reference) else {
-        return Err("nuage LiDAR : pas de points du sol sous l'origine".to_owned());
+    let Some(reference) = reference_d_enrobe(&cases, rayon_reference)
+        .or_else(|| reference_des_voisins(&lu.sol_voisins, rayon_reference))
+    else {
+        return Err("le nuage LiDAR n'a pas de sol sous la photo (feuillage dense ?)".to_owned());
     };
     let mut lignes = qualifier_le_sol(&mut cases, reference);
     let herbe = bandes_d_herbe(&cases, reference);
@@ -364,6 +369,19 @@ fn par_abscisse(cases: impl IntoIterator<Item = (i64, f64)>) -> Vec<(f64, f64)> 
 fn reference_d_enrobe(cases: &[Case], rayon: f64) -> Option<f64> {
     let proches = cases.iter().filter(|case| case.x.abs() <= rayon);
     mediane_haute(proches.map(|case| case.intensite)).filter(|&reference| reference > 0.0)
+}
+
+/// Intensité de l'enrobé lue jusqu'à [`SOL_LE_LONG`] mètres devant et derrière la photo, sur la même largeur.
+fn reference_des_voisins(sol_voisins: &[(f64, f64, f64)], rayon: f64) -> Option<f64> {
+    let intensites: Vec<f64> = sol_voisins
+        .iter()
+        .filter(|(_, en_travers, _)| en_travers.abs() <= rayon)
+        .map(|&(_, _, intensite)| intensite)
+        .collect();
+    if intensites.len() < POINTS_DE_REFERENCE {
+        return None;
+    }
+    mediane_haute(intensites).filter(|&reference| reference > 0.0)
 }
 
 /// Donne à chaque case sa nature : enrobé, peinture (bande claire étroite), autre (herbe, gravillons, béton). Rend les
@@ -727,8 +745,25 @@ mod tests {
             .collect();
         assert_eq!(
             analyser(&demande(&points)),
-            Err("nuage LiDAR : pas de points du sol sous l'origine".to_owned())
+            Err("le nuage LiDAR n'a pas de sol sous la photo (feuillage dense ?)".to_owned())
         );
+    }
+
+    /// Sous les platanes (Marseille, photo 2c080593), le travers n'a du sol que plus loin : l'enrobé se lit alors devant et
+    /// derrière la photo.
+    #[test]
+    fn sous_un_feuillage_la_reference_se_lit_devant_et_derriere() {
+        let mut points: Vec<PointNuage> = (-4..=4)
+            .map(|k| vegetation(f64::from(k) * CASE, 0.0, 108.0, 3))
+            .collect();
+        points.extend((20..28).map(|k| sol(f64::from(k) * CASE, 0.0, 100.0, 44.0)));
+        points.extend([-4.0, -3.0, 3.0, 4.0].map(|y| sol(0.0, y, 100.0, 40.0)));
+        assert!(analyser(&demande(&points)).is_err(), "quatre points");
+        points.push(sol(0.5, 3.5, 100.0, 40.0));
+        let fine = analyser(&demande(&points)).expect("analyse");
+        assert_eq!((fine.reference, fine.points_sol), (40.0, 8));
+        assert_eq!(fine.vegetation.len(), 9);
+        assert!(fine.lignes.is_empty() && fine.herbe.is_empty());
     }
 
     #[test]
