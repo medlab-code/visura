@@ -402,17 +402,23 @@ pub fn charger_infos_communes(
     parser_infos_communes_geojson(&json_communes, &json_cantons)
 }
 
-/// Charge la correspondance `code_insee -> nom` des communes de Côte-d'Or (21), mise en cache.
-pub fn charger_noms_communes_cote_dor(
+/// Charge la correspondance `code_insee -> nom` des communes d'un département, mise en cache sur disque.
+pub fn charger_noms_communes(
     client: &ClientWeb,
+    code_departement: &str,
 ) -> Result<HashMap<String, String>, String> {
     let url = format!(
         "{URL_WFS}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature\
          &TYPENAMES={COUCHE_COMMUNE}&OUTPUTFORMAT=application/json\
          &PROPERTYNAME=code_insee,nom_officiel\
-         &CQL_FILTER=code_insee_du_departement%3D%2721%27"
+         &CQL_FILTER=code_insee_du_departement%3D%27{code_departement}%27"
     );
-    let texte = telecharger_wfs_avec_cache(client, "admin", "noms_communes_21", &url)?;
+    let texte = telecharger_wfs_avec_cache(
+        client,
+        "admin",
+        &format!("noms_communes_{code_departement}"),
+        &url,
+    )?;
     parser_noms_communes_geojson(&texte)
 }
 

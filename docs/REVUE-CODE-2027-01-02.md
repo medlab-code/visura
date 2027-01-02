@@ -256,5 +256,5 @@ Les vrais points d'attention se concentrent sur **cinq axes** :
 - [x] `appli/src/sig/mod.rs` (`2 985` → `2 116` L) : extraction de `mod tests` et `pub mod essais` vers `appli/src/sig/tests.rs` et `appli/src/sig/essais.rs`.
 
 ### Suivi / dette de fond (non bloquant)
-- `services/src/admin.rs::charger_noms_communes_cote_dor` est volontairement conservée telle quelle (utilisée sous ce nom par Trajecta).
+- `services/src/admin.rs::charger_noms_communes_cote_dor` généralisée en `charger_noms_communes(client, code_departement)` (Trajecta mis à jour en parallèle).
 - Tous les lots de la revue (1 à 9) sont livrés ; `visionneuse.rs` et `mesure_hauteur.rs` sont désormais ~1 500 L, et `profil/scene.rs` et `sig/mod.rs` ~2 000 L (séparation éventuelle des responsabilités internes seulement si un nouveau chantier y touche).
