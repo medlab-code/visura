@@ -78,11 +78,12 @@ fn image(
     Some(reduite(&texels, cote))
 }
 
-/// Le premier niveau d'au plus `cote` texels.
+/// Le premier niveau d'au plus `cote` texels, à défaut le plus petit.
 fn reduite(texels: &Texels, cote: u32) -> ColorImage {
-    let niveau = (0..texels.niveaux.len() - 1)
+    let dernier = texels.niveaux.len() - 1;
+    let niveau = (0..dernier)
         .find(|&k| texels.taille.iter().all(|&c| c >> k <= cote))
-        .unwrap_or(0);
+        .unwrap_or(dernier);
     let taille = texels.taille.map(|c| (c >> niveau).max(1) as usize);
     ColorImage::from_rgba_premultiplied(taille, &texels.niveaux[niveau])
 }
@@ -203,5 +204,25 @@ impl Vignettes {
 impl Vignettes {
     pub fn nombre(&self) -> usize {
         self.faites.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use coeur::simulation::modeles::Modele;
+
+    use super::*;
+
+    #[test]
+    fn une_vignette_est_reduite_a_son_cote() {
+        let simulation = Simulation::default();
+        let dessin = Dessin::Modele(Modele::default());
+        for cote in [COTE_DE_VIGNETTE, COTE_EN_GRAND] {
+            let image = image(&simulation, dessin, 1.0, cote).expect("C113");
+            assert_eq!(image.resolution(), [cote as usize; 2]);
+            // Un panonceau allongé : le grand côté décide
+            let image = super::image(&simulation, dessin, 0.5, cote).expect("C113");
+            assert_eq!(image.resolution(), [cote as usize, cote as usize / 2]);
+        }
     }
 }
